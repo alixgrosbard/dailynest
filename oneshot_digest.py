@@ -1442,6 +1442,19 @@ def _writer_body_limit(source_count, one_brain):
                WRITER_SOURCE_PROSE_BUDGET_CHARS // count)
 
 
+def _writer_source_block_count(emails):
+    """Count every root and rendered child block in the writer window."""
+    count = 0
+    for email in emails or []:
+        if not isinstance(email, dict):
+            continue
+        count += 1
+        count += sum(
+            1 for part in (email.get('source_parts') or [])
+            if isinstance(part, dict) and str(part.get('body') or '').strip())
+    return count
+
+
 def _writer_visible_source_emails(emails, *, one_brain=False,
                                   source_count=None):
     """Return exactly the clean source bodies the writer is allowed to read."""
@@ -2156,11 +2169,9 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         from oneshot_source_binding import build_registry
         source_registry = build_registry(
             raw_emails, user_profile.get('email') or user_profile.get('id') or '')
-    source_block_count = len(raw_emails)
-    if source_registry is not None:
-        # The aggregate prose budget covers every rendered root and child
-        # source block. Attachments retain their separate cap in trim_body.
-        source_block_count = len(source_registry.entries)
+    source_block_count = _writer_source_block_count(raw_emails)
+    # Count roots even when the private registry cannot bind them. Attachments
+    # retain their separate cap in trim_body.
     visible_emails = _writer_visible_source_emails(
         raw_emails, one_brain=source_one_brain,
         source_count=source_block_count)
@@ -5703,6 +5714,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     # Keep raw source bodies for binding and checkpoint replay. The prompt
     # builder creates the bounded clean display copy.
     writer_source = source
+    visible_source = _writer_visible_source_emails(
+        source, one_brain=one_brain,
+        source_count=_writer_source_block_count(source))
     checkpoint_extra = {'caller': caller, 'kind': 'daily'}
     if memory_snapshot is not None:
         checkpoint_extra['memory'] = _memory_checkpoint_key(memory_snapshot)
@@ -5739,6 +5753,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         used_lean = True
         prompted_source = _lean_emails(source)
         writer_source = prompted_source
+        visible_source = _writer_visible_source_emails(
+            prompted_source, one_brain=one_brain,
+            source_count=_writer_source_block_count(prompted_source))
         prompted_source = writer_source
         prompt = build_oneshot_prompt(
             user, children, prompted_source, today_iso,
@@ -5760,14 +5777,14 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             from sunday_planning import (
                 validate_parsed_notes, validate_parsed_receipts)
             parsed = validate_parsed_notes(
-                parsed, writer_source, today_iso, body_filter=lambda body: body,
+                parsed, visible_source, today_iso, body_filter=lambda body: body,
                 timezone_name=(user or {}).get('timezone'))
             from day_highlights import validate_parsed_highlights
             parsed = validate_parsed_highlights(
-                parsed, writer_source, today_iso, mailbox_user_id=user_id,
+                parsed, visible_source, today_iso, mailbox_user_id=user_id,
                 defer_memory=True)
             parsed = validate_parsed_receipts(
-                parsed, writer_source, today_iso, body_filter=lambda body: body,
+                parsed, visible_source, today_iso, body_filter=lambda body: body,
                 children=children,
                 timezone_name=(user or {}).get('timezone'))
         except Exception as e:
@@ -6233,6 +6250,9 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             return parsed
 
         writer_source = emails
+        visible_source = _writer_visible_source_emails(
+            emails, one_brain=one_brain,
+            source_count=_writer_source_block_count(emails))
         prompt = build_oneshot_prompt(user, children, writer_source, today_iso,
                                       variant_override=variant_override)
         model = _oneshot_model(model)
@@ -6254,10 +6274,10 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 from sunday_planning import (
                     validate_parsed_notes, validate_parsed_receipts)
                 parsed = validate_parsed_notes(
-                    parsed, writer_source, today_iso, body_filter=lambda body: body,
+                    parsed, visible_source, today_iso, body_filter=lambda body: body,
                     timezone_name=(user or {}).get('timezone'))
                 parsed = validate_parsed_receipts(
-                    parsed, writer_source, today_iso, body_filter=lambda body: body,
+                    parsed, visible_source, today_iso, body_filter=lambda body: body,
                     children=children,
                     timezone_name=(user or {}).get('timezone'))
             except Exception as e:
@@ -17467,6 +17487,9 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
     writer_source = emails
+    visible_source = _writer_visible_source_emails(
+        emails, one_brain=one_brain,
+        source_count=_writer_source_block_count(emails))
     checkpoint_extra = {'caller': caller, 'kind': 'chunk'}
     if memory_snapshot is not None:
         checkpoint_extra['memory'] = _memory_checkpoint_key(memory_snapshot)
@@ -17502,14 +17525,14 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
             from sunday_planning import (
                 validate_parsed_notes, validate_parsed_receipts)
             parsed = validate_parsed_notes(
-                parsed, writer_source, today_iso, body_filter=lambda body: body,
+                parsed, visible_source, today_iso, body_filter=lambda body: body,
                 timezone_name=(user or {}).get('timezone'))
             from day_highlights import validate_parsed_highlights
             parsed = validate_parsed_highlights(
-                parsed, writer_source, today_iso, mailbox_user_id=user_id,
+                parsed, visible_source, today_iso, mailbox_user_id=user_id,
                 defer_memory=True)
             parsed = validate_parsed_receipts(
-                parsed, writer_source, today_iso, body_filter=lambda body: body,
+                parsed, visible_source, today_iso, body_filter=lambda body: body,
                 children=children,
                 timezone_name=(user or {}).get('timezone'))
         except Exception as e:

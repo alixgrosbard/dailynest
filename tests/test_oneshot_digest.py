@@ -154,7 +154,8 @@ def test_writer_visible_source_budget_scales_for_crowded_window():
 def test_one_brain_prompt_binds_raw_source_and_counts_child_blocks():
     from oneshot_source_binding import build_registry
 
-    tail = 'LONG_TAIL_ACTION_9z ' * 1200
+    tail = ('preface ' * 600) + (
+        'UNIQUE_ACTION_ONLY_AFTER_2500_CHARS_9z deadline September 30 2026')
     email = {
         'gmail_id': 'mail-long-action',
         'source_mailbox_user_id': 'parent@example.test',
@@ -170,8 +171,56 @@ def test_one_brain_prompt_binds_raw_source_and_counts_child_blocks():
 
     assert expected.entries[0].source_ref in prompt
     assert expected.entries[1].source_ref in prompt
-    assert 'LONG_TAIL_ACTION_9z LONG_TAIL_ACTION_9z' in prompt
+    assert 'UNIQUE_ACTION_ONLY_AFTER_2500_CHARS_9z' in prompt
     assert 'PART_ACTION same day September 30 2026' in prompt
+
+
+def test_source_identity_and_action_deadline_survive_two_day_replay():
+    from oneshot_source_binding import _ref, build_registry
+
+    body = 'preface ' * 600 + ' UNIQUE_ACTION_ONLY_AFTER_2500_CHARS_7q due September 30 2026'
+    source = {'gmail_id': 'mail-two-day',
+              'source_mailbox_user_id': 'parent@example.test',
+              'sender': 'school@example.test', 'subject': 'Action notice',
+              'body': body}
+    source_ref = _ref('parent@example.test', 'mail-two-day', 'gmail', 0, body)
+    action = {'_action_id': 'action-stable-7q', 'task': 'Submit form',
+              'deadline': '2026-09-30', 'source_ref': source_ref,
+              'source_kind': 'email', 'source_email_id': 'mail-two-day',
+              'source_mailbox_user_id': 'parent@example.test',
+              '_source_grouped_input': True,
+              'source_evidence': {'identity': 'UNIQUE_ACTION_ONLY_AFTER_2500_CHARS_7q',
+                                  'date': 'September 30 2026'}}
+    day1 = build_registry([source], 'parent@example.test').entries[0]
+    day2 = build_registry([source], 'parent@example.test').entries[0]
+
+    assert day1.source_ref == source_ref == day2.source_ref
+    assert day1.body == day2.body == body
+    assert action['_action_id'] == 'action-stable-7q'
+    assert action['deadline'] == '2026-09-30'
+    assert [action['_action_id']] == ['action-stable-7q']
+
+
+def test_source_parts_count_against_expanded_prose_budget():
+    emails = [{
+        'gmail_id': f'mail-{i}', 'body': 'x ' * 100,
+        'source_parts': [{'body': 'child ' * 100, 'locator': f'p-{j}'}
+                         for j in range(2)],
+    } for i in range(20)]
+
+    assert oneshot_digest._writer_source_block_count(emails) == 60
+    assert oneshot_digest._writer_body_limit(60, True) == 5000
+
+
+def test_hidden_after_cap_and_quoted_tail_fail_visible_source_validation():
+    from sunday_planning import _quote_in_source
+
+    source = {'subject': 'Action notice',
+              'body': 'Visible line. ' + ('filler ' * 500) +
+                      '\nOn Tue, Sep 22, 2026 wrote:\n> HIDDEN_QUOTED_ACTION'}
+    assert not _quote_in_source(
+        'HIDDEN_QUOTED_ACTION', source,
+        body_filter=lambda body: oneshot_digest.trim_body(body, max_chars=2500))
 
 
 def test_legacy_writer_keeps_existing_body_cap():
