@@ -129,6 +129,7 @@ import json
 import os
 import shutil
 import sqlite3
+import re
 import sys
 import tempfile
 from collections import defaultdict, deque
@@ -287,6 +288,249 @@ def _verify_target_database(pcur, expect_db_name: str, execute: bool) -> None:
               "Refusing to run -- fix DATABASE_URL or --expect-db-name.")
         sys.exit(1)
     print(f"[postgres_backfill] target confirmed: current_database() = '{actual_name}'")
+
+
+# How many destination rows to key-check per table when asking whether the
+# target holds data this source can't account for. Stale data is stale
+# wholesale, so a foreign key shows up in the first handful if there is one;
+# this cap keeps the guard cheap on a table with millions of rows.
+FOREIGN_ROW_SAMPLE = 5000
+
+
+def _repo_alembic_head(versions_dir: str = '') -> str:
+    """The revision this repo's migration chain currently ends at, worked out
+    from the migration files themselves rather than by importing alembic --
+    this script runs standalone on Render with only psycopg2 guaranteed.
+
+    The head is the one revision that nothing else names as its
+    down_revision. Returns '' if the chain can't be read or doesn't resolve
+    to exactly one head: this guard fails OPEN by design, because refusing
+    to start a rehearsal over a regex that didn't match would be a worse
+    failure than the one it exists to catch."""
+    if not versions_dir:
+        versions_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            'migrations', 'versions')
+    if not os.path.isdir(versions_dir):
+        return ''
+    rev_re = re.compile(r"""^revision(?::\s*str)?\s*=\s*['"]([^'"]+)['"]""", re.M)
+    down_re = re.compile(
+        r"""^down_revision(?::\s*[^=\n]+)?\s*=\s*(?:['"]([^'"]+)['"]|None)""", re.M)
+    revisions, parents = set(), set()
+    try:
+        for name in sorted(os.listdir(versions_dir)):
+            if not name.endswith('.py') or name.startswith('__'):
+                continue
+            with open(os.path.join(versions_dir, name), 'r', encoding='utf-8') as fh:
+                text = fh.read()
+            match = rev_re.search(text)
+            if not match:
+                continue
+            revisions.add(match.group(1))
+            for down in down_re.finditer(text):
+                if down.group(1):
+                    parents.add(down.group(1))
+    except OSError:
+        return ''
+    heads = revisions - parents
+    return heads.pop() if len(heads) == 1 else ''
+
+
+def _target_alembic_version(pcur) -> str:
+    """What the destination database thinks its schema version is. '' when it
+    has no alembic_version table (never migrated) or the read fails."""
+    try:
+        pcur.execute("SELECT version_num FROM alembic_version")
+        row = pcur.fetchone()
+        return row[0] if row else ''
+    except Exception:
+        try:
+            pcur.connection.rollback()
+        except Exception:
+            pass
+        return ''
+
+
+def _check_target_schema_version(pcur, execute: bool) -> dict:
+    """Refuse to backfill into a database whose schema is behind the repo's
+    Alembic head.
+
+    Measured 2026-09-20: dailynest_dev_pg sat at 0028 while the repo head was
+    0054 -- 26 migrations and 17 tables behind. The backfill would have run,
+    listed those 17 tables as "sqlite-only, nothing to backfill" in a line
+    nobody reads closely, and produced a rehearsal that proved nothing about
+    them. A silently incomplete run is worse than a loud refusal.
+
+    Fails open: an unreadable chain or an unstamped target is reported, never
+    blocked."""
+    repo_head = _repo_alembic_head()
+    target_head = _target_alembic_version(pcur)
+    state = {'repo_head': repo_head, 'target_head': target_head, 'matched': None}
+    if not repo_head:
+        print("[postgres_backfill] NOTE: couldn't resolve this repo's Alembic head "
+              "from migrations/versions -- skipping the schema-version check.")
+        return state
+    if not target_head:
+        print("[postgres_backfill] NOTE: target has no alembic_version row (repo "
+              f"head is {repo_head}) -- skipping the schema-version check. If this "
+              "database was supposed to be built by Alembic, that is itself worth "
+              "a look before you trust the run.")
+        return state
+    state['matched'] = (target_head == repo_head)
+    if state['matched']:
+        print(f"[postgres_backfill] target schema at Alembic head {target_head}.")
+        return state
+    msg = (f"target database is at Alembic {target_head}, but this repo's head is "
+           f"{repo_head}. Tables added since {target_head} do not exist there, so "
+           "they would be reported as 'sqlite-only' and silently left out of the "
+           "run. Bring the target up first: "
+           "DATABASE_URL=... python3 -m alembic upgrade head")
+    if execute:
+        print(f"[postgres_backfill] ERROR: {msg}")
+        print("[postgres_backfill] Refusing to run -- an incomplete backfill that "
+              "reports itself as clean is exactly what this check exists to stop.")
+        sys.exit(1)
+    print(f"[postgres_backfill] WARNING: {msg}")
+    print("[postgres_backfill] Dry-run continues, but the table list below is NOT "
+          "what a real run would copy. Fix this before spending a quiet window.")
+    return state
+
+
+def _pg_pk_columns(pcur, table: str) -> list:
+    """Primary-key columns of a Postgres table, in ordinal order. [] if the
+    table has no declared primary key."""
+    pcur.execute("""
+        SELECT kcu.column_name
+        FROM information_schema.table_constraints tc
+        JOIN information_schema.key_column_usage kcu
+          ON tc.constraint_name = kcu.constraint_name
+         AND tc.table_schema = kcu.table_schema
+        WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = 'public'
+          AND tc.table_name = %s
+        ORDER BY kcu.ordinal_position
+    """, (table,))
+    return [r[0] for r in pcur.fetchall()]
+
+
+def _check_target_has_no_foreign_rows(sconn, pcur, tables: list, execute: bool,
+                                      allow_resume: bool) -> dict:
+    """Refuse to start against a destination holding rows that did not come
+    from this source, unless the operator explicitly said this is a resume.
+
+    This is the trap that would have eaten the 2026-09-20 rehearsal window.
+    run_backfill treats a table as already-migrated when
+    `dest_count >= source_count` -- exactly right when retrying a run whose
+    connection dropped, and exactly wrong when the rows sitting there are
+    leftovers from a rehearsal six weeks earlier. Reproduced before writing
+    this: a target seeded with 9 stale `users` rows, backfilled from a source
+    holding 5 real ones, inserted ZERO users and then failed every table with
+    a foreign key into users.
+
+    The test is deliberately "are these rows FOREIGN", not "is this table
+    empty". A freshly migrated target is not empty -- migration 0040 seeds a
+    row into `trial_experiment_meta`, and SQLite's own `_init_db` seeds the
+    same key -- so an emptiness test would refuse every honest run. Comparing
+    primary keys against the source answers the question that actually
+    matters and needs no hand-maintained list of seeded tables.
+
+    Big tables are sampled rather than fully scanned: stale data is stale
+    wholesale, so a foreign key turns up immediately if there is one. Tables
+    with no declared primary key fall back to the count comparison, which is
+    the only signal available for them.
+
+    Reports findings either way; only blocks on --execute."""
+    findings = []
+    for table in tables:
+        try:
+            pcur.execute('SELECT COUNT(*) FROM "%s"' % table)
+            dest_count = pcur.fetchone()[0]
+        except Exception:
+            try:
+                pcur.connection.rollback()
+            except Exception:
+                pass
+            continue
+        if not dest_count:
+            continue
+        try:
+            source_count = sconn.execute(
+                'SELECT COUNT(*) FROM "%s"' % table).fetchone()[0]
+        except sqlite3.Error:
+            source_count = 0
+
+        pk_cols = _pg_pk_columns(pcur, table)
+        sqlite_cols = set(_sqlite_columns(sconn, table))
+        if pk_cols and all(c in sqlite_cols for c in pk_cols):
+            quoted = ', '.join('"%s"' % c for c in pk_cols)
+            try:
+                source_keys = {
+                    tuple(str(v) for v in row)
+                    for row in sconn.execute(
+                        'SELECT %s FROM "%s"' % (quoted, table))
+                }
+            except sqlite3.Error:
+                source_keys = set()
+            try:
+                pcur.execute('SELECT %s FROM "%s" LIMIT %s'
+                             % (quoted, table, FOREIGN_ROW_SAMPLE))
+                dest_keys = [tuple(str(v) for v in row)
+                             for row in pcur.fetchall()]
+            except Exception:
+                try:
+                    pcur.connection.rollback()
+                except Exception:
+                    pass
+                continue
+            foreign = [k for k in dest_keys if k not in source_keys]
+            if foreign:
+                findings.append({
+                    'table': table,
+                    'dest_count': dest_count,
+                    'source_count': source_count,
+                    'foreign_in_sample': len(foreign),
+                    'sampled': len(dest_keys),
+                    'basis': 'primary key',
+                })
+        elif dest_count > source_count:
+            findings.append({
+                'table': table,
+                'dest_count': dest_count,
+                'source_count': source_count,
+                'foreign_in_sample': None,
+                'sampled': None,
+                'basis': 'row count (no usable primary key)',
+            })
+
+    findings.sort(key=lambda f: -f['dest_count'])
+    state = {'foreign_row_tables': findings, 'allow_resume': allow_resume}
+    if not findings:
+        print("[postgres_backfill] target holds no rows this source can't "
+              "account for.")
+        return state
+    top = ', '.join('%s=%s' % (f['table'], format(f['dest_count'], ','))
+                    for f in findings[:6])
+    more = '' if len(findings) <= 6 else ' (+%d more)' % (len(findings) - 6)
+    msg = ("target holds rows that did not come from this source, in %d "
+           "table(s): %s%s. A table whose destination count already meets or "
+           "beats the source is treated as already-migrated and SKIPPED, so "
+           "these leftovers make this run copy nothing into them."
+           % (len(findings), top, more))
+    if allow_resume:
+        print("[postgres_backfill] --resume given: %s" % msg)
+        print("[postgres_backfill] Proceeding on the operator's word that these "
+              "rows came from an interrupted run against THIS source.")
+        return state
+    if execute:
+        print("[postgres_backfill] ERROR: %s" % msg)
+        print("[postgres_backfill] Refusing to run. Either reset the target "
+              "(DROP SCHEMA public CASCADE; CREATE SCHEMA public; then alembic "
+              "upgrade head) or pass --resume if you are genuinely continuing "
+              "an interrupted run against this same source.")
+        sys.exit(1)
+    print("[postgres_backfill] WARNING: %s" % msg)
+    print("[postgres_backfill] Dry-run continues, but --execute will refuse "
+          "until the target is reset or --resume is passed.")
+    return state
 
 
 def _sqlite_tables(conn: sqlite3.Connection) -> list:
@@ -448,19 +692,23 @@ def _load_valid_keys(sconn: sqlite3.Connection, table: str, column: str) -> set:
 
 
 def run_backfill(sqlite_path: str, database_url: str, execute: bool,
-                  batch_size: int = 500, expect_db_name: str = '') -> dict:
+                  batch_size: int = 500, expect_db_name: str = '',
+                  allow_resume: bool = False) -> dict:
     sconn = _sqlite_connect_readonly(sqlite_path)
     pconn = _pg_connect(database_url)
     pconn.autocommit = False
     pcur = pconn.cursor()
 
     _verify_target_database(pcur, expect_db_name, execute)
+    schema_state = _check_target_schema_version(pcur, execute)
 
     sqlite_tables = set(_sqlite_tables(sconn))
     pg_tables = _pg_tables(pcur)
     common_tables = sorted((sqlite_tables & pg_tables) - SKIP_TABLES)
     sqlite_only = sorted(sqlite_tables - pg_tables - SKIP_TABLES)
     pg_only = sorted(pg_tables - sqlite_tables - {'alembic_version'} - SKIP_TABLES)
+    target_state = _check_target_has_no_foreign_rows(
+        sconn, pcur, common_tables, execute, allow_resume)
 
     fks = _pg_foreign_keys(pcur)
     identity_cols = _pg_identity_columns(pcur)
@@ -493,6 +741,8 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
         'tables_in_sqlite_only': sqlite_only,
         'tables_in_postgres_only': pg_only,
         'insert_order': order,
+        'target_schema': schema_state,
+        'target_foreign_rows': target_state,
         'per_table': {},
         'skip_log': [],
     }
@@ -767,6 +1017,17 @@ def main():
                               'this run must be pointed at, e.g. dailynest_dev_pg. '
                               'REQUIRED with --execute -- refuses to run on a mismatch. '
                               'The one guard against a mistyped or stale DATABASE_URL.')
+    parser.add_argument('--resume', action='store_true',
+                         help='Continue an interrupted run against a target that '
+                              'already holds rows from it. Without this, --execute '
+                              'REFUSES to start on a non-empty target, because a '
+                              'table whose destination count already meets the '
+                              'source is treated as already-migrated and skipped -- '
+                              'so leftovers from an older rehearsal silently make '
+                              'this run copy nothing into them. Only pass this if '
+                              'you know the rows there came from an interrupted run '
+                              'against THIS same source; otherwise reset the target '
+                              'and start clean.')
     parser.add_argument('--no-snapshot', action='store_true',
                          help='Skip taking a point-in-time SQLite snapshot before '
                               'reading. Only safe when --sqlite-path is already static '
@@ -824,7 +1085,8 @@ def main():
     try:
         try:
             report = run_backfill(run_sqlite_path, args.database_url, args.execute,
-                                   expect_db_name=args.expect_db_name)
+                                   expect_db_name=args.expect_db_name,
+                                   allow_resume=args.resume)
         except BackfillFatalError as e:
             report = e.report
             report['started_at'] = started_at
