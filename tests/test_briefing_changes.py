@@ -619,6 +619,21 @@ def test_one_brain_calendar_uses_explicit_end_time_field(tmp_path, monkeypatch):
     ]
 
 
+def test_compact_one_brain_row_formats_iso_end_time_as_clock():
+    from digest_sender import DigestSender
+
+    sender = DigestSender(None, "https://dailynest.io", None)
+    rendered = sender._v2_one_brain_row_compact({
+        "title": "Community picnic",
+        "date": "2026-10-04",
+        "time": "11:00 AM",
+        "end_time": "2026-10-04T15:00:00-04:00",
+    }, "event")
+
+    assert "3:00 PM" in rendered
+    assert "2026-10-04T15:00:00-04:00" not in rendered
+
+
 def test_one_brain_never_fabricates_correction_for_unbound_or_preview_row(tmp_path,
                                                                           monkeypatch):
     import uuid

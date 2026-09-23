@@ -27070,6 +27070,11 @@ class DigestSender:
                         item.get('end_date'), '')
                     if end_day != date_value:
                         end_value = f'{end_day} {end_value}'.strip()
+                elif end_value:
+                    end_day, end_clock = normalize_event_date_time(
+                        end_value, '')
+                    end_value = (end_clock if end_day == date_value else
+                                 f'{end_day} {end_clock}'.strip())
             except Exception:
                 pass
         if time_value and end_value:
