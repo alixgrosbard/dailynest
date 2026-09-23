@@ -2390,6 +2390,9 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     schedule_changes = _changes_for(email)
     event_schedule_fields = (', "end_time": "full ISO date/time or null"'
                              if schedule_changes else '')
+    memory_event_schedule_fields = (
+        ', "end_time": "full ISO date/time or null"'
+        if memory_snapshot is not None else '')
     state_source_field = (
         '"source_refs": ["exact SOURCE ref"]'
         if source_controls else
@@ -2515,7 +2518,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         schema_rest += ''',
   "source_groups": [
     {"source_ref": "exact SOURCE ref",
-     "events": [{"title": str, "date": "YYYY-MM-DD or null", "time": str,
+     "events": [{"title": str, "date": "YYYY-MM-DD or null", "time": str%s,
        "child": str, "location": str, "description": str,
        "source_evidence": {"identity": "exact identifying source words",
          "date": "exact words or companion {source_ref, quote}",
@@ -2524,7 +2527,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
        "child": str, "urgency": "low|medium|high", "description": str,
 {grouped_action_relationship_schema}       "source_evidence": {"identity": "exact identifying source words",
          "date": "exact words or companion {source_ref, quote}", "time": ""}{day_highlight_fields}}]}
-  ]'''
+  ]''' % memory_event_schedule_fields
     source_identity_rule = (
         ' For a MEMORY row, copy its SOURCE item_id, source_email_id, '
         'source_mailbox_user_id, and '
@@ -2615,7 +2618,10 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    message and keep the identity within that quote. Do not turn optional or
    background facts into obligations, events, or display rows unless the source
    separately supports that treatment. Do not infer a family role, child, or
-   program.\n''' if memory_snapshot is not None else ''
+   program. For grouped current-email events, copy the complete supplied start
+   and end range into `time` and `end_time` when the source provides both. Keep
+   `end_time` null or absent when the source does not provide an end; never infer
+   or calculate one.\n''' if memory_snapshot is not None else ''
 
     head = (
         "You are a sharp family chief-of-staff reviewing this parent's inbox. "
