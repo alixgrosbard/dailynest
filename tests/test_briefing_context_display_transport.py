@@ -109,6 +109,10 @@ def test_memory_prompt_keeps_useful_optional_background_without_promoting_it():
     assert "background facts into obligations" in prompt
     assert "Do not infer a family role, child, or" in prompt
     assert "program." in prompt
+    assert "Preserve each" in prompt
+    assert "condition, exception, routing contact" in prompt
+    assert "Classify optional\nor unrelated notices explicitly as ignored" not in prompt
+    assert "optional or role-scoped notice with useful source-backed" in prompt
 
 
 def test_memory_prompt_requires_distinctive_source_evidence_identity():

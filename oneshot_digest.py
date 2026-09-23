@@ -2552,8 +2552,12 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    each current email, account for each distinct
    household-relevant future obligation and standing instruction, including
    separate deadlines and registration steps, school-day equipment, contact
-   routing, completed confirmations, and useful background. Classify optional
-   or unrelated notices explicitly as ignored. For retained material, emit a
+   routing, completed confirmations, and useful background. Preserve each
+   condition, exception, routing contact, and the instruction it qualifies
+   together in the retained context. Classify only truly unrelated notices as
+   ignored; an optional or role-scoped notice with useful source-backed
+   background is retained as context, not discarded. For retained material,
+   emit a
    concise source-bound event, action, or context proposal rather than only
    today's display rows. Never replace a source fact with a subject-search
    fallback or a guessed detail. `source_evidence.identity` must be a
