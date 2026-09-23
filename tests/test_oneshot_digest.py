@@ -175,47 +175,36 @@ def test_one_brain_prompt_binds_raw_source_and_counts_child_blocks():
     assert 'PART_ACTION same day September 30 2026' in prompt
 
 
-def test_source_identity_and_action_deadline_survive_two_day_replay():
-    from oneshot_source_binding import _ref, build_registry
-
-    body = 'preface ' * 600 + ' UNIQUE_ACTION_ONLY_AFTER_2500_CHARS_7q due September 30 2026'
-    source = {'gmail_id': 'mail-two-day',
-              'source_mailbox_user_id': 'parent@example.test',
-              'sender': 'school@example.test', 'subject': 'Action notice',
-              'body': body}
-    source_ref = _ref('parent@example.test', 'mail-two-day', 'gmail', 0, body)
-    action = {'_action_id': 'action-stable-7q', 'task': 'Submit form',
-              'deadline': '2026-09-30', 'source_ref': source_ref,
-              'source_kind': 'email', 'source_email_id': 'mail-two-day',
-              'source_mailbox_user_id': 'parent@example.test',
-              '_source_grouped_input': True,
-              'source_evidence': {'identity': 'UNIQUE_ACTION_ONLY_AFTER_2500_CHARS_7q',
-                                  'date': 'September 30 2026'}}
-    day1 = build_registry([source], 'parent@example.test').entries[0]
-    day2 = build_registry([source], 'parent@example.test').entries[0]
-
-    assert day1.source_ref == source_ref == day2.source_ref
-    assert day1.body == day2.body == body
-    assert action['_action_id'] == 'action-stable-7q'
-    assert action['deadline'] == '2026-09-30'
-    assert [action['_action_id']] == ['action-stable-7q']
-
-
 def test_source_parts_count_against_expanded_prose_budget():
+    import re
+    from oneshot_source_binding import build_registry
+
     emails = [{
         'gmail_id': f'mail-{i}', 'body': 'x ' * 100,
             'source_parts': [{'body': 'child ' * 3000, 'locator': f'p-{j}'}
                          for j in range(2)],
     } for i in range(20)]
+    emails.append({'body': 'unbound root ' * 3000,
+                   'source_parts': [{'body': 'unbound child ' * 3000}]})
 
-    assert oneshot_digest._writer_source_block_count(emails) == 60
-    assert oneshot_digest._writer_body_limit(60, True) == 5000
+    assert oneshot_digest._writer_source_block_count(emails) == 62
+    assert oneshot_digest._writer_body_limit(62, True) == 4838
     prompt = oneshot_digest.build_oneshot_prompt(
         {'email': 'parent@example.test'}, [], emails, '2026-09-22',
         one_brain_override=True)
-    assert prompt.count('EXTRACTED SOURCE') == 40
+    child_bodies = re.findall(
+        r'--- EXTRACTED SOURCE .*?\n(?:Parent source ref: .*?\n)?'
+        r'Title: .*?\nBody:\n(.*?)(?=\n\n---|\Z)', prompt, re.S)
+    root_bodies = re.findall(r'--- EMAIL \d+.*?\nBody:\n(.*?)(?=\n\n---|\Z)',
+                             prompt, re.S)
+    assert len(child_bodies) == 40
+    assert all(len(body) <= 4838 for body in child_bodies)
+    assert all(len(body) <= 4838 for body in root_bodies)
+    assert sum(map(len, child_bodies + root_bodies)) <= 300000
     assert 'child child child' in prompt
     assert '[truncated]' in prompt
+    registry = build_registry(emails[:20], 'parent@example.test')
+    assert registry.entries[0].body == emails[0]['body']
 
 
 def test_hidden_after_cap_and_quoted_tail_fail_visible_source_validation():

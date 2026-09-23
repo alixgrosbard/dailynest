@@ -81,6 +81,33 @@ def test_flag_default_off():
     assert oneshot_digest.check_row_evidence_enabled() is False
 
 
+def test_checker_source_excerpt_uses_matching_writer_window(monkeypatch):
+    monkeypatch.setenv('CHECK_ROW_EVIDENCE', '1')
+    source = {
+        'gmail_id': 'mail-tail', 'subject': 'Tail notice',
+        'body': 'preface ' * 600 + 'UNIQUE_CHECK_TAIL_7q',
+    }
+    parsed = {
+        'summary': '', 'events': [],
+        'action_items': [{'task': 'UNIQUE_CHECK_TAIL_7q',
+                          'deadline': '2026-09-30',
+                          'source_subject': 'Tail notice'}],
+    }
+    legacy = _Capture()
+    assert oneshot_digest.run_check(
+        parsed, KIDS, '2026-09-22', legacy, 'model',
+        force_rubric=True, emails=[source], one_brain=False) == []
+    assert 'UNIQUE_CHECK_TAIL_7q' not in _payload(legacy.prompts[0])[
+        'action_items'][0]['source_excerpt']
+
+    expanded = _Capture()
+    assert oneshot_digest.run_check(
+        parsed, KIDS, '2026-09-22', expanded, 'model',
+        force_rubric=True, emails=[source], one_brain=True) == []
+    assert 'UNIQUE_CHECK_TAIL_7q' in _payload(expanded.prompts[0])[
+        'action_items'][0]['source_excerpt']
+
+
 def test_off_payload_and_prompt_unchanged(monkeypatch):
     prompt = _run()
     payload = _payload(prompt)
