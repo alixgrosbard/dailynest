@@ -786,6 +786,12 @@ def test_trusted_memory_receipt_keeps_snapshot_description():
     from current_engine_memory_replay import _trusted_source_receipts
 
     source, snapshot, row = _trusted_memory_receipt_fixture()
+    source['body'] += ' Stored context.'
+    receipt = snapshot['facts'][0]['source']['stored_receipt']
+    receipt['source_body_digest'] = hashlib.sha256(
+        source['body'].encode()).hexdigest()
+    row['_memory_source_receipt']['source_body_digest'] = receipt[
+        'source_body_digest']
     snapshot['facts'][0]['fields'] = {'description': 'Stored context'}
     row['description'] = 'Stored context'
     assert len(_trusted_source_receipts(

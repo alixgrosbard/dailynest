@@ -2,6 +2,7 @@ import re
 import shutil
 import tempfile
 import uuid
+from html import unescape
 from pathlib import Path
 
 from current_engine_memory_replay import run_offline_replay
@@ -60,10 +61,13 @@ def test_family_event_memory_replay_preserves_range_and_avoids_duplicate():
                     "action_items": [], "schedule_changes": [],
                     "items_to_bring": [], "coming_up": [],
                 }
-            refs = re.findall(r'"memory_ref"\s*:\s*"(mem_[^"]+)', prompt)
-            item = re.search(r'"item_id"\s*:\s*"([^"]+)"', prompt)
-            revision = re.search(r'"revision"\s*:\s*(\d+)', prompt)
-            assert refs and item and revision, "day-two prompt omitted event identity"
+            fact = next((candidate for candidate in re.findall(
+                r'\{[^{}]*"kind"\s*:\s*"event"[^{}]*\}', prompt, re.S)
+                if 'memory_ref' in candidate), '')
+            ref = re.search(r'"memory_ref"\s*:\s*"(mem_[^"]+)"', fact)
+            item = re.search(r'"item_id"\s*:\s*"([^"]+)"', fact)
+            revision = re.search(r'"revision"\s*:\s*(\d+)', fact)
+            assert ref and item and revision, "day-two prompt omitted event identity"
             return {
                 "summary": "The family event remains scheduled.",
                     "events": [{
@@ -71,12 +75,12 @@ def test_family_event_memory_replay_preserves_range_and_avoids_duplicate():
                         "child": "Family",
                         "source_kind": "memory",
                         "item_id": item.group(1),
-                        "memory_ref": refs[0],
-                        "memory_revision": int(revision.group(1)),
+                            "memory_ref": ref.group(1),
+                            "memory_revision": int(revision.group(1)),
                 }],
                 "action_items": [], "schedule_changes": [],
                 "items_to_bring": [], "coming_up": [],
-                "memory_decisions": {"reviewed_refs": refs, "mutations": []},
+                    "memory_decisions": {"reviewed_refs": [ref.group(1)], "mutations": []},
             }
         if request["arm"] == "baseline":
             return {
@@ -120,15 +124,20 @@ def test_family_event_memory_replay_preserves_range_and_avoids_duplicate():
         day1 = memory["days"]["2026-10-01"]
         day2 = memory["days"]["2026-10-02"]
         assert day1["persistence"]["after"]["counts"]["pending_events"] == 1
+        assert day1["source_coverage"]["status"] == "complete"
         assert day2["persistence"]["completed"] is True
         assert not day2["persistence"].get("error")
+        assert day2["source_coverage"]["status"] == "complete"
         row = day2["parsed"]["events"][0]
         assert row["child"] == "Family"
         assert row["end_time"] == "2026-10-04T20:00:00"
         assert day2["persistence"]["after"]["counts"]["pending_events"] == 1
-        assert "6:00 PM to 8:00 PM" in (
+        rendered_html = (
             Path(memory["task_root"]) / "artifacts" /
-            "2026-10-02-letter.txt"
+            "2026-10-02-letter.html"
         ).read_text()
+        visible = unescape(re.sub(r"<[^>]+>", " ", rendered_html))
+        assert "6:00 PM" in visible
+        assert "8:00 PM" in visible
     finally:
         _cleanup(root)

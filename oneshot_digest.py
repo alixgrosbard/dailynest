@@ -2100,7 +2100,7 @@ def _bind_typed_memory_rows(parsed, snapshot):
             ref = str(row.get('_memory_ref') or '').strip()
             fact = facts.get(ref)
             expected_id = str(fact.get('item_id') or '').strip() if fact else ''
-            row_id = str(row.get('_state_item_id') or row.get('item_id') or '').strip()
+            row_id = str(row.get('_state_item_id') or '').strip()
             expected_rev = fact.get('revision') if fact else None
             claimed_rev = row.get('_memory_revision')
             expected_kind = 'event' if key == 'events' else 'action'
@@ -2120,7 +2120,6 @@ def _bind_typed_memory_rows(parsed, snapshot):
             row['source_email_id'] = expected.get('source_email_id', '')
             row['source_mailbox_user_id'] = expected.get(
                 'source_mailbox_user_id', '')
-            row['_state_item_id'] = expected_id
             row['_memory_ref'] = ref
             row['_stored_memory_identity'] = True
             stored_receipt = ((fact.get('source') or {}).get('stored_receipt')

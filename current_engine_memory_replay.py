@@ -496,6 +496,11 @@ def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
                 expected_description = fields.get("description")
                 if expected_description in (None, ""):
                     expected_description = fact_receipt.get("description")
+                if (expected_description not in (None, "") and
+                        not _source_quote_in_body(
+                            str(source.get("body") or ""),
+                            expected_description)):
+                    continue
                 if ((row.get("description") or "") !=
                         (expected_description or "")):
                     continue
@@ -538,6 +543,8 @@ def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
                 # identity cannot earn coverage.
                 representation_only = {
                     "source_kind", "kind", "item_id", "revision"}
+                if "description" not in stored_receipt:
+                    representation_only.add("description")
                 row_values = dict(row)
                 row_values["title"] = row.get("title")
                 row_values["task"] = row.get("task")
