@@ -1711,6 +1711,22 @@ def test_source_correction_still_rejects_removing_a_distinct_editorial_row(
     ], 3),
     ([
         {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one'},
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Lucie',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one', '_source_grouped_input': True},
+    ], 2),
+    ([
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one', '_source_grouped_input': True},
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one', '_source_grouped_input': True},
+    ], 2),
+    ([
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
          'description': 'Campus', 'end_time': '4:00 PM',
          'source_kind': 'email', 'source_ref': 'osrc-one'},
         {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
@@ -1740,9 +1756,11 @@ def test_source_correction_still_rejects_removing_a_distinct_editorial_row(
 ])
 def test_source_group_coalescing_leaves_ambiguous_or_conflicting_rows(rows,
                                                                        expected_count):
+    row_key = 'action_items' if any('task' in row for row in rows) else 'events'
     result = sb.coalesce_source_group_duplicates({
-        'events': rows, 'action_items': []})
-    assert len(result['events']) == expected_count
+        'events': [] if row_key == 'action_items' else rows,
+        'action_items': rows if row_key == 'action_items' else []})
+    assert len(result[row_key]) == expected_count
 
 
 def test_state_update_source_refs_resolve_without_email_numbers(monkeypatch):
