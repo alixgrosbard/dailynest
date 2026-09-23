@@ -296,6 +296,33 @@ def _evidence(entry, value, substantive=True):
         raise SourceBindingError('source evidence not found in cited source')
 
 
+def _quoted_identity_fallback(entry, row, identity):
+    """Use a longer exact row quote only for a short, named identity.
+
+    The quote is still checked against the selected source before it can be
+    used for root disambiguation.  The short identity must also appear as a
+    whole word in both the quote and the row title, so this cannot turn a
+    missing or unrelated identity into source proof.
+    """
+    identity = _norm(identity)
+    if not identity or identity in _GENERIC:
+        return None
+    words = [word for word in identity.split()
+             if any(char.isalpha() for char in word)]
+    if len(words) >= 2:
+        return None
+    raw_quote = str(row.get('source_quote') or '').strip()
+    quote = _norm(raw_quote)
+    if not quote:
+        return None
+    _evidence(entry, raw_quote)
+    whole = r'(?<!\w)' + re.escape(identity) + r'(?!\w)'
+    title = _norm(row.get('title') or row.get('task'))
+    if not re.search(whole, quote) or not re.search(whole, title):
+        return None
+    return raw_quote
+
+
 _MONTH_NUMBERS = {
     'jan': 1, 'january': 1, 'feb': 2, 'february': 2,
     'mar': 3, 'march': 3, 'apr': 4, 'april': 4,
@@ -597,7 +624,14 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
             evidence = row.get('source_evidence') or {}
             if not isinstance(evidence, dict):
                 raise SourceBindingError('missing source evidence')
-            _evidence(entry, evidence.get('identity'))
+            identity = _norm(evidence.get('identity'))
+            identity_quote = None
+            try:
+                _evidence(entry, identity)
+            except SourceBindingError:
+                identity_quote = _quoted_identity_fallback(entry, row, identity)
+                if identity_quote is None:
+                    raise
             dated = row.get('date') or row.get('deadline')
             if dated and not evidence.get('date'):
                 raise SourceBindingError('missing date source evidence')
@@ -627,7 +661,7 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
                         date_quote, dated) == 'contradiction':
                     raise SourceBindingError(
                         'date evidence contradicts row occurrence')
-            identity = _norm(evidence.get('identity'))
+            identity = identity_quote or identity
             matching_roots = set()
             for candidate in registry.entries:
                 haystack = '\n'.join((candidate.subject, candidate.body))
@@ -678,8 +712,8 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
                         'ambiguous_source_identity')
                     raise SourceBindingError(
                         'source evidence does not identify one source')
-            stamps.append((row, entry, field_refs))
-    for row, entry, field_refs in stamps:
+            stamps.append((row, entry, field_refs, identity_quote))
+    for row, entry, field_refs, identity_quote in stamps:
         # A prior best-effort attempt may have left a bounded diagnostic on
         # this row.  A fresh proof supersedes that transient failure reason.
         row.pop('_source_binding_reason', None)
@@ -697,6 +731,8 @@ def bind_parsed_rows(parsed, registry, memory_sources=None,
             'body': entry.archive_body, 'raw_html': entry.raw_html,
             'truncated': entry.truncated,
         })
+        if identity_quote:
+            row.setdefault('source_evidence', {})['identity'] = identity_quote
         if field_refs:
             row['_source_field_refs'] = field_refs
     return parsed

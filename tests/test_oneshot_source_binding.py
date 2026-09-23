@@ -667,6 +667,174 @@ def test_quoted_reply_ambiguity_without_provider_ancestry_stays_fail_closed():
     assert parsed['events'][0]['_source_binding_reason'] == 'ambiguous_source_identity'
 
 
+def test_short_identity_can_use_exact_source_quote_to_bind_one_root():
+    sentence = 'Moonlight Picnic is Friday, October 16, 2026 from 5:30pm-7:30pm.'
+    emails = [
+        {'gmail_id': 'picnic-1', 'subject': 'School notice',
+         'sender': 'School', 'body': sentence},
+        {'gmail_id': 'picnic-2', 'subject': 'Forwarded notice',
+         'sender': 'Parent', 'body': 'Moonlight Picnic details are below.'},
+    ]
+    registry = sb.build_registry(emails, 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    source = next(e for e in registry.entries
+                  if e.root_gmail_id == 'picnic-1')
+    parsed = {'events': [{
+        'title': 'Moonlight Picnic', 'date': '2026-10-16', 'time': '5:30 PM',
+        'source_kind': 'email', 'source_ref': source.source_ref,
+        'source_quote': sentence,
+        'source_evidence': {
+            'identity': 'Picnic',
+            'date': 'Friday, October 16, 2026',
+            'time': '5:30pm-7:30pm',
+        },
+    }], 'action_items': []}
+
+    sb.bind_parsed_rows(parsed, registry)
+
+    row = parsed['events'][0]
+    assert row['gmail_id'] == 'picnic-1'
+    assert row['source_evidence']['identity'] == sentence
+
+
+def _short_identity_row(registry, source, *, identity='Moonlight Picnic',
+                        quote=None, title='Moonlight Picnic',
+                        date='2026-10-16', time='5:30 PM'):
+    return {'title': title, 'date': date, 'time': time,
+            'source_kind': 'email', 'source_ref': source.source_ref,
+            'source_quote': quote or (
+                'Moonlight Picnic is Friday, October 16, 2026 from '
+                '5:30pm-7:30pm.'),
+            'source_evidence': {
+                'identity': identity,
+                'date': 'Friday, October 16, 2026',
+                'time': '5:30pm-7:30pm',
+            }}
+
+
+def test_short_identity_fallback_rejects_generic_identity():
+    emails = [{'gmail_id': 'notice', 'subject': 'School notice',
+               'sender': 'School',
+               'body': 'Save the date for Moonlight Picnic on October 16.'}]
+    registry = sb.build_registry(emails, 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    row = _short_identity_row(
+        registry, registry.entries[0], identity='Save the date',
+        title='Save the date')
+
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows({'events': [row], 'action_items': []}, registry)
+
+
+def test_short_identity_fallback_rejects_unrelated_quote():
+    emails = [{'gmail_id': 'notice', 'subject': 'School notice',
+               'sender': 'School',
+               'body': ('Starlight Concert is Friday, October 16, 2026 '
+                        'from 5:30pm-7:30pm.') }]
+    registry = sb.build_registry(emails, 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    row = _short_identity_row(
+        registry, registry.entries[0],
+        identity='Picnic',
+        quote=('Starlight Concert is Friday, October 16, 2026 '
+               'from 5:30pm-7:30pm.'))
+
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows({'events': [row], 'action_items': []}, registry)
+
+
+def test_short_identity_fallback_rejects_missing_identity_with_valid_quote():
+    registry = sb.build_registry([{
+        'gmail_id': 'notice', 'subject': 'School notice', 'sender': 'School',
+        'body': 'Moonlight Picnic is Friday, October 16, 2026 from 5:30pm-7:30pm.',
+    }], 'parent@example.com', mailbox_user_id='mailbox-1')
+    row = _short_identity_row(registry, registry.entries[0], identity='')
+
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows({'events': [row], 'action_items': []}, registry)
+
+
+def test_short_identity_fallback_rejects_valid_quote_with_wrong_row_date():
+    registry = sb.build_registry([{
+        'gmail_id': 'notice', 'subject': 'School notice', 'sender': 'School',
+        'body': 'Moonlight Picnic is Friday, October 16, 2026 from 5:30pm-7:30pm.',
+    }], 'parent@example.com', mailbox_user_id='mailbox-1')
+    row = _short_identity_row(registry, registry.entries[0], identity='Picnic',
+                              date='2026-10-17')
+
+    with pytest.raises(sb.SourceBindingError, match='date evidence'):
+        sb.bind_parsed_rows({'events': [row], 'action_items': []}, registry)
+
+
+def test_short_identity_fallback_rejects_quote_from_wrong_source_ref():
+    emails = [
+        {'gmail_id': 'selected', 'subject': 'Selected notice',
+               'sender': 'School', 'body': 'Moonlight Picnic details are below.'},
+        {'gmail_id': 'quoted', 'subject': 'Quoted notice', 'sender': 'School',
+         'body': 'Moonlight Picnic is Friday, October 16, 2026 from 5:30pm-7:30pm.'},
+    ]
+    registry = sb.build_registry(emails, 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    row = _short_identity_row(registry, registry.entries[0], identity='Picnic')
+
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows({'events': [row], 'action_items': []}, registry)
+
+
+def test_short_identity_fallback_rejects_quote_from_other_mailbox():
+    emails = [
+        {'gmail_id': 'selected', 'source_mailbox_user_id': 'mailbox-a',
+         'subject': 'Selected notice', 'sender': 'School',
+         'body': 'Moonlight Picnic details are below.'},
+        {'gmail_id': 'quoted', 'source_mailbox_user_id': 'mailbox-b',
+         'subject': 'Quoted notice', 'sender': 'School',
+         'body': 'Moonlight Picnic is Friday, October 16, 2026 from 5:30pm-7:30pm.'},
+    ]
+    registry = sb.build_registry(emails, 'parent@example.com',
+                                 mailbox_user_id='mailbox-a')
+    source = next(e for e in registry.entries if e.root_gmail_id == 'selected')
+    row = _short_identity_row(registry, source, identity='Picnic')
+
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows({'events': [row], 'action_items': []}, registry)
+
+
+def test_short_identity_fallback_rejects_ambiguous_matching_roots():
+    sentence = ('Moonlight Picnic is Friday, October 16, 2026 from '
+                '5:30pm-7:30pm.')
+    emails = [
+        {'gmail_id': 'first', 'subject': 'First notice', 'sender': 'School',
+         'body': sentence},
+        {'gmail_id': 'second', 'subject': 'Second notice', 'sender': 'School',
+         'body': sentence},
+    ]
+    registry = sb.build_registry(emails, 'parent@example.com',
+                                 mailbox_user_id='mailbox-1')
+    row = _short_identity_row(registry, registry.entries[0], identity='Picnic',
+                              quote=sentence)
+
+    with pytest.raises(sb.SourceBindingError, match='does not identify one source'):
+        sb.bind_parsed_rows({'events': [row], 'action_items': []}, registry)
+
+
+def test_short_identity_fallback_is_atomic_when_a_later_row_fails():
+    registry = sb.build_registry([{
+        'gmail_id': 'notice', 'subject': 'School notice', 'sender': 'School',
+        'body': 'Moonlight Picnic is Friday, October 16, 2026 from 5:30pm-7:30pm.',
+    }], 'parent@example.com', mailbox_user_id='mailbox-1')
+    first = _short_identity_row(registry, registry.entries[0], identity='Picnic')
+    second = _short_identity_row(registry, registry.entries[0],
+                                 identity='Unknown', title='Unknown')
+    parsed = {'events': [first, second], 'action_items': []}
+
+    with pytest.raises(sb.SourceBindingError):
+        sb.bind_parsed_rows(parsed, registry)
+
+    assert first['source_evidence']['identity'] == 'Picnic'
+    assert 'gmail_id' not in first
+    assert 'source_email_id' not in first
+
+
 def test_prompt_keeps_same_gmail_id_sources_from_two_mailboxes_distinct(
         monkeypatch):
     monkeypatch.delenv('DIGEST_CONTROLS_V2', raising=False)
@@ -791,6 +959,52 @@ def test_invalid_citation_gets_one_full_writer_correction(monkeypatch):
     }
     assert used is response
     assert used_data == bad
+
+
+def test_normal_source_binding_keeps_verified_proof_without_correction(
+        monkeypatch):
+    emails = [{
+        'gmail_id': 'picnic-1', 'subject': 'School notice', 'sender': 'School',
+        'body': 'Moonlight Picnic is Friday, October 16, 2026 from 5:30pm-7:30pm.',
+    }]
+    registry = sb.build_registry(emails, 'parent@example.com',
+                                 mailbox_user_id='mailbox-user-1')
+    source = registry.entries[0]
+    data = {'events': [], 'action_items': [], 'source_groups': [{
+        'source_ref': source.source_ref,
+        'events': [{
+            'title': 'Moonlight Picnic', 'date': '2026-10-16',
+            'time': '5:30 PM', 'source_quote': (
+                'Moonlight Picnic is Friday, October 16, 2026 '
+                'from 5:30pm-7:30pm.'),
+            'source_evidence': {
+                'identity': 'Picnic',
+                'date': 'Friday, October 16, 2026',
+                'time': '5:30pm-7:30pm',
+            },
+        }],
+        'action_items': [],
+    }]}
+    response = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(data))])
+    calls = []
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda client, **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *args, **kwargs: None)
+
+    parsed, used, used_data = od._normalize_and_bind_sources(
+        data, [], emails, {'email': 'parent@example.com'},
+        'mailbox-user-1', object(), 'model', 'original prompt', response,
+        'test', True)
+
+    assert calls == []
+    assert used is response
+    assert used_data['events'][0]['title'] == 'Moonlight Picnic'
+    assert od.verified_source_update(parsed['events'][0]) == {
+        'source_email_id': 'picnic-1',
+        'source_subject': 'School notice',
+        'source_sender': 'School',
+        'source_mailbox_user_id': 'mailbox-user-1',
+    }
 
 
 def test_source_correction_reorders_only_proven_metadata(monkeypatch):
