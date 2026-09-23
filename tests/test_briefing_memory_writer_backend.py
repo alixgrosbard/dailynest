@@ -217,3 +217,5 @@ def test_memory_prompt_requires_self_contained_field_quotes():
     assert "split independent rules" in prompt.lower()
     assert "never use a short quote to support a broader value" in prompt
     assert "retain useful source-backed background" in prompt.lower()
+    assert "classification metadata, not a factual quote" in prompt.lower()
+    assert "never invent a quote" in prompt.lower()

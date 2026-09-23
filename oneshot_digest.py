@@ -1750,7 +1750,10 @@ def _typed_memory_block(snapshot):
         'Include names, scope, conditions, routing categories, and exceptions '
         'in that field quote. Split independent rules into separate proposals; '
         'never use a short quote to support a broader value. Retain useful '
-        'source-backed background even when it does not belong in a daily row.')
+        'source-backed background even when it does not belong in a daily row. '
+        'Context type is classification metadata, not a factual quote. Omit '
+        'optional generated labels or inferred child, school, or program fields '
+        'when the source wording cannot support them; never invent a quote.')
     schema = ('\nMEMORY DECISIONS JSON: {"reviewed_refs": ["exact memory_ref"], '
               '"mutations": [{"memory_ref": "exact memory_ref", '
               '"revision": int, "action": "keep|update", '
