@@ -743,8 +743,10 @@ def test_source_group_action_schema_preserves_related_event_fields():
         one_brain_override=True,
         memory_snapshot={'manifest': {}, 'facts': []})
 
-    assert '"related_event_title": "exact event title or' in prompt
-    assert '"related_event_date": "YYYY-MM-DD or null"' in prompt
+    grouped = prompt[prompt.index('"source_groups"'):]
+    action_schema = grouped[grouped.index('"action_items"'):]
+    assert '"related_event_title": "exact event title or' in action_schema
+    assert '"related_event_date": "YYYY-MM-DD or null"' in action_schema
 
 
 def test_action_deadline_still_rejects_true_weekday_contradiction():
