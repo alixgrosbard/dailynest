@@ -334,6 +334,22 @@ def test_sweep_moves_only_what_the_deploy_proves(repo):
     assert [x['name'] for x in out['rows']['left']] == ['no commit row']
 
 
+def test_the_board_labels_are_merged_and_live():
+    """Founder 2026-09-23: "just say Merged, Live"."""
+    assert (bs.CARD_FROM, bs.CARD_TO) == ('Merged', 'Live')
+
+
+def test_a_card_still_wearing_the_old_label_is_moved_to_live(repo):
+    """A session on older instructions can still write the old wording."""
+    client = FakeNotion(
+        cards=[_card('c1', 'Merged — waiting to ship', PR7, 'old label')],
+        rows=[])
+    out = bs.sweep(client, deployed=repo['D'], repo_dir=repo['dir'],
+                   write=True, branch='main')
+    assert out['ok'], out.get('reason')
+    assert client.writes == [('c1', bs.CARD_FIELD, 'Live')]
+
+
 def test_a_dry_run_writes_nothing_but_names_every_flip(repo):
     client = FakeNotion(cards=[_card('c1', bs.CARD_FROM, PR7)],
                         rows=[_row('r1', bs.ROW_FROM, repo['B'])])
@@ -359,7 +375,7 @@ def test_running_it_twice_changes_nothing_the_second_time(repo):
 def test_the_sweep_never_moves_a_row_backwards(repo):
     """Every other state is invisible to it, in both directions."""
     client = FakeNotion(
-        cards=[_card('c1', 'On the site', PR7),
+        cards=[_card('c1', 'Live', PR7),
                _card('c2', 'Not merged — tested', PR7),
                _card('c3', 'On hold', PR7)],
         rows=[_row('r1', 'Verified', repo['B']),

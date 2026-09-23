@@ -78,8 +78,8 @@ def _source_backed_row(title, *, kind='event', date='2026-09-18',
     return row
 
 
-def test_gate_requires_flag_pilot_account_and_a_non_sunday_delivery(monkeypatch):
-    """Removing any rollout guard must suppress the opening."""
+def test_gate_requires_flag_and_pilot_account_on_sunday_too(monkeypatch):
+    """Sunday keeps the same narrow account and flag gate."""
     monkeypatch.delenv('DAY_HIGHLIGHTS_ENABLED', raising=False)
     assert dh.enabled_for(FOUNDER, FRIDAY) is False
 
@@ -88,7 +88,7 @@ def test_gate_requires_flag_pilot_account_and_a_non_sunday_delivery(monkeypatch)
     assert dh.enabled_for(f'  {BECKY.upper()}  ', FRIDAY) is True
     assert dh.enabled_for(JORDAN.upper(), FRIDAY) is True
     assert dh.enabled_for('other@example.com', FRIDAY) is False
-    assert dh.enabled_for(FOUNDER, SUNDAY) is False
+    assert dh.enabled_for(FOUNDER, SUNDAY) is True
 
 
 def _restored_memory_highlight_row(**changes):
@@ -366,9 +366,9 @@ def test_fallback_requires_source_identity_and_control_and_caps_at_three(monkeyp
     assert 'Daily shoes' not in opening
 
 
-def test_fallback_stays_off_for_other_accounts_and_sunday(monkeypatch):
+def test_fallback_stays_off_for_other_accounts_but_runs_on_sunday(monkeypatch):
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
-    parsed = {'events': [_source_backed_row('Friday Play Club')],
+    parsed = {'events': [_source_backed_row('Sunday Play Club', date='2026-09-20')],
               'action_items': []}
     other = DigestSender(None, 'https://dailynest.io', None, 'u1')
     other._cached_user_email = 'other@example.com'
@@ -378,7 +378,7 @@ def test_fallback_stays_off_for_other_accounts_and_sunday(monkeypatch):
     sunday._v2_local_now_cache = SUNDAY
 
     assert other._one_brain_day_highlights_html(parsed) == ''
-    assert sunday._one_brain_day_highlights_html(parsed) == ''
+    assert 'Sunday Play Club' in sunday._one_brain_day_highlights_html(parsed)
 
 
 def test_pilot_gate_suppresses_founder_classroom_opening_even_on_sunday(monkeypatch):
@@ -854,7 +854,7 @@ def test_writer_prompt_requests_row_metadata_only_for_the_target_founder_day(mon
     assert 'daily routine' in target
     assert 'phase-in timetable, early dismissal, or temporary school hours is always' in target
     assert 'temporary_change, even when it occurs only once' in target
-    assert 'day_highlight' not in sunday
+    assert 'day_highlight' in sunday
 
 
 def test_normalization_preserves_grouped_row_metadata_for_later_source_binding():
@@ -957,6 +957,22 @@ def test_opening_heading_uses_the_recipient_slot_not_overnight_render_clock():
         sender = DigestSender(None, 'https://dailynest.io', _Db(slot), 'u1')
         sender._v2_local_now_cache = datetime(2026, 9, 17, 22, 0)
         assert sender._one_brain_day_highlights_heading() == expected
+
+
+def test_sunday_opening_uses_morning_and_noon_headings(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    parsed = {'events': [_source_backed_row('Sunday event', date='2026-09-20')],
+              'action_items': []}
+    for slot, expected in [('08:00', 'Before you head out'),
+                           ('12:00', 'Worth knowing')]:
+        class _Db:
+            def get_user(self, _user_id):
+                return {'digest_time': slot}
+        sender = DigestSender(None, 'https://dailynest.io', _Db(), 'u1')
+        sender._cached_user_email = FOUNDER
+        sender._v2_local_now_cache = SUNDAY
+        html = sender._one_brain_day_highlights_html(parsed)
+        assert expected in html
 
 
 def test_opening_does_not_relabel_unknown_child_as_family(monkeypatch):

@@ -52,8 +52,8 @@ Write the row **when the thing happens**, not at the end. Search first; update t
 |---|---|---|---|
 | Starting work | Create or claim the card **before code**. Column `In progress`. **Set `Who's on it` to your tool** (`Cursor` / `Codex` / `Claude — main account` / `Claude — second account`). Plan on the card. | — | If it is a whole Roadmap project, Status `In progress`. A piece of a project stays on the Source page |
 | PR exists | Put the PR in `Link` | — | — |
-| Merged to `main` (not on the site yet — deploys are batched) | **Your job is done here.** Column `Done`, Status `Done`, `Where it is` = `Merged — waiting to ship`, PR URL in `Link` | **Nothing yet** — the change is not live, so it does not belong on this board | Tick `Done` only if the **whole project** is finished |
-| Live on the site | **The machine does this.** The board sweep flips the card to `On the site` once the deployed commit carries its PR | Write the row **that day**, Status `Verifying`. The sweep flips it to `Verified` once the deployed commit carries your `Commit` SHAs | — |
+| Merged to `main` (not on the site yet — deploys are batched) | **Your job is done here.** Column `Done`, Status `Done`, `Where it is` = `Merged`, PR URL in `Link` | **Nothing yet** — the change is not live, so it does not belong on this board | Tick `Done` only if the **whole project** is finished |
+| Live on the site | **The machine does this.** The board sweep flips the card to `Live` once the deployed commit carries its PR | Write the row **that day**, Status `Verifying`. The sweep flips it to `Verified` once the deployed commit carries your `Commit` SHAs | — |
 | Named a new project (not a piece of one we already have) | — | — | Add one Roadmap row with Priority, a Source page, and a Notes line. Small work goes on that page or Cursor Tasks |
 | Blocked on Alix | Say so **on the card**, not only in chat | — | — |
 | Stopping with the card unfinished | Set `Who's on it` = `Nobody right now` and write the exact next step on the card, so any session in any tool can pick it up | — | — |
