@@ -2,7 +2,107 @@ import json
 import sqlite3
 import pytest
 
-from briefing_memory import _source, memory_prompt, read_memory_snapshot
+from briefing_memory import (
+    _context_source,
+    _source,
+    _source_quote_is_present,
+    memory_prompt,
+    read_memory_snapshot,
+)
+from briefing_state import _source_quote_in_body
+
+
+def test_source_quote_matching_ignores_only_inline_email_artifacts():
+    source = (
+        ">>>>> Please email the school office <schooloffice@example.org> and\n"
+        ">>>>> Morgan Vale about attendance and the bus."
+    )
+    quote = "Please email the school office and Morgan Vale about attendance and the bus."
+
+    assert _source_quote_in_body(source, quote)
+    assert _source_quote_in_body(
+        source,
+        "Please email the school office <schooloffice@example.org> and "
+        "Morgan Vale about attendance and the bus.",
+    )
+
+
+@pytest.mark.parametrize("quote", [
+    "Please email the school office and Morgan Vail about attendance and the bus.",
+    "Please email the school office and Morgan Vale about the bus.",
+    "Please do not email the school office and Morgan Vale about attendance and the bus.",
+    "Please email the school office <school office> and Morgan Vale about attendance and the bus.",
+    "Please email the school office <wrong@example.org> and Morgan Vale about attendance and the bus.",
+])
+def test_source_quote_matching_rejects_changed_missing_or_untrusted_text(quote):
+    source = (
+        ">>>>> Please email the school office <schooloffice@example.org> and\n"
+        ">>>>> Morgan Vale about attendance and the bus."
+    )
+
+    assert not _source_quote_in_body(source, quote)
+
+
+@pytest.mark.parametrize("source", [
+    ">>>>> Please email the school office <do not> and\n"
+    ">>>>> Morgan Vale about attendance and the bus.",
+    ">>>>> Please email the school office <school office> and\n"
+    ">>>>> Morgan Vale about attendance and the bus.",
+    ">>>>> Please email the school office <school..office@example.org> and\n"
+    ">>>>> Morgan Vale about attendance and the bus.",
+])
+def test_source_quote_matching_keeps_non_email_angle_text_in_boundary(source):
+    quote = "Please email the school office and Morgan Vale about attendance and the bus."
+
+    assert not _source_quote_in_body(source, quote)
+
+
+def test_source_quote_presence_uses_the_same_verified_transport_matching():
+    source = {
+        "subject": "2S routing",
+        "body": (
+            ">>>>> Please email the school office <schooloffice@example.org> and\n"
+            ">>>>> Morgan Vale about attendance and the bus."
+        ),
+    }
+
+    assert _source_quote_is_present(
+        source,
+        "Please email the school office and Morgan Vale about attendance and the bus.",
+    )
+
+
+def test_context_proposal_validation_accepts_verified_inline_email_quote():
+    source = {
+        "gmail_id": "mail-2s",
+        "source_mailbox_user_id": "mailbox-a",
+        "source_timestamp": "2026-09-14T14:20:33Z",
+        "subject": "2S routing",
+        "body": (
+            ">>>>> Please email the school office <schooloffice@example.org> and\n"
+            ">>>>> Morgan Vale about attendance and the bus."
+        ),
+    }
+    proposal = {
+        "response_ref": "ctx-2s-routing",
+        "source_email_id": "mail-2s",
+        "source_mailbox_user_id": "mailbox-a",
+        "source_timestamp": "2026-09-14T14:20:33Z",
+        "evidence_quote": (
+            "Please email the school office and Morgan Vale about attendance and the bus."
+        ),
+        "fields": {
+            "context_type": "contact",
+            "instructions": (
+                "Please email the school office and Morgan Vale about attendance and the bus."
+            ),
+        },
+    }
+
+    bound, reason = _context_source(proposal, [source])
+
+    assert reason is None
+    assert bound is not None
 
 
 def test_snapshot_preserves_missing_time_and_parent_decision_and_digest(temp_db):

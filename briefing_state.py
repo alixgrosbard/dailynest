@@ -138,10 +138,17 @@ def _clock_hhmm(value):
 _SOURCE_WRAPPED_URL_RE = re.compile(
     r'\(\s*(?:https?://|www\.)[^\s)\]>]+\s*\)', re.IGNORECASE)
 _SOURCE_URL_RE = re.compile(r'(?:https?://|www\.)[^\s)\]>]+', re.IGNORECASE)
+_SOURCE_INLINE_EMAIL_RE = re.compile(
+    r'<[a-z0-9!#$%&\'*+/=?^_`{|}~-]+'
+    r'(?:\.[a-z0-9!#$%&\'*+/=?^_`{|}~-]+)*'
+    r'@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    r'(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+>',
+    re.IGNORECASE)
+_SOURCE_QUOTE_PREFIX_RE = re.compile(r'(?m)^[ \t]*(?:>[ \t]*)+')
 
 
 def _source_quote_in_body(body, quote):
-    """Match exact quote words, allowing only an embedded URL as a gap."""
+    """Match exact quote words, allowing transport-only gaps."""
     normalized_quote = re.sub(r'\s+', ' ', str(quote or '').strip()).casefold()
     if not normalized_quote:
         return False
@@ -149,7 +156,13 @@ def _source_quote_in_body(body, quote):
     raw_normalized = re.sub(r'\s+', ' ', raw).strip()
     if normalized_quote in raw_normalized:
         return True
+    raw = _SOURCE_QUOTE_PREFIX_RE.sub('', raw)
+    if normalized_quote in re.sub(r'\s+', ' ', raw).strip():
+        return True
+    # Some quoted email bodies render an inline address between words. Treat
+    # only a syntactically valid angle-bracket email as transport markup.
     without_urls = _SOURCE_WRAPPED_URL_RE.sub(' ', raw)
+    without_urls = _SOURCE_INLINE_EMAIL_RE.sub(' ', without_urls)
     without_urls = _SOURCE_URL_RE.sub(' ', without_urls)
     without_urls = re.sub(r'\s+', ' ', without_urls).strip()
     return normalized_quote in without_urls
