@@ -8973,8 +8973,10 @@ def weekday_mismatch_findings(parsed, today_iso=None):
                     if verified_source_update(event) != source_update:
                         continue
                     event_title = str(event.get('title') or '').strip()
+                    event_day = _parse_iso_day(event.get('date'))
                     if (event_title.casefold() == related_title.casefold() and
-                            _normalize_date(event.get('date')) == related_date):
+                            event_day is not None and
+                            event_day.isoformat() == related_date):
                         related_events.append(event)
                 description_weekdays = {
                     m.lower() for m in _WEEKDAY_WORD_RE.findall(

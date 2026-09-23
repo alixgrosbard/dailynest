@@ -705,7 +705,7 @@ def test_action_deadline_ignores_related_event_weekday_in_description():
     parsed = {
         'events': [{
             'title': 'School homecoming',
-            'date': '2026-09-26',
+            'date': '2026-09-26 11:30',
             'source_email_id': 'mail-1',
             'source_subject': 'School notice',
             'source_sender': 'School <school@example.com>',
@@ -831,6 +831,48 @@ def test_proven_related_event_without_matching_bound_event_keeps_check():
     }
 
     assert len(oneshot_digest.weekday_mismatch_findings(parsed)) == 1
+
+
+def _bound_weekday_rows(mailbox='mailbox-1'):
+    proof = oneshot_digest._SOURCE_QUOTE_PROOF
+    proof_source = ('mail-1', 'School notice', 'School <school@example.com>',
+                    mailbox)
+    common = {
+        'source_email_id': 'mail-1', 'source_subject': 'School notice',
+        'source_sender': 'School <school@example.com>',
+        'source_mailbox_user_id': mailbox, '_source_binding_ref': 'source-1',
+        '_source_quote_proof': proof,
+        '_source_quote_proof_source': proof_source,
+    }
+    event = {'title': 'School homecoming', 'date': '2026-09-26 11:30',
+             **common}
+    action = {
+        'task': 'RSVP for school homecoming', 'deadline': '2026-09-22',
+        'description': 'RSVP deadline for Saturday homecoming.',
+        'related_event_title': 'School homecoming',
+        'related_event_date': '2026-09-26',
+        'source_evidence': {
+            'date': 'Tuesday 9/22', 'identity': 'RSVP by Tuesday 9/22'},
+        **common,
+    }
+    return event, action
+
+
+def test_bound_event_from_different_mailbox_cannot_allow_exception():
+    event, action = _bound_weekday_rows(mailbox='other-mailbox')
+    action['source_mailbox_user_id'] = 'mailbox-1'
+
+    assert len(oneshot_digest.weekday_mismatch_findings({
+        'events': [event], 'action_items': [action]}) ) == 1
+
+
+def test_multiple_bound_related_events_cannot_allow_exception():
+    event, action = _bound_weekday_rows()
+    duplicate = dict(event)
+    duplicate['_source_binding_ref'] = 'source-2'
+
+    assert len(oneshot_digest.weekday_mismatch_findings({
+        'events': [event, duplicate], 'action_items': [action]}) ) == 1
 
 
 def test_ambiguous_deadline_evidence_keeps_related_event_check():
