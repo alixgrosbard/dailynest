@@ -17,7 +17,7 @@ WHAT IT DOES
 
 Two flips, and only these two:
 
-  Cursor Tasks   `Where it is`  `Merged -- waiting to ship` -> `On the site`
+  Cursor Tasks   `Where it is`  `Merged` -> `Live`
   Production Log `Status`       `Verifying`                 -> `Verified`
 
 Both move a row TOWARDS live and nothing else is ever written, so the
@@ -92,8 +92,13 @@ PRODUCTION_LOG_DB = '48bcff01-715c-4a9e-a511-b1b083b98561'
 
 # The only transitions that exist. Both move towards live.
 CARD_FIELD = 'Where it is'
-CARD_FROM = 'Merged — waiting to ship'
-CARD_TO = 'On the site'
+CARD_FROM = 'Merged'
+CARD_TO = 'Live'
+# The labels were renamed on 2026-09-23 (founder: "just say Merged, Live").
+# A session running older instructions can still write the old wording, and
+# Notion quietly re-creates the option when it does, so the old name is still
+# read as "merged". It is never written.
+CARD_FROM_NAMES = frozenset({CARD_FROM, 'Merged — waiting to ship'})
 
 ROW_FIELD = 'Status'
 ROW_FROM = 'Verifying'
@@ -755,7 +760,7 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
 
     for card in cards:
         props = card.get('properties') or {}
-        if (props.get(CARD_FIELD) or '') != CARD_FROM:
+        if (props.get(CARD_FIELD) or '') not in CARD_FROM_NAMES:
             continue
         result['cards']['checked'] += 1
         name = card.get('title') or props.get('Name') or '(untitled)'

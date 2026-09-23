@@ -27781,7 +27781,7 @@ def admin_board_sweep():
     it is leaving alone and why. `&execute=1` writes.
 
     It only ever makes two moves -- a Cursor Tasks card from
-    `Merged — waiting to ship` to `On the site`, and a Production Log row
+    `Merged` to `Live`, and a Production Log row
     from `Verifying` to `Verified` -- and only when the deployed commit
     proves the work is on the site. Anything it cannot place with
     confidence is left exactly as it is and listed under `left`.
@@ -44486,8 +44486,8 @@ _KNOWN_FLAGS = (
     # own review replaces it.
     ('PARKED_LETTER_EDIT_ENABLED', 'killsw', None),
     # 2026-09-21: after a deploy, make the boards say what is actually
-    # live (board_sweep.py) — Cursor Tasks cards from "Merged — waiting to
-    # ship" to "On the site", Production Log rows from Verifying to
+    # live (board_sweep.py) — Cursor Tasks cards from "Merged" to "Live",
+    # Production Log rows from Verifying to
     # Verified, only where the deployed commit proves it. Unset = ON,
     # because the whole point is that nobody has to remember. Set 0 to
     # stop the tick; /admin/board-sweep still reads dry.
