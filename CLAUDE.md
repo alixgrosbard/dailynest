@@ -669,6 +669,32 @@ default; `&execute=1` writes, `&force=1` re-runs a deploy it already
 swept). Kill switch `BOARD_SWEEP_ENABLED`, unset = ON. Module
 `board_sweep.py`, tests `tests/test_board_sweep.py`.
 
+**It never actually moved anything until 2026-09-23, and nobody knew.**
+Render deploys a ONE-COMMIT checkout; `fetch --unshallow` there does nothing
+and reports no error, so every sweep since the feature shipped logged
+`history: 1 -> 1 commits, shallow=True` and then `moved 0, left 341 alone`,
+forever. A second, independent failure hid behind it: the Cursor Tasks
+database is not shared with the Notion integration, so that half returned
+`Could not find database with ID`, the pass recorded no marker, and it
+retried every twenty minutes for a month while both boards were kept true
+by hand. Two fixes and one rule: **(1)** when git cannot answer, GitHub is
+asked (`board_sweep_github.py`, the token the blog publisher already uses) —
+is this commit in the deployed one, and which commit did PR N land as. Git
+is asked FIRST and always wins; a GitHub failure, a rate limit or a missing
+token is `unknown`, never `not live`, so the worst case is the row is left
+exactly as it was. The revert guard reads commit bodies, which a one-commit
+checkout has none of, so it reads the deploy's recent landings from GitHub
+too — a guard that cannot fire while flips are happening is worse than no
+guard, because the report still reads as though it ran. Bounded: 60 API
+calls per sweep, 12s each, answers cached for the process. **(2)** a sweep
+that cannot finish for six hours EMAILS the founder once (then at most
+daily) naming what to click, because a retry loop that never speaks is
+indistinguishable from a job that works — that is how this hid. **The
+Cursor Tasks half still needs one human action:** open that board in
+Notion, ... menu, Connections, add the DailyNest integration. Until then
+the sweep does the Production Log and reports the other as unreachable.
+See `tests/test_board_sweep_shallow.py`.
+
 **What it still cannot do for you:** write the row. `/admin/production-log-audit`
 names days that shipped work with no row at all — measured against the
 **deployed** commit now, per the live-only rule — but the plain-English

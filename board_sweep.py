@@ -355,9 +355,38 @@ def is_ancestor(sha, deployed, repo_dir=None):
     return None
 
 
+def _ask_github(question, *args):
+    """Let GitHub answer what this checkout cannot. None on any failure.
+
+    Deployed on Render, this module has a ONE-COMMIT checkout that cannot
+    be deepened from inside the running process: `fetch --unshallow` there
+    does nothing and reports no error, so every sweep since this shipped
+    logged `history=shallow`, moved nothing, and left the boards to be
+    updated by hand. Git is still asked first and always wins; this is only
+    reached when it says it cannot tell, and a failure here leaves the row
+    exactly as unknown as it already was.
+    """
+    try:
+        import board_sweep_github as gh
+        if not gh.available():
+            return None
+        return getattr(gh, question)(*args)
+    except Exception as e:  # noqa: BLE001
+        print(f"[board-sweep] GitHub fallback unavailable (non-fatal): {e}")
+        return None
+
+
+def is_ancestor_anywhere(sha, deployed, repo_dir=None):
+    """`is_ancestor`, then GitHub when this checkout cannot answer."""
+    got = is_ancestor(sha, deployed, repo_dir=repo_dir)
+    if got is not None:
+        return got
+    return _ask_github('is_ancestor', sha, deployed)
+
+
 def sha_liveness(sha, deployed, repo_dir=None):
     """'live' | 'not_live' | 'unknown' for one commit."""
-    got = is_ancestor(sha, deployed, repo_dir=repo_dir)
+    got = is_ancestor_anywhere(sha, deployed, repo_dir=repo_dir)
     if got is True:
         return 'live'
     if got is False:
@@ -391,6 +420,15 @@ def build_revert_index(deployed, repo_dir=None):
             continue
         for m in _REVERTS_RE.finditer(body):
             index.setdefault(m.group(1).lower(), sha)
+    # A one-commit checkout has no bodies to read, so this guard would
+    # silently never fire while the GitHub fallback makes flips happen --
+    # a guard that cannot fire is worse than no guard, because the report
+    # still reads as if it ran. Ask GitHub for the recent landings instead.
+    if not index and _is_shallow(repo_dir):
+        recent = _ask_github('recent_commits', deployed)
+        for sha, message in (recent or []):
+            for m in _REVERTS_RE.finditer(message or ''):
+                index.setdefault(m.group(1).lower(), (sha or '').lower())
     return index
 
 
@@ -416,6 +454,11 @@ def reverted_in(sha, deployed, repo_dir=None, revert_index=None):
     if not sha or not deployed:
         return None
     full = resolve_commit(sha, repo_dir=repo_dir)
+    if not full:
+        # The revert index is keyed by FULL sha, and a `Commit` field
+        # usually carries a short one. Without this, a shallow checkout
+        # cannot expand it and every revert lookup answers "not reverted".
+        full = (_ask_github('resolve_commit', sha) or '').lower()
     if not full:
         return None
     if revert_index is not None:
@@ -579,6 +622,26 @@ def card_verdict(link, live_index, deployed, repo_dir=None, main_index=None,
         landed = (main_index[n] or [''])[0]
         return 'not_live', (f'PR #{n} landed as {landed[:7]}, merged but not '
                             f'in this deploy')
+
+    # A one-commit checkout builds an EMPTY index, so every card lands
+    # here and the whole board reads as unplaceable. Ask GitHub which
+    # commit this pull request merged as, then the same ancestry question.
+    landed = (_ask_github('pr_landed_sha', n) or '').lower()
+    if landed:
+        undone = reverted_in(landed, deployed, repo_dir=repo_dir,
+                             revert_index=revert_index)
+        if undone:
+            return 'reverted_later', (
+                f"PR #{n} landed as {landed[:7]} but {undone[:7]} reverted "
+                f"it — a person should say where this card belongs")
+        contained = is_ancestor_anywhere(landed, deployed, repo_dir=repo_dir)
+        if contained is True:
+            return 'live', f'PR #{n} landed as {landed[:7]}, in the deploy'
+        if contained is False:
+            return 'not_live', (f'PR #{n} landed as {landed[:7]}, merged but '
+                                f'not in this deploy')
+        return 'unknown', (f'PR #{n} landed as {landed[:7]} but we could not '
+                           f'tell whether this deploy carries it')
     return 'unknown', f'PR #{n} is not on main under a subject we read'
 
 
@@ -626,11 +689,26 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
         return result
 
     result['history'] = ensure_history(repo_dir=repo_dir)
+    # One bounded call budget per sweep, so a board with hundreds of
+    # unplaceable rows cannot turn into hundreds of API calls.
+    _ask_github('reset_call_budget')
+    if result['history'] == 'shallow':
+        try:
+            import board_sweep_github as _gh
+            result['asked_github'] = bool(_gh.available())
+        except Exception:  # noqa: BLE001
+            result['asked_github'] = False
+        if not result.get('asked_github'):
+            print('[board-sweep] this checkout has no usable history AND no '
+                  'GITHUB_TOKEN to ask instead, so every row will read as '
+                  'unknown and nothing can ever be flipped. Set GITHUB_TOKEN '
+                  'on the web service.')
 
     if not commit_exists(deployed, repo_dir=repo_dir):
-        result['reason'] = (f'this checkout cannot resolve the deployed '
-                            f'commit {deployed[:12]}')
-        return result
+        if not _ask_github('resolve_commit', deployed):
+            result['reason'] = (f'this checkout cannot resolve the deployed '
+                                f'commit {deployed[:12]}')
+            return result
 
     # Everything a flip rests on comes out of the DEPLOYED commit's own
     # history, which is always present -- it is what this process was
@@ -640,6 +718,9 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
     if live_index is None:
         result['reason'] = f'could not read the deploy history ({why})'
         return result
+    # On a one-commit checkout this index is legitimately EMPTY rather than
+    # unreadable, and every card then falls through to the GitHub lookup in
+    # `card_verdict`. That is the intended path, not a failure.
 
     # Best-effort colour only: it lets a card whose PR merged after this
     # deploy say so instead of reading as unplaceable. A failure here
@@ -762,6 +843,61 @@ def should_sweep(deployed, state):
     return True, None
 
 
+# How long the sweep may be unable to finish before it says so out loud.
+# This exists because the first failure was invisible for a month: it
+# retried every twenty minutes, printed one line nobody reads, and the
+# boards quietly went back to being updated by hand.
+STUCK_ALERT_AFTER_HOURS = 6
+STUCK_ALERT_EVERY_HOURS = 24
+_STUCK = {'first_seen': None, 'last_alert': None, 'reason': None}
+
+
+def _alert_if_stuck(reason, deployed, run_at):
+    """Email the founder once when the sweep has been stuck for hours.
+
+    A retry loop that never gives up and never speaks is indistinguishable
+    from a job that is working. One note, then at most one a day, naming
+    the reason in words that say what to click.
+    """
+    from datetime import datetime, timedelta, timezone
+    try:
+        now = datetime.now(timezone.utc)
+        reason = str(reason or 'unknown')
+        if _STUCK['reason'] != reason:
+            _STUCK.update({'first_seen': now, 'last_alert': None,
+                           'reason': reason})
+        if _STUCK['first_seen'] is None:
+            _STUCK['first_seen'] = now
+        if now - _STUCK['first_seen'] < timedelta(hours=STUCK_ALERT_AFTER_HOURS):
+            return False
+        last = _STUCK['last_alert']
+        if last and now - last < timedelta(hours=STUCK_ALERT_EVERY_HOURS):
+            return False
+
+        fix = ''
+        if 'Could not find database' in reason or 'shared with your' in reason:
+            fix = ('Fix: open that board in Notion, hit the ... menu, '
+                   'Connections, and add the DailyNest integration.')
+        elif 'GITHUB_TOKEN' in reason or 'history' in reason:
+            fix = ('Fix: set GITHUB_TOKEN on the web service so the sweep '
+                   'can ask GitHub what the one-commit checkout cannot.')
+
+        body = ('The job that keeps the Cursor Tasks and Production Log '
+                'boards up to date has not been able to finish for over '
+                f'{STUCK_ALERT_AFTER_HOURS} hours, so both boards are only '
+                'as current as somebody made them by hand.\n\n'
+                f'What it says: {reason}\n\n' + (fix + '\n\n' if fix else ''))
+        from notifications import send_alert_email
+        send_alert_email('[DailyNest] The Notion boards are not updating '
+                         'themselves', body)
+        _STUCK['last_alert'] = now
+        print('[board-sweep] stuck for hours; founder notified')
+        return True
+    except Exception as e:  # noqa: BLE001 - the sweep must never crash
+        print(f"[board-sweep] stuck alert failed (non-fatal): {e}")
+        return False
+
+
 def run_scheduled(force=False, write=True, repo_dir=None,
                   max_writes=DEFAULT_MAX_WRITES):
     """One tick. Cheap and silent unless the running commit changed.
@@ -808,6 +944,7 @@ def run_scheduled(force=False, write=True, repo_dir=None,
         # Never a clean claim, and never a marker: this retries until every
         # board answers.
         print(f"[board-sweep] INCOMPLETE, will retry: {result.get('reason')}")
+        _alert_if_stuck(result.get('reason'), deployed, run_at)
         return result
 
     if write and not result.get('capped'):
