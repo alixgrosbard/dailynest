@@ -515,13 +515,10 @@ def _restore_replay_source_proofs(parsed, sources, *, account_scope,
     """
     import oneshot_digest
     from oneshot_source_binding import (SourceBindingError, bind_parsed_rows,
-                                        build_registry)
+                                        build_registry, _evidence_in_text)
 
     registry = build_registry(
         sources or [], account_scope, mailbox_user_id=mailbox_user_id)
-
-    def _normal(value):
-        return re.sub(r'\s+', ' ', str(value or '').strip()).casefold()
 
     def _explicit_dates(value):
         return set(re.findall(r'\b20\d{2}-\d{2}-\d{2}\b',
@@ -565,8 +562,8 @@ def _restore_replay_source_proofs(parsed, sources, *, account_scope,
                         raise SourceBindingError(
                             f'checkpoint {field} does not match source')
                 quote = str(row.get('source_quote') or '').strip()
-                if quote and _normal(quote) not in _normal(
-                        '\n'.join((entry.subject, entry.body))):
+                if quote and not _evidence_in_text(
+                        '\n'.join((entry.subject, entry.body)), quote):
                     raise SourceBindingError('checkpoint source quote mismatch')
                 evidence = row.get('source_evidence')
                 if not isinstance(evidence, dict):

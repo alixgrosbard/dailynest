@@ -7,10 +7,12 @@ import uuid
 from pathlib import Path
 
 import pytest
+import oneshot_digest
 
 from current_engine_memory_rehearsal import isolated_rehearsal
 from current_engine_memory_replay import (
     _arm_initial_parity_view,
+    _restore_replay_source_proofs,
     _semantic_initial_state,
     _source_coverage,
     _trusted_source_receipts,
@@ -18,6 +20,24 @@ from current_engine_memory_replay import (
     run_offline_replay,
 )
 from oneshot_digest import _persisted_writer_row_if_exact
+from oneshot_source_binding import build_registry
+
+
+def _proof_row(source, source_ref, *, quote, mailbox=None, date="2026-09-15",
+               evidence_date="2026-09-15"):
+    return {
+        "title": "Synthetic event",
+        "date": date,
+        "source_kind": "email",
+        "source_ref": source_ref,
+        "_source_binding_ref": source_ref,
+        "source_quote": quote,
+        "source_evidence": {
+            "identity": "Synthetic event",
+            "date": evidence_date,
+        },
+        "source_mailbox_user_id": mailbox or source["source_mailbox_user_id"],
+    }
 
 
 def _task_root():
@@ -42,6 +62,65 @@ def _cleanup_replay(root):
     for suffix in ("-baseline", "-memory"):
         shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
     shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.parametrize("body, quote", [
+    ("Synthetic **event** at the main door on Tuesday 2026-09-15.",
+     "Synthetic event at the main door."),
+    ("Synthetic event pickup\n> quoted detail for Tuesday on 2026-09-15.",
+     "event pickup quoted detail for Tuesday"),
+    ("Synthetic event RSVP https://example.test/rsvp?x=1 event on 2026-09-15.",
+     "event RSVP event"),
+])
+def test_replay_proof_restoration_matches_normal_source_quote_formatting(
+        body, quote):
+    source = _source("synthetic-mail", body)
+    registry = build_registry([source], "synthetic@example.com",
+                              mailbox_user_id="mailbox-a")
+    source_ref = registry.entries[0].source_ref
+    parsed = {"events": [_proof_row(source, source_ref, quote=quote)],
+              "action_items": []}
+
+    _restore_replay_source_proofs(
+        parsed, [source], account_scope="synthetic@example.com",
+        mailbox_user_id="mailbox-a")
+
+    assert oneshot_digest.verified_source_update(parsed["events"][0])
+
+
+@pytest.mark.parametrize("patch", [
+    {"source_quote": "words not in source"},
+    {"source_ref": "unknown-source-ref"},
+    {"source_mailbox_user_id": "other-mailbox"},
+    {"date": "2026-09-17", "source_evidence": {
+        "identity": "Synthetic event", "date": "2026-09-15",
+    }},
+    {"source_quote": "words not in source",
+     "_source_quote_proof": "verified-source-quote"},
+])
+def test_replay_proof_restoration_rejects_tampered_source_metadata(patch):
+    source = _source(
+        "synthetic-mail",
+        "Synthetic event: Sunday at the main door on 2026-09-15.",
+    )
+    registry = build_registry([source], "synthetic@example.com",
+                              mailbox_user_id="mailbox-a")
+    row = _proof_row(
+        source, registry.entries[0].source_ref,
+        quote="Synthetic event: Sunday at the main door.")
+    baseline = {"events": [row.copy()], "action_items": []}
+    _restore_replay_source_proofs(
+        baseline, [source], account_scope="synthetic@example.com",
+        mailbox_user_id="mailbox-a")
+    assert oneshot_digest.verified_source_update(baseline["events"][0])
+    row.update(patch)
+    parsed = {"events": [row], "action_items": []}
+
+    _restore_replay_source_proofs(
+        parsed, [source], account_scope="synthetic@example.com",
+        mailbox_user_id="mailbox-a")
+
+    assert "_source_quote_proof" not in parsed["events"][0]
 
 
 def _source(message_id, body, day="2026-09-15"):
