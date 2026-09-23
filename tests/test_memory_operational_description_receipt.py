@@ -99,7 +99,7 @@ def test_paraphrased_operational_description_is_excluded_from_receipt(tmp_path):
     assert "description" not in fact["source"]["stored_receipt"]
 
 
-def test_action_schema_rebind_restores_literal_source_backed_task(tmp_path):
+def test_action_schema_rebind_restores_literal_source_backed_description(tmp_path):
     db, owner = _db(tmp_path)
     source = {
         "gmail_id": "mail-action-1",
@@ -107,7 +107,10 @@ def test_action_schema_rebind_restores_literal_source_backed_task(tmp_path):
         "source_timestamp": "2026-09-15 08:00:00",
         "subject": "Pickup confirmation",
         "sender": "school@example.test",
-        "body": "Confirmation is due by September 15.",
+        "body": (
+            "Confirmation is due by September 15. Virtual by default; "
+            "request an in-person slot in the comments."
+        ),
         "_source_receipt": {
             "kind": "action",
             "item_id": "action-1",
@@ -119,6 +122,9 @@ def test_action_schema_rebind_restores_literal_source_backed_task(tmp_path):
             "task": "Confirm pickup by September 15",
             "deadline": "2026-09-15",
             "child": "Maya",
+            "description": (
+                "Virtual by default; request an in-person slot in the comments."
+            ),
         },
     }
     db.add_action_item(
@@ -133,6 +139,9 @@ def test_action_schema_rebind_restores_literal_source_backed_task(tmp_path):
         "task": "Confirm pickup by September 15",
         "deadline": "2026-09-15",
         "child": "Maya",
+        "description": (
+            "Virtual by default; request an in-person slot in the comments."
+        ),
         "source_email_id": "mail-action-1",
         "gmail_id": "mail-action-1",
         "source_mailbox_user_id": "mailbox-a",
@@ -153,6 +162,8 @@ def test_action_schema_rebind_restores_literal_source_backed_task(tmp_path):
                 if fact["item_id"] == "action-1")
     assert fact["source"]["stored_receipt"]["task"] == (
         "Confirm pickup by September 15")
+    assert fact["source"]["stored_receipt"]["description"] == (
+        "Virtual by default; request an in-person slot in the comments.")
     sparse = {"events": [], "action_items": [{
         "task": "",
         "source_kind": "memory",
@@ -165,4 +176,6 @@ def test_action_schema_rebind_restores_literal_source_backed_task(tmp_path):
     assert row["_stored_memory_identity"] is True
     assert row["task"] == "Confirm pickup by September 15"
     assert row["deadline"] == "2026-09-15"
+    assert row["description"] == (
+        "Virtual by default; request an in-person slot in the comments.")
     assert row["_memory_source_receipt"]["task"] == row["task"]
