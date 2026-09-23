@@ -2165,6 +2165,8 @@ def _bind_typed_memory_rows(parsed, snapshot):
                     row['description'] = fields['description']
                 elif (stored_receipt or {}).get('description') not in (None, ''):
                     row['description'] = stored_receipt['description']
+                else:
+                    row.pop('description', None)
             else:
                 for field in ('child',):
                     value = fact.get(field)
@@ -2180,6 +2182,8 @@ def _bind_typed_memory_rows(parsed, snapshot):
                     row['description'] = fields['description']
                 elif (stored_receipt or {}).get('description') not in (None, ''):
                     row['description'] = stored_receipt['description']
+                else:
+                    row.pop('description', None)
     # A paged memory gather can repeat the same stored item.  Coalesce only
     # after exact memory identity and authoritative field restoration above.
     # This is deliberately not title-based: two different stored items may
