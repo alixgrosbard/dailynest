@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dataclass_replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -64,6 +64,27 @@ def _safe_int(value, label):
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ProviderBudgetError(f"{label} must be a non-negative integer")
     return value
+
+
+def validate_arm_output_token_limits(limits, mapping=None):
+    """Return per-arm output ceilings without changing other ceilings."""
+    if mapping is None:
+        return {"baseline": limits.max_output_tokens_total,
+                "memory": limits.max_output_tokens_total}
+    if not isinstance(mapping, dict):
+        raise ValueError("arm output limits must be a mapping")
+    if set(mapping) != {"baseline", "memory"}:
+        raise ValueError("arm output limits must name baseline and memory")
+    values = {}
+    for arm, value in mapping.items():
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("arm output limits must be positive integers")
+        if value > limits.max_output_tokens_total * 2:
+            raise ValueError("arm output limit exceeds aggregate ceiling")
+        values[arm] = value
+    if sum(values.values()) > limits.max_output_tokens_total * 2:
+        raise ValueError("arm output limits exceed aggregate ceiling")
+    return values
 
 
 @dataclass(frozen=True)
@@ -809,7 +830,8 @@ def _validate_selected_sources(fixture):
 
 
 def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
-                             transport=None, limits=None, base_url="https://dailynest.io"):
+                             transport=None, limits=None, base_url="https://dailynest.io",
+                             arm_output_tokens_total_by_arm=None):
     """Run the approved two-arm private Grok comparison.
 
     ``transport`` is test-only injection at the provider wire boundary.  With
@@ -825,6 +847,8 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
     if not isinstance(model, str) or not model.startswith("grok-"):
         raise ValueError("private comparison requires an approved Grok model")
     limits = limits or GrokProviderLimits()
+    arm_output_limits = validate_arm_output_token_limits(
+        limits, arm_output_tokens_total_by_arm)
     transport_test = transport is not None
     process = None
     cleanup = {"exited": True, "terminated": False}
@@ -835,7 +859,10 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
     transport_state = _TransportState()
     clients = {
         arm: RelayMessagesClient(
-            transport=transport, limits=limits, model=model, arm=arm,
+            transport=transport,
+            limits=dataclass_replace(
+                limits, max_output_tokens_total=arm_output_limits[arm]),
+            model=model, arm=arm,
             comparison=comparison, transport_state=transport_state)
         for arm in ("baseline", "memory")
     }
@@ -853,6 +880,7 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "max_wire_attempts": limits.max_wire_attempts,
         "max_output_tokens_per_attempt": limits.max_output_tokens_per_attempt,
         "max_output_tokens_total": limits.max_output_tokens_total,
+        "arm_output_tokens_total_by_arm": arm_output_limits,
         "max_input_chars_total": limits.max_input_chars_total,
         "comparison_deadline_seconds": comparison.comparison_deadline_seconds,
         "arm_ceilings": arm_ceilings,

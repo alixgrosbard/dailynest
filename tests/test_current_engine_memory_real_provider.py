@@ -1,3 +1,4 @@
+import dataclasses
 import io
 import json
 import shutil
@@ -504,6 +505,118 @@ def test_comparison_arm_budgets_are_independent_when_baseline_is_full():
     assert memory.budget.requested_output_tokens == 8
     assert comparison.requested_output_tokens == 16
     assert comparison.wire_attempts == 2
+
+
+def test_asymmetric_arm_budgets_share_the_fixed_comparison_ceiling():
+    clock = _FakeClock()
+    base_limits = GrokProviderLimits(
+        max_wire_attempts=12, max_output_tokens_total=32,
+        max_output_tokens_per_attempt=8, max_input_chars_total=10000,
+        overall_deadline_seconds=10)
+    arm_outputs = {"baseline": 16, "memory": 48}
+    assert real_provider.validate_arm_output_token_limits(
+        base_limits, arm_outputs) == arm_outputs
+    comparison = real_provider.ComparisonBudget(base_limits, clock=clock)
+    transport = lambda request: _ok_response()
+    baseline = RelayMessagesClient(
+        transport=transport,
+        limits=dataclasses.replace(base_limits, max_output_tokens_total=16),
+        clock=clock,
+        arm="baseline", comparison=comparison)
+    memory = RelayMessagesClient(
+        transport=transport,
+        limits=dataclasses.replace(base_limits, max_output_tokens_total=48),
+        clock=clock,
+        arm="memory", comparison=comparison)
+
+    baseline.messages.create(**dict(_request(), max_tokens=8))
+    baseline.messages.create(**dict(_request(), max_tokens=8))
+    with pytest.raises(ProviderBudgetError, match="baseline.*output token"):
+        baseline.messages.create(**dict(_request(), max_tokens=1))
+    for _ in range(6):
+        memory.messages.create(**dict(_request(), max_tokens=8))
+
+    assert baseline.budget.requested_output_tokens == 16
+    assert memory.budget.requested_output_tokens == 48
+    assert comparison.requested_output_tokens == 64
+    with pytest.raises(ProviderBudgetError, match="output token"):
+        memory.messages.create(**dict(_request(), max_tokens=1))
+    assert len(baseline.calls) == 2
+    assert len(memory.calls) == 6
+
+
+def test_run_entrypoint_applies_asymmetric_limits_at_real_wire_boundary(monkeypatch):
+    base_limits = GrokProviderLimits(
+        max_wire_attempts=12, max_output_tokens_total=32,
+        max_output_tokens_per_attempt=8, max_input_chars_total=10000,
+        overall_deadline_seconds=10)
+    mapping = {"baseline": 16, "memory": 48}
+    attempts = []
+
+    def transport(request):
+        attempts.append(request)
+        return _ok_response()
+
+    def fake_replay(_fixture, **kwargs):
+        factory = kwargs["_provider_client_factory"]
+        for arm, count in (("baseline", 2), ("memory", 6)):
+            client = factory(arm=arm)
+            for _ in range(count):
+                client.messages.create(**dict(_request(), max_tokens=8))
+        with pytest.raises(ProviderBudgetError, match="output token"):
+            factory(arm="memory").messages.create(
+                **dict(_request(), max_tokens=1))
+        return {"complete": True}
+
+    import current_engine_memory_replay as replay
+    monkeypatch.setattr(replay, "run_offline_replay", fake_replay)
+    result = real_provider.run_real_grok_comparison(
+        {"days": [{"sources": [{
+            "gmail_id": "id", "body": "body", "subject": "subject",
+            "sender": "sender",
+        }]}]},
+        task_root=Path(tempfile.gettempdir()) /
+        f"dailynest-asymmetric-map-{uuid.uuid4().hex}",
+        transport=transport, limits=base_limits,
+        arm_output_tokens_total_by_arm=mapping)
+
+    assert len(attempts) == 8
+    assert result["provider"]["arms"]["baseline"][
+        "configured_ceilings"]["max_output_tokens_total"] == 16
+    assert result["provider"]["arms"]["memory"][
+        "configured_ceilings"]["max_output_tokens_total"] == 48
+    assert result["provider"]["aggregate"][
+        "configured_ceilings"]["max_output_tokens_total"] == 64
+    assert result["provider"]["incomplete_reasons"] == ["output_token_budget"]
+
+
+@pytest.mark.parametrize("mapping", [
+    {},
+    {"baseline": 16},
+    {"baseline": True, "memory": 48},
+    {"baseline": 0, "memory": 64},
+    {"baseline": -1, "memory": 65},
+    {"baseline": 1.5, "memory": 63},
+    {"baseline": 16, "memory": 48, "extra": 1},
+    {"baseline": 32768, "memory": 32769},
+])
+def test_invalid_arm_output_mapping_is_rejected_before_relay(monkeypatch, mapping):
+    limits = GrokProviderLimits()
+    started = []
+    monkeypatch.setattr(
+        real_provider, "start_grok_relay",
+        lambda **_kwargs: started.append(True) or pytest.fail("relay started"))
+    with pytest.raises(ValueError, match="arm output"):
+        real_provider.run_real_grok_comparison(
+            {"days": [{"sources": [{
+                "gmail_id": "id", "body": "body", "subject": "subject",
+                "sender": "sender",
+            }]}]},
+            task_root=Path(tempfile.gettempdir()) / "dailynest-invalid-map-test",
+            limits=limits,
+            arm_output_tokens_total_by_arm=mapping,
+        )
+    assert started == []
 
 
 def test_comparison_memory_budget_does_not_change_baseline_accounting():
