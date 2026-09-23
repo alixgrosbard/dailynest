@@ -2147,8 +2147,15 @@ def _bind_typed_memory_rows(parsed, snapshot):
                 authoritative = {
                     field: fact.get(field)
                     for field in ('title', 'child', 'date', 'time')}
-                authoritative['end_time'] = (
-                    fact.get('end_time') or fields.get('end_time'))
+                # A stripped/all-day stored date intentionally carries no
+                # usable clock, even if legacy raw fields still exist.
+                if fact.get('date_stripped'):
+                    authoritative['time'] = None
+                    authoritative['end_time'] = None
+                else:
+                    authoritative['end_time'] = (
+                        fact['end_time'] if 'end_time' in fact
+                        else fields.get('end_time'))
                 for field, value in authoritative.items():
                     if value not in (None, ''):
                         row[field] = value

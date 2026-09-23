@@ -786,7 +786,10 @@ def test_typed_memory_rebind_does_not_invent_missing_event_range():
         'memory_ref': 'mem-undated-event', 'kind': 'event',
         'item_id': 'undated-event', 'revision': 1,
         'title': 'Unscheduled meeting', 'date': None, 'time': None,
-        'date_stripped': True, 'child': 'Maya', 'fields': {}, 'source': {},
+        'date_stripped': True, 'child': 'Maya',
+        'fields': {'start_time': '2026-12-19 18:00',
+                   'end_time': '2026-12-19T20:00:00'},
+        'source': {},
     }
     parsed = {'events': [{
         'title': 'Unscheduled meeting', 'date': '2026-12-19',
@@ -799,6 +802,109 @@ def test_typed_memory_rebind_does_not_invent_missing_event_range():
 
     assert all(field not in parsed['events'][0]
                for field in ('date', 'time', 'end_time'))
+
+
+def test_typed_memory_rebind_honors_explicit_null_stored_end_time():
+    """An explicit stored null must not fall back to a legacy raw range."""
+    import oneshot_digest
+
+    fact = {
+        'memory_ref': 'mem-null-end', 'kind': 'event',
+        'item_id': 'null-end', 'revision': 1,
+        'title': 'Morning meeting', 'date': '2026-12-20', 'time': '09:00',
+        'end_time': None, 'child': 'Maya',
+        'fields': {'end_time': '2026-12-20T11:00:00'}, 'source': {},
+    }
+    parsed = {'events': [{
+        'title': 'Morning meeting', 'date': '2026-12-20',
+        'time': '09:00', 'end_time': '2026-12-20T12:00:00',
+        'source_kind': 'memory', '_memory_ref': 'mem-null-end',
+        '_state_item_id': 'null-end', '_memory_revision': 1,
+    }], 'action_items': []}
+
+    oneshot_digest._bind_typed_memory_rows(parsed, {'facts': [fact]})
+
+    assert 'end_time' not in parsed['events'][0]
+
+
+def test_brief_gathered_memory_pages_bind_once_without_correction_or_duplicate(
+        monkeypatch):
+    """Full page union binds one stored item without an email correction call."""
+    import oneshot_digest
+    from unittest.mock import MagicMock
+
+    action = {
+        'memory_ref': 'mem-page-action', 'kind': 'action',
+        'item_id': 'page-action', 'revision': 4,
+        'title': 'RSVP for the meeting', 'date': None, 'child': 'Family',
+        'fields': {'description': 'Stored instruction'},
+        'source': {'source_id': 'mail-page',
+                   'source_mailbox_user_id': 'mailbox-a',
+                   'stored_receipt': {
+                       'kind': 'action', 'item_id': 'page-action',
+                       'task': 'RSVP for the meeting', 'deadline': '',
+                       'description': 'Stored instruction',
+                       'source_kind': 'email', 'source_ref': 'gmail-page',
+                       'source_quote': 'Please RSVP for the meeting.',
+                       'source_evidence': {},
+                       'source_email_id': 'mail-page',
+                       'source_mailbox_user_id': 'mailbox-a',
+                   }},
+    }
+    facts = [action]
+    for index in range(24):
+        facts.append({
+            'memory_ref': f'mem-page-{index}', 'kind': 'context',
+            'item_id': f'context-{index}', 'revision': 1,
+            'title': f'Context {index}', 'date': None, 'child': 'Family',
+            'fields': {'description': f'Context detail {index}'},
+            'source': {},
+        })
+    snapshot = {
+        'schema_version': 1, 'owner_id': 'u1', 'as_of': '2026-09-17',
+        'facts': facts,
+        'manifest': {'supplied_refs': [fact['memory_ref'] for fact in facts],
+                     'eligible_refs': [fact['memory_ref'] for fact in facts]},
+    }
+    provider_calls = []
+    response = MagicMock()
+
+    def fake_create(*_args, **_kwargs):
+        provider_calls.append(True)
+        return response
+
+    def fake_extract(_client, _model, _prompt, _resp, _user_id, _caller):
+        deadline = '2026-09-22' if len(provider_calls) == 1 else '2026-09-26'
+        return ({
+            'summary': '', 'events': [], 'action_items': [{
+                'task': 'RSVP for the meeting', 'deadline': deadline,
+                'child': 'Jack', 'source_kind': 'memory',
+                'memory_ref': 'mem-page-action', 'memory_revision': 4,
+                'item_id': 'page-action',
+            }],
+            'memory_decisions': {
+                'reviewed_refs': [fact['memory_ref'] for fact in facts],
+                'mutations': [],
+            },
+        }, _resp)
+
+    monkeypatch.setattr(oneshot_digest, '_messages_create', fake_create)
+    monkeypatch.setattr(oneshot_digest, '_extract_json_or_nudge', fake_extract)
+    monkeypatch.setattr(oneshot_digest, '_brief_chunk_workers', lambda: 1)
+
+    result = oneshot_digest._brief_gathered(
+        {'email': 'parent@example.com', 'timezone': 'America/New_York'},
+        [{'name': 'Casey'}], [], '2026-09-17', object(), 'model', 'u1',
+        one_brain=True, memory_snapshot=snapshot)
+
+    actions = result['action_items']
+    assert len(provider_calls) == 2
+    assert len(actions) == 1
+    assert actions[0]['_state_item_id'] == 'page-action'
+    assert actions[0]['child'] == 'Family'
+    assert 'deadline' not in actions[0]
+    assert actions[0]['_memory_source_receipt']['source_quote'] == (
+        'Please RSVP for the meeting.')
 
 
 def test_persistence_verifier_rejects_missing_returned_id_even_with_same_title(
