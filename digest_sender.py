@@ -26404,6 +26404,14 @@ class DigestSender:
                 _end_day, _end_clock = normalize_event_date_time(
                     _end_value, '')
                 if _end_clock:
+                    # Some upstream rows already carry a formatted range in
+                    # ``time``. When a structured end_time is also present,
+                    # keep only the authoritative start side before adding
+                    # the structured end, avoiding a doubled or stale range.
+                    if re.search(r'\s+to\s+', display_time, flags=re.I):
+                        display_time = re.split(
+                            r'\s+to\s+', display_time, maxsplit=1,
+                            flags=re.I)[0].strip()
                     display_end_time = _end_clock
                     if _end_day != display_date:
                         display_end_time = f'{_end_day} {display_end_time}'
