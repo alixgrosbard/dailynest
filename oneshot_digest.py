@@ -2545,8 +2545,10 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     memory_source_completeness_rule = '''\nMEMORY SOURCE COMPLETENESS: preserve every source-backed kid logistics fact,
    including specific photo requests, routing, recurring pickup, daily gear,
    intake, childcare, forms, portal follow-up, and inspection or access
-   instructions. Skip only unrelated optional offers, adult-only content, and
-   gallery-only links. Optional or background source-backed facts still belong
+   instructions. Skip only notices unrelated to household or kids' coordination
+   and without useful context; this can include irrelevant optional offers,
+   adult-only content, and gallery-only links. Optional or background
+   source-backed facts still belong
    in memory when useful, including household or school coordination contacts,
    access instructions and completed setup, and role-scoped background. For
    each current email, account for each distinct
@@ -2557,8 +2559,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    together in the retained context. Classify only truly unrelated notices as
    ignored; an optional or role-scoped notice with useful source-backed
    background is retained as context, not discarded. For retained material,
-   emit a
-   concise source-bound event, action, or context proposal rather than only
+   emit a concise source-bound event, action, or context proposal rather than only
    today's display rows. Never replace a source fact with a subject-search
    fallback or a guessed detail. `source_evidence.identity` must be a
    distinctive exact source excerpt, not a short event or task label; when

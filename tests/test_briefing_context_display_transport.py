@@ -101,7 +101,8 @@ def test_memory_prompt_keeps_useful_optional_background_without_promoting_it():
         _user(), [], [], "2026-09-15", one_brain_override=True,
         memory_snapshot=_snapshot(empty=True))
 
-    assert "Optional or background source-backed facts still belong" in prompt
+    assert "Optional or background" in prompt
+    assert "source-backed facts still belong" in prompt
     assert "household or school coordination contacts" in prompt
     assert "access instructions and completed setup" in prompt
     assert "role-scoped background" in prompt
@@ -111,8 +112,10 @@ def test_memory_prompt_keeps_useful_optional_background_without_promoting_it():
     assert "program." in prompt
     assert "Preserve each" in prompt
     assert "condition, exception, routing contact" in prompt
-    assert "Classify optional\nor unrelated notices explicitly as ignored" not in prompt
+    normalized = " ".join(prompt.split())
+    assert "Classify optional or unrelated notices explicitly as ignored" not in normalized
     assert "optional or role-scoped notice with useful source-backed" in prompt
+    assert "Skip only notices unrelated to household or kids' coordination" in prompt
 
 
 def test_memory_prompt_requires_distinctive_source_evidence_identity():
