@@ -285,6 +285,22 @@ def test_email_11_after_twelve_hours(db, flag_on):
     assert rec.subjects.count('Still want to try DailyNest?') == 1
 
 
+def test_non_gmail_waitlist_never_gets_signup_reminders(db, flag_on):
+    rec = Recorder()
+    now = datetime(2026, 9, 23, 14, 0, 0)
+    email = 'outlook-parent@example.com'
+    uid = db.create_user(email, f'pending:{email}', 'Jess')
+    _age(db, db.get_user(uid), created=now - timedelta(days=7))
+    db.add_to_waitlist(email, source='provider_notify')
+
+    result = lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert result == {}
+    assert rec.calls == []
+    assert db.get_lifecycle_send(
+        uid, 'signup', 'signup_10', lifecycle.SIGNUP_EPISODE) is None
+
+
 def test_email_12_needs_gmail_and_unfinished_onboarding(db, flag_on):
     rec = Recorder()
     now = datetime(2026, 8, 13, 15, 0, 0)
