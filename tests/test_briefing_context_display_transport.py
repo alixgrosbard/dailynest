@@ -85,6 +85,16 @@ def test_memory_prompt_advertises_optional_display_requests_but_no_memory_bytes_
     assert "_memory_context_display_requests" not in without_memory
 
 
+def test_memory_prompt_separates_background_capture_from_daily_row_filtering():
+    prompt = od.build_oneshot_prompt(
+        _user(), [], [], "2026-09-15", one_brain_override=True,
+        memory_snapshot=_snapshot(empty=True))
+
+    assert "MEMORY CAPTURE IS SEPARATE FROM DAILY ROW EDITING" in prompt
+    assert "scope, conditions, exceptions, access instructions, and completed" in prompt
+    assert "need not become an event, action, or display row" in prompt
+
+
 def test_brief_daily_normalizes_exclusive_existing_and_new_targets_with_server_scope():
     payload = {
         "summary": "ok", "events": [], "action_items": [],

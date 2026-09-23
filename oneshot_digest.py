@@ -1754,6 +1754,12 @@ def _typed_memory_block(snapshot):
         'Context type is classification metadata, not a factual quote. Omit '
         'optional generated labels or inferred child, school, or program fields '
         'when the source wording cannot support them; never invent a quote.')
+    contract += (
+        ' MEMORY CAPTURE IS SEPARATE FROM DAILY ROW EDITING. Daily-row '
+        'exclusions do not remove source-backed background context. Retain '
+        'scope, conditions, exceptions, access instructions, and completed '
+        'background when the source supports them. Such context need not '
+        'become an event, action, or display row.')
     schema = ('\nMEMORY DECISIONS JSON: {"reviewed_refs": ["exact memory_ref"], '
               '"mutations": [{"memory_ref": "exact memory_ref", '
               '"revision": int, "action": "keep|update", '
