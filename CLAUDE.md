@@ -110,7 +110,7 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `briefing_generator.py` | **Chief of Staff briefing engine.** See `CHIEF_OF_STAFF.md`. |
 | `cron_briefing.py` | Render cron entry point for the briefing. |
 | `notion_api.py` | **Notion API wrapper** for the Chief of Staff content pipeline. NOT named `notion_client.py` because that would collide with the `notion-client` package. |
-| `board_sweep.py` | **After a deploy, makes the boards say what is live.** Flips Cursor Tasks cards from `Merged — waiting to ship` to `On the site` and Production Log rows from `Verifying` to `Verified`, matching cards by the PR number in their link and rows by the SHAs in their commit field. Leaves anything it cannot prove alone and reports it. Ticks every 20 min inside the web service; does nothing until `RENDER_GIT_COMMIT` changes. |
+| `board_sweep.py` | **After a deploy, makes the boards say what is live.** Flips Cursor Tasks cards from `Merged` to `Live` and Production Log rows from `Verifying` to `Verified`, matching cards by the PR number in their link and rows by the SHAs in their commit field. Leaves anything it cannot prove alone and reports it. Ticks every 20 min inside the web service; does nothing until `RENDER_GIT_COMMIT` changes. |
 | `production_log_audit.py` | Names days that shipped work with **no** Production Log row at all. Measured against the deployed commit, per the live-only rule. Never writes a row itself. |
 | `blog_drafter.py` | Production drafter (Luckie voice + strategy). Also the Sunday cron façade (`run_blog_cron`) and the dashboard pipeline summary. |
 | `content_engine.py` | Weekly growth picker + Alix's drag board. Picks the smartest parent moment this week (or the card she dragged to Draft this), writes a fresh draft, and includes an Instagram carousel. Dedups against live posts, not the unpublished pile. |
@@ -635,7 +635,7 @@ first.
 
 **STANDING RULE (founder, 2026-07-28; Cursor Tasks added 2026-08-18 after a session shipped a fix and did not write the boards until asked). Three Notion databases, every session, without being asked:**
 
-1. **Cursor Tasks — always update it while you work.** This is Alix's live "where is every piece of work right now" board. Add or update a row when you start, when a PR exists, and when it merges. **You do not have to wait for the deploy** — the board sweep flips the card to `On the site` once the deployed commit carries it. Do not wait for her to ask.
+1. **Cursor Tasks — always update it while you work.** This is Alix's live "where is every piece of work right now" board. Add or update a row when you start, when a PR exists, and when it merges. **You do not have to wait for the deploy** — the board sweep flips the card to `Live` once the deployed commit carries it. Do not wait for her to ask.
 2. **Production Log — write the row the day the change goes LIVE.** Every change a customer can see gets a row, and nothing that a customer cannot see gets one. Not batched to end-of-session; write the row the day it lands on the site. You do not have to sit and wait for the deploy — the board sweep flips the boards for you once the deployed commit carries your work (see **The boards sweep themselves** below).
 3. **Roadmap — always update it too.** Check `Done` on anything from the Roadmap you complete, and ADD a row for any to-do we name but don't get to immediately, so nothing lives only in Alix's head or in a session transcript.
 
@@ -650,13 +650,13 @@ Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f
 **When to write / flip:**
 - Start of work → create the card *before* code if none exists. Column `In progress`, Status `In progress`, **`Who's on it` = the tool this session runs in** (founder 2026-09-09: she runs Cursor, Codex, and two Claude accounts in parallel and cannot tell her sessions apart without it), PR in `Link` once it exists. Name it in words Alix would say.
 - Stopping with the card unfinished → `Who's on it` = `Nobody right now`, and the exact next step written on the card so any session in any tool can pick it up. Do not claim a card another tool holds without her say-so.
-- Merged to `main`, not on the site yet (auto-deploy is off) → Column `Done`, Status `Done`, `Where it is` = `Merged — waiting to ship`, and the **PR URL in `Link`** (that link is how the sweep finds your commit later — a card with no PR link is one the machine has to leave alone). **Your job on the card ends at merge** (founder 2026-09-06: sessions get archived, so a card can never depend on its session still being alive to watch for the deploy). No Production Log row yet — the work is not live.
-- Live on dailynest.io → `Where it is` = `On the site`, and the Production Log row gets written. **Nobody sweeps this by hand any more** — see below.
+- Merged to `main`, not on the site yet (auto-deploy is off) → Column `Done`, Status `Done`, `Where it is` = `Merged`, and the **PR URL in `Link`** (that link is how the sweep finds your commit later — a card with no PR link is one the machine has to leave alone). **Your job on the card ends at merge** (founder 2026-09-06: sessions get archived, so a card can never depend on its session still being alive to watch for the deploy). No Production Log row yet — the work is not live.
+- Live on dailynest.io → `Where it is` = `Live`, and the Production Log row gets written. **Nobody sweeps this by hand any more** — see below.
 
 ### The boards sweep themselves (2026-09-21)
 
 After a deploy, a job on the web service flips every Cursor Tasks card
-from `Merged — waiting to ship` to `On the site`, and every Production Log
+from `Merged` to `Live`, and every Production Log
 row from `Verifying` to `Verified`, once the deployed commit proves the
 work is on the site. It ticks every 20 minutes and costs nothing until
 `RENDER_GIT_COMMIT` changes, which is exactly "a deploy happened."
@@ -672,6 +672,32 @@ Read it or run it by hand at `/admin/board-sweep?key=$ADMIN_KEY` (dry by
 default; `&execute=1` writes, `&force=1` re-runs a deploy it already
 swept). Kill switch `BOARD_SWEEP_ENABLED`, unset = ON. Module
 `board_sweep.py`, tests `tests/test_board_sweep.py`.
+
+**It never actually moved anything until 2026-09-23, and nobody knew.**
+Render deploys a ONE-COMMIT checkout; `fetch --unshallow` there does nothing
+and reports no error, so every sweep since the feature shipped logged
+`history: 1 -> 1 commits, shallow=True` and then `moved 0, left 341 alone`,
+forever. A second, independent failure hid behind it: the Cursor Tasks
+database is not shared with the Notion integration, so that half returned
+`Could not find database with ID`, the pass recorded no marker, and it
+retried every twenty minutes for a month while both boards were kept true
+by hand. Two fixes and one rule: **(1)** when git cannot answer, GitHub is
+asked (`board_sweep_github.py`, the token the blog publisher already uses) —
+is this commit in the deployed one, and which commit did PR N land as. Git
+is asked FIRST and always wins; a GitHub failure, a rate limit or a missing
+token is `unknown`, never `not live`, so the worst case is the row is left
+exactly as it was. The revert guard reads commit bodies, which a one-commit
+checkout has none of, so it reads the deploy's recent landings from GitHub
+too — a guard that cannot fire while flips are happening is worse than no
+guard, because the report still reads as though it ran. Bounded: 60 API
+calls per sweep, 12s each, answers cached for the process. **(2)** a sweep
+that cannot finish for six hours EMAILS the founder once (then at most
+daily) naming what to click, because a retry loop that never speaks is
+indistinguishable from a job that works — that is how this hid. **The
+Cursor Tasks half still needs one human action:** open that board in
+Notion, ... menu, Connections, add the DailyNest integration. Until then
+the sweep does the Production Log and reports the other as unreachable.
+See `tests/test_board_sweep_shallow.py`.
 
 **What it still cannot do for you:** write the row. `/admin/production-log-audit`
 names days that shipped work with no row at all — measured against the
@@ -703,7 +729,7 @@ that says so.
 **Two tests before you write a row.**
 1. **Can a customer see it, or is it closed out?** If it is merged and
    waiting for a deploy: no row yet. It lives on its Cursor Tasks card at
-   `Merged — waiting to ship`, and the board sweep writes nothing on your
+   `Merged`, and the board sweep writes nothing on your
    behalf — come back and write the row when it is live, or let the
    `/admin/production-log-audit` card catch it for you.
 2. **Is there anything left to do?** If yes, it is a Roadmap row (and a
@@ -727,7 +753,7 @@ If a change is live and finished, it belongs here.
 - Whitespace / formatting / rename-only changes
 - A feature-branch draft that has **not** merged and is **not** live
 - **Anything merged but not yet on the site.** Cursor Tasks, at
-  `Merged — waiting to ship`. This is the 2026-09-20 rule change, and it
+  `Merged`. This is the 2026-09-20 rule change, and it
   is the single most common way this board ends up listing work no
   customer can see.
 - **A bug you found and did not fix.** Roadmap, with a priority. The
