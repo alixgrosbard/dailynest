@@ -125,8 +125,8 @@ def test_memory_event_end_time_survives_real_day_two_memory_rebind(
     user_id = temp_db.create_user('parent@example.com', 'synthetic-parent')
     day_one = {
         'events': [{
-            'title': 'Synthetic remembered event', 'date': '2026-12-18',
-            'time': '6:00 PM', 'end_time': '2026-12-18T20:00:00',
+            'title': 'Synthetic remembered event', 'date': '2026-12-20',
+            'time': '6:00 PM', 'end_time': '2026-12-20T20:00:00',
             'child': 'Unknown', 'location': 'Synthetic School',
             'description': 'Remembered schedule', 'source_kind': 'memory',
         }],
@@ -135,11 +135,11 @@ def test_memory_event_end_time_survives_real_day_two_memory_rebind(
     persisted = od.persist_one_brain_letter(
         temp_db, user_id, day_one, 'https://dailynest.io')
     stored = persisted['events'][0]
-    assert stored['end_time'] == '2026-12-18T20:00:00'
+    assert stored['end_time'] == '2026-12-20T20:00:00'
 
     with temp_db._connection() as conn:
         snapshot = briefing_memory.read_memory_snapshot(
-            conn, user_id, '2026-12-18')
+            conn, user_id, '2026-12-19')
     fact = next(f for f in snapshot['facts']
                 if f.get('item_id') == stored['event_id'])
     day_two = od._normalize_parsed({
@@ -152,13 +152,13 @@ def test_memory_event_end_time_survives_real_day_two_memory_rebind(
         'action_items': [],
     }, [{'name': 'Casey'}], one_brain=True)
     od._bind_typed_memory_rows(day_two, snapshot)
-    assert day_two['events'][0]['end_time'] == '2026-12-18T20:00:00'
+    assert day_two['events'][0]['end_time'] == '2026-12-20T20:00:00'
 
     rebound = od.persist_one_brain_letter(
         temp_db, user_id, day_two, 'https://dailynest.io')
-    assert rebound['events'][0]['end_time'] == '2026-12-18T20:00:00'
+    assert rebound['events'][0]['end_time'] == '2026-12-20T20:00:00'
     assert temp_db.get_pending_event(stored['event_id'])['end_time'] == (
-        '2026-12-18T20:00:00')
+        '2026-12-20T20:00:00')
     visible = BeautifulSoup(
         od.render_oneshot_artifact(temp_db, user_id, rebound)['html'],
         'html.parser').get_text(' ', strip=True)
