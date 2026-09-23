@@ -101,13 +101,13 @@ def test_replay_proof_restoration_matches_normal_source_quote_formatting(
 def test_replay_proof_restoration_rejects_tampered_source_metadata(patch):
     source = _source(
         "synthetic-mail",
-        "Synthetic event: Sunday at the main door on 2026-09-15.",
+        "Synthetic event: Tuesday at the main door on 2026-09-15.",
     )
     registry = build_registry([source], "synthetic@example.com",
                               mailbox_user_id="mailbox-a")
     row = _proof_row(
         source, registry.entries[0].source_ref,
-        quote="Synthetic event: Sunday at the main door.")
+        quote="Synthetic event: Tuesday at the main door.")
     baseline = {"events": [row.copy()], "action_items": []}
     _restore_replay_source_proofs(
         baseline, [source], account_scope="synthetic@example.com",
