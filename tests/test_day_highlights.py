@@ -85,8 +85,8 @@ def test_gate_requires_flag_and_pilot_account_on_sunday_too(monkeypatch):
 
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
     assert dh.enabled_for(FOUNDER, FRIDAY) is True
-    assert dh.enabled_for(f'  {BECKY.upper()}  ', FRIDAY) is True
-    assert dh.enabled_for(JORDAN.upper(), FRIDAY) is True
+    assert dh.enabled_for(f'  {BECKY.upper()}  ', FRIDAY) is False
+    assert dh.enabled_for(JORDAN.upper(), FRIDAY) is False
     assert dh.enabled_for('other@example.com', FRIDAY) is False
     assert dh.enabled_for(FOUNDER, SUNDAY) is True
 
@@ -491,7 +491,7 @@ def test_live_oneshot_renderer_keeps_valid_timed_event_highlight(monkeypatch):
     email = {'gmail_id': 'play', 'source_mailbox_user_id': 'box-a',
              'subject': 'Friday plans',
              'body': 'Friday Play Club 3:30 PM at Central Park.'}
-    registry = build_registry([email], BECKY, 'box-a')
+    registry = build_registry([email], FOUNDER, 'box-a')
     row = {
         'title': 'Friday Play Club', 'date': '2026-09-18', 'time': '3:30 PM',
         'child': 'Alex', 'location': 'Central Park',
@@ -510,7 +510,7 @@ def test_live_oneshot_renderer_keeps_valid_timed_event_highlight(monkeypatch):
     folder = tempfile.mkdtemp()
     try:
         db = Database(db_path=os.path.join(folder, 'render.db'))
-        user_id = db.create_user(BECKY, 'g-becky', 'Becky')
+        user_id = db.create_user(FOUNDER, 'g-founder', 'Founder')
         assert db.update_user(user_id, digest_time='12:00')
         html, text, _subject = oneshot_digest.render_oneshot_html(
             db, user_id, parsed, now=datetime(2026, 9, 18, 12, 0))
@@ -539,7 +539,7 @@ def test_live_renderer_keeps_legacy_date_only_signature_after_finalize(monkeypat
     folder = tempfile.mkdtemp()
     try:
         db = Database(db_path=os.path.join(folder, 'render.db'))
-        user_id = db.create_user(BECKY, 'g-becky', 'Becky')
+        user_id = db.create_user(FOUNDER, 'g-founder', 'Founder')
         assert db.update_user(user_id, digest_time='12:00')
         html, _text, _subject = oneshot_digest.render_oneshot_html(
             db, user_id, parsed, now=datetime(2026, 9, 18, 12, 0))
