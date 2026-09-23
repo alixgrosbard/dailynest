@@ -634,6 +634,35 @@ def test_compact_one_brain_row_formats_iso_end_time_as_clock():
     assert "2026-10-04T15:00:00-04:00" not in rendered
 
 
+def test_compact_one_brain_row_keeps_plain_clock_end_time():
+    from digest_sender import DigestSender
+
+    sender = DigestSender(None, "https://dailynest.io", None)
+    rendered = sender._v2_one_brain_row_compact({
+        "title": "Community picnic",
+        "date": "2026-10-04",
+        "time": "11:00 AM",
+        "end_time": "3:00 PM",
+    }, "event")
+
+    assert "11:00 AM to 3:00 PM" in rendered
+
+
+def test_compact_one_brain_row_formats_cross_day_iso_end_time():
+    from digest_sender import DigestSender
+
+    sender = DigestSender(None, "https://dailynest.io", None)
+    rendered = sender._v2_one_brain_row_compact({
+        "title": "Overnight trip",
+        "date": "2026-10-04",
+        "time": "11:00 PM",
+        "end_time": "2026-10-05T01:30:00-04:00",
+    }, "event")
+
+    assert "11:00 PM to 2026-10-05 1:30 AM" in rendered
+    assert "2026-10-05T01:30:00-04:00" not in rendered
+
+
 def test_one_brain_never_fabricates_correction_for_unbound_or_preview_row(tmp_path,
                                                                           monkeypatch):
     import uuid
