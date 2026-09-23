@@ -7464,7 +7464,7 @@ class PostgresDatabase:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute("""
-                    SELECT id, email, display_name FROM users
+                    SELECT id, email, display_name, timezone, google_id FROM users
                     WHERE is_active = 1
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
@@ -7609,6 +7609,20 @@ class PostgresDatabase:
             except psycopg2.IntegrityError:
                 conn.rollback()
                 return False
+
+    def is_provider_notify_waitlisted(self, email: str) -> bool:
+        """True when this address asked to wait for non-Gmail support."""
+        if not (email or '').strip():
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM waitlist "
+                "WHERE LOWER(email) = LOWER(%s) AND source = 'provider_notify' "
+                "LIMIT 1",
+                (email.strip(),),
+            )
+            return cursor.fetchone() is not None
 
     def get_waitlist_count(self) -> int:
         """Get the total number of people on the waitlist."""

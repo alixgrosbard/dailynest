@@ -717,6 +717,14 @@ def process_reauth_rescue(db: Database = None, now_utc: datetime = None):
                   f"REAUTH_RESCUE_ACCOUNTS; skipped")
             continue
         try:
+            from lifecycle import _non_gmail_waitlist_opt_out
+            if _non_gmail_waitlist_opt_out(db, u):
+                continue
+        except Exception as e:
+            print(f"[ReauthRescue] provider waitlist check failed for "
+                  f"{u.get('email')}: {e}")
+            continue
+        try:
             from lifecycle import _is_morning_send_hour
             if not _is_morning_send_hour(u.get('timezone'), now_utc):
                 continue

@@ -20245,6 +20245,13 @@ def admin_preview_reauth():
     from email_service import send_reauth_reconnect_email
     db = Database()
     user = db.get_user_by_email(to)
+    if user:
+        from lifecycle import _non_gmail_waitlist_opt_out
+        if _non_gmail_waitlist_opt_out(db, user):
+            return {
+                'error': 'non_gmail_waitlist',
+                'message': 'This address chose the non-Gmail waitlist.',
+            }, 409
     # 2026-08-03: a preview was pointed at a REAL customer's address during
     # debugging, adding a duplicate reconnect email to his inbox. Preview is
     # for QA-ing the template, not for messaging customers: refuse any address
@@ -24483,6 +24490,13 @@ def admin_send_reconnect():
     user = db.get_user_by_email(email_target)
     if not user:
         return {'error': f"no user found for {email_target}"}, 404
+
+    from lifecycle import _non_gmail_waitlist_opt_out
+    if _non_gmail_waitlist_opt_out(db, user):
+        return {
+            'error': 'non_gmail_waitlist',
+            'message': 'This address chose the non-Gmail waitlist.',
+        }, 409
 
     from email_service import send_reauth_reconnect_email
     send_reauth_reconnect_email(
