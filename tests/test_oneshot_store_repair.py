@@ -737,6 +737,16 @@ def test_action_deadline_ignores_related_event_weekday_in_description():
     assert oneshot_digest.weekday_mismatch_findings(parsed) == []
 
 
+def test_source_group_action_schema_preserves_related_event_fields():
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'id': 'u1', 'email': 'parent@example.com'}, [], [], '2026-09-15',
+        one_brain_override=True,
+        memory_snapshot={'manifest': {}, 'facts': []})
+
+    assert '"related_event_title": "exact event title or' in prompt
+    assert '"related_event_date": "YYYY-MM-DD or null"' in prompt
+
+
 def test_action_deadline_still_rejects_true_weekday_contradiction():
     parsed = {
         'events': [],

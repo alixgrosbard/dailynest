@@ -2467,6 +2467,10 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         '"time": "exact words OR {source_ref, quote} companion evidence"}'
         if one_brain and controls_v2 else '')
     if one_brain and controls_v2:
+        grouped_action_relationship_schema = (
+            '       "related_event_title": "exact event title or \'\'",\n'
+            '       "related_event_date": "YYYY-MM-DD or null",\n'
+            if memory_snapshot is not None else '')
         schema_rest += ''',
   "source_groups": [
     {"source_ref": "exact SOURCE ref",
@@ -2477,7 +2481,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
          "time": "exact words or companion {source_ref, quote}"}{day_highlight_fields}}],
      "action_items": [{"task": str, "deadline": "YYYY-MM-DD or null",
        "child": str, "urgency": "low|medium|high", "description": str,
-       "source_evidence": {"identity": "exact identifying source words",
+{grouped_action_relationship_schema}       "source_evidence": {"identity": "exact identifying source words",
          "date": "exact words or companion {source_ref, quote}", "time": ""}{day_highlight_fields}}]}
   ]'''
     source_identity_rule = (
@@ -2506,6 +2510,9 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         if memory_snapshot is not None else '')
     schema_rest = schema_rest.replace('{day_highlight_fields}',
                                       day_highlight_fields)
+    schema_rest = schema_rest.replace(
+        '{grouped_action_relationship_schema}',
+        grouped_action_relationship_schema if one_brain and controls_v2 else '')
 
     try:
         from classroom_opening import enabled as _classroom_opening_enabled
