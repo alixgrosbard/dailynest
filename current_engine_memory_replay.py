@@ -659,10 +659,13 @@ def _published_preset_calendar_row(row):
             not all(isinstance(child, str) and child.strip() for child in children)):
         return False
     expected_child = children[0].strip() if len(children) == 1 else "Family"
+    allowed_children = {expected_child}
+    if len(children) > 1:
+        allowed_children.add(",".join(child.strip() for child in children))
     if (str(row.get("description") or "").strip() !=
             "Published school calendar" or
             not str(row.get("location") or "").strip() or
-            str(row.get("child") or "").strip() != expected_child or
+            str(row.get("child") or "").strip() not in allowed_children or
             str(row.get("time") or "").strip()):
         return False
     try:
@@ -721,8 +724,10 @@ def _source_coverage(parsed, sources, trusted_receipts=None):
             calendar_provenance or
             verified_source_update(row) is not None or
             receipt_match)
+        email_provenance = (
+            proof_kind.casefold() == "email" and authoritative_proof)
         if (row.get("_school_calendar") is True and
-                not calendar_provenance):
+                not calendar_provenance and not email_provenance):
             missing.append({"kind": kind, "source_id": source_id,
                             "reason": "invalid_school_calendar_provenance"})
         elif calendar_provenance:

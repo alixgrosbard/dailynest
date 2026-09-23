@@ -15,7 +15,7 @@ from current_engine_memory_replay import (
     run_offline_replay,
 )
 from database import Database
-from oneshot_digest import _persisted_writer_row_if_exact
+from oneshot_digest import _SOURCE_QUOTE_PROOF, _persisted_writer_row_if_exact
 
 
 def _source(message_id="mail-1", body="Maya soccer practice is Tuesday at 4 PM."):
@@ -820,6 +820,84 @@ def test_published_preset_calendar_row_is_authoritative_without_gmail_source():
         "status": "complete", "missing": [], "unmeasured": [],
         "row_count": 3,
     }
+
+
+def test_published_preset_calendar_row_accepts_generated_multi_child_label():
+    import school_calendar
+
+    parsed = school_calendar.merge_published_school_days(
+        {"events": [], "action_items": []},
+        [{"name": "Jack", "school": "ECFS"},
+         {"name": "Lucie", "school": "ECFS"}], "2026-08-23")
+    row = next(event for event in parsed["events"]
+               if "Yom Kippur" in event["title"])
+    # This is the actual multi-child shape emitted by the replay artifact.
+    row["child"] = "Jack,Lucie"
+
+    coverage = _source_coverage(parsed, [])
+
+    assert coverage["status"] == "complete"
+    assert coverage["missing"] == []
+
+
+def test_email_proven_school_calendar_closure_keeps_source_coverage_complete():
+    source = _source(body="Yom Kippur; school closed Monday 9/21.")
+    row = {
+        "title": "ECFS: Yom Kippur (school closed)",
+        "date": "2026-09-21",
+        "time": "",
+        "child": "Jack,Lucie",
+        "description": "No school; all-school closure.",
+        "source": "school_calendar",
+        "_school_calendar": True,
+        "_school_calendar_kind": "no_school",
+        "_school_calendar_key": "ethical-culture-fieldston",
+        "_school_calendar_children": ["Jack", "Lucie"],
+        "source_kind": "email",
+        "source_ref": "email-ref",
+        "gmail_id": "mail-1",
+        "source_email_id": "mail-1",
+        "source_subject": source["subject"],
+        "source_sender": "School Office",
+        "source_mailbox_user_id": "mailbox-a",
+        "source_quote": "school closed Monday 9/21",
+        "_source_binding_ref": "email-ref",
+        "_source_quote_proof": _SOURCE_QUOTE_PROOF,
+        "_source_quote_proof_source": (
+            "mail-1", source["subject"], "School Office", "mailbox-a"),
+    }
+
+    coverage = _source_coverage(
+        {"events": [row], "action_items": []}, [source])
+
+    assert coverage == {
+        "status": "complete", "missing": [], "unmeasured": [],
+        "row_count": 1,
+    }
+
+
+def test_school_calendar_marker_without_preset_or_email_proof_stays_invalid():
+    row = {
+        "title": "Invented school closure",
+        "date": "2026-09-21",
+        "time": "",
+        "child": "Jack,Lucie",
+        "description": "No school; all-school closure.",
+        "source": "school_calendar",
+        "_school_calendar": True,
+        "_school_calendar_kind": "no_school",
+        "_school_calendar_key": "ethical-culture-fieldston",
+        "_school_calendar_children": ["Jack", "Lucie"],
+    }
+
+    coverage = _source_coverage(
+        {"events": [row], "action_items": []}, [])
+
+    assert coverage["status"] == "incomplete"
+    assert coverage["missing"] == [{
+        "kind": "event", "source_id": "",
+        "reason": "invalid_school_calendar_provenance",
+    }]
 
 
 def test_altered_preset_calendar_row_is_held_without_gmail_source():
