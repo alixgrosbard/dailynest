@@ -1530,6 +1530,221 @@ def test_source_group_transport_stamps_group_ref_on_each_row():
     assert expanded['action_items'][0]['source_ref'] == 'osrc_one'
 
 
+def test_source_group_duplicate_coalescing_keeps_richer_original_row():
+    data = {
+        'events': [{
+            'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+            'description': 'Campus event', 'source_kind': 'email',
+            'source_ref': 'osrc-home', 'related_event_date': '2026-09-26',
+        }],
+        'action_items': [{
+            'task': 'RSVP for Homecoming', 'deadline': '2026-09-22',
+            'child': 'Jack', 'description': 'RSVP deadline',
+            'source_kind': 'email', 'source_ref': 'osrc-home',
+            'related_event_title': 'Homecoming',
+        }],
+        'source_groups': [{
+            'source_ref': 'osrc-home',
+            'events': [{
+                'title': 'Homecoming', 'date': '2026-09-26',
+                'child': 'Jack', 'description': 'Campus event',
+            }],
+            'action_items': [{
+                'task': 'RSVP for Homecoming', 'deadline': '2026-09-22',
+                'child': 'Jack', 'description': 'RSVP deadline',
+            }],
+        }],
+    }
+
+    merged = sb.coalesce_source_group_duplicates(sb.expand_source_groups(data))
+
+    assert len(merged['events']) == 1
+    assert len(merged['action_items']) == 1
+    assert merged['events'][0]['_source_grouped_input'] is True
+    assert merged['events'][0]['related_event_date'] == '2026-09-26'
+    assert merged['action_items'][0]['related_event_title'] == 'Homecoming'
+
+
+def test_source_group_duplicate_coalescing_does_not_merge_distinct_rows():
+    data = {
+        'events': [{
+            'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+            'description': 'Campus event', 'source_kind': 'email',
+            'source_ref': 'osrc-home',
+        }, {
+            'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+            'description': 'Volunteer shift', 'source_kind': 'email',
+            'source_ref': 'osrc-home',
+        }, {
+            'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+            'description': 'Campus event', 'source_kind': 'email',
+            'source_ref': 'osrc-other',
+        }],
+        'action_items': [],
+    }
+
+    merged = sb.coalesce_source_group_duplicates(data)
+
+    assert len(merged['events']) == 3
+
+
+def test_source_correction_coalesces_duplicate_top_level_and_grouped_rows(
+        monkeypatch):
+    emails = _emails()
+    entry = next(entry for entry in sb.build_registry(
+        emails, 'parent@example.com').entries if entry.parent_ref)
+    original = {
+        'events': [{
+            'title': 'School pictures', 'date': '2026-09-18',
+            'source_kind': 'email', 'source_ref': entry.source_ref,
+            'source_evidence': {'identity': 'SUMMARY:Picture Day',
+                                'date': 'DTSTART:20260918'},
+        }],
+        'action_items': [],
+        'source_groups': [{
+            'source_ref': entry.source_ref,
+            'events': [{
+                'title': 'School pictures', 'date': '2026-09-18',
+                'source_evidence': {'identity': 'SUMMARY:Picture Day',
+                                    'date': 'DTSTART:20260918'},
+            }],
+            'action_items': [],
+        }],
+    }
+    corrected = {
+        'events': [], 'action_items': [],
+        'source_groups': [{
+            'source_ref': entry.source_ref,
+            'events': [{
+                'title': 'School pictures', 'date': '2026-09-18',
+                'source_evidence': {'identity': 'SUMMARY:Picture Day',
+                                    'date': 'DTSTART:20260918'},
+            }],
+            'action_items': [],
+        }],
+    }
+    corrected_response = SimpleNamespace(
+        content=[SimpleNamespace(text=json.dumps(corrected))])
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda *_args, **_kwargs: corrected_response)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_args, **_kwargs: None)
+
+    first_response = SimpleNamespace(
+        content=[SimpleNamespace(text=json.dumps(original))])
+    parsed, used, _ = od._normalize_and_bind_sources(
+        original, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt',
+        first_response,
+        'test', True)
+
+    assert used is first_response
+    assert len(parsed['events']) == 1
+    assert parsed['events'][0]['_source_binding_ref'] == entry.source_ref
+    assert parsed['events'][0]['_source_quote_proof'] is od._SOURCE_QUOTE_PROOF
+
+
+def test_source_correction_still_rejects_removing_a_distinct_editorial_row(
+        monkeypatch):
+    emails = [{
+        'gmail_id': 'gmail-1', 'subject': 'School update',
+        'sender': 'School', 'body': 'Picture Day and Field Day are listed.',
+    }]
+    entry = sb.build_registry(emails, 'parent@example.com').entries[0]
+    original = {
+        'events': [{
+            'title': 'Picture Day', 'date': '2026-09-18',
+            'source_kind': 'email', 'source_ref': entry.source_ref,
+            'source_evidence': {'identity': 'Picture Day',
+                                'date': 'Picture Day'},
+        }, {
+            'title': 'Field Day', 'date': '2026-09-19',
+            'source_kind': 'email', 'source_ref': entry.source_ref,
+            'source_evidence': {'identity': 'Field Day',
+                                'date': 'Field Day'},
+        }],
+        'action_items': [],
+    }
+    corrected = {
+        'events': [{
+            'title': 'Picture Day', 'date': '2026-09-18',
+            'source_kind': 'email', 'source_ref': entry.source_ref,
+            'source_evidence': {'identity': 'Picture Day',
+                                'date': 'Picture Day'},
+        }],
+        'action_items': [],
+    }
+    corrected_response = SimpleNamespace(
+        content=[SimpleNamespace(text=json.dumps(corrected))])
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda *_args, **_kwargs: corrected_response)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_args, **_kwargs: None)
+    first_response = SimpleNamespace(
+        content=[SimpleNamespace(text=json.dumps(original))])
+
+    parsed, used, _ = od._normalize_and_bind_sources(
+        original, [], emails, {'email': 'parent@example.com'}, 'mailbox-1',
+        object(), 'model', 'prompt', first_response, 'test', True)
+
+    assert used is first_response
+    assert len(parsed['events']) == 2
+
+
+@pytest.mark.parametrize('rows, expected_count', [
+    ([
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one'},
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one'},
+    ], 2),
+    ([
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one'},
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one', '_source_grouped_input': True},
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one', '_source_grouped_input': True},
+    ], 3),
+    ([
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'end_time': '4:00 PM',
+         'source_kind': 'email', 'source_ref': 'osrc-one'},
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'end_time': '5:00 PM',
+         'source_kind': 'email', 'source_ref': 'osrc-one',
+         '_source_grouped_input': True},
+    ], 2),
+    ([
+        {'task': 'RSVP', 'deadline': '2026-09-22', 'child': 'Jack',
+         'description': 'RSVP', 'related_event_title': 'Homecoming',
+         'source_kind': 'email', 'source_ref': 'osrc-one'},
+        {'task': 'RSVP', 'deadline': '2026-09-22', 'child': 'Jack',
+         'description': 'RSVP', 'related_event_title': 'Open School Night',
+         'source_kind': 'email', 'source_ref': 'osrc-one',
+         '_source_grouped_input': True},
+    ], 2),
+    ([
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one',
+         'source_evidence': {'identity': 'Homecoming'}},
+        {'title': 'Homecoming', 'date': '2026-09-26', 'child': 'Jack',
+         'description': 'Campus', 'source_kind': 'email',
+         'source_ref': 'osrc-one', '_source_grouped_input': True,
+         'source_evidence': {'identity': 'Different event'}},
+    ], 2),
+])
+def test_source_group_coalescing_leaves_ambiguous_or_conflicting_rows(rows,
+                                                                       expected_count):
+    result = sb.coalesce_source_group_duplicates({
+        'events': rows, 'action_items': []})
+    assert len(result['events']) == expected_count
+
+
 def test_state_update_source_refs_resolve_without_email_numbers(monkeypatch):
     registry = sb.build_registry(_emails(), 'parent@example.com')
     root = next(e for e in registry.entries if not e.parent_ref)

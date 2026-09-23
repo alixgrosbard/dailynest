@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from collections import OrderedDict
+from copy import deepcopy
 from datetime import date as _date
 from datetime import timedelta as _timedelta
 import hashlib
@@ -166,6 +167,89 @@ def expand_source_groups(data):
                 target.append(row)
     result['events'] = events
     result['action_items'] = actions
+    return result
+
+
+def coalesce_source_group_duplicates(data):
+    """Collapse one row represented at top level and in ``source_groups``.
+
+    Some writers return both representations.  The grouped copy carries the
+    model's source-ref claim, while the top-level copy may carry richer
+    relationship or display fields.  Merge only rows with the same email
+    source ref and the same factual/editorial fields.  Different descriptions,
+    children, dates, or source refs remain separate rows.  The ref is still
+    untrusted until the normal binder validates it.
+    """
+    result = dict(data or {})
+    ignored_fields = {
+        'source_kind', 'source_ref', '_source_grouped_input',
+        '_source_binding_ref', '_source_binding_reason',
+        '_source_archive_token', '_source_field_refs',
+        '_source_quote_proof', '_source_quote_proof_source',
+        '_source_mailbox_proof', '_source_email_id_claim',
+        '_source_mailbox_user_id_claim',
+    }
+
+    def present(value):
+        return value not in ('', None, [], {})
+
+    def compatible(left, right):
+        if isinstance(left, dict) and isinstance(right, dict):
+            for field in set(left) & set(right):
+                if present(left[field]) and present(right[field]):
+                    if not compatible(left[field], right[field]):
+                        return False
+            return True
+        if present(left) and present(right):
+            return left == right
+        return True
+
+    def merge_missing(target, source):
+        for field, value in source.items():
+            if field not in target or not present(target[field]):
+                target[field] = value
+            elif isinstance(target[field], dict) and isinstance(value, dict):
+                merge_missing(target[field], value)
+
+    for key, identity_fields in (
+            ('events', ('title', 'date', 'time', 'child', 'location',
+                        'description')),
+            ('action_items', ('task', 'deadline', 'child', 'urgency',
+                              'description'))):
+        rows = [deepcopy(row) for row in (result.get(key) or [])]
+        candidates = {}
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            kind = str(row.get('source_kind') or '').strip().casefold()
+            source_ref = str(row.get('source_ref') or '').strip()
+            if kind != 'email' or not source_ref:
+                continue
+            identity = (kind, source_ref, tuple(
+                str(row.get(field) or '').strip()
+                for field in identity_fields))
+            side = 'grouped' if row.get('_source_grouped_input') else 'top'
+            candidates.setdefault(identity, {'top': [], 'grouped': []})[
+                side].append(index)
+        drop = set()
+        for sides in candidates.values():
+            if len(sides['top']) != 1 or len(sides['grouped']) != 1:
+                continue
+            top_index = sides['top'][0]
+            grouped_index = sides['grouped'][0]
+            top = rows[top_index]
+            grouped = rows[grouped_index]
+            if not compatible(
+                    {field: value for field, value in top.items()
+                     if field not in ignored_fields},
+                    {field: value for field, value in grouped.items()
+                     if field not in ignored_fields}):
+                continue
+            merge_missing(top, grouped)
+            top['_source_grouped_input'] = True
+            drop.add(grouped_index)
+        result[key] = [row for index, row in enumerate(rows)
+                       if index not in drop]
     return result
 
 

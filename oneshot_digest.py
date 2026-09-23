@@ -5338,7 +5338,8 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         return typed_parsed, resp, data
     from oneshot_source_binding import (
         SourceBindingError, bind_parsed_rows, build_registry,
-        bind_parsed_rows_best_effort, expand_source_groups,
+        bind_parsed_rows_best_effort, coalesce_source_group_duplicates,
+        expand_source_groups,
         memory_sources_from_block)
     from copy import deepcopy
     scope = (user or {}).get('email') or (user or {}).get('id') or user_id or ''
@@ -5434,7 +5435,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         return salvaged
 
     try:
-        data = expand_source_groups(data)
+        data = coalesce_source_group_duplicates(expand_source_groups(data))
     except SourceBindingError as error:
         data = _salvage_readable_groups(data)
         parsed = _normalize_parsed(data, children, one_brain=one_brain, memory_snapshot=memory_snapshot)
@@ -5535,7 +5536,8 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                     resp, data)
         try:
             record_writer_raw_attempt(retry_data, correction=True)
-            retry_data = expand_source_groups(retry_data)
+            retry_data = coalesce_source_group_duplicates(
+                expand_source_groups(retry_data))
         except SourceBindingError as expand_error:
             return (_fallback(original_parsed, expand_error, correction=True),
                     resp, data)
