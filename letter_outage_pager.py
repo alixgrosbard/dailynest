@@ -204,7 +204,7 @@ def error_category(body):
     text = error_signature(body)
     if any(token in text for token in (
             'uniqueness', 'source bind', 'bind_parsed', 'source-link',
-            'source_link', 'see-email', 'see email')):
+            'source_link', 'see-email', 'see email', 'source control')):
         return 'source_bind'
     if 'empty' in text and 'letter' in text:
         return 'empty_letter'
