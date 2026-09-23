@@ -11607,50 +11607,6 @@ def _one_brain_calendar_scope(row):
             tuple(sorted(audience)))
 
 
-def _one_brain_closure_inside_published_span(row, calendar_row, children=None):
-    """A one-day email closure lying wholly inside a published span.
-
-    The school calendar's MEA break ran Oct 15-16 and the school's own email
-    said Oct 15; both shipped on Thursday (Emily Arsenault, delivered
-    2026-09-22). The exact-span rule below keeps a Monday row from replacing
-    a Monday-Tuesday closure, which is right. Folding the OTHER way loses
-    nothing: the smaller row goes into the span and the span survives, so
-    this asks the same closure-twin question with the span's own dates.
-    """
-    import school_calendar as sc
-
-    span = sc._published_date_span(calendar_row)
-    inner = sc._published_date_span(row)
-    if not span or not inner or span == inner:
-        return False
-    if inner[0] < span[0] or inner[1] > span[1]:
-        return False
-    # The email row usually wears the kid's pill and the published row is
-    # the school's day. A kid the calendar is for is the same audience; a
-    # kid it is not for never folds.
-    audience = {str(n).strip().casefold()
-                for n in (calendar_row.get('_school_calendar_children') or [])
-                if str(n).strip()}
-    kid = str(row.get('child') or '').strip().casefold()
-    if kid and _one_brain_twin_audience(row.get('child')) != 'family':
-        if audience and not all(k.strip() in audience
-                                for k in re.split(r'[,&/]| and ', kid) if k.strip()):
-            return False
-    # The school question is asked of the row as it really is (its kid is
-    # school evidence); the probe then only carries the span's dates and
-    # audience into the unchanged twin test.
-    scope = _one_brain_calendar_scope(calendar_row)
-    if not scope or not scope[0] or not _row_belongs_to_published_school(
-            row, scope[0], calendar_row.get('location'),
-            calendar_row=calendar_row, children=children):
-        return False
-    probe = dict(row, date=calendar_row.get('date'),
-                 end_date=calendar_row.get('end_date'),
-                 child=calendar_row.get('child'),
-                 location=calendar_row.get('location'))
-    return _one_brain_published_closure_twin(probe, calendar_row, children=children)
-
-
 def _one_brain_published_closure_twin(row, calendar_row, children=None):
     """An exact named occasion with different closure labels is one day off."""
     import school_calendar as sc
@@ -11975,14 +11931,6 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                 cal_key = scope[0] if isinstance(scope, tuple) else None
                 for row in unscoped:
                     if id(row) in used_unscoped:
-                        continue
-                    inside = next((calendar_row for calendar_row in scoped_rows
-                                   if kind == 'event'
-                                   and _one_brain_closure_inside_published_span(
-                                       row, calendar_row, children=children)), None)
-                    if inside is not None:
-                        folded.append((row, inside))
-                        used_unscoped.add(id(row))
                         continue
                     matching_calendar_rows = [calendar_row for calendar_row in scoped_rows
                         if (not cal_key or _row_belongs_to_published_school(
