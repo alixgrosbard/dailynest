@@ -1465,10 +1465,20 @@ def _writer_visible_source_emails(emails, *, one_brain=False,
         # ``trim_body`` appends a marker after a cut. Reserve that marker so
         # the aggregate visible prose remains within the hard budget.
         limit = max(1, limit - len(' [truncated]'))
-    return [dict(email, body=trim_body(
-        email.get('body', ''), max_chars=limit,
-        attach_chars=ATTACHMENT_BODY_CHARS))
-            for email in source]
+    visible = []
+    for email in source:
+        clean = dict(email, body=trim_body(
+            email.get('body', ''), max_chars=limit,
+            attach_chars=ATTACHMENT_BODY_CHARS))
+        if email.get('source_parts'):
+            clean['source_parts'] = [
+                dict(part, body=trim_body(
+                    part.get('body', ''), max_chars=limit,
+                    attach_chars=ATTACHMENT_BODY_CHARS))
+                for part in (email.get('source_parts') or [])
+                if isinstance(part, dict) and str(part.get('body') or '').strip()]
+        visible.append(clean)
+    return visible
 
 
 # --------------------------------------------------------------------------
@@ -5797,7 +5807,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     try:
         from classroom_opening import resolve_candidates
         parsed['_classroom_openings'] = resolve_candidates(
-            parsed.pop('_classroom_opening_candidates', []), writer_source,
+            parsed.pop('_classroom_opening_candidates', []), visible_source,
             [c.get('name') for c in children if c.get('name')])
     except Exception as exc:
         parsed.pop('_classroom_opening_candidates', None)
@@ -9850,7 +9860,7 @@ def _quote_verified(quote, hay_parts):
 
 def run_check(parsed, children, today_iso, client, model, user_id=None,
               caller='oneshot_digest.check', force_rubric=False,
-              emails=None, raise_on_error=False):
+              emails=None, raise_on_error=False, one_brain=False):
     """Cheap second call over the whole briefing. Fail-open (empty flag
     list) if the call fails — the brief already exists.
 
@@ -9881,7 +9891,9 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
         evidence = rubric and check_row_evidence_enabled()
         quote_verify = evidence and check_quote_verify_enabled()
         uncertain_on = rubric and check_uncertain_class_enabled()
-        email_list = list(emails or [])
+        email_list = _writer_visible_source_emails(
+            list(emails or []), one_brain=one_brain,
+            source_count=_writer_source_block_count(emails or []))
         if evidence:
             # The row's own words, not more model output: description is
             # the detail line the parent will read, source_subject is the
@@ -9921,7 +9933,7 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                         roundup_skipped += 1
                         continue
                     excerpt = _evidence_excerpt(
-                        trim_body(src.get('body') or ''),
+                        src.get('body') or '',
                         raw.get('title') or raw.get('task'))
                     if excerpt:
                         row['source_excerpt'] = excerpt
@@ -15565,7 +15577,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed, children, today_iso, check_client, check_model,
                     user_id=user_id,
                     caller=f'{caller_prefix}.check_claude',
-                    force_rubric=True, emails=emails)
+                    force_rubric=True, emails=emails, one_brain=one_brain)
                 used_claude_check = True
                 parsed['_check_vendor'] = check_vendor_label()
                 if hide_flags:
@@ -15587,7 +15599,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 and model_check_enabled() and not want_claude:
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
-                caller=f'{caller_prefix}.check', emails=emails)
+                caller=f'{caller_prefix}.check', emails=emails,
+                one_brain=one_brain)
         elif check and not used_claude_check and not model_check_enabled():
             _editor = kid_week_editor_enabled()
             _safe = check_safe_act_enabled()
@@ -15608,7 +15621,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         user_id=user_id,
                         caller=f'{caller_prefix}.check_grok',
                         force_rubric=_acting_editor or _acting_safe,
-                        emails=emails)
+                        emails=emails, one_brain=one_brain)
                     parsed['_check_report_only'] = findings
                     hide_flags = select_live_check_actions(
                         findings, parsed, children, user_email)
@@ -17590,7 +17603,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         from classroom_opening import resolve_candidates
         parsed['_classroom_openings'] = resolve_candidates(
             parsed.pop('_classroom_opening_candidates', []),
-            writer_source,
+            visible_source,
             [c.get('name') for c in children if c.get('name')])
     except Exception as exc:
         parsed.pop('_classroom_opening_candidates', None)
@@ -18374,6 +18387,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
+        one_brain = one_brain_two_layer_enabled_for(user_email)
         try:
             import school_calendar as _sc
             if persist and _sc.enabled_for(user_email):
@@ -18445,7 +18459,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
                 parsed, children, today_iso, deep_check_client,
                 deep_check_model, user_id=user_id,
                 caller='oneshot_digest.deep_check',
-                force_rubric=True, emails=gathered)
+                force_rubric=True, emails=gathered, one_brain=one_brain)
             extra = run_lookback_double_check(
                 parsed, children, today_iso, deep_check_client,
                 deep_check_model,
@@ -18456,7 +18470,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         elif check and chunks and model_check_enabled() and not want_claude:
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
-                caller='oneshot_digest.deep_check', emails=gathered)
+                caller='oneshot_digest.deep_check', emails=gathered,
+                one_brain=one_brain)
             extra = run_lookback_double_check(
                 parsed, children, today_iso, client, model,
                 user_id=user_id, user_email=user_email)

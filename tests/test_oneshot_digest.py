@@ -204,12 +204,18 @@ def test_source_identity_and_action_deadline_survive_two_day_replay():
 def test_source_parts_count_against_expanded_prose_budget():
     emails = [{
         'gmail_id': f'mail-{i}', 'body': 'x ' * 100,
-        'source_parts': [{'body': 'child ' * 100, 'locator': f'p-{j}'}
+            'source_parts': [{'body': 'child ' * 3000, 'locator': f'p-{j}'}
                          for j in range(2)],
     } for i in range(20)]
 
     assert oneshot_digest._writer_source_block_count(emails) == 60
     assert oneshot_digest._writer_body_limit(60, True) == 5000
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'parent@example.test'}, [], emails, '2026-09-22',
+        one_brain_override=True)
+    assert prompt.count('EXTRACTED SOURCE') == 40
+    assert 'child child child' in prompt
+    assert '[truncated]' in prompt
 
 
 def test_hidden_after_cap_and_quoted_tail_fail_visible_source_validation():
@@ -221,6 +227,45 @@ def test_hidden_after_cap_and_quoted_tail_fail_visible_source_validation():
     assert not _quote_in_source(
         'HIDDEN_QUOTED_ACTION', source,
         body_filter=lambda body: oneshot_digest.trim_body(body, max_chars=2500))
+
+
+def test_visible_child_source_accepts_expanded_tail_but_rejects_hidden_tail():
+    import day_highlights
+    from oneshot_source_binding import build_registry
+
+    child_body = 'child preface ' * 400 + 'VISIBLE_CHILD_FACT_9q'
+    hidden_body = 'child preface ' * 1400 + 'HIDDEN_CHILD_FACT_9q'
+    raw = {'gmail_id': 'child-mail', 'source_mailbox_user_id': 'box-a',
+           'subject': 'Class update', 'body': 'root',
+           'source_parts': [{'kind': 'attachment', 'locator': 'visible',
+                             'body': child_body}]}
+    registry = build_registry([raw], 'parent@example.test')
+    visible = oneshot_digest._writer_visible_source_emails(
+        [raw], one_brain=True,
+        source_count=oneshot_digest._writer_source_block_count([raw]))
+    assert 'VISIBLE_CHILD_FACT_9q' in visible[0]['source_parts'][0]['body']
+    row = {'title': 'Class update', 'date': '2026-09-22',
+           'source_subject': 'Class update', 'source_email_id': 'child-mail',
+           'source_mailbox_user_id': 'box-a',
+           '_source_binding_ref': registry.entries[0].source_ref,
+           'day_highlight': {'category': 'one_time_event',
+                             'as_of': '2026-09-22', 'confidence': 'high',
+                             'evidence_quote': 'VISIBLE_CHILD_FACT_9q'}}
+    checked = day_highlights.validate_parsed_highlights(
+        {'events': [row], 'action_items': []}, visible, '2026-09-22',
+        mailbox_user_id='box-a')
+    assert checked['events'][0].get('day_highlight')
+
+    raw['source_parts'][0]['body'] = hidden_body
+    hidden = oneshot_digest._writer_visible_source_emails(
+        [raw], one_brain=True,
+        source_count=oneshot_digest._writer_source_block_count([raw]))
+    rejected = dict(row, day_highlight=dict(row['day_highlight'],
+                                             evidence_quote='HIDDEN_CHILD_FACT_9q'))
+    checked = day_highlights.validate_parsed_highlights(
+        {'events': [rejected], 'action_items': []}, hidden, '2026-09-22',
+        mailbox_user_id='box-a')
+    assert 'day_highlight' not in checked['events'][0]
 
 
 def test_legacy_writer_keeps_existing_body_cap():

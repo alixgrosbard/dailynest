@@ -561,13 +561,17 @@ def test_memory_persistence_seam_uses_receipt_mode_and_strict_checks(
 def test_two_day_action_replay_carries_durable_receipt_without_duplicate():
     """A sparse day-two MEMORY row must reuse the exact day-one action."""
     import re
+    from oneshot_source_binding import _ref
 
     from database import Database
     import oneshot_digest
 
     root = _task_root('dailynest-action-replay')
-    source = _source(
-        body='Please RSVP (https://school.example.test/homecoming) by Tuesday 9/22.')
+    source_body = ('preface ' * 600 +
+                   'UNIQUE_ACTION_ONLY_AFTER_2500_CHARS_7q due September 30 2026')
+    source = _source(body=source_body)
+    raw_source_ref = _ref('replay-review@example.com', 'mail-1', 'gmail', 0,
+                           source_body)
     fixture = _fixture()
     fixture['days'][0]['sources'] = [source]
 
@@ -602,6 +606,8 @@ def test_two_day_action_replay_carries_durable_receipt_without_duplicate():
             }
         refs = re.findall(r'Source ref: (osrc_[A-Za-z0-9]+)', prompt)
         assert refs, 'day-one prompt omitted the source reference'
+        assert 'UNIQUE_ACTION_ONLY_AFTER_2500_CHARS_7q' in prompt
+        assert raw_source_ref in prompt
         return {
             'summary': 'Homecoming RSVP reminder.',
             'events': [], 'action_items': [], 'schedule_changes': [],
@@ -609,11 +615,11 @@ def test_two_day_action_replay_carries_durable_receipt_without_duplicate():
             'source_groups': [{
                 'source_ref': refs[0], 'events': [],
                 'action_items': [{
-                    'task': 'RSVP for Homecoming', 'deadline': '2026-09-22',
+                    'task': 'Submit the form', 'deadline': '2026-09-30',
                     'child': 'Maya',
                     'source_evidence': {
-                        'identity': 'RSVP by Tuesday 9/22',
-                        'date': 'Tuesday 9/22',
+                        'identity': 'UNIQUE_ACTION_ONLY_AFTER_2500_CHARS_7q',
+                        'date': 'September 30 2026',
                     },
                 }],
             }],
@@ -629,10 +635,10 @@ def test_two_day_action_replay_carries_durable_receipt_without_duplicate():
         day1_action = day1['persistence']['after']['rows']['action_items'][0]
         day2_action = day2['parsed']['action_items'][0]
 
-        assert day1_action['deadline'] == '2026-09-22'
+        assert day1_action['deadline'] == '2026-09-30'
         assert day1_action['source_email_id'] == 'mail-1'
         assert day2_action['_state_item_id'] == day1_action['item_id']
-        assert day2_action['deadline'] == '2026-09-22'
+        assert day2_action['deadline'] == '2026-09-30'
         assert day2_action['_memory_source_receipt']['source_email_id'] == 'mail-1'
         assert day2_action['_memory_source_receipt']['source_mailbox_user_id'] == 'mailbox-a'
         assert day2_action['_memory_source_receipt']['source_body_digest'] == (
@@ -640,7 +646,7 @@ def test_two_day_action_replay_carries_durable_receipt_without_duplicate():
         assert day2['persistence']['after']['counts']['action_items'] == 1
         letter = (Path(memory['task_root']) / 'artifacts' /
                   '2026-09-16-letter.txt').read_text()
-        assert '2026-09-22' in letter
+        assert '2026-09-30' in letter
 
         db = Database(str(Path(memory['task_root']) / 'run.db'))
         with db._connection() as conn:
