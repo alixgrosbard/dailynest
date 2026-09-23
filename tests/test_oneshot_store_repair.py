@@ -861,6 +861,9 @@ def _bound_weekday_rows(mailbox='mailbox-1'):
 def test_bound_event_from_different_mailbox_cannot_allow_exception():
     event, action = _bound_weekday_rows(mailbox='other-mailbox')
     action['source_mailbox_user_id'] = 'mailbox-1'
+    action['_source_quote_proof_source'] = (
+        'mail-1', 'School notice', 'School <school@example.com>',
+        'mailbox-1')
 
     assert len(oneshot_digest.weekday_mismatch_findings({
         'events': [event], 'action_items': [action]}) ) == 1
