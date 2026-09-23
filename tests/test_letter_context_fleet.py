@@ -107,3 +107,49 @@ class TestToDosThatMustKeepTheirOwnLine:
         events = [_e('PYA Flag Football: Week 1', '2026-09-20')]
         task = 'RSVP in GameChanger for flag football'
         assert _nest(events, [_a(task, '2026-09-25')])[task] is None
+
+
+class TestDeliveredOrphansOfSeptember22:
+    """Delivered 2026-09-22, the first full day with the nesting live: a
+    to-do still stood beside its own event in 16 of 20 letters checked."""
+
+    def test_a_near_miss_writer_label_does_not_stop_the_word_match(self):
+        """The writer names the event, slightly wrong. Before, any label at
+        all switched the word match off and the RSVP stood alone."""
+        events = [_e("Miles's 6th birthday party", '2026-09-27', child='Spencer')]
+        actions = [_a("RSVP to Miles's 6th birthday party", '2026-09-24',
+                      child='Spencer',
+                      related_event_title="Miles's 6th Birthday Party at Kidville")]
+        assert _nest(events, actions, kids=['Juju', 'Spencer']) == {
+            "RSVP to Miles's 6th birthday party": "Miles's 6th birthday party"}
+
+    def test_a_label_that_names_a_different_event_still_cannot_force_a_bad_nest(self):
+        actions = [_a('Buy lunch tickets', '2026-09-25',
+                      related_event_title='Picture Day')]
+        # The label names no event in the letter and the words share nothing.
+        _rendered, top = ec.build_context_rows(
+            [_e('Picture Day retakes', '2026-10-15')], actions, lambda r: True)
+        assert top == actions
+
+    def test_neha_ruch_rsvp_for_a_one_word_event_nests(self):
+        """"ECFS Homecoming 2026" is one word once the school and the year
+        are set aside, so it could never share two words with anything."""
+        events = [_e('ECFS Homecoming 2026', '2026-10-03')]
+        actions = [_a('RSVP for ECFS Homecoming 2026', '2026-09-30')]
+        assert _nest(events, actions, kids=['Charlie'],
+                     orgs=['Ethical Culture Fieldston School']) == {
+            'RSVP for ECFS Homecoming 2026': 'ECFS Homecoming 2026'}
+
+    def test_a_one_word_event_does_not_swallow_a_to_do_that_says_more(self):
+        events = [_e('ECFS Homecoming 2026', '2026-10-03')]
+        actions = [_a('Buy Homecoming sweatshirt and pay dues', '2026-09-30'),
+                   _a('RSVP for soccer', '2026-09-30')]
+        assert _nest(events, actions,
+                     orgs=['Ethical Culture Fieldston School']) == {
+            'Buy Homecoming sweatshirt and pay dues': None,
+            'RSVP for soccer': None}
+
+    def test_a_short_one_word_event_is_too_common_to_nest_alone(self):
+        events = [_e('Picnic', '2026-10-03'), _e('Game', '2026-10-03')]
+        actions = [_a('RSVP for game', '2026-09-30')]
+        assert _nest(events, actions) == {'RSVP for game': None}

@@ -115,6 +115,28 @@ def _same_game_target(action, events):
 # it's under the event."
 NAMED_MIN_SHARED = 2
 NAMED_MIN_COVERAGE = 0.5
+# An event whose name is one distinctive word once the school and the year
+# are set aside ("ECFS Homecoming 2026") can never share two words with
+# anything. It still owns the to-do that says nothing BUT that word after
+# its opening verb ("RSVP for ECFS Homecoming 2026", Neha Ruch 2026-09-22).
+# A short word is too common to carry that alone.
+NAMED_ONE_WORD_MIN_LEN = 5
+
+
+def _one_word_event_named_whole(event_tokens, action_tokens, task):
+    """The to-do is exactly its opening verb plus the event's one word."""
+    if len(event_tokens) != 1:
+        return False
+    (word,) = tuple(event_tokens)
+    if len(word) < NAMED_ONE_WORD_MIN_LEN:
+        return False
+    try:
+        import row_hygiene as _rh
+        verb = _rh.leading_verb(task)
+        verbs = {verb, _rh._stem(verb)} if verb else set()
+    except Exception:
+        return False
+    return bool(verbs) and set(action_tokens) - verbs == set(event_tokens)
 
 
 def _compatible_or_unlabelled(event, action):
@@ -178,6 +200,9 @@ def _named_event_target(action, events, kid_names=(), org_names=()):
             if _rh.status_conflict(title, task):
                 continue
             event_tokens = _named_tokens(title, kid_names, org_names)
+            if _one_word_event_named_whole(event_tokens, action_tokens, task):
+                best = 1.0
+                continue
             if len(event_tokens) < NAMED_MIN_SHARED:
                 continue
             shared = event_tokens & action_tokens
@@ -252,8 +277,14 @@ def build_context_rows(events, actions, visible, kid_names=(), org_names=()):
         target = _explicit_target(action, event_copies)
         if target is None and not _has_explicit_relation(action):
             target = _same_game_target(action, event_copies)
-        if (target is None and not _has_explicit_relation(action)
-                and not _is_game_duty(action)):
+        # The writer's own label for the event is tried first, but a label
+        # that names no event in the letter exactly ("Miles's 6th Birthday
+        # Party" for "Miles's 6th birthday party at Kidville") is not proof
+        # of anything, so the to-do's words still get their say. Before
+        # 2026-09-23 a near-miss label made the to-do skip the word match
+        # and stand alone. The delivered-letter check found a to-do beside
+        # its own event in 16 of 20 letters on 2026-09-22.
+        if target is None and not _is_game_duty(action):
             target = _named_event_target(action, event_copies, kid_names, org_names)
         if target is None:
             continue
