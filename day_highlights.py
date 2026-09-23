@@ -208,10 +208,8 @@ def pilot_enabled_for(email):
 
 
 def enabled_for(email, local_dt):
-    """Hard-narrowed pilot, never active on Sunday planning."""
-    return bool(
-        pilot_enabled_for(email)
-        and getattr(local_dt, 'weekday', lambda: 6)() != 6)
+    """Hard-narrowed three-account pilot for every delivery day."""
+    return bool(pilot_enabled_for(email))
 
 
 def writer_enabled_for(email, today_iso):
