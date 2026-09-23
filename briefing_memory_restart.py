@@ -476,6 +476,19 @@ def _decision_parts(parsed):
 def _validate_saved_application(application):
     if not isinstance(application, dict):
         raise FrozenCheckpointError("frozen memory response application is invalid")
+    evidence_partial = application.get("evidence_partial", [])
+    has_partial = "evidence_partial" in application
+    has_complete = "evidence_complete" in application
+    if has_partial != has_complete:
+        raise FrozenCheckpointError("frozen memory evidence accounting is incomplete")
+    if (not isinstance(evidence_partial, list) or
+            any(not isinstance(item, dict) for item in evidence_partial) or
+            (has_complete and
+             not isinstance(application["evidence_complete"], bool))):
+        raise FrozenCheckpointError("frozen memory evidence accounting is invalid")
+    if (has_complete and
+            application["evidence_complete"] != (not evidence_partial)):
+        raise FrozenCheckpointError("frozen memory evidence accounting is contradictory")
     if (not isinstance(application.get("decisions"), list) or
             not isinstance(application.get("rejected"), list) or
             not isinstance(application.get("unaccounted"), list) or
@@ -779,6 +792,7 @@ def _freeze_source_admissions(store, context, user_id, snapshot, sources,
     # without duplicating marker entries in the frozen response.
     rejected = list(validation.get("rejected") or [])
     pending = list(validation.get("pending") or [])
+    partial = list(validation.get("partial") or [])
     by_ref = {}
     for proposal in proposals:
         if not isinstance(proposal, dict):
@@ -789,6 +803,14 @@ def _freeze_source_admissions(store, context, user_id, snapshot, sources,
         by_ref.setdefault(key, []).append(proposal)
 
     source_index = discovery["source_index"]
+    for item in partial:
+        key = (str(item.get("response_scope") or "unscoped"),
+               str(item.get("response_ref") or "").strip())
+        rejected.append({"response_scope": key[0],
+                         "response_ref": key[1],
+                         "reason": "partial_source_evidence",
+                         "dropped_fields": item.get("dropped_fields") or [],
+                         "replaced_fields": item.get("replaced_fields") or []})
     blocked_groups = set()
     unknown_source = any(error.get("source_status") != "known"
                          for error in marker_errors)
@@ -971,6 +993,8 @@ def _freeze_source_admissions(store, context, user_id, snapshot, sources,
             "recovery_refs": list(discovery["pending_refs"]),
             "bindings": bindings,
             "rejected": rejected,
+            "evidence_partial": partial,
+            "evidence_complete": not bool(partial),
             "unresolved": list(discovery["unresolved"]),
             "incomplete": bool(rejected or discovery["unresolved"] or
                                 unknown_source)}
@@ -1225,6 +1249,8 @@ def _make_response(db, context, user_id, as_of, sources, writer_inputs,
                             source_admissions["incomplete"]),
         "source_accounting_incomplete": bool(
             source_accounting.get('incomplete')),
+        "evidence_partial": list(source_admissions.get("evidence_partial") or []),
+        "evidence_complete": bool(source_admissions.get("evidence_complete", True)),
     }
     if composition_chains:
         application["composition_chains"] = composition_chains
@@ -1402,7 +1428,8 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
         "unresolved": list(discovery.get("unresolved") or []),
     }
     incomplete = bool(rejected or composition_remaining or application.get("unaccounted") or
-                      application.get("incomplete") or recovery["unresolved"])
+                      application.get("incomplete") or recovery["unresolved"] or
+                      application.get("evidence_complete") is False)
     memory = {
         "applied": applied, "reused": reused, "rejected": rejected,
         "recovery": recovery,
@@ -1417,6 +1444,8 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
         "incomplete": incomplete,
         "source_accounting_incomplete": bool(
             application.get("source_accounting_incomplete")),
+        "evidence_partial": list(application.get("evidence_partial") or []),
+        "evidence_complete": bool(application.get("evidence_complete", True)),
     }
     # Display rows are a post-application server binding.  Never carry
     # provider-supplied rows through the frozen response; only the explicit

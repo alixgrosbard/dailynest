@@ -1910,7 +1910,7 @@ def validate_new_context_proposals(snapshot, proposals, current_sources,
     """
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     owner = str(snapshot.get("owner_id") or "").strip()
-    accepted, rejected = [], []
+    accepted, rejected, partial = [], [], []
     pending = []
     conflicts = []
     seen = {}
@@ -1923,18 +1923,18 @@ def validate_new_context_proposals(snapshot, proposals, current_sources,
         proposals = []
     if not proposals:
         return {"validated": [], "accepted": [], "rejected": [],
-                "conflicts": [], "incomplete": False}
+                "partial": [], "conflicts": [], "incomplete": False}
     if not owner:
         return {"validated": [], "accepted": [], "rejected": [
-            {"reason": "wrong_owner"}], "conflicts": [], "incomplete": bool(proposals)}
+            {"reason": "wrong_owner"}], "partial": [], "conflicts": [], "incomplete": bool(proposals)}
     if (require_application_binding and
             (not isinstance(build_id, str) or not build_id.strip())):
         return {"validated": [], "accepted": [], "rejected": [
-            {"reason": "build_id_required"}], "conflicts": [], "incomplete": bool(proposals)}
+            {"reason": "build_id_required"}], "partial": [], "conflicts": [], "incomplete": bool(proposals)}
     stamp = _source_clock(acceptance_time)
     if require_application_binding and not stamp:
         return {"validated": [], "accepted": [], "rejected": [
-            {"reason": "acceptance_time_required"}], "conflicts": [], "incomplete": bool(proposals)}
+            {"reason": "acceptance_time_required"}], "partial": [], "conflicts": [], "incomplete": bool(proposals)}
     for raw in proposals:
         if not isinstance(raw, dict):
             rejected.append({"reason": "malformed_proposal"})
@@ -1986,6 +1986,7 @@ def validate_new_context_proposals(snapshot, proposals, current_sources,
         if source_error:
             rejected.append(dict(base, reason=source_error))
             continue
+        original_fields = dict(fields)
         evidence = _context_evidence(fields, raw, source)
         if evidence is None:
             # Keep only fields whose own value is literally supported by an
@@ -1998,6 +1999,16 @@ def validate_new_context_proposals(snapshot, proposals, current_sources,
                 rejected.append(dict(base, reason="invalid_evidence_records"))
                 continue
             fields = {field: fields[field] for field in evidence}
+        replaced_fields = sorted(
+            field for field, record in evidence.items()
+            if field != "context_type" and
+            _normalized_quote(str(record.get("value") or "")) !=
+            _normalized_quote(str(original_fields.get(field) or "")))
+        dropped_fields = sorted(set(original_fields) - set(evidence))
+        if replaced_fields or dropped_fields:
+            partial.append(dict(base, reason="partial_source_evidence",
+                                dropped_fields=dropped_fields,
+                                replaced_fields=replaced_fields))
         # The evidence record may replace an unsupported paraphrase with the
         # exact source quote. Persist that source-backed value, not the model's
         # unproven wording.
@@ -2091,6 +2102,7 @@ def validate_new_context_proposals(snapshot, proposals, current_sources,
         # durable/applied claim and must still be passed through storage.
         "validated": accepted, "accepted": accepted, "rejected": rejected,
         "pending": pending,
+        "partial": partial,
         "conflicts": conflicts,
         "incomplete": bool(proposals) and (
             bool(rejected) or bool(pending) or not accepted),

@@ -1744,7 +1744,13 @@ def _typed_memory_block(snapshot):
         'policy that does not belong in events or action_items, emit a '
         'source-bound new_context_proposals entry for it. On a no-new-email '
         'day, reviewed_refs must include every exact memory_ref on this page; '
-        'do not silently omit a stored fact.')
+        'do not silently omit a stored fact. For each new context proposal, '
+        'every factual field value must be copied in exact, self-contained '
+        'source wording and must have its own matching field_quotes entry. '
+        'Include names, scope, conditions, routing categories, and exceptions '
+        'in that field quote. Split independent rules into separate proposals; '
+        'never use a short quote to support a broader value. Retain useful '
+        'source-backed background even when it does not belong in a daily row.')
     schema = ('\nMEMORY DECISIONS JSON: {"reviewed_refs": ["exact memory_ref"], '
               '"mutations": [{"memory_ref": "exact memory_ref", '
               '"revision": int, "action": "keep|update", '

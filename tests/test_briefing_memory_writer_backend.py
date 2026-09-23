@@ -2,10 +2,7 @@
 
 from copy import deepcopy
 
-from briefing_memory import (
-    normalize_context_memory_updates,
-    normalize_new_context_proposals,
-)
+from briefing_memory import normalize_context_memory_updates, normalize_new_context_proposals
 
 from tests.test_briefing_memory_persistence import memory_db
 
@@ -145,3 +142,78 @@ def test_normalized_context_create_update_roundtrip_preserves_old_evidence(
         "writer-update-build", acceptance_time="2026-09-15 03:01:00")
     assert retry["applied"] == []
     assert retry["reused"]
+
+
+def test_partial_pickup_proposal_exposes_dropped_identity_and_scope():
+    source = _source(
+        "pickup-full", "mailbox-a", "2026-09-14 09:00:00",
+        "Morgan Vale (Casey's guardian) is picking Casey up today "
+        "and every Monday.")
+    proposal = {
+        "response_ref": "pickup-full",
+        "reason": "standing pickup rule",
+        "fields": {
+            "context_type": "pickup", "title": "Casey Monday pickup by Morgan",
+            "child": "Casey", "school": "Pinecrest Academy",
+            "instructions": "Morgan Vale (Casey's guardian) picks Casey up every Monday.",
+        },
+        "source_email_id": source["gmail_id"],
+        "source_mailbox_user_id": source["source_mailbox_user_id"],
+        "source_timestamp": source["source_timestamp"],
+        "evidence_quote": source["body"],
+        "field_quotes": {"instructions": "picking Casey up today and every Monday."},
+    }
+    result = normalize_new_context_proposals(
+        {"owner_id": "owner-a", "facts": [], "manifest": {}}, [proposal],
+        {"pickup-full": {"owner_id": "owner-a", "kind": "context",
+                          "context_id": "ctx-pickup", "decision_key": "key-pickup"}},
+        build_id="build-pickup", acceptance_time="2026-09-15 03:00:00",
+        current_sources=[source])
+    assert result["incomplete"] is False
+    assert result["partial"]
+    assert result["partial"][0]["response_ref"] == "pickup-full"
+    assert set(result["partial"][0]["dropped_fields"]) == {
+        "child", "school", "title"}
+    assert result["validated"][0]["fields"]["instructions"] == (
+        "picking Casey up today and every Monday.")
+
+
+def test_partial_routing_proposal_exposes_missing_categories():
+    source = _source(
+        "routing-full", "mailbox-a", "2026-09-14 09:00:00",
+        "Include Staff A and Staff B for general email. Send attendance and "
+        "bus questions to the main office and Staff C; send medical "
+        "needs and absences to the school nurse.")
+    proposal = {
+        "response_ref": "routing-full", "reason": "standing routing",
+        "fields": {"context_type": "contact", "contact":
+                       "Staff A and Staff B for general email; main office and "
+                       "Staff C for attendance and bus; school nurse for "
+                       "medical needs and absences."},
+        "source_email_id": source["gmail_id"],
+        "source_mailbox_user_id": source["source_mailbox_user_id"],
+        "source_timestamp": source["source_timestamp"],
+        "evidence_quote": source["body"],
+        "field_quotes": {"contact": "Include Staff A and Staff B for general email."},
+    }
+    result = normalize_new_context_proposals(
+        {"owner_id": "owner-a", "facts": [], "manifest": {}}, [proposal],
+        {"routing-full": {"owner_id": "owner-a", "kind": "context",
+                           "context_id": "ctx-routing", "decision_key": "key-routing"}},
+        build_id="build-routing", acceptance_time="2026-09-15 03:00:00",
+        current_sources=[source])
+    assert result["incomplete"] is False
+    assert result["partial"]
+    assert result["partial"][0]["replaced_fields"] == ["contact"]
+
+
+def test_memory_prompt_requires_self_contained_field_quotes():
+    import oneshot_digest
+
+    prompt = oneshot_digest._typed_memory_block({
+        "facts": [], "manifest": {}, "_memory_index": []})
+    assert "every factual field value" in prompt
+    assert "exact, self-contained source wording" in prompt
+    assert "split independent rules" in prompt.lower()
+    assert "never use a short quote to support a broader value" in prompt
+    assert "retain useful source-backed background" in prompt.lower()

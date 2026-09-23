@@ -155,6 +155,77 @@ def test_known_source_malformed_sibling_does_not_block_valid_sibling(tmp_path):
     assert _count(db.db_path, "briefing_context_facts", user_id) == 1
 
 
+def test_partial_source_evidence_preserves_verified_fragment_and_warns(tmp_path):
+    db, user_id, _store, context = _fixture(tmp_path)
+    source = _source(
+        body=("Morgan Vale picks up Casey every Tuesday. Route attendance "
+              "questions to the main office and health questions to the nurse."))
+    proposal = _proposal(source, ref="partial", instruction=(
+        "Morgan Vale picks up Casey every Tuesday; route attendance questions "
+        "to the main office and health questions to the nurse."))
+    proposal["field_quotes"] = {
+        "instructions": "picks up Casey every Tuesday."
+    }
+    valid = _proposal(source, ref="valid", instruction=source["body"])
+    result = restart.run_memory_stage(
+        db, context, user_id, DAY, [source], {"provider": "test"},
+        _writer_for(source, [proposal, valid]),
+        acceptance_time="2026-09-15 12:00:00",
+    )
+    assert result["memory"]["incomplete"] is True
+    assert len(result["memory"]["applied"]) == 2
+    assert result["memory"]["evidence_complete"] is False
+    assert result["memory"]["evidence_partial"][0]["response_ref"] == "partial"
+    assert any(item.get("reason") == "partial_source_evidence"
+               for item in result["memory"]["rejected"])
+    assert _count(db.db_path, "briefing_context_facts", user_id) == 2
+    assert _count(db.db_path, "briefing_memory_source_admissions", user_id) == 1
+    with sqlite3.connect(db.db_path) as conn:
+        fields = [row[0] for row in conn.execute(
+            "SELECT accepted_fields_json FROM briefing_context_facts WHERE user_id=?",
+            (user_id,)).fetchall()]
+        instruction_values = sorted(
+            json.loads(value)["instructions"] for value in fields)
+        assert instruction_values == sorted([
+            source["body"], "picks up Casey every Tuesday."])
+        assert conn.execute(
+            "SELECT state FROM briefing_memory_source_admissions WHERE user_id=?",
+            (user_id,)).fetchone()[0] == "complete"
+    retry = restart.run_memory_stage(
+        db, context, user_id, DAY, [source], {"provider": "test"},
+        _writer_for(source, [proposal, valid]),
+        acceptance_time="2026-09-15 12:00:00",
+    )
+    assert len(retry["memory"]["applied"]) == 0
+    assert len(retry["memory"]["reused"]) == 2
+    assert retry["memory"]["evidence_complete"] is False
+    assert retry["memory"]["evidence_partial"]
+    assert retry["memory"]["incomplete"] is True
+    assert _count(db.db_path, "briefing_context_facts", user_id) == 2
+
+
+def test_saved_evidence_flags_reject_contradiction_and_allow_legacy_payload():
+    from briefing_memory_restart import _validate_saved_application
+
+    base = {"decisions": [], "rejected": [], "unaccounted": [],
+            "reviewed_refs": [], "incomplete": False}
+    _validate_saved_application(dict(base))
+    _validate_saved_application(dict(base, evidence_partial=[], evidence_complete=True))
+    with pytest.raises(restart.FrozenCheckpointError, match="evidence accounting"):
+        _validate_saved_application(dict(
+            base, evidence_partial=[{"response_ref": "synthetic"}],
+            evidence_complete=True))
+    with pytest.raises(restart.FrozenCheckpointError, match="evidence accounting"):
+        _validate_saved_application(dict(
+            base, evidence_partial=[{"response_ref": "synthetic"}]))
+    with pytest.raises(restart.FrozenCheckpointError, match="evidence accounting"):
+        _validate_saved_application(dict(
+            base, evidence_complete=False))
+    with pytest.raises(restart.FrozenCheckpointError, match="evidence accounting"):
+        _validate_saved_application(dict(
+            base, evidence_partial="bad", evidence_complete=False))
+
+
 def test_crash_after_source_freeze_reuses_canonical_ids_when_writer_changes(
         tmp_path, monkeypatch):
     db, user_id, _store, context = _fixture(tmp_path)
