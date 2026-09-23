@@ -2545,15 +2545,24 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     memory_source_completeness_rule = '''\nMEMORY SOURCE COMPLETENESS: preserve every source-backed kid logistics fact,
    including specific photo requests, routing, recurring pickup, daily gear,
    intake, childcare, forms, portal follow-up, and inspection or access
-   instructions. Skip only optional offers, adult-only content, and
-   gallery-only links. For each current email, account for each distinct
+   instructions. Skip only unrelated optional offers, adult-only content, and
+   gallery-only links. Optional or background source-backed facts still belong
+   in memory when useful, including household or school coordination contacts,
+   access instructions and completed setup, and role-scoped background. For
+   each current email, account for each distinct
    household-relevant future obligation and standing instruction, including
    separate deadlines and registration steps, school-day equipment, contact
    routing, completed confirmations, and useful background. Classify optional
    or unrelated notices explicitly as ignored. For retained material, emit a
    concise source-bound event, action, or context proposal rather than only
    today's display rows. Never replace a source fact with a subject-search
-   fallback or a guessed detail.\n''' if memory_snapshot is not None else ''
+   fallback or a guessed detail. `source_evidence.identity` must be a
+   distinctive exact source excerpt, not a short event or task label; when
+   `source_quote` is present, choose enough words to identify the source
+   message and keep the identity within that quote. Do not turn optional or
+   background facts into obligations, events, or display rows unless the source
+   separately supports that treatment. Do not infer a family role, child, or
+   program.\n''' if memory_snapshot is not None else ''
 
     head = (
         "You are a sharp family chief-of-staff reviewing this parent's inbox. "

@@ -4,6 +4,7 @@ These tests stop at the untrusted response transport.  They deliberately do
 not bind requests to durable rows or exercise rendering.
 """
 
+import hashlib
 import json
 import types
 
@@ -93,6 +94,40 @@ def test_memory_prompt_separates_background_capture_from_daily_row_filtering():
     assert "MEMORY CAPTURE IS SEPARATE FROM DAILY ROW EDITING" in prompt
     assert "scope, conditions, exceptions, access instructions, and completed" in prompt
     assert "need not become an event, action, or display row" in prompt
+
+
+def test_memory_prompt_keeps_useful_optional_background_without_promoting_it():
+    prompt = od.build_oneshot_prompt(
+        _user(), [], [], "2026-09-15", one_brain_override=True,
+        memory_snapshot=_snapshot(empty=True))
+
+    assert "Optional or background source-backed facts still belong" in prompt
+    assert "household or school coordination contacts" in prompt
+    assert "access instructions and completed setup" in prompt
+    assert "role-scoped background" in prompt
+    assert "Do not turn optional or" in prompt
+    assert "background facts into obligations" in prompt
+    assert "Do not infer a family role, child, or" in prompt
+    assert "program." in prompt
+
+
+def test_memory_prompt_requires_distinctive_source_evidence_identity():
+    prompt = od.build_oneshot_prompt(
+        _user(), [], [], "2026-09-15", one_brain_override=True,
+        memory_snapshot=_snapshot(empty=True))
+
+    assert "`source_evidence.identity` must be a" in prompt
+    assert "not a short event or task label" in prompt
+    assert "choose enough words to identify the source" in prompt
+
+
+def test_memory_only_guidance_does_not_change_ordinary_prompt():
+    prompt = od.build_oneshot_prompt(
+        _user(), [], [], "2026-09-15", one_brain_override=True)
+
+    assert hashlib.sha256(prompt.encode()).hexdigest() == (
+        "41e7cc5c97c0301d02ffdd061c88c00a598a5f69b524988ab3dd7b4e84e1d887")
+    assert "optional or background source-backed facts" not in prompt
 
 
 def test_brief_daily_normalizes_exclusive_existing_and_new_targets_with_server_scope():
