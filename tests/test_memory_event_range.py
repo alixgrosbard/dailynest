@@ -4,6 +4,7 @@ from bs4 import BeautifulSoup
 
 import oneshot_digest as od
 import oneshot_source_binding as sb
+import briefing_memory
 
 
 def test_memory_grouped_event_schema_requires_lossless_end_time():
@@ -119,26 +120,46 @@ def test_grouped_memory_event_without_end_time_does_not_invent_one(temp_db):
     assert '8:00 PM' not in artifact['html']
 
 
-def test_memory_event_end_time_survives_no_email_rebind_and_persistence(
+def test_memory_event_end_time_survives_real_day_two_memory_rebind(
         temp_db):
     user_id = temp_db.create_user('parent@example.com', 'synthetic-parent')
-    parsed = {
-        '_one_brain_two_layer': True,
+    day_one = {
         'events': [{
             'title': 'Synthetic remembered event', 'date': '2026-12-18',
             'time': '6:00 PM', 'end_time': '2026-12-18T20:00:00',
             'child': 'Unknown', 'location': 'Synthetic School',
             'description': 'Remembered schedule', 'source_kind': 'memory',
-            'source_ref': '', 'source_evidence': {}, 'source_quote': '',
-            '_memory_ref': 'memory:synthetic-event', '_memory_revision': 1,
         }],
         'action_items': [],
     }
-    rebound = od.apply_saved_parent_decisions(temp_db, user_id, parsed)
-    assert rebound['events'][0]['end_time'] == '2026-12-18T20:00:00'
     persisted = od.persist_one_brain_letter(
-        temp_db, user_id, rebound, 'https://dailynest.io')
+        temp_db, user_id, day_one, 'https://dailynest.io')
     stored = persisted['events'][0]
     assert stored['end_time'] == '2026-12-18T20:00:00'
+
+    with temp_db._connection() as conn:
+        snapshot = briefing_memory.read_memory_snapshot(
+            conn, user_id, '2026-12-18')
+    fact = next(f for f in snapshot['facts']
+                if f.get('item_id') == stored['event_id'])
+    day_two = od._normalize_parsed({
+        'events': [{
+            'title': fact['title'], 'date': fact['date'], 'time': fact['time'],
+            'child': fact['child'], 'source_kind': 'memory',
+            'memory_ref': fact['memory_ref'],
+            'memory_revision': fact['revision'], 'item_id': fact['item_id'],
+        }],
+        'action_items': [],
+    }, [{'name': 'Casey'}], one_brain=True)
+    od._bind_typed_memory_rows(day_two, snapshot)
+    assert day_two['events'][0]['end_time'] == '2026-12-18T20:00:00'
+
+    rebound = od.persist_one_brain_letter(
+        temp_db, user_id, day_two, 'https://dailynest.io')
+    assert rebound['events'][0]['end_time'] == '2026-12-18T20:00:00'
     assert temp_db.get_pending_event(stored['event_id'])['end_time'] == (
         '2026-12-18T20:00:00')
+    visible = BeautifulSoup(
+        od.render_oneshot_artifact(temp_db, user_id, rebound)['html'],
+        'html.parser').get_text(' ', strip=True)
+    assert '6:00 PM to 8:00 PM' in visible
