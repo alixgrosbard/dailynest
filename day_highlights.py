@@ -14,8 +14,6 @@ from datetime import datetime
 
 DAY_HIGHLIGHTS_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
-    'beckykatzdavis@gmail.com',
-    'jpkafenbaum@gmail.com',
 })
 _CATEGORIES = frozenset({'one_time_event', 'temporary_change', 'deadline'})
 _MAX_QUOTE_CHARS = 500
