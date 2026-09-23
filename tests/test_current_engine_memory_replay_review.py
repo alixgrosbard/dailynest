@@ -799,6 +799,49 @@ def test_trusted_memory_receipt_keeps_snapshot_description():
         memory_snapshot=snapshot)) == 1
 
 
+def test_trusted_memory_description_uses_selected_source_not_last_source():
+    from current_engine_memory_replay import _trusted_source_receipts
+
+    source, snapshot, row = _trusted_memory_receipt_fixture()
+    source['body'] += ' Stored context.'
+    receipt = snapshot['facts'][0]['source']['stored_receipt']
+    digest = hashlib.sha256(source['body'].encode()).hexdigest()
+    receipt['source_body_digest'] = digest
+    row['_memory_source_receipt']['source_body_digest'] = digest
+    snapshot['facts'][0]['fields'] = {'description': 'Stored context'}
+    row['description'] = 'Stored context'
+    other = dict(source)
+    other.update({'gmail_id': 'mail-other', 'body': 'Unrelated source.'})
+    assert len(_trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [source, other],
+        memory_snapshot=snapshot)) == 1
+
+
+def test_trusted_memory_description_in_unselected_source_is_rejected():
+    from current_engine_memory_replay import _trusted_source_receipts
+
+    source, snapshot, row = _trusted_memory_receipt_fixture()
+    snapshot['facts'][0]['fields'] = {'description': 'Stored context'}
+    row['description'] = 'Stored context'
+    other = dict(source)
+    other.update({'gmail_id': 'mail-other',
+                  'body': 'Unrelated source. Stored context.'})
+    assert _trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [source, other],
+        memory_snapshot=snapshot) == []
+
+
+def test_trusted_memory_description_with_no_sources_fails_closed():
+    from current_engine_memory_replay import _trusted_source_receipts
+
+    source, snapshot, row = _trusted_memory_receipt_fixture()
+    snapshot['facts'][0]['fields'] = {'description': 'Stored context'}
+    row['description'] = 'Stored context'
+    assert _trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [],
+        memory_snapshot=snapshot) == []
+
+
 @pytest.mark.parametrize('mutation', [
     'quote', 'source_id', 'mailbox', 'body', 'item_id', 'revision',
 ])

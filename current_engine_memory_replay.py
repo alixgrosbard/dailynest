@@ -496,11 +496,6 @@ def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
                 expected_description = fields.get("description")
                 if expected_description in (None, ""):
                     expected_description = fact_receipt.get("description")
-                if (expected_description not in (None, "") and
-                        not _source_quote_in_body(
-                            str(source.get("body") or ""),
-                            expected_description)):
-                    continue
                 if ((row.get("description") or "") !=
                         (expected_description or "")):
                     continue
@@ -517,6 +512,11 @@ def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
                         stored_receipt.get("source_body_digest"):
                     continue
                 source = candidates[0]
+                if (expected_description not in (None, "") and
+                        not _source_quote_in_body(
+                            str(source.get("body") or ""),
+                            expected_description)):
+                    continue
                 quote = str(stored_receipt.get("source_quote") or "").strip()
                 if (not quote or not _source_quote_in_body(
                         str(source.get("body") or ""), quote)):
