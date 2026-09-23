@@ -8947,23 +8947,46 @@ def weekday_mismatch_findings(parsed, today_iso=None):
             day = _parse_iso_day(row.get(date_key) or row.get('start_time'))
             if day is None:
                 continue
+            text = ' '.join(
+                str(row.get(k) or '')
+                for k in (title_key, 'description', 'time'))
+            ignore_related_description = False
             if kind == 'action':
-                # An action description often names the related event's day
-                # (for example, "Saturday Homecoming"), not the action's
-                # deadline.  Only inspect the task and deadline evidence for
-                # this check, while retaining the old event behavior.
+                # A source-proven action may describe a related event whose
+                # weekday differs from the action deadline.  Ignore that
+                # description only when the same source explicitly proves
+                # the deadline date and separately identifies the related
+                # event.  Unbound or forged evidence keeps the old check.
                 evidence = row.get('source_evidence') or {}
-                text = ' '.join(str(row.get(k) or '')
-                                for k in (title_key, 'time'))
-                text += ' ' + ' '.join(str(evidence.get(k) or '')
-                                       for k in ('date', 'identity'))
-            else:
-                text = ' '.join(
-                    str(row.get(k) or '')
-                    for k in (title_key, 'description', 'time'))
+                proof = row.get('_source_quote_proof') is _SOURCE_QUOTE_PROOF
+                evidence_day = _parse_iso_day(row.get('deadline'))
+                evidence_text = ' '.join(str(evidence.get(k) or '')
+                                         for k in ('date', 'identity'))
+                evidence_weekdays = {
+                    m.lower() for m in _WEEKDAY_WORD_RE.findall(evidence_text)}
+                related = (str(row.get('related_event_title') or '').strip()
+                           and _normalize_date(row.get('related_event_date')))
+                date_agrees = (evidence_day is not None and
+                               any(_WEEKDAY_ORDER[evidence_day.weekday()] ==
+                                   day for day in evidence_weekdays))
+                if proof and related and date_agrees:
+                    ignore_related_description = True
+                    text = ' '.join(str(row.get(k) or '')
+                                    for k in (title_key, 'time'))
+                    text += ' ' + evidence_text
             stated = {m.lower() for m in _WEEKDAY_WORD_RE.findall(text)}
             if len(stated) != 1:
-                continue
+                if ignore_related_description:
+                    task_text = ' '.join(str(row.get(k) or '')
+                                         for k in (title_key, 'time'))
+                    task_stated = {
+                        m.lower() for m in _WEEKDAY_WORD_RE.findall(task_text)}
+                    if len(task_stated) == 1:
+                        stated = task_stated
+                    else:
+                        continue
+                else:
+                    continue
             word = next(iter(stated))
             actual = _WEEKDAY_ORDER[day.weekday()]
             if word == actual:

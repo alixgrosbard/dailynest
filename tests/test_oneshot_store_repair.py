@@ -702,9 +702,12 @@ def test_action_deadline_ignores_related_event_weekday_in_description():
     parsed = {
         'events': [],
         'action_items': [{
-            'task': 'RSVP for ECFS Homecoming',
+            'task': 'RSVP for school homecoming',
             'deadline': '2026-09-22',  # Tuesday, the RSVP cutoff.
-            'description': 'RSVP deadline for Saturday Homecoming.',
+            'description': 'RSVP deadline for Saturday homecoming.',
+            'related_event_title': 'School homecoming',
+            'related_event_date': '2026-09-26',
+            '_source_quote_proof': oneshot_digest._SOURCE_QUOTE_PROOF,
             'source_evidence': {
                 'date': 'Tuesday 9/22',
                 'identity': 'RSVP by Tuesday 9/22',
@@ -729,6 +732,58 @@ def test_action_deadline_still_rejects_true_weekday_contradiction():
 
     assert len(findings) == 1
     assert findings[0]['cls'] == 'weekday_mismatch'
+
+
+def test_action_description_only_deadline_contradiction_is_still_rejected():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Submit the school form',
+            'deadline': '2026-09-22',  # Tuesday.
+            'description': 'Due Monday.',
+        }],
+    }
+
+    assert len(oneshot_digest.weekday_mismatch_findings(parsed)) == 1
+
+
+def test_unproven_evidence_cannot_hide_action_description_contradiction():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Submit the school form',
+            'deadline': '2026-09-22',  # Tuesday.
+            'description': 'Due Monday for the event.',
+            'related_event_title': 'School event',
+            'related_event_date': '2026-09-26',
+            'source_evidence': {
+                'date': 'Tuesday 9/22',
+                'identity': 'RSVP by Tuesday 9/22',
+            },
+        }],
+    }
+
+    assert len(oneshot_digest.weekday_mismatch_findings(parsed)) == 1
+
+
+def test_event_weekday_in_action_title_still_conflicts_with_deadline():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Submit Saturday event form',
+            'deadline': '2026-09-22',  # Tuesday.
+            'description': 'RSVP by the deadline.',
+            'related_event_title': 'Saturday event',
+            'related_event_date': '2026-09-26',
+            '_source_quote_proof': oneshot_digest._SOURCE_QUOTE_PROOF,
+            'source_evidence': {
+                'date': 'Tuesday 9/22',
+                'identity': 'Submit by Tuesday 9/22',
+            },
+        }],
+    }
+
+    assert len(oneshot_digest.weekday_mismatch_findings(parsed)) == 1
 
 
 def test_covered_twin_is_not_a_miss():
