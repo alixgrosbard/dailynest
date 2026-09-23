@@ -427,9 +427,17 @@ _SOURCE_RECEIPT_FIELDS = (
 
 
 def _source_row_fingerprint(kind, row):
+    fields = _SOURCE_RECEIPT_FIELDS
+    if row.get("_stored_memory_identity") is not True:
+        # Rendering can add the local state identity to a normal email row.
+        # It is replay bookkeeping, not source evidence. Keep every factual
+        # field, including end_time, in the normal email fingerprint.
+        fields = tuple(field for field in fields if field not in {
+            "_memory_ref", "_state_item_id", "_memory_revision"})
     return _json_digest({
         "kind": kind,
-        "row": {key: row.get(key) for key in _SOURCE_RECEIPT_FIELDS},
+        "row": {key: ("" if row.get(key) is None else row.get(key))
+                for key in fields},
     })
 
 
@@ -484,6 +492,12 @@ def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
                     fact.get("end_time") if "end_time" in fact else
                     fields.get("end_time"))
                 if row.get("end_time") != expected_end_time:
+                    continue
+                expected_description = fields.get("description")
+                if expected_description in (None, ""):
+                    expected_description = fact_receipt.get("description")
+                if ((row.get("description") or "") !=
+                        (expected_description or "")):
                     continue
                 source_id = str(stored_receipt.get("source_email_id") or "").strip()
                 candidates = [source for source in source_rows.get(source_id, [])
@@ -1221,13 +1235,23 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                 except Exception as exc:
                     render_error = f"{type(exc).__name__}: {exc}"
                     errors.append(f"render {render_error}")
-                if writer_phase == "completed" and persistence.get("completed"):
+                if (writer_phase == "completed" and persistence.get("completed")
+                        and any(isinstance(row, dict) and
+                                row.get("_stored_memory_identity") is True
+                                for key in ("events", "action_items")
+                                for row in parsed.get(key) or [])):
                     # The renderer may add canonical display fields. Mint the
                     # final fingerprint after that transformation, while the
                     # immutable snapshot and frozen source body checks remain
                     # the admission gate.
+                    memory_rows = {
+                        key: [row for row in parsed.get(key) or []
+                              if isinstance(row, dict) and
+                              row.get("_stored_memory_identity") is True]
+                        for key in ("events", "action_items")
+                    }
                     trusted_source_receipts = _trusted_source_receipts(
-                        parsed, receipt_sources,
+                        memory_rows, receipt_sources,
                         memory_snapshot=provider_snapshot["value"])
                     receipt_ledger.extend(
                         item for item in trusted_source_receipts

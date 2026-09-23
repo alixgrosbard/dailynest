@@ -772,6 +772,27 @@ def test_trusted_memory_receipt_uses_frozen_snapshot_and_source_body():
     assert len(receipts) == 1
 
 
+def test_trusted_memory_receipt_rejects_unstored_description():
+    from current_engine_memory_replay import _trusted_source_receipts
+
+    source, snapshot, row = _trusted_memory_receipt_fixture()
+    row['description'] = 'Invented requirement: bring a passport.'
+    assert _trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [source],
+        memory_snapshot=snapshot) == []
+
+
+def test_trusted_memory_receipt_keeps_snapshot_description():
+    from current_engine_memory_replay import _trusted_source_receipts
+
+    source, snapshot, row = _trusted_memory_receipt_fixture()
+    snapshot['facts'][0]['fields'] = {'description': 'Stored context'}
+    row['description'] = 'Stored context'
+    assert len(_trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [source],
+        memory_snapshot=snapshot)) == 1
+
+
 @pytest.mark.parametrize('mutation', [
     'quote', 'source_id', 'mailbox', 'body', 'item_id', 'revision',
 ])

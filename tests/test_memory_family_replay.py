@@ -66,8 +66,8 @@ def test_family_event_memory_replay_preserves_range_and_avoids_duplicate():
             assert refs and item and revision, "day-two prompt omitted event identity"
             return {
                 "summary": "The family event remains scheduled.",
-                "events": [{
-                    "title": "Family dinner",
+                    "events": [{
+                        "title": "Family dinner",
                         "child": "Family",
                         "source_kind": "memory",
                         "item_id": item.group(1),

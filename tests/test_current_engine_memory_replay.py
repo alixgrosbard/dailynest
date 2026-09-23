@@ -455,7 +455,7 @@ def test_source_metadata_and_quote_do_not_replace_trusted_receipt(proof):
         "writer_source_validation_not_exposed")
 
 
-@pytest.mark.parametrize("mutation", ["quote", "body"])
+@pytest.mark.parametrize("mutation", ["quote", "body", "end_time"])
 def test_trusted_source_receipt_rejects_post_proof_mutation(mutation):
     import oneshot_digest
 
@@ -466,8 +466,10 @@ def test_trusted_source_receipt_rejects_post_proof_mutation(mutation):
     row["_source_quote_proof"] = "verified-source-quote"
     if mutation == "quote":
         row["source_quote"] = "A different source quote."
-    else:
+    elif mutation == "body":
         sources[0]["body"] = "A different source body."
+    else:
+        row["end_time"] = "2026-09-15T18:00:00"
 
     coverage = _source_coverage(
         {"events": [row], "action_items": []}, sources, receipts)
