@@ -26408,10 +26408,13 @@ class DigestSender:
                     # ``time``. When a structured end_time is also present,
                     # keep only the authoritative start side before adding
                     # the structured end, avoiding a doubled or stale range.
-                    if re.search(r'\s+to\s+', display_time, flags=re.I):
-                        display_time = re.split(
-                            r'\s+to\s+', display_time, maxsplit=1,
-                            flags=re.I)[0].strip()
+                    _clock_range = re.match(
+                        r'^\s*(.+?)\s*(?:\s+to\s+|[-\u2013\u2014])\s*'
+                        r'(\d{1,2}(?::\d{2})?\s*[AP]M?)\s*$',
+                        display_time, flags=re.I)
+                    if (_clock_range and self._v2_format_clock_label(
+                            _clock_range.group(1))):
+                        display_time = _clock_range.group(1).strip()
                     display_end_time = _end_clock
                     if _end_day != display_date:
                         display_end_time = f'{_end_day} {display_end_time}'

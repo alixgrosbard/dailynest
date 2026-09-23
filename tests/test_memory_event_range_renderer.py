@@ -56,6 +56,24 @@ def test_full_family_event_route_prefers_explicit_end_over_stale_range_suffix():
     assert "6:00 PM to 7:00 PM" not in visible
 
 
+def test_full_family_event_route_replaces_en_dash_range_with_explicit_end():
+    html = _sender()._v2_one_brain_row(
+        _event(time="6:00 PM–8:00 PM", end_time="2026-10-04T20:00:00"),
+        "event")
+    visible = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
+    assert "6:00 PM to 8:00 PM" in visible
+    assert "6:00 PM–8:00 PM to" not in visible
+
+
+def test_full_family_event_route_replaces_hyphen_range_with_explicit_end():
+    html = _sender()._v2_one_brain_row(
+        _event(time="6:00 PM - 8:00 PM", end_time="2026-10-04T20:00:00"),
+        "event")
+    visible = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
+    assert "6:00 PM to 8:00 PM" in visible
+    assert "6:00 PM - 8:00 PM to" not in visible
+
+
 def test_full_family_event_route_renders_provided_cross_day_end_time():
     html = _sender()._v2_one_brain_row(
         _event(end_time="2026-10-05T20:00:00"), "event")
