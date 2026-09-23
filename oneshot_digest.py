@@ -8947,9 +8947,20 @@ def weekday_mismatch_findings(parsed, today_iso=None):
             day = _parse_iso_day(row.get(date_key) or row.get('start_time'))
             if day is None:
                 continue
-            text = ' '.join(
-                str(row.get(k) or '')
-                for k in (title_key, 'description', 'time'))
+            if kind == 'action':
+                # An action description often names the related event's day
+                # (for example, "Saturday Homecoming"), not the action's
+                # deadline.  Only inspect the task and deadline evidence for
+                # this check, while retaining the old event behavior.
+                evidence = row.get('source_evidence') or {}
+                text = ' '.join(str(row.get(k) or '')
+                                for k in (title_key, 'time'))
+                text += ' ' + ' '.join(str(evidence.get(k) or '')
+                                       for k in ('date', 'identity'))
+            else:
+                text = ' '.join(
+                    str(row.get(k) or '')
+                    for k in (title_key, 'description', 'time'))
             stated = {m.lower() for m in _WEEKDAY_WORD_RE.findall(text)}
             if len(stated) != 1:
                 continue

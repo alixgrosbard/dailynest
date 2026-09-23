@@ -698,6 +698,39 @@ def test_weekday_mismatch_findings_do_not_inflate_hide_n():
     assert grade['check_classes'].get('weekday_mismatch') == 1
 
 
+def test_action_deadline_ignores_related_event_weekday_in_description():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'RSVP for ECFS Homecoming',
+            'deadline': '2026-09-22',  # Tuesday, the RSVP cutoff.
+            'description': 'RSVP deadline for Saturday Homecoming.',
+            'source_evidence': {
+                'date': 'Tuesday 9/22',
+                'identity': 'RSVP by Tuesday 9/22',
+            },
+        }],
+    }
+
+    assert oneshot_digest.weekday_mismatch_findings(parsed) == []
+
+
+def test_action_deadline_still_rejects_true_weekday_contradiction():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Submit the form by Monday',
+            'deadline': '2026-09-22',  # Tuesday.
+            'description': 'Submit the form.',
+        }],
+    }
+
+    findings = oneshot_digest.weekday_mismatch_findings(parsed)
+
+    assert len(findings) == 1
+    assert findings[0]['cls'] == 'weekday_mismatch'
+
+
 def test_covered_twin_is_not_a_miss():
     """Julie's camp-end loop: 1.0 stored (start) and (end); 2.0 wrote
     one camp row. Greedy compare leftover the (end) twin as a miss;
