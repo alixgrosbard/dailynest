@@ -8958,18 +8958,39 @@ def weekday_mismatch_findings(parsed, today_iso=None):
                 # the deadline date and separately identifies the related
                 # event.  Unbound or forged evidence keeps the old check.
                 evidence = row.get('source_evidence') or {}
-                proof = row.get('_source_quote_proof') is _SOURCE_QUOTE_PROOF
+                source_update = verified_source_update(row)
                 evidence_day = _parse_iso_day(row.get('deadline'))
                 evidence_text = ' '.join(str(evidence.get(k) or '')
                                          for k in ('date', 'identity'))
                 evidence_weekdays = {
                     m.lower() for m in _WEEKDAY_WORD_RE.findall(evidence_text)}
-                related = (str(row.get('related_event_title') or '').strip()
-                           and _normalize_date(row.get('related_event_date')))
+                related_title = str(row.get('related_event_title') or '').strip()
+                related_date = _normalize_date(row.get('related_event_date'))
+                related_events = []
+                for event in (parsed or {}).get('events') or []:
+                    if not isinstance(event, dict) or not source_update:
+                        continue
+                    if verified_source_update(event) != source_update:
+                        continue
+                    event_title = str(event.get('title') or '').strip()
+                    if (event_title.casefold() == related_title.casefold() and
+                            _normalize_date(event.get('date')) == related_date):
+                        related_events.append(event)
+                description_weekdays = {
+                    m.lower() for m in _WEEKDAY_WORD_RE.findall(
+                        str(row.get('description') or ''))}
+                related = related_title and related_date and len(related_events) == 1
+                related_event_day = (_parse_iso_day(related_events[0].get('date'))
+                                     if related else None)
                 date_agrees = (evidence_day is not None and
-                               any(_WEEKDAY_ORDER[evidence_day.weekday()] ==
-                                   day for day in evidence_weekdays))
-                if proof and related and date_agrees:
+                               len(evidence_weekdays) == 1 and
+                               _WEEKDAY_ORDER[evidence_day.weekday()] in
+                               evidence_weekdays)
+                description_agrees = (related_event_day is not None and
+                                      len(description_weekdays) == 1 and
+                                      _WEEKDAY_ORDER[related_event_day.weekday()]
+                                      in description_weekdays)
+                if related and date_agrees and description_agrees:
                     ignore_related_description = True
                     text = ' '.join(str(row.get(k) or '')
                                     for k in (title_key, 'time'))
