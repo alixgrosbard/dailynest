@@ -471,8 +471,14 @@ def _trusted_source_receipts(parsed, sources):
                     expected.pop("deadline", None)
                 else:
                     expected.pop("time", None)
+                # ``stored_receipt`` is the original email's provenance, while
+                # the rebound row remains a MEMORY row.  Only the route marker
+                # has a deliberately different representation.  Keep every
+                # other receipt field bound so a changed quote or source
+                # identity cannot earn coverage.
+                representation_only = {"source_kind"}
                 if any(row.get(field) != value for field, value in expected.items()
-                       if field not in {"source_email_id", "source_mailbox_user_id"}):
+                       if field not in representation_only):
                     continue
                 receipts.append({
                     "kind": kind,

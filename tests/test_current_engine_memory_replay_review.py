@@ -677,6 +677,130 @@ def test_two_day_action_replay_carries_durable_receipt_without_duplicate():
         _cleanup_replay(root)
 
 
+def test_typed_memory_rebind_keeps_memory_route_and_authoritative_null_date():
+    """Stored memory state must beat a provider date claim without email binding."""
+    import oneshot_digest
+
+    snapshot = {
+        'facts': [{
+            'memory_ref': 'mem-action-null-date', 'kind': 'action',
+            'item_id': 'action-null-date', 'revision': 3,
+            'title': 'Submit the form', 'date': None, 'child': 'Maya',
+            'fields': {'description': 'Stored action'},
+            'source': {'source_id': 'mail-1',
+                       'source_mailbox_user_id': 'mailbox-a',
+                       'stored_receipt': {
+                           'kind': 'action', 'item_id': 'action-null-date',
+                           'task': 'Submit the form', 'deadline': '',
+                           'source_kind': 'email', 'source_ref': 'gmail-1',
+                           'source_email_id': 'mail-1',
+                           'source_mailbox_user_id': 'mailbox-a',
+                       }},
+        }],
+        '_memory_index': [],
+    }
+    parsed = {'events': [], 'action_items': [{
+        'task': 'Submit the form', 'deadline': '2026-09-26',
+        'source_kind': 'memory', '_memory_ref': 'mem-action-null-date',
+        '_state_item_id': 'action-null-date', '_memory_revision': 3,
+        '_source_email_id_claim': 'mail-1',
+    }]}
+
+    oneshot_digest._bind_typed_memory_rows(parsed, snapshot)
+
+    row = parsed['action_items'][0]
+    assert row['source_kind'] == 'memory'
+    assert 'deadline' not in row
+    assert row['_memory_source_receipt']['source_ref'] == 'gmail-1'
+
+
+def test_typed_memory_rebind_restores_stored_event_end_time():
+    """A sparse memory row must retain a stored event's complete time range."""
+    import oneshot_digest
+
+    snapshot = {
+        'facts': [{
+            'memory_ref': 'mem-event-range', 'kind': 'event',
+            'item_id': 'event-range', 'revision': 2,
+            'title': 'Synthetic meeting', 'date': '2026-12-18',
+            'time': '18:00', 'child': 'Maya',
+            'fields': {'end_time': '2026-12-18T20:00:00',
+                       'description': 'Stored schedule'},
+            'source': {'source_id': 'mail-1',
+                       'source_mailbox_user_id': 'mailbox-a'},
+        }],
+        '_memory_index': [],
+    }
+    parsed = {'events': [{
+        'title': 'Synthetic meeting', 'date': '2026-12-18',
+        'time': '18:00', 'source_kind': 'memory',
+        '_memory_ref': 'mem-event-range', '_state_item_id': 'event-range',
+        '_memory_revision': 2, '_source_email_id_claim': 'mail-1',
+    }], 'action_items': []}
+
+    oneshot_digest._bind_typed_memory_rows(parsed, snapshot)
+
+    assert parsed['events'][0]['end_time'] == '2026-12-18T20:00:00'
+
+
+def test_typed_memory_rebind_coalesces_same_authoritative_item_across_pages():
+    """Page union must not persist two rows for one stored memory item."""
+    import oneshot_digest
+
+    fact = {
+        'memory_ref': 'mem-duplicate-action', 'kind': 'action',
+        'item_id': 'duplicate-action', 'revision': 1,
+        'title': 'RSVP for the meeting', 'date': None, 'child': 'Maya',
+        'fields': {}, 'source': {'source_id': 'mail-1',
+                                 'source_mailbox_user_id': 'mailbox-a'},
+    }
+    chunks = [{
+        'events': [], 'action_items': [{
+            'task': 'RSVP for the meeting', 'deadline': '2026-09-22',
+            'source_kind': 'memory', '_memory_ref': 'mem-duplicate-action',
+            '_state_item_id': 'duplicate-action', '_memory_revision': 1,
+            '_source_email_id_claim': 'mail-1',
+        }],
+    }, {
+        'events': [], 'action_items': [{
+            'task': 'RSVP for the meeting', 'deadline': '2026-09-26',
+            'source_kind': 'memory', '_memory_ref': 'mem-duplicate-action',
+            '_state_item_id': 'duplicate-action', '_memory_revision': 1,
+            '_source_email_id_claim': 'mail-1',
+        }],
+    }]
+    parsed = oneshot_digest._union_parsed(
+        chunks, one_brain=True, children=[], today_iso='2026-09-17')
+
+    oneshot_digest._bind_typed_memory_rows(parsed, {'facts': [fact]})
+
+    assert len(parsed['action_items']) == 1
+    assert 'deadline' not in parsed['action_items'][0]
+
+
+def test_typed_memory_rebind_does_not_invent_missing_event_range():
+    """Missing stored date/range values clear provider guesses."""
+    import oneshot_digest
+
+    fact = {
+        'memory_ref': 'mem-undated-event', 'kind': 'event',
+        'item_id': 'undated-event', 'revision': 1,
+        'title': 'Unscheduled meeting', 'date': None, 'time': None,
+        'date_stripped': True, 'child': 'Maya', 'fields': {}, 'source': {},
+    }
+    parsed = {'events': [{
+        'title': 'Unscheduled meeting', 'date': '2026-12-19',
+        'time': '18:00', 'end_time': '2026-12-19T20:00:00',
+        'source_kind': 'memory', '_memory_ref': 'mem-undated-event',
+        '_state_item_id': 'undated-event', '_memory_revision': 1,
+    }], 'action_items': []}
+
+    oneshot_digest._bind_typed_memory_rows(parsed, {'facts': [fact]})
+
+    assert all(field not in parsed['events'][0]
+               for field in ('date', 'time', 'end_time'))
+
+
 def test_persistence_verifier_rejects_missing_returned_id_even_with_same_title(
         tmp_path):
     db, owner = _memory_db(tmp_path)

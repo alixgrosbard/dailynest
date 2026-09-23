@@ -2126,7 +2126,11 @@ def _bind_typed_memory_rows(parsed, snapshot):
                               if isinstance(fact.get('source'), dict) else None)
             if isinstance(stored_receipt, dict):
                 row['_memory_source_receipt'] = dict(stored_receipt)
-                for field in ('source_kind', 'source_ref', 'source_quote',
+                # The receipt describes the original email, but this row is
+                # still a typed MEMORY row.  Keep the route marker as
+                # ``memory`` so it reaches the durable-memory binder instead
+                # of being reinterpreted as a fresh email citation.
+                for field in ('source_ref', 'source_quote',
                               'source_evidence', 'source_subject',
                               'source_sender', 'source_email_id',
                               'source_mailbox_user_id'):
@@ -2140,25 +2144,55 @@ def _bind_typed_memory_rows(parsed, snapshot):
             # state-authority checks downstream.
             fields = fact.get('fields') if isinstance(fact.get('fields'), dict) else {}
             if key == 'events':
-                for field in ('title', 'child', 'date', 'time'):
-                    if fact.get(field) not in (None, ''):
-                        row[field] = fact[field]
+                authoritative = {
+                    field: fact.get(field)
+                    for field in ('title', 'child', 'date', 'time')}
+                authoritative['end_time'] = (
+                    fact.get('end_time') or fields.get('end_time'))
+                for field, value in authoritative.items():
+                    if value not in (None, ''):
+                        row[field] = value
+                    elif field in ('date', 'time', 'end_time'):
+                        row.pop(field, None)
                 if fields.get('description') not in (None, ''):
                     row['description'] = fields['description']
                 elif (stored_receipt or {}).get('description') not in (None, ''):
                     row['description'] = stored_receipt['description']
             else:
                 for field in ('child',):
-                    if fact.get(field) not in (None, ''):
-                        row[field] = fact[field]
+                    value = fact.get(field)
+                    if value not in (None, ''):
+                        row[field] = value
                 if fact.get('title') not in (None, ''):
                     row['task'] = fact['title']
                 if fact.get('date') not in (None, ''):
                     row['deadline'] = fact['date']
+                else:
+                    row.pop('deadline', None)
                 if fields.get('description') not in (None, ''):
                     row['description'] = fields['description']
                 elif (stored_receipt or {}).get('description') not in (None, ''):
                     row['description'] = stored_receipt['description']
+    # A paged memory gather can repeat the same stored item.  Coalesce only
+    # after exact memory identity and authoritative field restoration above.
+    # This is deliberately not title-based: two different stored items may
+    # have the same title, while one item may be rendered differently by two
+    # pages.
+    for key in ('events', 'action_items'):
+        unique = []
+        seen_ids = set()
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                unique.append(row)
+                continue
+            item_id = (str(row.get('_state_item_id') or '').strip()
+                       if row.get('_stored_memory_identity') is True else '')
+            if item_id and item_id in seen_ids:
+                continue
+            if item_id:
+                seen_ids.add(item_id)
+            unique.append(row)
+        parsed[key] = unique
     return parsed
 
 
