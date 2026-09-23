@@ -1020,7 +1020,7 @@ def test_grouped_rsvp_binding_keeps_deadline_but_rejects_true_mismatch(
     data = {'events': [], 'action_items': [], 'source_groups': [{
         'source_ref': source.source_ref,
         'events': [{
-            'title': 'Moonlight Picnic', 'date': '2026-09-26 11:30',
+            'title': 'Moonlight Picnic', 'date': '2026-09-26',
             'source_evidence': {
                 'identity': 'Moonlight Picnic is Saturday, September 26',
                 'date': 'Saturday, September 26, 2026',
@@ -1048,6 +1048,16 @@ def test_grouped_rsvp_binding_keeps_deadline_but_rejects_true_mismatch(
         object(), 'model', 'prompt', response, 'test', True)
 
     action = parsed['action_items'][0]
+    assert od.verified_source_update(parsed['events'][0]) == {
+        'source_email_id': 'picnic-2', 'source_subject': 'Family bulletin',
+        'source_sender': 'School',
+        'source_mailbox_user_id': 'mailbox-user-2',
+    }
+    assert od.verified_source_update(action) == {
+        'source_email_id': 'picnic-2', 'source_subject': 'Family bulletin',
+        'source_sender': 'School',
+        'source_mailbox_user_id': 'mailbox-user-2',
+    }
     assert action['deadline'] == '2026-09-22'
     assert od.weekday_mismatch_findings(parsed) == []
 
