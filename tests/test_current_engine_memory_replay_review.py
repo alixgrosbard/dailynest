@@ -567,7 +567,7 @@ def test_two_day_action_replay_carries_durable_receipt_without_duplicate():
     import oneshot_digest
 
     root = _task_root('dailynest-action-replay')
-    source_body = ('preface ' * 600 +
+    source_body = ('Maya ' + 'preface ' * 600 +
                    'UNIQUE_ACTION_ONLY_AFTER_2500_CHARS_7q due September 30 2026')
     source = _source(body=source_body)
     raw_source_ref = _ref('replay-review@example.com', 'mail-1', 'gmail', 0,
@@ -644,6 +644,8 @@ def test_two_day_action_replay_carries_durable_receipt_without_duplicate():
         assert day2_action['_memory_source_receipt']['source_body_digest'] == (
             hashlib.sha256(source['body'].encode()).hexdigest())
         assert day2['persistence']['after']['counts']['action_items'] == 1
+        assert day1['evidence']['source_coverage']['status'] == 'complete'
+        assert day2['evidence']['source_coverage']['status'] == 'complete'
         letter = (Path(memory['task_root']) / 'artifacts' /
                   '2026-09-16-letter.txt').read_text()
         assert '2026-09-30' in letter
@@ -667,7 +669,6 @@ def test_two_day_action_replay_carries_durable_receipt_without_duplicate():
             tampered = dict(day2_action)
             tampered['source_kind'] = 'memory'
             tampered[field] = value
-            tampered['_memory_source_receipt'] = None
             oneshot_digest._bind_typed_memory_rows(
                 {'events': [], 'action_items': [tampered]}, snapshot)
             assert tampered.get('_stored_memory_identity') is not True
@@ -712,6 +713,118 @@ def test_typed_memory_rebind_keeps_memory_route_and_authoritative_null_date():
     assert row['source_kind'] == 'memory'
     assert 'deadline' not in row
     assert row['_memory_source_receipt']['source_ref'] == 'gmail-1'
+
+
+def _trusted_memory_receipt_fixture():
+    body = 'Please send the signed form by Tuesday 9/22.'
+    source = {
+        'gmail_id': 'mail-memory-1',
+        'source_mailbox_user_id': 'mailbox-a',
+        'source_timestamp': '2026-09-15 08:00:00',
+        'subject': 'Signed form', 'sender': 'school@example.test',
+        'body': body,
+    }
+    receipt = {
+        'kind': 'action', 'item_id': 'action-memory-1',
+        'task': 'Send the signed form', 'deadline': '2026-09-22',
+        'source_kind': 'email', 'source_ref': 'gmail-ref-1',
+        'source_quote': body, 'source_evidence': {'identity': body},
+        'source_email_id': 'mail-memory-1',
+        'source_subject': source['subject'],
+        'source_sender': source['sender'],
+        'source_mailbox_user_id': 'mailbox-a',
+        'source_body_digest': hashlib.sha256(body.encode()).hexdigest(),
+    }
+    snapshot = {'facts': [{
+        'memory_ref': 'memory-action-1', 'kind': 'action',
+        'item_id': 'action-memory-1', 'revision': 7,
+        'title': 'Send the signed form', 'date': '2026-09-22',
+        'child': 'Maya', 'source': {
+            'source_id': 'mail-memory-1',
+            'source_mailbox_user_id': 'mailbox-a',
+            'stored_receipt': receipt,
+        },
+    }]}
+    row = {
+        'task': 'Send the signed form', 'deadline': '2026-09-22',
+        'child': 'Maya', 'source_kind': 'memory',
+        '_memory_ref': 'memory-action-1',
+        '_state_item_id': 'action-memory-1', '_memory_revision': 7,
+        'source_email_id': 'mail-memory-1',
+        'source_mailbox_user_id': 'mailbox-a',
+        'source_subject': source['subject'], 'source_sender': source['sender'],
+        'source_ref': 'gmail-ref-1', 'source_quote': body,
+        'source_evidence': {'identity': body},
+        '_source_binding_ref': 'gmail-ref-1',
+        '_stored_memory_identity': True,
+        '_memory_source_receipt': dict(receipt),
+    }
+    return source, snapshot, row
+
+
+def test_trusted_memory_receipt_uses_frozen_snapshot_and_source_body():
+    from current_engine_memory_replay import _trusted_source_receipts
+
+    source, snapshot, row = _trusted_memory_receipt_fixture()
+    receipts = _trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [source],
+        memory_snapshot=snapshot)
+    assert len(receipts) == 1
+
+
+@pytest.mark.parametrize('mutation', [
+    'quote', 'source_id', 'mailbox', 'body', 'item_id', 'revision',
+])
+def test_trusted_memory_receipt_rejects_snapshot_or_source_tampering(mutation):
+    from current_engine_memory_replay import _trusted_source_receipts
+
+    source, snapshot, row = _trusted_memory_receipt_fixture()
+    if mutation == 'quote':
+        row['_memory_source_receipt']['source_quote'] = 'Forged quote.'
+    elif mutation == 'source_id':
+        row['_memory_source_receipt']['source_email_id'] = 'other-mail'
+    elif mutation == 'mailbox':
+        row['_memory_source_receipt']['source_mailbox_user_id'] = 'other-box'
+    elif mutation == 'body':
+        source['body'] = 'Changed source body.'
+    elif mutation == 'item_id':
+        row['_state_item_id'] = 'other-item'
+    else:
+        row['_memory_revision'] = 99
+    assert _trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [source],
+        memory_snapshot=snapshot) == []
+
+
+@pytest.mark.parametrize('field', [
+    'end_time', '_memory_ref', '_state_item_id', '_memory_revision',
+    'source_quote', 'source_evidence', 'source_ref',
+    'source_mailbox_user_id',
+])
+def test_post_mint_memory_receipt_tampering_is_unmeasured(field):
+    from current_engine_memory_replay import _trusted_source_receipts
+
+    source, snapshot, row = _trusted_memory_receipt_fixture()
+    receipts = _trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [source],
+        memory_snapshot=snapshot)
+    assert _source_coverage(
+        {'events': [], 'action_items': [row]}, [source], receipts
+    )['status'] == 'complete'
+    tampered = dict(row)
+    tampered[field] = {
+        'end_time': '2026-09-22T10:00:00',
+        '_memory_ref': 'other-memory',
+        '_state_item_id': 'other-item',
+        '_memory_revision': 99,
+        'source_quote': 'Forged quote.',
+        'source_evidence': {'identity': 'Forged evidence'},
+        'source_ref': 'other-source',
+        'source_mailbox_user_id': 'other-mailbox',
+    }[field]
+    coverage = _source_coverage(
+        {'events': [], 'action_items': [tampered]}, [source], receipts)
+    assert coverage['status'] == 'incomplete'
 
 
 def test_typed_memory_rebind_restores_stored_event_end_time():

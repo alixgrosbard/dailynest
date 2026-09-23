@@ -416,11 +416,13 @@ def _clock_hhmm(value):
 
 
 _SOURCE_RECEIPT_FIELDS = (
-    "title", "task", "date", "deadline", "time", "child", "description",
+    "kind", "item_id", "revision", "title", "task", "date", "deadline",
+    "time", "end_time", "child", "description",
     "source_kind", "source_ref", "source_quote", "source_evidence",
     "source_email_id", "gmail_id", "source_subject", "source_sender",
     "source_mailbox_user_id", "_source_binding_ref",
-    "_source_quote_proof_source",
+    "_source_quote_proof_source", "_memory_ref", "_state_item_id",
+    "_memory_revision",
 )
 
 
@@ -431,9 +433,10 @@ def _source_row_fingerprint(kind, row):
     })
 
 
-def _trusted_source_receipts(parsed, sources):
+def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
     """Derive immutable source receipts before checkpoint serialization."""
     from oneshot_digest import verified_source_update
+    from briefing_state import _source_quote_in_body
 
     source_rows = {}
     for source in sources:
@@ -448,6 +451,40 @@ def _trusted_source_receipts(parsed, sources):
             stored_receipt = row.get("_memory_source_receipt")
             if (row.get("_stored_memory_identity") is True and
                     isinstance(stored_receipt, dict)):
+                # A memory row is trusted only through the immutable snapshot
+                # that was captured before the provider wrote this page.  The
+                # row and its receipt are model-controlled; neither can prove
+                # its own identity or provenance.
+                if not isinstance(memory_snapshot, dict):
+                    continue
+                memory_facts = {}
+                for fact in (memory_snapshot.get("facts") or []):
+                    if isinstance(fact, dict) and fact.get("memory_ref"):
+                        memory_facts[str(fact["memory_ref"]).strip()] = fact
+                for fact in (memory_snapshot.get("_memory_index") or []):
+                    if isinstance(fact, dict) and fact.get("memory_ref"):
+                        memory_facts.setdefault(
+                            str(fact["memory_ref"]).strip(), fact)
+                fact = memory_facts.get(str(row.get("_memory_ref") or "").strip())
+                expected_kind = "event" if kind == "event" else "action"
+                fact_receipt = ((fact or {}).get("source") or {}).get(
+                    "stored_receipt") if isinstance((fact or {}).get("source"), dict) else None
+                if (not isinstance(fact, dict) or
+                        str(fact.get("item_id") or "").strip() !=
+                        str(row.get("_state_item_id") or "").strip() or
+                        str(fact.get("kind") or "").strip() != expected_kind or
+                        str(fact.get("revision")) != str(row.get("_memory_revision")) or
+                        not isinstance(fact_receipt, dict) or
+                        stored_receipt != fact_receipt):
+                    continue
+                fields = fact.get("fields") if isinstance(
+                    fact.get("fields"), dict) else {}
+                expected_end_time = (
+                    None if fact.get("date_stripped") or fact.get("all_day") else
+                    fact.get("end_time") if "end_time" in fact else
+                    fields.get("end_time"))
+                if row.get("end_time") != expected_end_time:
+                    continue
                 source_id = str(stored_receipt.get("source_email_id") or "").strip()
                 candidates = [source for source in source_rows.get(source_id, [])
                               if str(source.get("source_mailbox_user_id") or "") ==
@@ -460,25 +497,42 @@ def _trusted_source_receipts(parsed, sources):
                 if hashlib.sha256(str(candidates[0].get("body") or "").encode()).hexdigest() != \
                         stored_receipt.get("source_body_digest"):
                     continue
+                source = candidates[0]
+                quote = str(stored_receipt.get("source_quote") or "").strip()
+                if (not quote or not _source_quote_in_body(
+                        str(source.get("body") or ""), quote)):
+                    continue
+                if (stored_receipt.get("source_subject") not in (None, "") and
+                        stored_receipt.get("source_subject") != source.get("subject")):
+                    continue
+                if (stored_receipt.get("source_sender") not in (None, "") and
+                        stored_receipt.get("source_sender") != source.get("sender")):
+                    continue
+                if (stored_receipt.get("source_mailbox_user_id") not in (None, "") and
+                        stored_receipt.get("source_mailbox_user_id") !=
+                        source.get("source_mailbox_user_id")):
+                    continue
                 expected = {
                     field: stored_receipt.get(field)
                     for field in _SOURCE_RECEIPT_FIELDS
                     if field in stored_receipt
                 }
-                expected.pop("task" if kind == "event" else "title", None)
-                expected.pop("deadline" if kind == "event" else "date", None)
-                if kind == "event":
-                    expected.pop("deadline", None)
-                else:
-                    expected.pop("time", None)
                 # ``stored_receipt`` is the original email's provenance, while
                 # the rebound row remains a MEMORY row.  Only the route marker
                 # has a deliberately different representation.  Keep every
                 # other receipt field bound so a changed quote or source
                 # identity cannot earn coverage.
-                representation_only = {"source_kind"}
-                if any(row.get(field) != value for field, value in expected.items()
-                       if field not in representation_only):
+                representation_only = {
+                    "source_kind", "kind", "item_id", "revision"}
+                row_values = dict(row)
+                row_values["title"] = row.get("title")
+                row_values["task"] = row.get("task")
+                if any(
+                        not (row_values.get(field) in (None, "") and
+                             value in (None, "")) and
+                        row_values.get(field) != value
+                        for field, value in expected.items()
+                        if field not in representation_only):
                     continue
                 receipts.append({
                     "kind": kind,
@@ -625,13 +679,12 @@ def _source_receipt_matches(kind, row, sources, receipts):
     source_body_digest = hashlib.sha256(
         str(source_matches[0].get("body") or "").encode()).hexdigest()
     fingerprint = _source_row_fingerprint(kind, row)
-    return any(
-        receipt.get("kind") == kind and
-        receipt.get("source_id") == source_id and
-        receipt.get("row_fingerprint") == fingerprint and
-        receipt.get("source_body_digest") == source_body_digest
-        for receipt in receipts
-    )
+    matching = [receipt for receipt in receipts
+                if receipt.get("kind") == kind and
+                receipt.get("source_id") == source_id and
+                receipt.get("source_body_digest") == source_body_digest]
+    return any(receipt.get("row_fingerprint") == fingerprint
+               for receipt in matching)
 
 
 def _published_preset_calendar_row(row):
@@ -1012,7 +1065,8 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     else:
                         writer_phase = "completed"
                         trusted_source_receipts = _trusted_source_receipts(
-                            parsed, sources)
+                            parsed, receipt_sources,
+                            memory_snapshot=provider_snapshot["value"])
                 else:
                     context = _checkpoint_context(
                         db, day, user_id, arm, sources, effective_timezone)
@@ -1135,7 +1189,8 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                 # into later no-new-mail coverage checks.
                 if writer_phase == "completed":
                     trusted_source_receipts = _trusted_source_receipts(
-                        parsed, sources)
+                        parsed, receipt_sources,
+                        memory_snapshot=provider_snapshot["value"])
                     receipt_ledger.extend(
                         item for item in trusted_source_receipts
                         if item not in receipt_ledger)
@@ -1166,6 +1221,17 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                 except Exception as exc:
                     render_error = f"{type(exc).__name__}: {exc}"
                     errors.append(f"render {render_error}")
+                if writer_phase == "completed" and persistence.get("completed"):
+                    # The renderer may add canonical display fields. Mint the
+                    # final fingerprint after that transformation, while the
+                    # immutable snapshot and frozen source body checks remain
+                    # the admission gate.
+                    trusted_source_receipts = _trusted_source_receipts(
+                        parsed, receipt_sources,
+                        memory_snapshot=provider_snapshot["value"])
+                    receipt_ledger.extend(
+                        item for item in trusted_source_receipts
+                        if item not in receipt_ledger)
                 evidence = {
                     "as_of": day,
                     "arm": arm,

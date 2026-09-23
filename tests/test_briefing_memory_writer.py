@@ -981,8 +981,10 @@ def test_private_memory_prompt_accounts_for_every_current_source_without_flags()
         {'email': 'p@example.com'}, [{'name': 'Jack'}], [source],
         '2026-09-15', memory_snapshot=_snapshot(owner='u1'),
         one_brain_override=True)
-    assert '"ignored_email_nums": [int]' in prompt
-    assert '"ignored_email_nums": [int]' in prompt
+    normalized = ' '.join(prompt.split())
+    assert 'Every EMAIL above must receive your explicit memory decision' in normalized
+    assert "retain every useful household or kids' coordination fact" in normalized
+    assert "ignored_email_nums only when it has no useful household or kids' coordination context" in normalized
     assert 'standing instructions' in prompt.lower()
 
 

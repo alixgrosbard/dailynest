@@ -2091,7 +2091,7 @@ def _bind_typed_memory_rows(parsed, snapshot):
                 '_source_mailbox_user_id_claim', '_source_grouped_input',
                 '_source_binding_ref', '_source_quote_proof',
                 '_source_quote_proof_source', '_stored_memory_identity',
-                '_state_item_id'):
+                '_state_item_id', '_memory_source_receipt'):
             row.pop(field, None)
     for key in ('events', 'action_items'):
         for row in parsed.get(key) or []:
