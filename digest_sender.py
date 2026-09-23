@@ -26393,13 +26393,20 @@ class DigestSender:
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
             'vertical-align:1px;"></span>' if todo and not terminal_status else '')
         display_end_time = ''
-        if kind == 'event' and schedule_changes_enabled and item.get('end_date'):
+        if kind == 'event' and schedule_changes_enabled and not item.get('all_day'):
             try:
                 from briefing_changes import normalize_event_date_time
-                _end_day, display_end_time = normalize_event_date_time(
-                    item.get('end_date'), '')
-                if _end_day != display_date:
-                    display_end_time = f'{_end_day} {display_end_time}'.strip()
+                # A supplied end_time carries a real clock and is the
+                # authoritative range endpoint. end_date is only a fallback
+                # when it also contains a clock; a date-only endpoint must
+                # never turn into an invented midnight time.
+                _end_value = item.get('end_time') or item.get('end_date')
+                _end_day, _end_clock = normalize_event_date_time(
+                    _end_value, '')
+                if _end_clock:
+                    display_end_time = _end_clock
+                    if _end_day != display_date:
+                        display_end_time = f'{_end_day} {display_end_time}'
             except Exception:
                 display_end_time = ''
         time_label = (f'{display_time} to {display_end_time}'
