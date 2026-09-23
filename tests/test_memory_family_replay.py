@@ -124,10 +124,10 @@ def test_family_event_memory_replay_preserves_range_and_avoids_duplicate():
         day1 = memory["days"]["2026-10-01"]
         day2 = memory["days"]["2026-10-02"]
         assert day1["persistence"]["after"]["counts"]["pending_events"] == 1
-        assert day1["source_coverage"]["status"] == "complete"
+        assert day1["evidence"]["source_coverage"]["status"] == "complete"
         assert day2["persistence"]["completed"] is True
         assert not day2["persistence"].get("error")
-        assert day2["source_coverage"]["status"] == "complete"
+        assert day2["evidence"]["source_coverage"]["status"] == "complete"
         row = day2["parsed"]["events"][0]
         assert row["child"] == "Family"
         assert row["end_time"] == "2026-10-04T20:00:00"
