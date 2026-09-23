@@ -137,6 +137,69 @@ def test_memory_only_guidance_does_not_change_ordinary_prompt():
     assert "optional or background source-backed facts" not in prompt
 
 
+@pytest.mark.parametrize("cache_prefix", [False, True])
+def test_memory_prompt_makes_display_only_filters_explicit(cache_prefix):
+    prompt = od.build_oneshot_prompt(
+        _user(), [], [], "2026-09-15", one_brain_override=True,
+        cache_prefix_override=cache_prefix, memory_snapshot=_snapshot(empty=True))
+
+    normalized = " ".join(prompt.split())
+    assert "memory capture, rule 1 and rule 4a are display-only filters" in normalized
+    assert "do not discard useful household or school coordination context" in normalized
+    assert "Do not infer a family role, child, or program" in normalized
+
+
+def test_memory_prompt_keeps_promises_unresolved_without_completion_proof():
+    prompt = od.build_oneshot_prompt(
+        _user(), [], [], "2026-09-15", one_brain_override=True,
+        memory_snapshot=_snapshot(empty=True))
+
+    normalized = " ".join(prompt.split())
+    assert "A promise or pending form is not" in normalized
+    assert "explicitly confirms completion" in normalized
+
+
+def test_memory_prompt_requires_exact_operational_descriptions():
+    prompt = od.build_oneshot_prompt(
+        _user(), [], [], "2026-09-15", one_brain_override=True,
+        memory_snapshot=_snapshot(empty=True))
+
+    normalized = " ".join(prompt.split())
+    normalized = normalized.lower()
+    assert "operational descriptions and conditions must use exact self-contained source wording" in normalized
+    assert "additional context field with a matching quote" in normalized
+    assert "do not paraphrase conditions" in normalized
+
+
+@pytest.mark.parametrize("cache_prefix", [False, True])
+def test_memory_rule_thirteen_does_not_drop_useful_context(cache_prefix):
+    prompt = od.build_oneshot_prompt(
+        _user(), [], [_email()], "2026-09-15", one_brain_override=True,
+        cache_prefix_override=cache_prefix, memory_snapshot=_snapshot(empty=True))
+
+    normalized = " ".join(prompt.split())
+    assert "ignored_email_nums only when it has no current or upcoming kid consequence" not in normalized
+    assert "even when it has no current or upcoming kid consequence" in normalized
+    assert "no useful household or kids' coordination context" in normalized
+    assert "retained context" in normalized
+
+
+@pytest.mark.parametrize(
+    ("cache_prefix", "expected_hash"),
+    [
+        (False, "edd4ab5e0de8df71bd9d3ced6ee18e005687a0d663045abc98f250c66b303950"),
+        (True, "cca380a7bc772f35a10ef12377c45f68e882a57c0499a8296543d1e10d0e1e70"),
+    ],
+)
+def test_memory_contract_does_not_change_ordinary_prompt_bytes(
+        cache_prefix, expected_hash):
+    prompt = od.build_oneshot_prompt(
+        _user(), [{"name": "Sam"}], [], "2026-09-15",
+        one_brain_override=True, cache_prefix_override=cache_prefix)
+
+    assert hashlib.sha256(prompt.encode()).hexdigest() == expected_hash
+
+
 def test_brief_daily_normalizes_exclusive_existing_and_new_targets_with_server_scope():
     payload = {
         "summary": "ok", "events": [], "action_items": [],

@@ -2326,7 +2326,15 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     if one_brain and decision_mail_nums:
         window_schema += ''',
   "ignored_email_nums": [int]'''
-        evidence_rule = f'''\n13. Every EMAIL above must receive your explicit decision. For primary EMAIL
+        if memory_snapshot is not None:
+            evidence_rule = f'''\n13. Every EMAIL above must receive your explicit memory decision. For primary
+    {decision_mail_nums}, retain every useful household or kids' coordination
+    fact as a row or retained context, even when it has no current or upcoming
+    kid consequence. Put its number in ignored_email_nums only when it has no
+    useful household or kids' coordination context. Never let useful context
+    disappear merely because it does not belong in today's letter.\n'''
+        else:
+            evidence_rule = f'''\n13. Every EMAIL above must receive your explicit decision. For primary EMAIL
     {decision_mail_nums}, either use it as the source of every real kid row it
     contains, or put its number in ignored_email_nums only when it has no
     current or upcoming kid consequence. Never let an email disappear merely
@@ -2353,7 +2361,17 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         window_schema_split = ''',
   "ignored_email_nums": [int],
   "ignored_source_email_nums": [int]'''
-        evidence_rule_split = '''\n13. Every EMAIL must receive your explicit decision. For each primary EMAIL
+        if memory_snapshot is not None:
+            evidence_rule_split = '''\n13. Every EMAIL must receive your explicit memory decision. For each primary
+    EMAIL number listed under PRIMARY EMAILS in THIS BRIEFING, retain every
+    useful household or kids' coordination fact as a row or retained context,
+    even when it has no current or upcoming kid consequence. Put its number in
+    ignored_email_nums only when it has no useful household or kids'
+    coordination context. Never let useful context disappear merely because
+    it does not belong in today's letter. If THIS BRIEFING lists no PRIMARY
+    EMAILS, ignored_email_nums is [].\n'''
+        else:
+            evidence_rule_split = '''\n13. Every EMAIL must receive your explicit decision. For each primary EMAIL
     number listed under PRIMARY EMAILS in THIS BRIEFING, either use it as the
     source of every real kid row it contains, or put its number in
     ignored_email_nums only when it has no current or upcoming kid
@@ -2602,6 +2620,11 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    source-backed facts still belong
    in memory when useful, including household or school coordination contacts,
    access instructions and completed setup, and role-scoped background. For
+   memory capture, rule 1 and rule 4a are display-only filters: do not discard
+   useful household or school coordination context merely because it has no
+   current display row or kid-specific consequence. Still ignore irrelevant
+   adult ads and unrelated notices. Do not infer a family role, child, or
+   program. For
    each current email, account for each distinct
    household-relevant future obligation and standing instruction, including
    separate deadlines and registration steps, school-day equipment, contact
@@ -2621,7 +2644,12 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    program. For grouped current-email events, copy the complete supplied start
    and end range into `time` and `end_time` when the source provides both. Keep
    `end_time` null or absent when the source does not provide an end; never infer
-   or calculate one.\n''' if memory_snapshot is not None else ''
+   or calculate one. Operational descriptions and conditions
+   must use exact self-contained source wording, or an additional context field
+   with a matching quote; do not paraphrase conditions and expect the receipt
+   checker to prove them. A promise or pending form is not
+   completion; retain it as unresolved unless the source explicitly confirms
+   completion.\n''' if memory_snapshot is not None else ''
 
     head = (
         "You are a sharp family chief-of-staff reviewing this parent's inbox. "
