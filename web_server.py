@@ -980,6 +980,7 @@ def _release_expired_review_holds():
             elif release['claimed'] and not release.get('primary_delivered'):
                 print(f"[send-hold] hold_id={hold['id']} release incomplete; "
                       f"snapshot requeued for idempotent retry: {errors}")
+                _note_stuck_hold(hold, errors, now=now)
             elif release['claimed'] and not release['released']:
                 print(f"[send-hold] hold_id={hold['id']} primary delivered; "
                       f"remaining recipients will retry: {errors}")
@@ -27795,7 +27796,7 @@ def admin_board_sweep():
     it is leaving alone and why. `&execute=1` writes.
 
     It only ever makes two moves -- a Cursor Tasks card from
-    `Merged — waiting to ship` to `On the site`, and a Production Log row
+    `Merged` to `Live`, and a Production Log row
     from `Verifying` to `Verified` -- and only when the deployed commit
     proves the work is on the site. Anything it cannot place with
     confidence is left exactly as it is and listed under `left`.
@@ -38826,6 +38827,71 @@ def admin_send_hold_list():
     return jsonify({'held': out, 'count': len(out)})
 
 
+# A parked letter that cannot be released retries once a minute, forever,
+# and until 2026-09-22 nobody was ever told. The watchdog reads digest jobs,
+# the STILL HELD alarm skips a snapshot parked for a future slot, and the
+# agent pager only ever watched letters that failed to be WRITTEN, never one
+# that failed to go OUT. Hold 1429 sat stuck for over three hours and the
+# only trace was a log line. A letter this late is not coming on its own, so
+# hand it to the same pager: one founder email on the first household, a
+# Cursor agent once a second household hits the same class the same day.
+_STUCK_HOLD_MINUTES = 15
+
+
+def _stuck_hold_minutes():
+    try:
+        value = int(os.environ.get('STUCK_HOLD_ALERT_MINUTES')
+                    or _STUCK_HOLD_MINUTES)
+    except (TypeError, ValueError):
+        return _STUCK_HOLD_MINUTES
+    return max(5, min(value, 180))
+
+
+def _note_stuck_hold(hold, errors, now=None):
+    """Page for a parked letter that is late and still will not release."""
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    try:
+        moment = now or _dt.now(_tz.utc)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=_tz.utc)
+        # Give a transient failure room to clear itself before we wake
+        # anyone. Only a letter that is genuinely late is an incident.
+        due = None
+        for field in ('release_at', 'created_at'):
+            try:
+                raw = str(hold.get(field) or '').replace('Z', '+00:00')
+                due = _dt.fromisoformat(raw) if raw else None
+            except (TypeError, ValueError):
+                due = None
+            if due is not None:
+                break
+        if due is None:
+            return False
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=_tz.utc)
+        if moment - due < _td(minutes=_stuck_hold_minutes()):
+            return False
+        detail = '; '.join(
+            str((item or {}).get('error') or '') for item in (errors or []))
+        detail = detail.strip() or 'release failed with no reason recorded'
+        subject = (f"[DailyNest Alert] {hold.get('user_email')} letter parked "
+                   f"and not sending")
+        body = (f"Hold {hold.get('id')} has been ready since {due.isoformat()} "
+                f"and still will not release: {detail}")
+        from letter_outage_pager import note_failclosed
+        result = note_failclosed(subject, body, now=moment,
+                                 household_id=hold.get('household_id')) or {}
+        if result.get('email'):
+            _alert_held_delivery_failure(hold, detail, now=moment)
+        print(f"[send-hold] hold_id={hold.get('id')} STUCK "
+              f"families={result.get('families')} paged={result.get('paged')} "
+              f"status={result.get('status')}")
+        return True
+    except Exception as err:  # noqa: BLE001 - the releaser must never crash
+        print(f"[send-hold] stuck-hold page failed (non-fatal): {err}")
+        return False
+
+
 def _held_digest_recipients(hold):
     """Recipient list for a held_digests row: the JSON snapshot, falling
     back to the user's own address. The household address is always first."""
@@ -38878,9 +38944,36 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
             db=(db if db is not None else Database()),
             base_url='https://dailynest.io', diagnostics=_source_diagnostics)
     except SourceControlViolation as contract_error:
-        _log_source_contract_diagnostics(_source_diagnostics)
-        return sent, [{'to': '', 'error': 'source controls invalid: '
-                       + contract_error.reason}]
+        # One unprovable See email button is not a reason to withhold a
+        # family's whole briefing. Disable just those controls and send the
+        # rest of the letter byte for byte; a snapshot that still fails
+        # afterwards is refused exactly as before.
+        _source_diagnostics = []
+        _neutralized = None
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _safe_html, _disabled_codes = neutralize_source_controls(
+                hold.get('html') or '', owner_id=hold.get('user_id'),
+                db=(db if db is not None else Database()),
+                base_url='https://dailynest.io')
+            if _disabled_codes:
+                assert_source_controls(
+                    _safe_html, owner_id=hold.get('user_id'),
+                    db=(db if db is not None else Database()),
+                    base_url='https://dailynest.io',
+                    diagnostics=_source_diagnostics)
+                _neutralized = _safe_html
+                print(f"[held-send] hold_id={hold.get('id')} disabled "
+                      f"{len(_disabled_codes)} unprovable source control(s): "
+                      f"{', '.join(_disabled_codes)}")
+        except Exception:
+            _neutralized = None
+        if _neutralized is None:
+            _log_source_contract_diagnostics(_source_diagnostics)
+            return sent, [{'to': '', 'error': 'source controls invalid: '
+                           + contract_error.reason}]
+        hold = dict(hold)
+        hold['html'] = _neutralized
     except Exception:
         _log_source_contract_diagnostics(_source_diagnostics)
         return sent, [{'to': '', 'error': 'source controls unavailable: '
@@ -39235,6 +39328,32 @@ def _claim_and_release_held_digest(db, hold, recipients):
     # Validate the stored legacy bytes before reserving any release state. A
     # failed check returns the row to `held`, keeping it reviewable and
     # preventing an invalid snapshot from consuming an attempt.
+    #
+    # First, though: a family is never left without their briefing because
+    # ONE row's See email button can no longer be proven to point at their
+    # own mail. Before giving up on the whole letter, disable just the
+    # controls that fail and keep every other byte. Hold 1429 (2026-09-21)
+    # sat unsendable for hours over a single button, retrying every minute,
+    # while the repair path below - which exists to fix exactly this - was
+    # gated behind the very check it was built to satisfy. Neutralizing
+    # first turns the offending link back into the inert span that repair
+    # path already knows how to upgrade, so a provable row is relinked in
+    # the same pass and an unprovable one simply loses its button. Nothing
+    # here invents a link, so the gate stays as strict as it ever was.
+    if _source_contract_error(claimed):
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _safe_html, _disabled_codes = neutralize_source_controls(
+                claimed.get('html') or '', owner_id=claimed.get('user_id'),
+                db=db, base_url='https://dailynest.io')
+            if _disabled_codes:
+                claimed['html'] = _safe_html
+                print(f"[held-release] hold_id={hold_id} disabled "
+                      f"{len(_disabled_codes)} unprovable source control(s): "
+                      f"{', '.join(_disabled_codes)}")
+        except Exception as _neutralize_err:  # noqa: BLE001
+            print(f"[held-release] hold_id={hold_id} control disable skipped "
+                  f"(non-fatal): {_neutralize_err}")
     _source_error = _source_contract_error(claimed)
     if _source_error:
         db.transition_held_digest_status(hold_id, claim_status, 'held')
@@ -44500,8 +44619,8 @@ _KNOWN_FLAGS = (
     # own review replaces it.
     ('PARKED_LETTER_EDIT_ENABLED', 'killsw', None),
     # 2026-09-21: after a deploy, make the boards say what is actually
-    # live (board_sweep.py) — Cursor Tasks cards from "Merged — waiting to
-    # ship" to "On the site", Production Log rows from Verifying to
+    # live (board_sweep.py) — Cursor Tasks cards from "Merged" to "Live",
+    # Production Log rows from Verifying to
     # Verified, only where the deployed commit proves it. Unset = ON,
     # because the whole point is that nobody has to remember. Set 0 to
     # stop the tick; /admin/board-sweep still reads dry.
