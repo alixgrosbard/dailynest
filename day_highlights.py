@@ -634,18 +634,40 @@ def collect_highlights(parsed, visible, today_iso):
                     'source_email_id': note.get('_source_gmail_id'),
                     'source_subject': note.get('_source_subject'),
                 })
+            snapshot = note.get('_opening_snapshot')
+            used_snapshot = False
             if not _signature_matches_row(
                     note.get('_validated_row_signature'), signature_row, day_field):
-                reject('signature')
-                continue
+                if not isinstance(snapshot, dict):
+                    reject('signature')
+                    continue
+                snapshot_row = dict(snapshot)
+                snapshot_day = _clean(snapshot_row.get(day_field))[:10]
+                snapshot_source = (_clean(snapshot_row.get('source_email_id')
+                                           or snapshot_row.get('gmail_id')),
+                                   _clean(snapshot_row.get('source_subject')))
+                note_source = (_clean(note.get('_source_gmail_id')),
+                               _clean(note.get('_source_subject')))
+                if (snapshot_day != str(today_iso)[:10]
+                        or not all(note_source)
+                        or snapshot_source != note_source
+                        or not _signature_matches_row(
+                            note.get('_validated_row_signature'),
+                            snapshot_row, day_field)):
+                    reject('signature')
+                    continue
+                display_row = snapshot_row
+                used_snapshot = True
+            else:
+                display_row = row
             if (_clean(note.get('_source_gmail_id'))
                     and _clean(note.get('_source_gmail_id'))
-                    != _clean(row.get('source_email_id') or row.get('gmail_id'))
+                    != _clean(display_row.get('source_email_id')
+                              or display_row.get('gmail_id'))
                     and not note.get('_memory_source_proof')):
                 reject('render_source_identity')
                 continue
-            display_row = row
-            if note.get('_memory_source_proof'):
+            if note.get('_memory_source_proof') and not used_snapshot:
                 # Keep the normal body row's current source, but render the
                 # opening from a source-identity copy proven above.
                 display_row = dict(row)
