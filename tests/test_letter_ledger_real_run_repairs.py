@@ -158,8 +158,13 @@ def test_stored_receipt_round_trip_survives_memory_replay_without_model_proof():
             "fields": {}, "source": {"source_id": "mail-1",
             "source_mailbox_user_id": "mailbox-a", "stored_receipt": receipt}}
 
-    oneshot_digest._bind_typed_memory_rows(parsed, {"facts": [fact]})
-    receipts = _trusted_source_receipts(parsed, [source])
+    snapshot = {"facts": [fact]}
+    oneshot_digest._bind_typed_memory_rows(parsed, snapshot)
+    # Receipts are trusted only through the pre-provider memory snapshot;
+    # the row cannot vouch for its own receipt.
+    assert _trusted_source_receipts(parsed, [source]) == []
+    receipts = _trusted_source_receipts(
+        parsed, [source], memory_snapshot=snapshot)
     coverage = _source_coverage(parsed, [source], receipts)
 
     assert coverage["status"] == "complete"
@@ -259,7 +264,8 @@ def test_post_persist_state_receipts_round_trip_event_and_action(temp_db):
         "description": "Model action detail",
     }]}
     oneshot_digest._bind_typed_memory_rows(day_two, snapshot)
-    receipts = _trusted_source_receipts(day_two, [source])
+    receipts = _trusted_source_receipts(
+        day_two, [source], memory_snapshot=snapshot)
     coverage = _source_coverage(day_two, [source], receipts)
     assert coverage["status"] == "complete"
     assert len(receipts) == 2
