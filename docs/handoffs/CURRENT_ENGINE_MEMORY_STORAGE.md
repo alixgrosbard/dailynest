@@ -2,6 +2,20 @@
 
 > Current architecture (2026-09-16): exact published PR #412 head `8cd4ccfcf261d2415f8f60f347a7ec2ec0182019` is the accepted SQLite-only 4D source-admission integration. It supersedes the earlier 4C draft status; the durable 4D gate is accepted at 409 overlapping tests with one warning. The locally accepted composition helper is `e28d99eb`, while renderer integration remains unaccepted pending tests. The coordinator integration is active, but normal wiring, paging, lifecycle and harness gates remain unfinished. Full CI is red at 18,351 passed, 5 skipped, 56 xfailed, 12 xpassed, 9 warnings and 5 failed: the three health failures are diagnosed global Flask test-fixture pollution with a narrow local restoration repair pending main review, and Frances/SMS remain separate failures. No account grade or provider configuration is claimed; historical PostgreSQL, dual-write and Alembic results below are explicitly historical and are not current gates.
 
+
+## Claude takeover, 2026-09-24
+
+Claude replaced Codex on this PR. Four changes, all offline and default-off:
+
+- **Stale receipt tests.** Two tests in `tests/test_letter_ledger_real_run_repairs.py` called `_trusted_source_receipts` without the pre-provider memory snapshot, which the replay now requires. They pass the snapshot and pin that a row cannot vouch for its own receipt. These were the only PR-specific failures in CI run 35832695956; the other ten also fail on unchanged main.
+- **Long-email intake, fairer share.** `_writer_visible_source_emails` now water-fills the one-brain prose budget: short blocks keep all their text and their unused room goes to long ones. Every block still gets at least the old even share, none exceeds 16,000 characters, and the total never exceeds what the even split could spend. Extracted parts in the prompt reuse the same trimmed text the proof checks read.
+- **Offline grader.** `memory_rubric_score.py` scores one arm's saved artifacts against a private rubric (kept outside git) and names the first stage each fact was lost at: writer input, writer, render, plus lost dates and source proof. Its letter grade cannot pass the gate until the rubric carries thresholds calibrated against runs a person already graded; a must-have miss caps it at B.
+- **Diagnosable runs.** The real-provider client saves a redacted `{day}-provider-requests.json` (optional artifact), and each day and arm now splits incomplete reasons into `run_health_reasons` and `engine_reasons` with a per-arm `quality_measurable`.
+
+Recommendations from an independent Opus review not yet done: replay recorded responses for free iteration beyond what exists, harder day-2 variants (a date change, a cancellation, a repeat reminder) plus a second fixture family, 3-5 repeat runs before a B+ call, and a memory-only mode that reuses a recorded baseline. Its claim that output accounting charges reserved rather than used tokens is correct in code, but the Sep 23 run reported more used output than requested, so refunding by usage is not a safe fix without a decision on the spend cap.
+
+The protected runner packet must be rebuilt and re-hashed for the new head before any paid run. No merge, deployment, provider call, customer write or send occurred.
+
 ## Historical private restart coordinator foundation (superseded by accepted 4D)
 
 The private `run_memory_stage` composes the existing writer callback, immutable SQLite checkpoints and memory receipts. It is not connected to normal customer builds: `memory_snapshot` with `persist=True` still refuses the request, and this helper neither renders nor sends, creates event/action IDs, completes jobs nor changes delivery ownership. Retired PostgreSQL and dual-write wrappers are not part of this coordinator, which owns only the same-file SQLite lease.
