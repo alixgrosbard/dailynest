@@ -451,6 +451,13 @@ def test_fake_transport_rehearses_both_arms_with_private_live_metadata(tmp_path)
         for day in arm["days"].values():
             assert day["evidence"]["provider_mode"] == "real_grok_private_rehearsal"
             assert "provider-raw" in " ".join(day["artifact_files"])
+            # What the writer was asked is saved for the offline grader.
+            assert "provider-requests" in " ".join(day["artifact_files"])
+            assert set(day["run_health_reasons"]) | set(
+                day["engine_reasons"]) == set(day["incomplete_reasons"])
+            assert "provider_budget_or_transport" not in day["engine_reasons"]
+        assert "quality_measurable" in arm
+    assert set(result["quality_measurable_by_arm"]) == {"baseline", "memory"}
 
 
 def test_runner_rejects_non_task_owned_database_root_before_application_work():

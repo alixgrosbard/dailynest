@@ -496,6 +496,9 @@ class RelayMessagesClient:
         self._approved_model = model
         self.calls = []
         self.raw_responses = []
+        # Redacted copies of what the writer was actually asked, so a
+        # graded run can say whether a missing fact ever reached the writer.
+        self.requests = []
         self._lock = threading.Lock()
         self._transport_state = transport_state or _TransportState()
 
@@ -534,6 +537,12 @@ class RelayMessagesClient:
                 "outcome": "attempted",
             }
             self.calls.append(call_meta)
+            self.requests.append({
+                "attempt": call_meta["attempt"],
+                "request_hash": call_meta["request_hash"],
+                "system": _redact(request.get("system"), (self._api_key,)),
+                "messages": _redact(request.get("messages"), (self._api_key,)),
+            })
             try:
                 raw = self._transport(dict(outgoing, endpoint=XAI_ENDPOINT,
                                            timeout_seconds=timeout))

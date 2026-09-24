@@ -883,6 +883,41 @@ def _arm_initial_parity_view(arm):
     }
 
 
+# "The run broke" (the harness could not finish the experiment) is kept apart
+# from "the engine got it wrong". An engine reason should lower the grade;
+# only a run-health reason makes the letter unmeasurable.
+RUN_HEALTH_REASONS = frozenset({
+    "provider_budget_or_transport", "blocked_outbound_attempt", "artifacts",
+    "day_errors", "writer"})
+ENGINE_REASONS = frozenset({
+    "persistence", "render", "normal_parsed_route", "renderer_accounting",
+    "source_coverage", "memory_accounting"})
+
+
+def split_incomplete_reasons(reasons):
+    """Return (run_health, engine) reason lists, preserving order. A reason
+    nobody classified is treated as run health: unknown is never quality."""
+    run_health, engine = [], []
+    for reason in reasons or []:
+        (engine if reason in ENGINE_REASONS else run_health).append(reason)
+    return run_health, engine
+
+
+def _annotate_reason_split(result, day_names=None):
+    run_health, engine = split_incomplete_reasons(
+        result.get("incomplete_reasons"))
+    result["run_health_reasons"] = run_health
+    result["engine_reasons"] = engine
+    files = set(result.get("artifact_files") or [])
+    if day_names is None:
+        result["quality_measurable"] = not run_health
+    else:
+        result["quality_measurable"] = all(
+            f"{day}-parsed.json" in files and f"{day}-letter.html" in files
+            for day in day_names) and not run_health
+    return result
+
+
 def _day_incomplete_reasons(day, evidence, attempts):
     reasons = []
     phase = evidence["phase"]
@@ -1066,6 +1101,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     client = _ProviderDouble(payload_factory)
                 call_offset = len(client.calls)
                 raw_offset = len(getattr(client, "raw_responses", ()))
+                request_offset = len(getattr(client, "requests", ()))
                 parsed = None
                 memory = {"incomplete": False, "rejected": []}
                 errors = []
@@ -1354,6 +1390,16 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     except Exception as exc:
                         errors.append(
                             f"artifact {day}-provider-raw.json {type(exc).__name__}: {exc}")
+                if isinstance(getattr(client, "requests", None), list):
+                    # Optional: the grader's intake stage reads these. Not in
+                    # the required-artifact set, so older runs still count.
+                    try:
+                        _write_json(
+                            boundary, f"{day}-provider-requests.json",
+                            client.requests[request_offset:])
+                    except Exception as exc:
+                        errors.append(
+                            f"artifact {day}-provider-requests.json {type(exc).__name__}: {exc}")
                 if artifact is not None:
                     for name, value in ((f"{day}-letter.html", artifact.get("html")),
                                         (f"{day}-letter.txt", artifact.get("text"))):
@@ -1372,6 +1418,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                     {"as_of": day, **day_result}, evidence,
                     boundary.attempt_count)
                 day_result["complete"] = not day_result["incomplete_reasons"]
+                _annotate_reason_split(day_result, [day])
                 arm_result["days"][day] = day_result
                 arm_result["provider_calls"].extend(client.calls[call_offset:])
                 arm_result["provider_calls"][-1:]  # keep explicit list materialized
@@ -1381,6 +1428,11 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                 reason for day in arm_result["days"].values()
                 for reason in day["incomplete_reasons"]))
             arm_result["complete"] = not arm_result["incomplete_reasons"]
+            _annotate_reason_split(arm_result)
+            arm_result["quality_measurable"] = bool(arm_result["days"]) and all(
+                day.get("quality_measurable") is True
+                for day in arm_result["days"].values()) and not (
+                arm_result["run_health_reasons"])
             if provider_metadata and "transport_test" in provider_metadata:
                 transport_test = bool(provider_metadata["transport_test"])
                 attempted = bool(arm_result["provider_calls"])
@@ -1464,6 +1516,11 @@ def run_offline_replay(fixture, *, task_root=None,
         "parity": parity,
         "incomplete_reasons": incomplete_reasons,
         "complete": not incomplete_reasons,
+        # Each arm can be graded on its own when its own run was healthy;
+        # a budget hiccup in one arm no longer hides the other's letter.
+        "quality_measurable_by_arm": {
+            name: bool(arm.get("quality_measurable"))
+            for name, arm in arms.items()},
     }
 
 
