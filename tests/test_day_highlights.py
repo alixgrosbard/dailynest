@@ -335,6 +335,107 @@ def test_fallback_survives_normalize_bind_finalize_pipeline(monkeypatch):
     assert 'Friday Play Club' in sender._one_brain_day_highlights_html(parsed)
 
 
+def test_same_kind_fold_keeps_validated_highlight_source_row():
+    """A same-kind duplicate cannot discard a source-backed opening row."""
+    source = {
+        'child': 'Family', 'source_kind': 'email',
+        'source_email_id': 'school-1', 'gmail_id': 'school-1',
+        'source_subject': 'School update', 'source_mailbox_user_id': 'box-a',
+        '_source_binding_ref': 'bound-school-1',
+        '_editorial_layer': 'worth_knowing',
+    }
+    event = dict(source, title='Open School Night', date='2026-09-24',
+                 time='6:00 PM', description='School')
+    event['day_highlight'] = {
+        'category': 'one_time_event', 'as_of': '2026-09-24',
+        'confidence': 'high', 'evidence_quote': 'Open School Night',
+    }
+    event['day_highlight']['_validated_row_signature'] = dh._row_signature(
+        event, 'date')
+    event['day_highlight']['_source_gmail_id'] = 'school-1'
+    event['day_highlight']['_source_subject'] = 'School update'
+    twin = dict(
+        source,
+        title='Ethical Culture Fieldston School: 2nd–3rd Grade Open School Night',
+        source_email_id='school-2', gmail_id='school-2',
+        source_subject='Fieldston calendar', _source_binding_ref='bound-school-2',
+        date='2026-09-24', time='6:00 PM', description='School')
+
+    parsed = oneshot_digest.finalize_one_brain_letter(
+        {'events': [twin, event], 'action_items': []},
+        [{'name': 'Alex', 'school': 'Ethical Culture Fieldston School'}],
+        '2026-09-24')
+
+    assert len(parsed['events']) == 1
+    assert parsed['events'][0]['title'].startswith('Ethical Culture Fieldston')
+    selected = dh.collect_highlights(
+        parsed, lambda _row: True, '2026-09-24')
+    assert len(selected) == 1
+    assert selected[0][0] == 'event'
+    assert selected[0][1]['title'] == 'Open School Night'
+
+    parsed['events'][0]['day_highlight']['_opening_snapshot']['source_subject'] = (
+        'Forged source')
+    assert not dh.collect_highlights(
+        parsed, lambda _row: True, '2026-09-24')
+
+
+def test_same_kind_fold_snapshots_the_unsafe_tag_when_both_rows_are_tagged():
+    source = {
+        'child': 'Family', 'source_kind': 'email',
+        'source_email_id': 'school-1', 'gmail_id': 'school-1',
+        'source_subject': 'School update', 'source_mailbox_user_id': 'box-a',
+        '_source_binding_ref': 'bound-school-1',
+        '_editorial_layer': 'worth_knowing',
+    }
+    event = dict(source, title='Open School Night', date='2026-09-24',
+                 time='6:00 PM', description='School')
+    event['day_highlight'] = {
+        'category': 'one_time_event', 'as_of': '2026-09-24',
+        'confidence': 'high', 'evidence_quote': 'Open School Night',
+        '_source_gmail_id': 'school-1', '_source_subject': 'School update',
+        '_validated_row_signature': dh._row_signature(event, 'date'),
+    }
+    twin = dict(
+        source,
+        title='Ethical Culture Fieldston School: 2nd–3rd Grade Open School Night',
+        source_email_id='school-2', gmail_id='school-2',
+        source_subject='Fieldston calendar', _source_binding_ref='bound-school-2',
+        date='2026-09-24', time='6:00 PM', description='School')
+    twin['day_highlight'] = {
+        'category': 'one_time_event', 'as_of': '2026-09-24',
+        'confidence': 'high', 'evidence_quote': twin['title'],
+        '_source_gmail_id': 'school-2', '_source_subject': 'Fieldston calendar',
+        '_validated_row_signature': dh._row_signature(twin, 'date'),
+    }
+    parsed = oneshot_digest.finalize_one_brain_letter(
+        {'events': [twin, event], 'action_items': []},
+        [{'name': 'Alex', 'school': 'Ethical Culture Fieldston School'}],
+        '2026-09-24')
+    assert len(parsed['events']) == 1
+    selected = dh.collect_highlights(
+        parsed, lambda _row: True, '2026-09-24')
+    assert selected[0][1]['title'] == 'Open School Night'
+
+
+def test_opening_snapshot_rejects_empty_source_identity():
+    row = _source_backed_row(
+        'Open School Night', date='2026-09-24',
+        tag={'category': 'one_time_event', 'as_of': '2026-09-24',
+             'confidence': 'high', 'evidence_quote': 'Open School Night'})
+    snapshot = dict(row)
+    snapshot.pop('day_highlight', None)
+    row['day_highlight']['_opening_snapshot'] = snapshot
+    row['day_highlight']['_validated_row_signature'] = dh._row_signature(
+        snapshot, 'date')
+    row['title'] = 'Different final row'
+    row['day_highlight']['_source_gmail_id'] = ''
+    row['day_highlight']['_source_subject'] = ''
+    assert not dh.collect_highlights(
+        {'events': [row], 'action_items': []}, lambda _row: True,
+        '2026-09-24')
+
+
 def test_fallback_requires_source_identity_and_control_and_caps_at_three(monkeypatch):
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
     parsed = {
