@@ -1455,25 +1455,73 @@ def _writer_source_block_count(emails):
     return count
 
 
+def _clean_prose_length(body):
+    """Length of the prose ``trim_body`` would keep with no cap."""
+    prose, _attachment = attachment_text.split_attachment(body or '')
+    return len(_scrub_noise(_strip_quoted_tail(prose)))
+
+
+def _water_fill(needs, budget, ceiling):
+    """Share ``budget`` so short blocks keep all they need and the rest is
+    split evenly among longer ones, none above ``ceiling``.
+
+    Every block gets at least ``min(need, budget // len(needs))`` -- never
+    less than an even split -- and the total never exceeds ``budget``."""
+    caps = [0] * len(needs)
+    remaining = max(0, int(budget))
+    order = sorted(range(len(needs)), key=lambda i: (needs[i], i))
+    for position, index in enumerate(order):
+        left = len(order) - position
+        share = min(ceiling, remaining // left)
+        caps[index] = min(needs[index], share)
+        remaining -= caps[index]
+    return caps
+
+
 def _writer_visible_source_emails(emails, *, one_brain=False,
                                   source_count=None):
-    """Return exactly the clean source bodies the writer is allowed to read."""
+    """Return exactly the clean source bodies the writer is allowed to read.
+
+    One-brain windows share one fixed prose budget. A short email keeps all
+    of its text and the room it does not use goes to the long ones, so the
+    tail of a long school notice is not cut while the budget sits unused.
+    The total can never exceed what an even split would have spent."""
     source = list(emails or [])
     limit = _writer_body_limit(
         len(source) if source_count is None else source_count, one_brain)
-    if one_brain:
+    if not one_brain:
+        caps = None
+    else:
+        blocks = []
+        for email in source:
+            blocks.append(email.get('body', ''))
+            blocks.extend(
+                part.get('body', '') for part in (email.get('source_parts') or [])
+                if isinstance(part, dict) and str(part.get('body') or '').strip())
+        needs = [_clean_prose_length(body) for body in blocks]
+        caps = iter(_water_fill(needs, limit * len(needs),
+                                ONE_BRAIN_MAX_BODY_CHARS))
+        needs = iter(needs)
+
+    marker = len(' [truncated]')
+
+    def _block_limit():
+        if caps is None:
+            return limit
+        cap, need = next(caps), next(needs)
         # ``trim_body`` appends a marker after a cut. Reserve that marker so
         # the aggregate visible prose remains within the hard budget.
-        limit = max(1, limit - len(' [truncated]'))
+        return cap if need <= cap else max(1, cap - marker)
+
     visible = []
     for email in source:
         clean = dict(email, body=trim_body(
-            email.get('body', ''), max_chars=limit,
+            email.get('body', ''), max_chars=_block_limit(),
             attach_chars=ATTACHMENT_BODY_CHARS))
         if email.get('source_parts'):
             clean['source_parts'] = [
                 dict(part, body=trim_body(
-                    part.get('body', ''), max_chars=limit,
+                    part.get('body', ''), max_chars=_block_limit(),
                     attach_chars=ATTACHMENT_BODY_CHARS))
                 for part in (email.get('source_parts') or [])
                 if isinstance(part, dict) and str(part.get('body') or '').strip()]
@@ -2267,11 +2315,20 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             f"Body:\n{em.get('body', '')}"
         )
         if root:
-            for child in source_registry.entries:
-                if child.parent_ref != root.source_ref:
-                    continue
-                child_body = trim_body(
-                    child.body, max_chars=visible_body_limit)
+            # The visible copy already trimmed each part with its share of
+            # the budget; reuse it so the prompt and every proof check read
+            # identical text. Both lists skip empty parts in the same order.
+            visible_parts = [
+                part.get('body', '') for part in (em.get('source_parts') or [])
+                if isinstance(part, dict)]
+            root_parts = [child for child in source_registry.entries
+                          if child.parent_ref == root.source_ref]
+            for child_index, child in enumerate(root_parts):
+                if len(visible_parts) == len(root_parts):
+                    child_body = visible_parts[child_index]
+                else:
+                    child_body = trim_body(
+                        child.body, max_chars=visible_body_limit)
                 email_blocks.append(
                     f"--- EXTRACTED SOURCE {child.source_ref} ({child.kind}) ---\n"
                     f"Parent source ref: {root.source_ref}\n"

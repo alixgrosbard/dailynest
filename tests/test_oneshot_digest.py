@@ -198,8 +198,13 @@ def test_source_parts_count_against_expanded_prose_budget():
     root_bodies = re.findall(r'--- EMAIL \d+.*?\nBody:\n(.*?)(?=\n\n---|\Z)',
                              prompt, re.S)
     assert len(child_bodies) == 40
-    assert all(len(body) <= 4838 for body in child_bodies)
-    assert all(len(body) <= 4838 for body in root_bodies)
+    # Short roots keep all of their text and hand their unused room to the
+    # long parts: every long part gets at least an even share, none gets
+    # more than the per-block ceiling, and the total stays in budget.
+    assert all(4838 <= len(body) <= oneshot_digest.ONE_BRAIN_MAX_BODY_CHARS
+               for body in child_bodies)
+    assert all(len(body) <= oneshot_digest.ONE_BRAIN_MAX_BODY_CHARS
+               for body in root_bodies)
     assert sum(map(len, child_bodies + root_bodies)) <= 300000
     assert 'child child child' in prompt
     assert '[truncated]' in prompt
@@ -1156,3 +1161,40 @@ def test_oneshot_attribution_fixes_veto_off_leaves_spencer(monkeypatch):
         parsed, _jp_live_kids(), [],
         user_email='jpkafenbaum@gmail.com')
     assert out['action_items'][0]['child'] == 'Spencer'
+
+
+def test_water_fill_never_below_even_share_and_never_over_budget():
+    needs = [100, 50, 20000, 9000, 0, 30000]
+    caps = oneshot_digest._water_fill(needs, 6 * 4000, 16000)
+    assert sum(caps) <= 6 * 4000
+    assert all(cap <= 16000 for cap in caps)
+    assert all(cap >= min(need, 4000) for cap, need in zip(caps, needs))
+    assert caps[0] == 100 and caps[1] == 50 and caps[4] == 0
+    # Unused room from short blocks reaches the long ones.
+    assert caps[2] > 4000 and caps[5] > 4000
+
+
+def test_crowded_window_long_notice_tail_survives_beside_short_mail():
+    """A 40-email chunk used to give every email the same 7,500 characters,
+    so one long school notice lost its tail while short notes left their
+    share unused. The tail now reaches the writer, and the prompt, the proof
+    checks and the budget all agree."""
+    short = [{'gmail_id': f'short-{i}', 'sender': 's@example.test',
+              'subject': f'Note {i}', 'date': '', 'body': 'Pickup at 3.'}
+             for i in range(39)]
+    long_notice = {'gmail_id': 'long', 'sender': 'school@example.test',
+                   'subject': 'Weekly notice', 'date': '',
+                   'body': ('Section text. ' * 800) +
+                           'LATE_SECTION_FACT_4k Open School Night childcare '
+                           'signup closes Sep 26.'}
+    emails = short + [long_notice]
+    count = oneshot_digest._writer_source_block_count(emails)
+    visible = oneshot_digest._writer_visible_source_emails(
+        emails, one_brain=True, source_count=count)
+    assert 'LATE_SECTION_FACT_4k' in visible[-1]['body']
+    assert sum(len(e['body']) for e in visible) <= (
+        oneshot_digest._writer_body_limit(count, True) * count)
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'parent@example.test'}, [], emails, '2026-09-22',
+        one_brain_override=True)
+    assert 'LATE_SECTION_FACT_4k' in prompt
