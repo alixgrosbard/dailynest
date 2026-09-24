@@ -637,6 +637,18 @@ def collect_highlights(parsed, visible, today_iso):
             if not _signature_matches_row(
                     note.get('_validated_row_signature'), signature_row, day_field):
                 reject('signature')
+                # The tag no longer describes this row (a later fold or
+                # repair changed a signature field), so it may not be
+                # retargeted onto the changed row. Treat the FINAL row as
+                # untagged and offer it to the same fallback path an
+                # ordinary untagged must-know row goes through -- never
+                # mutating the live row or restamping a signature.
+                untagged = dict(row)
+                untagged.pop('day_highlight', None)
+                fallback = _fallback_row(untagged, kind, day_field, today_iso)
+                if fallback is not None:
+                    rank = 0 if kind == 'event' else 2
+                    ranked.append((rank, index, kind, row, fallback))
                 continue
             if (_clean(note.get('_source_gmail_id'))
                     and _clean(note.get('_source_gmail_id'))

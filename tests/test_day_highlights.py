@@ -22,28 +22,32 @@ SUNDAY = datetime(2026, 9, 20, 7, 0)
 
 
 def _fallback_exact_twin(top_description='Bring friends.',
-                         bound_description='Bring friends.'):
+                         bound_description='Bring friends.',
+                         title='Friday Play Club', date='2026-09-18',
+                         subject='Friday plans',
+                         body='Friday Play Club 3:30 PM at Central Park.',
+                         quote='Friday Play Club 3:30 PM', layer=None):
     """Production-shaped source-bind fallback: top-level then grouped twin."""
     from oneshot_source_binding import build_registry, bind_parsed_rows_best_effort
 
     email = {'gmail_id': 'play', 'source_mailbox_user_id': 'box-a',
-             'subject': 'Friday plans',
-             'body': 'Friday Play Club 3:30 PM at Central Park.'}
+             'subject': subject, 'body': body}
     source_ref = build_registry([email], FOUNDER, 'box-a').entries[0].source_ref
-    base = {'title': 'Friday Play Club', 'date': '2026-09-18', 'time': '3:30 PM',
+    base = {'title': title, 'date': date, 'time': '3:30 PM',
             'child': 'Alex', 'location': 'Central Park', 'source_kind': 'email',
             'source_ref': source_ref, 'source_evidence': {
-                'identity': 'Friday Play Club', 'date': 'Friday Play Club',
+                'identity': title, 'date': title,
                 'time': '3:30 PM'}, 'day_highlight': {
-                    'category': 'one_time_event', 'as_of': '2026-09-18',
-                    'confidence': 'high',
-                    'evidence_quote': 'Friday Play Club 3:30 PM'}}
+                    'category': 'one_time_event', 'as_of': date,
+                    'confidence': 'high', 'evidence_quote': quote}}
+    if layer:
+        base['layer'] = layer
     top = dict(base, description=top_description)
     bound = dict(base, description=bound_description, _source_grouped_input=True)
     parsed = {'events': [top, bound], 'action_items': []}
     bind_parsed_rows_best_effort(
         parsed, build_registry([email], FOUNDER, 'box-a'), require_groups=True)
-    dh.validate_parsed_highlights(parsed, [email], '2026-09-18',
+    dh.validate_parsed_highlights(parsed, [email], date,
                                   mailbox_user_id='box-a')
     return parsed
 
@@ -605,7 +609,52 @@ def test_fallback_twin_drops_tag_when_unvalidated_display_detail_wins():
 
     assert len(out['events']) == 1
     assert out['events'][0]['description'] == 'Bring friends and a picnic blanket.'
+    # The row is `worth_knowing` (no `layer` was set), so it does not
+    # independently qualify for the fallback path -- the stale tag is
+    # dropped and there is still no opening.
     assert not dh.collect_highlights(out, lambda _row: True, '2026-09-18')
+
+
+def test_stale_tag_fold_falls_back_when_the_final_row_independently_qualifies():
+    """A writer tag invalidated by a description-winning fold is not
+    retargeted, but the FINAL must-know, source-bound, today-dated row is
+    offered to the same fallback path an ordinary untagged row goes
+    through -- reproducing the Open School Night case: a tagged must_know
+    row, source-bound to an email, folds with a twin whose description wins
+    the merge, and the opening survives via `_fallback` instead of
+    disappearing.
+    """
+    parsed = _fallback_exact_twin(
+        title='Open School Night', date='2026-09-24',
+        subject='Open School Night details',
+        body='Open School Night is Thursday, September 24th at 3:30 PM.',
+        quote='Open School Night is Thursday, September 24th',
+        top_description='Meet in the auditorium, then visit classrooms.',
+        bound_description='Meet in the auditorium.', layer='must_know')
+    out = oneshot_digest.finalize_one_brain_letter(
+        parsed, [{'name': 'Alex'}], '2026-09-24')
+
+    # The fold happened (one row survives, carrying the top row's longer
+    # description) and, on the old code, that mismatch silently dropped the
+    # opening.
+    assert len(out['events']) == 1
+    assert out['events'][0]['description'] == (
+        'Meet in the auditorium, then visit classrooms.')
+    stale_signature = out['events'][0]['day_highlight']['_validated_row_signature']
+    assert not dh._signature_matches_row(stale_signature, out['events'][0], 'date')
+
+    selected = dh.collect_highlights(out, lambda _row: True, '2026-09-24')
+
+    assert len(selected) == 1
+    kind, row, note = selected[0]
+    assert kind == 'event'
+    assert row['title'] == 'Open School Night'
+    assert note.get('_fallback') is True
+    # The stale tag was not restamped onto the changed row: the note that
+    # actually rendered is the neutral fallback shape, not the invalidated
+    # writer tag with a rewritten signature.
+    assert '_validated_row_signature' not in note
+    assert note != out['events'][0]['day_highlight']
 
 
 def test_validator_rejects_unbound_wrong_quote_or_id_and_accepts_attachment():
@@ -643,7 +692,65 @@ def test_json_roundtrip_and_description_repair_invalidate_tag():
     roundtrip = json.loads(json.dumps({'events': [row], 'action_items': []}))
     assert dh.collect_highlights(roundtrip, lambda _row: True, '2026-09-18')
     roundtrip['events'][0]['description'] = 'Changed location'
+    # A description change still does NOT retarget the old tag onto the
+    # changed row, and this row has no fallback proof of its own (no
+    # `_editorial_layer`, no source control), so there is still no opening.
     assert not dh.collect_highlights(roundtrip, lambda _row: True, '2026-09-18')
+
+
+def _stale_tagged_row(**changes):
+    """A row whose tag was validated against a description that has since
+    changed (the same shape a fold or repair leaves behind), with every
+    fallback precondition met by default so each test can break exactly
+    one of them."""
+    row = {
+        'title': 'Open School Night', 'date': '2026-09-24', 'time': '3:30 PM',
+        'child': 'Alex', 'description': 'Meet in the auditorium.',
+        'source_kind': 'email', 'source_email_id': 'play', 'gmail_id': 'play',
+        'source_subject': 'Open School Night details',
+        'source_mailbox_user_id': 'box-a', '_source_binding_ref': 'osrc_play',
+        '_editorial_layer': 'must_know',
+    }
+    row['day_highlight'] = {
+        'category': 'one_time_event', 'as_of': '2026-09-24',
+        'confidence': 'high', 'evidence_quote': 'Open School Night',
+        '_source_gmail_id': 'play', '_source_subject': 'Open School Night details',
+        '_validated_row_signature': dh._row_signature(row, 'date'),
+    }
+    row.update(changes)
+    # Land the description change AFTER the signature was stamped, so the
+    # stored signature no longer matches -- the fold/repair shape this bug
+    # is about.
+    row['description'] = 'Meet in the auditorium, then visit classrooms.'
+    return row
+
+
+def test_stale_tag_fold_still_yields_no_opening_without_source_control():
+    row = _stale_tagged_row(_source_binding_ref='')
+    assert dh.collect_highlights(
+        {'events': [row], 'action_items': []}, lambda _row: True,
+        '2026-09-24') == []
+
+
+def test_stale_tag_fold_still_yields_no_opening_for_routine_rows():
+    row = _stale_tagged_row(_editorial_layer='worth_knowing')
+    assert dh.collect_highlights(
+        {'events': [row], 'action_items': []}, lambda _row: True,
+        '2026-09-24') == []
+
+
+def test_stale_tag_fold_still_yields_no_opening_for_recurring_rows():
+    row = _stale_tagged_row(recurrence='weekly')
+    assert dh.collect_highlights(
+        {'events': [row], 'action_items': []}, lambda _row: True,
+        '2026-09-24') == []
+
+
+def test_stale_tag_fold_still_yields_no_opening_on_the_wrong_day():
+    row = _stale_tagged_row(date='2026-09-25')
+    assert dh.collect_highlights(
+        {'events': [row], 'action_items': []}, lambda _row: True,
+        '2026-09-24') == []
 
 
 def test_preview_diagnostics_counts_validated_and_dropped_tags_without_row_data():
