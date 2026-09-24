@@ -13473,11 +13473,69 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             if len(scopes) > 1:
                 positions = {id(row): i for i, row in enumerate(rows)}
                 kept.sort(key=lambda row: positions[id(row)])
+            safe_folds = []
             for twin, survivor in folded:
+                # A validated opening tag belongs to the exact source-backed
+                # row that carried it. If merging the twin would change the
+                # tagged row's signature or source identity, retain a
+                # sanitized display snapshot on the normal survivor. The
+                # duplicate still folds out of the body.
+                tagged_rows = []
+                for row in (survivor, twin):
+                    note = row.get('day_highlight')
+                    if (isinstance(note, dict)
+                            and note.get('_validated_row_signature')):
+                        tagged_rows.append(row)
+                if tagged_rows:
+                    from copy import deepcopy
+                    from day_highlights import _signature_matches_row
+                    candidate = deepcopy(survivor)
+                    _one_brain_merge_twin(candidate, twin)
+                    day_field = 'date' if kind == 'event' else 'deadline'
+                    unsafe_tagged = []
+                    for row in tagged_rows:
+                        note = row['day_highlight']
+                        merged = candidate
+                        if not _signature_matches_row(
+                                note.get('_validated_row_signature'),
+                                merged, day_field):
+                            unsafe_tagged.append(row)
+                            continue
+                        source_id = (merged.get('source_email_id')
+                                     or merged.get('gmail_id'))
+                        if (note.get('_source_gmail_id')
+                                and note.get('_source_gmail_id') != source_id):
+                            unsafe_tagged.append(row)
+                            continue
+                        if (note.get('_source_subject')
+                                and note.get('_source_subject') !=
+                                merged.get('source_subject')):
+                            unsafe_tagged.append(row)
+                    if unsafe_tagged:
+                        tagged = unsafe_tagged[0]
+                        snapshot_fields = (
+                            'title', 'task', 'date', 'deadline', 'time',
+                            'end_time', 'child', 'location', 'description',
+                            'urgency', 'gmail_id', 'source_email_id',
+                            'source_subject', 'source_mailbox_user_id',
+                            '_source_binding_ref', 'source_kind', 'source_ref',
+                            'source_email_num', 'source_sender', 'source_url')
+                        snapshot = {
+                            key: tagged.get(key) for key in snapshot_fields
+                            if isinstance(tagged.get(key), (str, int, float,
+                                                            bool, type(None)))
+                        }
+                        snapshot_note = deepcopy(tagged['day_highlight'])
+                        snapshot_note.pop('_opening_snapshot', None)
+                        survivor_note = dict(snapshot_note)
+                        survivor_note['_opening_snapshot'] = snapshot
+                        survivor['day_highlight'] = survivor_note
+                safe_folds.append((twin, survivor))
                 _one_brain_merge_twin(survivor, twin)
                 print(f"[one-brain] same fact, two wordings ({kind}): "
                       f"folded {str(twin.get('title') or twin.get('task') or '')[:80]!r}"
                       f" into {str(survivor.get('title') or survivor.get('task') or '')[:80]!r}")
+            folded = safe_folds
             if folded:
                 parsed[key] = kept
                 folded_total += len(folded)

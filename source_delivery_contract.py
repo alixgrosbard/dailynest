@@ -2,6 +2,8 @@
 
 This module deliberately validates the bytes that are about to be persisted or
 sent.  It does not repair links, search a mailbox, or infer provenance.
+It can DISABLE a control it cannot prove (see `neutralize_source_controls`),
+which is the opposite of repair: no new link is ever invented here.
 """
 
 from collections import Counter
@@ -394,3 +396,161 @@ def source_control_diagnostic_counts(diagnostics, limit=100):
     counts = Counter(item.get("code", "unknown") for item in diagnostics or [])
     return {code: min(int(count), int(limit))
             for code, count in sorted(counts.items())}
+
+
+# A letter must never be withheld from a family because one row's See email
+# button can no longer be proven to point at that family's own mail. The
+# validator above stays fail-closed, because it answers "are these bytes
+# safe to send"; this answers the separate question "what is the safe
+# version of these bytes". The offending control is rewritten in place as
+# the SAME explicitly disabled label the renderer already emits for a row
+# with no reachable source, which the validator treats as a non-blocking
+# diagnostic and which `held_source_refresh.patch` can later upgrade back
+# into a working link once the row is provable again. Every other byte of
+# the letter is left exactly as it was rendered.
+_DISABLED_CONTROL = ('<span aria-disabled="true" style="color:gray" '
+                     'title="Original email unavailable">See email</span>')
+
+# Disabling a control is only right when we have DETERMINED it is bad. These
+# codes mean the opposite - that we could not check at all - and a letter must
+# still fail closed on them, because a database blip would otherwise strip
+# every working button off a letter and send it that way for good. They are
+# transient by nature, so the existing hold-and-retry is the correct answer.
+_UNDETERMINED_CODES = frozenset({
+    "delivery_context_unavailable",
+    "delivery_secret_unavailable",
+    "owner_mailbox_lookup_failed",
+    "item_owner_not_authorized",
+    "item_lookup_failed",
+    "forwarded_source_lookup_failed",
+    "validation_failed_closed",
+})
+
+
+class _ControlSpanParser(HTMLParser):
+    """Locate the exact source span of every rendered anchor."""
+
+    def __init__(self, raw):
+        super().__init__(convert_charrefs=True)
+        self._raw = raw
+        self._line_start = [0]
+        for line in raw.splitlines(keepends=True):
+            self._line_start.append(self._line_start[-1] + len(line))
+        self.spans = []
+        self.unsafe = False
+        self._open = []
+
+    def _offset(self):
+        line, col = self.getpos()
+        if line < 1 or line > len(self._line_start):
+            self.unsafe = True
+            return len(self._raw)
+        return min(self._line_start[line - 1] + col, len(self._raw))
+
+    @staticmethod
+    def _attributes(attrs):
+        keys = [str(k).lower() for k, _ in attrs]
+        out = {str(k).lower(): str(v or "") for k, v in attrs}
+        if len(keys) != len(set(keys)) and "href" in keys:
+            out["_duplicate_href"] = "1"
+        return out
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "a":
+            return
+        # A nested anchor is not valid HTML and the byte spans would not be
+        # separable, so refuse the whole rewrite rather than guess.
+        if self._open:
+            self.unsafe = True
+        start = self._offset()
+        raw_tag = self.get_starttag_text() or ""
+        self._open.append({
+            "start": start,
+            "inner_start": start + len(raw_tag),
+            "attrs": self._attributes(attrs),
+            "text": [],
+        })
+
+    def handle_startendtag(self, tag, attrs):
+        if tag.lower() != "a":
+            return
+        start = self._offset()
+        end = start + len(self.get_starttag_text() or "")
+        self.spans.append({
+            "start": start, "inner_start": end, "inner_end": end, "end": end,
+            "attrs": self._attributes(attrs), "text": "",
+        })
+
+    def handle_endtag(self, tag):
+        if tag.lower() != "a" or not self._open:
+            return
+        node = self._open.pop()
+        node["inner_end"] = self._offset()
+        close = self._raw.find(">", node["inner_end"])
+        node["end"] = len(self._raw) if close < 0 else close + 1
+        node["text"] = "".join(node["text"])
+        self.spans.append(node)
+
+    def handle_data(self, data):
+        if self._open:
+            self._open[-1]["text"].append(data)
+
+    def finish(self):
+        # An unterminated anchor has no provable end byte. Refuse.
+        if self._open:
+            self.unsafe = True
+            self._open = []
+        return self.spans
+
+
+def neutralize_source_controls(html, *, owner_id=None, db=None,
+                               base_url="https://dailynest.io"):
+    """Disable only the See email controls that cannot be proven safe.
+
+    Returns (html, codes). The input is returned untouched, with no codes,
+    when nothing is wrong or when the rewrite cannot be done safely.
+    """
+    raw = str(html or "")
+    if not raw:
+        return raw, []
+    try:
+        parser = _ControlSpanParser(raw)
+        parser.feed(raw)
+        spans = parser.finish()
+        parser.close()
+    except Exception:
+        return raw, []
+    if parser.unsafe:
+        return raw, []
+    bad = []
+    for span in spans:
+        if not _is_email_control({"attrs": span["attrs"],
+                                  "text": span["text"]}):
+            continue
+        if span["attrs"].get("_duplicate_href"):
+            bad.append((span, ["duplicate_href_attribute"]))
+            continue
+        try:
+            violations = _validate_viewer_url(
+                span["attrs"].get("href"), 0, owner_id=owner_id, db=db,
+                base_url=base_url)
+        except Exception:
+            violations = [_violation("validation_failed_closed", 0)]
+        if not violations:
+            continue
+        span_codes = [v.get("code") for v in violations]
+        if any(code in _UNDETERMINED_CODES for code in span_codes):
+            return raw, []
+        bad.append((span, span_codes))
+    if not bad:
+        return raw, []
+    out, cursor, codes = [], 0, []
+    for span, span_codes in sorted(bad, key=lambda item: item[0]["start"]):
+        if span["start"] < cursor or span["end"] < span["start"]:
+            return raw, []
+        out.append(raw[cursor:span["start"]])
+        out.append(_DISABLED_CONTROL)
+        cursor = span["end"]
+        codes.extend(span_codes)
+    out.append(raw[cursor:])
+    return "".join(out), sorted({c for c in codes if c})

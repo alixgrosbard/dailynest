@@ -18959,7 +18959,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name, timezone FROM users
+                    SELECT id, email, display_name, timezone, google_id FROM users
                     WHERE is_active = 1
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
@@ -19739,6 +19739,19 @@ class Database:
                 return True
             except sqlite3.IntegrityError:
                 return False
+
+    def is_provider_notify_waitlisted(self, email: str) -> bool:
+        """True when this address asked to wait for non-Gmail support."""
+        if not (email or '').strip():
+            return False
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM waitlist "
+                "WHERE LOWER(email) = LOWER(?) AND source = 'provider_notify' "
+                "LIMIT 1",
+                (email.strip(),),
+            ).fetchone()
+            return row is not None
 
     def get_waitlist_count(self) -> int:
         """Get the total number of people on the waitlist."""

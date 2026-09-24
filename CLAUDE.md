@@ -110,7 +110,7 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `briefing_generator.py` | **Chief of Staff briefing engine.** See `CHIEF_OF_STAFF.md`. |
 | `cron_briefing.py` | Render cron entry point for the briefing. |
 | `notion_api.py` | **Notion API wrapper** for the Chief of Staff content pipeline. NOT named `notion_client.py` because that would collide with the `notion-client` package. |
-| `board_sweep.py` | **After a deploy, makes the boards say what is live.** Flips Cursor Tasks cards from `Merged — waiting to ship` to `On the site` and Production Log rows from `Verifying` to `Verified`, matching cards by the PR number in their link and rows by the SHAs in their commit field. Leaves anything it cannot prove alone and reports it. Ticks every 20 min inside the web service; does nothing until `RENDER_GIT_COMMIT` changes. |
+| `board_sweep.py` | **After a deploy, makes the boards say what is live.** Flips Cursor Tasks cards from `Merged` to `Live` and Production Log rows from `Verifying` to `Verified`, matching cards by the PR number in their link and rows by the SHAs in their commit field. Leaves anything it cannot prove alone and reports it. Ticks every 20 min inside the web service; does nothing until `RENDER_GIT_COMMIT` changes. |
 | `production_log_audit.py` | Names days that shipped work with **no** Production Log row at all. Measured against the deployed commit, per the live-only rule. Never writes a row itself. |
 | `blog_drafter.py` | Production drafter (Luckie voice + strategy). Also the Sunday cron façade (`run_blog_cron`) and the dashboard pipeline summary. |
 | `content_engine.py` | Weekly growth picker + Alix's drag board. Picks the smartest parent moment this week (or the card she dragged to Draft this), writes a fresh draft, and includes an Instagram carousel. Dedups against live posts, not the unpublished pile. |
@@ -438,6 +438,12 @@ SUNSET: retire the three switches after two clean weeks of new signups with no w
 
 **A repeat now fails a check the next morning.** `digest_qa_checks.check_repeated_rows` and `check_orphaned_context_rows` read the letter that was DELIVERED (`digest_history`'s stored HTML, the same bytes Gmail showed), pull the rendered rows back out of it, and ask the two questions the renderer was supposed to have answered. Both call the renderer's own rules by name (`row_hygiene.are_duplicates`, `event_context._named_event_target`) so a letter can never pass the check and fail the render. A to-do already nested under its event is not a repeat; an event and a to-do about it are compared by the pipeline's own stricter cross-kind rule, never by the same-kind comparator; and a row reported as misplaced is not also reported as a repeat. They run in the nightly QA pass beside `check_clip_size`, report-only, fail-open. **Known and not fixed here:** two rows an hour apart under two spellings of one organisation ("Champions Martial Arts" 4:00 PM / "CMA Upper West Side" 6:00 PM) still ship twice -- the clock is the only thing separating them and widening that window would eat real second sessions. See `tests/test_letter_repeats_fleet.py`, `tests/test_letter_context_fleet.py`, `tests/test_qa_repeat_and_context_checks.py`; every case is a pair of rows that really shipped.
 
+**Unflagged 2026-09-23 (graded the first full day with the fix live).** 20 letters delivered 2026-09-22, 648 rows, read through the two checks above: repeats were down to three pairs, but a to-do still stood beside its own event in 16 of 20 letters ("RSVP for ECFS Homecoming 2026" next to "ECFS Homecoming 2026"). Two causes, both fixed in `event_context.build_context_rows`. **(1)** When the writer set `related_event_title` and it named no event in the letter exactly (a near-miss like "Miles's 6th Birthday Party" for the party row), the to-do skipped the word match entirely and stood alone; a label that proves nothing no longer switches the words off. **(2)** An event that is one distinctive word once the school and year are set aside (`NAMED_ONE_WORD_MIN_LEN` 5 letters) could never share two words with anything; it now owns a to-do that is exactly its opening verb plus that word (`_one_word_event_named_whole`), and nothing that says more. Still open, deliberately: a published two-day closure (Keewaydin's MEA break, Oct 15-16) and the school's one-day email for Oct 15 still ship as two rows on Thursday. Folding the one-day row into the span was tried and pulled the same night, because `tests/test_published_school_span_duplicates.py` pins the opposite rule on purpose (a partial writer row stays beside its published span, `_published_span_covering_rows`); changing that is a product call, not a patch. Still open: Meg Roth's two Brant to-dos pairs ("complete" vs "do" independent reading) -- the delivered HTML does not carry their dates, so it is not yet known why they missed the fold. See `tests/test_letter_context_fleet.py::TestDeliveredOrphansOfSeptember22`.
+
+**Unflagged 2026-09-22 (one unprovable button must not withhold a whole briefing).** ypearse's 8pm ET letter on 2026-09-21 (hold 1429) was built, parked, and then refused to release every minute for over three hours: one row's See email link could no longer be proven to point at her own mail (`item_row_not_owned`), and the delivery contract's answer to a bad button was to withhold the entire letter. She got nothing that night. The repair that exists for exactly this (`held_source_refresh.patch`, inert span to working link) sat AFTER the check, so a hold that failed the check could never reach the repair meant to satisfy it. Now `source_delivery_contract.neutralize_source_controls` is the inverse of that patch: a control the validator PROVES bad is rewritten in place as the same inert `<span aria-disabled="true" title="Original email unavailable">See email</span>` the renderer already emits for a row with no reachable source, and every other byte of the letter is untouched. The letter then passes the same unchanged gate and sends, the disabled control reports as a non-blocking diagnostic, and the existing repair can upgrade it back to a real link once the row is provable again. **The gate is not loosened: nothing here invents a link**, and a code meaning we could not CHECK (`owner_mailbox_lookup_failed`, `item_lookup_failed`, `delivery_context_unavailable`, `validation_failed_closed` and the rest of `_UNDETERMINED_CODES`) still fails closed and holds, because a database blip must never strip working buttons off a letter and mail it that way for good. HTML the rewrite cannot place exactly (a nested or unterminated anchor) is refused and the caller fails closed as before. Applied at both seams: the releaser (`_claim_and_release_held_digest`, before the source-freeze repair so a provable row is relinked in the same pass) and the defense-in-depth gate in `_send_held_digest_snapshot`. Logs `[held-release] hold_id=... disabled N unprovable source control(s)`. No flag. See `tests/test_unprovable_source_button.py`.
+
+**And nobody was told.** The same hold retried once a minute for three hours with no alert of any kind: the watchdog reads `digest_jobs`, the STILL HELD alarm deliberately skips a snapshot parked for a future slot, and `letter_outage_pager` only ever watched letters that failed to be WRITTEN (`oneshot_digest` fail-closed), never one that failed to go OUT. `web_server._note_stuck_hold` closes that: a parked letter more than `STUCK_HOLD_ALERT_MINUTES` (15, clamped 5-180) past its release time and still refusing goes to the SAME pager -- one founder email on the first household, a Cursor agent once a second household hits the same class the same Eastern day, then quiet. The pager's own per-household-per-category-per-day dedup is what stops a once-a-minute retry becoming a once-a-minute email. `letter_outage_pager.error_category` now recognises `source control`, so this class has a name instead of falling into the anonymous overnight bucket. A hold with no usable release time, or a pager that is down, changes nothing and never crashes the releaser. Listed in `docs/ALERT_INVENTORY.md`. No flag. See `tests/test_stuck_hold_pager.py`.
+
 **Unflagged 2026-09-20 (a Gmail read that drops its connection is retried, not fatal).** Karyn Marciniak's 2:22pm ET pre-build read a four-page scanned PDF (four vision calls, minutes of silence on the Gmail socket); Google closed the idle keep-alive connection and the very next Gmail call died with `BrokenPipeError [Errno 32]`. Nothing retried it: every `.execute()` in `gmail_client.py` ran with the Google client's default of zero retries, so one dropped socket failed the whole 2.0 build closed and emailed the founder. First such failure in a week of logs; memory was fine. Now the three Gmail READ sites (list, message get, attachment get) go through `gmail_client._execute_read`, which asks the client library for `GMAIL_READ_RETRIES` (3) retries; the library already retries exactly this class (EPIPE / ECONNRESET / ECONNABORTED / ETIMEDOUT, 5xx, 429) with a short random backoff, but only when asked. `messages.send()` is deliberately NOT retried (a retried send could double-send if the request reached Google and only the response was lost). No flag. See `tests/test_gmail_read_retries.py`, which also proves the real library retries a broken pipe when asked and dies without.
 
 **Unflagged 2026-09-06 (the Connect Gmail retry page says what to tick).** A signup on an iPhone hit Connect Gmail three times in two minutes on 2026-09-05 and got "Google didn't grant all required permissions" each time: Google's consent screen shows the Gmail permission as a checkbox, and she never ticked it. The retry copy on `templates/login.html` now says to tick "View your email messages" before Continue, instead of "Google didn't finish."
@@ -631,7 +637,7 @@ first.
 
 **STANDING RULE (founder, 2026-07-28; Cursor Tasks added 2026-08-18 after a session shipped a fix and did not write the boards until asked). Three Notion databases, every session, without being asked:**
 
-1. **Cursor Tasks — always update it while you work.** This is Alix's live "where is every piece of work right now" board. Add or update a row when you start, when a PR exists, and when it merges. **You do not have to wait for the deploy** — the board sweep flips the card to `On the site` once the deployed commit carries it. Do not wait for her to ask.
+1. **Cursor Tasks — always update it while you work.** This is Alix's live "where is every piece of work right now" board. Add or update a row when you start, when a PR exists, and when it merges. **You do not have to wait for the deploy** — the board sweep flips the card to `Live` once the deployed commit carries it. Do not wait for her to ask.
 2. **Production Log — write the row the day the change goes LIVE.** Every change a customer can see gets a row, and nothing that a customer cannot see gets one. Not batched to end-of-session; write the row the day it lands on the site. You do not have to sit and wait for the deploy — the board sweep flips the boards for you once the deployed commit carries your work (see **The boards sweep themselves** below).
 3. **Roadmap — always update it too.** Check `Done` on anything from the Roadmap you complete, and ADD a row for any to-do we name but don't get to immediately, so nothing lives only in Alix's head or in a session transcript.
 
@@ -646,13 +652,13 @@ Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f
 **When to write / flip:**
 - Start of work → create the card *before* code if none exists. Column `In progress`, Status `In progress`, **`Who's on it` = the tool this session runs in** (founder 2026-09-09: she runs Cursor, Codex, and two Claude accounts in parallel and cannot tell her sessions apart without it), PR in `Link` once it exists. Name it in words Alix would say.
 - Stopping with the card unfinished → `Who's on it` = `Nobody right now`, and the exact next step written on the card so any session in any tool can pick it up. Do not claim a card another tool holds without her say-so.
-- Merged to `main`, not on the site yet (auto-deploy is off) → Column `Done`, Status `Done`, `Where it is` = `Merged — waiting to ship`, and the **PR URL in `Link`** (that link is how the sweep finds your commit later — a card with no PR link is one the machine has to leave alone). **Your job on the card ends at merge** (founder 2026-09-06: sessions get archived, so a card can never depend on its session still being alive to watch for the deploy). No Production Log row yet — the work is not live.
-- Live on dailynest.io → `Where it is` = `On the site`, and the Production Log row gets written. **Nobody sweeps this by hand any more** — see below.
+- Merged to `main`, not on the site yet (auto-deploy is off) → Column `Done`, Status `Done`, `Where it is` = `Merged`, and the **PR URL in `Link`** (that link is how the sweep finds your commit later — a card with no PR link is one the machine has to leave alone). **Your job on the card ends at merge** (founder 2026-09-06: sessions get archived, so a card can never depend on its session still being alive to watch for the deploy). No Production Log row yet — the work is not live.
+- Live on dailynest.io → `Where it is` = `Live`, and the Production Log row gets written. **Nobody sweeps this by hand any more** — see below.
 
 ### The boards sweep themselves (2026-09-21)
 
 After a deploy, a job on the web service flips every Cursor Tasks card
-from `Merged — waiting to ship` to `On the site`, and every Production Log
+from `Merged` to `Live`, and every Production Log
 row from `Verifying` to `Verified`, once the deployed commit proves the
 work is on the site. It ticks every 20 minutes and costs nothing until
 `RENDER_GIT_COMMIT` changes, which is exactly "a deploy happened."
@@ -668,6 +674,32 @@ Read it or run it by hand at `/admin/board-sweep?key=$ADMIN_KEY` (dry by
 default; `&execute=1` writes, `&force=1` re-runs a deploy it already
 swept). Kill switch `BOARD_SWEEP_ENABLED`, unset = ON. Module
 `board_sweep.py`, tests `tests/test_board_sweep.py`.
+
+**It never actually moved anything until 2026-09-23, and nobody knew.**
+Render deploys a ONE-COMMIT checkout; `fetch --unshallow` there does nothing
+and reports no error, so every sweep since the feature shipped logged
+`history: 1 -> 1 commits, shallow=True` and then `moved 0, left 341 alone`,
+forever. A second, independent failure hid behind it: the Cursor Tasks
+database is not shared with the Notion integration, so that half returned
+`Could not find database with ID`, the pass recorded no marker, and it
+retried every twenty minutes for a month while both boards were kept true
+by hand. Two fixes and one rule: **(1)** when git cannot answer, GitHub is
+asked (`board_sweep_github.py`, the token the blog publisher already uses) —
+is this commit in the deployed one, and which commit did PR N land as. Git
+is asked FIRST and always wins; a GitHub failure, a rate limit or a missing
+token is `unknown`, never `not live`, so the worst case is the row is left
+exactly as it was. The revert guard reads commit bodies, which a one-commit
+checkout has none of, so it reads the deploy's recent landings from GitHub
+too — a guard that cannot fire while flips are happening is worse than no
+guard, because the report still reads as though it ran. Bounded: 60 API
+calls per sweep, 12s each, answers cached for the process. **(2)** a sweep
+that cannot finish for six hours EMAILS the founder once (then at most
+daily) naming what to click, because a retry loop that never speaks is
+indistinguishable from a job that works — that is how this hid. **The
+Cursor Tasks half still needs one human action:** open that board in
+Notion, ... menu, Connections, add the DailyNest integration. Until then
+the sweep does the Production Log and reports the other as unreachable.
+See `tests/test_board_sweep_shallow.py`.
 
 **What it still cannot do for you:** write the row. `/admin/production-log-audit`
 names days that shipped work with no row at all — measured against the
@@ -699,7 +731,7 @@ that says so.
 **Two tests before you write a row.**
 1. **Can a customer see it, or is it closed out?** If it is merged and
    waiting for a deploy: no row yet. It lives on its Cursor Tasks card at
-   `Merged — waiting to ship`, and the board sweep writes nothing on your
+   `Merged`, and the board sweep writes nothing on your
    behalf — come back and write the row when it is live, or let the
    `/admin/production-log-audit` card catch it for you.
 2. **Is there anything left to do?** If yes, it is a Roadmap row (and a
@@ -723,7 +755,7 @@ If a change is live and finished, it belongs here.
 - Whitespace / formatting / rename-only changes
 - A feature-branch draft that has **not** merged and is **not** live
 - **Anything merged but not yet on the site.** Cursor Tasks, at
-  `Merged — waiting to ship`. This is the 2026-09-20 rule change, and it
+  `Merged`. This is the 2026-09-20 rule change, and it
   is the single most common way this board ends up listing work no
   customer can see.
 - **A bug you found and did not fix.** Roadmap, with a priority. The

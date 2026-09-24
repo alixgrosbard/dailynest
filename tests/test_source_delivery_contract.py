@@ -607,35 +607,74 @@ def test_generate_personalized_render_failure_keeps_base_envelope(
     assert len(db.get_user_digest_history(owner_id, 10)) == 1
 
 
-def test_release_returns_invalid_hold_to_held_before_provider(monkeypatch):
+class _ReleaseDB:
+    def __init__(self, html):
+        self.status = "held"
+        self.transitions = []
+        self.html = html
+
+    def transition_held_digest_status(self, hold_id, old, new):
+        self.transitions.append((old, new))
+        if self.status != old:
+            return False
+        self.status = new
+        return True
+
+    def get_held_digest(self, hold_id):
+        return {"id": hold_id, "status": self.status,
+                "user_id": OWNER, "user_email": "owner@example.com",
+                "html": self.html}
+
+    def update_held_digest_delivery_state(self, *args, **kwargs):
+        return True
+
+
+def test_release_returns_uncheckable_hold_to_held_before_provider(monkeypatch):
+    # This DB cannot answer who owns the mailbox, so the control is
+    # UNDETERMINED, not proven bad. A blip must never strip a working button
+    # off a letter and send it that way, so the hold waits and retries.
     import web_server
 
-    class DB:
-        def __init__(self):
-            self.status = "held"
-            self.transitions = []
-
-        def transition_held_digest_status(self, hold_id, old, new):
-            self.transitions.append((old, new))
-            if self.status != old:
-                return False
-            self.status = new
-            return True
-
-        def get_held_digest(self, hold_id):
-            return {"id": hold_id, "status": self.status,
-                    "user_id": OWNER, "user_email": "owner@example.com",
-                    "html": '<a href="https://mail.google.com/private">'
-                            'See email</a>'}
-
-    db = DB()
+    db = _ReleaseDB(f'<a href="{signed_email_url(BASE, OWNER, MESSAGE)}">'
+                    'See email</a>')
     result = web_server._claim_and_release_held_digest(
         db, db.get_held_digest("hold-release-1"), ["owner@example.com"])
     assert result["claimed"] is True
     assert result["sent"] == []
-    assert result["errors"]
+    assert "owner_mailbox_lookup_failed" in result["errors"][0]["error"]
     assert db.status == "held"
     assert db.transitions == [("held", "releasing"), ("releasing", "held")]
+
+
+def test_release_disables_a_proven_bad_control_instead_of_holding_the_letter(
+        monkeypatch):
+    # Hold 1429 (2026-09-21): a family lost a whole briefing over one button.
+    # A raw Gmail destination is PROVEN bad with no lookup at all, so the
+    # button is disabled and the rest of the letter goes out.
+    import web_server
+
+    class Sent(list):
+        receipts = {}
+
+    seen = {}
+
+    def _capture(hold, recipients, **kwargs):
+        seen["html"] = hold.get("html")
+        return Sent(recipients), []
+
+    db = _ReleaseDB('<div>Picture day is Friday'
+                    '<a href="https://mail.google.com/private">See email</a>'
+                    "</div>")
+    monkeypatch.setattr(web_server, "_send_held_digest_snapshot", _capture)
+    monkeypatch.setattr(web_server, "_write_history_for_released_hold",
+                        lambda *args, **kwargs: True)
+    result = web_server._claim_and_release_held_digest(
+        db, db.get_held_digest("hold-release-2"), ["owner@example.com"])
+    assert result["primary_delivered"] is True
+    assert db.status == "released"
+    assert "Picture day is Friday" in seen["html"]
+    assert "mail.google.com" not in seen["html"]
+    assert 'aria-disabled="true"' in seen["html"]
 
 
 def test_gray_legacy_hold_releases_with_nonblocking_diagnostic(monkeypatch):
