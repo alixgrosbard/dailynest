@@ -697,7 +697,7 @@ def test_source_bound_exact_twin_survives_fallback_without_retargeting():
     assert dh.collect_highlights(out, lambda _row: True, '2026-09-18')
 
 
-def test_fallback_twin_drops_tag_when_unvalidated_display_detail_wins():
+def test_fallback_twin_uses_source_snapshot_when_display_detail_wins():
     parsed = _fallback_exact_twin(
         top_description='Bring friends and a picnic blanket.',
         bound_description='Bring friends.')
@@ -706,7 +706,36 @@ def test_fallback_twin_drops_tag_when_unvalidated_display_detail_wins():
 
     assert len(out['events']) == 1
     assert out['events'][0]['description'] == 'Bring friends and a picnic blanket.'
-    assert not dh.collect_highlights(out, lambda _row: True, '2026-09-18')
+    selected = dh.collect_highlights(out, lambda _row: True, '2026-09-18')
+    assert selected[0][1]['description'] == 'Bring friends.'
+    assert out['events'][0]['description'] == (
+        'Bring friends and a picnic blanket.')
+
+
+def test_exact_action_fold_keeps_original_source_for_opening():
+    tagged = _source_backed_row(
+        'Respond to the Support: JG invite', kind='action',
+        date='2026-09-25', tag={'category': 'deadline', 'as_of': '2026-09-25',
+                                'confidence': 'high', 'evidence_quote': 'x'})
+    tagged['description'] = 'old'
+    tagged['day_highlight']['_validated_row_signature'] = dh._row_signature(
+        tagged, 'deadline')
+    other = _source_backed_row(
+        'Respond to the Support: JG invite', kind='action',
+        date='2026-09-25')
+    other.update({'source_email_id': 'other', 'gmail_id': 'other',
+                  'source_subject': 'Other source',
+                  '_source_binding_ref': 'other',
+                  'description': 'A longer unvalidated detail.'})
+    out = oneshot_digest.finalize_one_brain_letter(
+        {'events': [], 'action_items': [other, tagged]},
+        [{'name': 'Alex'}], '2026-09-25')
+    assert len(out['action_items']) == 1
+    assert out['action_items'][0]['description'] == (
+        'A longer unvalidated detail.')
+    selected = dh.collect_highlights(
+        out, lambda _row: True, '2026-09-25')
+    assert selected[0][1]['description'] == 'old'
 
 
 def test_validator_rejects_unbound_wrong_quote_or_id_and_accepts_attachment():
