@@ -11768,6 +11768,50 @@ def _merge_one_brain_provable_twins(existing, duplicate):
     return existing
 
 
+def _preserve_one_brain_highlight_snapshot(survivor, duplicate, kind):
+    """Keep an unsafe validated opening source through an exact fold."""
+    tagged = [row for row in (survivor, duplicate)
+              if isinstance(row.get('day_highlight'), dict)
+              and row['day_highlight'].get('_validated_row_signature')]
+    if not tagged:
+        return
+    from copy import deepcopy
+    from day_highlights import _signature_matches_row
+    candidate = deepcopy(survivor)
+    _merge_one_brain_provable_twins(candidate, duplicate)
+    day_field = 'date' if kind == 'event' else 'deadline'
+    unsafe = []
+    for row in tagged:
+        note = row['day_highlight']
+        if not _signature_matches_row(note.get('_validated_row_signature'),
+                                      candidate, day_field):
+            unsafe.append(row)
+            continue
+        source_id = candidate.get('source_email_id') or candidate.get('gmail_id')
+        if (note.get('_source_gmail_id')
+                and note.get('_source_gmail_id') != source_id):
+            unsafe.append(row)
+            continue
+        if (note.get('_source_subject')
+                and note.get('_source_subject') != candidate.get('source_subject')):
+            unsafe.append(row)
+    if not unsafe:
+        return
+    fields = ('title', 'task', 'date', 'deadline', 'time', 'end_time', 'child',
+              'location', 'description', 'urgency', 'gmail_id',
+              'source_email_id', 'source_subject', 'source_mailbox_user_id',
+              '_source_binding_ref', 'source_kind', 'source_ref',
+              'source_email_num', 'source_sender', 'source_url')
+    tagged_row = unsafe[0]
+    snapshot = {key: tagged_row.get(key) for key in fields
+                if isinstance(tagged_row.get(key),
+                              (str, int, float, bool, type(None)))}
+    note = deepcopy(tagged_row['day_highlight'])
+    note.pop('_opening_snapshot', None)
+    note['_opening_snapshot'] = snapshot
+    survivor['day_highlight'] = note
+
+
 def _one_brain_merge_twin(survivor, twin):
     """Fold ``twin`` into ``survivor``: the fuller description, the higher
     layer, any field the survivor left empty — and the named kid, because
@@ -12398,6 +12442,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
                 continue
             identity = _one_brain_provable_twin_identity(row, kind)
             if identity in seen:
+                _preserve_one_brain_highlight_snapshot(seen[identity], row, kind)
                 _merge_one_brain_provable_twins(seen[identity], row)
                 continue
             # SAME FACT, ANY SOURCE (Alix, delivered 2026-09-02): the same
@@ -12410,6 +12455,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
             # stay two rows.
             fact = _one_brain_same_fact_key(row, kind)
             if fact is not None and fact in facts:
+                _preserve_one_brain_highlight_snapshot(facts[fact], row, kind)
                 _merge_one_brain_provable_twins(facts[fact], row)
                 continue
             group = _one_brain_same_source_group(row, kind)
@@ -12421,6 +12467,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
                         twin = prev
                         break
                 if twin is not None:
+                    _preserve_one_brain_highlight_snapshot(twin, row, kind)
                     _merge_one_brain_provable_twins(twin, row)
                     continue
                 groups.setdefault(group, []).append(row)
