@@ -703,6 +703,27 @@ Notion, ... menu, Connections, add the DailyNest integration. Until then
 the sweep does the Production Log and reports the other as unreachable.
 See `tests/test_board_sweep_shallow.py`.
 
+**And every night it tidies the rest (2026-09-26).** The deploy sweep only
+ever looks at cards somebody already marked `Merged`, so a card nobody
+updated at merge time was invisible to it, and on 2026-09-26 the founder
+found the Merge column full of merged work still reading "Not merged" and a
+dozen cards claiming somebody was on them who had not touched them since
+August. `board_tidy.py` runs at 08:10 UTC (4:10am ET) and asks GitHub what
+happened to each card's PR: merged moves the card to Done (Live when the
+running deploy carries it), closed-without-merging parks it, a Live card
+still in Merge or Ship moves to Done, and an In progress / Build / Test /
+Review card nobody is on and nobody has touched for 14 days is parked. On
+the Roadmap it ticks `Done` on any row marked Shipped. Every move leaves a
+one-line note on the card. Judgement calls (a card waiting on the founder a
+month, a tool named on a card untouched for three weeks, a Roadmap project
+untouched for a month) are emailed, never moved, and the same list two
+nights running stays quiet. An unreadable PR is left exactly as it is.
+Read it at `/admin/board-tidy?key=$ADMIN_KEY` (dry, with an email
+preview); `&execute=1` runs it now. Kill switch `BOARD_TIDY_ENABLED`
+(unset = ON). Tests `tests/test_board_tidy.py`. **This is a safety net, not
+permission to skip the rules above:** a card moved by the tidy was a card
+somebody forgot, and it only knows what GitHub and the clock can prove.
+
 **What it still cannot do for you:** write the row. `/admin/production-log-audit`
 names days that shipped work with no row at all — measured against the
 **deployed** commit now, per the live-only rule — but the plain-English
