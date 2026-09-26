@@ -136,6 +136,22 @@ def test_successful_digest_log_atomically_records_receipt(tmp_path):
     assert db.get_classroom_opening_receipts(uid, [key]) == {key}
 
 
+def test_parked_letter_release_records_receipt(tmp_path):
+    """A pre-built letter that mails later must also mark its classroom
+    paragraph delivered, or it replays the next day (Sept 22-23)."""
+    from database import Database
+    db = Database(db_path=str(tmp_path / 'held.db'))
+    uid = db.create_user('parent@example.com', 'g-parent', 'Parent')
+    key = 'b' * 64
+    html = f'<html>{co.receipt_marker(key)}<p>letter</p></html>'
+    hold_id = db.create_held_digest(uid, 'parent@example.com',
+                                    reasons='advance_snapshot|{}', html=html)
+    assert db.get_classroom_opening_receipts(uid, [key]) == set()
+    db.log_held_digest_once(hold_id, user_id=uid, email_count=1,
+                            items_extracted=1, content=html)
+    assert db.get_classroom_opening_receipts(uid, [key]) == {key}
+
+
 def test_normalization_preserves_writer_candidate_for_source_resolution(monkeypatch):
     monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
     parsed = oneshot_digest._normalize_parsed({
