@@ -621,6 +621,59 @@ def test_recorded_baseline_mismatch_stops_before_memory_provider_wire():
     assert seen == []
 
 
+def test_extra_recorded_baseline_response_stops_before_memory_provider_wire():
+    records = _capture_synthetic_baseline()
+    records.append(copy.deepcopy(records[-1]))
+    seen = []
+    root = _recorded_root("recorded-extra")
+    try:
+        with pytest.raises(real_provider.RecordedBaselineMismatch,
+                           match="saved baseline requests did not match"):
+            real_provider.run_real_grok_comparison(
+                _recorded_fixture(), task_root=root,
+                transport=lambda request: seen.append(request) or _recorded_response(),
+                recorded_baseline=records)
+    finally:
+        _remove_recorded_roots(root)
+    assert seen == []
+
+
+def test_recorded_day_two_maps_only_regenerated_ids_and_row_order():
+    old_ids = [f"00000000-0000-4000-8000-{n:012d}" for n in range(1, 6)]
+    new_ids = [f"10000000-0000-4000-8000-{n:012d}" for n in range(1, 6)]
+    old_reminder = "20000000-0000-4000-8000-000000000001"
+    new_reminder = "30000000-0000-4000-8000-000000000001"
+
+    def rows(ids):
+        return [{"canceled": False, "child": "Maya", "date": "2026-09-17",
+                 "item_id": item_id, "kind": "action", "linked_event_id": None,
+                 "revision": 1, "source_timestamp": "2026-09-16T08:00:00Z",
+                 "title": f"Reminder {index}"}
+                for index, item_id in enumerate(ids)]
+
+    def request(items, reminder):
+        content = ("Intro\n" + real_provider._SHARED_STATE_MARKER +
+                   json.dumps(items, sort_keys=True) + "\n" +
+                   f"SOURCE stored item {reminder}: Bring a folder.\n")
+        return {"system": "rules", "messages": [
+            {"role": "user", "content": content}]}
+
+    saved = request(rows(old_ids), old_reminder)
+    current = request(list(reversed(rows(new_ids))), new_reminder)
+    replacements = real_provider._recorded_day_two_id_map(saved, current)
+    assert replacements is not None
+    assert replacements[old_ids[0]] == new_ids[0]
+    assert replacements[old_reminder] == new_reminder
+    raw = {"content": [{"type": "text", "text": old_ids[0] + " " + old_reminder}]}
+    remapped = real_provider._remap_recorded_ids(raw, replacements)
+    assert remapped["content"][0]["text"] == new_ids[0] + " " + new_reminder
+
+    changed = copy.deepcopy(current)
+    changed["messages"][0]["content"] = changed["messages"][0]["content"].replace(
+        "Bring a folder.", "Bring a coat.")
+    assert real_provider._recorded_day_two_id_map(saved, changed) is None
+
+
 def test_runner_rejects_non_task_owned_database_root_before_application_work():
     from current_engine_memory_real_provider import run_real_grok_comparison
 

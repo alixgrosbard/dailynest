@@ -17,6 +17,7 @@ import base64
 import json
 import math
 import os
+import re
 import selectors
 import subprocess
 import sys
@@ -25,6 +26,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, replace as dataclass_replace
 from pathlib import Path
@@ -482,6 +484,171 @@ def _json_response(value, secrets=()):
     return response
 
 
+_SHARED_STATE_MARKER = (
+    "SHARED STATE (exact stored IDs; cite current source evidence for any "
+    "proposed update):\n")
+_SHARED_STATE_ROW_KEYS = frozenset({
+    "canceled", "child", "date", "item_id", "kind",
+    "linked_event_id", "revision", "source_timestamp", "title",
+})
+_UUID_PATTERN = re.compile(
+    r"(?<![0-9a-fA-F-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F-])")
+
+
+def _canonical_json(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False,
+                      allow_nan=False, separators=(",", ":"))
+
+
+def _shared_state_parts(content):
+    """Recognize only the known day-two five-row writer prompt shape."""
+    if not isinstance(content, str) or content.count(_SHARED_STATE_MARKER) != 1:
+        return None
+    before, tail = content.split(_SHARED_STATE_MARKER)
+    if "\n" not in tail:
+        return None
+    row_line, after = tail.split("\n", 1)
+    try:
+        rows = json.loads(row_line)
+    except (TypeError, ValueError):
+        return None
+    if (not isinstance(rows, list) or len(rows) != 5 or
+            any(not isinstance(row, dict) or
+                set(row) not in (_SHARED_STATE_ROW_KEYS,
+                                 _SHARED_STATE_ROW_KEYS | {"end_time"})
+                for row in rows) or
+            row_line != json.dumps(rows, sort_keys=True, default=str)):
+        return None
+    return before, rows, after
+
+
+def _stable_state_rows(rows):
+    by_key = {}
+    ids = set()
+    for row in rows:
+        item_id = row["item_id"]
+        if not isinstance(item_id, str):
+            return None
+        try:
+            if str(uuid.UUID(item_id)) != item_id:
+                return None
+        except ValueError:
+            return None
+        if item_id in ids:
+            return None
+        ids.add(item_id)
+        stable = {key: value for key, value in row.items()
+                  if key not in {"item_id", "linked_event_id"}}
+        key = _canonical_json(stable)
+        if key in by_key:
+            return None
+        by_key[key] = row
+    return by_key
+
+
+def _normalize_state_prompt(content, id_map):
+    normalized = _UUID_PATTERN.sub(
+        lambda match: id_map.get(match.group(), match.group()), content)
+    parsed = _shared_state_parts(normalized)
+    if parsed is None:
+        return None
+    before, rows, after = parsed
+    rows.sort(key=_canonical_json)
+    return (before + _SHARED_STATE_MARKER +
+            json.dumps(rows, sort_keys=True, default=str) + "\n" + after)
+
+
+def _recorded_day_two_id_map(saved, current):
+    """Validate the saved request and map regenerated stored IDs."""
+    if (_canonical_json(saved.get("system")) !=
+            _canonical_json(current.get("system"))):
+        return None
+    old_messages = saved.get("messages")
+    new_messages = current.get("messages")
+    if (not isinstance(old_messages, list) or len(old_messages) != 1 or
+            not isinstance(new_messages, list) or len(new_messages) != 1 or
+            not isinstance(old_messages[0], dict) or
+            not isinstance(new_messages[0], dict)):
+        return None
+    old_message = old_messages[0]
+    new_message = new_messages[0]
+    if (_canonical_json({key: value for key, value in old_message.items()
+                         if key != "content"}) !=
+            _canonical_json({key: value for key, value in new_message.items()
+                             if key != "content"})):
+        return None
+    old_content = old_message.get("content")
+    new_content = new_message.get("content")
+    old_parts = _shared_state_parts(old_content)
+    new_parts = _shared_state_parts(new_content)
+    if old_parts is None or new_parts is None:
+        return None
+    old_rows = _stable_state_rows(old_parts[1])
+    new_rows = _stable_state_rows(new_parts[1])
+    if old_rows is None or new_rows is None or set(old_rows) != set(new_rows):
+        return None
+    old_map = {}
+    new_map = {}
+    for index, key in enumerate(sorted(old_rows)):
+        token = f"<recorded-state-item-{index}>"
+        old_map[old_rows[key]["item_id"]] = token
+        new_map[new_rows[key]["item_id"]] = token
+    old_normalized = _normalize_state_prompt(old_content, old_map)
+    new_normalized = _normalize_state_prompt(new_content, new_map)
+    if old_normalized is None or new_normalized is None:
+        return None
+    old_lines = old_normalized.splitlines(keepends=True)
+    new_lines = new_normalized.splitlines(keepends=True)
+    if len(old_lines) != len(new_lines):
+        return None
+    old_to_new = {}
+    new_to_old = {}
+    state_line = next(
+        (index for index, line in enumerate(old_lines)
+         if line == _SHARED_STATE_MARKER), None)
+    if state_line is None:
+        return None
+    for index, (old_line, new_line) in enumerate(zip(old_lines, new_lines)):
+        if old_line == new_line:
+            continue
+        # The replay writes fresh IDs for saved reminders. Only one UUID may
+        # differ on a line, and all surrounding source words must be exact.
+        if index <= state_line + 1:
+            return None
+        old_ids = _UUID_PATTERN.findall(old_line)
+        new_ids = _UUID_PATTERN.findall(new_line)
+        if len(old_ids) != 1 or len(new_ids) != 1:
+            return None
+        old_id, new_id = old_ids[0], new_ids[0]
+        if (_UUID_PATTERN.sub("<recorded-reminder-id>", old_line) !=
+                _UUID_PATTERN.sub("<recorded-reminder-id>", new_line)):
+            return None
+        if (old_to_new.setdefault(old_id, new_id) != new_id or
+                new_to_old.setdefault(new_id, old_id) != old_id):
+            return None
+    replacements = {
+        old_rows[key]["item_id"]: new_rows[key]["item_id"]
+        for key in old_rows
+    }
+    if any(old_id in replacements and replacements[old_id] != new_id
+           for old_id, new_id in old_to_new.items()):
+        return None
+    replacements.update(old_to_new)
+    return replacements
+
+
+def _remap_recorded_ids(value, replacements):
+    if isinstance(value, str):
+        return _UUID_PATTERN.sub(
+            lambda match: replacements.get(match.group(), match.group()), value)
+    if isinstance(value, list):
+        return [_remap_recorded_ids(item, replacements) for item in value]
+    if isinstance(value, dict):
+        return {key: _remap_recorded_ids(item, replacements)
+                for key, item in value.items()}
+    return value
+
 class RelayMessagesClient:
     """Small Anthropic-shaped client backed by a callable wire transport."""
 
@@ -608,6 +775,10 @@ class RecordedBaselineClient:
                 _json_response(saved["raw_response"])
             except (TypeError, ValueError, MalformedProviderResponse) as exc:
                 raise ValueError("recorded baseline entry is invalid") from exc
+            raw = saved["raw_response"]
+            if raw.get("stop_reason") in {"max_tokens", "length"} or raw.get(
+                    "stopReason") in {"max_tokens", "length"}:
+                raise ValueError("recorded baseline response was truncated")
             self._records.append(saved)
         self.messages = self
         # The replay harness uses calls to report real provider attempts.
@@ -629,12 +800,22 @@ class RecordedBaselineClient:
         except (IndexError, TypeError, ValueError):
             current = None
             saved = "invalid"
-        if current != saved:
+        matched = current == saved
+        replacements = {}
+        if not matched and index == 1 and index < len(self._records):
+            try:
+                replacements = _recorded_day_two_id_map(
+                    self._records[index], kwargs)
+                matched = replacements is not None
+            except (TypeError, ValueError):
+                matched = False
+        if not matched:
             self.mismatch = True
             raise RecordedBaselineMismatch(
                 "current baseline request differs from saved baseline")
         self.matched_count += 1
-        return _json_response(self._records[index]["raw_response"])
+        return _json_response(_remap_recorded_ids(
+            self._records[index]["raw_response"], replacements))
 
     def require_complete(self, baseline):
         if self.mismatch or self.matched_count != len(self._records):
