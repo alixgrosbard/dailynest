@@ -76,8 +76,9 @@ def test_a_row_beyond_the_window_is_carried_not_rendered():
     assert [r['id'] for r in e.open_entries(state)] == ['r1', 'r2', 'r3']
 
 
-def test_the_window_is_the_sixty_days_coming_up_already_uses():
+def test_the_ledger_supplies_the_renderers_full_ninety_day_window():
     assert e.DUE_HORIZON_DAYS == 60
+    assert e.RENDER_SUPPLY_HORIZON_DAYS == 90
     assert e.row_is_due({'date': '2026-11-02'}, DAY)       # day 60
     assert not e.row_is_due({'date': '2026-11-03'}, DAY)   # day 61
     assert e.row_is_due({'date': ''}, DAY)

@@ -271,16 +271,34 @@ def test_email_10_after_two_hours_without_gmail(db, flag_on):
 
 def test_email_11_after_twelve_hours(db, flag_on):
     rec = Recorder()
-    now = datetime(2026, 8, 13, 15, 0, 0)
+    now = datetime(2026, 8, 13, 14, 0, 0)  # 10:00 America/New_York
     uid = db.create_user('mom@example.com', 'pending:mom@example.com', 'Sarah Klein')
     user = db.get_user(uid)
     user = _age(db, db.get_user(user['id']), created=now - timedelta(hours=20))
-    lifecycle.process_incomplete_signup(db, now=now - timedelta(hours=14), sender=rec)
-    assert rec.subjects == ['Finish setting up DailyNest']
     lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+    assert rec.subjects == ['Finish setting up DailyNest']
+    lifecycle.process_incomplete_signup(
+        db, now=now + timedelta(days=1), sender=rec)
     assert rec.subjects[-1] == 'Still want to try DailyNest?'
-    lifecycle.process_incomplete_signup(db, now=now + timedelta(days=2), sender=rec)
+    lifecycle.process_incomplete_signup(
+        db, now=now + timedelta(days=2), sender=rec)
     assert rec.subjects.count('Still want to try DailyNest?') == 1
+
+
+def test_non_gmail_waitlist_never_gets_signup_reminders(db, flag_on):
+    rec = Recorder()
+    now = datetime(2026, 9, 23, 14, 0, 0)
+    email = 'outlook-parent@example.com'
+    uid = db.create_user(email, f'pending:{email}', 'Jess')
+    _age(db, db.get_user(uid), created=now - timedelta(days=7))
+    db.add_to_waitlist(email, source='provider_notify')
+
+    result = lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert result == {}
+    assert rec.calls == []
+    assert db.get_lifecycle_send(
+        uid, 'signup', 'signup_10', lifecycle.SIGNUP_EPISODE) is None
 
 
 def test_email_12_needs_gmail_and_unfinished_onboarding(db, flag_on):
@@ -309,7 +327,7 @@ def test_missing_tokens_do_not_restart_setup_for_prior_customers(
         db, flag_on, state):
     """Deleting or healing a prior connection must not turn it into signup."""
     rec = Recorder()
-    now = datetime(2026, 9, 14, 10, 0, 0)
+    now = datetime(2026, 9, 14, 14, 0, 0)  # 10:00 America/New_York
     user = _age(db, _user(db, email='prior@example.com'),
                 created=now - timedelta(days=14))
     db.update_user(user['id'], **state)
@@ -322,7 +340,7 @@ def test_missing_tokens_do_not_restart_setup_for_prior_customers(
 def test_prior_digest_is_positive_evidence_against_never_connected(
         db, flag_on):
     rec = Recorder()
-    now = datetime(2026, 9, 14, 10, 0, 0)
+    now = datetime(2026, 9, 14, 14, 0, 0)
     uid = db.create_user('served@example.com', 'pending:served@example.com',
                          'Served')
     user = _age(db, db.get_user(uid), created=now - timedelta(days=14))
@@ -336,7 +354,7 @@ def test_prior_digest_is_positive_evidence_against_never_connected(
 def test_history_read_failure_does_not_guess_never_connected(
         db, flag_on, monkeypatch):
     rec = Recorder()
-    now = datetime(2026, 9, 14, 10, 0, 0)
+    now = datetime(2026, 9, 14, 14, 0, 0)
     uid = db.create_user('unknown@example.com', 'pending:unknown@example.com',
                          'Unknown')
     user = _age(db, db.get_user(uid), created=now - timedelta(days=14))
@@ -352,7 +370,7 @@ def test_history_read_failure_does_not_guess_never_connected(
 def test_email_first_signup_can_finish_setup_before_connecting_gmail(
         db, flag_on):
     rec = Recorder()
-    now = datetime(2026, 9, 14, 10, 0, 0)
+    now = datetime(2026, 9, 14, 14, 0, 0)
     uid = db.create_user('pending@example.com', 'pending:pending@example.com',
                          'Pat')
     db.update_user(uid, onboarding_complete=1,
@@ -384,7 +402,8 @@ def test_old_incomplete_rescue_still_runs_when_flag_off(db, flag_off, monkeypatc
     user = db.get_user(user['id'])
     rec = mock.Mock()
     with mock.patch('email_service.send_incomplete_onboarding_email', rec):
-        drip_scheduler.process_incomplete_onboarding_emails(db)
+        drip_scheduler.process_incomplete_onboarding_emails(
+            db, now_utc=datetime(2026, 8, 13, 14, 0, 0))
     rec.assert_called_once()
     assert rec.call_args.kwargs['to_email'] == user['email']
 

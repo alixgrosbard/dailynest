@@ -1,0 +1,791 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-09-18",
+  "scope": "Git-tracked Python outside tests/ and eval/; includes root modules and scripts. Named direct helpers, import aliases, simple named-helper assignments and attribute calls only. Function/class qualname + canonical helper + count, no line-number snapshots.",
+  "review_note": "Classified from current source recipient intent. This guard detects changed call sites, not working delivery, safe runtime policy, or completion of the alert audit. Parent review required before merge.",
+  "limitations": [
+    "Does not trace arbitrary callbacks, higher-order factories, dynamic getattr, computed imports, arbitrary HTTP or SMTP, or transport/helper names absent from the reviewed CALLEES set.",
+    "Conservative lexical matching is not control-flow or recipient analysis. A guarded definition may never run; classification notes describe intent, not deployed flags.",
+    "Helper invocations with different recipient values but unchanged site count require code review; counts alone cannot detect changed behavior.",
+    "Untracked local Python becomes covered when staged/tracked in Git. Removed or renamed sites also require manifest review."
+  ],
+  "review_reference": "docs/audits/2026-09-18-founder-alert-sender-guard.md",
+  "sites": [
+    {
+      "module": "account_diagnostics.py",
+      "qualname": "_queue_founder_report",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Requested account diagnostic report; recoverable collection lease and frozen durable handoff. Retry the existing envelope without re-running customer effects; respect legacy completed markers."
+    },
+    {
+      "module": "account_diagnostics.py",
+      "qualname": "_retry_founder_report",
+      "callee": "retry_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Retries an existing durable founder operations envelope without rebuilding it."
+    },
+    {
+      "module": "billing.py",
+      "qualname": "cancel_subscription_on_account_delete",
+      "callee": "send_alert_email",
+      "count": 2,
+      "classification": "founder",
+      "policy": "Escalate retained paired billing or failed cancellation; alert retry must not repeat billing actions."
+    },
+    {
+      "module": "blog_publisher.py",
+      "qualname": "_alert_token_missing",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Alert only for a confirmed pending Publish this card blocked by missing credentials; retain cooldown."
+    },
+    {
+      "module": "board_sweep.py",
+      "qualname": "_alert_if_stuck",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder only, never a customer. Fires when the board sweep has been unable to finish for six hours, then at most once a day for the same reason, and names what to click. Exists because the first failure retried every twenty minutes for a month behind one log line and nobody knew the Notion boards had stopped updating themselves."
+    },
+    {
+      "module": "business_report.py",
+      "qualname": "send_business_report",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "One previous-day business report for the founder. Shared scheduled/manual sender freezes destination, sender, body and idempotency key; durable CAS claims; bounded same-morning scheduled retries; explicit manual same-day send; never resends customer mail. Provider acceptance is not delivered-email proof."
+    },
+    {
+      "module": "calendar_connect.py",
+      "qualname": "send_guinea_pig_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "manual-test",
+      "policy": "Allowlisted calendar-connect pilot email; deliberate trial artifact, not recurring founder incident alert."
+    },
+    {
+      "module": "content_engine.py",
+      "qualname": "_default_alerter",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "transport",
+      "policy": "Founder content-job error adapter; caller decides whether confirmed publishing work is blocked."
+    },
+    {
+      "module": "coverage_sweep.py",
+      "qualname": "send_coverage_sweep.send_fn",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "manual-test",
+      "policy": "Explicitly requested diagnostic report only. Scheduled activity checks use notify=False and remain quiet even when incomplete; these legacy checks cannot establish a source-backed missed Digest."
+    },
+    {
+      "module": "database.py",
+      "qualname": "Database.expire_stale_digest_jobs",
+      "callee": "_send_admin_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Administrative notice when stale jobs need attention; runtime path must not send customer content."
+    },
+    {
+      "module": "database_pg.py",
+      "qualname": "PostgresDatabase.expire_stale_digest_jobs",
+      "callee": "_send_admin_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Postgres twin of Database.expire_stale_digest_jobs; same administrative notice, same no-customer-content rule. Dark/unused twin, not on the live send path."
+    },
+    {
+      "module": "deletion_flow.py",
+      "qualname": "apply_retention_coupon",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Escalate an accepted retention offer that could not be applied; do not retry billing through notification retry."
+    },
+    {
+      "module": "demo_funnel.py",
+      "qualname": "send_demo_briefing",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Opted-in demo briefing with lead/recipient controls; not founder incident noise."
+    },
+    {
+      "module": "digest_policy_gate.py",
+      "qualname": "email_night_report",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder policy-comparison result; experiment workflow controls invocation, not customer mailing."
+    },
+    {
+      "module": "digest_recovery.py",
+      "qualname": "_alert_exhausted",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Escalate exhausted recovery for customers still missing a briefing; preserve incident markers."
+    },
+    {
+      "module": "digest_safety_gate.py",
+      "qualname": "_send_founder_alert",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Paused, held or resolved briefing notice; existing claim-before-send failures remain audit debt."
+    },
+    {
+      "module": "digest_sender.py",
+      "qualname": "DigestSender._contract_alert",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Assembly contract failure; preserve customer protection and incident suppression."
+    },
+    {
+      "module": "digest_sender.py",
+      "qualname": "DigestSender.generate_and_send",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "mixed",
+      "policy": "Customer household briefing transport also handles explicit review/preview redirection; never globally silence it."
+    },
+    {
+      "module": "dress_rehearsal.py",
+      "qualname": "send_dress_rehearsal",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Explicit rehearsal report through the durable founder queue; provider submission and queued status stay distinct."
+    },
+    {
+      "module": "drip_scheduler.py",
+      "qualname": "_alert_founder_about_stuck_signup",
+      "callee": "queue_gmail_status_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Unfinished signup needs attention; durable founder notice, with the caller marker advanced only after handoff. The notice never resends the customer reminder."
+    },
+    {
+      "module": "drip_scheduler.py",
+      "qualname": "_alert_founder_about_stuck_signup",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Unfinished signup needs attention; durable founder notice, with the caller marker advanced only after handoff. The notice never resends the customer reminder."
+    },
+    {
+      "module": "drip_scheduler.py",
+      "qualname": "process_reauth_rescue",
+      "callee": "queue_gmail_status_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder Gmail status and customer-recovery outcome notices; notification retry must never resend customer mail."
+    },
+    {
+      "module": "drip_scheduler.py",
+      "qualname": "process_reauth_rescue",
+      "callee": "queue_recovery_alert",
+      "count": 2,
+      "classification": "founder",
+      "policy": "Founder Gmail status and customer-recovery outcome notices; notification retry must never resend customer mail."
+    },
+    {
+      "module": "drip_scheduler.py",
+      "qualname": "send_drip",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Scheduled customer onboarding email; customer lifecycle suppression remains authoritative."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_abandoned_billing_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer reminder to finish payment setup. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_connect_link_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer magic link to connect Gmail. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_fall_check_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer seasonal school/grade confirmation. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_fall_check_no_kids_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer seasonal setup reminder without recorded children. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_forward_in_confirmation",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer confirmation of received forwarded material. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_gmail_connected_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer confirmation that Gmail connection completed. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_grade_advance_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer grade-update notice. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_grade_ask_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer request to confirm child grade. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_household_announcement",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer household feature announcement. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_household_invite",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Invitation to household member chosen by customer. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_incomplete_onboarding_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer unfinished-setup reminder. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_mothers_day_referral_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer referral campaign email. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_partner_invite",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Invitation to partner recipient chosen by customer. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_quiet_start_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer quiet-start onboarding message. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_reauth_reconnect_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer request to reconnect previously linked Gmail. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_recipient_removed_notice",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Notice to removed briefing recipient. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_signup_confirmation_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Post-payment customer signup confirmation; caller owns feature flag and send-once claim."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_summer_camp_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer seasonal camp-setup reminder. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_trial_ending_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer trial/billing reminder. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_unsubscribe_rescue_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer confirmation link for a request to stop DailyNest emails; preserves the unsubscribe decision."
+    },
+    {
+      "module": "email_service.py",
+      "qualname": "send_winback_email",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Customer re-engagement email. Preserve this customer-mail policy independently of founder-alert cleanup."
+    },
+    {
+      "module": "first_letter_freeze.py",
+      "qualname": "alert_advance_failure",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Unsafe advance-build context; founder notice, no customer delivery."
+    },
+    {
+      "module": "founder_notify.py",
+      "qualname": "_default_sender",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "transport",
+      "policy": "Founder-account queue transport; exact recipient and rendered payload come from the frozen event."
+    },
+    {
+      "module": "founder_notify.py",
+      "qualname": "queue_delivery_failure_alert",
+      "callee": "queue_recovery_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Reviewed existing founder alert transport path."
+    },
+    {
+      "module": "founder_notify.py",
+      "qualname": "queue_gmail_status_alert",
+      "callee": "enqueue_account_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Frozen founder account-status event; preserve pending versus previously connected distinction."
+    },
+    {
+      "module": "founder_notify.py",
+      "qualname": "queue_recovery_alert",
+      "callee": "enqueue_account_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Frozen founder customer-recovery outcome event; accepted, delivered and suppressed are distinct facts."
+    },
+    {
+      "module": "founder_notify.py",
+      "qualname": "queue_signup_alert",
+      "callee": "enqueue_account_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder notification of actual new account creation; suppress returning and resumed signup duplicates."
+    },
+    {
+      "module": "founder_ops.py",
+      "qualname": "_default_sender",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "transport",
+      "policy": "Shared founder queue provider adapter; called only after durable founder envelope claim."
+    },
+    {
+      "module": "letter_outage_pager.py",
+      "qualname": "_notify_pending",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder outage alert transport for unresolved letter failures."
+    },
+    {
+      "module": "letter_outage_pager.py",
+      "qualname": "_notify_stuck",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Outage helper failed or stalled; helper status does not establish repair."
+    },
+    {
+      "module": "lifecycle.py",
+      "qualname": "_resend_send",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "transport",
+      "policy": "Customer lifecycle transport; campaigns include founder-signed notes TO customers, not founder alerts."
+    },
+    {
+      "module": "lifecycle.py",
+      "qualname": "process_incomplete_signup",
+      "callee": "queue_recovery_alert",
+      "count": 3,
+      "classification": "founder",
+      "policy": "Founder report of customer signup-recovery result, separate from customer retry."
+    },
+    {
+      "module": "lifecycle.py",
+      "qualname": "send_reconnect_for_user",
+      "callee": "queue_recovery_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder report of customer reconnect-email result, separate from customer retry."
+    },
+    {
+      "module": "main.py",
+      "qualname": "_handle_reauth_pause",
+      "callee": "queue_gmail_status_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder Gmail state notice; preserve accurate pause and recovery status."
+    },
+    {
+      "module": "main.py",
+      "qualname": "_maybe_send_reauth_email",
+      "callee": "queue_recovery_alert",
+      "count": 2,
+      "classification": "founder",
+      "policy": "Founder recovery result notice; customer acceptance is not delivery proof."
+    },
+    {
+      "module": "main.py",
+      "qualname": "run_digest_for_user",
+      "callee": "_send_admin_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Digest exception admin escalation; critical errors must remain visible."
+    },
+    {
+      "module": "missed_digest_watchdog.py",
+      "qualname": "_send_alert",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Confirmed late/missing briefings after excluding intentional quiet, billing and reconnect cases."
+    },
+    {
+      "module": "notifications.py",
+      "qualname": "send_alert_email",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Shared founder incident adapter. Freeze the request and deduplicate its identity within the ET day; retain failed handoffs for bounded retry without repeating caller actions."
+    },
+    {
+      "module": "oneshot_digest.py",
+      "qualname": "_deep_scan_failure_alert",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Deep-scan failure notification; report actual failed step and safe recovery route."
+    },
+    {
+      "module": "oneshot_digest.py",
+      "qualname": "maybe_alert_failclosed",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Urgent build failure when automatic recovery does not own it; accurately identify transient provider failures."
+    },
+    {
+      "module": "oneshot_digest.py",
+      "qualname": "send_shadow_digest",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Configured reviewer receives labeled shadow copy; not a customer delivery or incident email."
+    },
+    {
+      "module": "oneshot_qa.py",
+      "qualname": "send_oneshot_qa_report",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Automatic legacy scoreboard stays quiet; explicit manual report uses the durable founder queue."
+    },
+    {
+      "module": "parked_letter_review.py",
+      "qualname": "send_report",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Automatic clean or cosmetic review stays quiet; material or unknown issues use a daily issue fingerprint. Explicit manual reports retain separate identity."
+    },
+    {
+      "module": "recovery_delivery.py",
+      "qualname": "reconcile_customer_deliveries",
+      "callee": "queue_delivery_failure_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder-only durable account delivery failure queue; no customer recipient."
+    },
+    {
+      "module": "rollout_announcement.py",
+      "qualname": "send_to_user",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "One-time product announcement to active customers, guarded by sent state."
+    },
+    {
+      "module": "scripts/send_sms_beta_announcement.py",
+      "qualname": "main",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Explicit one-shot customer SMS-beta announcement script; not an automated founder report."
+    },
+    {
+      "module": "send_hold_review.py",
+      "qualname": "notify_first_park",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder review doorbell; disabled when AI review owns release."
+    },
+    {
+      "module": "send_hold_review.py",
+      "qualname": "notify_roster",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder held-letter review roster with release controls; preserve pending queue truth."
+    },
+    {
+      "module": "send_hold_review.py",
+      "qualname": "notify_timeout_unreviewed",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder notice that review timed out; must not imply human approval."
+    },
+    {
+      "module": "sms_inbound.py",
+      "qualname": "_alert_founder_frustration",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Customer SMS complaint escalation; keep customer complaint visible."
+    },
+    {
+      "module": "sms_moments.py",
+      "qualname": "_deliver_daily_recap",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Requested SMS drafts review; frozen same-day queue, morning-only retries and confirmed provider receipt."
+    },
+    {
+      "module": "source_link_cleanup.py",
+      "qualname": "send_cleanup_report",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Routine successful cleanup stays quiet; actionable or explicitly requested reports use a frozen durable founder envelope."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "_alert_held_delivery_failure",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Uncertain held delivery needs review; durable hold-specific notice. Re-notify only recent unresolved incidents, retaining terminal customer state."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "_fire_first_digest_async._run",
+      "callee": "_send_admin_alert",
+      "count": 2,
+      "classification": "founder",
+      "policy": "First-digest background error; do not suppress a genuine missing first briefing."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "_notify_new_signup",
+      "callee": "queue_signup_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder account-creation notice through durable account-alert helper."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "_send_admin_alert",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "General founder incident adapter uses durable daily deduplication. User-facing copy remains brief; raw diagnostics stay in logs."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "_send_held_digest_snapshot",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Deliver exact approved held snapshot to recorded recipients; preserve per-recipient delivery state."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "_start_scheduler",
+      "callee": "_send_admin_alert",
+      "count": 2,
+      "classification": "founder",
+      "policy": "Scheduler startup faults; distinct from normal customer emails."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_demo_funnel_test_send",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "manual-test",
+      "policy": "Explicit test demo briefing to requested address; marked TEST."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_feature_announce",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "manual-test",
+      "policy": "This direct send site is the PREVIEW branch; actual feature-campaign delivery uses another helper."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_lup_send_heads_up",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Explicit admin-executed customer feature heads-up; default dry run."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_notify",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Authorized cron relay to the durable founder queue; response distinguishes submission from queued or failed handoff."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_preview_daily_digest_mock",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "manual-test",
+      "policy": "Explicit synthetic daily-digest preview to selected address."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_preview_drips",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "manual-test",
+      "policy": "Explicit preview of customer drip templates; not actual onboarding-state advancement."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_preview_founder_checkin",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "manual-test",
+      "policy": "Explicit preview of a founder-signed CUSTOMER email; not a founder alert."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_preview_saturday_recap_mock",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "manual-test",
+      "policy": "Explicit synthetic Saturday recap preview to selected address."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_preview_signup_confirmation",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "manual-test",
+      "policy": "Explicit customer signup-confirmation template preview."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_preview_trial_ending",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "manual-test",
+      "policy": "Explicit customer trial-ending template preview."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_qa_spot_check._send",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Reviewed existing founder alert transport path."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_regression_checks_run_and_alert",
+      "callee": "send_founder_alert",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Failing checks use a daily failing-check fingerprint so identical repeated runs do not create repeated mail. Safe work-record link, no admin secret."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_send_waitlist_launch",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "One-time waitlist launch email with per-recipient sent records."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "admin_send_waitlist_postlaunch",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Follow-up launch announcement only to waitlist recipients not previously sent."
+    },
+    {
+      "module": "web_server.py",
+      "qualname": "waitlist_signup",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Waitlist confirmation to signup address; founder waitlist pings remain disabled."
+    }
+  ]
+}

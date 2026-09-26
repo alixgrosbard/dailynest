@@ -30,7 +30,9 @@ R2_STRINGS = [
     # 'However it arrives' removed 2026-07-29 (section cut by the founder).
     # 'Text on the go' removed: the second texting mockup was cut to one.
     'Add your partner to the briefing so you both get the same updates.',
-    'Claude, built by Anthropic',
+    # 2026-09-15: the letter is no longer written by one vendor (Grok writes,
+    # Claude/ChatGPT check), so the page names the API terms, not Anthropic.
+    'on API terms that keep it out of their training by default',
     'Read-only by design',
     # 'Delete your account anytime' + the Google sign-in line moved to the FAQ
     # on 2026-07-29 (founder: six trust bullets is three too many).
@@ -126,9 +128,12 @@ class TestHomepageR2:
         body = client.get('/').get_data(as_text=True)
         assert 'timeline of their year' not in body
 
-    def test_homepage_names_the_ai_vendor(self, client, app):
+    def test_homepage_is_vendor_neutral_about_the_ai(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert 'Claude, built by Anthropic' in body
+        # Grok writes the letter and Claude / ChatGPT check it; naming one
+        # vendor here would be false, so the page pins the API terms instead.
+        assert 'Claude, built by Anthropic' not in body
+        assert 'on API terms that keep it out of their training by default' in body
 
     def test_homepage_texting_demo(self, client, app):
         body = client.get('/').get_data(as_text=True)
@@ -309,7 +314,7 @@ class TestRememberR2Layout:
     def test_shared_sections_use_r2_layout(self, client, app):
         body = client.get('/remember').get_data(as_text=True)
         assert 'Reminder: early pick up tomorrow for Ethan' in body
-        assert 'Claude, built by Anthropic' in body
+        assert 'on API terms that keep it out of their training by default' in body
         assert '<h3>Text it to us' not in body
         # 2026-07-29: capture section cut. 2026-07-31: texting PROMOTED
         # back above pricing (founder) so the differentiator lands before

@@ -36,6 +36,9 @@ class _DB:
     def get_lifecycle_send(self, uid, campaign, step, episode):
         return None
 
+    def is_provider_notify_waitlisted(self, email):
+        return False
+
 
 def _user(uid, email, days_old=100, **kw):
     created = (datetime(2026, 9, 8) - timedelta(days=days_old))

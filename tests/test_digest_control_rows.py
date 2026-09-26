@@ -5,7 +5,7 @@ from datetime import datetime
 import pytest
 
 from database import Database
-from oneshot_digest import persist_one_brain_letter
+from oneshot_digest import (_SOURCE_QUOTE_PROOF, persist_one_brain_letter)
 
 
 @pytest.fixture
@@ -52,6 +52,89 @@ def test_fuzzy_action_survivor_is_never_mutated_or_bound(account):
     assert row['_action_id'] != 'old'
     assert db.get_action_item('old') == before
     assert persist(db, uid, 'action')['_action_id'] == row['_action_id']
+
+
+@pytest.mark.parametrize('kind', ['event', 'action'])
+def test_exact_existing_control_carries_stored_source_into_rendered_row(account, kind):
+    db, uid = account
+    source_id = '1a23456789abcdef'
+    source_subject = 'Synthetic source notice'
+    if kind == 'event':
+        existing = db.add_pending_event(
+            'stored-source-event', 'Pickup meeting', '2026-09-17 16:00',
+            user_id=uid, child_name='Jack', source_email_id=source_id,
+            source_subject=source_subject)
+        row = {'title': 'Pickup meeting', 'date': '2026-09-17',
+               'time': '4:00 PM', 'child': 'Jack', 'gmail_id': '',
+               'source_email_id': '', 'source_subject': ''}
+        key, id_key = 'events', 'event_id'
+    else:
+        existing = db.add_action_item(
+            'stored-source-action', 'Complete the pickup form', uid,
+            deadline='2026-09-17', child_name='Jack',
+            source_email_id=source_id, source_subject=source_subject)
+        row = {'task': 'Complete the pickup form', 'deadline': '2026-09-17',
+               'child': 'Jack', 'gmail_id': '', 'source_email_id': '',
+               'source_subject': ''}
+        key, id_key = 'action_items', '_action_id'
+
+    out = persist_one_brain_letter(db, uid, {key: [row]}, 'https://dailynest.io')
+    rendered = out[key][0]
+    assert rendered[id_key] == existing
+    assert rendered['gmail_id'] == source_id
+    assert rendered['source_email_id'] == source_id
+    assert rendered['source_subject'] == source_subject
+
+
+def test_exact_existing_blank_source_is_authoritative_over_stale_writer_source(account):
+    db, uid = account
+    existing = db.add_pending_event(
+        'blank-source-event', 'Pickup meeting', '2026-09-17 16:00',
+        user_id=uid, child_name='Jack')
+    out = persist_one_brain_letter(db, uid, {'events': [{
+        'title': 'Pickup meeting', 'date': '2026-09-17', 'time': '4:00 PM',
+        'child': 'Jack', 'gmail_id': '1a23456789abcdef',
+        'source_email_id': '1a23456789abcdef', 'source_subject': 'Stale',
+        'source_sender': 'Stale <stale@example.org>',
+        'source_mailbox_user_id': 'stale-mailbox',
+    }]}, 'https://dailynest.io')
+    rendered = out['events'][0]
+    assert rendered['event_id'] == existing
+    assert rendered['gmail_id'] == ''
+    assert rendered['source_email_id'] == ''
+    assert rendered['source_subject'] == ''
+    assert rendered['source_sender'] == ''
+    assert rendered['source_mailbox_user_id'] == ''
+
+
+def test_recovered_source_persists_and_mints_item_email_url(account):
+    from digest_sender import DigestSender
+    db, uid = account
+    existing = db.add_pending_event(
+        'blank-source-event', 'School pictures', '2026-09-18',
+        user_id=uid, child_name='Jack')
+    row = {
+        'title': 'School pictures', 'date': '2026-09-18', 'time': '',
+        'child': 'Jack', 'gmail_id': '1a23456789abcdef',
+        'source_email_id': '1a23456789abcdef',
+        'source_subject': 'Synthetic school notice',
+        'source_sender': 'School <school@example.org>',
+        'source_mailbox_user_id': '',
+        '_source_binding_ref': 'osrc_synthetic',
+        '_source_quote_proof': _SOURCE_QUOTE_PROOF,
+        '_source_quote_proof_source': (
+            '1a23456789abcdef', 'Synthetic school notice',
+            'School <school@example.org>', ''),
+    }
+    out = persist_one_brain_letter(db, uid, {'events': [row]},
+                                   'https://dailynest.io')
+    rendered = out['events'][0]
+    assert rendered['event_id'] == existing
+    assert rendered['source_email_id'] == '1a23456789abcdef'
+    assert db.get_pending_event(existing)['source_email_id'] == '1a23456789abcdef'
+    sender = DigestSender(None, 'https://dailynest.io', db, user_id=uid)
+    assert '/email/1a23456789abcdef' in sender._v2_source_url(
+        rendered['gmail_id'], item=rendered)
 
 
 @pytest.mark.parametrize('kind', ['event', 'action'])

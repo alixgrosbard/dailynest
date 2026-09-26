@@ -281,8 +281,19 @@ def fetch_branch(branch='origin/main', repo_dir=None):
     return None
 
 
-def read_units(days, repo_dir=None, branch='origin/main'):
+def read_units(days, repo_dir=None, branch='origin/main', ceiling=None):
     """What actually landed on `branch` in the last `days`, or (None, why).
+
+    `ceiling` narrows the walk to one commit's own history, and the caller
+    passes the DEPLOYED commit there. Under the live-only rule (founder
+    2026-09-20) the Production Log records what a customer can see, so
+    "this shipped and nobody wrote it down" must be measured against the
+    site rather than against `main` -- otherwise everything merged since
+    the last batched deploy alarms as an unwritten row, which is not a
+    miss, it is work correctly waiting for its deploy.
+
+    The branch ref is still refreshed first, because the ceiling can be
+    newer than a checkout made at deploy time.
 
     One unit per first-parent step: a PR merge, or a commit pushed straight
     to main. A merge carries its member commits, because that is where the
@@ -294,8 +305,9 @@ def read_units(days, repo_dir=None, branch='origin/main'):
     stale = fetch_branch(branch, repo_dir=repo_dir)
     if stale:
         return None, stale
+    walk_from = (ceiling or branch)
     raw, why = _git(
-        ['log', branch, '--first-parent', f'--since={int(days)} days ago',
+        ['log', walk_from, '--first-parent', f'--since={int(days)} days ago',
          '--format=\x1e%H\x1f%cd\x1f%s\x1f%P',
          '--date=format-local:%Y-%m-%d', '--name-only'], repo_dir=repo_dir)
     if raw is None:
@@ -490,20 +502,28 @@ def find_open_card(client, db_id=CURSOR_TASKS_DB):
     return None, None
 
 
-def audit(client, days=DEFAULT_DAYS, repo_dir=None, write=False, run_at=''):
+def audit(client, days=DEFAULT_DAYS, repo_dir=None, write=False, run_at='',
+          ceiling=None):
     """Run the audit. Returns a result dict; never raises for the caller.
 
     `ok` is False whenever we could not actually establish the answer. A
     caller must treat `ok=False` as "unknown", never as "nothing missing".
+
+    `ceiling` is the deployed commit. Unset, the audit falls back to
+    `main` and SAYS SO in `measured_against`, because "shipped" and
+    "merged" are different questions and a reader must not have to guess
+    which one a clean answer came from.
     """
     days = clamp_days(days)
     result = {
         'ok': False, 'reason': None, 'days': days, 'checked': 0,
         'missing': 0, 'missed_days': [], 'unmatched': [],
         'skipped_docs': 0, 'gaps': [], 'wrote': None,
+        'measured_against': (f'the live deploy {ceiling[:12]}' if ceiling
+                             else 'main (the deployed commit was unreadable)'),
     }
 
-    commits, why = read_units(days, repo_dir=repo_dir)
+    commits, why = read_units(days, repo_dir=repo_dir, ceiling=ceiling)
     if commits is None:
         result['reason'] = why
         return result

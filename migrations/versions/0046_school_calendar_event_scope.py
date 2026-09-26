@@ -1,14 +1,14 @@
 """Keep school calendar controls scoped to their school and audience.
 
-Revision ID: 0046
-Revises: 0045
+Revision ID: 0046_school_calendar_event_scope
+Revises: 0046
 """
 import os
 
 from alembic import op
 
-revision = '0046'
-down_revision = '0045'
+revision = '0046_school_calendar_event_scope'
+down_revision = '0046'
 branch_labels = None
 depends_on = None
 

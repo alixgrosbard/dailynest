@@ -17,6 +17,7 @@ from typing import List, Dict, Optional
 
 from entitlement import entitled_sql as _entitled_sql
 import complimentary
+import job_liveness as _job_liveness
 
 
 def _normalize_digest_history_sent_at(value):
@@ -29,6 +30,18 @@ def _normalize_digest_history_sent_at(value):
             parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc).strftime(
             '%Y-%m-%d %H:%M:%S.%f')
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalize_utc_slot_iso(value):
+    """Canonical aware-UTC identity for one configured digest slot."""
+    try:
+        parsed = datetime.fromisoformat(str(value or '').replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(timezone.utc).replace(
+            microsecond=0).isoformat()
     except (TypeError, ValueError):
         return None
 
@@ -1491,6 +1504,8 @@ class Database:
             ensure_submitted_source_schema(cursor)
             from native_sources import ensure_schema as ensure_native_source_schema
             ensure_native_source_schema(cursor)
+            from uploaded_sources import ensure_schema as ensure_uploaded_source_schema
+            ensure_uploaded_source_schema(cursor)
             for source_table in ('pending_events', 'action_items'):
                 source_columns = {r[1] for r in cursor.execute(
                     f'PRAGMA table_info({source_table})').fetchall()}
@@ -1854,72 +1869,6 @@ class Database:
             except sqlite3.OperationalError:
                 pass
 
-            # Digest 2.0 fleet cutover (2026-08-19). Per-person promote /
-            # park so we can move families onto 2.0 without editing the
-            # Python allowlist. Park beats allowlist AND the fleet flag.
-            # See oneshot_cutover.py.
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN oneshot_live_at TIMESTAMP")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN oneshot_blocked_at TIMESTAMP")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN oneshot_blocked_reason TEXT")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN oneshot_graded_at TIMESTAMP")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN oneshot_grade TEXT")
-            except sqlite3.OperationalError:
-                pass
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS oneshot_cutover_grades (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id TEXT NOT NULL,
-                    email TEXT,
-                    graded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    verdict TEXT NOT NULL,
-                    pipeline_events INTEGER DEFAULT 0,
-                    oneshot_events INTEGER DEFAULT 0,
-                    missed_kid_titles TEXT,
-                    check_classes TEXT,
-                    error TEXT,
-                    detail TEXT,
-                    promoted INTEGER DEFAULT 0
-                )
-            """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_oneshot_cutover_user "
-                "ON oneshot_cutover_grades(user_id, graded_at DESC)"
-            )
-            try:
-                cursor.execute(
-                    "ALTER TABLE oneshot_cutover_grades "
-                    "ADD COLUMN grader_version INTEGER")
-            except sqlite3.OperationalError:
-                pass
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS oneshot_cutover_state (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    halted_at TEXT,
-                    halt_reason TEXT,
-                    last_wave_at TEXT,
-                    last_report_at TEXT,
-                    updated_at TEXT
-                )
-            """)
-
             # trial_card_required experiment (2026-08-21). The arm rides the
             # user row (spec: "persist the arm on the user record"); the
             # funnel timestamps ride their own one-row-per-subject log so
@@ -1928,6 +1877,18 @@ class Database:
             try:
                 cursor.execute(
                     "ALTER TABLE users ADD COLUMN trial_card_arm TEXT")
+            except sqlite3.OperationalError:
+                pass
+
+            # WEATHER_LINE_ENABLED (2026-09-20, founder ask "so they know
+            # what to dress kids in"). The 5-digit US ZIP the parent types
+            # on Digest Settings. It is the ONLY thing that says where a
+            # family lives -- `timezone` covers Boston to Miami, so a
+            # confident forecast built from it would be for the wrong
+            # town. Empty means no weather line, never a guess.
+            try:
+                cursor.execute(
+                    "ALTER TABLE users ADD COLUMN zip_code TEXT")
             except sqlite3.OperationalError:
                 pass
             cursor.execute("""
@@ -2797,6 +2758,38 @@ class Database:
                 "ON claude_calls(caller, called_at)"
             )
 
+            # Accounting accuracy (cost plan Step G, 2026-09-15): the served
+            # model/provider, requested model, outcome (a failed call used to
+            # leave no row at all), duration, cache/reasoning tokens, and
+            # billed cost when the provider reports one. See claude_usage.py
+            # for how these get filled in and llm_pricing.py for how they
+            # turn into a dollar estimate. Additive + nullable, so existing
+            # rows read as "we don't know" (outcome NULL is treated as ok by
+            # every reader below).
+            for _col, _type in (
+                ('provider', 'TEXT'),
+                ('requested_model', 'TEXT'),
+                ('outcome', 'TEXT'),
+                ('duration_ms', 'INTEGER'),
+                ('cache_read_tokens', 'INTEGER'),
+                ('cache_write_tokens', 'INTEGER'),
+                ('reasoning_tokens', 'INTEGER'),
+                ('billed_usd', 'REAL'),
+                ('job_id', 'TEXT'),
+                ('attempt', 'INTEGER'),
+                ('source_kind', 'TEXT'),
+                ('error_class', 'TEXT'),
+            ):
+                try:
+                    cursor.execute(
+                        f"ALTER TABLE claude_calls ADD COLUMN {_col} {_type}")
+                except sqlite3.OperationalError:
+                    pass  # Column already exists
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_claude_calls_provider "
+                "ON claude_calls(provider, called_at)"
+            )
+
             # 3. kid_profiles: one row per (user_id, child_name). Stores the
             # latest known school/teacher/grade/classroom + an activities
             # JSON array. Updated_at on every parser pass that surfaces a
@@ -3132,102 +3125,6 @@ class Database:
                 )
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_briefing_snapshots_created ON briefing_snapshots(created_at DESC)")
-
-            # THE WEEKLY NUMBER (docs/CONVERGENCE_PLAN.md Phase 1). One row per
-            # weekly instrument run, so the Monday report can show a real trend
-            # instead of a single-week point estimate. The row is INSERTed at
-            # run START with run_status='running' and UPDATEd to 'complete' at
-            # the end: manual overnight deploys are the standing deploy policy,
-            # so a restart inside the Monday 05:30 UTC slot would otherwise
-            # leave no row, no email, and no signal that a run was ever
-            # attempted. No UNIQUE on week_of — a re-run is a new row, and
-            # "last week" is the newest COMPLETE row for the same window_label.
-            #
-            # OPS NOTE for whoever writes this feature's Notion Production Log
-            # row: a Recurrence-check SQL of the natural shape ("SELECT count(*)
-            # FROM weekly_number_snapshots WHERE run_status='complete' AND
-            # quotable=0" or similar "alert on unhealthy state") returns 0 rows
-            # on an EMPTY table, which the regression-checks runner reads as
-            # healthy — except the inverse polarity ("alert if no complete row
-            # exists yet") returns 1 on an empty table and will fire a false
-            # alert every day of the proving week, before WEEKLY_NUMBER_ENABLED
-            # is even flipped on and before the first snapshot exists. DO NOT
-            # publish that check to the regression-checks system until the
-            # first complete snapshot row actually exists — verify with
-            # `SELECT count(*) FROM weekly_number_snapshots WHERE
-            # run_status='complete'` first.
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS weekly_number_snapshots (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    run_status TEXT,
-                    completed_at TIMESTAMP,
-                    week_of TEXT,
-                    window_label TEXT,
-                    window_start TEXT,
-                    window_end TEXT,
-                    accounts_requested INTEGER,
-                    accounts_ok INTEGER,
-                    accounts_failed INTEGER,
-                    accounts_insufficient INTEGER,
-                    accounts_truncated INTEGER,
-                    accounts_skipped INTEGER,
-                    should_have_items INTEGER,
-                    recall_numerator REAL,
-                    recall REAL,
-                    precision_ REAL,
-                    item_hits INTEGER,
-                    surfaced_items INTEGER,
-                    tray_items INTEGER,
-                    tray_rate REAL,
-                    tray_rate_exceeded INTEGER,
-                    missed_event INTEGER,
-                    wrong_date INTEGER,
-                    wrong_kid INTEGER,
-                    missed_task INTEGER,
-                    extra_item INTEGER,
-                    demoted_to_tray INTEGER,
-                    unplaceable_items INTEGER,
-                    emails_in_window INTEGER,
-                    emails_examined INTEGER,
-                    emails_captured INTEGER,
-                    emails_graded INTEGER,
-                    bodies_truncated INTEGER,
-                    capture_sampled INTEGER,
-                    capture_with_items INTEGER,
-                    capture_est_lost INTEGER,
-                    quotable INTEGER,
-                    shadow INTEGER,
-                    runs_per_account INTEGER,
-                    max_emails INTEGER,
-                    grader_model TEXT,
-                    grader_fallback INTEGER,
-                    grader_tokens_in INTEGER,
-                    grader_tokens_out INTEGER,
-                    grading_cost_cents INTEGER,
-                    basis TEXT,
-                    extra_items_downgraded INTEGER,
-                    detail_json TEXT
-                )
-            """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_weekly_number_week "
-                "ON weekly_number_snapshots(window_label, created_at DESC)")
-            # Which grader produced the row ('sim', 'resend', or both), and how
-            # many EXTRA_ITEM findings the resend basis downgraded because our
-            # own evidence was incomplete. Next week's report reads BOTH back
-            # to render last week's precision: on the resend basis that figure
-            # is a ceiling, and a ceiling rendered bare is a number quoted as
-            # something it is not.
-            for _col, _type in (('basis', 'TEXT'),
-                                ('extra_items_downgraded', 'INTEGER')):
-                try:
-                    cursor.execute(
-                        f"SELECT {_col} FROM weekly_number_snapshots LIMIT 1")
-                except Exception:
-                    cursor.execute(
-                        f"ALTER TABLE weekly_number_snapshots "
-                        f"ADD COLUMN {_col} {_type}")
 
             # Chief of Staff: content pipeline event log (drafted / approved / scheduled / etc.)
             cursor.execute("""
@@ -4454,7 +4351,7 @@ class Database:
             # scan_dispositions — B1 phase 0 drop-side disposition ledger
             # (2026-08-04). One row per email verdict the scanner reached,
             # INCLUDING drops, for the accounts in
-            # weekly_number.CONSENTED_ACCOUNTS only, behind
+            # measurement_consent.CONSENTED_ACCOUNTS only, behind
             # SCAN_DISPOSITIONS_ENABLED (default OFF). APPEND-ONLY by design
             # (B1 amendment B): no upsert, no unique constraint on
             # (user_id, gmail_id) — the scanner's _capture_verdicts is rebuilt
@@ -4547,7 +4444,7 @@ class Database:
 
             # census_bodies — B1 phase 2 corpus (2026-08-07). The parser-ready
             # body of each CAPTURED email, for the accounts in
-            # weekly_number.CONSENTED_ACCOUNTS only, behind
+            # measurement_consent.CONSENTED_ACCOUNTS only, behind
             # CENSUS_BODY_CAPTURE_ENABLED (default OFF).
             #
             # Why stored rather than re-fetched: the parser read a SPECIFIC
@@ -4675,6 +4572,16 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_briefing_builds_lease "
                 "ON briefing_builds(status, lease_expires_at)"
             )
+
+            # attachment_transcripts — a finished picture read, kept per
+            # mailbox across days so tomorrow's letter does not pay to
+            # transcribe the same flyer again (attachment_transcripts.py,
+            # AI-cost plan Step C). Schema imported by name so the store and
+            # this boot path cannot drift. Text is Fernet-encrypted.
+            from attachment_transcripts import (
+                SCHEMA_SQL as _att_schema, INDEX_SQL as _att_index)
+            cursor.execute(_att_schema)
+            cursor.execute(_att_index)
 
             # code_test_sends — durable exactly-once claims for the
             # code-queued founder/test-bed validation sends
@@ -5139,6 +5046,7 @@ class Database:
                     school_key TEXT NOT NULL UNIQUE,
                     school_name TEXT,
                     feed_url TEXT,
+                    source_url TEXT,
                     source TEXT,
                     status TEXT,
                     last_fetched_at TIMESTAMP,
@@ -5146,6 +5054,16 @@ class Database:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            # A verified public source must be independent from the refresh
+            # feed.  Add this column to existing SQLite databases without
+            # rebuilding the table or touching its calendar events.
+            calendar_columns = {
+                row[1] for row in cursor.execute(
+                    "PRAGMA table_info(school_calendars)").fetchall()
+            }
+            if 'source_url' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars ADD COLUMN source_url TEXT")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendar_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -5334,7 +5252,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at', 'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at', 'onboarding_completed_at']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at', 'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at', 'onboarding_completed_at', 'zip_code']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -5347,180 +5265,18 @@ class Database:
             cursor.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
             return cursor.rowcount > 0
 
-    def set_oneshot_live(self, user_id: str) -> bool:
-        """Promote this account onto Digest 2.0. Next send uses the new engine."""
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_live_at = CURRENT_TIMESTAMP "
-                "WHERE id = ?",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
 
-    def clear_oneshot_live(self, user_id: str) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_live_at = NULL WHERE id = ?",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
 
-    def set_oneshot_blocked(self, user_id: str, reason: str = None) -> bool:
-        """Park this account on the old briefing. Beats allowlist and fleet."""
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_blocked_at = CURRENT_TIMESTAMP, "
-                "oneshot_blocked_reason = ?, oneshot_live_at = NULL "
-                "WHERE id = ?",
-                ((reason or '')[:500], user_id),
-            )
-            return cursor.rowcount > 0
 
-    def clear_oneshot_blocked(self, user_id: str) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_blocked_at = NULL, "
-                "oneshot_blocked_reason = NULL WHERE id = ?",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
 
-    def record_oneshot_grade(self, user_id: str, email: str, verdict: str,
-                             grade: dict = None) -> int:
-        """Append a cutover grade and stamp the latest verdict on users."""
-        grade = grade or {}
-        missed = grade.get('missed') or []
-        titles = [m.get('title') for m in missed if isinstance(m, dict)]
-        classes = grade.get('check_classes') or {}
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "INSERT INTO oneshot_cutover_grades "
-                "(user_id, email, verdict, pipeline_events, oneshot_events, "
-                " missed_kid_titles, check_classes, error, detail, promoted, "
-                " grader_version) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
-                (
-                    user_id, email, verdict,
-                    int(grade.get('pipeline_events') or 0),
-                    int(grade.get('oneshot_events') or 0),
-                    json.dumps(titles)[:4000],
-                    json.dumps(classes)[:1000],
-                    (grade.get('error') or '')[:500] or None,
-                    json.dumps(grade, default=str)[:8000],
-                    int(grade.get('grader_version') or 0),
-                ),
-            )
-            row_id = cursor.lastrowid
-            cursor.execute(
-                "UPDATE users SET oneshot_graded_at = CURRENT_TIMESTAMP, "
-                "oneshot_grade = ? WHERE id = ?",
-                (verdict, user_id),
-            )
-            return row_id
 
-    def mark_oneshot_grade_promoted(self, user_id: str) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE oneshot_cutover_grades SET promoted = 1 "
-                "WHERE id = ("
-                "  SELECT id FROM oneshot_cutover_grades "
-                "   WHERE user_id = ? ORDER BY graded_at DESC, id DESC "
-                "   LIMIT 1)",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
 
-    def get_latest_oneshot_grade(self, user_id: str) -> Optional[Dict]:
-        if not user_id:
-            return None
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT * FROM oneshot_cutover_grades "
-                "WHERE user_id = ? ORDER BY graded_at DESC, id DESC LIMIT 1",
-                (user_id,),
-            )
-            row = cursor.fetchone()
-            return dict(row) if row else None
 
-    def get_oneshot_grades(self, user_id: str, limit: int = 2) -> list:
-        """Newest-first grade rows. Used by the sticky-miss guard so we
-        never re-roll the same fail twice under this grader."""
-        if not user_id:
-            return []
-        try:
-            limit = max(1, min(int(limit or 2), 20))
-        except (TypeError, ValueError):
-            limit = 2
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT * FROM oneshot_cutover_grades "
-                "WHERE user_id = ? ORDER BY graded_at DESC, id DESC "
-                "LIMIT ?",
-                (user_id, limit),
-            )
-            return [dict(r) for r in cursor.fetchall()]
 
-    def get_oneshot_cutover_state(self) -> Optional[Dict]:
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT * FROM oneshot_cutover_state WHERE id = 1")
-            row = cursor.fetchone()
-            return dict(row) if row else {}
 
-    def _upsert_oneshot_cutover_state(self, **fields) -> bool:
-        from datetime import timezone
-        cols = {k: v for k, v in fields.items() if k in (
-            'halted_at', 'halt_reason', 'last_wave_at', 'last_report_at')}
-        cols['updated_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "INSERT OR IGNORE INTO oneshot_cutover_state (id) VALUES (1)")
-            sets = ', '.join(f'{k} = ?' for k in cols)
-            cursor.execute(
-                f"UPDATE oneshot_cutover_state SET {sets} WHERE id = 1",
-                list(cols.values()),
-            )
-            return cursor.rowcount > 0
 
-    def set_oneshot_cutover_halt(self, reason: str = None) -> bool:
-        from datetime import timezone
-        return self._upsert_oneshot_cutover_state(
-            halted_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
-            halt_reason=(reason or '')[:500],
-        )
 
-    def clear_oneshot_cutover_halt(self) -> bool:
-        return self._upsert_oneshot_cutover_state(
-            halted_at=None, halt_reason=None)
 
-    def stamp_oneshot_cutover_wave(self) -> bool:
-        from datetime import timezone
-        now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        return self._upsert_oneshot_cutover_state(
-            last_wave_at=now, last_report_at=now)
 
     def attach_google_identity(self, user_id: str, google_id: str) -> bool:
         """Bind a Google account to a DailyNest account that doesn't have one.
@@ -5728,6 +5484,12 @@ class Database:
     # backfill scan for rows left behind by the incomplete pre-2026-08-03
     # version of delete_user). A table with a user_id column belongs in
     # this ONE list — don't add it separately to either method.
+    # Upgraded databases can still contain these retired tables. They remain
+    # in the privacy sweep until a production migration drops them.
+    HISTORICAL_USER_ID_CLEANUP_TABLES = frozenset({
+        'oneshot_cutover_grades',
+    })
+
     USER_ID_CLEANUP_TABLES = [
         'watched_senders',
         'digest_recipients',
@@ -5739,6 +5501,7 @@ class Database:
         'processed_emails',
         'submitted_sources',
         'native_email_sources',
+        'uploaded_sources',
         'child_history',
         'scan_jobs',
         'content_categories',
@@ -5799,7 +5562,6 @@ class Database:
         'census_bodies',
         # --- added 2026-08-13 CRM money-protection send log ---
         'lifecycle_sends',
-        # Digest 2.0 cutover grades (0036). Grade rows name the family.
         'oneshot_cutover_grades',
         # Card-before-trial experiment funnel (0037).
         'trial_experiment_log',
@@ -5808,6 +5570,9 @@ class Database:
         'briefing_schedule_changes',
         'briefing_change_claims',
         'classroom_opening_receipts',
+        # Stored picture transcriptions (0051). Text of a family's own
+        # attachments, encrypted; leaves with the account.
+        'attachment_transcripts',
     ]
 
     def delete_user(self, user_id: str) -> bool:
@@ -5926,6 +5691,9 @@ class Database:
 
             if 'submitted_sources' in existing:
                 cursor.execute('DELETE FROM submitted_sources WHERE submitting_user_id = ?',
+                               (user_id,))
+            if 'uploaded_sources' in existing:
+                cursor.execute('DELETE FROM uploaded_sources WHERE submitting_user_id = ?',
                                (user_id,))
             if 'native_email_sources' in existing:
                 cursor.execute('DELETE FROM native_email_sources WHERE mailbox_user_id = ?',
@@ -6091,6 +5859,8 @@ class Database:
                 'where': 'submitting_user_id NOT IN (SELECT id FROM users)',
                 'action': 'delete',
             })
+        if 'uploaded_sources' in existing:
+            specs.append({'table': 'uploaded_sources', 'where': 'user_id NOT IN (SELECT id FROM users)', 'action': 'delete'})
         if 'native_email_sources' in existing:
             specs.append({
                 'table': 'native_email_sources',
@@ -6727,6 +6497,16 @@ class Database:
     def get_submitted_source(self, user_id, source_id):
         from submitted_sources import get_submitted_source
         return get_submitted_source(self, user_id, source_id)
+
+    def save_uploaded_source(self, user_id, submitting_user_id, source_id,
+                             filename, content_type, data):
+        from uploaded_sources import save_uploaded_source
+        return save_uploaded_source(self, user_id, submitting_user_id, source_id,
+                                    filename, content_type, data)
+
+    def get_uploaded_source(self, user_id, source_id, requester_id=None):
+        from uploaded_sources import get_uploaded_source
+        return get_uploaded_source(self, user_id, source_id, requester_id)
 
     def save_native_source(self, user_id, source_id, mailbox_user_id, subject,
                            sender, body, raw_html='', truncated=False):
@@ -11396,11 +11176,28 @@ class Database:
 
     def record_claude_call(self, caller: str, model: str,
                             input_tokens: int = 0, output_tokens: int = 0,
-                            user_id: str = None) -> None:
-        """Log a single Anthropic messages.create call. Drop-in,
+                            user_id: str = None, *,
+                            provider: str = None, requested_model: str = None,
+                            outcome: str = 'ok', duration_ms: int = None,
+                            cache_read_tokens: int = 0,
+                            cache_write_tokens: int = 0,
+                            reasoning_tokens: int = 0,
+                            billed_usd: float = None, job_id: str = None,
+                            attempt: int = None, source_kind: str = None,
+                            error_class: str = None) -> None:
+        """Log a single LLM messages.create call (any vendor). Drop-in,
         fail-soft: any error is swallowed (we never want telemetry
-        to break a Claude call). user_id is optional — system-level
-        callers (briefing, blog drafter) leave it null."""
+        to break a real model call). user_id is optional — system-level
+        callers (briefing, blog drafter) leave it null.
+
+        Positional signature (caller, model, input_tokens, output_tokens,
+        user_id) is unchanged — digest_safety_gate.py calls it that way
+        and every other caller goes through claude_usage.log(). The new
+        fields are keyword-only and each defaults to a value that reads
+        as "unknown" rather than a wrong guess: provider '', outcome
+        'ok' (a plain success — claude_usage.py is what actually decides
+        ok / ok_no_usage / timeout / rate_limited / error), billed_usd
+        None (never 0 — 0 would say the call was free)."""
         if not caller:
             return
         try:
@@ -11408,40 +11205,165 @@ class Database:
                 cursor = conn.cursor()
                 cursor.execute(
                     """INSERT INTO claude_calls
-                       (caller, model, input_tokens, output_tokens, user_id)
-                       VALUES (?, ?, ?, ?, ?)""",
+                       (caller, model, input_tokens, output_tokens, user_id,
+                        provider, requested_model, outcome, duration_ms,
+                        cache_read_tokens, cache_write_tokens,
+                        reasoning_tokens, billed_usd, job_id, attempt,
+                        source_kind, error_class)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (caller, model or '', int(input_tokens or 0),
-                     int(output_tokens or 0), user_id)
+                     int(output_tokens or 0), user_id,
+                     provider or '', requested_model or (model or ''),
+                     outcome or 'ok', duration_ms,
+                     int(cache_read_tokens or 0), int(cache_write_tokens or 0),
+                     int(reasoning_tokens or 0), billed_usd,
+                     job_id, attempt, source_kind, error_class)
                 )
                 conn.commit()
         except Exception as e:
             print(f"[claude_call] log failed: {e}")
 
     def get_claude_spend_rollup(self, days: int = 7) -> List[Dict]:
-        """Return per-(caller, model) rollup over the last N days.
-        Returns: list of dicts with caller, model, calls, input_tokens,
-        output_tokens. Cost is computed at read-time (in /admin)
-        because the per-token price changes — storing dollars on each
-        row would mean rewriting history when prices change."""
+        """Return per-(provider, caller, model) rollup over the last N
+        days. Cost is computed at read-time (in /admin, via
+        llm_pricing.py) because the per-token price changes — storing
+        dollars on each row would mean rewriting history when prices
+        change. NULL outcome (rows written before this shipped) counts
+        as ok, matching claude_usage.log's own default. NULL provider
+        renders as ''."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    f"""SELECT caller, model,
+                    f"""SELECT COALESCE(provider, '') AS provider,
+                              caller, model,
                               COUNT(*) AS calls,
                               COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                              COALESCE(SUM(output_tokens), 0) AS output_tokens
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                              SUM(CASE WHEN outcome IS NULL
+                                        OR outcome IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS ok_calls,
+                              SUM(CASE WHEN outcome IS NOT NULL
+                                        AND outcome NOT IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS failed_calls,
+                              SUM(billed_usd) AS billed_usd,
+                              SUM(CASE WHEN billed_usd IS NOT NULL
+                                   THEN 1 ELSE 0 END) AS billed_calls,
+                              SUM(CASE WHEN billed_usd IS NULL
+                                        AND COALESCE(input_tokens,0)+COALESCE(output_tokens,0)
+                                            +COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)
+                                            +COALESCE(reasoning_tokens,0) = 0
+                                   THEN 1 ELSE 0 END) AS unknown_calls,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN input_tokens ELSE 0 END), 0) AS unbilled_input_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN output_tokens ELSE 0 END), 0) AS unbilled_output_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_read_tokens ELSE 0 END), 0) AS unbilled_cache_read_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_write_tokens ELSE 0 END), 0) AS unbilled_cache_write_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN reasoning_tokens ELSE 0 END), 0) AS unbilled_reasoning_tokens
                        FROM claude_calls
                        WHERE called_at >= datetime('now', '-{int(days)} days')
-                       GROUP BY caller, model
+                       GROUP BY provider, caller, model
                        ORDER BY (COALESCE(SUM(input_tokens), 0) +
                                 COALESCE(SUM(output_tokens), 0)) DESC""",
                 )
                 cols = [c[0] for c in cursor.description]
-                return [dict(zip(cols, row)) for row in cursor.fetchall()]
+                rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
+                for r in rows:
+                    r['provider'] = r.get('provider') or ''
+                    r['ok_calls'] = int(r.get('ok_calls') or 0)
+                    r['failed_calls'] = int(r.get('failed_calls') or 0)
+                    r['billed_calls'] = int(r.get('billed_calls') or 0)
+                    r['unknown_calls'] = int(r.get('unknown_calls') or 0)
+                    for k in ('unbilled_input_tokens', 'unbilled_output_tokens',
+                              'unbilled_cache_read_tokens', 'unbilled_cache_write_tokens',
+                              'unbilled_reasoning_tokens'):
+                        r[k] = int(r.get(k) or 0)
+                return rows
         except Exception as e:
             print(f"[claude_spend] rollup failed: {e}")
             return []
+
+    def get_claude_spend_daily(self, days: int = 30) -> List[Dict]:
+        """Per (day, provider, caller, model) rollup over the last N
+        days, for the /admin/spend-report trend view. `day` is a
+        'YYYY-MM-DD' string in UTC (called_at is stored as UTC
+        CURRENT_TIMESTAMP). Same NULL-outcome-is-ok convention as
+        get_claude_spend_rollup."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT date(called_at) AS day,
+                              COALESCE(provider, '') AS provider,
+                              caller, model,
+                              COUNT(*) AS calls,
+                              SUM(CASE WHEN outcome IS NULL
+                                        OR outcome IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS ok_calls,
+                              SUM(CASE WHEN outcome IS NOT NULL
+                                        AND outcome NOT IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS failed_calls,
+                              SUM(CASE WHEN outcome = 'timeout'
+                                   THEN 1 ELSE 0 END) AS timeout_calls,
+                              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                              SUM(billed_usd) AS billed_usd,
+                              SUM(CASE WHEN billed_usd IS NOT NULL
+                                   THEN 1 ELSE 0 END) AS billed_calls,
+                              COALESCE(SUM(duration_ms), 0) AS duration_ms_total,
+                              SUM(CASE WHEN billed_usd IS NULL
+                                        AND COALESCE(input_tokens,0)+COALESCE(output_tokens,0)
+                                            +COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)
+                                            +COALESCE(reasoning_tokens,0) = 0
+                                   THEN 1 ELSE 0 END) AS unknown_calls,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN input_tokens ELSE 0 END), 0) AS unbilled_input_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN output_tokens ELSE 0 END), 0) AS unbilled_output_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_read_tokens ELSE 0 END), 0) AS unbilled_cache_read_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_write_tokens ELSE 0 END), 0) AS unbilled_cache_write_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN reasoning_tokens ELSE 0 END), 0) AS unbilled_reasoning_tokens
+                       FROM claude_calls
+                       WHERE called_at >= datetime('now', '-{int(days)} days')
+                       GROUP BY day, provider, caller, model
+                       ORDER BY day, provider, caller""",
+                )
+                cols = [c[0] for c in cursor.description]
+                rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
+                for r in rows:
+                    r['provider'] = r.get('provider') or ''
+                    for k in ('ok_calls', 'failed_calls', 'timeout_calls',
+                              'billed_calls', 'unknown_calls'):
+                        r[k] = int(r.get(k) or 0)
+                    for k in ('unbilled_input_tokens', 'unbilled_output_tokens',
+                              'unbilled_cache_read_tokens', 'unbilled_cache_write_tokens',
+                              'unbilled_reasoning_tokens'):
+                        r[k] = int(r.get(k) or 0)
+                return rows
+        except Exception as e:
+            print(f"[claude_spend] daily failed: {e}")
+            return []
+
+    def count_letters_sent_by_day(self, days: int = 30) -> Dict[str, int]:
+        """{'YYYY-MM-DD': count} of digest_history rows over the last N
+        days, in UTC — used to compute a rough estimated-spend-per-letter
+        figure on /admin/spend-report."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT date(sent_at) AS day, COUNT(*) AS n
+                       FROM digest_history
+                       WHERE sent_at >= datetime('now', '-{int(days)} days')
+                       GROUP BY day""",
+                )
+                return {row[0]: row[1] for row in cursor.fetchall()}
+        except Exception as e:
+            print(f"[claude_spend] letters-by-day failed: {e}")
+            return {}
 
     # ==== JUDGE VERDICT CACHE + HAIKU SHADOW (2026-07-30 cost levers) ====
 
@@ -15816,34 +15738,7 @@ class Database:
                 return result
             return None
 
-    def get_latest_scan_results(self, user_id: str) -> Optional[Dict]:
-        """Fetch the most recent completed scan job's results JSON for a user."""
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                """SELECT * FROM scan_jobs
-                   WHERE user_id = ? AND status = 'complete' AND results IS NOT NULL
-                   ORDER BY completed_at DESC
-                   LIMIT 1""",
-                (user_id,)
-            )
-            row = cursor.fetchone()
-            if row:
-                result = dict(row)
-                if result.get('results'):
-                    result['results'] = json.loads(result['results'])
-                return result
-            return None
 
-    def cleanup_scan_jobs(self, hours: int = 24):
-        """Remove scan jobs older than the specified hours."""
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "DELETE FROM scan_jobs WHERE created_at < datetime('now', ?)",
-                (f'-{hours} hours',)
-            )
 
     # ============ REFERRALS ============
 
@@ -16037,6 +15932,65 @@ class Database:
                 (job_id, user_id, trigger_source, retry_count, parent_job_id)
             )
         return job_id
+
+    def record_horizon_empty_proof(self, user_id: str, proof_key: str,
+                                   intended_slot: str,
+                                   parent_job_id: str = None) -> str:
+        """Atomically record one terminal no-email proof.
+
+        It is inserted directly as success so the generic stale-running-job
+        watchdog can never mistake this bookkeeping row for a lost build and
+        dispatch a customer digest. The deterministic id makes marker and
+        caller retries idempotent.
+        """
+        key = re.sub(r'[^A-Za-z0-9_.:-]+', '-', str(proof_key or '')).strip('-')
+        slot = _normalize_utc_slot_iso(intended_slot)
+        if not key or not slot:
+            raise ValueError('horizon-empty proof requires key and slot')
+        proof_id = f'horizon-empty:{key}'
+        error = ('served without email: all rows begin beyond 90 days; '
+                 f'slot_at={slot}')
+        with self._connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute(
+                """INSERT OR IGNORE INTO digest_jobs
+                       (id, user_id, status, trigger_source, error,
+                        completed_at, retry_count, parent_job_id)
+                   VALUES (?, ?, 'success', 'horizon_empty', ?,
+                           CURRENT_TIMESTAMP, 0, ?)""",
+                (proof_id, user_id, error, parent_job_id))
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                'SELECT * FROM digest_jobs WHERE id = ?',
+                (proof_id,)).fetchone()
+            proof = dict(row) if row else {}
+            if (proof.get('user_id') != user_id
+                    or proof.get('status') != 'success'
+                    or proof.get('trigger_source') != 'horizon_empty'
+                    or f'slot_at={slot}' not in str(proof.get('error') or '')):
+                raise RuntimeError(
+                    'horizon-empty proof key belongs to different facts')
+        return proof_id
+
+    def has_horizon_empty_proof_for_slot(
+            self, user_id: str, intended_slot: str):
+        """Fail-soft exact-slot lookup for a terminal no-email proof."""
+        try:
+            slot = _normalize_utc_slot_iso(intended_slot)
+            if not slot:
+                raise ValueError('horizon-empty lookup requires aware slot')
+            error = ('served without email: all rows begin beyond 90 days; '
+                     f'slot_at={slot}')
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                    "AND trigger_source = 'horizon_empty' "
+                    "AND status = 'success' AND error = ? LIMIT 1",
+                    (user_id, error)).fetchone()
+            return row is not None
+        except Exception as e:
+            print(f"[DB] exact horizon-empty proof lookup failed: {e}")
+            return None
 
     def complete_digest_job(self, job_id: str, status: str = 'success', error: str = None):
         """Mark a digest job as completed (success or failed)."""
@@ -16241,6 +16195,20 @@ class Database:
                               "durable briefing lease is live")
                         continue
 
+                # In-process liveness (2026-09-13, Maisie): the build thread
+                # that owns this row is usually still alive on this very
+                # worker. Age alone called a healthy 95-minute freeze build
+                # an orphan and spawned two more full builds. The durable
+                # lease above is the real answer but is off in prod; this is
+                # its process-local twin. A restart empties the registry, so
+                # a row left 'running' by a dead process still expires
+                # exactly as before. Past the ceiling the job is treated as
+                # hung and the old path runs.
+                _alive, _why = _job_liveness.watchdog_leaves_running(job_id)
+                if _alive:
+                    print(f"[Watchdog] Job {job_id} left running: {_why} "
+                          f"(user={email or user_id})")
+                    continue
 
                 # Step 1: Success-check. The digest may have actually
                 # completed and called Resend, but the row update was
@@ -16438,8 +16406,9 @@ class Database:
                              f"Job {job_id} ({trigger_source}), the retry "
                              f"of {parent_job_id}, stayed running for more "
                              f"than {threshold} minutes.\n\nWhat to do: "
-                             "Open /admin/digest-jobs, confirm no briefing "
-                             "was sent, inspect the latest job, and rerun "
+                             "Open the DailyNest work record in Admin, "
+                             "confirm no briefing was sent, inspect the "
+                             "latest job, and rerun "
                              "only after fixing the failure."),
                         )
                     except Exception as e:
@@ -16488,7 +16457,8 @@ class Database:
     def get_latest_sending_digest_job(self, user_id: str) -> Optional[Dict]:
         """The most recent digest_jobs row that represents a SENDING
         attempt: excludes trigger_source='initial_scan' (the signup backfill
-        never sends a digest) and status='skipped' (the first-send readiness
+        never sends a digest), trigger_source='horizon_empty' (an exact-slot
+        no-email proof), and status='skipped' (the first-send readiness
         gate's marker). Built 2026-09-09 for `scheduler._latest_sending_digest_job`,
         which previously ran this SELECT inline with a SQLite-only
         `sqlite3.Row` row_factory. Deliberately does NOT call
@@ -16500,7 +16470,8 @@ class Database:
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT * FROM digest_jobs WHERE user_id = ? "
-                "AND trigger_source != 'initial_scan' AND status != 'skipped' "
+                "AND trigger_source NOT IN ('initial_scan', 'horizon_empty') "
+                "AND status != 'skipped' "
                 "ORDER BY created_at DESC LIMIT 1",
                 (user_id,))
             row = cursor.fetchone()
@@ -18829,7 +18800,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name FROM users
+                    SELECT id, email, display_name, timezone, google_id FROM users
                     WHERE is_active = 1
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
@@ -18848,7 +18819,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name, household_id, is_active,
+                    SELECT id, email, display_name, timezone, household_id, is_active,
                            google_id,
                            reconnect_episode_id, reauth_required_at,
                            reauth_email_sent_at
@@ -19089,7 +19060,6 @@ class Database:
         except Exception as e:
             print(f"[DB] count_active_household_members failed: {e}")
             return 0
-            return minted
 
     def household_earliest_active_member_created_at(self, household_id: str):
         """MIN(created_at) across a household's active members -- when the
@@ -19205,7 +19175,10 @@ class Database:
                 if existing:
                     prior_status = (existing['send_status'] or '')
                     prior_created_at = (existing['created_at'] or '')
-                    if prior_status == 'sent':
+                    # Provider acceptance without a durable receipt is a
+                    # terminal uncertainty. Never blindly resend it. The
+                    # same applies to an explicit provider suppression.
+                    if prior_status in ('sent', 'unknown', 'suppressed'):
                         return False
                     if prior_status == 'claimed':
                         # Both writers of created_at use .isoformat()
@@ -19259,23 +19232,83 @@ class Database:
             print(f"[DB] insert_lifecycle_send failed: {e}")
             return False
 
+    def insert_lifecycle_send_if_absent(self, *, id: str, user_id: str,
+                                        household_id: str = None,
+                                        campaign: str, step: str,
+                                        trigger: str = None,
+                                        template_version: str = None,
+                                        eligibility: str = None,
+                                        send_status: str = 'queued',
+                                        provider_message_id: str = None,
+                                        episode_id: str = '',
+                                        created_at: str = None) -> bool:
+        """Create a lifecycle queue row without reclaiming an existing row.
+
+        Founder alert payloads are immutable. The normal insert helper is
+        intentionally also a stale-claim reclaimer for customer sends, which
+        would replace an existing queued row while two first writers race.
+        """
+        episode_id = episode_id or ''
+        now = created_at or datetime.utcnow().isoformat()
+        try:
+            with self._connection() as conn:
+                conn.execute(
+                    """INSERT OR IGNORE INTO lifecycle_sends (
+                       id, user_id, household_id, campaign, step, trigger,
+                       template_version, eligibility, suppression_reason,
+                       send_status, provider_message_id, episode_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)""",
+                    (id, user_id, household_id, campaign, step, trigger,
+                     template_version, eligibility, send_status,
+                     provider_message_id, episode_id, now))
+                conn.commit()
+                row = conn.execute(
+                    "SELECT id FROM lifecycle_sends WHERE user_id = ? "
+                    "AND campaign = ? AND step = ? AND episode_id = ?",
+                    (user_id, campaign, step, episode_id)).fetchone()
+                return bool(row and row[0] == id)
+        except Exception as e:
+            print(f"[DB] insert_lifecycle_send_if_absent failed: {e}")
+            return False
+
     def update_lifecycle_send_status(self, user_id: str, campaign: str,
                                      step: str, episode_id: str,
                                      send_status: str,
-                                     provider_message_id: str = None):
+                                     provider_message_id: str = None,
+                                     expected_created_at: str = None) -> bool:
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute(
+                sql = (
                     "UPDATE lifecycle_sends SET send_status = ?, "
                     "provider_message_id = COALESCE(?, provider_message_id) "
                     "WHERE user_id = ? AND campaign = ? AND step = ? "
-                    "AND episode_id = ?",
-                    (send_status, provider_message_id, user_id, campaign,
-                     step, episode_id or ''))
+                    "AND episode_id = ?")
+                params = [send_status, provider_message_id, user_id,
+                          campaign, step, episode_id or '']
+                if expected_created_at is not None:
+                    sql += " AND send_status = 'claimed' AND created_at = ?"
+                    params.append(expected_created_at)
+                cursor.execute(sql, tuple(params))
                 conn.commit()
+                if cursor.rowcount != 1:
+                    return False
+                cursor.execute(
+                    "SELECT send_status, provider_message_id, created_at "
+                    "FROM lifecycle_sends WHERE user_id = ? AND campaign = ? "
+                    "AND step = ? AND episode_id = ?",
+                    (user_id, campaign, step, episode_id or ''))
+                row = cursor.fetchone()
+                if not row:
+                    return False
+                return ((row[0] or '') == send_status and
+                        (not provider_message_id or
+                         (row[1] or '') == provider_message_id) and
+                        (expected_created_at is None or
+                         (row[2] or '') == expected_created_at))
         except Exception as e:
             print(f"[DB] update_lifecycle_send_status failed: {e}")
+            return False
 
     def get_lifecycle_send(self, user_id: str, campaign: str, step: str,
                            episode_id: str) -> Optional[Dict]:
@@ -19359,7 +19392,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name, household_id, is_active,
+                    SELECT id, email, display_name, timezone, household_id, is_active,
                            payment_dunning_episode_id,
                            payment_dunning_started_at,
                            stripe_subscription_id, stripe_customer_id
@@ -19375,8 +19408,11 @@ class Database:
     def get_users_with_dead_tokens(self) -> List[Dict]:
         """Active, NOT-yet-paused users in the dead-token state — the backfill
         set for the live incident. Dead = NO user_tokens row, OR their LATEST
-        digest_jobs row failed with the re-auth error class. Read-only; the
-        caller stamps + alerts. Fail-safe -> []."""
+        digest_jobs row failed with the re-auth error class. Email-first
+        accounts whose Google identity is still a ``pending:`` placeholder
+        have never connected a mailbox, so they are unfinished signups rather
+        than re-auth candidates. Read-only; the caller stamps + alerts.
+        Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
@@ -19385,6 +19421,9 @@ class Database:
                     SELECT u.id, u.email, u.display_name FROM users u
                     WHERE u.is_active = 1
                       AND u.reauth_required_at IS NULL
+                      AND u.google_id IS NOT NULL
+                      AND u.google_id != ''
+                      AND u.google_id NOT LIKE 'pending:%'
                       AND (
                         NOT EXISTS (SELECT 1 FROM user_tokens t WHERE t.user_id = u.id)
                         OR EXISTS (
@@ -19404,6 +19443,32 @@ class Database:
                 return [dict(row) for row in cursor.fetchall()]
         except Exception as e:
             print(f"[DB] get_users_with_dead_tokens failed: {e}")
+            return []
+
+    def list_lifecycle_sends_for_campaign(self, campaign: str,
+                                           statuses=None) -> List[Dict]:
+        """Return lifecycle rows for a durable queue owned by one campaign.
+
+        Founder account alerts use the existing lifecycle ledger, but are
+        addressed to the owner rather than the customer. Keeping this query
+        on the database object lets the hourly retry run independently of all
+        customer lifecycle flags and avoids replaying unrelated history.
+        """
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                args = [campaign]
+                sql = "SELECT * FROM lifecycle_sends WHERE campaign = ?"
+                if statuses:
+                    marks = ','.join('?' for _ in statuses)
+                    sql += f" AND send_status IN ({marks})"
+                    args.extend(statuses)
+                sql += " ORDER BY created_at ASC"
+                cursor.execute(sql, args)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] list_lifecycle_sends_for_campaign failed: {e}")
             return []
 
     def mark_user_unsubscribed(self, user_id: str):
@@ -19515,6 +19580,19 @@ class Database:
                 return True
             except sqlite3.IntegrityError:
                 return False
+
+    def is_provider_notify_waitlisted(self, email: str) -> bool:
+        """True when this address asked to wait for non-Gmail support."""
+        if not (email or '').strip():
+            return False
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM waitlist "
+                "WHERE LOWER(email) = LOWER(?) AND source = 'provider_notify' "
+                "LIMIT 1",
+                (email.strip(),),
+            ).fetchone()
+            return row is not None
 
     def get_waitlist_count(self) -> int:
         """Get the total number of people on the waitlist."""
@@ -19666,130 +19744,6 @@ class Database:
                 "SELECT * FROM briefing_snapshots ORDER BY created_at DESC LIMIT 1"
             )
             row = cursor.fetchone()
-            return dict(row) if row else None
-
-    # ============ THE WEEKLY NUMBER (convergence plan Phase 1) ============
-
-    # Whitelist of writable columns. Explicit so a caller typo raises here
-    # instead of silently dropping a metric out of the trend.
-    _WEEKLY_NUMBER_COLUMNS = (
-        'run_status', 'completed_at', 'week_of', 'window_label',
-        'window_start', 'window_end', 'accounts_requested', 'accounts_ok',
-        'accounts_failed', 'accounts_insufficient', 'accounts_truncated',
-        'accounts_skipped', 'should_have_items', 'recall_numerator', 'recall',
-        'precision_', 'item_hits', 'surfaced_items', 'tray_items', 'tray_rate',
-        'tray_rate_exceeded', 'missed_event', 'wrong_date', 'wrong_kid',
-        'missed_task', 'extra_item', 'demoted_to_tray', 'unplaceable_items',
-        'emails_in_window', 'emails_examined', 'emails_captured',
-        'emails_graded', 'bodies_truncated', 'capture_sampled',
-        'capture_with_items', 'capture_est_lost', 'quotable', 'shadow',
-        'runs_per_account', 'max_emails', 'grader_model', 'grader_fallback',
-        'grader_tokens_in', 'grader_tokens_out', 'grading_cost_cents',
-        'basis', 'extra_items_downgraded', 'detail_json',
-    )
-
-    def save_weekly_number_snapshot(self, id: int = None, **fields) -> int:
-        """INSERT a weekly-number snapshot row and return its rowid. Called at
-        run START with run_status='running' so an aborted run (mid-run deploy
-        restart) still leaves a visible record.
-
-        `id` (2026-09-09, Postgres migration): this is an id-generator in
-        dual_write.py's sense -- it returns a database-generated id
-        (`cursor.lastrowid` here, `RETURNING id` on the Postgres twin) that
-        the caller then feeds into `finish_weekly_number_snapshot`. Mirrored
-        naively, the two backends would hand back two different ids for the
-        same run and a mirrored finish would update the wrong (or no) row on
-        one side. `dual_write.py`'s audit only regex-matches `uuid.uuid4()` /
-        `RETURNING id` against THIS file's source text, so a `lastrowid`
-        return is invisible to it and it wrongly calls this "safe to add" to
-        WRITE_METHODS -- it is not. This optional override, same shape as
-        the fix on `mint_connect_token`, is the actual fix: default is
-        unchanged (`id=None` still auto-generates via `lastrowid`), so every
-        existing caller stays byte-identical; a future dual-write shim can
-        capture the primary's generated id and pass it as `id=` into the
-        secondary INSERT so both stores agree. Still not added to
-        WRITE_METHODS here -- that is a Checkpoint 3 decision.
-        """
-        cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
-        unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
-        if unknown:
-            raise ValueError(
-                f"unknown weekly_number_snapshots column(s): {sorted(unknown)}")
-        if not cols:
-            # Same implicit default either path: an empty-fields call means
-            # "starting a run," which has always meant run_status='running'.
-            cols = ['run_status']
-            fields = {'run_status': 'running'}
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            if id is not None:
-                insert_cols = ['id'] + cols
-                cursor.execute(
-                    f"INSERT INTO weekly_number_snapshots ({', '.join(insert_cols)}) "
-                    f"VALUES ({', '.join('?' for _ in insert_cols)})",
-                    (id,) + tuple(fields[c] for c in cols),
-                )
-                return id
-            cursor.execute(
-                f"INSERT INTO weekly_number_snapshots ({', '.join(cols)}) "
-                f"VALUES ({', '.join('?' for _ in cols)})",
-                tuple(fields[c] for c in cols),
-            )
-            return cursor.lastrowid
-
-    def finish_weekly_number_snapshot(self, snapshot_id: int, **fields) -> bool:
-        """UPDATE a snapshot row at the end of a run (normally to
-        run_status='complete' with the pooled metrics)."""
-        cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
-        unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
-        if unknown:
-            raise ValueError(
-                f"unknown weekly_number_snapshots column(s): {sorted(unknown)}")
-        if not cols:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                f"UPDATE weekly_number_snapshots SET "
-                f"{', '.join(c + ' = ?' for c in cols)} WHERE id = ?",
-                tuple(fields[c] for c in cols) + (snapshot_id,),
-            )
-            return cursor.rowcount > 0
-
-    def get_previous_weekly_number_snapshot(self, window_label: str,
-                                            before: str) -> Optional[Dict]:
-        """The newest COMPLETE snapshot for this window label whose created_at
-        precedes `before` (this run's start). Same-label only: two windows are
-        two different measurements and must never be differenced."""
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            row = conn.execute(
-                "SELECT * FROM weekly_number_snapshots "
-                "WHERE window_label = ? AND run_status = 'complete' "
-                "AND created_at < ? ORDER BY created_at DESC LIMIT 1",
-                (window_label, before),
-            ).fetchone()
-            return dict(row) if row else None
-
-    def get_latest_weekly_number_snapshot(self,
-                                          window_label: str = None,
-                                          complete_only: bool = False
-                                          ) -> Optional[Dict]:
-        """Newest snapshot row (any status by default, so ?status=1 can see a
-        'running' or aborted run)."""
-        sql = "SELECT * FROM weekly_number_snapshots"
-        clauses, params = [], []
-        if window_label:
-            clauses.append("window_label = ?")
-            params.append(window_label)
-        if complete_only:
-            clauses.append("run_status = 'complete'")
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC, id DESC LIMIT 1"
-        with self._connection() as conn:
-            conn.row_factory = sqlite3.Row
-            row = conn.execute(sql, tuple(params)).fetchone()
             return dict(row) if row else None
 
     # ============ HOUSEHOLDS ============
@@ -21888,6 +21842,15 @@ class Database:
             cursor.execute(
                 "UPDATE held_digests SET digest_history_id = ? WHERE id = ?",
                 (history_id, hold_id))
+            if user_id:
+                # A parked letter carries the same classroom markers as a
+                # live send; without this the paragraph replayed next day.
+                from classroom_opening import receipt_keys
+                cursor.executemany(
+                    """INSERT OR IGNORE INTO classroom_opening_receipts
+                       (user_id, source_key) VALUES (?, ?)""",
+                    [(user_id, key) for key in receipt_keys(content)],
+                )
             return history_id
 
     def requeue_stale_held_digest_releases(self, minutes: int = 40) -> int:
@@ -22212,33 +22175,49 @@ class Database:
 
     def upsert_school_calendar(self, school_key: str, school_name: str = '',
                                feed_url: str = '', source: str = 'manual',
-                               status: str = 'active') -> int:
+                               status: str = 'active', source_url: str = '') -> int:
         """Insert or update one school-scoped calendar. Returns id."""
+        import school_calendar as _sc
+        verified_source_url = _sc.valid_published_source_url(source_url)
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
             cur.execute(
-                "SELECT id FROM school_calendars WHERE school_key = ?",
+                "SELECT id, feed_url FROM school_calendars WHERE school_key = ?",
                 (school_key,))
             row = cur.fetchone()
             if row:
                 cal_id = int(row['id'])
+                incoming_feed_url = str(feed_url or '').strip()
+                existing_feed_url = str(row['feed_url'] or '').strip()
+                clear_stale_source_url = bool(
+                    incoming_feed_url
+                    and incoming_feed_url != existing_feed_url
+                    and not verified_source_url)
                 cur.execute(
                     """UPDATE school_calendars
                           SET school_name = COALESCE(NULLIF(?, ''), school_name),
                               feed_url = CASE WHEN ? != '' THEN ? ELSE feed_url END,
+                              source_url = CASE
+                                  WHEN ? != '' THEN ?
+                                  WHEN ? = 1 THEN ''
+                                  ELSE source_url
+                              END,
                               source = COALESCE(NULLIF(?, ''), source),
                               status = COALESCE(NULLIF(?, ''), status)
                         WHERE id = ?""",
-                    (school_name or '', feed_url or '', feed_url or '',
+                    (school_name or '', incoming_feed_url, incoming_feed_url,
+                     verified_source_url, verified_source_url,
+                     int(clear_stale_source_url),
                      source or '', status or '', cal_id))
                 return cal_id
             cur.execute(
                 """INSERT INTO school_calendars
-                       (school_key, school_name, feed_url, source, status)
-                   VALUES (?, ?, ?, ?, ?)""",
+                       (school_key, school_name, feed_url, source_url,
+                        source, status)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
                 (school_key, school_name or school_key, feed_url or '',
-                 source or 'manual', status or 'active'))
+                 verified_source_url, source or 'manual', status or 'active'))
             return int(cur.lastrowid)
 
     def get_school_calendar_by_key(self, school_key: str):
@@ -22390,6 +22369,7 @@ class Database:
 
     def get_school_calendar_events_for_user(self, user_id: str, start: str = None,
                                             end: str = None, kinds=None):
+        import school_calendar as _sc
         cals = self.list_school_calendars_for_user(user_id)
         out = []
         for cal in cals:
@@ -22399,12 +22379,7 @@ class Database:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
-                feed_url = str(cal.get('feed_url') or '').strip()
-                source = str(cal.get('source') or '').strip()
-                r['source_url'] = (
-                    feed_url if feed_url.startswith(('http://', 'https://'))
-                    else source if source.startswith(('http://', 'https://'))
-                    else '')
+                r['source_url'] = _sc.published_source_url(cal, r)
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))
         return out

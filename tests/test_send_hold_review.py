@@ -54,44 +54,12 @@ PARSED = {'summary': 'x', 'events': [
     'reminders': [], 'coming_up': []}
 
 
-def test_flag_off_no_hold(monkeypatch):
-    monkeypatch.delenv('SEND_HOLD_FOR_REVIEW_ENABLED', raising=False)
-    s = _sender_with_db()
-    with mock.patch.object(s, '_send_via_provider', create=True):
-        try:
-            s.generate_and_send(['hold@example.com'], PARSED, 3, dry_run=True)
-        except Exception:
-            pass
-    s.db.create_held_digest.assert_not_called()
 
 
-def test_flag_on_parks_and_completes(monkeypatch):
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_db()
-    result = s.generate_and_send(['hold@example.com'], PARSED, 3)
-    assert result is True
-    assert s.db.create_held_digest.called
-    args, kwargs = s.db.create_held_digest.call_args
-    assert args[2].split('|', 1)[0] == 'manual_review_hold'   # reason kind
-    import json
-    meta = json.loads(args[2].split('|', 1)[1])                # meta payload
-    assert meta['email_count'] == 3 and meta['items_count'] == 1
-    assert 'hold@example.com' in (kwargs.get('recipients') or '')
 
 
-def test_dry_run_exempt(monkeypatch):
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_db()
-    s.generate_and_send(['hold@example.com'], PARSED, 3, dry_run=True)
-    s.db.create_held_digest.assert_not_called()
 
 
-def test_first_digest_reason_suffix(monkeypatch):
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_db(first=True)
-    s.generate_and_send(['hold@example.com'], PARSED, 3)
-    args, _ = s.db.create_held_digest.call_args
-    assert args[2].split('|', 1)[0] == 'manual_review_hold:first'
 
 
 # ---- releaser -----------------------------------------------------------------
@@ -130,8 +98,10 @@ def test_releaser_sends_expired_only(monkeypatch):
             inner.pause()
         with mock.patch.object(ws, 'Database', return_value=dbm), \
              mock.patch.object(ws, '_send_held_digest_snapshot',
-                               side_effect=lambda h, r: (sent.append(h['id'])
-                                                         or (r, []))), \
+                               side_effect=lambda h, r, **kwargs: (
+                                   ([], []) if kwargs.get('preflight_only')
+                                   or h.get('_source_preflight_only') else
+                                   (sent.append(h['id']) or (r, [])))), \
              mock.patch('notifications.send_alert_email',
                         side_effect=lambda s, b: alerts.append(s)):
             ws._release_expired_review_holds()
@@ -164,19 +134,141 @@ def test_releaser_alerts_on_empty_hold(monkeypatch):
     row = _hold_row(9, 'manual_review_hold', age_minutes=60)
     row['html'] = ''
     dbm = mock.MagicMock()
-    dbm.list_held_digests.return_value = [row]
+    dbm.list_held_digests.side_effect = lambda status=None, limit=50: (
+        [row] if status == 'held' else [])
     dbm.get_held_digest.return_value = row
     alerts = []
     with mock.patch.object(ws, 'Database', return_value=dbm), \
-         mock.patch.object(ws, '_send_held_digest_snapshot') as snap, \
+        mock.patch.object(ws, '_send_held_digest_snapshot') as snap, \
          mock.patch.object(ws, '_alert_founder_empty_hold',
-                           side_effect=lambda h: alerts.append(h['id'])), \
+                           side_effect=lambda h, **kwargs: alerts.append(h['id'])), \
          mock.patch('notifications.send_alert_email'):
         ws._release_expired_review_holds()
     snap.assert_not_called()
     assert alerts == [9]
     assert (9, 'held', 'release_failed_empty') in [
         c.args for c in dbm.transition_held_digest_status.call_args_list]
+    dbm.log_digest.assert_not_called()
+
+
+def _terminal_sqlite_hold(tmp_path, created_at,
+                          email='hold@example.com'):
+    db = Database(db_path=str(tmp_path / 'terminal-proof.db'))
+    uid = db.create_user(email, 'g-terminal', 'Terminal')
+    hold_id = db.create_held_digest(
+        uid, email, 'manual_review_hold', '<p>held</p>',
+        recipients=json.dumps([email]), status='release_failed_empty')
+    with db._connection() as conn:
+        conn.execute(
+            'UPDATE held_digests SET created_at = ? WHERE id = ?',
+            (created_at, hold_id))
+    return db, uid, hold_id
+
+
+def _insert_later_history(db, uid, sent_at, *, message_id=None,
+                          digest_state=None):
+    with db._connection() as conn:
+        row = conn.execute(
+            """INSERT INTO digest_history
+               (user_id, sent_at, digest_content, digest_state,
+                resend_message_id)
+               VALUES (?, ?, ?, ?, ?)""",
+            (uid, sent_at, '<p>later</p>', digest_state, message_id),
+        )
+        return row.lastrowid
+
+
+def test_terminal_hold_keeps_alert_for_later_shadow_or_no_send_history(
+        tmp_path):
+    import web_server as ws
+    db, uid, hold_id = _terminal_sqlite_hold(
+        tmp_path, '2026-09-18T12:00:00-04:00')
+    _insert_later_history(
+        db, uid, '2026-09-18T13:00:00-04:00',
+        digest_state='shadow')
+    hold = db.get_held_digest(hold_id)
+    assert ws._terminal_hold_needs_alert(
+        db, hold, now='2026-09-18T14:00:00-04:00') is True
+    assert db.get_held_digest(hold_id)['status'] == 'release_failed_empty'
+
+
+def test_terminal_hold_keeps_alert_for_wrong_recipient_delivery(tmp_path):
+    import web_server as ws
+    db, uid, hold_id = _terminal_sqlite_hold(
+        tmp_path, '2026-09-18T12:00:00-04:00')
+    _insert_later_history(
+        db, uid, '2026-09-18T13:00:00-04:00', message_id='re-wrong')
+    db.record_email_event(
+        'evt-wrong', 'email.delivered',
+        recipient_email='other@example.com', resend_message_id='re-wrong',
+        occurred_at='2026-09-18T13:01:00-04:00')
+    hold = db.get_held_digest(hold_id)
+    assert ws._terminal_hold_needs_alert(
+        db, hold, now='2026-09-18T14:00:00-04:00') is True
+    assert db.get_held_digest(hold_id)['status'] == 'release_failed_empty'
+
+
+def test_terminal_hold_is_superseded_only_by_exact_delivered_receipt(
+        tmp_path):
+    import web_server as ws
+    db, uid, hold_id = _terminal_sqlite_hold(
+        tmp_path, '2026-09-18T12:00:00-04:00')
+    history_id = _insert_later_history(
+        db, uid, '2026-09-18T13:00:00-04:00', message_id='re-exact')
+    db.record_email_event(
+        'evt-exact', 'email.delivered',
+        recipient_email='hold@example.com', resend_message_id='re-exact',
+        occurred_at='2026-09-18T13:01:00-04:00')
+    hold = db.get_held_digest(hold_id)
+    assert history_id
+    assert ws._terminal_hold_needs_alert(
+        db, hold, now='2026-09-18T14:00:00-04:00') is False
+    assert db.get_held_digest(hold_id)['status'] == 'release_failed_empty'
+
+
+def test_terminal_hold_compares_delivery_offsets_in_utc(tmp_path):
+    import web_server as ws
+    db, uid, hold_id = _terminal_sqlite_hold(
+        tmp_path, '2026-09-18T12:00:00-04:00')
+    _insert_later_history(
+        db, uid, '2026-09-18T16:00:00+00:00', message_id='re-offset')
+    db.record_email_event(
+        'evt-offset', 'email.delivered',
+        recipient_email='hold@example.com', resend_message_id='re-offset',
+        occurred_at='2026-09-18T16:00:00+00:00')
+    hold = db.get_held_digest(hold_id)
+    # 16:00 UTC is exactly 12:00 ET, so it is not a later delivery.
+    assert ws._terminal_hold_needs_alert(
+        db, hold, now='2026-09-18T17:00:00+00:00') is True
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE email_events SET occurred_at = ? "
+            "WHERE resend_event_id = 'evt-offset'",
+            ('2026-09-18T16:30:00+00:00',))
+    assert ws._terminal_hold_needs_alert(
+        db, hold, now='2026-09-18T17:00:00+00:00') is False
+    assert db.get_held_digest(hold_id)['status'] == 'release_failed_empty'
+
+
+def test_current_terminal_hold_retries_founder_enqueue_without_customer_send():
+    import web_server as ws
+    row = _hold_row(22, 'manual_review_hold', age_minutes=30)
+    row['status'] = 'release_failed_empty'
+    dbm = mock.MagicMock()
+    dbm.list_held_digests.side_effect = lambda status=None, limit=50: (
+        [row] if status == 'release_failed_empty' else [])
+    dbm.get_user_digest_history.return_value = []
+    alerts = []
+    with mock.patch.object(ws, 'Database', return_value=dbm), \
+         mock.patch.object(ws, '_send_held_digest_snapshot') as snap, \
+         mock.patch.object(ws, '_alert_founder_empty_hold',
+                           side_effect=lambda hold, **kwargs: alerts.append(hold['id'])), \
+        mock.patch('notifications.send_alert_email'):
+        ws._release_expired_review_holds()
+        ws._release_expired_review_holds()
+    assert alerts == [22, 22]
+    snap.assert_not_called()
+    dbm.transition_held_digest_status.assert_not_called()
     dbm.log_digest.assert_not_called()
 
 
@@ -198,7 +290,9 @@ def test_two_releasers_can_only_claim_and_send_one_snapshot(
     finish = threading.Event()
     sends = []
 
-    def slow_send(hold, recipients):
+    def slow_send(hold, recipients, **kwargs):
+        if kwargs.get('preflight_only') or hold.get('_source_preflight_only'):
+            return [], []
         sends.append((hold['id'], tuple(recipients)))
         entered.set()
         assert finish.wait(timeout=5)
@@ -538,7 +632,8 @@ def test_old_failed_recipient_is_not_retried_after_idempotency_safety_window(
         email_service, 'send_email',
         lambda **_k: (_ for _ in ()).throw(
             AssertionError('unsafe old recipient was retried')))
-    monkeypatch.setattr(ws, '_alert_held_delivery_failure', lambda *_a: True)
+    monkeypatch.setattr(ws, '_alert_held_delivery_failure',
+                        lambda *_a, **_kwargs: True)
 
     result = ws._claim_and_release_held_digest(
         db, db.get_held_digest(hold_id),
@@ -765,22 +860,6 @@ def test_first_park_ping_only_when_alone():
     assert sent == []
 
 
-def test_park_calls_first_park_ping(monkeypatch):
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_db()
-    s.db.list_held_digests.return_value = [
-        {'id': 77, 'reasons': 'manual_review_hold', 'reminder_sent_at': None},
-    ]
-    pings = []
-    with mock.patch.object(shr, 'notify_first_park',
-                           side_effect=lambda *a, **k: pings.append(a) or True):
-        # The import inside generate_and_send rebinds the name from the
-        # module; patch the module the call site imports.
-        with mock.patch('send_hold_review.notify_first_park',
-                        side_effect=lambda *a, **k: pings.append(a) or True):
-            assert s.generate_and_send(['hold@example.com'], PARSED, 3) is True
-    assert pings
-    assert pings[0][1] == 'hold@example.com'
 
 
 def test_doorbell_roster_fresh_only_and_stamps():

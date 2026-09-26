@@ -5,7 +5,9 @@ Handles authentication, onboarding, dashboard, settings, and calendar confirmati
 
 import base64
 import binascii
+import hashlib
 import html
+import json
 import os
 import re
 import secrets
@@ -27,6 +29,8 @@ import inapp_browser
 import signup_link
 import kids_first
 import signup_v2
+import spend_report
+import llm_pricing
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, get_calendar_authorization_url,
@@ -81,6 +85,8 @@ os.environ['OAUTHLIB_RELAX_TOKEN_SCOPE'] = '1'
 app.url_map.strict_slashes = False
 
 ADMIN_ALERT_EMAIL = os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com')
+FOUNDER_WORK_RECORD_URL = (
+    'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4')
 
 
 class _MimeBodyUnavailable(Exception):
@@ -611,99 +617,60 @@ _AD_LABELS = {
 
 
 def _notify_new_signup(user_id: str):
-    """Email the founder the moment a new customer finishes signing up.
+    """Email the founder when a new customer account is created.
 
-    Called once per user from _fire_first_digest_async, behind the same
-    atomic claim that guarantees a single first digest, so it cannot
-    double-send across the onboarding and /billing/success paths.
+    The two callers sit immediately after the two real account-creation
+    doors: email-first /start and Google-first OAuth. Existing, resumed,
+    adopted, and invited-partner accounts do not reach those calls, so a
+    login or first briefing cannot masquerade as another signup.
 
     Includes the paid-ad attribution captured at landing (utm_* columns on
     users) so the answer to "is the spend working" is in the email itself
     rather than requiring a trip to Ads Manager.
     """
-    db = Database()
-    u = db.get_user(user_id) or {}
-    email = (u.get('email') or user_id or '').strip()
-    name = (u.get('display_name') or u.get('name') or '').strip()
-
     try:
-        kids = db.get_user_children(user_id) or []
-    except Exception:
-        kids = []
-    kid_bits = []
-    for k in kids:
-        knm = (k.get('name') or '').strip()
-        sch = (k.get('school') or '').strip()
-        kid_bits.append(f"{knm} at {sch}" if knm and sch else (knm or sch))
-    kid_line = '; '.join([b for b in kid_bits if b]) or 'none recorded'
-
-    src = (u.get('utm_source') or '').strip()
-    content = (u.get('utm_content') or '').strip()
-    campaign = (u.get('utm_campaign') or '').strip()
-    if src:
-        ad_name = _AD_LABELS.get(content, content or 'unknown ad')
-        origin = f"PAID: {ad_name} ({src}"
-        origin += f", {campaign})" if campaign else ")"
-    else:
-        origin = 'Organic / direct (no paid attribution)'
-
-    when = datetime.now().strftime('%b %d, %-I:%M %p')
-    subject = f"New signup: {name or email}"
-    details = (
-        f"Who:    {name or '(no name)'} <{email}>\n"
-        f"Came from: {origin}\n"
-        f"Kids:   {kid_line}\n"
-        f"Time:   {when} (server time)\n"
-    )
-
-    try:
-        from email_service import send_email
-        send_email(
-            to=ADMIN_ALERT_EMAIL,
-            subject=subject,
-            html_body=(
-                '<div style="font-family:-apple-system,Segoe UI,sans-serif;'
-                'padding:20px;max-width:520px;">'
-                '<p style="font-size:12px;font-weight:800;letter-spacing:2px;'
-                'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">New signup</p>'
-                f'<h2 style="margin:0 0 18px;font-size:22px;color:#1A1A1F;">'
-                f'{name or email}</h2>'
-                '<table style="font-size:15px;color:#2A2A33;border-collapse:collapse;">'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Email</td>'
-                f'<td>{email}</td></tr>'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Came from</td>'
-                f'<td><strong>{origin}</strong></td></tr>'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Kids</td>'
-                f'<td>{kid_line}</td></tr>'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">When</td>'
-                f'<td>{when}</td></tr>'
-                '</table></div>'
-            ),
-            text_body=details,
-        )
-        print(f"[NewSignup] alerted founder for {email} ({origin})")
+        from founder_notify import queue_signup_alert
+        queue_signup_alert(Database(), user_id)
     except Exception as e:
-        print(f"[NewSignup] send failed for {email}: {e}")
+        # Signup itself must remain successful when the founder transport is
+        # unavailable. The durable queue retries on the next hourly tick.
+        print(f"[NewSignup] alert failed for user={user_id}: {e}")
 
 
-def _send_admin_alert(subject: str, details: str):
-    """Send an alert email to the admin when something breaks."""
+def _send_admin_alert(subject: str, details: str, *, db=None, sender=None,
+                      now=None):
+    """Queue a concise founder incident notice.
+
+    Technical detail belongs in the application log and durable ops record,
+    not in a founder's overnight inbox.  The recipient gets the impact, what
+    needs attention, and the shared work record.  The durable queue owns
+    retry/idempotency and keeps the current sender seam injectable in tests.
+    """
+    print(f"[Alert] {subject}: {details}")
+    safe_subject = str(subject or 'DailyNest needs attention').strip()
+    body = (
+        f"{safe_subject}\n\n"
+        "DailyNest could not complete this operation. It needs attention.\n\n"
+        f"Work record: {FOUNDER_WORK_RECORD_URL}\n")
+    html_body = (
+        '<div style="font-family:Arial,sans-serif;padding:20px">'
+        f'<h2>{html.escape(safe_subject)}</h2>'
+        '<p>DailyNest could not complete this operation. It needs attention.</p>'
+        f'<p><a href="{FOUNDER_WORK_RECORD_URL}">Open work record</a></p>'
+        '</div>')
     try:
-        from email_service import send_email
-        send_email(
-            to=ADMIN_ALERT_EMAIL,
-            subject=f"[DailyNest Alert] {subject}",
-            html_body=f"""<div style="font-family: sans-serif; padding: 20px;">
-                <h2 style="color: #E8726A;">DailyNest Alert</h2>
-                <p><strong>{subject}</strong></p>
-                <pre style="background: #f5f5f5; padding: 12px; border-radius: 6px; white-space: pre-wrap;">{details}</pre>
-                <p style="color: #888; font-size: 12px;">Sent at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
-            </div>""",
-            text_body=f"DailyNest Alert: {subject}\n\n{details}",
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            f"[DailyNest Alert] {safe_subject}", body,
+            recipient=ADMIN_ALERT_EMAIL, db=db, html_body=html_body,
+            kind='incident',
+            sender=sender, now=now,
         )
-        print(f"[Alert] Sent admin alert: {subject}")
+        print(f"[Alert] Queued admin alert: {safe_subject}: {result}")
+        return result
     except Exception as e:
-        print(f"[Alert] Failed to send admin alert: {e}")
+        print(f"[Alert] Failed to queue admin alert: {e}")
+        return {'status': 'error', 'error': str(e)[:200]}
 
 
 def _run_boot_lane_queues(label='boot'):
@@ -760,6 +727,18 @@ def _run_boot_lane_queues(label='boot'):
     print(f"[boot-lane] queue run COMPLETE (lane={label}, lanes_run={ran})")
 
 
+def _ensure_horizon_empty_proof(db, marker, intended_slot):
+    """Create one success proof for one owned no-send marker and slot."""
+    hold_id = marker.get('id')
+    user_id = marker.get('user_id')
+    if not hold_id or not user_id or not intended_slot:
+        raise RuntimeError('horizon-empty proof is missing marker ownership')
+    return db.record_horizon_empty_proof(
+        user_id, proof_key=f'hold-{hold_id}',
+        intended_slot=intended_slot,
+        parent_job_id=f'held_digest:{hold_id}')
+
+
 # Start the multi-user digest scheduler in the background
 # Defined ABOVE _start_scheduler on purpose (P0 lesson, 2026-08-14):
 # _start_scheduler runs at boot and references this name directly in
@@ -801,6 +780,26 @@ def _release_expired_review_holds():
             db.list_held_digests(status='released_partial', limit=200) or [])
         rows += [row for row in partial_rows
                  if row.get('status') == 'released_partial']
+        # Terminal release failures stay terminal so a customer snapshot is
+        # never reopened or sent again. Re-notify through the durable founder
+        # queue instead; its stable hold key makes this bounded and
+        # retryable when the first enqueue/provider attempt failed.
+        for terminal_status in ('release_failed_empty',
+                                'release_failed_delivery'):
+            try:
+                terminal_rows = db.list_held_digests(
+                    status=terminal_status, limit=200) or []
+                for terminal in terminal_rows:
+                    if not _terminal_hold_needs_alert(db, terminal, now=_dt.utcnow()):
+                        continue
+                    if terminal_status == 'release_failed_empty':
+                        _alert_founder_empty_hold(terminal, db=db)
+                    else:
+                        _alert_held_delivery_failure(
+                            terminal, 'The release remains unresolved.', db=db)
+            except Exception as _terminal_alert_err:  # noqa: BLE001
+                print(f"[send-hold] terminal failure re-notify skipped: "
+                      f"{_terminal_alert_err}")
         t_norm, t_first = _shr.env_timeouts()
         now = _dt.utcnow()
         released = 0
@@ -829,6 +828,50 @@ def _release_expired_review_holds():
                             'superseded'):
                         print(f"[freeze] founder TEST hold_id={row['id']} "
                               "retired at its slot, not mailed")
+                continue
+            if (_is_freeze
+                    and _flf.automatic_snapshot_is_no_send(reason)):
+                _marker_user = db.get_user(row.get('user_id')) or {}
+                _marker_state, _marker_slot = \
+                    _flf.horizon_empty_marker_state(
+                        reason, _marker_user, now=now)
+                if _marker_state == 'pending':
+                    continue
+                if _marker_state in ('stale', 'invalid'):
+                    if db.transition_held_digest_status(
+                            row['id'], row.get('status') or 'held', 'expired'):
+                        print(f"[freeze] horizon-empty marker "
+                              f"hold_id={row['id']} {_marker_state}; "
+                              "expired without service proof")
+                        _flf.alert_advance_failure(
+                            '[DailyNest Alert] invalid horizon-empty marker',
+                            f"Marker {row['id']} for "
+                            f"{row.get('user_email')} was {_marker_state} "
+                            "and did not create a service proof.")
+                    continue
+                # Own the marker before writing the proof. A concurrent
+                # releaser that loses this CAS cannot suppress recovery.
+                if not db.transition_held_digest_status(
+                        row['id'], row.get('status') or 'held', 'releasing'):
+                    continue
+                try:
+                    _ensure_horizon_empty_proof(
+                        db, row, intended_slot=_marker_slot)
+                except Exception as proof_error:  # noqa: BLE001
+                    # Return ownership for an immediate next-minute retry.
+                    # A process crash instead relies on the existing stale
+                    # releasing-claim requeue at the top of this sweep.
+                    db.transition_held_digest_status(
+                        row['id'], 'releasing', 'held')
+                    print(f"[freeze] horizon-empty service proof failed; "
+                          f"marker remains held: {proof_error}")
+                    continue
+                retired = db.transition_held_digest_status(
+                    row['id'], 'releasing', 'superseded')
+                if retired:
+                    print(f"[freeze] horizon-empty marker "
+                          f"hold_id={row['id']} retired at its slot; "
+                          "no email was due")
                 continue
             if _is_freeze:
                 if (not _is_partial
@@ -893,11 +936,9 @@ def _release_expired_review_holds():
                         hold['id'], 'held', 'release_failed_empty'):
                     print(f"[freeze] hold_id={hold['id']} zero-row advance "
                           "snapshot blocked at release")
-                    _flf.alert_advance_failure(
-                        '[DailyNest Alert] zero-row advance snapshot blocked',
-                        f"Snapshot {hold['id']} for "
-                        f"{hold.get('user_email')} contained no rendered "
-                        "Digest row and was not sent.")
+                    _alert_held_delivery_failure(
+                        hold, 'The saved snapshot contained no rendered rows.',
+                        db=db)
                 continue
             recipients = _held_digest_recipients(hold)
             if not recipients or not (hold.get('html') or '').strip():
@@ -907,7 +948,7 @@ def _release_expired_review_holds():
                         hold['id'], expected_status, 'release_failed_empty'):
                     print(f"[send-hold] hold_id={hold['id']} EMPTY "
                           "(no recipients or no html) - alerted, not sent")
-                    _alert_founder_empty_hold(hold)
+                    _alert_founder_empty_hold(hold, db=db)
                 continue
             release = _claim_and_release_held_digest(
                 db, hold, recipients)
@@ -939,6 +980,7 @@ def _release_expired_review_holds():
             elif release['claimed'] and not release.get('primary_delivered'):
                 print(f"[send-hold] hold_id={hold['id']} release incomplete; "
                       f"snapshot requeued for idempotent retry: {errors}")
+                _note_stuck_hold(hold, errors, now=now)
             elif release['claimed'] and not release['released']:
                 print(f"[send-hold] hold_id={hold['id']} primary delivered; "
                       f"remaining recipients will retry: {errors}")
@@ -1076,6 +1118,7 @@ def _start_scheduler():
             process_trial_ending_emails,
         )
         from lifecycle import process_money_protection, process_onboarding_lifecycle
+        from founder_notify import process_account_alert_retries
         import trial_experiment as _trial_exp
         from apscheduler.triggers.interval import IntervalTrigger
 
@@ -1210,6 +1253,38 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Onboarding-lifecycle processor started (every 1 hour; dark until enabled)")
+
+        # Founder account alerts retry independently of CRM/customer switches.
+        scheduler.scheduler.add_job(
+            func=_threaded(lambda: process_account_alert_retries(Database()),
+                           'founder_account_alerts'),
+            trigger=IntervalTrigger(hours=1),
+            id='founder_account_alert_processor',
+            name='Founder account-alert retry processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Founder account-alert retry processor started (every 1 hour)")
+
+        # Founder operational alerts have their own durable queue.  Retry it
+        # independently of customer lifecycle flags and the slower account
+        # alert lane, so an incident does not wait an hour after a transient
+        # provider failure.
+        def _process_founder_ops_retries():
+            try:
+                from founder_ops import process_founder_ops_retries
+                result = process_founder_ops_retries(Database())
+                print(f"[Scheduler] Founder ops retries: {result}")
+            except Exception as _e:
+                print(f"[Scheduler] Founder ops retry failed (non-fatal): {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_process_founder_ops_retries, 'founder_ops_retries'),
+            trigger=IntervalTrigger(minutes=5),
+            id='founder_ops_retry_processor',
+            name='Founder operational-alert retries',
+            replace_existing=True,
+        )
+        print("[Scheduler] Founder operational-alert retries started (every 5 min)")
 
         # Summer camp blast: hourly per-timezone send at each user's local 10am.
         # Deploys DORMANT — no-ops until SUMMER_CAMP_BLAST_ENABLED is set in the
@@ -1494,6 +1569,54 @@ def _start_scheduler():
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
 
+        # Stored picture transcriptions (attachment_transcripts.py) age out
+        # after RETENTION_DAYS without a hit; dead claims are swept too.
+        # 3:30am ET, after the two writes above, inside the quiet window.
+        def _attachment_transcripts_cleanup_tick():
+            try:
+                import attachment_transcripts as _att
+                _att.run_cleanup()
+            except Exception as _e:
+                print(f"[Scheduler] attachment transcript cleanup failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_attachment_transcripts_cleanup_tick,
+                           'attachment_transcripts_cleanup'),
+            trigger=CronTrigger(
+                hour=3, minute=30,
+                timezone=pytz.timezone('America/New_York'),
+            ),
+            id='attachment_transcripts_cleanup',
+            name='Nightly stored picture-transcription TTL purge',
+            replace_existing=True,
+        )
+        print("[Scheduler] attachment transcript cleanup started (daily 3:30am America/New_York)")
+
+        # BOARD SWEEP (2026-09-21): after a deploy, make Cursor Tasks and
+        # the Production Log say what is actually live, so nobody has to
+        # remember to sweep them by hand. Deploys are batched and can land
+        # at any hour, so this is an interval tick rather than a clock
+        # time -- and it is cheap, because the trigger is the running
+        # commit changing. Same SHA as the last sweep and it returns
+        # before it opens Notion at all, which is every tick but the first
+        # one after a deploy. Kill switch BOARD_SWEEP_ENABLED (unset = ON).
+        def _board_sweep_tick():
+            try:
+                import board_sweep as _bsw
+                _bsw.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] board sweep failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_board_sweep_tick, 'board_sweep'),
+            trigger=IntervalTrigger(minutes=20),
+            id='board_sweep',
+            name='Flip the boards to live after a deploy',
+            replace_existing=True,
+        )
+        print("[Scheduler] board sweep started (every 20 min; "
+              "acts only when the deployed commit changes)")
+
         # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
         # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
         # ET wave (built 06:00-08:30, releases 11:00), 21:30 UTC for the 7pm
@@ -1516,47 +1639,68 @@ def _start_scheduler():
         except Exception as _plr_err:  # noqa: BLE001
             print(f"[Scheduler] parked-letter review not registered: {_plr_err}")
 
-        # ============ MORNING QA REPORT ============
-        # The founder's ONE merged morning email: what the evening spot-check
-        # found, what the overnight fixer handled (Production Log), and the
-        # short 'waiting on you' list. Runs daily at 10:45 UTC — after the
-        # 23:45 UTC evening sweep persisted findings and the overnight fixer
-        # logged its work. Threaded like every other interval/cron job so the
-        # assembly + Notion read + Resend send never hold APScheduler's
-        # max_instances=1 slot (see the scheduler-resilience comment above).
-        # The SEND is gated on MORNING_REPORT_ENABLED (default OFF, read at
-        # call time) so nothing emails until the founder flips it; the job
-        # otherwise assembles and no-ops.
+        # ============ MORNING BUSINESS REPORT ============
+        # Prepare delivered-letter quality evidence in small read-only passes
+        # before the report window. The quality worker owns its own bounded
+        # provider/model budget and persists only review facts.
+        def _business_report_quality_prepare_tick():
+            enabled = (os.environ.get('MORNING_REPORT_ENABLED') or '').strip().lower()
+            if enabled not in ('1', 'true', 'yes', 'on'):
+                return
+            prepare_now = datetime.now(pytz.timezone('America/New_York'))
+            if prepare_now.hour == 0 and prepare_now.minute == 0:
+                return
+            try:
+                from business_report_prepare import run_business_quality_tick
+                run_business_quality_tick(Database())
+            except Exception as _e:
+                print(f"[Scheduler] business report quality preparation failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_business_report_quality_prepare_tick, 'business_report_quality_prepare'),
+            trigger=CronTrigger(hour='0,1', minute='0,15,30,45',
+                                timezone=pytz.timezone('America/New_York')),
+            id='business_report_quality_prepare',
+            name='Prepare delivered Digest quality for morning report',
+            replace_existing=True,
+        )
+        print("[Scheduler] Business report quality preparation started (00:15-01:45 ET, gated)")
+
+        # The existing job id is retained so deploys replace the former QA
+        # sender in place. It runs every 15 minutes through 08:45 ET; the
+        # time gate below makes 06:45 ET the primary send and later ticks
+        # same-morning retries only.
         def _morning_qa_report_tick():
+            now_et = datetime.now(pytz.timezone('America/New_York'))
+            if (now_et.hour, now_et.minute) < (6, 45) or now_et.hour >= 9:
+                return
             enabled = (os.environ.get('MORNING_REPORT_ENABLED') or '').strip().lower()
             if enabled not in ('1', 'true', 'yes', 'on'):
                 print("[Scheduler] morning QA report skipped (MORNING_REPORT_ENABLED off)")
                 return
             try:
-                from morning_report import build_morning_report
+                from business_report import send_business_report
                 notion = None
                 try:
                     from notion_api import NotionClient
                     notion = NotionClient()
                 except Exception as _ne:
                     print(f"[Scheduler] morning report notion init failed (fail-open): {_ne}")
-                subject, html, text = build_morning_report(Database(), notion)
-                from email_service import send_email
-                to = (os.environ.get('NOTIFY_EMAIL')
-                      or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-                send_email(to, subject, html, text_body=text)
-                print(f"[Scheduler] morning QA report sent to {to}")
+                result = send_business_report(Database(), notion_client=notion,
+                                              now=now_et)
+                print(f"[Scheduler] morning business report {result.get('status')}")
             except Exception as _e:
-                print(f"[Scheduler] morning QA report failed: {_e}")
+                print(f"[Scheduler] morning business report failed: {_e}")
 
         scheduler.scheduler.add_job(
             func=_threaded(_morning_qa_report_tick, 'morning_qa_report'),
-            trigger=CronTrigger(hour=10, minute=45, timezone=pytz.utc),
+            trigger=CronTrigger(hour='6,7,8', minute='0,15,30,45',
+                                timezone=pytz.timezone('America/New_York')),
             id='morning_qa_report',
-            name='Morning QA merged report (found + handled + waiting)',
+            name='Morning business report (previous ET day)',
             replace_existing=True,
         )
-        print("[Scheduler] Morning QA report started (daily 10:45 UTC; send gated on MORNING_REPORT_ENABLED)")
+        print("[Scheduler] Morning business report started (06:45 ET plus 15-minute retries; gated on MORNING_REPORT_ENABLED)")
 
         # Digest 2.0 scoreboard — after the 7am ET wave (11:00 UTC in
         # August), so the report can say who actually got a briefing.
@@ -1656,7 +1800,8 @@ def _start_scheduler():
                         return
                 elif not coverage_sweep.claim_today():
                     return
-                result = coverage_sweep.send_coverage_sweep(Database())
+                # Routine diagnostic checks do not need a founder email.
+                result = coverage_sweep.send_coverage_sweep(Database(), notify=False)
                 print(f"[Scheduler] coverage sweep: "
                       f"{(result or {}).get('subject')}")
             except Exception as _e:
@@ -1674,47 +1819,6 @@ def _start_scheduler():
         )
         print("[Scheduler] Coverage sweep started (every 20 min, runs only "
               "inside the quiet band; gated on COVERAGE_SWEEP_ENABLED)")
-
-        def _oneshot_cutover_wave_tick():
-            try:
-                from oneshot_cutover import process_cutover_waves
-                result = process_cutover_waves()
-                print(f"[Scheduler] 2.0 cutover wave: {result}")
-            except Exception as _e:
-                print(f"[Scheduler] 2.0 cutover wave failed: {_e}")
-
-        scheduler.scheduler.add_job(
-            func=_threaded(_oneshot_cutover_wave_tick, 'oneshot_cutover_wave'),
-            trigger=CronTrigger(hour=5, minute=0, timezone=pytz.utc),
-            id='oneshot_cutover_wave',
-            name='Digest 2.0 grade-then-promote wave',
-            replace_existing=True,
-        )
-        print("[Scheduler] Digest 2.0 cutover wave started "
-              "(daily 05:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
-
-        # Founder 2026-08-21: after the 2am catch-up, four families
-        # stayed because 2.0 dropped a real dated kid item. This boot
-        # catch-up re-checks those fails the same day (and the next
-        # waiting group). Delete after 2026-08-22.
-        from apscheduler.triggers.date import DateTrigger
-        _catchup_2am = datetime(2026, 8, 21, 6, 0, tzinfo=pytz.utc)
-        _now_utc = datetime.now(pytz.utc)
-        if _now_utc < datetime(2026, 8, 22, tzinfo=pytz.utc):
-            _run_at = (
-                _catchup_2am if _now_utc < _catchup_2am
-                else _now_utc + timedelta(seconds=20))
-            scheduler.scheduler.add_job(
-                func=_threaded(
-                    _oneshot_cutover_wave_tick,
-                    'oneshot_cutover_wave_retry'),
-                trigger=DateTrigger(run_date=_run_at),
-                id='oneshot_cutover_wave_2026_08_21_retry',
-                misfire_grace_time=6 * 3600,
-                replace_existing=True,
-            )
-            print("[Scheduler] Digest 2.0 same-day retry "
-                  f"fires {_run_at.isoformat()}")
 
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
@@ -3877,8 +3981,8 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
     "Your day's clear" digest as her first-ever email). The first REAL
     digest is then the next regularly scheduled one, gated in
     main.run_digest_for_household on backfill completion. The mailbox
-    guard, the claim, and the founder alert are unchanged; on-schedule mode
-    never releases the claim (there is no send here to fail).
+    guard and the claim are unchanged; on-schedule mode never releases the
+    claim (there is no send here to fail).
     """
     if not user_id:
         return
@@ -3986,17 +4090,6 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
                 _email = _u.get('email', uid)
             except Exception:
                 _email = uid
-
-            # NEW-CUSTOMER ALERT. Rides the same atomic claim that guarantees
-            # one first-digest per user, so it fires exactly once no matter
-            # which path got here (onboarding completion or /billing/success)
-            # and never double-sends. Inside the thread so a slow or failing
-            # send can't delay the page the customer is looking at, and fully
-            # swallowed so alerting can never break a signup.
-            try:
-                _notify_new_signup(uid)
-            except Exception as _e:
-                print(f"[NewSignup] alert failed for user={uid}: {_e!r}")
 
             # Phase 1: May 1 / 120-day-floor backfill. Non-fatal, but alert
             # the founder so a Dani-shape failure (signup OK but 0 digests)
@@ -4272,6 +4365,17 @@ def auth_callback():
             print(f"[kids-first] commit after OAuth failed (non-fatal): "
                   f"{_kid_err!r}")
 
+        # Google-first signup creates the account inside handle_oauth_callback.
+        # Alert only for that newly-created row, after any kids captured before
+        # Gmail have been committed. Partner invites returned earlier above;
+        # returning and adopted accounts report is_new_user=False.
+        if result.get('is_new_user'):
+            try:
+                _notify_new_signup(result.get('user_id'))
+            except Exception as _signup_alert_err:
+                print(f"[NewSignup] alert failed for user="
+                      f"{result.get('user_id')}: {_signup_alert_err!r}")
+
         if pending_token:
             resp = redirect(url_for('replay_pending_post', token=pending_token))
             # No flash — replay should feel seamless, not "welcome back."
@@ -4335,11 +4439,9 @@ def auth_callback():
             # the current first step in the flow. That's critical."). New users
             # used to land on /scan-preview, a demo scan that polls for up to
             # 225 seconds BEFORE setup even starts — the single longest wait in
-            # the funnel, positioned at the moment of least trust. The real
-            # signup backfill never depended on it (it runs from the
-            # first-digest path after checkout), so the preview was pure
-            # latency. The route stays alive for direct links and rollback;
-            # it is simply no longer the front door.
+            # the funnel, positioned at the moment of least trust. The 2.0
+            # signup backfill runs from the first-digest path after checkout,
+            # so the obsolete preview route was retired with the 1.0 scanner.
             flash('Welcome! A few quick questions and your first digest is on its way.', 'success')
             # Google Ads Lead: homepage ads have no email form. Connecting
             # Gmail and landing here is the signup-success moment. Returning
@@ -5814,146 +5916,12 @@ def welcome():
     )
 
 
-# ============ SCAN PREVIEW ROUTES =====
-@app.route('/scan-preview')
-@login_required
-def scan_preview():
-    """Show the inbox scan preview page."""
-    db = Database()
-    user = db.get_user(session['user_id'])
-    # Drives the seasonal copy. Once school is underway, any line promising
-    # that school email is still coming is false, so the template swaps it.
-    return render_template('scan_preview.html', user=user,
-                           school_started=_school_year_underway())
 
 
-@app.route('/api/scan/start', methods=['POST'])
-@login_required
-def api_scan_start():
-    """Start a background inbox scan and return the job ID."""
-    db = Database()
-    user_id = session['user_id']
-
-    # Rate limit: max 5 scans per day per user
-    import sqlite3 as _sqlite3_rl
-    with db._connection() as conn:
-        conn.row_factory = _sqlite3_rl.Row
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT COUNT(*) as cnt FROM scan_jobs WHERE user_id = ? AND created_at > datetime('now', '-1 day')",
-            (user_id,)
-        )
-        row = cursor.fetchone()
-        if row and row['cnt'] >= 5:
-            return jsonify({'error': 'Scan limit reached. Please try again tomorrow.'}), 429
-
-    # Clean up old scan jobs first
-    db.cleanup_scan_jobs(hours=24)
-
-    # Check for an existing pending/running scan for this user
-    import sqlite3 as _sqlite3
-    with db._connection() as conn:
-        conn.row_factory = _sqlite3.Row
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT id FROM scan_jobs WHERE user_id = ? AND status IN ('pending', 'running') ORDER BY created_at DESC LIMIT 1",
-            (user_id,)
-        )
-        existing = cursor.fetchone()
-    if existing:
-        return jsonify({'job_id': existing['id']})
-
-    job_id = db.create_scan_job(user_id)
-
-    def run_scan(app_context, job_id, user_id):
-        with app_context:
-            try:
-                db = Database()
-                db.update_scan_job(job_id, status='running')
-
-                from auth import get_user_credentials
-                from gmail_client import GmailClient
-                from smart_scanner import SmartScanner
-
-                creds = get_user_credentials(user_id)
-                if not creds:
-                    db.update_scan_job(job_id, status='failed', error='Could not load Google credentials.')
-                    return
-
-                gmail = GmailClient(credentials=creds)
-                scanner = SmartScanner(gmail_client=gmail)
-                # 30 days, matching the first digest's backfill
-                # (_fire_first_digest_async runs run_initial_scan_for_user at
-                # hours_back=720). The preview is the ONLY proof of value a
-                # cold visitor sees before the paywall, so it must not look at
-                # a shorter window than the digest they are about to buy. At 7
-                # days an off-season signup (July, between camp sessions) could
-                # land on an empty page immediately before being asked to pay.
-                results = scanner.scan_preview(hours_back=720)
-
-                db.update_scan_job(job_id, status='complete', results=results)
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-                db = Database()
-                db.update_scan_job(job_id, status='failed', error=str(e))
-
-    thread = threading.Thread(
-        target=run_scan,
-        args=(app.app_context(), job_id, user_id),
-        daemon=True
-    )
-    thread.start()
-
-    return jsonify({'job_id': job_id})
 
 
-@app.route('/api/scan/status/<job_id>')
-@login_required
-def api_scan_status(job_id):
-    """Return the status and results of a scan job."""
-    db = Database()
-    user_id = session['user_id']
-
-    job = db.get_scan_job(job_id)
-
-    if not job:
-        return jsonify({'error': 'Job not found'}), 404
-
-    # Scope check: only the owning user can see their scan
-    if job['user_id'] != user_id:
-        return jsonify({'error': 'Not authorized'}), 403
-
-    return jsonify({
-        'status': job['status'],
-        'results': job.get('results'),
-        'error': job.get('error')
-    })
 
 
-@app.route('/api/scan/override', methods=['POST'])
-@login_required
-def api_scan_override():
-    """Store a free-text override for senders the scan may have missed."""
-    db = Database()
-    user_id = session['user_id']
-
-    data = request.get_json()
-    text = (data or {}).get('text', '').strip()
-
-    if not text:
-        return jsonify({'error': 'No text provided'}), 400
-
-    sender_id = db.add_watched_sender(user_id, text, label='User override')
-    # Update the source column directly
-    with db._connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE watched_senders SET source = 'scan_preview', override_type = 'freetext' WHERE id = ?",
-            (sender_id,)
-        )
-
-    return jsonify({'success': True})
 
 
 # ============ DASHBOARD & SETTINGS ROUTES =====
@@ -6075,28 +6043,6 @@ def dashboard():
         'referrals': referral_count,
     }
 
-    # Fetch the most recent scan results for "What We Scanned" transparency.
-    # Pulled from the household primary so a partner sees the same scan
-    # transparency as the primary.
-    scan_senders = []
-    try:
-        latest_scan = db.get_latest_scan_results(state_owner_uid)
-        if latest_scan and latest_scan.get('results'):
-            results = latest_scan['results']
-            seen = set()
-            if isinstance(results, dict):
-                # Handle categories list format: {categories: [{name, count, senders}]}
-                categories = results.get('categories', [])
-                if isinstance(categories, list):
-                    for cat in categories:
-                        if isinstance(cat, dict):
-                            for s in cat.get('senders', []):
-                                if s and s not in seen:
-                                    seen.add(s)
-                                    scan_senders.append(s)
-    except Exception as e:
-        print(f"[Dashboard] Error loading scan results: {e}")
-
     # Get latest digest job status for error display
     latest_digest_job = db.get_latest_digest_job(state_owner_uid)
     # If a specific job was requested (from trigger-digest redirect), use that
@@ -6108,17 +6054,10 @@ def dashboard():
 
     done_actions = db.get_done_actions(state_owner_uid, limit=20)
 
-    # Dashboard v3 went to every user May 7 2026 (after a 4-day allowlist test);
-    # v2 (dashboard.html) is no longer rendered to anyone.
-    use_v3 = True
-
-    on_deck_items = []
-    today_label = ''
-    if use_v3:
-        today_label = datetime.now().strftime('%A, %b %-d')
-        on_deck_items = _build_on_deck_items(db, state_owner_uid)
-
-    template_name = 'dashboard_v3.html' if use_v3 else 'dashboard.html'
+    # Dashboard v3 went to every user May 7 2026.
+    today_label = datetime.now().strftime('%A, %b %-d')
+    on_deck_items = _build_on_deck_items(db, state_owner_uid)
+    template_name = 'dashboard_v3.html'
 
     # Household context for the "Add another inbox" pill, modal, banner (Phase 5)
     household_member_count = (
@@ -6656,7 +6595,6 @@ def dashboard():
                           hero_possessive=hero_possessive,
                           today_label=today_label,
                           stats=stats,
-                          scan_senders=scan_senders,
                           digest_job=latest_digest_job,
                           done_actions=done_actions,
                           on_deck_items=on_deck_items,
@@ -7431,6 +7369,27 @@ def settings_digest():
     # only when the checkbox is checked, so absent == off.
     saturday_recap_enabled = 1 if request.form.get('saturday_recap_enabled') else 0
 
+    # ZIP code (2026-09-20) -- the only thing that says where a family
+    # lives, so the briefing can say what to dress the kids in. Same
+    # "absent means UNCHANGED" rule as the time and timezone above: a
+    # form that never rendered the field must not erase what she typed.
+    # An empty string IS a deliberate erase (she cleared the box) and a
+    # value that is not five US digits keeps her stored one rather than
+    # storing something that would forecast the wrong town.
+    zip_updates = {}
+    if 'zip_code' in request.form:
+        import weather_line
+        posted_zip = (request.form.get('zip_code') or '').strip()
+        if not posted_zip:
+            zip_updates['zip_code'] = None
+        else:
+            cleaned = weather_line.normalize_zip(posted_zip)
+            if cleaned:
+                zip_updates['zip_code'] = cleaned
+            else:
+                flash('That ZIP code did not look like five digits, so we '
+                      'kept the one you had.', 'error')
+
     db.update_user(
         user_id,
         digest_time=digest_time,
@@ -7438,6 +7397,7 @@ def settings_digest():
         digest_frequency=digest_frequency,
         digest_days=digest_days,
         saturday_recap_enabled=saturday_recap_enabled,
+        **zip_updates,
     )
 
     # Push the schedule into the household row the scheduler actually reads.
@@ -9160,8 +9120,18 @@ def signup_start():
     # not on the submit click. Existing / claimed addresses above never
     # reach here.
     _queue_gads_event('lead')
-    return _signup_after_account(db, db.get_user(user_id) or {'id': user_id, 'email': email},
-                                 ip, send_link_now)
+    response = _signup_after_account(
+        db, db.get_user(user_id) or {'id': user_id, 'email': email},
+        ip, send_link_now)
+    # Email-first signup creates the account here, before Gmail or a first
+    # briefing. Alert after _signup_after_account has committed any kids that
+    # were captured on the public form, but only on this new-row branch.
+    try:
+        _notify_new_signup(user_id)
+    except Exception as _signup_alert_err:
+        print(f"[NewSignup] alert failed for user={user_id}: "
+              f"{_signup_alert_err!r}")
+    return response
 
 
 def _signup_after_account(db, user: dict, ip: str, send_link_now: bool):
@@ -9503,8 +9473,8 @@ def view_digest(digest_id):
 def settings_pause():
     """Toggle digest active/paused state.
 
-    LEGACY: the old dashboard.html / dashboard_v3.html "Pause" button POSTs
-    here. The NEW vacation-pause feature (GET /settings/pause page +
+    LEGACY: the dashboard "Pause" button POSTs here. The NEW
+    vacation-pause feature (GET /settings/pause page +
     /settings/pause/set + /settings/pause/resume below) uses
     users.pause_until and never touches this route's state.
 
@@ -10258,495 +10228,6 @@ def admin_stripe_subscription_lookup():
         results.append(entry)
 
     return {'results': results}, 200
-
-
-# ---------------------------------------------------------------------------
-# September simulation harness (Track 3, docs/SEPTEMBER_READINESS_PLAN.md).
-# Replays a user's REAL historical school emails through today's pipeline in
-# strictly READ-ONLY shadow mode and grades the output. See sim_september.py
-# for the full safety contract. This endpoint adds the key gate, the cap, and
-# the 202 + daemon-thread + result-file + poll plumbing (single-worker rule).
-# ---------------------------------------------------------------------------
-
-# Results land on the persistent disk (new files, not state mutations). Under
-# DATABASE_PATH's dir so it rides the same Render disk in prod; falls back to
-# a repo-local dir in dev/test.
-def _sim_results_dir():
-    dbp = os.environ.get('DATABASE_PATH', '')
-    base = os.path.dirname(dbp) if dbp else os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), 'data')
-    d = os.path.join(base, 'sim_results')
-    os.makedirs(d, exist_ok=True)
-    return d
-
-
-def _run_september_sim_job(user_id, start_date, end_date, max_emails,
-                           result_path, runs=1):
-    """Daemon-thread body: run the sim and write the result JSON to
-    result_path. Never raises out of the thread — a failure writes an error
-    result so the poller sees it.
-
-    runs > 1 uses the median+band governance path (aggregate_multi_run): the
-    parser and scanner run at production temperature, so a SINGLE run is a
-    coin flip (the same account measured 19%, 77% and 22% on 2026-07-27 with
-    no product change). The published weekly number is a median of N with the
-    spread visible, never a bare point estimate."""
-    import json as _json
-    import sim_september
-    payload = {'status': 'running', 'user_id': user_id,
-               'start': start_date, 'end': end_date}
-    try:
-        if runs and int(runs) > 1:
-            result = sim_september.run_september_sim_multi(
-                user_id=user_id, start_date=start_date, end_date=end_date,
-                runs=int(runs), max_emails=max_emails)
-        else:
-            result = sim_september.run_september_sim(
-                user_id=user_id, start_date=start_date, end_date=end_date,
-                max_emails=max_emails)
-        payload = {'status': 'done', 'result': result}
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        payload = {'status': 'error', 'user_id': user_id,
-                   'error': f'{type(e).__name__}: {e}'}
-    try:
-        tmp = result_path + '.tmp'
-        with open(tmp, 'w') as f:
-            _json.dump(payload, f)
-        os.replace(tmp, result_path)  # atomic publish
-    except Exception as e:
-        print(f"[september-sim] failed to write result {result_path}: {e}")
-
-
-@app.route('/admin/september-sim')
-def admin_september_sim():
-    """Replay a user's real historical school emails through today's pipeline
-    in READ-ONLY shadow mode and grade the output (Track 3).
-
-    Key-gated, fail-closed. Requires an explicit &user=<email> (no all-users
-    mode in v1). No writes to real state; sends nothing (see sim_september.py).
-
-      Trigger a run (202 + daemon thread, result written to disk):
-        /admin/september-sim?key=...&user=EMAIL&start=2025-08-15&end=2025-10-01
-
-      Poll for the newest result (dry by default = counts + summary only):
-        /admin/september-sim?key=...&status=1
-      Full graded detail JSON:
-        /admin/september-sim?key=...&status=1&full=1
-
-    Dates are 'YYYY-MM-DD'. The window is inclusive of start and EXCLUSIVE of
-    end (to cover Aug 15 – Sep 30 inclusive, pass end=2025-10-01). Cap: at
-    most 200 emails per run.
-    """
-    import json as _json
-    import glob
-    from datetime import timezone
-    import sim_september
-
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    results_dir = _sim_results_dir()
-
-    # --- poll mode --------------------------------------------------------
-    if request.args.get('status'):
-        files = sorted(glob.glob(os.path.join(results_dir, 'sim_*.json')),
-                       key=os.path.getmtime, reverse=True)
-        if not files:
-            return {'status': 'none', 'message': 'no sim runs found'}, 200
-        try:
-            with open(files[0]) as f:
-                payload = _json.load(f)
-        except Exception as e:
-            return {'error': f'could not read newest result: {e}'}, 500
-        full = request.args.get('full') in ('1', 'true', 'yes', 'on')
-        if payload.get('status') == 'done' and not full:
-            # Dry (default): counts + summary only, no per-email detail.
-            r = payload.get('result') or {}
-            return {
-                'status': 'done',
-                'user_id': r.get('user_id'),
-                'window': r.get('window'),
-                'counts': r.get('counts'),
-                'summary': r.get('summary'),
-                'safety': r.get('safety'),
-                'result_file': os.path.basename(files[0]),
-            }, 200
-        return payload, 200
-
-    # --- trigger mode -----------------------------------------------------
-    user_email = (request.args.get('user') or '').strip().lower()
-    start_date = (request.args.get('start') or '').strip()
-    end_date = (request.args.get('end') or '').strip()
-    if not user_email:
-        return {'error': 'missing &user=<email> (required, no all-users mode)'}, 400
-    if not start_date or not end_date:
-        return {'error': 'missing &start=YYYY-MM-DD and &end=YYYY-MM-DD'}, 400
-    # Validate dates + window early so a bad request fails fast (400), not in
-    # the thread.
-    try:
-        sim_september.build_window_query(
-            start_date, end_date, lambda ts: f'after:{ts}')
-    except Exception as e:
-        return {'error': f'bad date window: {e}'}, 400
-
-    db = Database()
-    user = db.get_user_by_email(user_email)
-    if not user:
-        return {'error': f'no user with email {user_email}'}, 404
-
-    try:
-        max_emails = int(request.args.get('max', sim_september.MAX_EMAILS_PER_RUN))
-    except (TypeError, ValueError):
-        max_emails = sim_september.MAX_EMAILS_PER_RUN
-    # Clamp to the HARD ceiling, not the default: a deliberate diagnostic run
-    # on a high-volume inbox must be able to ask for more than the 200 default
-    # (a silent clamp to the default is what hid a truncated window and made an
-    # under-examined inbox read as "no school mail"). sim_september applies the
-    # same ceiling internally.
-    max_emails = max(1, min(max_emails, sim_september.MAX_EMAILS_HARD_CEILING))
-
-    # &runs=N -> median+band governance number instead of a single coin flip.
-    # Clamped by sim_september to [1, MULTI_RUN_MAX].
-    try:
-        sim_runs = int(request.args.get('runs', '1'))
-    except (TypeError, ValueError):
-        sim_runs = 1
-    sim_runs = max(1, min(sim_runs, sim_september.MULTI_RUN_MAX))
-
-    ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
-    result_path = os.path.join(
-        results_dir, f"sim_{ts}_{user['id'][:8]}.json")
-    # Seed a 'running' marker so a fast poll doesn't 'none'.
-    try:
-        with open(result_path, 'w') as f:
-            _json.dump({'status': 'running', 'user_id': user['id'],
-                        'start': start_date, 'end': end_date}, f)
-    except Exception as e:
-        return {'error': f'could not seed result file: {e}'}, 500
-
-    threading.Thread(
-        target=_run_september_sim_job,
-        args=(user['id'], start_date, end_date, max_emails, result_path,
-              sim_runs),
-        daemon=True, name='september-sim',
-    ).start()
-
-    return {
-        'status': 'accepted',
-        'user': user_email,
-        'window': {'start': start_date, 'end_exclusive': end_date},
-        'max_emails': max_emails,
-        'runs': sim_runs,
-        'result_file': os.path.basename(result_path),
-        'poll': '/admin/september-sim?key=...&status=1  (add &full=1 for detail)',
-    }, 202
-
-
-# ---------------------------------------------------------------------------
-# THE WEEKLY NUMBER (docs/CONVERGENCE_PLAN.md Phase 1 — MEASURE).
-# One driver module (weekly_number.py) pools several CONSENTING accounts into
-# a single Monday number and emails it to the founder. This endpoint is the
-# key gate + the 202/daemon-thread plumbing; all the behaviour lives in the
-# module. Master flag WEEKLY_NUMBER_ENABLED is default OFF, so nothing here
-# runs until it is flipped.
-# ---------------------------------------------------------------------------
-_WEEKLY_NUMBER_LOCK = threading.Lock()
-
-
-def _run_weekly_number_job():
-    """Daemon-thread body. Never raises out of the thread; always releases the
-    lock so a crashed run does not wedge every future Monday."""
-    try:
-        import weekly_number
-        report = weekly_number.run_weekly_number()
-        print(f"[weekly-number] done: {report.get('subject')} "
-              f"(sent={report.get('sent')})")
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        print(f"[weekly-number] FAILED: {type(e).__name__}: {e}")
-    finally:
-        try:
-            _WEEKLY_NUMBER_LOCK.release()
-        except RuntimeError:
-            pass
-
-
-@app.route('/admin/weekly-number/run')
-def admin_weekly_number_run():
-    """Run the weekly number instrument (convergence plan Phase 1).
-
-    Key-gated, fail-closed. Triggered by the dailynest-weekly-number Render
-    cron on Monday at 05:30 UTC (01:30 ET), inside the measured quiet window.
-
-      Trigger:  /admin/weekly-number/run?key=...
-      Status:   /admin/weekly-number/run?key=...&status=1
-      Preview:  /admin/weekly-number/run?key=...&preview=1
-                (renders the email from the LAST COMPLETE snapshot — copy
-                 review must never cost a real run)
-
-    Reads only. The underlying sim is read-only against customer state and
-    sends nothing (see sim_september.py's SAFETY CONTRACT).
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    import weekly_number
-
-    db = Database()
-
-    # status/preview are READ-ONLY against already-computed, already-paid-for
-    # snapshots, so they bypass the master flag on purpose: flipping
-    # WEEKLY_NUMBER_ENABLED off must not also block reading data that already
-    # exists. Only the actual run-triggering path below is gated by it.
-    if request.args.get('status'):
-        snap = db.get_latest_weekly_number_snapshot()
-        if not snap:
-            return {'status': 'none',
-                    'message': 'no weekly-number runs recorded'}, 200
-        snap.pop('detail_json', None)
-        return {'status': 'ok', 'snapshot': snap}, 200
-
-    if request.args.get('preview'):
-        snap = db.get_latest_weekly_number_snapshot(complete_only=True)
-        if not snap:
-            return {'status': 'none',
-                    'message': 'no complete snapshot to preview'}, 200
-        import json as _json
-        try:
-            report = _json.loads(snap.get('detail_json') or '{}')
-        except Exception as e:
-            return {'error': f'could not parse snapshot detail: {e}'}, 500
-        prev = db.get_previous_weekly_number_snapshot(
-            snap.get('window_label') or weekly_number.DEFAULT_WINDOW,
-            snap.get('created_at') or '')
-        subject, html, _text = weekly_number.build_report_email(report, prev)
-        if request.args.get('json'):
-            return {'status': 'preview', 'subject': subject,
-                    'snapshot_id': snap.get('id')}, 200
-        return Response(f'<!-- subject: {subject} -->\n{html}',
-                        mimetype='text/html')
-
-    if not weekly_number.weekly_number_enabled():
-        return {'status': 'skipped', 'reason': 'WEEKLY_NUMBER_ENABLED off'}, 200
-
-    if not _WEEKLY_NUMBER_LOCK.acquire(blocking=False):
-        return {'status': 'busy',
-                'reason': 'a weekly-number run is already in flight'}, 409
-
-    # Everything from here through Thread.start() must release the lock on
-    # ANY exception — otherwise a failure in this narrow window (e.g. thread
-    # exhaustion, a resolve_* bug) leaves the lock held for the process
-    # lifetime and every future Monday run silently 409s forever. Once the
-    # thread actually starts, ITS finally block owns the release.
-    try:
-        accounts, refused, skipped = weekly_number.resolve_accounts(db=db)
-        window_label = weekly_number.DEFAULT_WINDOW
-        start, end = weekly_number.resolve_window(window_label)
-
-        threading.Thread(target=_run_weekly_number_job, daemon=True,
-                         name='weekly-number').start()
-    except Exception as e:
-        _WEEKLY_NUMBER_LOCK.release()
-        return {'status': 'error',
-                'reason': f'{type(e).__name__}: {e}'}, 500
-
-    return {
-        'status': 'accepted',
-        'accounts': accounts,
-        'refused': refused,
-        'skipped': skipped,
-        'window': {'label': window_label, 'start': start,
-                   'end_exclusive': end},
-        'max_emails': weekly_number.configured_max_emails(),
-        'runs_per_account': weekly_number.configured_runs(),
-        'budget_min': weekly_number.configured_budget_min(),
-        'send_enabled': weekly_number.weekly_number_send_enabled(),
-        'shadow': not weekly_number.weekly_number_send_enabled(),
-        'poll': '/admin/weekly-number/run?key=...&status=1',
-    }, 202
-
-
-def _run_class_audit_job(user_id, start_date, end_date, max_emails,
-                         result_path, runs=1):
-    """Daemon-thread body for the September class audit (brief B8). Never
-    raises out of the thread — a failure writes an error result so the
-    poller sees it.
-
-    runs > 1 uses the per-class median+band path (aggregate_class_audit_multi,
-    same pattern as the sim's &runs=N): the replayed parser and scanner run at
-    production temperature, so a SINGLE run carries unmeasured variance — the
-    quotable number is a median of N with the per-run counts visible."""
-    import json as _json
-    import september_class_audit as sca
-    payload = {'status': 'running', 'user_id': user_id,
-               'start': start_date, 'end': end_date}
-    try:
-        if runs and int(runs) > 1:
-            result = sca.run_class_audit_multi(
-                user_id=user_id, start_date=start_date, end_date=end_date,
-                runs=int(runs), max_emails=max_emails)
-        else:
-            result = sca.run_class_audit(
-                user_id=user_id, start_date=start_date, end_date=end_date,
-                max_emails=max_emails)
-        payload = {'status': 'done', 'result': result}
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        payload = {'status': 'error', 'user_id': user_id,
-                   'error': f'{type(e).__name__}: {e}'}
-    try:
-        tmp = result_path + '.tmp'
-        with open(tmp, 'w') as f:
-            _json.dump(payload, f)
-        os.replace(tmp, result_path)  # atomic publish
-    except Exception as e:
-        print(f"[class-audit] failed to write result {result_path}: {e}")
-
-
-@app.route('/admin/september-class-audit')
-def admin_september_class_audit():
-    """September content-class audit (brief B8): tag a user's real Sept
-    corpus with the founder's five classes (welcome-back/teacher, phase-in,
-    closures, activity signups, first sessions), replay it through today's
-    pipeline in READ-ONLY shadow mode, and score what each class demands vs
-    what was extracted. Measurement only — no writes, no sends.
-
-      Trigger (202 + daemon thread, result written to disk):
-        /admin/september-class-audit?key=...&user=EMAIL
-            &start=2025-08-15&end=2025-10-01[&max=500][&runs=3]
-
-      &runs=N (clamped to [1,5]) runs the audit N times and reports the
-      per-class MEDIAN full_rate with its min-max band and per-run counts —
-      the quotable form, since the replayed parser runs at production
-      temperature and a single run carries unmeasured variance.
-
-      Poll newest result (scorecard + counts by default):
-        /admin/september-class-audit?key=...&status=1
-      Full per-email detail:
-        /admin/september-class-audit?key=...&status=1&full=1
-
-    Window is inclusive of start, EXCLUSIVE of end. Runs happen under the
-    off-hours protocol (quiet window, never deploy during a run — R5).
-    """
-    import json as _json
-    import glob
-    from datetime import timezone
-    import sim_september
-    import september_class_audit as sca
-
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    results_dir = _sim_results_dir()
-
-    # --- poll mode --------------------------------------------------------
-    if request.args.get('status'):
-        files = sorted(
-            glob.glob(os.path.join(results_dir, 'classaudit_*.json')),
-            key=os.path.getmtime, reverse=True)
-        if not files:
-            return {'status': 'none',
-                    'message': 'no class-audit runs found'}, 200
-        try:
-            with open(files[0]) as f:
-                payload = _json.load(f)
-        except Exception as e:
-            return {'error': f'could not read newest result: {e}'}, 500
-        full = request.args.get('full') in ('1', 'true', 'yes', 'on')
-        if payload.get('status') == 'done' and not full:
-            r = payload.get('result') or {}
-            resp = {
-                'status': 'done',
-                'user_id': r.get('user_id'),
-                'window': r.get('window'),
-                'audit_status': r.get('audit_status'),
-                'counts': r.get('counts'),
-                'scorecard': r.get('scorecard'),
-                'safety': r.get('safety'),
-                'result_file': os.path.basename(files[0]),
-            }
-            if r.get('runs'):
-                # Median-of-N aggregate: the per-class median+band+per-run
-                # counts ARE the summary. Single-run payloads have no 'runs'
-                # key, so their dry-poll shape is unchanged.
-                resp['runs'] = r.get('runs')
-                resp['degraded_runs'] = r.get('degraded_runs')
-                resp['classes'] = r.get('classes')
-                resp['per_run'] = r.get('per_run')
-            return resp, 200
-        return payload, 200
-
-    # --- trigger mode -----------------------------------------------------
-    user_email = (request.args.get('user') or '').strip().lower()
-    start_date = (request.args.get('start') or '').strip()
-    end_date = (request.args.get('end') or '').strip()
-    if not user_email:
-        return {'error': 'missing &user=<email> (required)'}, 400
-    if not start_date or not end_date:
-        return {'error': 'missing &start=YYYY-MM-DD and &end=YYYY-MM-DD'}, 400
-    try:
-        sim_september.build_window_query(
-            start_date, end_date, lambda ts: f'after:{ts}')
-    except Exception as e:
-        return {'error': f'bad date window: {e}'}, 400
-
-    db = Database()
-    user = db.get_user_by_email(user_email)
-    if not user:
-        return {'error': f'no user with email {user_email}'}, 404
-
-    try:
-        max_emails = int(request.args.get('max', sca.MAX_EMAILS_PER_RUN))
-    except (TypeError, ValueError):
-        max_emails = sca.MAX_EMAILS_PER_RUN
-    max_emails = max(1, min(max_emails, sca.MAX_EMAILS_HARD_CEILING))
-
-    # &runs=N -> per-class median+band instead of a single point estimate.
-    # Clamped by september_class_audit to [1, MULTI_RUN_MAX] (same bound as
-    # the sim's &runs).
-    try:
-        audit_runs = int(request.args.get('runs', '1'))
-    except (TypeError, ValueError):
-        audit_runs = 1
-    audit_runs = max(1, min(audit_runs, sca.MULTI_RUN_MAX))
-
-    ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
-    result_path = os.path.join(
-        results_dir, f"classaudit_{ts}_{user['id'][:8]}.json")
-    try:
-        with open(result_path, 'w') as f:
-            _json.dump({'status': 'running', 'user_id': user['id'],
-                        'start': start_date, 'end': end_date}, f)
-    except Exception as e:
-        return {'error': f'could not seed result file: {e}'}, 500
-
-    threading.Thread(
-        target=_run_class_audit_job,
-        args=(user['id'], start_date, end_date, max_emails, result_path,
-              audit_runs),
-        daemon=True, name='september-class-audit',
-    ).start()
-
-    return {
-        'status': 'accepted',
-        'user': user_email,
-        'window': {'start': start_date, 'end_exclusive': end_date},
-        'max_emails': max_emails,
-        'runs': audit_runs,
-        'result_file': os.path.basename(result_path),
-        'poll': ('/admin/september-class-audit?key=...&status=1'
-                 '  (add &full=1 for per-email detail)'),
-    }, 202
 
 
 @app.route('/admin/winback/segment')
@@ -14344,7 +13825,8 @@ def _email_unavailable(reason, status=503, sign_in=False):
 def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
     """Resolve only the signed user's exact saved item, never a subject match."""
     from source_email_links import (authorized_mailbox, native_gmail_id,
-                                    owned_source_row, signed_item_email_url)
+                                    owned_source_row, signed_item_email_url,
+                                    signed_item_upload_url)
     from digest_sender import signed_email_url
     try:
         db = Database()
@@ -14353,6 +13835,9 @@ def _current_item_email_destination(user_id, kind, item_id, legacy_url=''):
             return ''
         source = str(row.get('source_email_id') or '').strip()
         mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+        if source.startswith('upload-'):
+            return signed_item_upload_url(request.host_url.rstrip('/'), user_id,
+                                          kind, item_id, source)
         if source.startswith('fwd-'):
             # Forward submissions belong to the state owner, not a Gmail
             # mailbox. The viewer checks the exact retained source record.
@@ -14408,13 +13893,277 @@ def view_item_email(kind, item_id):
             # Only this verified item capability may supply a different state
             # owner from the mailbox. Neither value is accepted from query data.
             return view_email(current, _archive_owner_id=user_id,
-                              _archive_mailbox_id=mailbox)
+                              _archive_mailbox_id=mailbox,
+                              _archive_kind=kind, _archive_item_id=item_id,
+                              _archive_source_id=current)
     except Exception:
         return _email_unavailable('The original email for this item is unavailable.', 404)
     destination = _current_item_email_destination(user_id, kind, item_id)
     if not destination:
         return _email_unavailable('The original email for this item is unavailable.', 404)
     return redirect(destination, code=302)
+
+
+@app.route('/upload/source/<kind>/<item_id>')
+def download_uploaded_source(kind, item_id):
+    """Download an owner- and item-bound uploaded calendar artifact."""
+    from source_email_links import (verify_item_upload_token,
+                                    owned_source_row)
+    user_id = (request.args.get('u') or '').strip()
+    source = (request.args.get('s') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    if not verify_item_upload_token(user_id, kind, item_id, source, token):
+        return _email_unavailable('This source link could not be verified.',
+                                  401, sign_in=True)
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        if not row or str(row.get('source_email_id') or '').strip() != source:
+            return _email_unavailable('This source is unavailable.', 404)
+        payload = db.get_uploaded_source(user_id, source)
+        if not payload or not isinstance(payload.get('data'), bytes):
+            return _email_unavailable('This source is unavailable.', 404)
+        filename = str(payload.get('filename') or 'uploaded-calendar')
+        filename = re.sub(r'[\x00-\x1f\x7f\r\n"\\/]+', '_', filename)
+        filename = filename.strip(' .')[:160] or 'uploaded-calendar'
+        response = Response(payload['data'], mimetype='application/octet-stream')
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{filename}"')
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except Exception:
+        return _email_unavailable('This source is temporarily unavailable.', 503)
+
+
+MAX_SOURCE_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_SOURCE_MIME_DEPTH = 32
+MAX_SOURCE_MIME_PARTS = 1000
+
+
+def _gmail_attachment_parts(part, *, _depth=0, _state=None):
+    """Yield downloadable MIME parts, rejecting pathological MIME trees."""
+    if _state is None:
+        _state = {'parts': 0, 'attachment_ids': set()}
+    if _depth > MAX_SOURCE_MIME_DEPTH:
+        raise ValueError('MIME tree is too deeply nested')
+    if not isinstance(part, dict):
+        raise ValueError('MIME part is malformed')
+    _state['parts'] += 1
+    if _state['parts'] > MAX_SOURCE_MIME_PARTS:
+        raise ValueError('MIME tree contains too many parts')
+    if _mime_attachment(part):
+        attachment_id = str((part.get('body') or {}).get('attachmentId') or '').strip()
+        if attachment_id:
+            if attachment_id in _state['attachment_ids']:
+                raise ValueError('MIME tree contains duplicate attachment IDs')
+            _state['attachment_ids'].add(attachment_id)
+            yield part
+    children = part.get('parts') or []
+    if not isinstance(children, list):
+        raise ValueError('MIME children are malformed')
+    for child in children:
+        yield from _gmail_attachment_parts(child, _depth=_depth + 1,
+                                            _state=_state)
+
+
+def _attachment_filename(part, attachment_id):
+    raw = str(part.get('filename') or '').replace('\\', '/').split('/')[-1]
+    raw = re.sub(r'[\x00-\x1f\x7f\r\n"]+', '_', raw).strip(' .')
+    raw = raw.encode('ascii', errors='ignore').decode('ascii')
+    return raw[:180] or 'attachment.bin'
+
+
+def _gmail_attachment_part_for_download(message, attachment_id):
+    """Find and size-check one attachment before downloading its bytes."""
+    attachment_parts = list(_gmail_attachment_parts(message.get('payload') or {}))
+    matching_parts = [candidate for candidate in attachment_parts
+                      if str((candidate.get('body') or {}).get(
+                          'attachmentId') or '') == attachment_id]
+    if len(matching_parts) != 1:
+        raise ValueError('attachment is not uniquely present in message')
+    part = matching_parts[0]
+    declared_size = int((part.get('body') or {}).get('size') or 0)
+    if declared_size < 0:
+        raise ValueError('attachment size is invalid')
+    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+        raise OverflowError('attachment is too large')
+    return part
+
+
+def _gmail_attachment_part_for_part_id(message, part_locator):
+    """Select exactly one MIME part by Gmail's stable partId.
+
+    ``__root__`` represents Gmail's valid empty root partId.  No filename,
+    array position, or old ephemeral attachmentId is used as a fallback.
+    """
+    wanted = '' if part_locator == '__root__' else str(part_locator or '')
+    if not part_locator and part_locator != '__root__':
+        raise ValueError('MIME part identity is missing')
+    matches = []
+    for candidate in _gmail_attachment_parts(message.get('payload') or {}):
+        raw = candidate.get('partId')
+        if raw is None:
+            continue
+        if str(raw) == wanted:
+            matches.append(candidate)
+    if len(matches) != 1:
+        raise ValueError('MIME part identity is not uniquely present')
+    part = matches[0]
+    body = part.get('body') or {}
+    attachment_id = str(body.get('attachmentId') or '').strip()
+    if not attachment_id:
+        raise ValueError('MIME part has no downloadable attachment')
+    try:
+        declared_size = int(body.get('size') or 0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('attachment size is invalid') from exc
+    if declared_size < 0:
+        raise ValueError('attachment size is invalid')
+    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+        raise OverflowError('attachment is too large')
+    return part
+
+
+def _gmail_attachment_id_for_part_id(message, part_locator):
+    return str((_gmail_attachment_part_for_part_id(message, part_locator)
+                .get('body') or {}).get('attachmentId') or '').strip()
+
+
+def _validate_gmail_attachment(message, attachment_id, decoded):
+    """Validate one already-fetched attachment against its source MIME tree."""
+    part = _gmail_attachment_part_for_download(message, attachment_id)
+    if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+        raise OverflowError('attachment is too large')
+    return part, decoded
+
+
+@app.route('/email/item/<kind>/<item_id>/attachment/<attachment_id>')
+def download_item_email_attachment(kind, item_id, attachment_id):
+    """Download one attachment from the exact authorized source message."""
+    from source_email_links import (verify_item_attachment_token,
+                                    owned_source_row, authorized_mailbox,
+                                    native_gmail_id)
+    from source_provider_deadline import (
+        ProviderCredentialsMissing, ProviderBusy, ProviderTimedOut,
+        build_gmail_service, fetch_attachment_pair, run_provider_phase,
+    )
+    user_id = (request.args.get('u') or '').strip()
+    source = (request.args.get('s') or '').strip()
+    query_attachment = (request.args.get('a') or '').strip()
+    query_part = request.args.get('p')
+    stable_part = query_part if query_part is not None else None
+    token = (request.args.get('t') or '').strip()
+    if ((stable_part is None and query_attachment != attachment_id)
+            or (stable_part is not None and stable_part != attachment_id)
+            or not verify_item_attachment_token(
+                user_id, kind, item_id, source, attachment_id, token,
+                part_id=stable_part)):
+        return _email_unavailable('This attachment link could not be verified.',
+                                  401, sign_in=True)
+    try:
+        db = Database()
+        row = owned_source_row(db, user_id, kind, item_id)
+        if not row or str(row.get('source_email_id') or '').strip() != source:
+            return _email_unavailable('This attachment is unavailable.', 404)
+        mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+        if (not native_gmail_id(source) or not mailbox
+                or not authorized_mailbox(db, user_id, mailbox)):
+            return _email_unavailable('This attachment is unavailable.', 404)
+        def provider_phase():
+            creds = get_user_credentials(mailbox, refresh_timeout_seconds=3)
+            if not creds:
+                raise ProviderCredentialsMissing('mailbox credentials unavailable')
+            service = build_gmail_service(creds)
+            return fetch_attachment_pair(
+                service, source, stable_part or attachment_id,
+                preflight=(_gmail_attachment_id_for_part_id
+                           if stable_part is not None
+                           else _gmail_attachment_part_for_download),
+                max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
+        message, decoded = run_provider_phase(provider_phase)
+        part = (_gmail_attachment_part_for_part_id(message, stable_part)
+                if stable_part is not None
+                else _gmail_attachment_part_for_download(message, attachment_id))
+        if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+            raise OverflowError('attachment is too large')
+        response = Response(decoded, mimetype='application/octet-stream')
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except OverflowError:
+        return _email_unavailable('This attachment is too large to open.', 413)
+    except (ValueError, binascii.Error, UnicodeError):
+        return _email_unavailable('This attachment is unavailable.', 404)
+    except ProviderCredentialsMissing:
+        return _email_unavailable('Your inbox connection is unavailable.', 503)
+    except (ProviderBusy, ProviderTimedOut):
+        return _email_unavailable('Your inbox is temporarily unavailable. Please try again.', 503)
+    except Exception:
+        return _email_unavailable('This attachment is temporarily unavailable.', 503)
+
+
+@app.route('/email/<message_id>/attachment/<attachment_id>')
+def download_email_attachment(message_id, attachment_id):
+    """Download an attachment from a directly authorized source message."""
+    from source_email_links import (verify_email_attachment_token,
+                                    authorized_mailbox, native_gmail_id)
+    from source_provider_deadline import (
+        ProviderCredentialsMissing, ProviderBusy, ProviderTimedOut,
+        build_gmail_service, fetch_attachment_pair, run_provider_phase,
+    )
+    user_id = (request.args.get('u') or '').strip()
+    query_attachment = (request.args.get('a') or '').strip()
+    query_part = request.args.get('p')
+    stable_part = query_part if query_part is not None else None
+    token = (request.args.get('t') or '').strip()
+    if (((stable_part is None and query_attachment != attachment_id)
+         or (stable_part is not None and stable_part != attachment_id))
+            or not verify_email_attachment_token(
+                user_id, message_id, attachment_id, token,
+                part_id=stable_part)):
+        return _email_unavailable('This attachment link could not be verified.',
+                                  401, sign_in=True)
+    try:
+        db = Database()
+        if not native_gmail_id(message_id) or not authorized_mailbox(
+                db, user_id, user_id):
+            return _email_unavailable('This attachment is unavailable.', 404)
+        def provider_phase():
+            creds = get_user_credentials(user_id, refresh_timeout_seconds=3)
+            if not creds:
+                raise ProviderCredentialsMissing('mailbox credentials unavailable')
+            service = build_gmail_service(creds)
+            return fetch_attachment_pair(
+                service, message_id, stable_part or attachment_id,
+                preflight=(_gmail_attachment_id_for_part_id
+                           if stable_part is not None
+                           else _gmail_attachment_part_for_download),
+                max_bytes=MAX_SOURCE_ATTACHMENT_BYTES)
+        message, decoded = run_provider_phase(provider_phase)
+        part = (_gmail_attachment_part_for_part_id(message, stable_part)
+                if stable_part is not None
+                else _gmail_attachment_part_for_download(message, attachment_id))
+        if len(decoded) > MAX_SOURCE_ATTACHMENT_BYTES:
+            raise OverflowError('attachment is too large')
+        response = Response(decoded, mimetype='application/octet-stream')
+        response.headers['Content-Disposition'] = (
+            f'attachment; filename="{_attachment_filename(part, attachment_id)}"')
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    except OverflowError:
+        return _email_unavailable('This attachment is too large to open.', 413)
+    except (ValueError, binascii.Error, UnicodeError):
+        return _email_unavailable('This attachment is unavailable.', 404)
+    except ProviderCredentialsMissing:
+        return _email_unavailable('Your inbox connection is unavailable.', 503)
+    except (ProviderBusy, ProviderTimedOut):
+        return _email_unavailable('Your inbox is temporarily unavailable. Please try again.', 503)
+    except Exception:
+        return _email_unavailable('This attachment is temporarily unavailable.', 503)
 
 
 def _saved_native_source_page(owner_id, mailbox_id, message_id):
@@ -14608,7 +14357,9 @@ def _render_mime_part(part, body_loader=None):
 
 
 @app.route('/email/<message_id>')
-def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
+def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
+               _archive_kind=None, _archive_item_id=None,
+               _archive_source_id=None):
     """Show the source email content inline on a branded DailyNest page.
 
     Two ways to authenticate, in order of preference:
@@ -14676,52 +14427,124 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
     if not native_gmail_id(message_id):
         return _email_unavailable('The original email for this item is unavailable.', 404)
 
+    from source_provider_deadline import (
+        ProviderBusy, ProviderCredentialsMissing, ProviderTimedOut,
+        fetch_message_with_inline_attachments, run_provider_phase,
+    )
     if resolved_user_id:
         try:
-            creds = get_user_credentials(resolved_user_id)
-            if not creds:
-                saved_page = _saved_native_source_page(
-                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
-                if saved_page is not None:
-                    return saved_page
-                return _email_unavailable(
-                    "Your inbox connection is unavailable. Open DailyNest to "
-                    "reconnect your inbox, then try this email again.")
-            if creds:
-                from googleapiclient.discovery import build as gbuild
-                service = gbuild('gmail', 'v1', credentials=creds)
-                msg = service.users().messages().get(userId='me', id=message_id, format='full').execute()
+            def render_provider_body(message, load_inline_body):
+                def body_loader(part):
+                    attachment_id = str((part.get('body') or {}).get(
+                        'attachmentId') or '').strip()
+                    try:
+                        return load_inline_body(attachment_id)
+                    except Exception as exc:
+                        raise _MimeBodyUnavailable from exc
+                return _render_mime_part(
+                    message.get('payload', {}), body_loader=body_loader)
 
-                # Extract headers
-                headers = msg.get('payload', {}).get('headers', [])
-                subject = next((h['value'] for h in headers if h['name'].lower() == 'subject'), 'No subject')
-                sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
-                date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
+            def provider_phase():
+                return fetch_message_with_inline_attachments(
+                    lambda mailbox_id: get_user_credentials(
+                        mailbox_id, refresh_timeout_seconds=3),
+                    resolved_user_id,
+                    message_id,
+                    lambda message: (),
+                    max_inline=2,
+                    render_message=render_provider_body,
+                )
 
-                # Extract the body using the MIME tree. A multipart/mixed
-                # message may have a real plain body followed by an HTML
-                # signature; flattening all descendants into one html/plain
-                # slot loses the real body.
-                payload = msg.get('payload', {})
+            msg, _inline_data, rendered_body = run_provider_phase(provider_phase)
 
-                def load_inline_body(part):
-                    attachment_id = (part.get('body') or {}).get('attachmentId')
-                    attachment = service.users().messages().attachments().get(
-                        userId='me', messageId=message_id, id=attachment_id
-                    ).execute()
-                    return (attachment or {}).get('data', '')
+            # Extract headers
+            headers = msg.get('payload', {}).get('headers', [])
+            subject = next((h['value'] for h in headers if h['name'].lower() == 'subject'), 'No subject')
+            sender = next((h['value'] for h in headers if h['name'].lower() == 'from'), 'Unknown sender')
+            date = next((h['value'] for h in headers if h['name'].lower() == 'date'), '')
 
-                body_content, body_kind = _render_mime_part(
-                    payload, body_loader=load_inline_body)
-                body_html = body_kind == 'html'
-                body_text = body_content if not body_html else ''
-                # Make every link in the email body open in a new tab
-                # instead of trying to navigate the iframe itself. Combined
-                # with sandbox="allow-popups", this is what makes "click
-                # HERE to sign up" actually work for the user.
-                content = '<base target="_blank">' + body_content if body_html else ''
+            # Extract the body using the MIME tree. A multipart/mixed
+            # message may have a real plain body followed by an HTML
+            # signature; flattening all descendants into one html/plain
+            # slot loses the real body.
+            payload = msg.get('payload', {})
+            attachments = []
+            attachment_issues = []
+            direct_attachment_user_id = None
+            if not (_archive_owner_id and _archive_kind and _archive_item_id):
+                try:
+                    from source_email_links import authorized_mailbox
+                    if authorized_mailbox(Database(), resolved_user_id,
+                                          resolved_user_id):
+                        direct_attachment_user_id = resolved_user_id
+                except Exception:
+                    direct_attachment_user_id = None
+            if ((_archive_owner_id and _archive_kind and _archive_item_id)
+                    or direct_attachment_user_id):
+                from source_email_links import (signed_email_attachment_url,
+                                                signed_item_attachment_url)
+                try:
+                    attachment_parts = list(_gmail_attachment_parts(payload))
+                except ValueError:
+                    attachment_parts = []
+                    attachment_issues.append(
+                        'Attachments are unavailable for this email.')
+                for part in attachment_parts:
+                    attachment_id = str((part.get('body') or {}).get(
+                        'attachmentId') or '').strip()
+                    if not attachment_id:
+                        continue
+                    # Gmail attachmentIds rotate.  When the provider supplies
+                    # an immutable MIME partId, sign that identity instead;
+                    # retain the old capability format only for legacy
+                    # payloads that cannot provide one.
+                    part_id = part.get('partId')
+                    try:
+                        declared_size = int((part.get('body') or {}).get('size') or 0)
+                    except (TypeError, ValueError):
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Attachment unavailable.',
+                        })
+                        continue
+                    if declared_size < 0:
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Attachment unavailable.',
+                        })
+                        continue
+                    if declared_size > MAX_SOURCE_ATTACHMENT_BYTES:
+                        attachments.append({
+                            'filename': _attachment_filename(part, attachment_id),
+                            'reason': 'Too large to download.',
+                        })
+                        continue
+                    if direct_attachment_user_id:
+                        attachment_url = signed_email_attachment_url(
+                            request.host_url.rstrip('/'),
+                            direct_attachment_user_id, message_id,
+                            attachment_id, part_id=part_id)
+                    else:
+                        attachment_url = signed_item_attachment_url(
+                            request.host_url.rstrip('/'), _archive_owner_id,
+                            _archive_kind, _archive_item_id,
+                            _archive_source_id or message_id, attachment_id,
+                            part_id=part_id)
+                    attachments.append({
+                        'filename': _attachment_filename(part, attachment_id),
+                        'url': attachment_url,
+                    })
 
-                return render_template_string("""
+            body_content, body_kind = rendered_body
+            body_html = body_kind == 'html'
+            body_text = body_content if not body_html else ''
+            # Make every link in the email body open in a new tab
+            # instead of trying to navigate the iframe itself. Combined
+            # with sandbox="allow-popups", this is what makes "click
+            # HERE to sign up" actually work for the user.
+            content = '<base target="_blank">' + body_content if body_html else ''
+
+            return render_template_string("""
 <!DOCTYPE html>
 <html>
 <head>
@@ -14777,16 +14600,37 @@ def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None):
     {% else %}
     <div class="body-text">{{ content_raw }}</div>
     {% endif %}
+    {% if attachments or attachment_issues %}
+    <div style="padding: 0 20px 20px;">
+      <strong>Attachments</strong>
+      <ul>{% for attachment in attachments %}
+        <li>{% if attachment.url %}<a href="{{ attachment.url }}" download>{{ attachment.filename }}</a>{% else %}{{ attachment.filename }} ({{ attachment.reason }}){% endif %}</li>
+      {% endfor %}</ul>
+      {% for issue in attachment_issues %}<p>{{ issue }}</p>{% endfor %}
+    </div>
+    {% endif %}
 </body>
 </html>""", subject=subject, sender=sender, date=date,
-                    message_id=message_id,
-                    has_html=bool(body_html),
-                    content_escaped=html.escape(content) if body_html else '',
-                    content_raw=body_text)
+                message_id=message_id,
+                has_html=bool(body_html),
+                content_escaped=html.escape(content) if body_html else '',
+                content_raw=body_text, attachments=attachments,
+                attachment_issues=attachment_issues)
         except Exception as e:
             print(f"[Email View] Source lookup unavailable: {type(e).__name__}")
             status = getattr(getattr(e, 'resp', None), 'status', None)
-            if status in (401, 403, 404) or type(e).__name__ == 'RefreshError':
+            if isinstance(e, ProviderCredentialsMissing):
+                saved_page = _saved_native_source_page(
+                    _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
+                if saved_page is not None:
+                    return saved_page
+                return _email_unavailable(
+                    "Your inbox connection is unavailable. Open DailyNest to "
+                    "reconnect your inbox, then try this email again.")
+            if (status in (401, 403, 404)
+                    or type(e).__name__ == 'RefreshError'
+                    or isinstance(e, (ProviderBusy, ProviderCredentialsMissing,
+                                      ProviderTimedOut))):
                 saved_page = _saved_native_source_page(
                     _archive_owner_id or resolved_user_id, resolved_user_id, message_id)
                 if saved_page is not None:
@@ -18897,1108 +18741,26 @@ def admin_attribution_retro_sweep():
 # than this is not a repair, it's a migration — it means the detector is firing
 # on a class nobody reviewed, so the tool refuses to write and reports the count
 # instead. 120 is the handoff's number (the measured class was ~19 rows).
-_TITLE_DATE_CORRECT_MAX_ROWS = 120
 
 
-def _title_date_shift_stored(stored, new_date_iso):
-    """Replace the DATE part of a stored date/datetime string, keeping whatever
-    time-of-day (or trailing text) the column already carried. Returns None when
-    the value has no leading ISO date to replace. Pure; never raises."""
-    try:
-        s = (stored or '').strip()
-        if len(s) < 10:
-            return None
-        from datetime import date as _d
-        _d.fromisoformat(s[:10])          # raises unless it's a real ISO date
-        return new_date_iso + s[10:]
-    except Exception:                                  # noqa: BLE001
-        return None
 
 
-def _title_date_shift_end(end_stored, old_date_iso, new_date_iso):
-    """Shift an event's end_time by the SAME number of days the start moved, so
-    a multi-hour or multi-day event keeps its duration. Returns None when there
-    is nothing to shift. Pure; never raises."""
-    try:
-        s = (end_stored or '').strip()
-        if len(s) < 10:
-            return None
-        from datetime import date as _d, timedelta as _td
-        delta = _d.fromisoformat(new_date_iso) - _d.fromisoformat(old_date_iso)
-        shifted = _d.fromisoformat(s[:10]) + _td(days=delta.days)
-        return shifted.isoformat() + s[10:]
-    except Exception:                                  # noqa: BLE001
-        return None
 
 
-@app.route('/admin/title-date-correct')
-def admin_title_date_correct():
-    """REPAIR TOOL: correct a STORED date that contradicts an explicit calendar
-    date in the row's OWN title.
-
-    Anchor (founder spot-check, 2026-07-28, allisonrothbart): an action item
-    stored with deadline 2026-08-13 whose task text reads "Plan and pack pajamas
-    for camper for Friday July 10th". Its source was a "Special Events Calendar"
-    email listing many dates and the item was wired to the wrong one. The title
-    is verbatim from the sender; our date is an inference over a multi-date
-    email, so the title wins.
-
-    The parse-time rule for this (claude_parser, gated TEXT_DATE_AUTHORITY)
-    only ever sees NEW mail. Rows stored before it landed stay wrong and are
-    what customers are reading in UPCOMING digests. This walks stored rows and
-    applies the SAME detector -- claude_parser._title_date_contradiction, no
-    second implementation -- so the two can never disagree.
-
-    That detector's abstentions are the safety here, and they were bought with
-    real rows. It abstains on month-name ranges ("July 6-10"), on ranges written
-    as two full dates ("June 29th, 2026 - August 20th, 2026",
-    "08/31/2026-09/04/2026"), on bare hyphenated number pairs ("Ages 6-13",
-    "Grades 4-6" -- these fabricated a date out of a child's AGE), on terminal /
-    resume dates ("Closed for Winter Break (through Jan 3)" stored on Dec 22 is
-    already right), and on superseded dates ("transferred from June 19"). The
-    last three classes came from hand-reading all 47 candidates of the first
-    fleet dry run (2026-07-29): 10 of them would have written a WRONG date.
-
-    Every one of those abstentions lives in the DETECTOR, not here, so new mail
-    gets the same treatment. Nothing in this endpoint special-cases a title.
-
-    Not a scanner rule: no tier, no filter, no guard, nothing runs in the
-    pipeline. One admin-triggered UPDATE of one date column per row.
-
-    Scope, and what it refuses to touch:
-      * dismissed rows -- never (the user already cleared them).
-      * hidden rows -- never (counted separately, reported, not corrected).
-      * a title date EARLIER than the row's own created_at -- never. That is the
-        different, unverifiable class in the evening handoff (§6): the title is
-        naming something already past when we stored the row, so a "correction"
-        would be a guess. Reported as its own bucket so it can be sized.
-      * rows whose STORED date is already in the past -- skipped by default
-        (they cannot appear in an upcoming digest). &include_past=1 widens.
-      * rows with no parseable stored date ('TBD', NULL) -- nothing to contradict.
-      * rows whose TITLE date has ALREADY PASSED -- held in their own bucket,
-        'correctable_but_now_past', shown in full but never written without
-        &include_now_past=1. Writing a past date REMOVES the item from the digest,
-        so this is an expiry decision wearing a date-correction's clothes, and it
-        is not one a date tool should make silently. 10 of the first fleet dry
-        run's 47 candidates were this shape, including the founder's own pajama
-        anchor now that July 10 has passed.
-
-    Runaway guard: more than 120 correctable rows and it refuses to write
-    anything, returning the count (a class that big has not been reviewed).
-
-    Usage:
-      /admin/title-date-correct?key=...&user=<email>            -> dry run
-      /admin/title-date-correct?key=...&user=all                -> dry run, fleet
-      /admin/title-date-correct?key=...&user=<email>&execute=1  -> apply + log
-      /admin/title-date-correct?key=...&user=all&include_past=1 -> widen scope
-      ...&include_now_past=1  -> ALSO act on already-past title dates (expires
-                                 those items from the digest; read the bucket
-                                 first)
-
-    Every applied correction writes an editor_actions row with action=
-    'title_date_correct' and from_value = the EXACT previous column value, which
-    is the undo. The execute response carries the ready-to-paste undo SQL.
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    email = (request.args.get('user') or request.args.get('email')
-             or '').strip().lower()
-    if not email:
-        return {'error': 'pass &user=<email> (or &user=all)'}, 400
-    execute = (request.args.get('execute') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
-    include_past = (request.args.get('include_past') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
-    # Two DIFFERENT scopes, easy to confuse:
-    #   include_past      -> widen to rows whose STORED date is already past.
-    #   include_now_past  -> act on rows whose TITLE date is already past, which
-    #                        means the write REMOVES the item from the digest.
-    include_now_past = (
-        request.args.get('include_now_past') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
-
-    from claude_parser import _title_date_contradiction
-    import sqlite3 as _sq
-    from datetime import date as _date, timedelta as _timedelta
-
-    db = Database()
-    # UTC 'today' minus a day, so a user whose local date is still yesterday
-    # never has a genuinely-upcoming row scoped out.
-    today_floor = (_date.today() - _timedelta(days=1)).isoformat()
-
-    if email == 'all':
-        try:
-            with db._connection() as conn:
-                conn.row_factory = _sq.Row
-                c = conn.cursor()
-                c.execute("SELECT id, email FROM users WHERE email IS NOT NULL")
-                target_users = [dict(r) for r in c.fetchall()]
-        except Exception as e:                          # noqa: BLE001
-            return {'error': f'user list failed: {e}'}, 500
-    else:
-        user = db.get_user_by_email(email)
-        if not user:
-            return {'error': f'no user for {email}'}, 404
-        target_users = [{'id': user.get('id') or user.get('user_id'),
-                         'email': email}]
-
-    def _scan_user(user_row):
-        """Bucket every contradicting row for ONE account. Read-only."""
-        uid = user_row.get('id')
-        uemail = user_row.get('email')
-        buckets = {'skipped_dismissed': 0, 'skipped_hidden': 0,
-                   'skipped_title_date_before_creation': 0,
-                   'skipped_stored_date_past': 0}
-        cands = []
-        now_past = []
-        rows = []
-        try:
-            with db._connection() as conn:
-                conn.row_factory = _sq.Row
-                cur = conn.cursor()
-                cur.execute(
-                    """SELECT event_id AS sid, title AS text, start_time AS dt,
-                              end_time, source_email_id, created_at,
-                              hidden_at, dismissed_at
-                         FROM pending_events
-                        WHERE user_id = ? AND start_time LIKE '____-__-__%'""",
-                    (uid,))
-                rows += [('event', dict(r)) for r in cur.fetchall()]
-                cur.execute(
-                    """SELECT item_id AS sid, task AS text, deadline AS dt,
-                              NULL AS end_time, source_email_id, created_at,
-                              hidden_at, dismissed_at
-                         FROM action_items
-                        WHERE user_id = ? AND deadline LIKE '____-__-__%'""",
-                    (uid,))
-                rows += [('action', dict(r)) for r in cur.fetchall()]
-        except Exception as e:                          # noqa: BLE001
-            return {'user': uemail, 'error': f'query failed: {e}',
-                    'correctable': 0, 'candidates': [], 'skipped': buckets}
-
-        for kind, r in rows:
-            stored = (r.get('dt') or '')
-            stored_date = stored[:10]
-            text = r.get('text') or ''
-            try:
-                fixed, cue = _title_date_contradiction(text, stored_date)
-            except Exception:                           # noqa: BLE001 fail-open
-                fixed, cue = (None, '')
-            if not fixed:
-                continue
-            # Bucket order matters: the unverifiable class is sized before the
-            # future/past scoping so its count is the same either way.
-            if r.get('dismissed_at'):
-                buckets['skipped_dismissed'] += 1
-                continue
-            if r.get('hidden_at'):
-                buckets['skipped_hidden'] += 1
-                continue
-            created = (r.get('created_at') or '')[:10]
-            if created and fixed < created:
-                buckets['skipped_title_date_before_creation'] += 1
-                continue
-            past = stored_date < today_floor
-            if past and not include_past:
-                buckets['skipped_stored_date_past'] += 1
-                continue
-            row = {
-                'stored_date_in_past': past,
-                'user': uemail,
-                'user_id': uid,
-                'kind': kind,
-                'row_id': r.get('sid'),
-                'stored_date': stored_date,
-                'title_date': fixed,
-                'cue': cue,
-                'title': text,
-                'source_email_id': r.get('source_email_id'),
-                'created_at': r.get('created_at'),
-                'stored_raw': stored,
-                'end_raw': r.get('end_time'),
-            }
-            # The title's date has ALREADY PASSED. Writing it removes the item
-            # from the digest, which is an expiry decision wearing a
-            # date-correction's clothes: the honest reading is that the item is
-            # STALE, not misdated. Held in its own bucket, shown in full, and
-            # acted on ONLY with the explicit &include_now_past=1. Deliberately
-            # NOT in the shared detector: at parse time a just-arrived email
-            # naming a past date IS stale news and dropping out is the intended
-            # behaviour (see claude_parser._text_date_authority_enabled). What is
-            # different here is retro-expiring a row a customer has been reading
-            # for weeks, with no Hidden-footer entry to recover it from.
-            if fixed < today_floor:
-                row['title_date_already_past'] = True
-                (cands if include_now_past else now_past).append(row)
-            else:
-                cands.append(row)
-        return {'user': uemail, 'correctable': len(cands),
-                'candidates': cands, 'skipped': buckets,
-                'correctable_but_now_past': len(now_past),
-                'now_past_candidates': now_past}
-
-    per_user = []
-    all_cands = []
-    all_now_past = []
-    agg_skipped = {'skipped_dismissed': 0, 'skipped_hidden': 0,
-                   'skipped_title_date_before_creation': 0,
-                   'skipped_stored_date_past': 0}
-    for ur in target_users:
-        try:
-            r = _scan_user(ur)
-        except Exception as e:                          # noqa: BLE001 fail-open
-            r = {'user': ur.get('email'), 'error': str(e),
-                 'correctable': 0, 'candidates': [], 'skipped': {}}
-        for kk, vv in (r.get('skipped') or {}).items():
-            agg_skipped[kk] = agg_skipped.get(kk, 0) + vv
-        all_cands += r.get('candidates') or []
-        all_now_past += r.get('now_past_candidates') or []
-        if (email != 'all' or r.get('correctable')
-                or r.get('correctable_but_now_past') or r.get('error')):
-            per_user.append({'user': r.get('user'),
-                             'correctable': r.get('correctable', 0),
-                             'correctable_but_now_past':
-                                 r.get('correctable_but_now_past', 0),
-                             'skipped': r.get('skipped') or {},
-                             **({'error': r['error']} if r.get('error') else {})})
-
-    def _public(c):
-        return {k: v for k, v in c.items()
-                if k not in ('stored_raw', 'end_raw', 'user_id')}
-
-    resp = {
-        'scope': email,
-        'execute': execute,
-        'dry_run': not execute,
-        'include_past': include_past,
-        'include_now_past': include_now_past,
-        'detector': 'claude_parser._title_date_contradiction',
-        'abstains_on': ['month-name ranges ("July 6-10")',
-                        'ranges written as two full dates ("June 29th, 2026 - '
-                        'August 20th, 2026", "08/31/2026-09/04/2026")',
-                        'bare hyphenated number pairs ("Ages 6-13")',
-                        'terminal / resume dates ("closed through Jan 3", '
-                        '"resumes Jan 4", "ends Aug 20")',
-                        'superseded dates ("transferred from June 19")',
-                        'weekdays and relative phrases'],
-        'users_scanned': len(target_users),
-        'correctable': len(all_cands),
-        'correctable_but_now_past': len(all_now_past),
-        'now_past_note': ('these rows have a title date that has ALREADY PASSED, '
-                          'so writing it would remove the item from the digest. '
-                          'That is an expiry decision, not a date correction, so '
-                          'it needs &include_now_past=1 to act on. The honest '
-                          'reading of these rows is STALE, not misdated.'),
-        'now_past_candidates': [_public(c) for c in all_now_past],
-        'skipped': agg_skipped,
-        'skipped_note': ('skipped_title_date_before_creation is the separate '
-                         'unverifiable class (evening handoff §6) and is NEVER '
-                         'corrected here; it is reported so it can be sized'),
-        'max_rows': _TITLE_DATE_CORRECT_MAX_ROWS,
-        'per_user': per_user,
-    }
-
-    # Runaway guard. Refuse to write, and refuse to hand back a full list that
-    # nobody could eyeball; report the count plus a bounded preview.
-    if len(all_cands) > _TITLE_DATE_CORRECT_MAX_ROWS:
-        resp['refused'] = True
-        resp['reason'] = (f'{len(all_cands)} correctable rows exceeds the '
-                          f'{_TITLE_DATE_CORRECT_MAX_ROWS}-row guard; nothing '
-                          f'was written. Narrow with &user=<email> or review '
-                          f'the detector before re-running.')
-        resp['applied'] = 0
-        resp['preview'] = [_public(c) for c in all_cands[:20]]
-        return jsonify(resp), 400
-
-    resp['candidates'] = [_public(c) for c in all_cands]
-
-    if not execute:
-        resp['applied'] = 0
-        return jsonify(resp), 200
-
-    from datetime import datetime as _dt, timezone as _tzone
-    run_started = _dt.now(_tzone.utc).strftime('%Y-%m-%d %H:%M:%S')
-    applied = 0
-    for c in all_cands:
-        new_dt = _title_date_shift_stored(c['stored_raw'], c['title_date'])
-        if not new_dt:
-            c['applied'] = False
-            c['error'] = 'stored value has no ISO date to replace'
-            continue
-        new_end = _title_date_shift_end(
-            c.get('end_raw'), c['stored_date'], c['title_date'])
-        try:
-            with db._connection() as conn:
-                cur = conn.cursor()
-                if c['kind'] == 'event':
-                    if new_end:
-                        cur.execute(
-                            "UPDATE pending_events SET start_time = ?, "
-                            "end_time = ? WHERE user_id = ? AND event_id = ?",
-                            (new_dt, new_end, c['user_id'], c['row_id']))
-                    else:
-                        cur.execute(
-                            "UPDATE pending_events SET start_time = ? "
-                            "WHERE user_id = ? AND event_id = ?",
-                            (new_dt, c['user_id'], c['row_id']))
-                else:
-                    cur.execute(
-                        "UPDATE action_items SET deadline = ? "
-                        "WHERE user_id = ? AND item_id = ?",
-                        (new_dt, c['user_id'], c['row_id']))
-                ok = cur.rowcount > 0
-                conn.commit()
-            c['applied'] = bool(ok)
-            if ok:
-                applied += 1
-                # from_value is the EXACT previous column value: this row IS
-                # the undo. Logged per mutation, append-only, audit only.
-                db.log_editor_action(
-                    user_id=c['user_id'], user_email=c['user'],
-                    item_kind=c['kind'], item_id=str(c['row_id']),
-                    action='title_date_correct',
-                    from_value=c['stored_raw'], to_value=new_dt,
-                    reason_class=f"title_{c['cue']}")
-                db.log_quality_event(
-                    user_id=c['user_id'], user_email=c['user'],
-                    kind='auto_fixed', detail='title_date_correct')
-                print(f"[title-date-correct] {c['user']} {c['kind']}="
-                      f"{c['row_id']} {c['stored_date']} -> {c['title_date']} "
-                      f"({c['cue']}) {(c['title'] or '')[:60]!r}")
-        except Exception as e:                          # noqa: BLE001 fail-open
-            c['applied'] = False
-            c['error'] = str(e)[:200]
-
-    resp['candidates'] = [_public(c) for c in all_cands]
-    resp['applied'] = applied
-    resp['run_started_utc'] = run_started
-    resp['undo'] = {
-        'audit_table': "editor_actions WHERE action = 'title_date_correct'",
-        'events': (
-            "UPDATE pending_events SET start_time = ("
-            "SELECT from_value FROM editor_actions e WHERE "
-            "e.action='title_date_correct' AND e.item_kind='event' AND "
-            "e.item_id = pending_events.event_id ORDER BY e.id DESC LIMIT 1) "
-            "WHERE event_id IN (SELECT item_id FROM editor_actions WHERE "
-            f"action='title_date_correct' AND item_kind='event' AND "
-            f"created_at >= '{run_started}');"),
-        'actions': (
-            "UPDATE action_items SET deadline = ("
-            "SELECT from_value FROM editor_actions e WHERE "
-            "e.action='title_date_correct' AND e.item_kind='action' AND "
-            "e.item_id = action_items.item_id ORDER BY e.id DESC LIMIT 1) "
-            "WHERE item_id IN (SELECT item_id FROM editor_actions WHERE "
-            f"action='title_date_correct' AND item_kind='action' AND "
-            f"created_at >= '{run_started}');"),
-        'note': ('end_time is NOT restored by the events statement above; it '
-                 'was shifted by the same day-delta, so re-shift it back by '
-                 'that delta if a corrected event had an end_time.'),
-    }
-    return jsonify(resp), 200
 
 
 # Per-call row budget for /admin/repair-availability-deadlines. Each row does a
 # live Gmail fetch inside one gunicorn worker, so an unbounded fleet call can
 # run past Render's request timeout. This is a manual one-time repair, not a
 # recurring job, so a hard cap + explicit override beats real pagination.
-_REPAIR_AVAIL_DEFAULT_CAP = 200
-_REPAIR_AVAIL_HARD_CAP = 500
 
 
-def _repair_avail_frames(deadline_iso, source_text, max_frames=3):
-    """Text frames around each rendering of deadline_iso in source_text, using
-    the SAME clause-scoped window claude_parser._deadline_is_availability_only
-    uses internally, so a human can eyeball the verdict. DISPLAY ONLY -- never
-    consulted for the verdict itself, which comes exclusively from the
-    imported comparator. Fail-open to an empty list."""
-    from claude_parser import _avail_norm, _clause_window, _date_render_patterns
-    frames = []
-    try:
-        d = datetime.strptime((deadline_iso or '')[:10], '%Y-%m-%d')
-    except (TypeError, ValueError):
-        return frames
-    try:
-        t = _avail_norm(source_text)
-        if not t:
-            return frames
-        seen = set()
-        for p in _date_render_patterns(d):
-            for m in re.finditer(p, t):
-                lo, hi = _clause_window(t, m.start(), m.end())
-                frame = t[lo:hi].strip()
-                if frame and frame not in seen:
-                    seen.add(frame)
-                    frames.append(frame)
-                if len(frames) >= max_frames:
-                    return frames
-    except Exception:                                    # noqa: BLE001 display-only
-        return frames
-    return frames
 
 
-def _repair_avail_abstain_reason(deadline_iso, source_text):
-    """Best-effort, DISPLAY-ONLY annotation of why the comparator abstained
-    (kept the deadline). Never used to decide anything -- purely so the dry-run
-    JSON is readable without re-deriving the comparator's internal reasoning by
-    hand. Fail-open to ''."""
-    from claude_parser import (_avail_norm, _clause_window, _date_render_patterns,
-                               _OBLIGATION_FRAME_RE, _ANY_DATE_RE)
-    try:
-        d = datetime.strptime((deadline_iso or '')[:10], '%Y-%m-%d')
-    except (TypeError, ValueError):
-        return ''
-    try:
-        t = _avail_norm(source_text)
-        if not t:
-            return 'source text empty after normalization'
-        dspans = [(m.start(), m.end()) for p in _date_render_patterns(d)
-                  for m in re.finditer(p, t)]
-        if not dspans:
-            return 'deadline date does not appear literally in the source text'
-        for s, e in dspans:
-            lo, hi = _clause_window(t, s, e)
-            w = t[lo:hi]
-            if _OBLIGATION_FRAME_RE.search(w):
-                return 'obligation language found near the date'
-            for m in _ANY_DATE_RE.finditer(t, lo, hi):
-                if not any(m.start() < de and ds < m.end() for ds, de in dspans):
-                    return 'a different date sits in the same clause (ambiguous)'
-        return 'no availability-only frame matched every occurrence'
-    except Exception:                                    # noqa: BLE001 display-only
-        return ''
 
 
-@app.route('/admin/repair-availability-deadlines')
-def admin_repair_availability_deadlines():
-    """REPAIR TOOL: null a STORED action_items.deadline that is actually an
-    availability/opening date, not a real deadline -- the class documented in
-    docs/handoffs/AVAILABILITY_DATE_AS_DEADLINE_2026-07-30.md.
 
-    Anchor: a customer (Lauren Freeman) was texted "Due tomorrow: Complete the
-    PUSD Annual Update..." when the source email said the portal was merely
-    "available ... starting July 31st at 9:00 AM" -- no deadline stated
-    anywhere. AVAILABILITY_DATE_SEMANTICS (prompt rule 2n + the parse-time
-    backstop apply_availability_deadline_guard) now protects NEW mail. This
-    endpoint is the one-time backfill for the ~28 rows across ~13 users that
-    were already wrong before the fix shipped -- stale bad data sitting in the
-    DB, not a pipeline defect anymore.
 
-    Reuses claude_parser._deadline_is_availability_only -- the EXACT comparator
-    the parse-time backstop uses -- so this tool and the parser can never
-    disagree about what counts as availability-only. No second implementation
-    of the judgment call; only its clause-scoped helpers are re-imported here,
-    and only to build a human-readable text frame / abstain reason for the
-    dry-run JSON, never to re-decide anything.
-
-    Scope: each target user's OPEN action_items (dismissed_at IS NULL, not
-    done) with a non-null deadline. For each row:
-      1. source_email_id missing, or the live Gmail fetch fails/errors ->
-         verdict 'source_unfetchable'. Skipped, listed separately, never
-         silently dropped.
-      2. task text already carries the availability note (case-insensitive
-         'available' substring -- the exact marker the parse-time guard
-         writes) -> verdict 'already_availability_tagged'. Skipped; this row
-         was already fixed by a prior run of this tool, or by hand.
-      3. Otherwise run the comparator against subject+body vs. the stored
-         deadline:
-           - True  -> verdict 'availability_only' (would null on execute).
-           - False -> verdict 'has_obligation_language' (left alone). The
-             `abstain_reason` field is a best-effort, DISPLAY-ONLY annotation
-             of why -- it never affects the verdict.
-
-    On dry (default-safe path): full JSON, zero writes. Every candidate row
-    carries item_id, task, deadline, verdict, matched text frame(s) around the
-    date, and (for the 'has_obligation_language' bucket) the abstain reason,
-    so a human can eyeball every null before trusting it.
-
-    On execute: for 'availability_only' verdicts ONLY --
-      - db.demote_action_dateless(user_id, item_id) -- the SAME reversible
-        stash+null machinery the critic sweep's DEMOTE already uses
-        (action_items.demoted_deadline). db.restore_action_date is its
-        existing, already-tested undo; this tool does not reimplement either
-        half, so the pair stays symmetric no matter which caller wrote the
-        stash.
-      - The availability note is appended to task text in EXACTLY the format
-        apply_availability_deadline_guard uses at parse time: "{task}
-        ({available starting Month D, lowercased first letter})" -- guarded
-        by the same 'available' substring check so a re-run never double-
-        appends.
-      - Every applied row writes an editor_actions row (action=
-        'availability_deadline_repair', from_value=the original deadline,
-        reason_class='availability_date_repair_tool' -- the origin stamp that
-        distinguishes a REPAIR-TOOL null from the parse-time guard's console-
-        only log, since the parse-time path writes no editor_actions row at
-        all) and a digest_quality_events row (kind='auto_fixed', detail=
-        'availability_deadline_repair'). This is the undo: replay
-        db.restore_action_date(user_id, item_id) per logged row_id.
-      - restore_action_date does NOT revert the appended task-text note (same
-        documented limitation as title-date-correct's end_time note) -- if you
-        restore a wrongly-nulled row, also strip the parenthetical by hand.
-
-    Runaway guard: caps how many candidate rows get a live Gmail fetch in one
-    call (Render single-worker request timeout). Default cap 200, override
-    with &cap=N; N > 500 refuses unless &allow_large_cap=1 is also passed.
-    Rows beyond the cap are not examined at all and are reported as
-    'not_processed_due_to_cap' -- re-run narrower (&user=<email>) or raise the
-    cap explicitly.
-
-    Fail-soft: one user's credential/Gmail failure marks that user's
-    candidate rows 'source_unfetchable' and the batch continues; one row's
-    write failure is recorded on that row and the batch continues.
-
-    Usage:
-      /admin/repair-availability-deadlines?key=...&user=<email>&dry=1
-      /admin/repair-availability-deadlines?key=...&all_users=1&dry=1
-      /admin/repair-availability-deadlines?key=...&user=<email>&execute=1
-      /admin/repair-availability-deadlines?key=...&all_users=1&cap=50&execute=1
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    email = (request.args.get('user') or '').strip().lower()
-    all_users = (request.args.get('all_users') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
-    if not email and not all_users:
-        return {'error': 'pass &user=<email> or &all_users=1'}, 400
-    if email and all_users:
-        return {'error': 'pass either &user=<email> or &all_users=1, not both'}, 400
-
-    dry = (request.args.get('dry') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
-    execute = (request.args.get('execute') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
-    if not dry and not execute:
-        return {'error': 'must pass &dry=1 (preview, no writes) or '
-                          '&execute=1 (apply) -- refuses to run with neither'}, 400
-    if dry and execute:
-        # Safe side wins: treat as dry, note the conflict rather than guess.
-        execute = False
-
-    try:
-        cap = int(request.args.get('cap', _REPAIR_AVAIL_DEFAULT_CAP))
-    except (TypeError, ValueError):
-        cap = _REPAIR_AVAIL_DEFAULT_CAP
-    allow_large_cap = (request.args.get('allow_large_cap') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
-    if cap > _REPAIR_AVAIL_HARD_CAP and not allow_large_cap:
-        return {'error': f'cap={cap} exceeds the {_REPAIR_AVAIL_HARD_CAP}-row '
-                          f'hard limit for a single call; pass &allow_large_cap=1 '
-                          f'to override. This is a manual one-time repair, not a '
-                          f'recurring job -- narrow with &user=<email> instead if '
-                          f'you can.'}, 400
-    cap = max(1, cap)
-
-    from claude_parser import _deadline_is_availability_only
-    import sqlite3 as _sq
-
-    db = Database()
-
-    if all_users:
-        try:
-            with db._connection() as conn:
-                conn.row_factory = _sq.Row
-                target_users = [dict(r) for r in conn.execute(
-                    "SELECT id, email FROM users WHERE email IS NOT NULL "
-                    "ORDER BY id").fetchall()]
-        except Exception as e:                           # noqa: BLE001
-            return {'error': f'user list failed: {e}'}, 500
-    else:
-        user = db.get_user_by_email(email)
-        if not user:
-            return {'error': f'no user for {email}'}, 404
-        target_users = [{'id': user.get('id') or user.get('user_id'),
-                         'email': email}]
-
-    def _open_action_rows(uid):
-        with db._connection() as conn:
-            conn.row_factory = _sq.Row
-            rows = conn.execute(
-                """SELECT item_id, task, deadline, source_email_id,
-                          source_subject, hidden_at, hidden_reason
-                     FROM action_items
-                    WHERE user_id = ?
-                      AND dismissed_at IS NULL
-                      AND (done IS NULL OR done = 0)
-                      AND deadline IS NOT NULL AND TRIM(deadline) != ''
-                    ORDER BY item_id""",
-                (uid,)).fetchall()
-        return [dict(r) for r in rows]
-
-    all_rows = []            # every eligible row, tagged with its user
-    for ur in target_users:
-        try:
-            for r in _open_action_rows(ur['id']):
-                r['user_id'] = ur['id']
-                r['user_email'] = ur['email']
-                all_rows.append(r)
-        except Exception as e:                           # noqa: BLE001 fail-soft
-            print(f"[repair-availability] row query failed for "
-                  f"{ur.get('email')}: {e}")
-
-    total_eligible = len(all_rows)
-    truncated = total_eligible > cap
-    to_process = all_rows[:cap]
-    not_processed_due_to_cap = total_eligible - len(to_process)
-
-    availability_only = []
-    has_obligation_language = []
-    already_tagged = []
-    unfetchable = []
-
-    # One Gmail client per user, built once, fail-soft: a broken credential
-    # marks that user's whole slice unfetchable and moves on.
-    gmail_clients = {}
-    gmail_errors = {}
-
-    from auth import get_user_credentials
-    from main import _build_gmail_client_from_creds
-
-    def _gmail_for(uid, uemail):
-        if uid in gmail_clients:
-            return gmail_clients[uid]
-        if uid in gmail_errors:
-            return None
-        try:
-            creds = get_user_credentials(uid)
-            if not creds:
-                raise RuntimeError('no OAuth credentials on file')
-            gc = _build_gmail_client_from_creds(creds)
-            gmail_clients[uid] = gc
-            return gc
-        except Exception as e:                           # noqa: BLE001 fail-soft
-            gmail_errors[uid] = str(e)[:200]
-            print(f"[repair-availability] Gmail client failed for "
-                  f"{uemail}: {e}")
-            return None
-
-    for r in to_process:
-        item_id = r['item_id']
-        task = r.get('task') or ''
-        deadline = r.get('deadline') or ''
-        uid, uemail = r['user_id'], r['user_email']
-        base = {
-            'user': uemail,
-            'user_id': uid,
-            'item_id': item_id,
-            'task': task,
-            'deadline': deadline,
-            'source_email_id': r.get('source_email_id'),
-            'hidden_at': r.get('hidden_at'),
-            'hidden_reason': r.get('hidden_reason'),
-        }
-
-        if 'available' in task.lower():
-            base['verdict'] = 'already_availability_tagged'
-            already_tagged.append(base)
-            continue
-
-        gmail_id = (r.get('source_email_id') or '').strip()
-        if not gmail_id:
-            base['verdict'] = 'source_unfetchable'
-            base['error'] = 'no source_email_id stored on this row'
-            unfetchable.append(base)
-            continue
-
-        gc = _gmail_for(uid, uemail)
-        if gc is None:
-            base['verdict'] = 'source_unfetchable'
-            base['error'] = (f'Gmail client unavailable for {uemail}: '
-                             f'{gmail_errors.get(uid, "unknown error")}')
-            unfetchable.append(base)
-            continue
-
-        try:
-            detail = gc._get_email_details(gmail_id)
-        except Exception as e:                           # noqa: BLE001 fail-soft
-            detail = None
-            fetch_err = str(e)[:200]
-        else:
-            fetch_err = None
-
-        if not detail:
-            base['verdict'] = 'source_unfetchable'
-            base['error'] = fetch_err or 'message not found / fetch returned nothing'
-            unfetchable.append(base)
-            continue
-
-        subject = detail.get('subject') or ''
-        body = detail.get('body') or detail.get('snippet') or ''
-        source_text = f"{subject}\n{body}"
-
-        try:
-            only_avail, note = _deadline_is_availability_only(deadline, source_text)
-        except Exception as e:                           # noqa: BLE001 fail-open
-            base['verdict'] = 'has_obligation_language'
-            base['abstain_reason'] = f'comparator error, left alone: {e}'
-            has_obligation_language.append(base)
-            continue
-
-        base['subject'] = subject
-        base['frames'] = _repair_avail_frames(deadline, source_text)
-
-        if only_avail:
-            base['verdict'] = 'availability_only'
-            base['availability_note'] = note
-            availability_only.append(base)
-        else:
-            base['verdict'] = 'has_obligation_language'
-            base['abstain_reason'] = _repair_avail_abstain_reason(
-                deadline, source_text)
-            has_obligation_language.append(base)
-
-    resp = {
-        'scope': 'all' if all_users else email,
-        'dry_run': not execute,
-        'execute': execute,
-        'comparator': 'claude_parser._deadline_is_availability_only',
-        'cap': cap,
-        'users_scanned': len(target_users),
-        'total_eligible_rows': total_eligible,
-        'rows_examined': len(to_process),
-        'truncated': truncated,
-        'not_processed_due_to_cap': not_processed_due_to_cap,
-        'counts': {
-            'availability_only': len(availability_only),
-            'has_obligation_language': len(has_obligation_language),
-            'already_availability_tagged': len(already_tagged),
-            'source_unfetchable': len(unfetchable),
-        },
-        'availability_only': availability_only,
-        'has_obligation_language': has_obligation_language,
-        'already_availability_tagged': already_tagged,
-        'source_unfetchable': unfetchable,
-    }
-    if truncated:
-        resp['truncated_note'] = (
-            f'{not_processed_due_to_cap} eligible row(s) were NOT examined '
-            f'because they exceeded &cap={cap}. Narrow with &user=<email> or '
-            f're-run with a higher &cap (and &allow_large_cap=1 if >'
-            f'{_REPAIR_AVAIL_HARD_CAP}).')
-
-    if not execute:
-        resp['applied'] = 0
-        return jsonify(resp), 200
-
-    run_started = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    applied = 0
-    for row in availability_only:
-        uid, item_id = row['user_id'], row['item_id']
-        original_deadline = row['deadline']
-        try:
-            ok = db.demote_action_dateless(uid, item_id)
-        except Exception as e:                           # noqa: BLE001 fail-soft
-            row['applied'] = False
-            row['error'] = str(e)[:200]
-            continue
-        if not ok:
-            row['applied'] = False
-            row['error'] = ('demote_action_dateless refused this row -- it may '
-                            'have been dismissed or user-unhidden since the '
-                            'dry-run scan')
-            continue
-
-        task = row['task']
-        note = row.get('availability_note') or ''
-        new_task = task
-        if note and 'available' not in task.lower():
-            note_lc = note[0].lower() + note[1:] if note else ''
-            new_task = f'{task} ({note_lc})'
-        if new_task != task:
-            try:
-                with db._connection() as conn:
-                    conn.execute(
-                        "UPDATE action_items SET task = ? "
-                        "WHERE item_id = ? AND user_id = ?",
-                        (new_task, item_id, uid))
-                    conn.commit()
-            except Exception as e:                       # noqa: BLE001 fail-soft
-                row['task_update_error'] = str(e)[:200]
-
-        applied += 1
-        row['applied'] = True
-        row['new_task'] = new_task
-        row['new_deadline'] = None
-        db.log_editor_action(
-            user_id=uid, user_email=row['user'], item_kind='action',
-            item_id=str(item_id), action='availability_deadline_repair',
-            from_value=original_deadline, to_value=None,
-            reason_class='availability_date_repair_tool')
-        db.log_quality_event(
-            user_id=uid, user_email=row['user'], kind='auto_fixed',
-            detail='availability_deadline_repair')
-        print(f"[repair-availability] {row['user']} action={item_id} "
-              f"deadline {original_deadline} nulled (availability-only): "
-              f"{task[:70]!r}")
-
-    resp['applied'] = applied
-    resp['run_started_utc'] = run_started
-    resp['undo'] = {
-        'method': 'db.restore_action_date(user_id, item_id) per applied row_id '
-                  '(reads editor_actions for the exact original deadline); this '
-                  'is the SAME undo the critic sweep DEMOTE already uses.',
-        'audit_table': "editor_actions WHERE action = "
-                       "'availability_deadline_repair'",
-        'note': ('restore_action_date puts the deadline back but does NOT '
-                 'strip the appended "(available starting ...)" note from '
-                 'task text -- remove that by hand if you restore a row.'),
-    }
-    return jsonify(resp), 200
-
-
-# The EXACT parenthetical apply_availability_deadline_guard appends to task
-# text: f'{task} ({note[0].lower()}{note[1:]})' where note is
-# f'Available starting {Month} {D}'. Display-only classification of WHICH
-# branch of the guard produced a candidate row; it never gates the repair.
-_AVAIL_NOTE_APPENDED_RE = re.compile(
-    r'\(available starting [A-Za-z]+ \d{1,2}\)\s*$', re.IGNORECASE)
-
-_REPAIR_ACTIONABLE_DEFAULT_LIMIT = 200
-_REPAIR_ACTIONABLE_HARD_LIMIT = 500
-
-
-@app.route('/admin/repair-availability-actionable')
-def admin_repair_availability_actionable():
-    """REPAIR TOOL (2026-08-02): recover the action items the pre-fix
-    apply_availability_deadline_guard SILENTLY DELETED, by setting
-    parent_actionable = 1 on exactly that population.
-
-    THE BUG (code fix already merged, main 499a631): that guard nulled an
-    action's deadline without forcing parent_actionable = 1. A DATED action
-    renders in the digest's dated sections whatever its parent_actionable
-    value; an UNDATED one renders only if todo_promotion.on_your_list_member
-    passes it, and that requires parent_actionable == '1'. So the rows it
-    touched with parent_actionable NULL stopped rendering entirely -- not
-    dismissed, not hidden, not in the recoverable Hidden footer, not in any
-    count. The merged fix protects NEW mail. This is the backfill for the rows
-    already broken.
-
-    THE POPULATION (deterministic, no AI -- this is a predicate, not a
-    judgment call). Open, undated, never-classified action items whose task
-    text carries the availability marker:
-        deadline empty
-        AND parent_actionable IS NULL   (nobody ever decided -- NOT a
-                                         deliberate 0)
-        AND dismissed_at IS NULL AND not done AND hidden_at IS NULL
-        AND lower(task) LIKE '%available%'
-
-    WHY '%available%' AND NOT THE TIGHTER MARKER. The guard's own append is
-    the parenthetical '(available starting July 31)' -- matched here by
-    _AVAIL_NOTE_APPENDED_RE -- which looks like the precise identifier. It is
-    not sufficient, because the guard appends that note only
-    `if 'available' not in task.lower()`. A task that ALREADY said "available"
-    (e.g. "Wait for Katie to send available dates") had its deadline stripped
-    and got NO note, so an anchored-parenthetical predicate would miss exactly
-    the branch where the guard left no fingerprint. The two markers are
-    therefore nested, not complementary, and '%available%' is the tightest
-    predicate that covers both branches. Each row is reported with which
-    marker matched (`marker`), so the split is auditable from the response
-    without changing what gets repaired.
-
-    DELIBERATELY NOT WIDENED to the fleet's other undated parent_actionable
-    IS NULL rows. That is a different, mostly-junk population and stamping it
-    is a separate founder decision. Do NOT reach for
-    /admin/todo/classify-undated as the repair either: its write is
-    `WHERE parent_actionable IS NULL`, so a 0 it writes is permanent and
-    nothing re-examines it -- and on a dry run it marked members of THIS
-    population DROP.
-
-    GUARDS ARE RE-CHECKED AT WRITE TIME inside
-    db.repair_availability_actionable's own UPDATE ... WHERE, not just by this
-    route's SELECT, so a concurrent dismiss / done / hide / classification
-    wins the race. A row refused by the write guard is reported as
-    `refused_by_write_guard`, never silently counted as repaired.
-
-    IDEMPOTENT: a repaired row's parent_actionable is no longer NULL, so it
-    cannot match the selector again. A second run reports 0 candidates.
-
-    NO FLAG, same reasoning the reviewer accepted for the merged code fix:
-    this can only make a row RENDER, never remove one, and it repairs our own
-    bug. Nothing is deleted and nothing is hidden.
-
-    SYNCHRONOUS, and bounded so that is safe on the single gunicorn worker:
-    one bounded SELECT over action_items (no join fan-out, no Gmail fetch, no
-    model call, no network of any kind) plus at most &limit single-row
-    UPDATEs. &limit defaults to 200 and is hard-capped at 500; the real
-    population is 11. That is milliseconds of work, unlike
-    /admin/unhide-judge-participant which threads because it does ~1,700 rows
-    of regex replay.
-
-    Usage:
-      /admin/repair-availability-actionable?key=...              -> DRY RUN
-      /admin/repair-availability-actionable?key=...&execute=1    -> apply
-      &user=<email>   -> scope to one user (omit = all users)
-      &limit=N        -> cap rows examined (default 200, max 500)
-
-    Every applied row writes an editor_actions row (action=
-    'availability_actionable_repair', from_value=NULL, to_value='1',
-    reason_class='availability_actionable_repair_tool') and a
-    digest_quality_events row (kind='auto_fixed'). UNDO, if one is ever
-    wanted: UPDATE action_items SET parent_actionable = NULL WHERE item_id IN
-    (SELECT item_id FROM editor_actions WHERE action =
-    'availability_actionable_repair').
-
-    Fail-closed on a missing/wrong ADMIN_KEY. Fail-soft per row.
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    execute = (request.args.get('execute') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
-    email = (request.args.get('user') or request.args.get('email')
-             or '').strip().lower()
-    try:
-        limit = int(request.args.get('limit')
-                    or _REPAIR_ACTIONABLE_DEFAULT_LIMIT)
-    except (TypeError, ValueError):
-        limit = _REPAIR_ACTIONABLE_DEFAULT_LIMIT
-    limit = max(1, min(limit, _REPAIR_ACTIONABLE_HARD_LIMIT))
-
-    import sqlite3 as _sq
-    db = Database()
-
-    scope_uid = None
-    if email:
-        u = db.get_user_by_email(email)
-        if not u:
-            return {'error': f'no user for {email}'}, 404
-        scope_uid = u.get('id') or u.get('user_id')
-
-    # ONE selector, used by both the dry run and the execute path (they are the
-    # same request), so a preview can never measure a different set than the
-    # write touches. Fetch limit+1 purely to detect truncation.
-    sql = ("SELECT a.item_id, a.user_id, a.task, a.child_name, "
-           "       a.source_subject, a.source_email_id, a.created_at, "
-           "       u.email AS user_email "
-           "  FROM action_items a "
-           "  LEFT JOIN users u ON u.id = a.user_id "
-           " WHERE (a.deadline IS NULL OR TRIM(a.deadline) = '') "
-           "   AND a.parent_actionable IS NULL "
-           "   AND a.dismissed_at IS NULL "
-           "   AND (a.done IS NULL OR a.done = 0) "
-           "   AND a.hidden_at IS NULL "
-           "   AND LOWER(a.task) LIKE '%available%' ")
-    params = []
-    if scope_uid:
-        sql += "   AND a.user_id = ? "
-        params.append(scope_uid)
-    sql += " ORDER BY a.item_id LIMIT ?"
-    params.append(limit + 1)
-
-    try:
-        with db._connection() as conn:
-            conn.row_factory = _sq.Row
-            candidates = [dict(r) for r in conn.execute(sql, params).fetchall()]
-    except Exception as e:                               # noqa: BLE001
-        return {'error': f'candidate query failed: {e}'}, 500
-
-    truncated = len(candidates) > limit
-    candidates = candidates[:limit]
-
-    rows = []
-    repaired = 0
-    refused = 0
-    errored = 0
-    by_marker = {'availability_note_appended': 0, 'available_word_only': 0}
-    for c in candidates:
-        task = c.get('task') or ''
-        marker = ('availability_note_appended'
-                  if _AVAIL_NOTE_APPENDED_RE.search(task)
-                  else 'available_word_only')
-        by_marker[marker] += 1
-        entry = {
-            'item_id': c.get('item_id'),
-            'user_id': c.get('user_id'),
-            'user': c.get('user_email'),
-            'task': task,
-            'kid': c.get('child_name'),
-            'subject': c.get('source_subject'),
-            'created_at': str(c.get('created_at') or ''),
-            'marker': marker,
-            'why': ('undated + parent_actionable IS NULL + availability marker '
-                    '-> on_your_list_member rejects it, so it renders nowhere'),
-            'before': {'parent_actionable': None},
-        }
-        if not execute:
-            entry['will_repair'] = True
-            rows.append(entry)
-            continue
-        try:
-            ok = db.repair_availability_actionable(c.get('user_id'),
-                                                   c.get('item_id'))
-        except Exception as e:                           # noqa: BLE001 fail-soft
-            entry['repaired'] = False
-            entry['error'] = str(e)[:200]
-            errored += 1
-            rows.append(entry)
-            continue
-        if not ok:
-            entry['repaired'] = False
-            entry['refused_by_write_guard'] = True
-            entry['note'] = ('the row changed between the scan and the write '
-                             '(dismissed / done / hidden / classified / '
-                             're-dated) -- left exactly as it was')
-            refused += 1
-            rows.append(entry)
-            continue
-        entry['repaired'] = True
-        entry['after'] = {'parent_actionable': 1}
-        repaired += 1
-        db.log_editor_action(
-            user_id=c.get('user_id'), user_email=c.get('user_email'),
-            item_kind='action', item_id=str(c.get('item_id')),
-            action='availability_actionable_repair',
-            from_value=None, to_value='1',
-            reason_class='availability_actionable_repair_tool')
-        db.log_quality_event(
-            user_id=c.get('user_id'), user_email=c.get('user_email'),
-            kind='auto_fixed', detail='availability_actionable_repair')
-        print(f"[repair-actionable] {c.get('user_email')} "
-              f"action={c.get('item_id')} parent_actionable NULL -> 1 "
-              f"({marker}): {task[:70]!r}")
-        rows.append(entry)
-
-    if not execute:
-        print(f"[repair-actionable] DRY user={email or 'ALL'} "
-              f"candidates={len(candidates)} truncated={truncated} "
-              f"by_marker={by_marker}")
-
-    resp = {
-        'user': email or 'ALL',
-        'execute': execute,
-        'dry_run': not execute,
-        'limit': limit,
-        'truncated': truncated,
-        'candidates': len(candidates),
-        'by_marker': by_marker,
-        'predicate': ("deadline empty AND parent_actionable IS NULL AND "
-                      "dismissed_at IS NULL AND not done AND hidden_at IS NULL "
-                      "AND lower(task) LIKE '%available%'"),
-        'rows': rows,
-    }
-    if truncated:
-        resp['truncated_note'] = (
-            f'more than &limit={limit} rows matched; re-run with a higher '
-            f'&limit (max {_REPAIR_ACTIONABLE_HARD_LIMIT}) or scope with '
-            f'&user=<email>. Nothing beyond the cap was examined or written.')
-    if execute:
-        resp['repaired'] = repaired
-        resp['refused_by_write_guard'] = refused
-        resp['errors'] = errored
-        resp['undo'] = {
-            'audit_table': ("editor_actions WHERE action = "
-                            "'availability_actionable_repair'"),
-            'method': ("UPDATE action_items SET parent_actionable = NULL WHERE "
-                       "item_id IN (SELECT item_id FROM editor_actions WHERE "
-                       "action = 'availability_actionable_repair')"),
-        }
-    return jsonify(resp), 200
 
 
 _JUDGE_DRYRUN_JOBS = {}
@@ -21483,6 +20245,13 @@ def admin_preview_reauth():
     from email_service import send_reauth_reconnect_email
     db = Database()
     user = db.get_user_by_email(to)
+    if user:
+        from lifecycle import _non_gmail_waitlist_opt_out
+        if _non_gmail_waitlist_opt_out(db, user):
+            return {
+                'error': 'non_gmail_waitlist',
+                'message': 'This address chose the non-Gmail waitlist.',
+            }, 409
     # 2026-08-03: a preview was pointed at a REAL customer's address during
     # debugging, adding a duplicate reconnect email to his inbox. Preview is
     # for QA-ing the template, not for messaging customers: refuse any address
@@ -22962,232 +21731,10 @@ def admin_preview_saturday_recap_mock():
         return {'status': 'error', 'error': str(e)}, 500
 
 
-def _build_rescue_email_html(first_name: str, base_url: str,
-                              finish_url: str, sample_rows_html: str,
-                              preview_caveat: str = '') -> str:
-    """Render the rescue-email HTML shell. Kept as a helper so both the
-    mock endpoint and the (future) production cron can call the same
-    code path with different sample_rows_html — synthetic for the mock
-    when no inbox data exists, real parsed items for the production run.
-    """
-    caveat_html = ''
-    if preview_caveat:
-        caveat_html = (
-            f'<div style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
-            f'font-size:13px;color:#8a8a94;margin:0 0 14px 0;">{_esc_html(preview_caveat)}</div>'
-        )
-    return f"""<!doctype html>
-<html lang="en"><head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="x-apple-disable-message-reformatting">
-<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
-<title>DailyNest</title>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
-<style>
-  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
-  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
-  @media only screen and (max-width: 600px) {{
-    .dn-container {{ width: 100% !important; }}
-    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
-    .dn-headline {{ font-size: 26px !important; }}
-  }}
-</style></head>
-<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
-  <tr><td align="center" style="padding:40px 16px;">
-    <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
-      <tr><td class="dn-pad" style="padding:0 28px;">
-
-        <div style="margin:0 0 32px 0;">
-          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
-               width="168" height="44"
-               style="display:block;width:168px;height:auto;max-width:168px;" />
-        </div>
-
-        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 14px 0;">
-          Finish setup
-        </div>
-
-        <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
-          You signed up yesterday. <em style="font-style:italic;font-weight:400;color:#4A7AE5;">Your first digest is waiting.</em>
-        </h1>
-
-        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
-          Hi {_esc_html(first_name)},
-        </p>
-        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 22px 0;font-weight:400;">
-          Here's what your first DailyNest digest looks like. Two minutes of setup and you'll start getting one every day.
-        </p>
-
-        <!-- CTA sits HIGH (right under the intro), not at the bottom -
-             Gmail clips messages around 102KB and the preview card adds
-             bulk. On mobile clip, the CTA must stay above the "..." trailer. -->
-        <div style="margin:8px 0 26px 0;">
-          <a href="{finish_url}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
-            Finish setup &rarr;
-          </a>
-          <span style="display:inline-block;margin-left:14px;font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#8a8a94;vertical-align:middle;">Takes two minutes.</span>
-        </div>
-
-        <div style="background:white;border:1px solid #E4DCD0;border-radius:14px;padding:22px 26px 26px;margin:8px 0 24px 0;">
-          <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:#8a8a94;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 4px 0;">
-            Your first digest
-          </div>
-          {caveat_html}
-          {sample_rows_html}
-        </div>
-
-        <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.6;color:#8a8a94;margin:0 0 6px 0;font-weight:400;font-style:italic;">
-          Cancel anytime during your trial.
-        </p>
-
-        <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
-
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-          <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;">
-            <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a>
-            &nbsp; &middot; &nbsp;
-            <a href="{base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>
-          </td></tr>
-        </table>
-
-      </td></tr>
-    </table>
-  </td></tr>
-</table>
-</body></html>"""
 
 
-def _rescue_render_preview_card(parsed_data: dict, db, user_id: str,
-                                  base_url: str, max_per_section: int = 3) -> str:
-    """Render the preview card body using the SAME helpers the live v2
-    digest uses (DigestSender._v2_render_action_row, _v2_render_event_row,
-    _v2_eyebrow, _v2_kid_pill, _v2_format_date) so the rescue preview is
-    pixel-identical to the digest the user will receive after onboarding.
-
-    Sections rendered (each with its eyebrow, like the real digest):
-      - Today (today's actions + today's events)
-      - Coming up this week (rest-of-week)
-      - Looking ahead (events beyond this week)
-
-    Returns empty string when nothing usable was extracted.
-    """
-    try:
-        from digest_sender import DigestSender
-    except Exception as e:
-        print(f"[rescue preview] couldn't import DigestSender: {e}")
-        return ''
-
-    sender = DigestSender(None, base_url, db, user_id=user_id)
-    sender._use_v2_layout = True
-    # Source-email links won't resolve in a rescue preview (these are not
-    # this user's own digest history yet) — suppress them to keep the
-    # card clean.
-    try:
-        schedule_changes, actions, this_week, coming_up = sender._v2_bucket_items(parsed_data)
-    except Exception as e:
-        print(f"[rescue preview] bucket failed: {e}")
-        return ''
-
-    from datetime import datetime as _dt
-    today_iso = _dt.now().strftime('%Y-%m-%d')
-
-    today_actions = [a for a in actions if (a.get('deadline') or '')[:10] == today_iso]
-    today_events = [e for e in this_week if (e.get('date') or '')[:10] == today_iso]
-    rest_actions = [a for a in actions if (a.get('deadline') or '')[:10] != today_iso]
-    rest_events = [e for e in this_week if (e.get('date') or '')[:10] != today_iso]
-
-    # Cap each section so the preview card stays compact
-    today_combined = (today_actions + today_events)[:max_per_section]
-    rest_combined = (rest_actions + rest_events)[:max_per_section]
-    coming_up_capped = list(coming_up)[:max_per_section]
-
-    sections = []
-
-    if today_combined:
-        sections.append(sender._v2_eyebrow('Today'))
-        rows = ''
-        for it in today_combined:
-            try:
-                if 'task' in it:
-                    rows += sender._v2_render_action_row({**it, 'gmail_id': '', '_done_url': ''})
-                else:
-                    rows += sender._v2_render_event_row({**it, 'gmail_id': ''})
-            except Exception as e:
-                print(f"[rescue preview] today row failed: {e}")
-        sections.append(
-            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-            f'style="width:100%;border-collapse:collapse;">{rows}</table>'
-        )
-
-    if rest_combined:
-        sections.append(sender._v2_eyebrow('Coming up this week'))
-        rows = ''
-        for it in rest_combined:
-            try:
-                if 'task' in it:
-                    rows += sender._v2_render_action_row({**it, 'gmail_id': '', '_done_url': ''})
-                else:
-                    rows += sender._v2_render_event_row({**it, 'gmail_id': ''})
-            except Exception as e:
-                print(f"[rescue preview] rest row failed: {e}")
-        sections.append(
-            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-            f'style="width:100%;border-collapse:collapse;">{rows}</table>'
-        )
-
-    if coming_up_capped:
-        sections.append(sender._v2_eyebrow('Looking ahead'))
-        rows = ''
-        for ev in coming_up_capped:
-            try:
-                rows += sender._v2_render_event_row({**ev, 'gmail_id': ''})
-            except Exception as e:
-                print(f"[rescue preview] coming-up row failed: {e}")
-        sections.append(
-            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-            f'style="width:100%;border-collapse:collapse;">{rows}</table>'
-        )
-
-    return ''.join(sections)
 
 
-def _rescue_synthetic_card(db, user_id: str, base_url: str) -> str:
-    """Synthetic stand-in preview using the SAME v2 row helpers as the
-    real path. Used when the user has no usable parsed data (empty inbox,
-    parser failure). Renders one Today schedule-change row + one Today
-    action + one Coming-up event so the layout still looks like the
-    actual product."""
-    from datetime import datetime, timedelta
-    today = datetime.now().replace(hour=15, minute=30, second=0, microsecond=0)
-
-    parsed_data = {
-        'schedule_changes': [
-            {
-                'change': 'Early dismissal at 12:00 PM — parent-teacher conferences.',
-                'date': today.strftime('%Y-%m-%d'),
-                'gmail_id': '',
-            },
-        ],
-        'action_items': [
-            {
-                'task': 'Sign field-trip permission slip — due Friday.',
-                'urgency': 'high',
-                'deadline': today.strftime('%Y-%m-%d %H:%M:%S'),
-                'gmail_id': '',
-            },
-        ],
-        'events': [
-            {
-                'title': "Sophia's birthday party at Bouncerland",
-                'date': (today + timedelta(days=4)).replace(hour=14, minute=0).strftime('%Y-%m-%d %H:%M:%S'),
-                'all_day': False,
-                'gmail_id': '',
-            },
-        ],
-        'items_to_bring': [],
-    }
-    return _rescue_render_preview_card(parsed_data, db, user_id, base_url, max_per_section=2)
 
 
 @app.route('/admin/preview-on-deck-digest')
@@ -23392,161 +21939,8 @@ def admin_preview_on_deck_digest():
     return response
 
 
-@app.route('/admin/preview-rescue-email-mock')
-def admin_preview_rescue_email_mock():
-    """Mock-up of the 24h abandoned-onboarding rescue email. Scans the
-    target user's inbox in the background, parses with Claude, and
-    sends them a rescue email with REAL preview rows from their own
-    upcoming items. Falls back to synthetic example rows when parsing
-    yields nothing.
-
-    Usage:
-      /admin/preview-rescue-email-mock?key=...&email=alix@...
-      /admin/preview-rescue-email-mock?key=...&email=alix@...&first_name=Heather
-
-    Async because the 24h scan + Claude parse can run 30-90s, past
-    gunicorn's 240s ceiling once retries hit. Returns 202 immediately.
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    email_target = request.args.get('email', '').strip()
-    if not email_target:
-        return {'error': "missing 'email' query parameter"}, 400
-
-    db = Database()
-    user = db.get_user_by_email(email_target)
-    if not user:
-        return {'error': f'no user found with email {email_target}'}, 404
-
-    user_id = user['id']
-    first_name = (request.args.get('first_name') or '').strip()
-    if not first_name:
-        # Default to display_name first token, or 'there'
-        disp = (user.get('display_name') or '').strip()
-        first_name = disp.split()[0] if disp else 'there'
-
-    base_url = request.host_url.rstrip('/')
-    finish_url = f"{base_url}/login"
-    subject = f"{first_name}, your first DailyNest digest is waiting"
-
-    import threading
-
-    def _run_in_background():
-        try:
-            print(f"[rescue mock] starting for {email_target} (user {user_id})")
-            # Try a real 24h scan + parse. On any failure (no OAuth,
-            # parser error, empty inbox), fall back to synthetic rows.
-            sample_rows = ''
-            preview_caveat = ''
-            try:
-                from auth import get_user_credentials
-                from gmail_client import GmailClient
-                from googleapiclient.discovery import build as _gbuild
-                import google_auth_httplib2, httplib2
-                from smart_scanner import SmartScanner
-                from claude_parser import ClaudeParser
-
-                creds = get_user_credentials(user_id)
-                if creds:
-                    gmail_client = GmailClient.__new__(GmailClient)
-                    gmail_client.credentials_dir = None
-                    gmail_client.creds = creds
-                    http = google_auth_httplib2.AuthorizedHttp(
-                        creds, http=httplib2.Http(timeout=60))
-                    gmail_client.service = _gbuild('gmail', 'v1', http=http)
-
-                    scanner = SmartScanner(
-                        gmail_client=gmail_client,
-                        model='claude-sonnet-4-6',
-                        user_id=user_id,
-                        db=db,
-                    )
-                    emails = scanner.scan(hours_back=24)
-                    print(f"[rescue mock] scanned {len(emails)} emails for {email_target}")
-
-                    if emails:
-                        prefs = db.get_user_priorities(user_id)
-                        kids = [c for c in db.get_user_children(user_id) if c.get('name')]
-                        parser = ClaudeParser(
-                            model='claude-sonnet-4-6',
-                            user_name=first_name if first_name != 'there' else None,
-                            priorities=prefs,
-                            known_children=kids,
-                        )
-                        parsed = parser.parse_emails(emails)
-                        sample_rows = _rescue_render_preview_card(
-                            parsed, db, user_id, base_url, max_per_section=3,
-                        )
-                        if sample_rows:
-                            print(f"[rescue mock] rendered real preview card for {email_target}")
-            except Exception as e:
-                print(f"[rescue mock] real-data path failed (using synthetic): {e}")
-                import traceback
-                traceback.print_exc()
-
-            if not sample_rows:
-                sample_rows = _rescue_synthetic_card(db, user_id, base_url)
-                preview_caveat = "An example — your real digest is built from your inbox."
-
-            html_body = _build_rescue_email_html(
-                first_name=first_name, base_url=base_url,
-                finish_url=finish_url, sample_rows_html=sample_rows,
-                preview_caveat=preview_caveat,
-            )
-            text_body = (
-                f"Hi {first_name},\n\n"
-                "Here's what your first DailyNest digest looks like. "
-                "Two minutes of setup and you'll start getting one every day.\n\n"
-                f"Finish setup: {finish_url}\n\n"
-                "Takes two minutes. Cancel anytime during your trial.\n\n"
-                "— DailyNest"
-            )
-            from email_service import send_email
-            send_email(
-                to=email_target,
-                subject=f"[MOCK] {subject}",
-                html_body=html_body,
-                text_body=text_body,
-            )
-            print(f"[rescue mock] DONE for {email_target}")
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            print(f"[rescue mock] FAILED for {email_target}: {e}")
-
-    t = threading.Thread(target=_run_in_background, daemon=True)
-    t.start()
-
-    return {
-        'status': 'queued',
-        'target': email_target,
-        'first_name': first_name,
-        'finish_url': finish_url,
-        'subject_planned': f"[MOCK] {subject}",
-        'note': (
-            'Rescue-email mock is rendering in the background — the email '
-            'will arrive in 30-90 seconds. The preview card uses real items '
-            'parsed from the target user\'s 24h inbox; falls back to a '
-            'generic example if the inbox is empty or parsing fails.'
-        ),
-    }, 202
 
 
-def _esc_html(s: str) -> str:
-    """Tiny HTML-escape helper for the rescue email mock — full _esc
-    is in digest_sender, but importing it here just for one string
-    is overkill."""
-    if not s:
-        return ''
-    return (str(s)
-            .replace('&', '&amp;')
-            .replace('<', '&lt;')
-            .replace('>', '&gt;')
-            .replace('"', '&quot;')
-            .replace("'", '&#x27;'))
 
 
 @app.route('/admin/send-waitlist-launch')
@@ -24666,158 +23060,225 @@ def admin_dedupe_timeline():
     return summary
 
 
-@app.route('/admin/test-recap', methods=['GET', 'POST'])
-def admin_test_recap():
-    """Run the new weekly-recap pipeline against arbitrary uploaded
-    .eml files and render the resulting digest inline. Lets the founder
-    preview the FROM THIS WEEK hero block against real school newsletters.
 
-    Side effects:
-      - Calls Anthropic API (one parse pass + verifier + summary).
-        Cost: a few cents per run.
-      - May write to learned_senders for the recipient's account
-        (school routing learns from real domains as it would on a
-        real digest run). Does NOT write to pending_events,
-        child_history, kid_profiles, or extracted_entities — those
-        live in the post-send persistence path which we skip.
-      - Does NOT send an email. The rendered HTML is returned inline
-        for browser preview only.
+
+@app.route('/admin/weather-preview')
+def admin_weather_preview():
+    """WEATHER LINE preview (2026-09-20). Does the real forecast fetch for
+    a family's ZIP and shows the sentence the letter would carry, both
+    surfaces. No Gmail read, no model call, no write, no send.
+
+    Usage: /admin/weather-preview?key=$ADMIN_KEY&user=EMAIL
+           optional: &zip=10024      try a ZIP without saving it
+                     &day=YYYY-MM-DD the day the letter lands
+                     &evening=1      render the evening (tomorrow) line
+
+    Does not check the flag or the allowlist: it is a preview of a line,
+    not a customer surface. It reports every reason a line came back
+    empty, because "no line" is the outcome most worth explaining.
     """
-    admin_key = request.args.get('key') or request.form.get('key') or ''
+    admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
-
-    if request.method == 'GET':
-        target_email = request.args.get('email', 'alixgrosbard@gmail.com')
-        return f"""<!doctype html>
-<html><head><meta charset="utf-8"><title>Test recap pipeline — DailyNest</title></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 640px; margin: 40px auto; padding: 24px; color: #1a1a1f;">
-<h1 style="font-family: 'Fraunces', Georgia, serif; font-weight: 400;">Test recap pipeline</h1>
-<p style="line-height: 1.6;">Upload one or more <code>.eml</code> files (school weekly newsletters). The pipeline runs the new PDF + class_life + media_links extraction against them and renders the resulting digest exactly as it would arrive in a real run.</p>
-<p style="line-height: 1.6; color: #6a6a72; font-size: 14px;">Parser context (children, school routing) is loaded from the user account associated with the email below.</p>
-<form method="POST" enctype="multipart/form-data" style="margin-top: 24px;">
-  <input type="hidden" name="key" value="{html.escape(admin_key)}" />
-  <label style="display: block; font-weight: 600; margin-bottom: 6px;">Recipient account email (parser uses this user's children + school routing):</label>
-  <input type="email" name="email" value="{html.escape(target_email)}" style="width: 100%; padding: 10px; font-size: 14px; border: 1px solid #E4DCD0; border-radius: 8px; margin-bottom: 16px;" />
-  <label style="display: block; font-weight: 600; margin-bottom: 6px;">.eml files (multiple allowed):</label>
-  <input type="file" name="emls" accept=".eml,message/rfc822" multiple required style="margin-bottom: 20px;" />
-  <br>
-  <button type="submit" style="padding: 12px 24px; font-size: 15px; font-weight: 700; background: #4A7AE5; color: white; border: none; border-radius: 10px; cursor: pointer;">Run pipeline & render digest</button>
-</form>
-<p style="margin-top: 24px; color: #888; font-size: 12px; line-height: 1.6;">
-  <strong>Side effects:</strong> calls the Anthropic API (~$0.02–0.10 per run); may write to <code>learned_senders</code> for the account above as a real digest run would. Does NOT send any email; does NOT persist events to <code>pending_events</code> or write to <code>child_history</code>, <code>kid_profiles</code>, or <code>extracted_entities</code>. The render below is preview-only.
-</p>
-</body></html>"""
-
-    # POST: process uploaded files
-    target_email = (request.form.get('email') or 'alixgrosbard@gmail.com').strip()
-    files = request.files.getlist('emls')
-    if not files:
-        return "No files uploaded", 400
-
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
     db = Database()
     user = db.get_user_by_email(target_email)
     if not user:
-        return f"User {target_email!r} not found", 404
-    user_id = user['id']
-    children = db.get_user_children(user_id)
+        return {'error': f'no user found for {target_email}'}, 404
 
-    emails = []
-    for f in files:
+    import weather_line
+    import school_location
+    children = db.get_user_children(user['id']) or []
+    forced = weather_line.normalize_zip((request.args.get('zip') or '').strip())
+    if forced:
+        zip_code, source = forced, 'query'
+    else:
+        zip_code, source = school_location.resolve_zip(user, children)
+    if not zip_code:
+        return {'user': target_email, 'zip_code': None, 'line': '',
+                'location_source': '',
+                'schools_on_file': [c.get('school') for c in children
+                                    if c.get('school')],
+                'reason': ('no ZIP on file, and no registered school we can '
+                           'place; add a ZIP on Digest Settings or place the '
+                           'school with /admin/weather/set-school-zip'),
+                'flag_on_for_user': weather_line.enabled_for(target_email)}
+
+    day_raw = (request.args.get('day') or '').strip()
+    try:
+        letter_day = datetime.strptime(day_raw, '%Y-%m-%d').date()
+    except (TypeError, ValueError):
         try:
-            data = f.read()
-            if not data:
-                continue
-            ed = _test_recap_parse_eml_bytes(data, filename=f.filename or 'upload.eml')
-            emails.append(ed)
-        except Exception as e:
-            print(f"[test_recap] Failed to parse {f.filename}: {e}")
-            continue
+            import pytz
+            tz = pytz.timezone((user.get('timezone') or '').strip()
+                               or 'America/New_York')
+            letter_day = datetime.now(tz).date()
+        except Exception:
+            letter_day = datetime.now().date()
+    evening = (request.args.get('evening') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
 
-    if not emails:
-        return "No emails parsed successfully", 400
-
-    # Run the parser. Same call shape as main.run_digest_for_user.
-    from claude_parser import ClaudeParser
-    user_first = (user.get('display_name') or '').split()[0] if user.get('display_name') else None
-    prefs = db.get_user_priorities(user_id)
-    parser = ClaudeParser(
-        user_name=user_first,
-        priorities=prefs.get('priorities'),
-        watch_keywords=prefs.get('watch_keywords'),
-        skip_topics=prefs.get('skip_topics'),
-        known_children=children,
-        user_id=user_id,
-        db=db,
-    )
-    parsed = parser.parse_emails(emails)
-    try:
-        parsed = parser.verify_extractions(parsed, emails)
-    except Exception as e:
-        print(f"[test_recap] verifier skipped: {e}")
-    parsed['coming_up'] = []   # Don't bleed in production pending_events
-    parsed['new_names'] = []   # Test mode — skip new-names heads-up
-    # Stub _done_url + _action_id so render code that expects these works.
-    for it in parsed.get('action_items', []):
-        it.setdefault('_done_url', '#')
-    for it in parsed.get('items_to_bring', []):
-        it.setdefault('_done_url', '#')
-
-    # Render via the v2 layout (live for all users). 2.0 accounts get
-    # the 7am letter even on this preview path — forgetting the format
-    # stamp here is how test sends used to drift.
-    from digest_sender import DigestSender
-    sender = DigestSender(None, request.url_root.rstrip('/'), db, user_id=user_id)
-    sender._use_v2_layout = True
-    try:
-        import oneshot_digest as _oneshot
-        if _oneshot.user_on_live_path(target_email):
-            from oneshot_format import stamp_live_format
-            sender._oneshot_path = True
-            stamp_live_format(sender)
-    except Exception as _oneshot_fmt_e:
-        print(f"[test-recap] 2.0 format stamp skipped: {_oneshot_fmt_e}")
-    try:
-        digest_html = sender._generate_html_v2(parsed, len(emails))
-    except Exception as e:
-        import traceback
-        return f"<pre>Render error: {e}\n\n{traceback.format_exc()}</pre>", 500
-
-    # Debug header so the founder can inspect what the parser actually
-    # extracted — class_life narratives, headline_phrases, media_links.
-    import json as _json
-    summary = {
-        'emails_parsed': len(emails),
-        'events': len(parsed.get('events', []) or []),
-        'action_items': len(parsed.get('action_items', []) or []),
-        'schedule_changes': len(parsed.get('schedule_changes', []) or []),
-        'items_to_bring': len(parsed.get('items_to_bring', []) or []),
-        'class_life': len(parsed.get('class_life', []) or []),
-        'media_links': len(parsed.get('media_links', []) or []),
-        'entities': len(parsed.get('entities', []) or []),
-        'kid_profile_signals': len(parsed.get('kid_profile_signals', []) or []),
+    point = weather_line.point_for_zip(zip_code)
+    sentence = weather_line.line_for(zip_code, letter_day, evening=evening)
+    covers = weather_line.target_day(letter_day, evening=evening)
+    reason = ''
+    if not sentence:
+        reason = ('could not resolve that ZIP to a forecast point'
+                  if not point
+                  else 'the forecast has no hourly coverage for that day')
+    return {
+        'user': target_email,
+        'zip_code': zip_code,
+        'location_source': source,
+        'schools_on_file': [c.get('school') for c in children
+                            if c.get('school')],
+        'flag_on_for_user': weather_line.enabled_for(target_email),
+        'letter_day': letter_day.strftime('%Y-%m-%d'),
+        'evening': evening,
+        'covers_day': covers.strftime('%Y-%m-%d') if covers else None,
+        'forecast_point': point,
+        'line': sentence,
+        'reason': reason,
+        'html': weather_line.render_html(sentence),
+        'text': weather_line.render_text(sentence),
     }
-    debug_header = f"""<details style="margin: 16px; padding: 14px; background: #FEF3C7; border: 1px solid #FCD34D; border-radius: 8px; font-family: -apple-system, sans-serif; font-size: 12px; line-height: 1.5;">
-<summary style="cursor: pointer; font-weight: 700;">Debug — what the parser extracted (click to expand)</summary>
-<pre style="white-space: pre-wrap; word-break: break-word; margin-top: 10px; font-size: 11px;">Counts: {html.escape(_json.dumps(summary, indent=2))}
 
-class_life:
-{html.escape(_json.dumps(parsed.get('class_life', []), indent=2)[:4000])}
 
-media_links:
-{html.escape(_json.dumps(parsed.get('media_links', []), indent=2)[:2000])}
+@app.route('/admin/weather/pilot')
+def admin_weather_pilot():
+    """Can we actually place every account the weather line is on for?
 
-events:
-{html.escape(_json.dumps(parsed.get('events', []), indent=2)[:3000])}
+    One read-only answer for the whole pilot: the flag, each account's
+    ZIP or school, whether we can place them, and the line their next
+    letter would carry. Built because a family we cannot place gets no
+    line and says nothing about it -- which is the right behaviour and
+    the wrong thing to discover from a silent letter.
 
-kid_profile_signals:
-{html.escape(_json.dumps(parsed.get('kid_profile_signals', []), indent=2)[:2000])}
-</pre>
-</details>
-"""
+    Usage: /admin/weather/pilot?key=$ADMIN_KEY
+           optional: &live=1  actually fetch each forecast (slower)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import weather_line
+    import school_location
+    live = (request.args.get('live') or '').strip() == '1'
+    db = Database()
+    accounts = []
+    for email in sorted(weather_line.WEATHER_ALLOWLIST):
+        user = db.get_user_by_email(email)
+        if not user:
+            accounts.append({'user': email, 'status': 'no such account'})
+            continue
+        children = db.get_user_children(user['id']) or []
+        zip_code, source = school_location.resolve_zip(user, children)
+        row = {
+            'user': email,
+            'flag_on_for_user': weather_line.enabled_for(email),
+            'typed_zip': user.get('zip_code') or None,
+            'schools_on_file': [c.get('school') for c in children
+                                if c.get('school')],
+            'placed_at': zip_code,
+            'location_source': source or None,
+        }
+        if not zip_code:
+            row['status'] = 'NO LINE — no ZIP typed and no school we can place'
+            row['fix'] = ('type a ZIP at /admin/weather/set-zip, or place '
+                          'their school at /admin/weather/set-school-zip')
+        elif live:
+            try:
+                import pytz
+                tz = pytz.timezone((user.get('timezone') or '').strip()
+                                   or 'America/New_York')
+                today = datetime.now(tz).date()
+            except Exception:
+                today = datetime.now().date()
+            line = weather_line.line_for(zip_code, today)
+            row['line'] = line
+            row['status'] = ('ok' if line
+                             else 'NO LINE — the forecast did not answer')
+        else:
+            row['status'] = 'placed; add &live=1 to see the real line'
+        accounts.append(row)
+    return {'flag_on': weather_line.enabled(),
+            'narrowed_by_env': (os.environ.get(weather_line.ACCOUNTS_ENV)
+                                or None),
+            'accounts': accounts}
 
-    return debug_header + digest_html
+
+@app.route('/admin/weather/set-school-zip')
+def admin_weather_set_school_zip():
+    """Place a SCHOOL on the map, so every family at it gets weather even
+    with no typed ZIP (founder 2026-09-20: "consider it home").
+
+    Usage: /admin/weather/set-school-zip?key=$ADMIN_KEY
+               &school=Ethical Culture Fieldston School&zip=10023
+           add &execute=1 to save it; dry-run by default.
+
+    Writes to a small overlay on the persistent disk, so a school can be
+    placed without shipping code. A family's own typed ZIP still wins
+    over this, always.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import school_location
+    import weather_line
+    school = (request.args.get('school') or '').strip()
+    if not school:
+        return {'error': "missing 'school' query parameter"}, 400
+    zip_code = weather_line.normalize_zip(request.args.get('zip'))
+    if not zip_code:
+        return {'error': "missing or malformed 'zip' (five US digits)"}, 400
+    canonical = school_location.canonical_name(school)
+    if not (request.args.get('execute') or '').strip() == '1':
+        return {'dry_run': True, 'school': school, 'canonical': canonical,
+                'current_zip': school_location.zip_for_school(canonical),
+                'would_set': zip_code,
+                'distinctive': school_location.is_distinctive(canonical),
+                'note': 'add &execute=1 to save'}
+    saved = school_location.remember_school_zip(canonical, zip_code)
+    if not saved:
+        return {'error': 'could not save that school'}, 500
+    return {'saved': True, 'school': canonical, 'zip_code': zip_code,
+            'forecast_point': weather_line.point_for_zip(zip_code)}
+
+
+@app.route('/admin/weather/set-zip')
+def admin_weather_set_zip():
+    """Type a family's ZIP for them (the founder pilot, 2026-09-20).
+
+    Usage: /admin/weather/set-zip?key=$ADMIN_KEY&user=EMAIL&zip=10024
+           add &execute=1 to actually save it; dry-run by default.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    import weather_line
+    zip_code = weather_line.normalize_zip(request.args.get('zip'))
+    if not zip_code:
+        return {'error': "missing or malformed 'zip' (five US digits)"}, 400
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+    execute = (request.args.get('execute') or '').strip() == '1'
+    if not execute:
+        return {'dry_run': True, 'user': target_email,
+                'current_zip': user.get('zip_code'), 'would_set': zip_code,
+                'note': 'add &execute=1 to save'}
+    db.update_user(user['id'], zip_code=zip_code)
+    return {'saved': True, 'user': target_email, 'zip_code': zip_code,
+            'forecast_point': weather_line.point_for_zip(zip_code)}
 
 
 @app.route('/admin/week-view-preview')
@@ -25141,6 +23602,124 @@ def admin_oneshot_preview():
     return jsonify(payload)
 
 
+@app.route('/admin/image-effort-bench')
+def admin_image_effort_bench():
+    """AI-cost plan Step E: does the SAME Grok model at LOW reasoning
+    effort transcribe pictures as well as today's default (high), for
+    less money? `image_effort_bench.py` builds twelve invented images
+    (flyer, calendar, newsletter, invitation, low-res, correction,
+    decorative, tiny logo, schedule table, permission slip, photographed
+    flyer, multi-kid roster) and reads each one at every requested effort.
+
+    Usage: /admin/image-effort-bench?key=$ADMIN_KEY
+           optional: &execute=1   actually call the image reader (and the
+                                  writer, with &letter=1) instead of just
+                                  reporting the planned call count
+                     &arms=default,low
+                                  comma list, filtered to known arms
+                                  (default, low, medium, budget)
+                     &repeats=2   1-3, how many times to read each image
+                                  at each arm (noise vs. a stable miss)
+                     &letter=1   also run the image_calendar and
+                                  correction transcripts through the real
+                                  writer and compare the dates each arm's
+                                  letter would have shown
+
+    Cost with execute=1 and the default arms/repeats: 12 images x 2 arms
+    x 2 repeats = 48 image reads, each a few cents at grok-4.6 list price
+    (ESTIMATE). &letter=1 adds 2 writer calls per arm. Without execute,
+    this call is free. Nothing is emailed and nothing is written to any
+    customer table; with execute=1 the route starts a background thread
+    and returns immediately — read the JSON artifact at
+    /admin/oneshot-shadows when it finishes.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import image_effort_bench
+
+    execute = request.args.get('execute') == '1'
+    letter = request.args.get('letter') == '1'
+    arms_raw = (request.args.get('arms') or '').strip()
+    if arms_raw:
+        arms = tuple(a for a in
+                     (p.strip() for p in arms_raw.split(','))
+                     if a in image_effort_bench.ARMS) or None
+    else:
+        arms = None
+    try:
+        repeats = int(request.args.get('repeats', 2) or 2)
+    except (TypeError, ValueError):
+        repeats = 2
+    repeats = max(1, min(3, repeats))
+
+    kwargs = {'repeats': repeats, 'letter': letter}
+    if arms:
+        kwargs['arms'] = arms
+
+    if not execute:
+        return jsonify(image_effort_bench.run(execute=False, **kwargs))
+
+    image_effort_bench.spawn(**kwargs)
+    return jsonify({
+        'status': 'started',
+        'arms': list(arms) if arms else list(image_effort_bench.DEFAULT_ARMS),
+        'repeats': repeats,
+        'letter': letter,
+        'note': ('read the JSON artifact at /admin/oneshot-shadows when it '
+                'finishes.'),
+    })
+
+
+@app.route('/admin/prompt-cache-bench')
+def admin_prompt_cache_bench():
+    """AI-cost plan Step D pass check: does the writer prompt cache-prefix
+    layout (WRITER_PROMPT_CACHE_PREFIX) actually get cache reuse and lower
+    cost on a representative repeated request.
+
+    Usage: /admin/prompt-cache-bench?key=$ADMIN_KEY
+           optional: &execute=1   make real writer calls (4 per run) and
+                                   measure cache reuse; without it this is
+                                   a dry run naming the planned call count
+                     &runs=N      1-3, only with execute=1
+                     &model=...   override the resolved writer model
+
+    No execute: returns the layout sizes and planned call count, no model
+    call, no cost. With execute=1: runs in the background and saves one
+    JSON artifact under /admin/oneshot-shadows when it finishes — read it
+    there, this route returns immediately. All data is an invented family
+    (prompt_cache_bench.py); nothing here touches a customer table or
+    sends a customer-facing email.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import prompt_cache_bench
+    try:
+        runs = int(request.args.get('runs', 1) or 1)
+    except (TypeError, ValueError):
+        runs = 1
+    runs = max(1, min(runs, 3))
+    model = (request.args.get('model') or '').strip() or None
+
+    if request.args.get('execute', '') == '1':
+        prompt_cache_bench.spawn(runs=runs, model=model)
+        return jsonify({
+            'status': 'started',
+            'runs': runs,
+            'model': model,
+            'note': ('read the JSON artifact at /admin/oneshot-shadows '
+                     'when it finishes.'),
+        })
+
+    return jsonify(prompt_cache_bench.run(execute=False, runs=runs,
+                                          model=model))
+
+
 @app.route('/admin/letter-ledger')
 def admin_letter_ledger():
     """The letter ledger's shadow runs (W3).
@@ -25409,7 +23988,6 @@ def admin_oneshot_shadows():
             f'<a href="/admin/oneshot-shadows/run?key={key_q}&amp;user={q}'
             f'&amp;model=claude-sonnet-5&amp;execute=1">sonnet 5</a></li>'
         )
-    flag = 'on' if oneshot_digest.oneshot_shadow_enabled() else 'off'
     html_page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Digest 2.0 shadows</title>
@@ -25428,10 +24006,8 @@ th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
 .note {{ color: #5C5854; font-size: 14px; max-width: 640px; }}
 </style></head><body>
 <h1>Digest 2.0 <em>shadows</em></h1>
-<p class="note">Flag <code>ONESHOT_SHADOW_ENABLED</code> is <b>{flag}</b>.
-Scheduled copies still wait for a friendly's real send (or a pause-skip).
-An admin run below emails <b>you only</b> and writes nothing to their
-account. Live engine stays off until you say go. <code>run now</code>
+<p class="note">These are manual, founder-only previews. An admin run below
+emails <b>you only</b> and writes nothing to the customer account. <code>run now</code>
 uses Sonnet 4.6 (same as 7am). <code>sonnet 5</code> is a labeled
 trial of that one copy — it does not change the live digest.</p>
 <h2>Run a copy now</h2>
@@ -25509,7 +24085,6 @@ def admin_oneshot_shadows_run():
         'persist': False,
         'model': model or 'config.yaml',
         'planned': planned,
-        'flag_on': oneshot_digest.oneshot_shadow_enabled(),
     }
     if not execute:
         payload['note'] = 'dry run — add &execute=1 to spawn'
@@ -25553,11 +24128,11 @@ def admin_oneshot_deep_scan():
     if not raw:
         return {'error': "missing 'user' (email or all)"}, 400
     if raw == 'all':
-        try:
-            import oneshot_cutover
-            wanted = oneshot_cutover.live_emails(db=db)
-        except Exception:
-            wanted = sorted(oneshot_digest.LIVE_ALLOWLIST)
+        wanted = sorted({
+            (user.get('email') or '').strip().lower()
+            for user in (db.get_active_users() or [])
+            if (user.get('email') or '').strip()
+        })
     else:
         wanted = [raw]
 
@@ -25566,21 +24141,17 @@ def admin_oneshot_deep_scan():
     planned = []
     for em in wanted:
         user = db.get_user_by_email(em)
-        live = bool(user) and oneshot_digest.user_on_live_path(
-            em, user=user, db=db)
         planned.append({
             'email': em,
             'user_id': user['id'] if user else None,
             'ok': bool(user),
-            'live': live,
-            'persist': live,
+            'persist': bool(user),
             'lookback_days': oneshot_digest.lookback_days_to_may1(),
         })
     payload = {
         'execute': execute,
         'force': force,
         'planned': planned,
-        'flag_on': oneshot_digest.oneshot_digest_enabled(),
     }
     if not execute:
         payload['note'] = (
@@ -25604,315 +24175,6 @@ def admin_oneshot_deep_scan():
     return jsonify(payload)
 
 
-@app.route('/admin/oneshot-cutover')
-def admin_oneshot_cutover():
-    """Move families onto Digest 2.0: board, grade, promote, park.
-
-    Usage:
-      /admin/oneshot-cutover?key=...
-      /admin/oneshot-cutover?key=...&json=1
-      /admin/oneshot-cutover?key=...&wave=1              dry next cohort
-      /admin/oneshot-cutover?key=...&wave=1&hour=7       dry 7am local-time families
-      /admin/oneshot-cutover?key=...&wave=1&execute=1    grade + promote passes
-      /admin/oneshot-cutover?key=...&wave=1&hour=7&execute=1
-      /admin/oneshot-cutover?key=...&retry_fails=1       dry families who failed on a missed kid item
-      /admin/oneshot-cutover?key=...&retry_fails=1&execute=1
-      /admin/oneshot-cutover?key=...&grade=EMAIL&execute=1
-      /admin/oneshot-cutover?key=...&promote=EMAIL&execute=1
-      /admin/oneshot-cutover?key=...&rollback=EMAIL&execute=1&reason=...
-      /admin/oneshot-cutover?key=...&unpark=EMAIL&execute=1
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    import oneshot_cutover
-    import oneshot_digest
-    db = Database()
-    execute = request.args.get('execute', '') == '1'
-    want_json = request.args.get('json', '') == '1'
-    key_q = html.escape(admin_key)
-    action = None
-
-    def _user_or_400(raw):
-        em = (raw or '').strip().lower()
-        if not em:
-            return None, ({'error': 'missing email'}, 400)
-        user = db.get_user_by_email(em)
-        if not user:
-            return None, ({'error': 'no account for %s' % em}, 404)
-        return user, None
-
-    hour = oneshot_cutover.parse_digest_hour(request.args.get('hour'))
-
-    if request.args.get('wave') == '1':
-        limit = oneshot_cutover.clamp_admin_wave_limit(
-            request.args.get('limit'))
-        planned = oneshot_cutover.plan_wave(db, limit=limit, hour=hour)
-        hour_note = (
-            ' 7am local-time families only.' if hour == 7
-            else (' hour=%d families only.' % hour if hour is not None else ''))
-        if not execute:
-            action = {
-                'action': 'wave',
-                'execute': False,
-                'hour': hour,
-                'planned': planned,
-                'note': (
-                    'dry — add &execute=1 to grade this group and move '
-                    'the ones that pass.' + hour_note
-                    + ' A pass still has to keep every still-true kid item.'
-                ),
-            }
-        else:
-            action = {
-                'action': 'wave',
-                'execute': True,
-                'hour': hour,
-                **oneshot_cutover.spawn_wave(
-                    db, limit=limit, promote_passes=True,
-                    planned=planned, hour=hour),
-                'planned': planned,
-                'note': (
-                    'grading in the background. Refresh in a few minutes.'
-                    + hour_note
-                ),
-            }
-    elif request.args.get('retry_fails') == '1':
-        planned = oneshot_cutover.plan_recovery_wave(db)
-        if not execute:
-            action = {
-                'action': 'retry_fails',
-                'execute': False,
-                'planned': planned,
-                'note': 'dry — add &execute=1 to re-check families who failed because 2.0 missed a kid item, and move the ones that pass',
-            }
-        else:
-            action = {
-                'action': 'retry_fails',
-                'execute': True,
-                **oneshot_cutover.spawn_wave(
-                    db, planned=planned, promote_passes=True,
-                    promote_reason='recovery'),
-                'planned': planned,
-                'note': 're-checking in the background. Refresh in a few minutes.',
-            }
-    elif request.args.get('grade'):
-        user, err = _user_or_400(request.args.get('grade'))
-        if err:
-            return err[0], err[1]
-        if not execute:
-            action = {
-                'action': 'grade',
-                'execute': False,
-                'email': user['email'],
-                'note': 'dry — add &execute=1 to run a 2.0 copy and score it',
-            }
-        else:
-            grade = oneshot_cutover.grade_user(db, user)
-            action = {'action': 'grade', 'execute': True, 'grade': grade}
-    elif request.args.get('promote'):
-        user, err = _user_or_400(request.args.get('promote'))
-        if err:
-            return err[0], err[1]
-        if not execute:
-            action = {
-                'action': 'promote',
-                'execute': False,
-                'email': user['email'],
-                'note': 'dry — add &execute=1 to put them on 2.0 tomorrow, even if they have not passed',
-            }
-        else:
-            action = {
-                'action': 'promote',
-                'execute': True,
-                **oneshot_cutover.promote_user(db, user, reason='admin'),
-            }
-    elif request.args.get('rollback'):
-        user, err = _user_or_400(request.args.get('rollback'))
-        if err:
-            return err[0], err[1]
-        reason = (request.args.get('reason') or '').strip()
-        if not execute:
-            action = {
-                'action': 'rollback',
-                'execute': False,
-                'email': user['email'],
-                'note': 'dry — add &execute=1 to put them back on the old briefing',
-            }
-        else:
-            action = {
-                'action': 'rollback',
-                'execute': True,
-                **oneshot_cutover.park_user(db, user, reason=reason),
-            }
-    elif request.args.get('unpark'):
-        user, err = _user_or_400(request.args.get('unpark'))
-        if err:
-            return err[0], err[1]
-        if not execute:
-            action = {
-                'action': 'unpark',
-                'execute': False,
-                'email': user['email'],
-            }
-        else:
-            action = {
-                'action': 'unpark',
-                'execute': True,
-                **oneshot_cutover.unpark_user(db, user),
-            }
-    elif request.args.get('unhalt') == '1':
-        if not execute:
-            action = {
-                'action': 'unhalt',
-                'execute': False,
-                'note': 'dry — add &execute=1 to start the daily move again',
-            }
-        else:
-            db.clear_oneshot_cutover_halt()
-            action = {
-                'action': 'unhalt',
-                'execute': True,
-                'note': 'Daily move is on again. Next 05:00 UTC wave will run.',
-            }
-
-    rows = oneshot_cutover.board_rows(db)
-    counts = oneshot_cutover.board_counts(rows)
-    payload = {
-        'engine_on': oneshot_digest.oneshot_digest_enabled(),
-        'fleet_on': oneshot_cutover.oneshot_fleet_enabled(),
-        'new_signups_on': oneshot_cutover.oneshot_new_signups_enabled(),
-        'waves_on': oneshot_cutover.oneshot_cutover_waves_enabled(),
-        'wave_status': oneshot_cutover.wave_status(),
-        'halted': oneshot_cutover.cutover_halted(db),
-        'halt_reason': oneshot_cutover.halt_reason(db),
-        'remaining': oneshot_cutover.pending_count(db),
-        'remaining_7am': oneshot_cutover.pending_count(db, hour=7),
-        'days_left': oneshot_cutover.days_until_deadline(),
-        'quota': oneshot_cutover.daily_quota(db),
-        'deadline': oneshot_cutover.FLEET_DEADLINE.isoformat(),
-        'counts': counts,
-        'rows': rows,
-        'action': action,
-    }
-    if want_json:
-        return jsonify(payload)
-
-    def _esc(val):
-        return html.escape('' if val is None else str(val))
-
-    status_label = {
-        'live_allowlist': 'On 2.0 (friendly)',
-        'live_promoted': 'On 2.0 (moved)',
-        'live_fleet': 'On 2.0 (fleet)',
-        'ready': 'Passed — can move',
-        'hold': 'Hold — you look',
-        'fail': 'Failed — a kid item was missing',
-        'pending': 'Not checked yet',
-        'parked': 'Parked on the old briefing',
-    }
-    table_rows = []
-    for row in rows:
-        em = _esc(row['email'])
-        st = _esc(status_label.get(row['status'], row['status']))
-        links = (
-            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;grade={em}'
-            f'&amp;execute=1">check</a> · '
-            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;promote={em}'
-            f'&amp;execute=1">move</a> · '
-            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;rollback={em}'
-            f'&amp;execute=1">park</a>'
-        )
-        if row['parked']:
-            links = (
-                f'<a href="/admin/oneshot-cutover?key={key_q}&amp;unpark={em}'
-                f'&amp;execute=1">unpark</a>'
-            )
-        table_rows.append(
-            f'<tr><td>{_esc(row["name"])}</td><td>{em}</td>'
-            f'<td>{st}</td><td>{_esc(row.get("grade") or "")}</td>'
-            f'<td>{_esc(row.get("blocked_reason") or "")}</td>'
-            f'<td>{links}</td></tr>'
-        )
-    table = ('<p class="note">No active families.</p>' if not table_rows else
-             '<table><thead><tr><th>name</th><th>email</th><th>where they are</th>'
-             '<th>last check</th><th>park reason</th><th></th></tr></thead><tbody>'
-             + ''.join(table_rows) + '</tbody></table>')
-    engine = 'on' if payload['engine_on'] else 'off'
-    fleet = 'on' if payload['fleet_on'] else 'off'
-    waves = 'on' if payload['waves_on'] else 'off'
-    halt_note = ''
-    if payload.get('halted'):
-        halt_note = (
-            '<p class="note"><b>I stopped the daily move.</b> '
-            + _esc(payload.get('halt_reason') or 'A quality check failed.')
-            + f' <a href="/admin/oneshot-cutover?key={key_q}&amp;unhalt=1'
-            '&amp;execute=1">start again</a>.</p>'
-        )
-    page = f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<title>Digest 2.0 cutover</title>
-<style>
-body {{ font-family: Nunito, Arial, sans-serif; background: #FDF8F3;
-       color: #1A1A1F; margin: 0; padding: 24px; }}
-h1 {{ font-family: Fraunces, Georgia, serif; font-weight: 500; }}
-h1 em {{ font-style: italic; color: #4A7AE5; }}
-a {{ color: #4A7AE5; }}
-table {{ border-collapse: collapse; width: 100%; background: #fff;
-         border: 1px solid #E4DCD0; border-radius: 12px; }}
-th, td {{ text-align: left; padding: 8px 12px; border-bottom: 1px solid #E4DCD0;
-          font-size: 13px; vertical-align: top; }}
-th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
-      color: #E8726A; }}
-.note {{ color: #5C5854; font-size: 14px; max-width: 720px; }}
-.counts {{ display: flex; gap: 16px; flex-wrap: wrap; margin: 16px 0; }}
-.counts div {{ background: #fff; border: 1px solid #E4DCD0; border-radius: 12px;
-               padding: 12px 16px; min-width: 88px; }}
-.counts b {{ display: block; font-size: 22px; font-family: Fraunces, Georgia, serif; }}
-</style></head><body>
-<h1>Digest 2.0 <em>cutover</em></h1>
-<p class="note">The big switch is <b>{engine}</b>. Daily move is <b>{waves}</b>.
-Fleet (everyone except parked, no check) is <b>{fleet}</b>. Every day I check
-a group against the old briefing. If 2.0 dropped a real kid item, they stay
-put. A pass moves them. New families get both letters on signup and start
-on 2.0 unless the old one is clearly better. Target: everyone by September 2
-({payload['days_left']} days left, {payload['remaining']} waiting, today&rsquo;s
-group is {payload['quota']}). You get a plain email each day.</p>
-{halt_note}
-{(''.join(['<p class="note"><b>Just now:</b> ', _esc((action or {}).get('note') or (action or {}).get('action')), '</p>']) if action else '')}
-<div class="counts">
-<div><b>{counts['live']}</b> on 2.0</div>
-<div><b>{counts['ready']}</b> ready</div>
-<div><b>{counts['hold']}</b> hold</div>
-<div><b>{counts['fail']}</b> failed</div>
-<div><b>{counts['pending']}</b> not checked</div>
-<div><b>{counts['parked']}</b> parked</div>
-</div>
-<p class="note">{payload['remaining_7am']} families still on the old 7am letter.
-A family only moves if the new letter keeps every still-true kid item.</p>
-<p class="note">
-<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;hour=7">preview 7am families</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;hour=7&amp;execute=1">
-check 7am families and move the ones that pass</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1">preview next group</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;execute=1">
-check the next group and move the ones that pass</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;retry_fails=1">preview failed families</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;retry_fails=1&amp;execute=1">
-re-check failed families and move the ones that pass</a>
- ·
-<a href="/admin/oneshot-cutover?key={key_q}&amp;json=1">json</a>
-</p>
-{table}
-</body></html>"""
-    return page
 
 
 def _admin_key_or_404():
@@ -26228,6 +24490,13 @@ def admin_send_reconnect():
     user = db.get_user_by_email(email_target)
     if not user:
         return {'error': f"no user found for {email_target}"}, 404
+
+    from lifecycle import _non_gmail_waitlist_opt_out
+    if _non_gmail_waitlist_opt_out(db, user):
+        return {
+            'error': 'non_gmail_waitlist',
+            'message': 'This address chose the non-Gmail waitlist.',
+        }, 409
 
     from email_service import send_reauth_reconnect_email
     send_reauth_reconnect_email(
@@ -27725,54 +25994,20 @@ def admin_dashboard():
         print(f"[admin] per_user_engagement load failed: {e}")
         per_user_engagement = {}
 
-    # Anthropic API spend rollup — last 7 days. Cost is computed at
-    # read-time from the published per-token price for each model so a
-    # price-list change is a one-line update here, not a migration over
-    # historical claude_calls rows. Prices in $ per million tokens
-    # (input, output). Defaults to (3, 15) for unrecognized models.
-    PRICE_PER_MTOK = {
-        'claude-opus-4-7':              (15.0, 75.0),
-        'claude-opus-4-7[1m]':          (15.0, 75.0),
-        'claude-sonnet-4-6':            (3.0,  15.0),
-        'claude-sonnet-4-6':     (3.0,  15.0),
-        'claude-haiku-4-5-20251001':    (1.0,  5.0),
-        'claude-haiku-4-5':             (1.0,  5.0),
-    }
+    # AI API spend rollup — last 7 days, across every vendor (Anthropic,
+    # xAI, OpenAI). Cost is computed at read-time via llm_pricing.py so a
+    # price-list change is a one-line update there, not a migration over
+    # historical claude_calls rows. An unrecognized model renders as
+    # "unknown", never priced as Sonnet (the old (3, 15) fallback did
+    # exactly that for any unrecognized model, including Grok/GPT
+    # traffic before this table knew about them). See
+    # spend_report.build_admin_spend and /admin/spend-report for the
+    # deeper daily trend.
     try:
         spend_rows_raw = db.get_claude_spend_rollup(days=7)
     except Exception as e:
         spend_rows_raw = []
-    spend_rows = []
-    spend_total = 0.0
-    spend_input_tokens = 0
-    spend_output_tokens = 0
-    spend_calls = 0
-    for r in spend_rows_raw:
-        m = (r.get('model') or '').strip()
-        in_price, out_price = PRICE_PER_MTOK.get(m, (3.0, 15.0))
-        in_tok = int(r.get('input_tokens') or 0)
-        out_tok = int(r.get('output_tokens') or 0)
-        cost = (in_tok / 1_000_000.0) * in_price + (out_tok / 1_000_000.0) * out_price
-        spend_rows.append({
-            'caller': r.get('caller') or '',
-            'model': m,
-            'calls': int(r.get('calls') or 0),
-            'input_tokens': in_tok,
-            'output_tokens': out_tok,
-            'cost_usd': cost,
-        })
-        spend_total += cost
-        spend_input_tokens += in_tok
-        spend_output_tokens += out_tok
-        spend_calls += int(r.get('calls') or 0)
-    spend = {
-        'rows': spend_rows,
-        'total_usd': spend_total,
-        'total_calls': spend_calls,
-        'total_input_tokens': spend_input_tokens,
-        'total_output_tokens': spend_output_tokens,
-        'window_days': 7,
-    }
+    spend = spend_report.build_admin_spend(spend_rows_raw, window_days=7)
 
     return render_template(
         'admin_dashboard.html',
@@ -27792,6 +26027,45 @@ def admin_dashboard():
         per_user_engagement=per_user_engagement,
         claude_spend=spend,
     )
+
+
+@app.route('/admin/spend-report')
+def admin_spend_report():
+    """Daily AI spend trend across every vendor, deeper than the /admin
+    card: per provider per day, per-provider window totals, spend by
+    cost category (classify_caller bucket), and a rough estimate of
+    spend per letter sent. Pure math lives in spend_report.py so it's
+    unit-testable without a Flask app; this route only fetches rows and
+    wires them through.
+
+    /admin/spend-report?key=...&days=30[&format=json]
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    try:
+        days = int(request.args.get('days', 30))
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(90, days))
+
+    db = Database()
+    try:
+        daily_rows = db.get_claude_spend_daily(days=days)
+    except Exception as e:
+        daily_rows = []
+    try:
+        letters_by_day = db.count_letters_sent_by_day(days=days)
+    except Exception as e:
+        letters_by_day = {}
+
+    report = spend_report.build_report(daily_rows, letters_by_day, days)
+
+    if request.args.get('format') == 'json':
+        return jsonify(report)
+    return spend_report.render_html(report)
 
 
 def _safe_pipeline_summary():
@@ -29382,8 +27656,7 @@ def admin_regression_checks_run_and_alert():
 
     # At least one check is failing — send an alert email.
     notify_email = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').strip()
-    base_url = 'https://dailynest.io'
-    dashboard_url = f'{base_url}/admin/regression-checks?key={admin_key}'
+    dashboard_url = FOUNDER_WORK_RECORD_URL
 
     rows_html = []
     for c in checks:
@@ -29417,7 +27690,7 @@ def admin_regression_checks_run_and_alert():
     <tbody>{''.join(rows_html)}</tbody>
   </table>
   <p style="margin:20px 0 0;font-size:14px;">
-    <a href="{dashboard_url}" style="color:#4A7AE5;text-decoration:none;font-weight:600;">Open the full dashboard &rarr;</a>
+    <a href="{dashboard_url}" style="color:#4A7AE5;text-decoration:none;font-weight:600;">Open the work record &rarr;</a>
   </p>
 </div>
 </body></html>"""
@@ -29428,18 +27701,24 @@ def admin_regression_checks_run_and_alert():
             f"  - {c['title']}: {c['count'] if c['count'] is not None else '(error)'}"
             for c in checks if not c['healthy']
         )
-        + f"\n\nDashboard: {dashboard_url}\nRun at: {run_at}\n"
+        + f"\n\nWork record: {dashboard_url}\nRun at: {run_at}\n"
     )
 
     try:
-        from email_service import send_email
-        send_email(
-            to=notify_email,
-            subject=f"[DailyNest] {failing} regression check{'s' if failing != 1 else ''} failing",
-            html_body=html_body,
-            text_body=text_body,
-        )
+        import hashlib as _hashlib
+        failing_identity = '|'.join(sorted(
+            str(c.get('title') or '') for c in checks if not c['healthy']))
+        identity = _hashlib.sha256(failing_identity.encode('utf-8')).hexdigest()[:16]
+        from founder_ops import send_founder_alert
+        outcome = send_founder_alert(
+            f"[DailyNest] {failing} regression check{'s' if failing != 1 else ''} failing",
+            text_body, recipient=notify_email, db=Database(),
+            html_body=html_body, kind='regression_failure',
+            incident_key='regression-checks:{}:{}'.format(
+                run_at[:10], identity))
         payload['alerted_to'] = notify_email
+        if isinstance(outcome, dict):
+            payload['alert_status'] = outcome.get('status')
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -29488,12 +27767,84 @@ def admin_production_log_audit():
         return {'ok': False, 'run_at': run_at,
                 'reason': f'Notion client unavailable: {e}'}, 500
 
+    # Live-only rule (founder 2026-09-20): the Production Log records what
+    # a customer can see, so the audit asks "what is on the site with
+    # nothing written down", not "what is merged". Deploys are batched, so
+    # against main everything merged since the last deploy would alarm as
+    # an unwritten row when it is really work waiting to ship.
+    import board_sweep as _bsw
+    ceiling = _bsw.deployed_commit() or None
+    if ceiling and not _bsw.commit_exists(ceiling):
+        ceiling = None
+
     result = pla.audit(
         client,
         days=pla.clamp_days(request.args.get('days'), pla.DEFAULT_DAYS),
         write=request.args.get('execute') in ('1', 'true', 'yes'),
-        run_at=run_at)
+        run_at=run_at,
+        ceiling=ceiling)
     result['run_at'] = run_at
+    return result, (200 if result.get('ok') else 500)
+
+
+@app.route('/admin/board-sweep')
+def admin_board_sweep():
+    """Do the boards say what is actually live?
+
+    The same pass the scheduled tick runs, on demand. Read-only by
+    default: it names every card and row it WOULD flip, plus everything
+    it is leaving alone and why. `&execute=1` writes.
+
+    It only ever makes two moves -- a Cursor Tasks card from
+    `Merged` to `Live`, and a Production Log row
+    from `Verifying` to `Verified` -- and only when the deployed commit
+    proves the work is on the site. Anything it cannot place with
+    confidence is left exactly as it is and listed under `left`.
+
+    `&force=1` ignores the already-swept marker, which is what you want
+    when draining a backlog or re-reading after a Notion outage.
+    `&max=N` bounds the writes in one pass.
+
+    Never reports a clean board it did not earn: if git or Notion cannot
+    be read, `ok` is false and the reason is named, and no marker is
+    written, so the next tick tries again.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import board_sweep as _bsw
+    from datetime import datetime as _dt
+
+    write = request.args.get('execute') in ('1', 'true', 'yes')
+    force = request.args.get('force') in ('1', 'true', 'yes')
+
+    try:
+        max_writes = int(request.args.get('max') or _bsw.DEFAULT_MAX_WRITES)
+    except (TypeError, ValueError):
+        max_writes = _bsw.DEFAULT_MAX_WRITES
+    max_writes = max(1, min(1000, max_writes))
+
+    if write:
+        result = _bsw.run_scheduled(force=force, write=True,
+                                    max_writes=max_writes)
+        return result, (200 if result.get('ok') or result.get('skipped')
+                        else 500)
+
+    # Dry read: always runs, marker or not, because "show me the board"
+    # should never depend on whether a sweep already happened.
+    run_at = _dt.utcnow().isoformat() + 'Z'
+    try:
+        from notion_api import NotionClient
+        client = NotionClient()
+    except Exception as e:
+        return {'ok': False, 'run_at': run_at,
+                'reason': f'Notion client unavailable: {e}'}, 500
+
+    result = _bsw.sweep(client, write=False, max_writes=max_writes,
+                        run_at=run_at)
+    result['state'] = _bsw.read_state()
     return result, (200 if result.get('ok') else 500)
 
 
@@ -29575,8 +27926,14 @@ def admin_qa_spot_check():
             return None
 
     def _send(subject, body):
-        from notifications import send_alert_email
-        send_alert_email(f"[DailyNest] {subject}", body)
+        from founder_ops import send_founder_alert
+        outcome = send_founder_alert(
+            f"[DailyNest] {subject}", body, db=Database(),
+            kind='qa_spot_check',
+            incident_key='qa-spot-check:' + today_iso)
+        if isinstance(outcome, dict) and outcome.get('status') == 'failed':
+            print(f"[admin/qa] founder report queue failed: {outcome}")
+        return outcome
 
     def _regression_summary():
         # Bundle the daily system self-checks into the SAME email, so the
@@ -29701,9 +28058,9 @@ def admin_qa_morning_report():
     """The founder's ONE merged morning QA email (see morning_report.py).
 
     Combines yesterday's quality topline + digest-health deltas, the QA
-    findings persisted overnight, the Production Log rows a fixer agent handled
-    overnight (via Notion), and the hub-curated 'waiting on you' list. Reporter
-    only — reads state, never touches a send pipeline.
+    findings persisted overnight and the Production Log rows a fixer agent
+    handled overnight (via Notion). Reporter only — reads state, never touches
+    a send pipeline.
 
     Default (dry): returns the assembled subject + text as JSON so a preview
     never emails. Pass &send=1 to actually email NOTIFY_EMAIL. The scheduled
@@ -29719,7 +28076,7 @@ def admin_qa_morning_report():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
-    from morning_report import build_morning_report
+    from business_report import build_business_report, send_business_report
 
     def _notion():
         try:
@@ -29730,7 +28087,10 @@ def admin_qa_morning_report():
             return None
 
     try:
-        subject, html, text = build_morning_report(Database(), _notion())
+        db = Database()
+        notion = _notion()
+        report_now = datetime.now(pytz.timezone('America/New_York'))
+        subject, html, text = build_business_report(db, notion, now=report_now)
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -29738,15 +28098,13 @@ def admin_qa_morning_report():
 
     if request.args.get('send') in ('1', 'true', 'yes'):
         try:
-            from email_service import send_email
-            to = (os.environ.get('NOTIFY_EMAIL')
-                  or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-            send_email(to, subject, html, text_body=text)
-            return {'status': 'sent', 'to': to, 'subject': subject}, 200
+            result = send_business_report(db, notion_client=notion,
+                                          now=report_now, allow_manual=True)
+            return {'status': result.get('status'), 'subject': subject}, 200
         except Exception as e:
             return {'error': f'{type(e).__name__}: {e}'}, 500
 
-    return {'status': 'ok', 'subject': subject, 'text': text}, 200
+    return {'status': 'ok', 'subject': subject, 'html': html, 'text': text}, 200
 
 
 @app.route('/admin/digest-policy-gate', methods=['GET', 'POST'])
@@ -29842,11 +28200,10 @@ def admin_oneshot_qa():
 
     if request.args.get('send') in ('1', 'true', 'yes'):
         try:
-            from email_service import send_email
-            to = (os.environ.get('NOTIFY_EMAIL')
-                  or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-            send_email(to, subject, html, text_body=text)
-            return {'status': 'sent', 'to': to, 'subject': subject}, 200
+            from oneshot_qa import send_oneshot_qa_report
+            result = send_oneshot_qa_report(
+                Database(), explicit=True, sender=None)
+            return result, 200
         except Exception as e:
             return {'error': f'{type(e).__name__}: {e}'}, 500
 
@@ -29942,14 +28299,12 @@ def admin_dress_rehearsal():
 def admin_coverage_sweep():
     """Coverage sweep, on demand (see coverage_sweep.py).
 
-    Answers "is that provider's mail actually missing?" by searching the
-    family's own Gmail over a year, one family at a time.
+    Read-only search of matching activity mail, one family at a time.
+    Search results do not establish whether a delivered briefing missed it.
 
     Usage: /admin/coverage-sweep?key=...             (who would be swept)
-           /admin/coverage-sweep?key=...&run=1       (search, report, act
-                                                      only if the execute
-                                                      flag is on)
-           optional &execute=1  act on this run whatever the flag says
+           /admin/coverage-sweep?key=...&run=1       (search and email report)
+           optional &execute=1  accepted for compatibility; ignored
                     &days=N     inbox window (30-730, default 365)
                     &force=1    ignore the quiet-window refusal
     """
@@ -29979,13 +28334,15 @@ def admin_coverage_sweep():
             'days': days,
             'scheduled_run_gated_on': 'COVERAGE_SWEEP_ENABLED',
             'sweep_flag_on_now': coverage_sweep.coverage_sweep_enabled(),
-            'acts_gated_on': 'COVERAGE_SWEEP_EXECUTE',
+            'acts_gated_on': None,
+            'will_act': False,
+            'read_only': True,
             'execute_flag_on_now': coverage_sweep.execute_enabled(),
             'quiet_window_ok_now': allowed,
             'quiet_window_reason': reason,
             'note': ('add &run=1 to search those inboxes now and email the '
-                     'report. Without &execute=1 it reports what it would '
-                     'do and changes nothing. &force=1 ignores the '
+                     'report. This is read-only; execute requests and the legacy '
+                     'execute flag cannot enable changes. &force=1 ignores the '
                      'quiet-window refusal.'),
         }, 200
 
@@ -30002,8 +28359,10 @@ def admin_coverage_sweep():
     return {
         'status': 'started',
         'days': days,
-        'will_act': bool(execute) or coverage_sweep.execute_enabled(),
-        'note': 'the report will be emailed when it finishes',
+        'will_act': False,
+        'read_only': True,
+        'note': ('Read-only check started; a report will be emailed if there are '
+                 'results. Execute requests and the legacy execute flag are ignored.'),
     }, 200
 
 
@@ -30040,205 +28399,6 @@ def admin_left_out():
         user['id'], since, include_marketing=True)
     import quality_os
     return quality_os.left_out_report(hidden, days=days, email=email), 200
-
-
-@app.route('/admin/outage-replay')
-def admin_outage_replay():
-    """Re-open the mail the parser dropped during the 2026-08-26 AI outage.
-
-    THE SILENT-LOSS SHAPE. From 2026-08-26 23:00 UTC the Anthropic org was
-    disabled and `claude_parser` failed CLOSED: every batch raised, and the
-    scanner had already written those gmail ids to `processed_emails`. The
-    dedup row is what a scan checks, so those emails are marked "read" while
-    having produced no event and no action item -- a normal rescan skips them
-    FOREVER. Nothing is in a Hidden footer, because nothing was ever
-    extracted. That is the cardinal-sin class, and it is invisible from the
-    delivered letter: the letters kept their row counts because they re-render
-    STORED rows, so a household can look healthy and be three days stale.
-
-    `/admin/forget-emails` cannot do this job -- it requires a `sender=`
-    substring, and what we have is 4,151 exact message ids across 30
-    households, reconstructed from the DROPPED_BATCH log lines. This endpoint
-    is now a read-only report. Fetch-and-parse lives at
-    /admin/outage-replay/exact.
-
-    Usage:
-      ?key=...&dry=1                       -> read-only report (no writes)
-      Recovery is /admin/outage-replay/exact — execute=1 here is refused.
-
-    SAFETY:
-    - Dry report only. Does not forget, fetch, parse, or send mail.
-    - Ids come from a committed manifest, not from a caller-supplied list.
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    import json as _json
-    manifest_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        'incident_data', 'outage_replay_2026_08_26.json')
-    try:
-        with open(manifest_path, encoding='utf-8') as fh:
-            manifest = _json.load(fh)
-    except Exception as exc:
-        return {'error': f'manifest unreadable: {exc}'}, 500
-
-    households = manifest.get('households') or {}
-    user_arg = (request.args.get('user') or '').strip().lower()
-    do_all = (request.args.get('all') or '').strip() in ('1', 'true', 'yes')
-    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
-    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
-    if not dry and not execute:
-        return {'error': 'must pass ?dry=1 (report only). Exact fetch is '
-                '/admin/outage-replay/exact — do not use execute=1 here.'}, 400
-    if execute:
-        return {
-            'error': ('forget-only execute is retired. Use '
-                      '/admin/outage-replay/exact?user=EMAIL&chunk=1'
-                      '&execute=exact-replay&force=1 inside the quiet window.'),
-            'exact_replay': '/admin/outage-replay/exact',
-        }, 400
-
-    if user_arg:
-        if user_arg not in households:
-            return {'error': f'{user_arg} is not in the manifest',
-                    'households': sorted(households)}, 404
-        wanted = {user_arg: households[user_arg]}
-    else:
-        wanted = households
-
-    db = Database()
-    import sqlite3 as _sqlite3
-    results = []
-    total_forgotten = 0
-    for email, entry in sorted(wanted.items(),
-                               key=lambda kv: -kv[1].get('count', 0)):
-        gmail_ids = entry.get('gmail_ids') or []
-        with db._connection() as conn:
-            conn.row_factory = _sqlite3.Row
-            cur = conn.cursor()
-            cur.execute('SELECT id FROM users WHERE lower(email) = ?', (email,))
-            row = cur.fetchone()
-        if not row:
-            results.append({'email': email, 'status': 'no_user_row',
-                            'messages': len(gmail_ids), 'forgotten': 0})
-            continue
-        results.append({'email': email, 'status': 'would_forget',
-                        'messages': len(gmail_ids), 'forgotten': 0})
-
-    return {
-        'incident': manifest.get('incident'),
-        'window_utc': manifest.get('window_utc'),
-        'mode': 'execute' if execute else 'dry',
-        'households': len(results),
-        'messages_in_scope': sum(r['messages'] for r in results),
-        'rows_forgotten': total_forgotten,
-        'results': results,
-        'note': ('Report only. Fetch-and-parse is '
-                 '/admin/outage-replay/exact. Forgetting the read-mark '
-                 'without fetching those IDs does not recover this mail.'),
-    }
-
-
-@app.route('/admin/outage-replay/exact')
-def admin_outage_replay_exact():
-    """Fetch committed outage-manifest Gmail IDs and parse them.
-
-    Does not search Gmail by date. Does not send a customer letter.
-    One family, one 25-ID chunk, background job.
-
-    Usage:
-      ?key=...&user=EMAIL&chunk=1&dry=1
-      ?key=...&user=EMAIL&chunk=1&execute=exact-replay&force=1
-      ?key=...&job=JOB_ID
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    import outage_exact_replay as exact
-
-    job_arg = (request.args.get('job') or '').strip()
-    if job_arg:
-        status = exact.job_status(job_arg)
-        if not status:
-            return {'error': 'unknown job'}, 404
-        return status
-
-    if (request.args.get('all') or '').strip() in ('1', 'true', 'yes'):
-        return {'error': 'all=1 is refused. One family at a time.'}, 400
-    if request.args.get('gmail_ids') or request.args.get('ids'):
-        return {'error': 'caller-supplied Gmail IDs are refused'}, 400
-
-    user_arg = (request.args.get('user') or '').strip().lower()
-    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
-    execute_word = (request.args.get('execute') or '').strip()
-    execute = execute_word == exact.EXECUTE_WORD
-    force = (request.args.get('force') or '').strip() in ('1', 'true', 'yes')
-    try:
-        chunk = int(request.args.get('chunk') or '1')
-    except (TypeError, ValueError):
-        chunk = 0
-
-    if not dry and not execute and not job_arg:
-        return {'error': 'must pass ?dry=1 or ?execute=exact-replay'}, 400
-    if not user_arg:
-        return {'error': 'needs ?user=EMAIL from the manifest'}, 400
-
-    blocked = exact.refuse_address(user_arg)
-    if blocked:
-        return {'error': blocked, 'email': user_arg}, 403
-
-    ids = exact.ids_for_email(user_arg)
-    if ids is None:
-        return {'error': f'{user_arg} is not in the manifest'}, 404
-    requested = exact.chunk_ids(ids, chunk)
-    if chunk < 1:
-        return {'error': 'chunk must be >= 1'}, 400
-
-    preview = {
-        'email': user_arg,
-        'chunk': chunk,
-        'chunks_total': exact.chunk_count(ids),
-        'ids_requested': len(requested),
-        'requested_ids': requested,
-        'manifest_total': len(ids),
-        'mode': 'dry' if dry else 'execute',
-        'sent_customer_email': False,
-    }
-    if dry:
-        return preview
-
-    from digest_qa import quiet_window_state
-    allowed, reason = quiet_window_state()
-    if not allowed and not force:
-        return {'error': 'outside quiet window', 'reason': reason}, 409
-
-    job_id, err = exact.start_job(user_arg, chunk=chunk)
-    if err == 'blocked':
-        return {'error': exact.refuse_address(user_arg), 'email': user_arg}, 403
-    if err == 'busy':
-        return {'error': 'another exact replay is already running'}, 409
-    if err == 'not_in_manifest':
-        return {'error': f'{user_arg} is not in the manifest'}, 404
-    if err == 'no_user':
-        return {'error': f'no user row for {user_arg}'}, 404
-    if err == 'empty_chunk':
-        return {'error': 'that chunk is empty'}, 400
-    if err or not job_id:
-        return {'error': err or 'could not start job'}, 500
-    return {
-        'job_id': job_id,
-        'status': 'running',
-        'status_url': f'/admin/outage-replay/exact?job={job_id}',
-        'email': user_arg,
-        'chunk': chunk,
-        'ids_requested': len(requested),
-        'sent_customer_email': False,
-    }
 
 
 @app.route('/admin/forget-emails')
@@ -30370,355 +28530,6 @@ def admin_forget_processed_emails():
 DEEP_RESCAN_MAX_MESSAGES = 25
 
 
-@app.route('/admin/deep-rescan')
-def admin_deep_rescan():
-    """Gmail-LEVEL targeted re-parse: the deferred 'reparse at the Gmail
-    level' that forget-emails+wait can't do for OLD mail (scheduled scans
-    only look back ~24h, so a forgotten 3-week-old camp email is never
-    re-fetched).
-
-    For ONE user, fetch the SPECIFIC Gmail messages matching a sender
-    domain + a recent window DIRECTLY via the user's own OAuth token
-    (Gmail search `from:<sender> newer_than:<days>d`), then run them through
-    the NORMAL parse pipeline — the same classification the scanner uses
-    to decide kid-relevance, then reparse_emails_for_user() for the
-    fetch -> parse_emails -> add_pending_event/add_action_item persist
-    (all the dedup / provenance / hygiene the live scan gets). No second
-    parse path is forked; reparse_emails_for_user IS the per-message seam.
-
-    processed_emails skip: a message already in processed_emails is SKIPPED
-    (it was scanned before) UNLESS &include_processed=1, which forgets it
-    (deletes the processed_emails row) then parses it — so the fixed parser
-    re-runs on mail that a prior scan already consumed. This is what makes
-    the camp backfill work: the HMLD dates were parsed under an older
-    prompt and are stuck; include_processed=1 forces a fresh parse with
-    CAMP_EXTRACTION_FALLBACK live.
-
-    Modes:
-      dry-run (default): lists the messages it WOULD fetch (subject / date /
-                        already-processed) — metadata only, no classify,
-                        no parse, no write.
-      execute (&execute=1): classify + parse + persist, bounded to
-                        DEEP_RESCAN_MAX_MESSAGES messages per call. Paginate
-                        by re-calling (each call re-queries Gmail newest-first;
-                        include_processed advances as rows are consumed).
-
-    Usage:
-      Preview:
-        /admin/deep-rescan?key=...&user=jen.k.himmel@gmail.com&sender=horacemann.org&days=30
-      Backfill a camp sender's dates (force a fresh parse of old mail):
-        /admin/deep-rescan?key=...&user=jen.k.himmel@gmail.com&sender=horacemann.org&days=30&include_processed=1&execute=1
-
-    One user per call. sender= is a Gmail from: filter (domain or address
-    substring). days is clamped 1..365 (default 30).
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    user_arg = (request.args.get('user') or '').strip()
-    sender = (request.args.get('sender') or '').strip()
-    # &subject= (2026-07-18): narrow the Gmail query to one email. Born after
-    # unscoped 21-message rescans repeatedly crashed the single-worker
-    # service mid-parse (memory) — scoping to the one target message makes
-    # the rescan small enough to finish and cheap enough to retry.
-    subject_filter = (request.args.get('subject') or '').strip()
-    if not user_arg:
-        return {'error': 'missing required param: user'}, 400
-    if not sender:
-        return {'error': 'missing required param: sender'}, 400
-
-    try:
-        days = int(request.args.get('days', '30'))
-    except (TypeError, ValueError):
-        days = 30
-    days = max(1, min(days, 365))
-
-    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
-    include_processed = (request.args.get('include_processed') or '').strip() in (
-        '1', 'true', 'yes')
-
-    db = Database()
-    import sqlite3 as _sqlite3
-
-    # Resolve the single target user (email or user_id).
-    with db._connection() as conn:
-        conn.row_factory = _sqlite3.Row
-        cur = conn.cursor()
-        if '@' in user_arg:
-            cur.execute('SELECT id, email FROM users WHERE email = ?', (user_arg,))
-        else:
-            cur.execute('SELECT id, email FROM users WHERE id = ?', (user_arg,))
-        urow = cur.fetchone()
-    if not urow:
-        return {'error': f'no user matched user={user_arg!r}'}, 404
-    user_id = urow['id']
-    user_email = urow['email']
-
-    # Build a Gmail client on the user's OAuth token — the exact machinery
-    # scans / reparse use. Fail loudly if the user needs re-auth.
-    from auth import get_user_credentials
-    from main import _build_gmail_client_from_creds
-    creds = get_user_credentials(user_id)
-    if not creds:
-        return {'error': f'no OAuth credentials for {user_email} (re-auth needed)'}, 409
-    try:
-        gmail_client = _build_gmail_client_from_creds(creds)
-    except Exception as e:
-        return {'error': f'gmail client build failed: {type(e).__name__}'}, 502
-
-    # Gmail search: newest-first, sender-scoped, in-window. `from:` accepts a
-    # bare domain (horacemann.org) or an address; `newer_than:Nd` bounds the
-    # window. Fetch a page of IDs, then hydrate metadata for the dry-run list.
-    gmail_query = f'from:{sender} newer_than:{days}d'
-    if subject_filter:
-        _subj_q = subject_filter.replace('"', '')
-        gmail_query += f' subject:"{_subj_q}"'
-    try:
-        listing = gmail_client.service.users().messages().list(
-            userId='me', q=gmail_query,
-            maxResults=DEEP_RESCAN_MAX_MESSAGES,
-        ).execute()
-    except Exception as e:
-        return {'error': f'gmail search failed: {type(e).__name__}'}, 502
-    msg_ids = [m['id'] for m in (listing.get('messages') or [])][:DEEP_RESCAN_MAX_MESSAGES]
-
-    if not msg_ids:
-        return {
-            'mode': 'execute' if execute else 'dry_run',
-            'user': user_email,
-            'gmail_query': gmail_query,
-            'window_days': days,
-            'messages': [],
-            'note': 'no Gmail messages matched sender + window',
-        }
-
-    # Which of these are already in processed_emails? One query, set membership.
-    with db._connection() as conn:
-        conn.row_factory = _sqlite3.Row
-        cur = conn.cursor()
-        placeholders = ','.join(['?'] * len(msg_ids))
-        cur.execute(
-            f"SELECT email_id FROM processed_emails "
-            f"WHERE user_id = ? AND email_id IN ({placeholders})",
-            [user_id] + msg_ids,
-        )
-        already_processed = {r['email_id'] for r in cur.fetchall()}
-
-    # === Dry-run: metadata only. No classify, no parse, no write. ===
-    if not execute:
-        messages = []
-        for mid in msg_ids:
-            subject = ''
-            date = ''
-            try:
-                meta = gmail_client.service.users().messages().get(
-                    userId='me', id=mid, format='metadata',
-                    metadataHeaders=['Subject', 'Date'],
-                ).execute()
-                for h in meta.get('payload', {}).get('headers', []):
-                    n = (h.get('name') or '').lower()
-                    if n == 'subject':
-                        subject = h.get('value', '')
-                    elif n == 'date':
-                        date = h.get('value', '')
-            except Exception:
-                pass
-            messages.append({
-                'gmail_id': mid,
-                'subject': subject,
-                'date': date,
-                'already_processed': mid in already_processed,
-            })
-        n_proc = sum(1 for m in messages if m['already_processed'])
-        return {
-            'mode': 'dry_run',
-            'user': user_email,
-            'gmail_query': gmail_query,
-            'window_days': days,
-            'include_processed': include_processed,
-            'message_cap': DEEP_RESCAN_MAX_MESSAGES,
-            'total_matched': len(messages),
-            'already_processed': n_proc,
-            'would_parse': (
-                len(messages) if include_processed
-                else len(messages) - n_proc
-            ),
-            'messages': messages,
-            'note': (
-                'Metadata only. Call with &execute=1 to classify + parse + '
-                'persist. Add &include_processed=1 to forget-then-parse the '
-                'already-processed ones.'
-            ),
-        }
-
-    # === Execute: select gids to process, classify, then reuse the
-    # reparse per-message seam for fetch -> parse -> persist. ===
-
-    # 1. Choose which gids we're allowed to touch. Default: skip
-    #    already-processed. include_processed: forget them first (delete the
-    #    processed_emails row, atomically per message) so the parse re-runs.
-    to_consider = []
-    forgotten = []
-    for mid in msg_ids:
-        if mid in already_processed:
-            if not include_processed:
-                continue
-            try:
-                with db._connection() as conn:
-                    cur = conn.cursor()
-                    cur.execute(
-                        "DELETE FROM processed_emails "
-                        "WHERE user_id = ? AND email_id = ?",
-                        (user_id, mid),
-                    )
-                    conn.commit()
-                forgotten.append(mid)
-            except Exception:
-                # Couldn't forget it — leave it processed and skip rather
-                # than parse a message we failed to un-mark (keeps the
-                # forget-then-parse atomic per message).
-                continue
-        to_consider.append(mid)
-
-    if not to_consider:
-        return {
-            'mode': 'execute',
-            'user': user_email,
-            'gmail_query': gmail_query,
-            'total_matched': len(msg_ids),
-            'already_processed': len(already_processed),
-            'forgotten': 0,
-            'classified_kid_related': 0,
-            'reparse': {},
-            'note': (
-                'All matched messages already processed. Add '
-                '&include_processed=1 to force a fresh parse.'
-            ),
-        }
-
-    # 2. Fetch full emails + run the SAME classification the scanner uses to
-    #    decide kid-relevance (keyword pre-filter + AI classify). Only
-    #    kid-related messages proceed to parse — mirrors scan() so we don't
-    #    mint items from a coincidental sender match.
-    from smart_scanner import SmartScanner as _SmartScanner
-    try:
-        import yaml as _yaml
-        model = (_yaml.safe_load(open('config.yaml')).get(
-            'claude', {}).get('model')) or 'claude-sonnet-4-6'
-    except Exception:
-        model = 'claude-sonnet-4-6'
-    scanner = _SmartScanner(gmail_client=gmail_client, model=model,
-                            user_id=user_id, db=db)
-    full_emails = scanner._fetch_full_emails(to_consider)
-    kid_gids = []
-    if full_emails:
-        try:
-            auto_ids, remaining = scanner._keyword_pre_filter(full_emails)
-            ai_ids = scanner._classify_emails(remaining) if remaining else []
-            kid_set = set(auto_ids) | set(ai_ids)
-            kid_gids = [g for g in to_consider if g in kid_set]
-        except Exception as e:
-            # Classification failed — fail toward parsing everything we
-            # fetched (mirrors the scanner's fail-OPEN bias: missing a real
-            # camp email is worse than an extra parse of junk).
-            print(f"[deep-rescan] classify failed, parsing all fetched: "
-                  f"{type(e).__name__}: {e}")
-            kid_gids = [e.get('id') for e in full_emails if e.get('id')]
-
-    # 3. Persist via the canonical per-message reparse seam — in a DAEMON
-    #    THREAD. The first live execute (2026-07-11, jen/horacemann, ~20
-    #    messages) ran the parse INLINE and pinned the single gunicorn
-    #    worker for the full 600s timeout: a ~10-minute fleet outage. Same
-    #    anti-pattern as the sweep-in-the-send-path incident (2026-07-10).
-    #    Long AI work never runs on the request thread.
-    reparse_started = False
-    reparse_result = None
-    reparse_error = None
-    # &sync=1: run the parse INLINE and return the outcome/error in the
-    # response — allowed only for small batches (<=6) so the single worker
-    # is never pinned for minutes (the 2026-07-11 outage lesson). Debugging
-    # aid: background failures are log-only, sync failures are visible.
-    sync_ok = (request.args.get('sync') in ('1', 'true', 'yes')
-               and len(kid_gids) <= 6)
-
-    # Persist the outcome to digest_quality_events so it's queryable via
-    # /admin/sql: Render's edge 502s any request past ~100s, so sync-mode
-    # responses are routinely lost, and background failures were log-only
-    # with no log access. kind='deep_rescan_outcome'.
-    def _record_outcome(uid, uemail, payload):
-        try:
-            import json as _json
-            with db._connection() as conn:
-                conn.cursor().execute(
-                    "INSERT INTO digest_quality_events "
-                    "(user_id, user_email, kind, detail, severity) "
-                    "VALUES (?, ?, 'deep_rescan_outcome', ?, 'info')",
-                    (uid, uemail, _json.dumps(payload, default=str)[:4000]))
-                conn.commit()
-        except Exception as _re:                       # noqa: BLE001
-            print(f"[deep-rescan] outcome record failed: {_re}")
-
-    if kid_gids and sync_ok:
-        try:
-            from main import reparse_emails_for_user
-            reparse_result = reparse_emails_for_user(user_id, kid_gids)
-            _record_outcome(user_id, user_email,
-                            {'mode': 'sync', 'gids': len(kid_gids),
-                             'counts': reparse_result})
-        except Exception as e:                         # noqa: BLE001
-            import traceback
-            reparse_error = (f"{type(e).__name__}: {e} | "
-                             + traceback.format_exc()[-400:])
-            _record_outcome(user_id, user_email,
-                            {'mode': 'sync', 'gids': len(kid_gids),
-                             'error': reparse_error})
-    elif kid_gids:
-        import threading as _threading
-
-        def _run_reparse(uid=user_id, uemail=user_email, gids=list(kid_gids)):
-            try:
-                from main import reparse_emails_for_user
-                counts = reparse_emails_for_user(uid, gids)
-                print(f"[deep-rescan] background reparse done "
-                      f"user={uid[:8]} gids={len(gids)} counts={counts}")
-                _record_outcome(uid, uemail,
-                                {'mode': 'background', 'gids': len(gids),
-                                 'counts': counts})
-            except Exception as e:                     # noqa: BLE001
-                import traceback
-                err = (f"{type(e).__name__}: {e} | "
-                       + traceback.format_exc()[-400:])
-                print(f"[deep-rescan] background reparse failed: {err}")
-                _record_outcome(uid, uemail,
-                                {'mode': 'background', 'gids': len(gids),
-                                 'error': err})
-
-        _threading.Thread(target=_run_reparse, daemon=True,
-                          name='deep-rescan-reparse').start()
-        reparse_started = True
-
-    return {
-        'mode': 'execute',
-        'user': user_email,
-        'gmail_query': gmail_query,
-        'window_days': days,
-        'include_processed': include_processed,
-        'total_matched': len(msg_ids),
-        'already_processed': len(already_processed),
-        'forgotten': len(forgotten),
-        'considered': len(to_consider),
-        'classified_kid_related': len(kid_gids),
-        'reparse_started_in_background': reparse_started,
-        'reparse_result': reparse_result,
-        'reparse_error': reparse_error,
-        'note': (
-            'Parse dispatched to a background thread; check new rows in '
-            '~1-3 min via /admin/sql. Re-call to paginate the next batch '
-            '(newest-first; include_processed advances as rows are consumed).'
-        ),
-    }
 
 
 @app.route('/admin/reattribute-all')
@@ -31384,8 +29195,9 @@ def admin_reattribute_existing():
     camp_corrections_error = None
     camp_corrections_enabled = False
     try:
-        from claude_parser import _shared_camp_fanout_enabled
-        camp_corrections_enabled = _shared_camp_fanout_enabled()
+        from user_config import env_flag
+        camp_corrections_enabled = env_flag(
+            'SHARED_CAMP_FANOUT', default_on=False)
         if camp_corrections_enabled:
             import re as _re_camp
             from datetime import datetime as _camp_dt
@@ -32550,188 +30362,12 @@ def admin_customers_csv():
     }
 
 
-@app.route('/admin/parse-preview')
-def admin_parse_preview():
-    """Side-effect-free parser title preview (QA). Re-parses a user's recent
-    emails READ-ONLY and returns the titles the current parser produces —
-    raw_title (the prompt's effect) vs sanitized_title (render-time cleanup).
-    Writes nothing, sends nothing.
-
-    Usage:
-      /admin/parse-preview?key=...&email=...            (last 72h, 12 emails)
-      /admin/parse-preview?key=...&email=...&hours=168&max=20
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    email = (request.args.get('email') or '').strip()
-    if not email:
-        return {'error': "missing 'email' query parameter"}, 400
-    try:
-        hours = max(1, min(int(request.args.get('hours') or 72), 336))
-    except (TypeError, ValueError):
-        hours = 72
-    try:
-        maxn = max(1, min(int(request.args.get('max') or 8), 16))
-    except (TypeError, ValueError):
-        maxn = 12
-
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'user not found: {email}'}, 404
-    try:
-        from main import dry_run_parse_titles
-        result = dry_run_parse_titles(user['id'], hours_back=hours, max_emails=maxn)
-        result['email'] = email
-        result['note'] = 'read-only parser preview — no writes, no send'
-        return result
-    except Exception as e:
-        import traceback
-        return {'status': 'error', 'email': email, 'error': str(e),
-                'traceback': traceback.format_exc()}, 500
 
 
-@app.route('/admin/synthesis-preview')
-def admin_synthesis_preview():
-    """Side-effect-free SYNTHESIS QA harness. Re-parses a user's recent emails
-    READ-ONLY, runs the "why" pass, and returns each item with its grounded
-    '_why' + hit-rate stats. Writes nothing, sends nothing. This is how we judge
-    whether the synthesis layer is a real quality win BEFORE wiring it into any
-    digest.
-
-    Usage:
-      /admin/synthesis-preview?key=...&email=...           (last 72h, 8 emails)
-      /admin/synthesis-preview?key=...&email=...&hours=168&max=10
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    email = (request.args.get('email') or '').strip()
-    if not email:
-        return {'error': "missing 'email' query parameter"}, 400
-    try:
-        hours = max(1, min(int(request.args.get('hours') or 72), 336))
-    except (TypeError, ValueError):
-        hours = 72
-    try:
-        maxn = max(1, min(int(request.args.get('max') or 8), 12))
-    except (TypeError, ValueError):
-        maxn = 8
-
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'user not found: {email}'}, 404
-    try:
-        from main import dry_run_synthesis
-        result = dry_run_synthesis(user['id'], hours_back=hours, max_emails=maxn)
-        result['email'] = email
-        result['note'] = 'read-only synthesis preview — no writes, no send'
-        return result
-    except Exception as e:
-        import traceback
-        return {'status': 'error', 'email': email, 'error': str(e),
-                'traceback': traceback.format_exc()}, 500
 
 
-@app.route('/admin/holistic-source')
-def admin_holistic_source():
-    """READ-ONLY export of the raw inputs for the HOLISTIC briefing prototype:
-    the scanner-selected relevant emails (bodies capped) + household state
-    (kids/schools/grades/activities, dismissed titles, local clock, schedule).
-    No LLM, no parse, no writes, no send. We reason over this externally and
-    compare to the current digest.
-
-    Usage:
-      /admin/holistic-source?key=...&email=...              (last 72h, 30 emails)
-      /admin/holistic-source?key=...&email=...&hours=168&max=40
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    email = (request.args.get('email') or '').strip()
-    if not email:
-        return {'error': "missing 'email' query parameter"}, 400
-    try:
-        hours = max(1, min(int(request.args.get('hours') or 72), 336))
-    except (TypeError, ValueError):
-        hours = 72
-    try:
-        maxn = max(1, min(int(request.args.get('max') or 30), 50))
-    except (TypeError, ValueError):
-        maxn = 30
-
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'user not found: {email}'}, 404
-    try:
-        from main import dry_run_holistic_source
-        result = dry_run_holistic_source(user['id'], hours_back=hours, max_emails=maxn)
-        result['email'] = email
-        result['note'] = 'read-only holistic source export — no LLM, no writes, no send'
-        return result
-    except Exception as e:
-        import traceback
-        return {'status': 'error', 'email': email, 'error': str(e),
-                'traceback': traceback.format_exc()}, 500
 
 
-@app.route('/admin/holistic-send')
-def admin_holistic_send():
-    """Generate the NEW-SYSTEM holistic briefing (one model reasons over clean
-    emails + the durable event store + the clock) and email it to the user, for
-    A/B comparison against the current-pipeline digest. ADMIN_KEY-gated.
-    Usage:
-      /admin/holistic-send?key=...&email=...&self=1   (send to the user)
-      /admin/holistic-send?key=...&email=...&dry=1    (return HTML, do not send)
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    email = (request.args.get('email') or '').strip()
-    if not email:
-        return {'error': "missing 'email' query parameter"}, 400
-    dry = (request.args.get('dry') or '') in ('1', 'true', 'yes')
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'user not found: {email}'}, 404
-    try:
-        from main import generate_holistic_briefing
-        from datetime import datetime as _dt
-        res = generate_holistic_briefing(user['id'])
-        subject = f"DailyNest — new-system preview ({_dt.now().strftime('%b %-d')})"
-        sent_to = None
-        if not dry:
-            from email_service import send_email
-            send_email(email, subject, res['briefing_html'])
-            sent_to = email
-        # rough cost at Sonnet 4.6 ($3/M input, $15/M output)
-        cost = round(res.get('input_tokens', 0) * 3 / 1e6
-                     + res.get('output_tokens', 0) * 15 / 1e6, 4)
-        return {
-            'status': 'sent' if sent_to else 'dry',
-            'email': email, 'sent_to': sent_to, 'subject': subject,
-            'model': res.get('model'), 'email_count': res.get('email_count'),
-            'store_count': res.get('store_count'), 'refetched': res.get('refetched'),
-            'input_tokens': res.get('input_tokens'),
-            'output_tokens': res.get('output_tokens'), 'est_cost_usd': cost,
-            'item_count': res.get('item_count'),
-            'inner_html': (res.get('inner_html') or '')[:80000],
-        }
-    except Exception as e:
-        import traceback
-        return {'status': 'error', 'email': email, 'error': str(e),
-                'traceback': traceback.format_exc()}, 500
 
 
 @app.route('/admin/block-sender')
@@ -33198,375 +30834,20 @@ def admin_kid_profiles(email):
     return {'user': email, 'profiles': out}
 
 
-@app.route('/admin/email-body/<email>')
-def admin_email_body(email):
-    """Show the body html2text gives us for emails matching a subject filter.
-
-    Used to debug date-extraction failures: when Claude misreads the date,
-    is it because the date is missing from what we send (HTML→text loss),
-    or because Claude's prompt isn't strong enough?
-
-    Query params:
-      key (required): admin key
-      q (optional): a Gmail search query (e.g. from:myschoolemails.com) ANDed
-        with the time window — reaches a specific sender even when the target
-        is buried below the 100 most-recent messages in a high-volume inbox
-      subject_contains: substring to match in Subject
-      sender_contains: substring to match in From header
-      list_only (optional): if 'yes', return just sender+subject for ALL recent emails
-        (no body, no filter) so we can scan the inbox for what's actually there
-      hours (optional, default 48): how far back to scan
-      (need at least one of: q / subject_contains / sender_contains / list_only)
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    needle = (request.args.get('subject_contains') or '').strip().lower()
-    sender_needle = (request.args.get('sender_contains') or '').strip().lower()
-    gmail_q = (request.args.get('q') or '').strip()
-    list_only = request.args.get('list_only') == 'yes'
-    if not needle and not sender_needle and not gmail_q and not list_only:
-        return {'error': 'need one of q / subject_contains / sender_contains / list_only=yes'}, 400
-
-    try:
-        hours = int(request.args.get('hours', '48'))
-    except ValueError:
-        hours = 48
-
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'User {email} not found'}, 404
-
-    # Build a Gmail client for the user
-    try:
-        creds = get_user_credentials(user['id'])
-        if not creds:
-            return {'error': 'No OAuth credentials for this user'}, 500
-
-        from googleapiclient.discovery import build
-        from gmail_client import GmailClient
-        import google_auth_httplib2, httplib2
-
-        gmail_client = GmailClient.__new__(GmailClient)
-        gmail_client.credentials_dir = None
-        gmail_client.creds = creds
-        http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=60))
-        gmail_client.service = build('gmail', 'v1', http=http)
-
-        from datetime import datetime, timedelta
-        after = int((datetime.now() - timedelta(hours=hours)).timestamp())
-        # Optional Gmail query (e.g. q=from:myschoolemails.com) ANDed with the
-        # time window, so we can reach a specific sender even when the target
-        # is buried below the 100 most-recent messages in a high-volume inbox.
-        # (Added 2026-05-31 to debug Dalton/Blackbaud newsletter extraction —
-        # the Sunday Blast sat ~100 messages deep in Samantha's inbox.)
-        list_q = f'after:{after}'
-        if gmail_q:
-            list_q = f'{list_q} ({gmail_q})'
-        results = gmail_client.service.users().messages().list(
-            userId='me', q=list_q, maxResults=100,
-        ).execute()
-        msgs = results.get('messages', []) or []
-
-        # list_only mode: cheap metadata-only dump of every recent email so we
-        # can see what senders are actually there (useful when a customer
-        # claims emails from school X aren't reaching their digest).
-        if list_only:
-            summaries = []
-            for m in msgs[:200]:
-                try:
-                    msg = gmail_client.service.users().messages().get(
-                        userId='me', id=m['id'], format='metadata',
-                        metadataHeaders=['From', 'Subject', 'Date'],
-                    ).execute()
-                    headers = msg.get('payload', {}).get('headers', [])
-                    s = sub = dt = ''
-                    for h in headers:
-                        n = h.get('name', '').lower()
-                        if n == 'from': s = h.get('value', '')
-                        elif n == 'subject': sub = h.get('value', '')
-                        elif n == 'date': dt = h.get('value', '')
-                    summaries.append({'from': s, 'subject': sub, 'date': dt})
-                except Exception:
-                    continue
-            return {'list_only': True, 'count': len(summaries), 'inbox': summaries}
-
-        matches = []
-        for m in msgs:
-            details = gmail_client._get_email_details(m['id'])
-            if not details:
-                continue
-            subj = (details.get('subject') or '').lower()
-            sender_str = (details.get('sender') or '').lower()
-            if needle and needle not in subj:
-                continue
-            if sender_needle and sender_needle not in sender_str:
-                continue
-            body = details.get('body') or details.get('snippet') or ''
-            # Also show what the parser's compaction would do
-            try:
-                from claude_parser import ClaudeParser
-                compacted = ClaudeParser._compact_body(body)
-            except Exception:
-                compacted = '(compaction failed)'
-            matches.append({
-                'gmail_id': details['id'],
-                'sender': details.get('sender'),
-                'subject': details.get('subject'),
-                'date': details.get('date'),
-                'body_chars': len(body),
-                'compacted_chars': len(compacted),
-                'body_first_3000': body[:3000],
-                'compacted_first_3000': compacted[:3000],
-            })
-
-        return {'matches': matches[:5], 'searched': len(msgs), 'needle': needle}
-    except Exception as e:
-        import traceback
-        return {'error': str(e), 'traceback': traceback.format_exc()}, 500
 
 
-_CAMP_REPARSE_JOBS = {}   # token -> {status, result}
 
 
-@app.route('/admin/camp-reparse')
-def admin_camp_reparse():
-    """Targeted re-parse of a user's CAMP emails to correct stored data with the
-    fixed parser, WITHOUT the whole-window re-fetch that 502s the single worker.
-    Per email: delete its un-protected outputs, fetch just that message, re-parse,
-    re-persist (paced). Runs OFF the request return in a background thread + poll
-    token. Selects targets from pending_events (NOT processed_emails.sender, which
-    is NULL for some camp .docx emails).
-      start (one user): /admin/camp-reparse?key=...&user=<email>[&gmail_ids=a,b]
-      fleet dry-run:    /admin/camp-reparse?key=...&user=all          (counts, no mutation)
-      fleet execute:    /admin/camp-reparse?key=...&user=all&execute=1 (sequential, paced)
-      poll:             /admin/camp-reparse?key=...&token=<token>
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    token = (request.args.get('token') or '').strip()
-    if token:
-        job = _CAMP_REPARSE_JOBS.get(token)
-        if not job:
-            return {'error': 'unknown token'}, 404
-        return jsonify(job)
-
-    user_arg = (request.args.get('user') or '').strip()
-    if not user_arg:
-        return {'error': 'missing required param: user'}, 400
-    explicit = [g.strip() for g in (request.args.get('gmail_ids') or '').split(',') if g.strip()]
-
-    db = Database()
-
-    # ---- FLEET MODE: all camp users, all camps ----
-    if user_arg.lower() == 'all':
-        camp_users = db.list_camp_users()           # [(uid, email, n_emails)] busiest first
-        total_emails = sum(u[2] for u in camp_users)
-        if not request.args.get('execute'):
-            # Dry-run is the DEFAULT — show scope, mutate nothing.
-            return jsonify({
-                'mode': 'dry-run',
-                'camp_users': len(camp_users),
-                'total_camp_emails': total_emails,
-                'note': 'add &execute=1 to run the fleet re-parse',
-                'users': [{'email': e, 'camp_emails': n} for (_u, e, n) in camp_users[:300]],
-            })
-
-        while len(_CAMP_REPARSE_JOBS) > 50:
-            _CAMP_REPARSE_JOBS.pop(next(iter(_CAMP_REPARSE_JOBS)), None)
-        job_token = secrets.token_urlsafe(16)
-        _CAMP_REPARSE_JOBS[job_token] = {
-            'status': 'running', 'mode': 'fleet',
-            'total_users': len(camp_users), 'done_users': 0,
-            'totals': {'emails': 0, 'events_deleted': 0, 'events_persisted': 0,
-                       'actions_deleted': 0, 'actions_persisted': 0, 'errors': 0},
-            'failed_users': []}
-
-        def _run_fleet(tok, users):
-            # Sequential (one user at a time in this single thread) + paced inside
-            # reparse_emails_for_user, so the lone worker stays responsive.
-            from main import reparse_emails_for_user
-            for (uid_, email_, _n) in users:
-                try:
-                    gids_ = db.list_camp_email_ids(uid_)
-                    if gids_:
-                        res = reparse_emails_for_user(uid_, gids_, pace_seconds=2.0)
-                    else:
-                        res = {}
-                    job = _CAMP_REPARSE_JOBS.get(tok) or {}
-                    t = job.get('totals', {})
-                    for k in t:
-                        t[k] = t.get(k, 0) + (res.get(k) or 0)
-                    if res.get('error'):
-                        job.setdefault('failed_users', []).append(
-                            {'email': email_, 'error': res['error']})
-                    job['totals'] = t
-                    job['done_users'] = job.get('done_users', 0) + 1
-                    _CAMP_REPARSE_JOBS[tok] = job
-                except Exception as _e:
-                    job = _CAMP_REPARSE_JOBS.get(tok) or {}
-                    job.setdefault('failed_users', []).append(
-                        {'email': email_, 'error': str(_e)})
-                    job['done_users'] = job.get('done_users', 0) + 1
-                    _CAMP_REPARSE_JOBS[tok] = job
-            job = _CAMP_REPARSE_JOBS.get(tok) or {}
-            job['status'] = 'done'
-            _CAMP_REPARSE_JOBS[tok] = job
-
-        threading.Thread(target=_run_fleet, args=(job_token, camp_users), daemon=True).start()
-        return jsonify({'token': job_token, 'status': 'running', 'mode': 'fleet',
-                        'total_users': len(camp_users), 'total_camp_emails': total_emails,
-                        'poll': f'/admin/camp-reparse?key=...&token={job_token}'})
-
-    # ---- single user ----
-    user = db.get_user_by_email(user_arg)
-    if not user:
-        return {'error': f'user not found: {user_arg!r}'}, 404
-    uid = user['id']
-
-    gids = explicit if explicit else db.list_camp_email_ids(uid)
-    if not gids:
-        return {'error': 'no camp source emails found for user'}, 404
-
-    # Bound the in-memory job registry: admin-only + tiny entries + per-deploy
-    # restart make this mostly cosmetic, but cap it so repeated triggers can't
-    # grow it without limit. Dicts preserve insertion order — drop the oldest.
-    while len(_CAMP_REPARSE_JOBS) > 50:
-        _CAMP_REPARSE_JOBS.pop(next(iter(_CAMP_REPARSE_JOBS)), None)
-
-    job_token = secrets.token_urlsafe(16)
-    _CAMP_REPARSE_JOBS[job_token] = {'status': 'running', 'user': user_arg, 'targets': len(gids)}
-
-    def _run(tok, _uid, _gids):
-        try:
-            from main import reparse_emails_for_user
-            res = reparse_emails_for_user(_uid, _gids, pace_seconds=2.0)
-            _CAMP_REPARSE_JOBS[tok] = {'status': 'done', 'user': user_arg, 'result': res}
-        except Exception as _e:
-            import traceback
-            _CAMP_REPARSE_JOBS[tok] = {'status': 'error', 'error': str(_e),
-                                       'traceback': traceback.format_exc()[-1500:]}
-
-    threading.Thread(target=_run, args=(job_token, uid, gids), daemon=True).start()
-    return jsonify({'token': job_token, 'status': 'running', 'targets': len(gids),
-                    'poll': f'/admin/camp-reparse?key=...&token={job_token}'})
 
 
-# ===== Resumable fleet camp backfill (Option A) =========================
-# A DB-backed work queue so the 1,289-email fleet re-parse survives the frequent
-# deploy restarts. build -> drain in chunks -> resume after any kill.
-_CAMP_BACKFILL_RUNNING = {'active': False}
-_CAMP_BACKFILL_LOCK = threading.Lock()
 
 
-def _camp_backfill_admin_ok():
-    expected = os.environ.get('ADMIN_KEY', '')
-    return bool(expected) and request.args.get('key', '') == expected
 
 
-@app.route('/admin/camp-backfill/build')
-def admin_camp_backfill_build():
-    """Populate the backfill queue from every camp user's camp emails, skipping
-    obvious marketing senders. &reset=1 clears the queue first."""
-    if not _camp_backfill_admin_ok():
-        return {'error': 'not found'}, 404
-    db = Database()
-    if request.args.get('reset'):
-        db.reset_camp_backfill()
-    try:
-        from attribution_rules import is_marketing_sender
-    except Exception:
-        is_marketing_sender = lambda s: False
-    enqueued = skipped = users = 0
-    for (uid, _email, _n) in db.list_camp_users():
-        users += 1
-        for (gid, snd, _subj) in db.list_camp_emails_with_meta(uid):
-            if not gid:
-                continue
-            if snd and is_marketing_sender(snd):
-                skipped += 1
-                continue
-            db.enqueue_camp_backfill(uid, gid)
-            enqueued += 1
-    return jsonify({'enqueued': enqueued, 'skipped_marketing': skipped,
-                    'users': users, 'counts': db.camp_backfill_counts()})
 
 
-@app.route('/admin/camp-backfill/status')
-def admin_camp_backfill_status():
-    if not _camp_backfill_admin_ok():
-        return {'error': 'not found'}, 404
-    c = Database().camp_backfill_counts()
-    c['running'] = _CAMP_BACKFILL_RUNNING['active']
-    return jsonify(c)
 
 
-@app.route('/admin/camp-backfill/run')
-def admin_camp_backfill_run():
-    """Drain the queue in the BACKGROUND (never blocks the worker), up to
-    &budget=N emails this invocation (default 120). Each item is marked done/
-    error as it finishes, so a deploy/restart just resumes from 'pending'.
-    Flag-guarded against overlap; call repeatedly until status shows pending 0."""
-    if not _camp_backfill_admin_ok():
-        return {'error': 'not found'}, 404
-    budget = max(1, min(400, int(request.args.get('budget', 120) or 120)))
-    db = Database()
-    if db.camp_backfill_counts()['pending'] == 0:
-        return jsonify({'status': 'empty', 'counts': db.camp_backfill_counts()})
-
-    # Atomic claim of the singleton runner slot (the check-then-set must not race).
-    # &force=1 clears a STALE flag: if a prior drain thread was hard-killed (deploy/
-    # restart) before its `finally` ran, the in-memory flag stays True and blocks
-    # every future run with "busy" until the worker restarts. force lets an operator
-    # reclaim the slot. Safe because the drain is idempotent (claims fresh batches).
-    _force = (request.args.get('force') or '').strip().lower() in ('1', 'true', 'yes', 'on')
-    with _CAMP_BACKFILL_LOCK:
-        if _CAMP_BACKFILL_RUNNING['active'] and not _force:
-            return jsonify({'status': 'busy', 'counts': db.camp_backfill_counts(),
-                            'hint': 'add &force=1 if the prior run was killed mid-flight'})
-        _CAMP_BACKFILL_RUNNING['active'] = True
-
-    def _drain(_budget):
-        processed = 0
-        try:
-            from main import reparse_emails_for_user
-            from collections import defaultdict
-            while processed < _budget:
-                batch = db.claim_camp_backfill_batch(limit=min(12, _budget - processed))
-                if not batch:
-                    break
-                by_user = defaultdict(list)
-                for uid, gid in batch:
-                    by_user[uid].append(gid)
-                for uid, gids in by_user.items():
-                    skipped = set()
-                    user_failed = False
-                    try:
-                        res = reparse_emails_for_user(uid, gids, pace_seconds=1.0)
-                        user_failed = bool(res.get('error'))   # user-level (e.g. no creds)
-                        skipped = set(res.get('skipped_gids') or [])  # fetch failed for these
-                    except Exception as _e:
-                        user_failed = True
-                        print(f"[camp-backfill] user {uid} failed: {_e}")
-                    for gid in gids:
-                        # surface failures as 'error' (visible, retryable on a re-build)
-                        # rather than silently marking a fetch-failed email 'done'.
-                        bad = user_failed or (gid in skipped)
-                        db.mark_camp_backfill(uid, gid, 'error' if bad else 'done')
-                    processed += len(gids)
-        finally:
-            _CAMP_BACKFILL_RUNNING['active'] = False
-            print(f"[camp-backfill] drain finished — processed {processed} this run")
-
-    threading.Thread(target=_drain, args=(budget,), daemon=True).start()
-    return jsonify({'status': 'running', 'budget': budget,
-                    'counts': db.camp_backfill_counts()})
 
 
 _STALE_AUDIT_JOBS = {}   # token -> {status, result}
@@ -35670,134 +32951,6 @@ def admin_last_digest(email):
     return html
 
 
-@app.route('/admin/gap-report')
-def admin_gap_report():
-    """READ-ONLY gap report: for a user + day window, list the inbox emails that
-    produced NO digest item (candidate silent drops), split into:
-      - processed_but_nothing: we scanned it and extracted zero events/to-dos
-        (the classic silent-drop class — a real camp/school email we ate).
-      - never_processed: arrived in-window but has no processed_emails row at all
-        (dropped at fetch/classify, e.g. a .com camp sender, or never scanned).
-    Plus last-digest stats (when it sent, item counts, byte size / Gmail-clip).
-
-    Backgrounded start/poll, because the Gmail metadata fetch is worker-bound and
-    a synchronous loop would 502 the live site (holistic-endpoint caveat). All
-    heavy imports are INSIDE the worker so this route can never break module load.
-    Read-only: it reads Gmail + the DB and writes/sends NOTHING.
-
-    Usage:
-      /admin/gap-report?key=...&user=<email>&days=14        -> start
-      /admin/gap-report?key=...&user=<email>&days=14&poll=1 -> result
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    email = (request.args.get('user') or '').strip()
-    if not email:
-        return {'error': 'missing required param: user'}, 400
-    try:
-        days = int(request.args.get('days', '14'))
-    except (TypeError, ValueError):
-        days = 14
-    days = max(1, min(days, 60))
-
-    store = getattr(app, '_gap_report_result', None)
-    if store is None:
-        store = {}
-        app._gap_report_result = store
-
-    if request.args.get('poll'):
-        res = store.get(email)
-        if not res:
-            return {'status': 'computing or not started'}
-        return res
-
-    def _compute(app_ctx):
-        with app_ctx:
-            try:
-                import sqlite3 as _sqlite3
-                from auth import get_user_credentials
-                from main import _build_gmail_client_from_creds
-                from smart_scanner import SmartScanner
-
-                _db = Database()
-                user = _db.get_user_by_email(email)
-                if not user:
-                    store[email] = {'error': f'user not found: {email!r}'}
-                    return
-                uid = user['id']
-
-                creds = get_user_credentials(uid)
-                if not creds:
-                    store[email] = {'error': 'no OAuth credentials (user may need to re-authenticate)'}
-                    return
-                gmail = _build_gmail_client_from_creds(creds)
-                scanner = SmartScanner(gmail, user_id=uid, db=_db)
-                messages = scanner._fetch_email_metadata(hours_back=days * 24) or []
-
-                produced, processed_no_items, never_processed = [], [], []
-                with _db._connection() as conn:
-                    conn.row_factory = _sqlite3.Row
-                    cur = conn.cursor()
-                    for m in messages:
-                        gid = m.get('id')
-                        cur.execute("SELECT COUNT(*) FROM pending_events WHERE user_id=? AND source_email_id=?", (uid, gid))
-                        n_ev = cur.fetchone()[0]
-                        cur.execute("SELECT COUNT(*) FROM action_items WHERE user_id=? AND source_email_id=?", (uid, gid))
-                        n_ac = cur.fetchone()[0]
-                        cur.execute("SELECT COUNT(*) FROM processed_emails WHERE user_id=? AND email_id=?", (uid, gid))
-                        is_proc = cur.fetchone()[0] > 0
-                        rec = {'subject': m.get('subject'), 'sender': m.get('sender'),
-                               'date': m.get('date'), 'events': n_ev, 'actions': n_ac,
-                               'labels': m.get('labelIds')}
-                        if n_ev or n_ac:
-                            produced.append(rec)
-                        elif is_proc:
-                            processed_no_items.append(rec)
-                        else:
-                            never_processed.append(rec)
-
-                hist = _db.get_user_digest_history(uid, limit=1) or []
-                last = None
-                if hist:
-                    h = hist[0]
-                    content = h.get('digest_content') or ''
-                    nbytes = len(content.encode('utf-8'))
-                    last = {'sent_at': h.get('sent_at'), 'email_count': h.get('email_count'),
-                            'items_extracted': h.get('items_extracted'),
-                            'bytes': nbytes,
-                            'clips_gmail': nbytes > GMAIL_CLIP_HTML_BYTES}
-
-                store[email] = {
-                    'status': 'done',
-                    'user': email,
-                    'window_days': days,
-                    'inbox_messages_scanned': len(messages),
-                    'counts': {
-                        'produced_something': len(produced),
-                        'processed_but_nothing': len(processed_no_items),
-                        'never_processed': len(never_processed),
-                    },
-                    'candidate_misses_processed_but_nothing': processed_no_items,
-                    'candidate_misses_never_processed': never_processed,
-                    'produced_something_sample': produced[:40],
-                    'last_digest': last,
-                    'note': ('processed_but_nothing = scanned, produced no event/to-do '
-                             '(candidate silent drop). never_processed = arrived in-window '
-                             'but no processed_emails row (dropped at fetch/classify, or not '
-                             'yet scanned). NOT all candidates are real misses — marketing/'
-                             'noise legitimately produces nothing; eyeball the sender/subject. '
-                             'Inbox list is capped at the newest 400 messages in the window.'),
-                }
-            except Exception as e:
-                import traceback
-                store[email] = {'error': str(e), 'traceback': traceback.format_exc()}
-
-    store.pop(email, None)
-    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
-    return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
 
 
 @app.route('/admin/camp-unhide-sweep')
@@ -38172,325 +35325,21 @@ def admin_camp_detection():
     return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
 
 
-def _build_lookback_scanner_for(db, uid):
-    """Build a SmartScanner bound to a user's OAuth creds for the camp-season
-    lookback. Returns None if creds are missing (the worker degrades to a
-    'no creds' per-user note rather than dying). Kept module-level so tests can
-    stub it without going near Gmail."""
-    from auth import get_user_credentials
-    from main import _build_gmail_client_from_creds
-    from smart_scanner import SmartScanner
-    creds = get_user_credentials(uid)
-    if not creds:
-        return None
-    gmail = _build_gmail_client_from_creds(creds)
-    return SmartScanner(gmail, user_id=uid, db=db)
 
 
 # How many users to actually EXECUTE per fleet call before stopping (cost/worker
 # load cap). The once-only claim makes repeated calls resumable — each call
 # drains up to this many not-yet-done users, so the fleet finishes over a few
 # calls instead of one long worker-bound run.
-_CAMP_LOOKBACK_EXECUTE_BATCH = 8
 
 
-@app.route('/admin/camp-lookback')
-def admin_camp_lookback():
-    """CAMP-SEASON LOOKBACK — one-time wider-window rescan to recover the last
-    couple weeks of initial camp-guide emails the daily 24h scan never saw.
-
-    The daily scan is only 24h, so a camp parent-guide that arrived weeks ago
-    was never ingested -> camp detection never saw it and its dates (first day,
-    forms due, theme days) were never extracted. This rescans a wider window
-    (default 21 days, clamp <= 45) and, per user, ONE TIME:
-      1. re-scans the window (deduped via processed_emails — only genuinely-
-         missed mail is newly ingested + classified);
-      2. runs camp_detection on the now-richer history;
-      3. lets the normal parse + recover_camp_dates path extract the guides'
-         dates into pending_events.
-
-    DRY-RUN by default: per user reports emails in window, how many NEW would be
-    ingested, and which NEW mail looks like camp — persists NOTHING and does NOT
-    consume the once-only claim. With &execute=1 it runs for real, claim-guarded
-    (exactly-once per user) and CAPPED at _CAMP_LOOKBACK_EXECUTE_BATCH users per
-    call; repeated calls drain the rest (resumable via the claim). execute=1 is
-    founder-allowlisted.
-
-    Backgrounded start/poll (the scan is a worker-bound Gmail fetch+classify; a
-    synchronous loop would 502 the live site — holistic-endpoint caveat).
-
-    Usage:
-      /admin/camp-lookback?key=...                         -> fleet dry-run (start)
-      /admin/camp-lookback?key=...&poll=1                  -> result
-      /admin/camp-lookback?key=...&email=<one>             -> single-user dry-run
-      /admin/camp-lookback?key=...&email=<one>&execute=1   -> single-user execute
-      /admin/camp-lookback?key=...&execute=1&days=21       -> fleet execute (capped)
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    email = (request.args.get('email') or '').strip()
-    execute_it = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
-    if execute_it and (email.lower() not in _RECALL_ACTION_ALLOWLIST):
-        # Fleet execute is founder-only (it mutates many accounts); single-user
-        # execute is founder-only too (the email must BE the founder).
-        return {'error': 'execute=1 is founder-allowlisted'}, 403
-    try:
-        days = int(request.args.get('days', '21'))
-    except (TypeError, ValueError):
-        days = 21
-
-    store = getattr(app, '_camp_lookback_result', None)
-    if store is None:
-        store = {}
-        app._camp_lookback_result = store
-    cache_key = f"{email or 'FLEET'}|execute={int(execute_it)}|days={days}"
-
-    if request.args.get('poll'):
-        res = store.get(cache_key)
-        if not res:
-            return {'status': 'computing or not started'}
-        return res
-
-    def _compute(app_ctx):
-        with app_ctx:
-            try:
-                import camp_lookback
-                _db = Database()
-
-                if email:
-                    users = []
-                    u = _db.get_user_by_email(email)
-                    if u:
-                        users = [u]
-                    if not users:
-                        store[cache_key] = {'error': f'user not found: {email!r}'}
-                        return
-                else:
-                    users = _db.get_active_users() or []
-
-                per_user = []
-                ran = 0
-                # Cost honesty: a per-user dry-run is one wider Gmail metadata
-                # fetch (cheap, no classify). A per-user EXECUTE is one wider
-                # Gmail fetch + classify of the NEW mail + parse/extract of the
-                # camp emails — bounded by _CAMP_LOOKBACK_EXECUTE_BATCH per call.
-                for u in users:
-                    uid = u.get('id')
-                    if not uid:
-                        continue
-                    if execute_it and ran >= _CAMP_LOOKBACK_EXECUTE_BATCH:
-                        per_user.append({'user_id': uid,
-                                         'email': u.get('email'),
-                                         'skipped_reason': 'batch_cap_reached'})
-                        continue
-                    try:
-                        scanner = _build_lookback_scanner_for(_db, uid)
-                    except Exception as _se:
-                        per_user.append({'user_id': uid, 'email': u.get('email'),
-                                         'error': f'scanner build failed: {_se}'})
-                        continue
-                    if scanner is None:
-                        # No OAuth creds: nothing to scan. Note it and move on
-                        # (don't consume the claim — execute stays resumable).
-                        per_user.append({'user_id': uid, 'email': u.get('email'),
-                                         'skipped_reason': 'no_oauth_credentials'})
-                        continue
-                    rep = camp_lookback.lookback_for_user(
-                        _db, uid, scanner=scanner, days=days,
-                        execute=execute_it)
-                    rep['email'] = u.get('email')
-                    per_user.append(rep)
-                    if execute_it and rep.get('executed'):
-                        ran += 1
-
-                total_new = sum(int(r.get('new_would_ingest', 0) or 0)
-                                for r in per_user)
-                store[cache_key] = {
-                    'status': 'done',
-                    'scope': email or 'fleet',
-                    'execute': execute_it,
-                    'executed': any(r.get('executed') for r in per_user),
-                    'window_days': camp_lookback._clamp_days(days),
-                    'users_considered': len(users),
-                    'users_executed': ran,
-                    'execute_batch_cap': _CAMP_LOOKBACK_EXECUTE_BATCH,
-                    'total_new_would_ingest': total_new,
-                    'per_user': per_user,
-                    'note': ('DRY-RUN unless execute=1 (founder-only). EXECUTE is '
-                             'capped per call + claim-guarded exactly-once per '
-                             'user; call again to drain the rest of the fleet. '
-                             'Cost per user: dry-run = 1 wider Gmail metadata '
-                             'fetch (no AI). execute = 1 wider fetch + classify '
-                             'of NEW mail + parse/extract of camp emails. '
-                             'One-time per user (claim camp-lookback:<user>:v1).'),
-                }
-            except Exception as e:
-                import traceback
-                store[cache_key] = {'error': str(e),
-                                    'traceback': traceback.format_exc()}
-
-    store.pop(cache_key, None)
-    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
-    return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
 
 
-# PROACTIVE RECALL — founder allowlist for the MUTATING actions (recover/rescan).
-# Dry-run reporting is open to any admin-key holder; the recover (clears dedup)
-# and rescan (clears dedup for newly-capturable) actions are founder+preview
-# gated first, matching how new recall machinery is rolled out conservatively.
 _RECALL_ACTION_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
 })
 
 
-@app.route('/admin/recall/audit')
-def admin_recall_audit():
-    """PROACTIVE RECALL audit — make sure we're picking up the right emails.
-
-    Two complementary nets + a wider recovery scan, all for ONE user:
-      A. DROP REVIEW — likely classifier false negatives from our own
-         capture_log (dropped emails that look school/camp/activity).
-      B. COVERAGE CHECK — camps/schools on file with NO ingested mail, plus
-         senders we see a lot but always drop.
-      C. WIDER RESCAN (opt-in &rescan=1) — what a 35-day re-scan would NEWLY
-         capture that the daily 24h scan missed.
-
-    Backgrounded start/poll (the rescan does a worker-bound Gmail fetch/classify;
-    a synchronous loop would 502 the live site — holistic-endpoint caveat).
-
-    DRY-RUN by default: reports only, mutates nothing. With:
-      &recover=1  -> clears processed_emails dedup for the flagged drops so the
-                     next scan re-ingests them (capped). Founder-allowlisted.
-      &rescan=1   -> also runs the wider rescan AND clears dedup for the
-                     newly-capturable mail. Founder-allowlisted.
-    The RECOVER action never deletes pending_events/action_items (parser fuzzy
-    dedup handles re-extraction); it only removes the dedup record.
-
-    Usage:
-      /admin/recall/audit?key=...&user=<email>&days=30          -> start (dry)
-      /admin/recall/audit?key=...&user=<email>&days=30&poll=1   -> result
-      /admin/recall/audit?key=...&user=<email>&recover=1&poll=1 -> recover
-      /admin/recall/audit?key=...&user=<email>&rescan=1&poll=1  -> rescan+recover
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    email = (request.args.get('user') or '').strip()
-    if not email:
-        return {'error': 'missing required param: user'}, 400
-    try:
-        days = int(request.args.get('days', '30'))
-    except (TypeError, ValueError):
-        days = 30
-    days = max(1, min(days, 90))
-
-    recover = (request.args.get('recover') or '').strip() in ('1', 'true', 'yes')
-    rescan = (request.args.get('rescan') or '').strip() in ('1', 'true', 'yes')
-    # Founder+preview gate on the mutating actions.
-    if (recover or rescan) and email.lower() not in _RECALL_ACTION_ALLOWLIST:
-        return {'error': 'recover/rescan are founder-allowlisted; dry-run only '
-                         'for this user'}, 403
-
-    # Cap how many drops we'll recover in one call (cost + false-positive
-    # recovery safety — recovering a mis-flag just re-scans one extra email).
-    RECOVER_CAP = 50
-
-    store = getattr(app, '_recall_audit_result', None)
-    if store is None:
-        store = {}
-        app._recall_audit_result = store
-
-    store_key = f"{email}|recover={int(recover)}|rescan={int(rescan)}|days={days}"
-
-    if request.args.get('poll'):
-        res = store.get(store_key)
-        if not res:
-            return {'status': 'computing or not started'}
-        return res
-
-    def _compute(app_ctx):
-        with app_ctx:
-            try:
-                import recall_review
-                _db = Database()
-                user = _db.get_user_by_email(email)
-                if not user:
-                    store[store_key] = {'error': f'user not found: {email!r}'}
-                    return
-                uid = user['id']
-
-                # A. drop review (heuristic only here — no LLM spend).
-                drop_flags = recall_review.review_drops(_db, uid, days=days)
-                # B. coverage.
-                coverage = recall_review.coverage_report(_db, uid, days=days)
-
-                result = {
-                    'status': 'done',
-                    'user': email,
-                    'window_days': days,
-                    'drop_review': {
-                        'likely_missed': len(drop_flags),
-                        'flags': drop_flags[:100],
-                    },
-                    'coverage': coverage,
-                    'actions': {'recovered_drops': 0, 'recovered_rescan': 0,
-                                'dry_run': not (recover or rescan)},
-                    'note': ('DRY-RUN reports only unless &recover=1 / &rescan=1. '
-                             'Recover clears processed_emails dedup so the next '
-                             'scan re-ingests — it never deletes events/to-dos. '
-                             'Heuristic drop-review (no AI spend); a wider rescan '
-                             'classifies a 35-day window.'),
-                }
-
-                # C. wider rescan (opt-in) — needs Gmail creds + a live scanner.
-                if rescan:
-                    try:
-                        from auth import get_user_credentials
-                        from main import _build_gmail_client_from_creds
-                        from smart_scanner import SmartScanner
-                        creds = get_user_credentials(uid)
-                        if not creds:
-                            result['rescan'] = {'error': 'no OAuth credentials'}
-                        else:
-                            gmail = _build_gmail_client_from_creds(creds)
-                            scanner = SmartScanner(gmail, user_id=uid, db=_db)
-                            rs = recall_review.recall_rescan(
-                                scanner, _db, uid, days=max(days, 35))
-                            result['rescan'] = rs
-                            # Recover the newly-capturable (capped).
-                            new_ids = [e['gmail_id']
-                                       for e in rs.get('newly_capturable', [])
-                                       if e.get('gmail_id')][:RECOVER_CAP]
-                            if new_ids:
-                                n = _db.forget_processed_email_ids(uid, new_ids)
-                                result['actions']['recovered_rescan'] = n
-                    except Exception as e:
-                        import traceback
-                        result['rescan'] = {'error': str(e),
-                                            'traceback': traceback.format_exc()}
-
-                # RECOVER the drop-review flags (capped).
-                if recover:
-                    ids = [f['gmail_id'] for f in drop_flags
-                           if f.get('gmail_id')][:RECOVER_CAP]
-                    if ids:
-                        n = _db.forget_processed_email_ids(uid, ids)
-                        result['actions']['recovered_drops'] = n
-
-                store[store_key] = result
-            except Exception as e:
-                import traceback
-                store[store_key] = {'error': str(e),
-                                    'traceback': traceback.format_exc()}
-
-    store.pop(store_key, None)
-    threading.Thread(target=_compute, args=(app.app_context(),), daemon=True).start()
-    return {'status': 'started', 'poll': 'GET this URL again with &poll=1'}
 
 
 @app.route('/admin/render-digest/<email>')
@@ -40590,522 +37439,12 @@ def admin_camp_augment_test(email):
         return {'error': str(e)}, 500
 
 
-@app.route('/admin/camp-guide-debug/<email>')
-def admin_camp_guide_debug(email):
-    """Read-only PROOF for the camp guide-specials reader on a user's REAL
-    guide. Fetches the guide email, re-augments (fetches the linked guide),
-    runs the focused extractor, and reports each extracted special with whether
-    its date is corroborated verbatim in the FULL guide content
-    (claude_parser._date_in_guide) — i.e. whether it earns the grounding
-    bypass. corroborated == total proves the deterministic date guard matches
-    the camp's real date format (so no correct special can be silently dropped
-    by the truncated grounding verifier). One Gmail fetch + one model call; no
-    DB writes, no send.
-      ?key=...&sender=ramapo      -> auto-pick the newest 'guide' email
-      ?key=...&gmail_id=<id>
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'User {email} not found'}, 404
-    try:
-        from auth import get_user_credentials
-        from main import _build_gmail_client_from_creds
-        from claude_parser import (ClaudeParser, _camp_guide_content,
-                                   _focused_guide_extract, _date_in_guide)
-        creds = get_user_credentials(user['id'])
-        if not creds:
-            return {'error': 'no OAuth credentials for user'}, 404
-        gc = _build_gmail_client_from_creds(creds)
-        gmail_id = (request.args.get('gmail_id') or '').strip()
-        sender_filter = (request.args.get('sender') or 'ramapo').strip().lower()
-        if not gmail_id:
-            with db._connection() as conn:
-                cur = conn.cursor()
-                cur.execute(
-                    """SELECT email_id, subject FROM processed_emails
-                       WHERE user_id = ? AND lower(sender) LIKE ?
-                       ORDER BY processed_at DESC LIMIT 25""",
-                    (user['id'], f'%{sender_filter}%'))
-                rows = [{'email_id': r[0], 'subject': r[1] or ''} for r in cur.fetchall()]
-            pick = next((r for r in rows if 'guide' in r['subject'].lower()), None)
-            if not pick:
-                return {'error': f'no guide email matching sender~{sender_filter!r}',
-                        'candidates': [r['subject'] for r in rows][:10]}, 404
-            gmail_id = pick['email_id']
-        detail = gc._get_email_details(gmail_id) or {}
-        body = detail.get('body') or ''
-        content = _camp_guide_content(body)
-        if not content:
-            return {'gmail_id': gmail_id, 'subject': detail.get('subject'),
-                    'error': 'guide content not augmented (link not fetched)',
-                    'body_len': len(body)}
-        kids = [c for c in db.get_user_children(user['id']) if c.get('name')]
-        parser = ClaudeParser(known_children=kids)
-        from claude_parser import _date_paired_with_title
-        import re as _re
-        out = []
-        for sp in _focused_guide_extract(content, parser.client, parser.model):
-            d = (sp.get('date') or '')[:10]
-            t = (sp.get('title') or '').strip()
-            shape_ok = bool(_re.match(r'^\d{4}-\d{2}-\d{2}$', d))
-            out.append({'date': d, 'title': t,
-                        'corroborated': bool(shape_ok and _date_in_guide(d, content)),
-                        'paired': bool(shape_ok and _date_paired_with_title(d, t, content))})
-        corr = sum(1 for x in out if x['corroborated'])
-        paired = sum(1 for x in out if x['paired'])
-        return {
-            'gmail_id': gmail_id,
-            'subject': detail.get('subject'),
-            'content_len': len(content),
-            'specials_total': len(out),
-            'corroborated': corr,
-            'paired_kept': paired,
-            'dropped_by_pairing_guard': [{'date': x['date'], 'title': x['title']}
-                                         for x in out if not x['paired']],
-            'specials': out,
-        }
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'error': str(e)}, 500
 
 
-@app.route('/admin/camp-format-dump/<email>')
-def admin_camp_format_dump(email):
-    """Read-only FORMAT MICROSCOPE for any camp/program guide email — the
-    instrument for the pre-camp format test-matrix. Unlike camp-guide-debug it:
-      - reads the guide from a LINK *or* a .docx/.pdf ATTACHMENT
-        (claude_parser._camp_guide_content_any), so attachment-format camps are
-        visible too;
-      - DUMPS the full flattened guide text the parser actually sees (so a
-        mangled table is eyeball-able);
-      - for each extracted special, shows the windowed pairing verdict AND the
-        V2 same-line verdict, plus the exact guide LINES the date and each
-        distinctive title token land on — so a date<->event mis-alignment
-        (Water Day stamped on the wrong row) is pinpointable;
-      - flags which specials V2's same-line gate WOULD drop, so we can confirm
-        the gate before flipping CAMP_GUIDE_V2.
-    One Gmail fetch + the linked-guide fetch + one model call; no DB writes, no
-    send. Works on ANY sender so the same instrument covers every camp/school.
-      ?key=...&sender=ramapo        -> auto-pick newest matching (prefers 'guide')
-      ?key=...&gmail_id=<id>
-      &full=1                       -> dump the ENTIRE flattened guide (else 8000c)
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'User {email} not found'}, 404
-    try:
-        from auth import get_user_credentials
-        from main import _build_gmail_client_from_creds
-        from claude_parser import (
-            ClaudeParser, _camp_guide_content_any, _focused_guide_extract,
-            _pairing_verdict, _date_title_same_line, _date_lines,
-            _title_distinctive_tokens, _norm_guide_text,
-            _CAMP_GUIDE_MARKER, _DOCX_MARKER, _PDF_MARKER,
-            _camp_guide_v2_enabled)
-        creds = get_user_credentials(user['id'])
-        if not creds:
-            return {'error': 'no OAuth credentials for user'}, 404
-        gc = _build_gmail_client_from_creds(creds)
-        gmail_id = (request.args.get('gmail_id') or '').strip()
-        sender_filter = (request.args.get('sender') or 'ramapo').strip().lower()
-        full = request.args.get('full', '') in ('1', 'true', 'yes', 'on')
-
-        # DISCOVERY MODE (&list=1): we don't always know a camp's sender or which
-        # email is the schedule. List the user's recent processed emails (camp-ish
-        # first), so we point the microscope at the RIGHT email instead of guessing
-        # a sender filter. &sender= narrows; &camp_only=1 keeps only camp-looking.
-        if request.args.get('list', '') in ('1', 'true', 'yes', 'on'):
-            from link_fetcher import _looks_like_camp
-            raw_sender = (request.args.get('sender') or '').strip().lower()
-            with db._connection() as conn:
-                cur = conn.cursor()
-                if raw_sender:
-                    cur.execute(
-                        """SELECT email_id, sender, subject FROM processed_emails
-                           WHERE user_id = ? AND lower(sender) LIKE ?
-                           ORDER BY processed_at DESC LIMIT 80""",
-                        (user['id'], f'%{raw_sender}%'))
-                else:
-                    cur.execute(
-                        """SELECT email_id, sender, subject FROM processed_emails
-                           WHERE user_id = ? ORDER BY processed_at DESC LIMIT 120""",
-                        (user['id'],))
-                rows = [{'email_id': r[0], 'sender': r[1] or '', 'subject': r[2] or ''}
-                        for r in cur.fetchall()]
-            for r in rows:
-                r['looks_like_camp'] = bool(_looks_like_camp(r['sender'], r['subject'], ''))
-            rows.sort(key=lambda r: (not r['looks_like_camp'],))
-            if request.args.get('camp_only', '') in ('1', 'true', 'yes', 'on'):
-                rows = [r for r in rows if r['looks_like_camp']]
-            return {'list': True, 'user': email,
-                    'sender_filter': raw_sender or None,
-                    'count': len(rows), 'emails': rows}
-
-        if not gmail_id:
-            with db._connection() as conn:
-                cur = conn.cursor()
-                cur.execute(
-                    """SELECT email_id, subject FROM processed_emails
-                       WHERE user_id = ? AND lower(sender) LIKE ?
-                       ORDER BY processed_at DESC LIMIT 25""",
-                    (user['id'], f'%{sender_filter}%'))
-                rows = [{'email_id': r[0], 'subject': r[1] or ''} for r in cur.fetchall()]
-            pick = next((r for r in rows if 'guide' in r['subject'].lower()), None)
-            pick = pick or (rows[0] if rows else None)
-            if not pick:
-                return {'error': f'no processed email matching sender~{sender_filter!r}',
-                        'candidates': []}, 404
-            gmail_id = pick['email_id']
-        detail = gc._get_email_details(gmail_id) or {}
-        body = detail.get('body') or ''
-        sender = detail.get('sender') or ''
-        subject = detail.get('subject') or ''
-        content = _camp_guide_content_any(body, sender, subject)
-        # Where did the guide text come from?
-        if _CAMP_GUIDE_MARKER in body:
-            source = 'link'
-        elif _DOCX_MARKER in body or _PDF_MARKER in body:
-            source = 'attachment'
-        else:
-            source = 'none'
-        kids = [c for c in db.get_user_children(user['id']) if c.get('name')]
-        if not content:
-            # INLINE-BODY format (no link/attachment guide) — e.g. Southampton
-            # Camp & Club. The guide lens is empty, but the email is NOT a miss:
-            # show what the deterministic BODY pipeline pulls — the absolute dates
-            # date_reader finds + the events recover_camp_dates would synthesize.
-            # A camp whose dates are RELATIVE ("THIS WEEKEND") with no absolute
-            # date in the body surfaces here as body_dates_found: [] -> a real
-            # extraction gap (the body reader never invents a date). The table
-            # bug (CAMP_GUIDE_V2) does NOT apply to this format.
-            from link_fetcher import _looks_like_camp
-            import date_reader
-            from claude_parser import recover_camp_dates
-            looks_camp = _looks_like_camp(sender, subject, body)
-            text = f"{subject}\n{body}"
-            try:
-                hits = date_reader.find_dates(text)
-            except Exception:
-                hits = []
-
-            def _snip(h):
-                st = h.get('start') or 0
-                return text[max(0, st - 40):st + 40].replace('\n', ' ').strip()
-            body_dates = [{'date': h.get('date'), 'time': h.get('time'),
-                           'raw': h.get('raw'), 'near': _snip(h)} for h in hits]
-            res = {'events': [], 'action_items': []}
-            fake = {'id': gmail_id, 'body': body, 'sender': sender, 'subject': subject}
-            try:
-                synth = recover_camp_dates(res, [fake], known_children=kids)
-            except Exception:
-                synth = []
-            return {
-                'gmail_id': gmail_id, 'subject': subject, 'sender': sender,
-                'content_source': 'inline_body',
-                'guide_markers': source,  # 'none' = no link/attachment guide
-                'body_len': len(body),
-                'looks_like_camp': looks_camp,
-                'body_dates_found': body_dates,
-                'pipeline_dated_events': [{'date': e.get('date'), 'title': e.get('title')}
-                                          for e in synth],
-                'note': ('guide lens empty (info is in the email body, not a link/'
-                         'attachment). Above is what the deterministic body reader '
-                         'pulls. body_dates_found=[] means only relative dates like '
-                         '"this weekend" -> NOT extracted as a dated event; '
-                         'looks_like_camp=false means recover_camp_dates is skipped.'),
-                'body_text': (body if request.args.get('full', '') in
-                              ('1', 'true', 'yes', 'on') else body[:8000]),
-            }
-        parser = ClaudeParser(known_children=kids)
-        norm_lines = [l for l in (_norm_guide_text(ln) for ln in content.splitlines()) if l]
-        specials, would_drop = [], []
-        for sp in _focused_guide_extract(content, parser.client, parser.model):
-            d = (sp.get('date') or '')[:10]
-            t = (sp.get('title') or '').strip()
-            toks = _title_distinctive_tokens(t)
-            verdict = _pairing_verdict(d, t, content)
-            same_line = _date_title_same_line(d, t, content)
-            tok_lines = {tok: [l for l in norm_lines if tok in l][:4] for tok in toks}
-            row = {
-                'date': d, 'title': t,
-                'distinctive_tokens': toks,
-                'windowed_verdict': verdict,
-                'same_line': same_line,  # True/False/None
-                'date_lines': _date_lines(d, content)[:4],
-                'token_lines': tok_lines,
-            }
-            specials.append(row)
-            # What V2's same-line gate would drop: a windowed 'paired' whose
-            # token never shares a line with the date (likely table mis-align).
-            if verdict == 'paired' and same_line is False:
-                would_drop.append({'date': d, 'title': t})
-        dump = content if full else content[:8000]
-        return {
-            'gmail_id': gmail_id,
-            'subject': subject,
-            'sender': sender,
-            'content_source': source,
-            'content_len': len(content),
-            'line_count': len(norm_lines),
-            'v2_armed': _camp_guide_v2_enabled(),
-            'specials_total': len(specials),
-            'v2_would_drop_count': len(would_drop),
-            'v2_would_drop': would_drop,
-            'specials': specials,
-            'guide_text': dump,
-            'guide_text_truncated': (not full and len(content) > 8000),
-        }
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'error': str(e)}, 500
 
 
-@app.route('/admin/camp-format-sweep/<email>')
-def admin_camp_format_sweep(email):
-    """Read-only BATCH data-collection across ALL of a user's camp-ish emails in
-    ONE call — the overnight matrix instrument. For each camp-looking processed
-    email it fetches the body and runs the DETERMINISTIC date extraction only
-    (date_reader.find_dates + recover_camp_dates) — NO model calls — so it's
-    fast and worker-safe (the focused guide/table extractor is model-bound and
-    stays on the per-email /camp-format-dump). Reports, per email: the dates we
-    pull from the body, the events recover_camp_dates would synthesize, and
-    whether the real content sits behind a LINK/ATTACHMENT guide (flagged
-    needs_guide_dump=true -> dump that one individually, since its dates need the
-    model extractor). Surfaces in one paste: which camps yield dates, which yield
-    nothing (relative-only / empty), and which are guide/table format.
-      ?key=...&limit=10   (camp-ish emails to sweep; default 10, max 20)
-      &all=1              (sweep ALL processed emails, not just camp-looking)
-    Gmail fetch per email is the only cost; capped to stay off the 502 line.
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'User {email} not found'}, 404
-    try:
-        from auth import get_user_credentials
-        from main import _build_gmail_client_from_creds
-        from link_fetcher import _looks_like_camp
-        from claude_parser import (_camp_guide_content_any, recover_camp_dates,
-                                   _CAMP_GUIDE_MARKER, _DOCX_MARKER, _PDF_MARKER)
-        import date_reader
-        creds = get_user_credentials(user['id'])
-        if not creds:
-            return {'error': 'no OAuth credentials for user'}, 404
-        gc = _build_gmail_client_from_creds(creds)
-        try:
-            limit = max(1, min(20, int(request.args.get('limit', '10'))))
-        except (TypeError, ValueError):
-            limit = 10
-        sweep_all = request.args.get('all', '') in ('1', 'true', 'yes', 'on')
-        sender_filter = (request.args.get('sender') or '').strip().lower()
-        kids = [c for c in db.get_user_children(user['id']) if c.get('name')]
-
-        # Candidate set: recent processed emails, optionally sender-filtered, then
-        # (unless &all=1) narrowed to camp-looking by subject+sender.
-        with db._connection() as conn:
-            cur = conn.cursor()
-            if sender_filter:
-                cur.execute(
-                    """SELECT email_id, sender, subject FROM processed_emails
-                       WHERE user_id = ? AND lower(sender) LIKE ?
-                       ORDER BY processed_at DESC LIMIT 200""",
-                    (user['id'], f'%{sender_filter}%'))
-            else:
-                cur.execute(
-                    """SELECT email_id, sender, subject FROM processed_emails
-                       WHERE user_id = ? ORDER BY processed_at DESC LIMIT 200""",
-                    (user['id'],))
-            rows = [{'email_id': r[0], 'sender': r[1] or '', 'subject': r[2] or ''}
-                    for r in cur.fetchall()]
-        if not sweep_all:
-            rows = [r for r in rows if _looks_like_camp(r['sender'], r['subject'], '')]
-        candidates = rows[:limit]
-
-        results = []
-        for r in candidates:
-            gid = r['email_id']
-            try:
-                detail = gc._get_email_details(gid) or {}
-            except Exception as fe:
-                results.append({'email_id': gid, 'sender': r['sender'],
-                                'subject': r['subject'], 'error': f'fetch failed: {fe}'})
-                continue
-            body = detail.get('body') or ''
-            sender = detail.get('sender') or r['sender']
-            subject = detail.get('subject') or r['subject']
-            has_guide = bool(_camp_guide_content_any(body, sender, subject))
-            if _CAMP_GUIDE_MARKER in body:
-                src = 'link'
-            elif _DOCX_MARKER in body or _PDF_MARKER in body:
-                src = 'attachment'
-            else:
-                src = 'inline_body'
-            text = f"{subject}\n{body}"
-            try:
-                hits = date_reader.find_dates(text)
-            except Exception:
-                hits = []
-            res = {'events': [], 'action_items': []}
-            fake = {'id': gid, 'body': body, 'sender': sender, 'subject': subject}
-            try:
-                synth = recover_camp_dates(res, [fake], known_children=kids)
-            except Exception:
-                synth = []
-            results.append({
-                'email_id': gid,
-                'sender': sender,
-                'subject': subject,
-                'content_source': src,
-                'needs_guide_dump': has_guide,  # real dates are behind the guide -> dump individually
-                'looks_like_camp': bool(_looks_like_camp(sender, subject, body)),
-                'body_dates': [{'date': h.get('date'), 'time': h.get('time'),
-                                'raw': h.get('raw')} for h in hits],
-                'synth_events': [{'date': e.get('date'), 'title': e.get('title')}
-                                 for e in synth],
-            })
-        return {
-            'user': email,
-            'swept': len(results),
-            'camp_only': (not sweep_all),
-            'sender_filter': sender_filter or None,
-            'note': ('Deterministic body-date extraction only (no model). '
-                     'needs_guide_dump=true -> the real schedule is behind a link/'
-                     'attachment; dump that email via /camp-format-dump for its '
-                     'table dates. body_dates=[] + inline_body = relative-only or '
-                     'no dates in this email.'),
-            'results': results,
-        }
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'error': str(e)}, 500
 
 
-@app.route('/admin/cleanse-transactional/<email>')
-def admin_cleanse_transactional(email):
-    """One-time retroactive cleanup of ALREADY-EXTRACTED retail order/shipping/
-    receipt items (Fanatics, FreshDirect, Amazon, etc.) that were stored before
-    the forward scanner block shipped. DRY-RUN by default — lists exactly what it
-    WOULD hide, persists nothing. With &execute=1 it RECOVERABLE-HIDES each match
-    (mark_event_hidden / mark_action_hidden, reason='transactional_cleanup') so
-    items move to the digest's 'We hid…' footer — never deleted, fully reversible.
-
-    Uses the SAME high-precision transactional regex as the forward scanner block,
-    matched against the stored title AND the source subject, so it can't catch a
-    real school/camp item (verified by the forward block's test set). Only touches
-    items that are currently visible (not already dismissed / hidden / user-kept).
-
-      ?key=...&email=<one>                 -> single-user dry-run
-      ?key=...&email=<one>&execute=1       -> single-user recoverable-hide
-      /admin/cleanse-transactional/all?key=...            -> FLEET dry-run (counts)
-      /admin/cleanse-transactional/all?key=...&execute=1  -> FLEET recoverable-hide
-      &days=N  (default 90)  -> only items created in the last N days
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    try:
-        from smart_scanner import _TRANSACTIONAL_SUBJECT_RE
-        execute_it = request.args.get('execute', '') in ('1', 'true', 'yes', 'on')
-        try:
-            days = max(1, min(365, int(request.args.get('days', '90'))))
-        except (TypeError, ValueError):
-            days = 90
-        db = Database()
-        fleet = (email or '').strip().lower() == 'all'
-
-        # Resolve the user_id set to scan.
-        with db._connection() as conn:
-            cur = conn.cursor()
-            if fleet:
-                cur.execute("SELECT id, email FROM users WHERE is_active = 1")
-                users = [(r[0], r[1]) for r in cur.fetchall()]
-            else:
-                u = db.get_user_by_email(email)
-                if not u:
-                    return {'error': f'User {email} not found'}, 404
-                users = [(u['id'], email)]
-
-        def _matches(*texts):
-            for t in texts:
-                if t and _TRANSACTIONAL_SUBJECT_RE.search(t):
-                    return True
-            return False
-
-        hits, hidden = [], 0
-        for uid, uemail in users:
-            with db._connection() as conn:
-                cur = conn.cursor()
-                # Visible (not dismissed / hidden / user-kept) events in window.
-                cur.execute(
-                    """SELECT event_id, title, source_subject, source_sender
-                       FROM pending_events
-                       WHERE user_id = ? AND dismissed_at IS NULL
-                         AND hidden_at IS NULL AND user_unhidden_at IS NULL
-                         AND created_at >= datetime('now', ?)""",
-                    (uid, f'-{days} days'))
-                for r in cur.fetchall():
-                    if _matches(r[1], r[2]):
-                        hits.append({'user': uemail, 'kind': 'event',
-                                     'id': r[0], 'title': r[1],
-                                     'subject': r[2], 'sender': r[3]})
-                cur.execute(
-                    """SELECT item_id, task, source_subject, NULL AS source_sender
-                       FROM action_items
-                       WHERE user_id = ? AND dismissed_at IS NULL
-                         AND hidden_at IS NULL AND user_unhidden_at IS NULL
-                         AND created_at >= datetime('now', ?)""",
-                    (uid, f'-{days} days'))
-                for r in cur.fetchall():
-                    if _matches(r[1], r[2]):
-                        hits.append({'user': uemail, 'kind': 'action',
-                                     'id': r[0], 'title': r[1],
-                                     'subject': r[2], 'sender': r[3]})
-
-        if execute_it:
-            uid_by_email = {em: uid for uid, em in users}
-            for h in hits:
-                uid = uid_by_email.get(h['user'])
-                done = (db.mark_event_hidden(uid, h['id'], 'transactional_cleanup')
-                        if h['kind'] == 'event'
-                        else db.mark_action_hidden(uid, h['id'], 'transactional_cleanup'))
-                if done:
-                    hidden += 1
-
-        return {
-            'mode': 'execute' if execute_it else 'dry-run',
-            'scope': 'fleet' if fleet else email,
-            'window_days': days,
-            'users_scanned': len(users),
-            'matches_found': len(hits),
-            'hidden': hidden if execute_it else 0,
-            'note': ('Recoverable-hide only (footer, reversible). Forward-looking '
-                     'scanner block already prevents NEW such items. Dry-run shows '
-                     'what execute=1 would hide.'),
-            'items': hits[:200],
-            'items_truncated': len(hits) > 200,
-        }
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'error': str(e)}, 500
 
 
 @app.route('/admin/cleanse-marketing/<email>')
@@ -41336,84 +37675,6 @@ def admin_cleanse_sender(email):
         return {'error': str(e)}, 500
 
 
-@app.route('/admin/camp-transport-debug/<email>')
-def admin_camp_transport_debug(email):
-    """Read-only: trace every gate of the camp TRANSPORTATION reader (block 0c)
-    on a user's real transport email, to pinpoint why it did/didn't synthesize.
-    One Gmail fetch + DB reads; no writes, no send.
-      ?key=...&sender=ramapo   (auto-pick newest 'transportation' email)
-      ?key=...&gmail_id=<id>
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'User {email} not found'}, 404
-    try:
-        from auth import get_user_credentials
-        from main import _build_gmail_client_from_creds
-        from claude_parser import (_TRANSPORT_SUBJECT_RE, _PICKUP_TIME_RE, _BUS_NUM_RE,
-                                   _camp_sender_domain, _build_camp_anchors,
-                                   recover_camp_transportation_events, CAMP_TRANSPORT_ALLOWLIST)
-        from attribution_rules import _match_camp
-        creds = get_user_credentials(user['id'])
-        if not creds:
-            return {'error': 'no OAuth credentials for user'}, 404
-        gc = _build_gmail_client_from_creds(creds)
-        gmail_id = (request.args.get('gmail_id') or '').strip()
-        sender_filter = (request.args.get('sender') or 'ramapo').strip().lower()
-        if not gmail_id:
-            with db._connection() as conn:
-                cur = conn.cursor()
-                cur.execute(
-                    """SELECT email_id, subject FROM processed_emails
-                       WHERE user_id = ? AND lower(sender) LIKE ?
-                       ORDER BY processed_at DESC LIMIT 25""",
-                    (user['id'], f'%{sender_filter}%'))
-                rows = [{'email_id': r[0], 'subject': r[1] or ''} for r in cur.fetchall()]
-            pick = next((r for r in rows if 'transport' in r['subject'].lower()), None)
-            if not pick:
-                return {'error': 'no transportation email found',
-                        'candidates': [r['subject'] for r in rows][:10]}, 404
-            gmail_id = pick['email_id']
-        detail = gc._get_email_details(gmail_id) or {}
-        body = detail.get('body') or ''
-        subject = detail.get('subject') or ''
-        sender = detail.get('sender') or ''
-        kids = [c for c in db.get_user_children(user['id']) if c.get('name')]
-        tm = _PICKUP_TIME_RE.search(body)
-        bm = _BUS_NUM_RE.search(body)
-        kid, camp = _match_camp(kids, sender, subject, body)
-        dom = _camp_sender_domain(sender)
-        cands = list(db.get_week_ahead_events(user['id']) or [])
-        anchors = _build_camp_anchors(kids, cands)
-        # Actually run the reader against this one email + committed anchors.
-        res = {'events': []}
-        email_obj = {'id': gmail_id, 'sender': sender, 'subject': subject, 'body': body}
-        added = recover_camp_transportation_events(
-            res, [email_obj], known_children=kids, camp_anchors=anchors)
-        return {
-            'gmail_id': gmail_id, 'subject': subject, 'sender': sender,
-            'body_len': len(body),
-            'kids': [{'name': c.get('name'), 'camp': c.get('camp')} for c in kids],
-            'body_has_ramapo': 'ramapo' in body.lower(),
-            'gate_allowlist': (email or '').lower().strip() in CAMP_TRANSPORT_ALLOWLIST,
-            'gate_subject_is_transport': bool(_TRANSPORT_SUBJECT_RE.search(subject)),
-            'gate_pickup_time_match': (tm.group(1) if tm else None),
-            'bus_num_match': (bm.group(1) if bm else None),
-            'match_camp': {'kid': kid, 'camp': camp},
-            'sender_domain': dom,
-            'anchor_for_domain': anchors.get(dom),
-            'all_anchors': anchors,
-            'synthesized': added,
-        }
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'error': str(e), 'traceback': traceback.format_exc()[-1500:]}, 500
 
 
 @app.route('/admin/camp-cohort')
@@ -41466,87 +37727,6 @@ def admin_camp_cohort():
     return {'camp_user_count': len(result), 'window_days': days, 'users': result}
 
 
-@app.route('/admin/camp-recall-audit')
-def admin_camp_recall_audit():
-    """Read-only: measure the camp-recall scanner tier against the REAL fleet.
-    For every stored camp email (sender+subject), run SmartScanner._camp_recall_include
-    with the user's registered-camp forms and tally how many the tier
-    FORCE-INCLUDES (guaranteed never dropped) and via which branch
-    (sender/registered/logistics). The residual (not force-included) is split by
-    is_marketing_sender so we can see how much is acceptable marketing vs a real
-    camp email still relying on the downstream tiers. No writes."""
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    import re as _re_a
-    db = Database()
-    try:
-        from smart_scanner import SmartScanner
-        from attribution_rules import is_marketing_sender
-    except Exception as e:
-        return {'error': f'import failed: {e}'}, 500
-
-    def _forms_for(uid):
-        forms = set()
-        try:
-            for ch in (db.get_user_children(uid) or []):
-                for piece in _re_a.split(r'[;,/]| and ', (ch.get('camp') or '')):
-                    pc = _re_a.sub(r'[^a-z0-9]', '', piece.lower())
-                    if len(pc) >= 6:
-                        forms.add(pc)
-        except Exception:
-            pass
-        return forms
-
-    total = incl = 0
-    by_reason = {'sender': 0, 'registered': 0, 'logistics': 0}
-    residual_marketing = residual_real = 0
-    residual_real_samples = []
-    residual_domains = {}
-    per_user = []
-    for (uid, email, _n) in db.list_camp_users():
-        forms = _forms_for(uid)
-        u_total = u_incl = 0
-        for (gid, snd, subj) in db.list_camp_emails_with_meta(uid):
-            total += 1
-            u_total += 1
-            ok, why = SmartScanner._camp_recall_include(snd or '', subj or '', '', forms)
-            if ok:
-                incl += 1
-                u_incl += 1
-                by_reason[why] = by_reason.get(why, 0) + 1
-            else:
-                if snd and is_marketing_sender(snd):
-                    residual_marketing += 1
-                else:
-                    residual_real += 1
-                    dom = ''
-                    m = _re_a.search(r'@([\w.\-]+)', (snd or '').lower())
-                    if m:
-                        dom = m.group(1)
-                    residual_domains[dom] = residual_domains.get(dom, 0) + 1
-                    if len(residual_real_samples) < 40:
-                        residual_real_samples.append(
-                            {'sender': (snd or '')[:60], 'subject': (subj or '')[:80]})
-        per_user.append({'user': email, 'camp_emails': u_total,
-                         'force_included': u_incl})
-    per_user.sort(key=lambda x: -x['camp_emails'])
-    top_resid = sorted(residual_domains.items(), key=lambda kv: -kv[1])[:25]
-    return jsonify({
-        'camp_users': len(per_user),
-        'total_camp_emails': total,
-        'force_included': incl,
-        'force_include_pct': round(100.0 * incl / total, 1) if total else 0.0,
-        'by_reason': by_reason,
-        'residual_not_force_included': {
-            'marketing_ok_to_skip': residual_marketing,
-            'non_marketing_relies_on_downstream_tiers': residual_real,
-            'top_residual_domains': top_resid,
-            'samples': residual_real_samples,
-        },
-        'per_user': per_user,
-    })
 
 
 @app.route('/admin/clean-pending-event/<event_id>', methods=['POST', 'GET'])
@@ -41922,6 +38102,33 @@ def admin_freeze_edit():
     if (not hold or hold.get('status') != 'held'
             or not _flf.is_reviewable_freeze_hold(hold.get('reasons'))):
         return {'error': 'not a reviewable frozen letter'}, 409
+    # The operator is editing the exact bytes the releaser will send. Validate
+    # those bytes before the CAS so a raw Gmail or malformed source control
+    # cannot be persisted into a reviewable hold.
+    _source_diagnostics = []
+    try:
+        from source_delivery_contract import assert_source_controls
+        assert_source_controls(
+            html, owner_id=hold.get('user_id'), db=db,
+            base_url='https://dailynest.io', diagnostics=_source_diagnostics)
+    except Exception as contract_error:
+        if _source_diagnostics:
+            from source_delivery_contract import source_control_diagnostic_counts
+            print(f"[freeze] hold_id={hold_id} nonblocking diagnostics="
+                  f"{source_control_diagnostic_counts(_source_diagnostics)}")
+        from source_delivery_contract import SourceControlViolation
+        if isinstance(contract_error, SourceControlViolation):
+            print(f"[freeze] hold_id={hold_id} source contract rejected: "
+                  f"{contract_error.reason}")
+            return {'error': 'source controls invalid',
+                    'reason': contract_error.reason}, 409
+        print(f"[freeze] hold_id={hold_id} source contract unavailable")
+        return {'error': 'source controls unavailable',
+                'reason': 'validation_failed_closed'}, 409
+    if _source_diagnostics:
+        from source_delivery_contract import source_control_diagnostic_counts
+        print(f"[freeze] hold_id={hold_id} nonblocking diagnostics="
+              f"{source_control_diagnostic_counts(_source_diagnostics)}")
     ok = db.update_held_digest_content(
         hold_id, html=html,
         subject=(subject if (subject or '').strip() else None))
@@ -42192,7 +38399,7 @@ def admin_parked_review():
     db = Database()
     if request.args.get('send') == '1':
         try:
-            return jsonify(_plr.send_report(db)), 200
+            return jsonify(_plr.send_report(db, explicit=True)), 200
         except Exception as e:  # noqa: BLE001
             return jsonify({'sent': False, 'error': str(e)}), 500
     report = _plr.build_report(db)
@@ -42578,24 +38785,18 @@ def _write_history_for_released_hold(db, hold, delivery_state=None):
         return False
 
 
-def _alert_founder_empty_hold(hold):
+def _alert_founder_empty_hold(hold, *, db=None, sender=None, now=None):
     """Review fix 2026-08-14 (edge): a hold with no recipients or no HTML
-    used to be marked released silently - a silent drop. Alert instead."""
-    try:
-        import email_service
-        notify = os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com'
-        email_service.send_email(
-            to=notify,
-            subject=f"[DailyNest Alert] send-hold {hold.get('id')} is empty",
-            html_body=(f"<p>Held digest {hold.get('id')} for "
-                       f"{hold.get('user_email')} has no recipients or no "
-                       f"HTML snapshot and could not be released. It is "
-                       f"marked release_failed_empty and needs a manual "
-                       f"look.</p>"),
-            text_body=None,
-        )
-    except Exception as e:  # noqa: BLE001
-        print(f"[send-hold] empty-hold alert failed (non-fatal): {e}")
+    used to be marked released silently - a silent drop. Alert instead.
+
+    Keep the same hold-specific incident identity as the zero-row release
+    path. A terminal sweep can see either failure shape on the next tick, and
+    must retry the durable row without creating a second founder notice.
+    """
+    return _alert_held_delivery_failure(
+        hold,
+        'The saved recipients or HTML snapshot is missing.',
+        db=db, sender=sender, now=now)
 
 
 @app.route('/admin/send-hold')
@@ -42607,6 +38808,7 @@ def admin_send_hold_list():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     db = Database()
+    import digest_safety_gate as _digest_gate
     rows = db.list_held_digests(status='held', limit=200) or []
     out = []
     for r in rows:
@@ -42619,11 +38821,75 @@ def admin_send_hold_list():
             'created_at': str(r.get('created_at')),
             'first_digest': reason.split('|', 1)[0].endswith(':first'),
             'subject': r.get('subject'),
-            'release_url': (f"{request.url_root.rstrip('/')}"
-                            f"/admin/digest-gate/release?key=YOUR_KEY"
-                            f"&hold_id={r.get('id')}"),
+            'release_url': _digest_gate.signed_release_url(
+                request.url_root.rstrip('/'), r.get('id'), r.get('user_id')),
         })
     return jsonify({'held': out, 'count': len(out)})
+
+
+# A parked letter that cannot be released retries once a minute, forever,
+# and until 2026-09-22 nobody was ever told. The watchdog reads digest jobs,
+# the STILL HELD alarm skips a snapshot parked for a future slot, and the
+# agent pager only ever watched letters that failed to be WRITTEN, never one
+# that failed to go OUT. Hold 1429 sat stuck for over three hours and the
+# only trace was a log line. A letter this late is not coming on its own, so
+# hand it to the same pager: one founder email on the first household, a
+# Cursor agent once a second household hits the same class the same day.
+_STUCK_HOLD_MINUTES = 15
+
+
+def _stuck_hold_minutes():
+    try:
+        value = int(os.environ.get('STUCK_HOLD_ALERT_MINUTES')
+                    or _STUCK_HOLD_MINUTES)
+    except (TypeError, ValueError):
+        return _STUCK_HOLD_MINUTES
+    return max(5, min(value, 180))
+
+
+def _note_stuck_hold(hold, errors, now=None):
+    """Page for a parked letter that is late and still will not release."""
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    try:
+        moment = now or _dt.now(_tz.utc)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=_tz.utc)
+        # Give a transient failure room to clear itself before we wake
+        # anyone. Only a letter that is genuinely late is an incident.
+        due = None
+        for field in ('release_at', 'created_at'):
+            try:
+                raw = str(hold.get(field) or '').replace('Z', '+00:00')
+                due = _dt.fromisoformat(raw) if raw else None
+            except (TypeError, ValueError):
+                due = None
+            if due is not None:
+                break
+        if due is None:
+            return False
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=_tz.utc)
+        if moment - due < _td(minutes=_stuck_hold_minutes()):
+            return False
+        detail = '; '.join(
+            str((item or {}).get('error') or '') for item in (errors or []))
+        detail = detail.strip() or 'release failed with no reason recorded'
+        subject = (f"[DailyNest Alert] {hold.get('user_email')} letter parked "
+                   f"and not sending")
+        body = (f"Hold {hold.get('id')} has been ready since {due.isoformat()} "
+                f"and still will not release: {detail}")
+        from letter_outage_pager import note_failclosed
+        result = note_failclosed(subject, body, now=moment,
+                                 household_id=hold.get('household_id')) or {}
+        if result.get('email'):
+            _alert_held_delivery_failure(hold, detail, now=moment)
+        print(f"[send-hold] hold_id={hold.get('id')} STUCK "
+              f"families={result.get('families')} paged={result.get('paged')} "
+              f"status={result.get('status')}")
+        return True
+    except Exception as err:  # noqa: BLE001 - the releaser must never crash
+        print(f"[send-hold] stuck-hold page failed (non-fatal): {err}")
+        return False
 
 
 def _held_digest_recipients(hold):
@@ -42647,17 +38913,72 @@ def _held_digest_recipients(hold):
     return out
 
 
-def _send_held_digest_snapshot(hold, recipients):
+def _log_source_contract_diagnostics(diagnostics, prefix='[held-send]'):
+    if not diagnostics:
+        return
+    from source_delivery_contract import source_control_diagnostic_counts
+    print(f"{prefix} nonblocking diagnostics="
+          f"{source_control_diagnostic_counts(diagnostics)}")
+
+
+def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
     """Send the EXACT held HTML snapshot to each recipient via the normal
     send path. Returns (sent, errors). Shared by the admin-keyed release
     and the signed one-click release from the founder alert email."""
     import hashlib
     import email_service
+    from source_delivery_contract import (
+        SourceControlViolation, assert_source_controls)
     class _SentRecipients(list):
         pass
 
     sent, errors = _SentRecipients(), []
     sent.receipts = {}
+    # Defense in depth for callers that bypass the release state machine. This
+    # runs before recipient lookup or any provider call and contains only a
+    # bounded reason, never the signed URL or its token.
+    _source_diagnostics = []
+    try:
+        assert_source_controls(
+            hold.get('html') or '', owner_id=hold.get('user_id'),
+            db=(db if db is not None else Database()),
+            base_url='https://dailynest.io', diagnostics=_source_diagnostics)
+    except SourceControlViolation as contract_error:
+        # One unprovable See email button is not a reason to withhold a
+        # family's whole briefing. Disable just those controls and send the
+        # rest of the letter byte for byte; a snapshot that still fails
+        # afterwards is refused exactly as before.
+        _source_diagnostics = []
+        _neutralized = None
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _safe_html, _disabled_codes = neutralize_source_controls(
+                hold.get('html') or '', owner_id=hold.get('user_id'),
+                db=(db if db is not None else Database()),
+                base_url='https://dailynest.io')
+            if _disabled_codes:
+                assert_source_controls(
+                    _safe_html, owner_id=hold.get('user_id'),
+                    db=(db if db is not None else Database()),
+                    base_url='https://dailynest.io',
+                    diagnostics=_source_diagnostics)
+                _neutralized = _safe_html
+                print(f"[held-send] hold_id={hold.get('id')} disabled "
+                      f"{len(_disabled_codes)} unprovable source control(s): "
+                      f"{', '.join(_disabled_codes)}")
+        except Exception:
+            _neutralized = None
+        if _neutralized is None:
+            _log_source_contract_diagnostics(_source_diagnostics)
+            return sent, [{'to': '', 'error': 'source controls invalid: '
+                           + contract_error.reason}]
+        hold = dict(hold)
+        hold['html'] = _neutralized
+    except Exception:
+        _log_source_contract_diagnostics(_source_diagnostics)
+        return sent, [{'to': '', 'error': 'source controls unavailable: '
+                       'validation_failed_closed'}]
+    _log_source_contract_diagnostics(_source_diagnostics)
     # A co-parent's copy of a RELEASED letter must carry the co-parent's
     # own footer, exactly as the normal per-recipient send loop in
     # digest_sender gives it to them (RECIPIENT_UNSUBSCRIBE_ENABLED). The
@@ -42669,51 +38990,89 @@ def _send_held_digest_snapshot(hold, recipients):
     holder = (hold.get('user_email') or '').strip().lower()
     recipient_id_by_email = {}
     try:
-        for r in (Database().get_user_recipients(hold.get('user_id')) or []):
+        recipient_db = db if db is not None else Database()
+        for r in (recipient_db.get_user_recipients(hold.get('user_id')) or []):
             em = (r.get('email') or '').strip().lower()
             if em and r.get('id'):
                 recipient_id_by_email[em] = r['id']
     except Exception as e:  # noqa: BLE001
         print(f"[held-send] recipient map skipped (non-fatal): {e}")
-    for recipient in recipients:
-        recipient_key = hashlib.sha256(
-            str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
-        idempotency_key = f"held-digest/{hold.get('id')}/{recipient_key}"
-        html_to_send = hold['html']
-        text_to_send = hold.get('text_body') or None
-        extra_headers = None
-        try:
-            addr = (recipient or '').strip().lower()
-            rid = None if addr == holder else recipient_id_by_email.get(addr)
-            if rid:
-                from digest_sender import (apply_recipient_unsubscribe_footer,
-                                           strip_holder_cancel_footer)
-                base_url = 'https://dailynest.io'
-                unsub = email_service.signed_recipient_unsubscribe_url(
-                    rid, base_url)
-                if unsub:
-                    if email_service.recipient_unsubscribe_enabled():
-                        html_to_send, text_to_send = (
-                            apply_recipient_unsubscribe_footer(
-                                html_to_send, text_to_send, base_url, unsub))
-                    extra_headers = {
-                        'List-Unsubscribe': f'<{unsub}>',
-                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                    }
-                # Always, even with the footer flag off: a co-parent must
-                # not get the holder's Cancel link.
-                html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
-        except Exception as e:  # noqa: BLE001
-            print(f"[held-send] recipient footer skipped for {recipient} "
-                  f"(non-fatal): {e}")
+    # Build and validate every personalized envelope before the first provider
+    # call. A later recipient must never discover a source-contract failure
+    # after an earlier recipient already received the letter.
+    envelopes = []
+    _prepared = hold.get('_prepared_envelopes')
+    if isinstance(_prepared, list):
+        wanted = {str(x or '').strip().lower() for x in recipients}
+        envelopes = [item for item in _prepared
+                     if str(item[0] or '').strip().lower() in wanted]
+    else:
+        for recipient in recipients:
+            recipient_key = hashlib.sha256(
+                str(recipient or '').strip().lower().encode('utf-8')).hexdigest()[:24]
+            idempotency_key = f"held-digest/{hold.get('id')}/{recipient_key}"
             html_to_send = hold['html']
             text_to_send = hold.get('text_body') or None
             extra_headers = None
+            try:
+                addr = (recipient or '').strip().lower()
+                rid = None if addr == holder else recipient_id_by_email.get(addr)
+                if rid:
+                    from digest_sender import (apply_recipient_unsubscribe_footer,
+                                               strip_holder_cancel_footer)
+                    base_url = 'https://dailynest.io'
+                    unsub = email_service.signed_recipient_unsubscribe_url(
+                        rid, base_url)
+                    if unsub:
+                        if email_service.recipient_unsubscribe_enabled():
+                            html_to_send, text_to_send = (
+                                apply_recipient_unsubscribe_footer(
+                                    html_to_send, text_to_send, base_url, unsub))
+                        extra_headers = {
+                            'List-Unsubscribe': f'<{unsub}>',
+                            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                        }
+                    # Always, even with the footer flag off: a co-parent must
+                    # not get the holder's Cancel link.
+                    html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
+            except Exception as e:  # noqa: BLE001
+                print(f"[held-send] recipient footer skipped for {recipient} "
+                      f"(non-fatal): {e}")
+                html_to_send = hold['html']
+                text_to_send = hold.get('text_body') or None
+                extra_headers = None
+            try:
+                _preflight_diagnostics = []
+                assert_source_controls(
+                    html_to_send, owner_id=hold.get('user_id'),
+                    db=(db if db is not None else Database()),
+                    base_url='https://dailynest.io', diagnostics=_preflight_diagnostics)
+            except SourceControlViolation as exc:
+                _log_source_contract_diagnostics(_preflight_diagnostics,
+                                                 prefix='[held-send-preflight]')
+                return sent, [{'to': '', 'error':
+                               'source controls invalid: ' + exc.reason}]
+            except Exception:
+                _log_source_contract_diagnostics(_preflight_diagnostics,
+                                                 prefix='[held-send-preflight]')
+                return sent, [{'to': '', 'error':
+                               'source controls unavailable: validation_failed_closed'}]
+            envelopes.append((recipient, idempotency_key, html_to_send,
+                              text_to_send, extra_headers))
+
+    if preflight_only or hold.get('_source_preflight_only'):
+        sent.envelopes = list(envelopes)
+        return sent, errors
+    for recipient, idempotency_key, html_to_send, text_to_send, extra_headers in envelopes:
         try:
+            # LETTER FIT rule 1: the stored hold keeps its invisible "what
+            # changed" snapshot (the history row is written from
+            # hold['html']); the copy Resend gets does not carry it.
+            import letter_fit as _letter_fit
             provider_result = email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
-                html_body=html_to_send,
+                html_body=_letter_fit.mailed_html(html_to_send),
                 text_body=text_to_send,
                 extra_headers=extra_headers,
                 idempotency_key=idempotency_key,
@@ -42729,8 +39088,7 @@ def _send_held_digest_snapshot(hold, recipients):
             sent.append(recipient)
         except email_service.ResendDuplicateBlockedError:
             # The same immutable snapshot already reached this recipient.
-            # Treat provider idempotency as delivery proof so a crash-retry can
-            # finish the local lifecycle without sending a second copy.
+            # Treat provider idempotency as delivery proof.
             sent.append(recipient)
         except Exception as e:
             errors.append({'to': recipient, 'error': str(e)})
@@ -42740,6 +39098,7 @@ def _send_held_digest_snapshot(hold, recipients):
 _HELD_RECIPIENT_RETRY_MINUTES = 5
 _HELD_RECIPIENT_MAX_ATTEMPTS = 5
 _HELD_PROVIDER_SAFE_RETRY_HOURS = 12
+_HOLD_ALERT_RENOTIFY_MAX_AGE_HOURS = 48
 
 
 def _delivery_time(value):
@@ -42752,6 +39111,88 @@ def _delivery_time(value):
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=_tz.utc)
     return parsed.astimezone(_tz.utc)
+
+
+def _terminal_hold_needs_alert(db, hold, now=None):
+    """Bound re-notification to a live unresolved hold incident.
+
+    Terminal holds are retained for audit, so scanning every historical row
+    would replay old failures after a later digest succeeded. Keep the retry
+    window short and suppress a hold only after a later customer delivery is
+    proven by both its provider receipt and a matching recipient event. This
+    only controls founder re-notification; it never reopens or resends a
+    customer snapshot.
+    """
+    from datetime import timedelta as _td
+    created = _delivery_time(hold.get('created_at'))
+    current = _delivery_time(now) if now is not None else _delivery_time(
+        datetime.now().astimezone())
+    if created is None or current is None:
+        return False
+    age = current - created
+    if age < _td(0) or age > _td(hours=_HOLD_ALERT_RENOTIFY_MAX_AGE_HOURS):
+        return False
+    user_id = hold.get('user_id')
+    if not user_id:
+        return True
+
+    expected_recipient = str(hold.get('user_email') or '').strip().lower()
+    if not expected_recipient:
+        try:
+            raw_recipients = hold.get('recipients') or '[]'
+            recipients = (json.loads(raw_recipients)
+                          if isinstance(raw_recipients, str)
+                          else raw_recipients)
+            if isinstance(recipients, (list, tuple)) and recipients:
+                expected_recipient = str(recipients[0] or '').strip().lower()
+        except (TypeError, ValueError, json.JSONDecodeError):
+            expected_recipient = ''
+
+    try:
+        for history in db.get_user_digest_history(user_id, limit=50) or []:
+            state = str(history.get('digest_state') or '').strip().lower()
+            if state in {'shadow', 'preview', 'no_send', 'no-send',
+                         'dry_run', 'dry-run', 'manual_preview'}:
+                continue
+            provider_id = str(history.get('resend_message_id') or '').strip()
+            if not provider_id or not expected_recipient:
+                continue
+
+            # A digest_history timestamp by itself can describe a preview,
+            # shadow, or a send that never reached a customer. Require the
+            # exact provider receipt and the matching delivered recipient
+            # event. If a webhook attached an event to another digest or user,
+            # it cannot supersede this hold.
+            with db._connection() as conn:
+                import sqlite3 as _sqlite3
+                conn.row_factory = _sqlite3.Row
+                events = conn.execute(
+                    """SELECT occurred_at, user_id, digest_history_id,
+                              recipient_email
+                         FROM email_events
+                        WHERE event_type = 'email.delivered'
+                          AND resend_message_id = ?
+                          AND LOWER(recipient_email) = ?
+                        ORDER BY occurred_at DESC, id DESC""",
+                    (provider_id, expected_recipient),
+                ).fetchall()
+            history_id = history.get('id')
+            sent = _delivery_time(history.get('sent_at'))
+            for event in events:
+                event_user = event['user_id']
+                if event_user and str(event_user) != str(user_id):
+                    continue
+                event_history_id = event['digest_history_id']
+                if (event_history_id is not None and history_id is not None
+                        and str(event_history_id) != str(history_id)):
+                    continue
+                delivered_at = (_delivery_time(event['occurred_at'])
+                                or sent)
+                if delivered_at is not None and delivered_at > created:
+                    return False
+    except Exception as exc:  # noqa: BLE001
+        print(f"[send-hold] later-digest check skipped: {exc}")
+    return True
 
 
 def _held_delivery_state(hold, recipients):
@@ -42807,23 +39248,28 @@ def _persist_held_delivery_state(db, hold_id, state, claim_status):
         raise RuntimeError('release owner lost while saving delivery progress')
 
 
-def _alert_held_delivery_failure(hold, detail):
+def _alert_held_delivery_failure(hold, detail, *, db=None, sender=None,
+                                 now=None):
     subject = (f"[DailyNest Alert] held digest {hold.get('id')} "
                "has an unresolved delivery")
+    # Keep the raw provider/exception detail in the server log and durable
+    # incident record, while the inbox copy stays readable and actionable.
+    print(f"[send-hold] unresolved delivery {hold.get('id')}: {detail}")
     body = (f"Snapshot {hold.get('id')} for {hold.get('user_email')} was not "
-            f"automatically retried because doing so could duplicate a "
-            f"delivery. {detail}")
+            "automatically retried because doing so could duplicate a "
+            "delivery. It needs a manual look.")
     try:
-        import first_letter_freeze as _flf
-        if str(hold.get('reasons') or '').startswith(
-                _flf.ADVANCE_SNAPSHOT_PREFIX):
-            return _flf.alert_advance_failure(subject, body)
-    except Exception:
-        pass
-    try:
-        from notifications import send_alert_email
-        send_alert_email(subject, body)
-        return True
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            subject, body + f"\n\nWork record: {FOUNDER_WORK_RECORD_URL}",
+            recipient=(os.environ.get('NOTIFY_EMAIL')
+                       or 'alixgrosbard@gmail.com'),
+            db=db, html_body=(
+                '<p>' + html.escape(body) + '</p>'
+                f'<p><a href="{FOUNDER_WORK_RECORD_URL}">Open work record</a></p>'),
+            kind='incident', incident_key='held-delivery:' + str(hold.get('id')),
+            sender=sender, now=now)
+        return result
     except Exception as err:  # noqa: BLE001
         print(f"[send-hold] delivery alert failed (non-fatal): {err}")
         return False
@@ -42857,7 +39303,111 @@ def _claim_and_release_held_digest(db, hold, recipients):
     result['claimed'] = True
     claimed = db.get_held_digest(hold_id) or dict(hold)
     claimed['status'] = claim_status
+    from source_delivery_contract import (
+        SourceControlViolation, assert_source_controls)
+
+    def _source_contract_error(snapshot):
+        _source_diagnostics = []
+        try:
+            assert_source_controls(
+                snapshot.get('html') or '', owner_id=snapshot.get('user_id'),
+                db=db, base_url='https://dailynest.io',
+                diagnostics=_source_diagnostics)
+        except SourceControlViolation as contract_error:
+            _log_source_contract_diagnostics(_source_diagnostics,
+                                             prefix='[held-release]')
+            return 'source controls invalid: ' + contract_error.reason
+        except Exception:
+            _log_source_contract_diagnostics(_source_diagnostics,
+                                             prefix='[held-release]')
+            return 'source controls unavailable: validation_failed_closed'
+        _log_source_contract_diagnostics(_source_diagnostics,
+                                         prefix='[held-release]')
+        return None
+
+    # Validate the stored legacy bytes before reserving any release state. A
+    # failed check returns the row to `held`, keeping it reviewable and
+    # preventing an invalid snapshot from consuming an attempt.
+    #
+    # First, though: a family is never left without their briefing because
+    # ONE row's See email button can no longer be proven to point at their
+    # own mail. Before giving up on the whole letter, disable just the
+    # controls that fail and keep every other byte. Hold 1429 (2026-09-21)
+    # sat unsendable for hours over a single button, retrying every minute,
+    # while the repair path below - which exists to fix exactly this - was
+    # gated behind the very check it was built to satisfy. Neutralizing
+    # first turns the offending link back into the inert span that repair
+    # path already knows how to upgrade, so a provable row is relinked in
+    # the same pass and an unprovable one simply loses its button. Nothing
+    # here invents a link, so the gate stays as strict as it ever was.
+    if _source_contract_error(claimed):
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _safe_html, _disabled_codes = neutralize_source_controls(
+                claimed.get('html') or '', owner_id=claimed.get('user_id'),
+                db=db, base_url='https://dailynest.io')
+            if _disabled_codes:
+                claimed['html'] = _safe_html
+                print(f"[held-release] hold_id={hold_id} disabled "
+                      f"{len(_disabled_codes)} unprovable source control(s): "
+                      f"{', '.join(_disabled_codes)}")
+        except Exception as _neutralize_err:  # noqa: BLE001
+            print(f"[held-release] hold_id={hold_id} control disable skipped "
+                  f"(non-fatal): {_neutralize_err}")
+    _source_error = _source_contract_error(claimed)
+    if _source_error:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].append({'to': '', 'error': _source_error})
+        return result
     state = _held_delivery_state(claimed, recipients)
+    # Source-only repair is allowed once, before any recipient attempt.  The
+    # parked rows snapshot and current owned row must agree on every
+    # non-source fact; retries reuse the atomically frozen bytes and marker.
+    if not state.get('source_control_freeze') and all(
+            str((p or {}).get('status') or 'pending') == 'pending'
+            and not int((p or {}).get('attempts') or 0)
+            for p in (state.get('recipients') or {}).values()):
+        try:
+            import parked_letter_edit as _ple
+            from held_source_refresh import patch as _patch_source_controls
+            _saved = _ple.load_rows(hold_id)
+            _calendar_builder = None
+            try:
+                from digest_sender import DigestSender as _HeldDigestSender
+                _held_sender = _HeldDigestSender(
+                    None, 'https://dailynest.io', db, claimed.get('user_id'))
+                _calendar_builder = lambda _owner, _kind, _item_id, current, _saved_row: (  # noqa: E731
+                    _held_sender._v2_school_calendar_source_url(current))
+            except Exception:
+                _calendar_builder = None
+            if isinstance(_saved, dict):
+                _patched, _patch_stats = _patch_source_controls(
+                    claimed.get('html') or '', owner_id=claimed.get('user_id'),
+                    db=db, parsed=_saved.get('parsed') or {},
+                    calendar_builder=_calendar_builder)
+                if _patch_stats.get('patched'):
+                    # Validate candidate bytes before making the durable
+                    # source freeze visible to the releaser.
+                    from source_delivery_contract import assert_source_controls
+                    assert_source_controls(
+                        _patched, owner_id=claimed.get('user_id'), db=db,
+                        base_url='https://dailynest.io')
+                    state['source_control_freeze'] = {
+                        'version': 1,
+                        'sha256': _patch_stats['sha256'],
+                        'patched': int(_patch_stats['patched']),
+                    }
+                    if not db.freeze_held_digest_change_notices(
+                            hold_id, _patched, claimed.get('text_body'),
+                            state, claim_status):
+                        raise RuntimeError('source freeze owner lost')
+                    claimed['html'] = _patched
+        except Exception as _source_freeze_err:
+            print(f'[held-source-freeze] aborted: {_source_freeze_err}')
+            db.transition_held_digest_status(hold_id, claim_status, 'held')
+            result['errors'].append({
+                'to': '', 'error': 'source freeze failed closed'})
+            return result
     # A held letter reserves its machine-generated change notices only after
     # the release CAS and immediately before the first provider attempt. The
     # filtered bytes and owner are frozen together; retries reuse them exactly.
@@ -42893,6 +39443,23 @@ def _claim_and_release_held_digest(db, hold, recipients):
             except Exception:
                 pass
             print(f'[briefing-changes] held reservation suppressed: {exc}')
+    # The notice reservation above can replace the HTML. Validate the final
+    # immutable envelope again immediately before the recipient loop.
+    _source_error = _source_contract_error(claimed)
+    if _source_error:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].append({'to': '', 'error': _source_error})
+        return result
+    # Preflight all personalized envelopes before any recipient attempt.
+    claimed['_source_preflight_only'] = True
+    _preflight_sent, _preflight_errors = _send_held_digest_snapshot(
+        claimed, recipients, db=db, preflight_only=True)
+    claimed.pop('_source_preflight_only', None)
+    if _preflight_errors:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].extend(_preflight_errors)
+        return result
+    claimed['_prepared_envelopes'] = getattr(_preflight_sent, 'envelopes', [])
     now = _dt.now(_tz.utc)
     primary = state.get('primary') or ''
     newly_sent_keys = set()
@@ -42920,7 +39487,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
                 db, hold_id, state, claim_status)
             _alert_held_delivery_failure(
                 claimed, f"Recipient {progress.get('address')} has an "
-                "uncertain provider outcome.")
+                "uncertain provider outcome.", db=db)
             continue
         if status == 'failed' and attempted:
             if attempts >= _HELD_RECIPIENT_MAX_ATTEMPTS:
@@ -42929,7 +39496,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
                     db, hold_id, state, claim_status)
                 _alert_held_delivery_failure(
                     claimed, f"Recipient {progress.get('address')} exhausted "
-                    f"{attempts} duplicate-safe attempts.")
+                    f"{attempts} duplicate-safe attempts.", db=db)
                 continue
             if now - attempted < _td(
                     minutes=_HELD_RECIPIENT_RETRY_MINUTES):
@@ -42948,7 +39515,7 @@ def _claim_and_release_held_digest(db, hold, recipients):
         _persist_held_delivery_state(db, hold_id, state, claim_status)
 
         sent, errors = _send_held_digest_snapshot(
-            claimed, [progress.get('address')])
+            claimed, [progress.get('address')], db=db)
         if sent:
             progress['status'] = 'sent'
             receipt = getattr(sent, 'receipts', {}).get(key) or {}
@@ -43292,58 +39859,6 @@ def admin_rescan_all():
     }
 
 
-@app.route('/admin/send-week-ahead/<email>')
-def admin_send_week_ahead(email):
-    """Trigger a Week Ahead email for any user by email. Requires admin key.
-    Add ?test=1 to prepend TEST to subject line.
-    Add ?unsafe_sync=1 to run in the request thread and see errors inline —
-    it pins the ONE gunicorn sync worker for a full pipeline run. Same
-    retirement as /admin/send-digest."""
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    if request.args.get('sync'):
-        return {'error': 'sync mode blocks the only web worker; use '
-                         'unsafe_sync=1 only if you accept a site-wide '
-                         'stall'}, 400
-
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': f'User {email} not found'}, 404
-
-    user_id = user['id']
-    test_mode = request.args.get('test') == '1'
-    job_id = db.create_digest_job(user_id, trigger_source='admin_week_ahead')
-
-    if request.args.get('unsafe_sync'):
-        try:
-            from main import run_week_ahead_for_user
-            run_week_ahead_for_user(user_id, job_id=job_id, test_mode=test_mode)
-            return {'status': 'sent', 'type': 'week_ahead', 'email': email, 'user_id': user_id, 'job_id': job_id, 'test_mode': test_mode}
-        except Exception as e:
-            import traceback
-            tb = traceback.format_exc()
-            app._last_error = tb
-            return {'status': 'error', 'email': email, 'error': str(e), 'traceback': tb, 'job_id': job_id}, 500
-
-    def run_bg(app_context, uid, jid, test):
-        with app_context:
-            try:
-                from main import run_week_ahead_for_user
-                run_week_ahead_for_user(uid, job_id=jid, test_mode=test)
-            except Exception as e:
-                import traceback
-                app._last_error = traceback.format_exc()
-
-    thread = threading.Thread(target=run_bg, args=(app.app_context(), user_id, job_id, test_mode), daemon=True)
-    thread.start()
-
-    return {'status': 'sending', 'type': 'week_ahead', 'email': email, 'user_id': user_id, 'job_id': job_id, 'test_mode': test_mode}
-
-
 @app.route('/admin/demo-funnel/preview')
 def admin_demo_funnel_preview():
     """Render a demo briefing in the browser. ?b=1|2|3, optional ?email=
@@ -43577,6 +40092,7 @@ def admin_survey_stats():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
 
+    import sqlite3
     db = Database()
     with db._connection() as conn:
         conn.row_factory = sqlite3.Row
@@ -44093,9 +40609,12 @@ def admin_notify():
     body = body[:8000]
 
     try:
-        from notifications import send_alert_email
-        send_alert_email(subject, body)
-        return {'status': 'sent'}
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            subject, body, recipient=ADMIN_ALERT_EMAIL, db=Database(),
+            kind='incident')
+        return {'status': (result or {}).get('status', 'queued'),
+                'result': result}
     except Exception as e:
         # Logged but not raised — caller (cron) shouldn't fail because
         # the alert path itself failed; Render UI will still show the
@@ -45109,78 +41628,6 @@ def _todo_actionable_classify_batch(rows):
     raise RuntimeError(f'Classify failed after retries: {last_err}')
 
 
-@app.route('/admin/preview-binding-block/<path:email>')
-def admin_preview_binding_block(email):
-    """Ship 1 verification endpoint. Returns the rendered SENDER-KID
-    ROUTING PRIORS block for a given user — exactly what the parser
-    sees on its next call.
-
-    Used to confirm the binding wrote correctly + the parser-side
-    rendering picks it up. After a few digest cycles of confidence,
-    can be removed.
-
-    Usage: /admin/preview-binding-block/alixgrosbard@gmail.com?key=...
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    db = Database()
-    user = db.get_user_by_email(email)
-    if not user:
-        return {'error': 'user not found', 'email': email}, 404
-
-    user_id = user['id']
-
-    # Surface raw rows + the grouped/rendered output so we can debug.
-    raw_rows = []
-    try:
-        with db._connection() as conn:
-            import sqlite3 as _sql
-            conn.row_factory = _sql.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                """SELECT domain, kid_name, correction_count,
-                          created_at, last_corrected_at
-                   FROM sender_kid_bindings
-                   WHERE user_id = ?
-                   ORDER BY last_corrected_at DESC""",
-                (user_id,),
-            )
-            raw_rows = [dict(r) for r in cursor.fetchall()]
-    except Exception as e:
-        return {'error': f'raw query failed: {e}', 'user_id': user_id}, 500
-
-    grouped = db.list_sender_kid_bindings_grouped(user_id, limit=30)
-
-    # Render the actual prompt block by instantiating a parser stub.
-    from claude_parser import ClaudeParser
-    p = ClaudeParser.__new__(ClaudeParser)
-    p.user_id = user_id
-    p.db = db
-    p.user_name = None
-    p.priorities = []
-    p.watch_keywords = []
-    p.skip_topics = []
-    p.known_children = []
-    p.model = 'preview'
-    rendered = p._format_sender_kid_bindings_block()
-
-    return {
-        'user_id': user_id,
-        'email': email,
-        'raw_row_count': len(raw_rows),
-        'raw_rows': raw_rows,
-        'grouped': grouped,
-        'rendered_block': rendered,
-        'rendered_block_chars': len(rendered),
-        'note': (
-            "rendered_block is exactly what the parser inserts into the "
-            "prompt on the next scan. Empty string = no binding context "
-            "(default state for users with zero corrections)."
-        ),
-    }
 
 
 @app.route('/admin/multi-kid-bindings')
@@ -45483,6 +41930,16 @@ def admin_add_event():
 # reported, so an arbitrary raw string is still never echoed.
 #   flag -> (module, callable, allowed values, code default, one-line meaning)
 _ENUM_FLAGS = {
+    # AI-cost plan Step E (image_effort_bench.py): how hard Grok thinks
+    # when transcribing a texted or attached picture. Grok only -- Claude
+    # paths (writer, checker, scanner, parser) never read this.
+    'IMAGE_OCR_REASONING_EFFORT': (
+        'llm_client', 'image_reasoning_scope',
+        ('default', 'low', 'medium', 'high', 'budget'), 'default',
+        'how hard Grok thinks when transcribing a picture: default = '
+        'provider default (high), low/medium/high = ask for that effort, '
+        'budget = an Anthropic-shaped thinking budget; Grok only, Claude '
+        'paths untouched'),
     # 2026-09-01: REAUTH_RESCUE_ACCOUNTS narrows the AUTO reconnect email to
     # a comma-separated list of accounts (the seven dead-Gmail families).
     # 'named' = list set, only they get it; 'fleet' = unset, every eligible
@@ -45870,11 +42327,9 @@ def admin_ledger_revoke():
 _KNOWN_FLAGS = (
     # extraction / parser
     ('MULTI_DATE_LIST_EXTRACTION', 'bool', None),
-    ('RELATIVE_DAY_NORMALIZATION', 'bool', None),
     # KILL SWITCH (claude_parser: `return v not in ('0','false','no','off')`).
     # Was registered 'bool' since it was added, so /admin/flags reported it OFF
     # while the code ran it ON. Found 2026-07-30 by the inverted-flag guard test.
-    ('CAMP_MILESTONE_PROMPT', 'killsw', None),
     # KILL SWITCH, default ON (drip_scheduler._is_good_rescue_email_send_time,
     # 2026-08-02). Gates the two rescue emails (incomplete-onboarding,
     # abandoned-billing) to Mon-Fri 10-11am in the recipient's own timezone,
@@ -45886,7 +42341,6 @@ _KNOWN_FLAGS = (
     # merge in dedup Strategy 1 (the phase-in day-grid 13->6 silent delete).
     # Parse-layer sibling of DISTINCT_DAY_MERGE_ABSTAIN. Measure on the
     # September class audit before flipping.
-    ('DEDUP_CROSS_DATE_GUARD', 'bool', None),
     # DEDUP_SCOPE_ASYMMETRY_GUARD (2026-08-09, default OFF,
     # database._dedup_scope_asymmetry_guard_enabled). _kid_scope_set returns
     # the EMPTY set for a generic label, so add_action_item's cross-kid
@@ -45923,8 +42377,17 @@ _KNOWN_FLAGS = (
     # Default OFF while restart and delivery evidence is gathered.
     # SUNSET: remove after broad rollout has clean restart and delivery proof.
     ('BRIEFING_CHECKPOINTS_ENABLED', 'bool', None),
-    ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
-    ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
+    # A finished picture read is reused across days per mailbox instead of
+    # paid for again (attachment_transcripts.py, AI-cost plan Step C).
+    # Default OFF. SUNSET: make unconditional after two clean fleet weeks.
+    ('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', 'bool', None),
+    ('ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS', 'csv',
+     'ATTACHMENT_TRANSCRIPT_REUSE_ENABLED'),
+    # WRITER_PROMPT_CACHE_PREFIX (AI-cost plan Step D): the writer rulebook
+    # rides as a cacheable system prefix. Default OFF. SUNSET: make
+    # unconditional and delete the flag after two clean fleet weeks.
+    ('WRITER_PROMPT_CACHE_PREFIX', 'bool', None),
+    ('WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS', 'csv', 'WRITER_PROMPT_CACHE_PREFIX'),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
     # Was 'bool' until 2026-08-02, which reported "off" for the unset default
     # while the strip was live for DATE_PROVENANCE_ALLOWLIST.
@@ -45942,7 +42405,6 @@ _KNOWN_FLAGS = (
     # whole email -- closes the false-CONFLICT noise a whole-body check
     # produces on multi-item emails (a camp newsletter naming several
     # different weekly dates). Same allowlist. See date_span_admission.py.
-    ('DATE_SPAN_EXTRACTION_ENABLED', 'bool', None),
     # Companion to DATE_SPAN_EXTRACTION_ENABLED: logs whether narrowing to
     # the captured span changes the resolver's verdict vs the whole-body
     # DATE_RESOLVER_SHADOW check. SHADOW ONLY, same allowlist. This is the
@@ -45991,7 +42453,6 @@ _KNOWN_FLAGS = (
     # Availability/opening dates are window STARTS, never deadlines (PUSD
     # "Due tomorrow" incident 2026-07-30): prompt rule 2n + the
     # deterministic post-extraction backstop ride this one flag.
-    ('AVAILABILITY_DATE_SEMANTICS', 'bool', None),
     # Community/town news bulletins mint personal deadlined action items
     # (Piedmont Exedra incident, lcfreeman, 2026-08-08): a pure FYI item gets
     # promoted to a task, and a soft-invitation item ("if interested") gets
@@ -45999,19 +42460,15 @@ _KNOWN_FLAGS = (
     # multi-topic bulletin. Prompt rule 2o + the deterministic backstop
     # (apply_community_news_deadline_guard) ride this one flag, same shape as
     # AVAILABILITY_DATE_SEMANTICS above. Real-model bench-proven 2026-08-10
-    # (community_news_bench.py) before this flag was flipped ON in Render.
-    ('COMMUNITY_NEWS_DEADLINE_GUARD', 'bool', None),
+    # against real-model fixtures before this flag was flipped ON in Render.
     ('CONTENT_QUALITY_FIXES', 'bool', None),
-    ('SC_MARKETING_HIDE', 'bool', None),
     # attribution
-    ('EXPLICIT_NAME_ATTRIBUTION', 'bool', None),
     # NAMED_KID_ATTR_OVERRIDE retired 2026-07-30 (consolidation ruling):
     # branch + flag deleted together. The one override path is below.
     # Title-explicit kid consistency (Magnus Health wrong-kid anchor,
     # 2026-07-30): the item's own title possessive/"for X"-names one
     # registered kid -> that kid wins over email-level attribution. Family
     # never touched; the ONLY pass allowed to flip a specific label.
-    ('TITLE_KID_OVERRIDE_ENABLED', 'bool', None),
     # Second branch of the override pass (2026-08-03): the item's own headline
     # bare-names registered kid(s) that EXCLUDE the labelled kid -> the item's
     # own text outranks email-level inference (anchor: "Register Charlie
@@ -46042,7 +42499,6 @@ _KNOWN_FLAGS = (
     # NOT chained to NICKNAME_RESOLVER: without it, roster names still
     # resolve and unresolvable names still abstain (unlabeled beats wrong).
     ('SCHOOL_MATCH_NAME_AWARE', 'bool', None),
-    ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
     # Widens the always-on audience-fit veto's vocabulary (2026-08-23): months
     # bands ("ages 3-12 months" no longer misreads as years 3-12), single ages
@@ -46076,27 +42532,7 @@ _KNOWN_FLAGS = (
     ('GRADE_AGE_VETO_ENABLED', 'bool', None),
     ('GRADE_AGE_QUALIFIER_VETO', 'bool', None),
     ('GRADE_STALENESS_ABSTAIN', 'bool', None),
-    ('COLLECTIVE_KIDS_EXPANSION', 'bool', None),
-    ('CAMP_WIDE_KIDS', 'bool', None),
     ('SHARED_CAMP_FANOUT', 'bool', None),
-    # Default OFF (claude_parser._activity_routing_age_bound_enabled). NARROWS
-    # the ACTIVITY ROUTING prompt clause: the match unit becomes the ITEM
-    # instead of the PROVIDER (an org a kid attends also runs teacher
-    # certification, 18+ divisions, member cocktail evenings, late screenings,
-    # galas and adult lectures), the clause's explicit anti-abstention command
-    # is dropped so the model may return "Family", and the ON branch also emits
-    # the per-kid grade roster the clause needs to judge "a child of that
-    # child's age" (the profiles block never emitted an age). Prompt-only, one
-    # line, OFF = byte-identical. NOT free: a row moved from a kid name to
-    # Family becomes eligible for family_filters.apply_family_noise_guard
-    # (FAMILY_NOISE_FILTER, on in prod, recoverable hides) and loses
-    # database._kid_scope_set's sibling-dedup disjointness. DO NOT FLIP on test
-    # green alone — every test is byte-level; a real-model bench must be green
-    # first (SMS_DEDICATED_EXTRACTION_PROMPT precedent). SUNSET: retire once ON
-    # two clean weeks measured on family_noise hide volume + the per-kid
-    # distribution on /admin/digest-audit, then delete the flag and the old
-    # clause together.
-    ('ACTIVITY_ROUTING_AGE_BOUND', 'bool', None),
     # THE PROMOTION GATE (2026-08-09, Item 1). Three promotion enforcers in
     # claude_parser promote a generic-attribution item to a specific kid on a
     # SINGLE keyword match with no age or audience check, unconditionally for
@@ -46125,7 +42561,7 @@ _KNOWN_FLAGS = (
     # a household-level detected_camps roster explicitly marked as NOT knowing
     # which child attends (per-USER data must never become a hard per-kid
     # claim), and one shared-programme fan-out sentence appended inside the
-    # ACTIVITY_ROUTING_AGE_BOUND ON branch. Prompt-only; OFF = byte-identical.
+    # the active attribution path. Prompt-only; OFF = byte-identical.
     # Ships WITH PROMOTION_RESPECTS_ABSTENTION: Item 1 stops the pipeline
     # rescuing a model abstention, and this failure class IS a model abstention
     # on genuine kid content, so Item 1 alone makes shared-program families
@@ -46133,7 +42569,6 @@ _KNOWN_FLAGS = (
     # shared_camp_all_campers_control green and no rise in multi-kid
     # over-attribution on /admin/digest-audit, then fold into the
     # unconditional prompt.
-    ('SHARED_PROGRAM_CONTEXT', 'bool', None),
     # COMPLETENESS_PASS_ATTRIBUTION_ENABLED (2026-08-10). The lcfreeman
     # duplicate-provenance gap: _extract_completeness_from_chunk's JSON
     # schema never asked the model for a `child` field, so PROMOTION_
@@ -46148,7 +42583,6 @@ _KNOWN_FLAGS = (
     # green and no rise in completeness-pass items wrongly attributed to a
     # specific kid on /admin/digest-audit, then fold into the unconditional
     # prompt.
-    ('COMPLETENESS_PASS_ATTRIBUTION_ENABLED', 'bool', None),
     # render
     ('PROGRAM_PREFIX_ENABLED', 'bool', None),
     ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),
@@ -46191,22 +42625,6 @@ _KNOWN_FLAGS = (
     ('CLOSURE_SCHEDULE_CHANGE_ROUTING', 'bool', None),
     ('CLOSURE_DAY_MERGE_ABSTAIN', 'bool', None),
     ('FIRST_SESSION_MARKING', 'bool', None),
-    ('SEASON_START_EXTRACTION', 'bool', None),
-    ('YOUTH_SPORT_CLASSIFIER_FIX', 'bool', None),
-    # Measurement instrument, not pipeline: the September class audit runs
-    # its full-body demand pass on tagged-but-DROPPED emails too, so a
-    # snippet-tagged marketing blast the scanner correctly rejected scores
-    # DROPPED_NO_DEMANDS instead of a permanent FAILED_CAPTURE
-    # (september_class_audit._exonerate_dropped_enabled, 2026-07-30 Tennis
-    # Innovators trace).
-    ('CLASS_AUDIT_EXONERATE_DROPPED', 'bool', None),
-    # Measurement instrument, not pipeline: the September class audit's
-    # phase_in TAGGER (widened prompt bullet + deterministic keyword floor).
-    # Off, the tagger only knows the words "staggered-start" and "phase-in",
-    # so a real "Kindergarten 2026 Transition Schedule" is never put in the
-    # class and phase_in reads ~0% on a fleet run
-    # (september_class_audit._phase_in_floor_enabled, 2026-08-02).
-    ('CLASS_AUDIT_PHASE_IN_FLOOR', 'bool', None),
     ('ROW_TITLE_ECHO_SUPPRESS', 'bool', None),
     # Description/detail line: short sentences ("Uniform required.", "Cash
     # only.") were silently deleted by a >=25-char length floor, and the same
@@ -46219,7 +42637,6 @@ _KNOWN_FLAGS = (
     # / who / Possibly for). Default OFF. Off = the why line stays a
     # paragraph. See context_bullets.py.
     ('CONTEXT_BULLETS_ENABLED', 'bool', None),
-    ('TITLE_COMPLETENESS_PROMPT', 'bool', None),
     # Deadline-vs-occurrence bucket rule. One rubric (todo_promotion.
     # event_vs_task_rubric) shared by the shared inbox prompt AND the SMS
     # dedicated prompt, plus the one-directional event->action_item
@@ -46230,7 +42647,6 @@ _KNOWN_FLAGS = (
     # is "Default ON; 0/false/no/off kills". Registered as 'bool' first, which
     # made /admin/flags report it OFF when unset — the exact inversion that had
     # me telling the founder her live wrong-date correction was disabled.
-    ('TEXT_DATE_AUTHORITY', 'killsw', None),
     ('SCHEDULE_CHANGE_TRUNCATION_GUARD', 'bool', None),
     # Recovered 2026-08-04 from commit 494a3a3 (2026-07-22), never merged to
     # main; the regression-check SQL meant to catch this referenced a
@@ -46269,7 +42685,6 @@ _KNOWN_FLAGS = (
     # raw-summary branches) once it has run two clean weeks.
     ('BODY_TRUTH_SURFACES', 'killsw', None),
     ('SUBJECT_STAMP_ALWAYS', 'bool', None),
-    ('CAMP_MILESTONE_MULTIMINT', 'bool', None),
     # event consolidation (event_consolidation.py; absent from this registry
     # until 2026-07-28, which made their prod state unreadable — red-team)
     ('CAMP_SERIES_FOLD', 'bool', None),
@@ -46290,7 +42705,6 @@ _KNOWN_FLAGS = (
     # cross-day protection belongs to DEDUP_CROSS_DATE_GUARD, built
     # separately). Independent flags — each is its own one-flip rollback.
     ('PHASE_IN_GROUP_SCOPE', 'bool', None),
-    ('PHASE_IN_DAY_COLLAPSE', 'bool', None),
     # per-user kid-name stopwords, replacing the hardcoded founder-kid literal
     # in five render-time comparisons (founder directive 2026-07-30)
     ('KID_NAME_STOPWORDS_DERIVED', 'bool', None),
@@ -46311,7 +42725,6 @@ _KNOWN_FLAGS = (
     # (founder catch 2026-08-02; claude_parser step 6b.25). Generalizes the
     # fine-print opener list to the protasis grammar. One destination, a to-do;
     # hides nothing, and a row loses only a date the source email cannot support.
-    ('CONDITIONAL_POLICY_DEMOTION', 'bool', None),
     # Parent-local anchor day for the two durable read-filters
     # (database.get_week_ahead_events / get_open_action_items, whose SQL
     # anchors on date('now') = the server's UTC day). Gates the digest call
@@ -46347,7 +42760,6 @@ _KNOWN_FLAGS = (
     ('DIGEST_SAFETY_GATE_ENABLED', 'killsw', None),
     ('MONEY_LEAD_GUARD', 'killsw', None),
     ('MARKETING_CONTENT_GUARD', 'killsw', None),
-    ('CAMP_DETECTION_ENABLED', 'killsw', None),
     ('SUBJECT_LEAD_ENABLED', 'killsw', None),
     ('LUP_FILTERING_ENABLED', 'killsw', None),
     # Replaces an EMPTY first briefing with the quiet-start email instead of
@@ -46469,23 +42881,20 @@ _KNOWN_FLAGS = (
     # all? Default OFF so the page ships samples-only. Chained, because
     # live paste is unreachable when the demo itself is off.
     ('PASTE_DEMO_LIVE_ENABLED', 'bool', 'PASTE_DEMO_ENABLED'),
-    ('SKIP_AMNESTY_ENABLED', 'bool', None),
     ('GMAIL_INLINE_IMAGE_OCR_ENABLED', 'bool', None),
-    ('PORTAL_POST_POINTER_ENABLED', 'bool', None),
+    # AI-cost plan Step E: how hard Grok thinks when transcribing a texted
+    # or attached picture. Default unset = provider default (today's
+    # behavior, byte-identical). SUNSET: delete this flag once
+    # /admin/image-effort-bench proves a lower effort is at least as good
+    # and cheaper and that becomes the only setting, or if the endpoint is
+    # shown to ignore the control entirely (keep the current effort forever).
+    ('IMAGE_OCR_REASONING_EFFORT', 'enum', None),
     ('SMS_ENABLED', 'bool', None),
     # Inverted to the kill-switch idiom 2026-07-18 (retention coupon went
     # real): unset = ON, =0 turns it off. Keep this in sync with
     # deletion_flow.deletion_flow_enabled or the readout lies.
     ('DELETION_FLOW_ENABLED', 'killsw', None),
     ('PRESEND_AUTOFIX_ENABLED', 'bool', None),
-    # Default OFF (digest_autofix._hard_truncation_only_enabled). The truncation
-    # auto-fix acts ONLY on hard evidence of a cut (trailing dash, unresolved
-    # '-- frag' tail), never on the _DANGLING function-word rule, which contains
-    # real title words and was amputating COMPLETE titles ("First art class" ->
-    # "First art...", 93 live firings / 27 accounts in 30 days). Detection is
-    # unchanged; only what the fixer may ACT on is narrowed. Chained: the fixer
-    # is unreachable when pre-send auto-fix is off.
-    ('AUTOFIX_TRUNCATION_HARD_ONLY', 'bool', 'PRESEND_AUTOFIX_ENABLED'),
     # judge cost levers (2026-07-30). Independent, both default OFF:
     # exact-input verdict re-use, and the measurement-only Haiku shadow
     # (judgment_layer.py; report at /admin/judge-shadow/report).
@@ -46585,7 +42994,6 @@ _KNOWN_FLAGS = (
     # each call site one at a time, not assumed from the name.
     #   -- delivery / entitlement
     ('DIGESTS_PAUSED', 'bool', None),          # safety gate: global stop
-    ('DIGEST_GATE_STRICT', 'bool', None),
     ('ENTITLEMENT_ENFORCEMENT_ENABLED', 'bool', None),
     ('CARD_FREE_TRIAL_ENABLED', 'bool', None),
     # trial_card_required 50/50 (2026-08-21): half of new signups skip the
@@ -46633,7 +43041,6 @@ _KNOWN_FLAGS = (
     ('SEMANTIC_RECONCILE_ENABLED', 'killsw', None),
     ('NAMED_KID_HIDE_FLOOR', 'bool', None),     # database.py hide floor
     #   -- scanner drop / render suppression
-    ('MARKETING_LEAK_FIX_ENABLED', 'bool', None),   # Tier 6.7, fleet-wide drop
     # Chain DECLARED 2026-08-03 (was registered unchained since it shipped).
     # The code chain is real and always was: _v2_resolve_pill early-returns at
     # `if not _blank_attribution_enabled()` well before this flag is read, so
@@ -46645,9 +43052,7 @@ _KNOWN_FLAGS = (
     ('UNKNOWN_LABEL_BLANK_ENABLED', 'bool', 'BLANK_ATTRIBUTION_ENABLED'),
     ('TODO_LIST_ENABLED', 'bool', None),        # OFF drops undated actions
     ('JUDGE_RENDER_RECONCILE', 'bool', None),
-    #   -- inbound/texted content (never suppressed, but the parse path moves)
-    ('SMS_DEDICATED_EXTRACTION_PROMPT', 'bool', None),
-    ('SUBMITTED_ONESHOT_EXTRACT', 'bool', None),
+    #   -- inbound/texted content
     ('SMS_FREETEXT_CORRECTION_ENABLED', 'bool', None),
     ('SMS_MOMENTS_ENABLED', 'bool', None),
     #   -- customer sends that are dark until flipped (siblings of
@@ -46692,17 +43097,7 @@ _KNOWN_FLAGS = (
     #      for a demotion the parser still performs.
     ('FAMILY_CATCH_ALL_DEMOTION', 'killsw', None),
     ('GRADE_GUARD_NAMED_FAILOPEN', 'killsw', None),
-    # Default OFF (grade_utils._namelist_full_enabled). The four sites that build
-    # the guard's name->grade map filtered with `if g:`, so a kid with NO grade
-    # on file was ABSENT from it — invisible to the fail-open above, and her own
-    # rows were judged against a sibling's grade and hidden (30 of 93 live
-    # grade_mismatch hides on 2 accounts flip to keep; 0 new hides). ON, every
-    # registered name is present, mapped to '' when there is no grade — which
-    # does not normalize, so it reaches the fail-open without adding a rescue
-    # token. Chained: the namelist feeds nothing but that fail-open.
-    ('GRADE_GUARD_NAMELIST_FULL', 'bool', 'GRADE_GUARD_NAMED_FAILOPEN'),
     ('CAMP_END_DATE_GROUNDING', 'killsw', None),
-    ('CALENDAR_CANCEL_SKIP', 'killsw', None),  # drops cancel notices
     # 2026-09-01: kid Google Calendar invites are a writer source
     # (calendar_alert). Unset = ON fleet-wide; only KID-shaped invites
     # (roster name / school / activity / kid vocabulary) are stamped, an
@@ -46711,19 +43106,16 @@ _KNOWN_FLAGS = (
     # the letter ledger's own calendar admission (W4) replaces the stamp.
     ('CALENDAR_ALERTS_AS_SOURCE', 'killsw', None),
     ('QUIET_COPY_DEDUPE', 'killsw', None),
-    ('UNFOLDED_SOURCE_HOLD', 'killsw', None),  # HOLDS a digest, not sends
     # Registered 2026-08-03 by the follow-up to the 2026-08-02 registry audit.
     # Same selection rule as that batch: each one hides, drops or demotes
     # customer content, and each was live and unreadable here. Every kind was
     # read off its call site, and all four are the plain default-OFF truthy
     # idiom (`... .strip().lower() in ('1','true','yes','on')`) = 'bool'.
     ('LEARNED_MARKETING_ENABLED', 'bool', None),   # attribution_rules:333
-    ('CAMP_MARKETING_GUARD', 'bool', None),        # smart_scanner:314
     # A 'Fwd:' subject alone was the whole test for "she handed this to us",
     # so work mail forwarded to a COLLEAGUE (also SENT, also 'Fwd:') was
     # admitted as an explicit hand-off. ON = the forward must be addressed to
     # herself or a DailyNest intake address. smart_scanner:318.
-    ('SELF_FORWARD_REQUIRES_SELF_RECIPIENT', 'bool', None),
     ('COMMUNITY_SCHOOL_DEMOTE', 'bool', None),     # attribution_rules:906
     # INVERTED SENSE, like CRM_EMAILS_PAUSED above: the var is default-OFF, so
     # 'on' here means the logistics fold is DISABLED and those actions render
@@ -46757,8 +43149,6 @@ _KNOWN_FLAGS = (
     ('LEDGER_ENABLED', 'bool', None),
     ('LEDGER_JUDGE_ORGS', 'bool', 'LEDGER_ENABLED'),
     ('LEDGER_KID_ATTRIBUTION', 'bool', 'LEDGER_ENABLED'),
-    ('LEDGER_BEATS_MARKETING', 'bool', 'LEDGER_ENABLED'),
-    ('LEDGER_WRITE_ENABLED', 'bool', 'LEDGER_ENABLED'),
     # Nightly child_history -> pending_events backfill writer (2026-08-03,
     # the 57 no-provenance rows). Both default OFF, both read at call time
     # in scripts/backfill_pending_events_from_child_history.py, both cover
@@ -46817,28 +43207,6 @@ _KNOWN_FLAGS = (
     ('JUDGE_MAX_PER_LIST', 'int', None),
     ('JUDGE_SHADOW_SAMPLE_RATE', 'int', None),
     ('JUDGE_SHADOW_MAX_PER_RUN', 'int', None),
-    ('LEDGER_MAX_CLASSIFY_PER_RUN', 'int', None),
-    # THE WEEKLY NUMBER (convergence plan Phase 1). Master switch, default OFF:
-    # off, nothing in weekly_number.py runs at all and /admin/weekly-number/run
-    # returns a skip. SEND is CHAINED because sending genuinely requires both —
-    # with SEND off the run still happens and still persists a snapshot (the
-    # proving week), it just emails nobody. WEEKLY_NUMBER_ACCOUNTS is a string
-    # with no matching kind here, so it is deliberately unregistered and is
-    # echoed in the 202 response + the report footer instead.
-    ('WEEKLY_NUMBER_ENABLED', 'bool', None),
-    ('WEEKLY_NUMBER_SEND_ENABLED', 'bool', 'WEEKLY_NUMBER_ENABLED'),
-    # WHICH BASIS the weekly number is measured on (weekly_number.run_account,
-    # read at call time). OFF = sim_september, old mail replayed through
-    # today's pipeline and graded against that same pipeline's reading of it.
-    # ON = resend_grader, the family's real mail graded against the digest they
-    # really received. CHAINED for the same reason SEND is: run_account is only
-    # reached inside a weekly-number run, so with the master off this governs
-    # nothing and must not report effective. SUNSET: this flag and the
-    # sim_september branch retire together after FOUR consecutive quotable
-    # snapshots on the resend basis plus founder approval.
-    ('WEEKLY_NUMBER_RESEND_GRADER_ENABLED', 'bool', 'WEEKLY_NUMBER_ENABLED'),
-    ('WEEKLY_NUMBER_MAX_EMAILS', 'int', None),
-    ('WEEKLY_NUMBER_RUNS', 'int', None),
     # Per-scan email cap (smart_scanner._fetch_email_metadata), raised
     # 400 -> 600 default 2026-08-08 after live logs showed two real accounts
     # losing 60-200 emails/day on every normal scan. Not a feature flag (no
@@ -46852,10 +43220,8 @@ _KNOWN_FLAGS = (
     # into the pre-send gate, ONLY for a user's first digest (no prior
     # digest_history row — see digest_safety_gate.FIRST_DIGEST_SENTINEL;
     # the old trigger-source proxy was retired 2026-08-04 with the
-    # first-touch redesign). Maps to the gate's existing MAJOR tier -- no
-    # new hold mechanism, so it only actually HOLDS when DIGEST_GATE_STRICT
-    # is also on; otherwise it sends + alerts the founder like any other
-    # major finding. See digest_safety_gate.py.
+    # first-touch redesign). Findings are recorded in the daily quality
+    # report and never park the customer's letter.
     ('FIRST_DIGEST_COVERAGE_GATE_ENABLED', 'bool', None),
     # First-digest AI quality review (founder directive 2026-08-04: "an
     # extra layer of AI quality check before the first Digest goes out -
@@ -46866,9 +43232,8 @@ _KNOWN_FLAGS = (
     # pre-send gate, ONLY on a user's actual first digest (same
     # FIRST_DIGEST_SENTINEL scope as the coverage gate above; the two
     # flags are fully independent, so deliberately NOT chained). Findings
-    # map to the gate's existing MAJOR tier — holds only when
-    # DIGEST_GATE_STRICT is also on, otherwise sends + alerts the founder
-    # with the first-digest review wording. Totally fail-open (no key,
+    # map to the gate's existing MAJOR tier and are recorded in the daily
+    # quality report. Totally fail-open (no key,
     # timeout, bad JSON all resolve to zero findings and a normal send);
     # exactly one bounded model call per first digest (max_retries=0).
     # See digest_safety_gate.check_first_digest_ai_review.
@@ -46922,38 +43287,17 @@ _KNOWN_FLAGS = (
     #     ships and the review is part of the single generation pass.
     ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
      'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
-    #   AI_REVIEW_REPLACES_HOLD — founder 2026-08-16 ("I don't review.
-    #     Cut holds from the process."). LOOK AND FIX: numbered
-    #     inventory so hide #7 takes out a twin or a fake to-do
-    #     (last-copy guard keeps one). A calm opening over due-today
-    #     money is STRIPPED and sent. The SEND_HOLD_FOR_REVIEW waiting
-    #     room is skipped — a hold waits 45 minutes and ships the same
-    #     letter. Leftover findings (including a leftover HOLD or a
-    #     failed lede strip) are consumed quietly; no founder ding, no
-    #     park. The doorbell is silent. Duplicate-row and slightly-fat
-    #     safety-gate findings (title_explosion / title_repeat /
-    #     size_warn) SEND instead of holding (Betty 2026-08-17). A
-    #     truly broken letter (clipped, truncated hero, empty) still
-    #     holds. Flag OFF = the old waiting room (byte-identical).
+    #   AI_REVIEW_REPLACES_HOLD — look and fix before Digest 2.0 sends:
+    #     hide a verified bad duplicate, relabel a wrong child, or strip
+    #     a calm opening over an urgent row. Leftovers are recorded for
+    #     the daily quality report. Digest 2.0 has no review queue.
     #     CHAINED to FIRST_DIGEST_AI_AUTOFIX_ENABLED — the TRUE
     #     prerequisite of look-and-fix (no autofix pass, no review).
     #     Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:
     #     a FIRST digest gets the pre-render review on the sentinel
     #     alone (the INAPP_SMS_HANDOFF lesson). Companion env
-    #     PRESEND_REVIEW_MODEL picks the reviewer model (default
-    #     claude-sonnet-4-6; claude-opus-4-7 for Chief-of-Staff-grade
-    #     review). SUNSET: retire with SEND_HOLD_FOR_REVIEW and the
-    #     manual-review runbook at the 2.0 cutover.
+    #     PRESEND_REVIEW_MODEL picks the reviewer model.
     ('AI_REVIEW_REPLACES_HOLD', 'bool', 'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
-    #   ADULT_CONTENT_VETO_ENABLED — founder directive 2026-08-14: adult
-    #     events, prescriptions and other non-kid content are ALL out of the
-    #     digest, even when mislabeled with a kid pill. B4.8 pipeline pass
-    #     hides matches RECOVERABLY (reason 'adult_content' -> Hidden
-    #     footer); shapes shared with the retro sweep via
-    #     family_filters._ADULT_LIFE_RES. OFF = shadow log only. SUNSET:
-    #     retire (make unconditional) once ON two clean weeks with no
-    #     adult-content row recovered from a Hidden footer.
-    ('ADULT_CONTENT_VETO_ENABLED', 'bool', None),
     #   SENSITIVE_ID_REDACTION_ENABLED — founder privacy call 2026-08-14:
     #     contextual member/policy/account numbers (6+ digits) are masked to
     #     their last two digits in the rendered email's text nodes and the
@@ -46961,17 +43305,6 @@ _KNOWN_FLAGS = (
     #     byte-identical. SUNSET: retire (make unconditional) once ON two
     #     clean weeks.
     ('SENSITIVE_ID_REDACTION_ENABLED', 'bool', None),
-    #   SEND_HOLD_FOR_REVIEW_ENABLED — interim manual-review week
-    #     (founder, 2026-08-14): every rendered digest parks in held_digests
-    #     and sends on one-click approval or on timeout
-    #     (SEND_HOLD_TIMEOUT_MINUTES default 45; first digests
-    #     SEND_HOLD_FIRST_TIMEOUT_MINUTES default 10). Doorbell: first park
-    #     of a wave emails the founder immediately; a roster with RELEASE
-    #     links follows within a minute. Timeout send also emails
-    #     "sent without a human look." Review queue: /admin/send-hold.
-    #     SUNSET: delete with the manual-review runbook when the new
-    #     architecture is live for all users.
-    ('SEND_HOLD_FOR_REVIEW_ENABLED', 'bool', None),
     #   AI_OUTAGE_GUARD_ENABLED — during a hard spend-cap/quota outage
     #     (ai_health.is_hard_capped): classifier defers failed batches
     #     instead of failing open into junk, parser drops are logged as
@@ -46980,16 +43313,7 @@ _KNOWN_FLAGS = (
     #     legacy fail-open. SUNSET: permanent kill-switch shape — the guard
     #     only acts while the AI is provably down.
     ('AI_OUTAGE_GUARD_ENABLED', 'bool', None),
-    # DIGEST 2.0 (2026-08-14). One Claude briefing replaces the parser tower
-    # for allowlisted accounts. Both default OFF; read at call time.
-    #   ONESHOT_DIGEST_ENABLED — LIVE engine for LIVE_ALLOWLIST (founder).
-    #     Instant rollback = unset. SUNSET: retire when 2.0 is the only path.
-    #     First live morning also: (a) one-time May 1 / 120-day-floor sweep
-    #     in a background thread (claim oneshot-may1:<user>:v1) so fall
-    #     registrations persist without holding the 7am send; (b) one-time
-    #     first-digest reviewer on that briefing (claim
-    #     oneshot-first-check:<user>:v1). Admin:
-    #     /admin/oneshot-deep-scan?user=EMAIL|all&execute=1
+    # Digest 2.0 is the only customer letter engine.
     #   ONESHOT_FIRST_LETTER_MAY1 — a family's FIRST live 2.0 letter
     #     uses the May 1 / 120-day gather as its inbox (chunked brief),
     #     not a 2-day slice plus a background job for tomorrow
@@ -47001,15 +43325,6 @@ _KNOWN_FLAGS = (
     #     turn daily auto-move back on. Default OFF. SUNSET: retire
     #     once ON two clean weeks — May-1-first-letter becomes the
     #     only first-send path.
-    #   ONESHOT_SHADOW_ENABLED — after a friendly's REAL digest sends (or
-    #     when DIGESTS_PAUSED skips that send), generate a 2.0 copy and email
-    #     it ONLY to NOTIFY_EMAIL / alixgrosbard. Their pipeline digest is
-    #     untouched; persist=False. Disk backup + admin viewer:
-    #     /admin/oneshot-shadows. Independent of live (not chained) so
-    #     shadows can run while the founder is still on the old engine.
-    #     SUNSET: delete after friendlies cut over, or keep as a never-shadow
-    #     kill switch.
-    ('ONESHOT_DIGEST_ENABLED', 'bool', None),
     #   ONESHOT_XAI_ENABLED — Digest 2.0 talks to Grok (xAI) instead of
     #     Anthropic. Default OFF = byte-identical Claude path. 2.0 only;
     #     parser/scanner/judge stay on Anthropic. Needs XAI_API_KEY.
@@ -47143,7 +43458,6 @@ _KNOWN_FLAGS = (
     #     row recovered from a Hidden footer — a parent tapping "add it
     #     back" means the class is wrong, not the flag.
     ('ONESHOT_ADULT_ONLY_FLOOR', 'bool', None),
-    ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   LETTER_LEDGER_SHADOW_ENABLED — the letter ledger's shadow
     #     engine (letter_ledger_engine.py, W3, 2026-08-28). Takes
     #     yesterday's ledger, applies today's changes from mail it has
@@ -47589,23 +43903,6 @@ _KNOWN_FLAGS = (
     #     — a kid's name wrongly replaced by Family would mean the
     #     abstains are too loose, not that the floor is wrong.
     ('SHARED_SCHOOL_FAMILY_FLOOR', 'bool', None),
-    #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
-    #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
-    #     to ONESHOT_DIGEST_ENABLED. Daily waves are the 2-week path; do
-    #     not flip fleet to skip the grade. Per-person park still wins.
-    #     SUNSET: delete when 2.0 is the only path.
-    #   ONESHOT_NEW_SIGNUPS_ENABLED — kill switch (unset = ON). First
-    #     digest dual-renders 1.0 and 2.0; they start on 2.0 unless 1.0
-    #     is clearly better. Set to 0 to leave new families on 1.0 until
-    #     a wave picks them up. SUNSET: redundant once fleet is on.
-    #   ONESHOT_CUTOVER_WAVES_ENABLED — kill switch (unset = ON). Daily
-    #     05:00 UTC grade-then-promote sized to finish by 2 Sep 2026.
-    #     Halts if 2.0 is clearly losing. Set to 0 to stop the overnight
-    #     move. SUNSET: delete after fleet, or keep as a never-auto
-    #     kill switch.
-    ('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
-    ('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
-    ('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
     #   CUTOVER_REPAIR_VISIBLE_COVERAGE — the cutover repairer measures
     #     "the letter already has this item" from VISIBLE rows only,
     #     matching the grader's own coverage (score_cutover). Without it,
@@ -47758,6 +44055,19 @@ _KNOWN_FLAGS = (
     #   letter). Set 0 for the old bytes. SUNSET: retire after two
     #   clean weeks; keep the rule.
     ('ONE_BRAIN_WHEN_ECHO_STRIP', 'killsw', None),
+    #   ONE_BRAIN_FIT_LETTER -- KILL SWITCH, unset = ON. Every one-brain
+    #   letter fits in Gmail and reads as what matters now (founder
+    #   2026-09-20, Meg Vlasto's 60-row, 107 KB Sunday letter). The
+    #   invisible "what changed" snapshot comment stays in the stored
+    #   copy and leaves the mailed copy; rows past the next week render
+    #   as one compact line under "Further out" unless they still need
+    #   the parent (must-know, to-dos, school closures, curated); a
+    #   letter still over the renderer's budget tightens one notch at a
+    #   time and, past the hard ceiling, defers the farthest
+    #   obligation-free rows with an honest count. Set 0 for the pre-fit
+    #   letter byte for byte. SUNSET: retire after two clean fleet
+    #   weeks; keep the near-window rule. See letter_fit.py.
+    ('ONE_BRAIN_FIT_LETTER', 'killsw', None),
     #   FIRST_LETTERS_SECOND_READ -- KILL SWITCH, unset = ON. A new
     #   family's first two letters (one-brain engine) get a second
     #   read for what the writer LEFT OUT or DOUBLED: missing kid
@@ -47996,6 +44306,27 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
+    #   WEATHER_LINE_ENABLED (2026-09-20) — one line under the headline
+    #     saying the morning and afternoon temperature and what to put
+    #     the kids in. Digest 2.0 only, default OFF, founder allowlist;
+    #     WEATHER_LINE_ACCOUNTS may only narrow. Numbers then clothes
+    #     (founder's pick). Morning letter = today, evening letter =
+    #     tomorrow, so the line can never disagree with the rows under
+    #     it. Written by code from National Weather Service numbers; the
+    #     model never sees the forecast, so it cannot invent a shower and
+    #     the AI bill does not move. Needs users.zip_code — no ZIP, no
+    #     line, and never a guess from the timezone (Eastern covers
+    #     Boston to Miami). Fail-open: any timeout or bad payload means
+    #     the line is absent and the letter still sends. OFF =
+    #     byte-identical. SUNSET: retire once ON two clean founder weeks
+    #     graded off delivered Resend HTML with no wrong-town and no
+    #     wrong-day line, then widen to every family with a ZIP; delete
+    #     the flag when it is the default. Keep the ZIP field forever.
+    ('WEATHER_LINE_ENABLED', 'bool', None),
+    # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
+    # hard-narrows to Alix, Becky, and Jordan and skips Sunday planning. SUNSET:
+    # remove after two clean pilot weeks and an explicit rollout decision.
+    ('DAY_HIGHLIGHTS_ENABLED', 'bool', None),
     #   SUNDAY_PLANNING (2026-09-11, unset = ON for Digest 2.0) — adds a
     #     source-backed planning panel above unchanged regular rows on the
     #     family's Sunday. SUNDAY_PLANNING_ACCOUNTS may narrow the fleet.
@@ -48041,7 +44372,6 @@ _KNOWN_FLAGS = (
     # original builder's own tool-call history and is covered end to end
     # by tests/test_first_digest_on_schedule.py (19 passing).
     ('FIRST_DIGEST_ON_SCHEDULE_ENABLED', 'bool', None),
-    ('WEEKLY_NUMBER_BUDGET_MIN', 'int', None),
     # Gates /admin/retro-replay, the READ-ONLY retroactivity report (2026-08-04).
     # Default OFF; off = the route 404s like any unknown admin path. It reports
     # which currently-hidden family_noise rows the CURRENT rules would keep.
@@ -48066,7 +44396,6 @@ _KNOWN_FLAGS = (
     #     ALSO allowlisted to weekly_number.CONSENTED_ACCOUNTS at the write
     #     site, so the flag alone never widens the audience.
     ('RENDER_MANIFEST_ENABLED', 'bool', None),
-    ('SCAN_DISPOSITIONS_ENABLED', 'bool', None),
     # FORGED KEEP-STAMP repair + guard (2026-08-07). Two independent flags,
     # deliberately NOT chained: the repair is a one-shot cleanup of rows that
     # already exist, the guard is a forward-only change to how the born-hide
@@ -48289,6 +44618,15 @@ _KNOWN_FLAGS = (
     # saving rows and hide the buttons. SUNSET: retire when the Ledger's
     # own review replaces it.
     ('PARKED_LETTER_EDIT_ENABLED', 'killsw', None),
+    # 2026-09-21: after a deploy, make the boards say what is actually
+    # live (board_sweep.py) — Cursor Tasks cards from "Merged" to "Live",
+    # Production Log rows from Verifying to
+    # Verified, only where the deployed commit proves it. Unset = ON,
+    # because the whole point is that nobody has to remember. Set 0 to
+    # stop the tick; /admin/board-sweep still reads dry.
+    # SUNSET: permanent kill switch, so a bad sweep can be stopped from
+    # the Render dashboard without a deploy.
+    ('BOARD_SWEEP_ENABLED', 'killsw', None),
     # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
     # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
     # run two clean weeks, or keep as the named-only rollback.
@@ -48955,6 +45293,16 @@ def upload_calendar():
         )
 
     import upload_jobs
+    # Multipart framing and the small form fields add bounded overhead. This
+    # early check avoids touching request.files for obviously oversized bodies;
+    # requests without Content-Length still receive the bounded read below.
+    multipart_overhead = 256 * 1024
+    if (request.content_length
+            and request.content_length > upload_jobs.MAX_UPLOAD_BYTES + multipart_overhead):
+        return render_template(
+            'upload.html', user=user, children=children,
+            error="That file is over 10 MB. Try a smaller photo or splitting the PDF.",
+        )
     f = request.files.get('file') or request.files.get('pdf')
     if f is None:
         return render_template('upload.html', user=user, children=children,
@@ -48965,7 +45313,7 @@ def upload_calendar():
         return render_template('upload.html', user=user, children=children,
                                error="No file selected. Pick a PDF or a photo and try again.")
 
-    file_bytes = f.read()
+    file_bytes = f.read(upload_jobs.MAX_UPLOAD_BYTES + 1)
     if len(file_bytes) > upload_jobs.MAX_UPLOAD_BYTES:
         return render_template('upload.html', user=user, children=children,
                                error="That file is over 10 MB. Try a smaller photo or splitting the PDF.")
@@ -49024,11 +45372,11 @@ def upload_working(job_id):
             ),
         )
     events = list(job.get('events') or [])
-    events.sort(key=lambda e: (e.get('date') or ''))
     return render_template(
         'upload_review.html',
         user=user,
         children=children,
+        job_id=job_id,
         events=events,
         events_json=_json.dumps(events),
         calendar_label=job.get('calendar_label') or job.get('filename') or '',
@@ -49042,18 +45390,23 @@ def upload_working(job_id):
 def upload_calendar_confirm():
     """User submitted the review form — write selected events to
     pending_events and redirect to dashboard with a success flash."""
-    import json as _json
-    import uuid as _uuid
-
     db = Database()
-    user_id = session['user_id']
+    submitter_id = session['user_id']
+    state_owner_id = _resolve_state_owner_uid(
+        db, db.get_user(submitter_id)) or submitter_id
 
-    events_json = request.form.get('events_json') or '[]'
-    try:
-        all_events = _json.loads(events_json)
-    except Exception:
-        flash("Something went wrong reading your selections — try uploading again.", "error")
+    import upload_jobs
+    job_id = (request.form.get('job_id') or '').strip()
+    job = upload_jobs.get_job(job_id, submitter_id, include_bytes=True)
+    if not job or job.get('status') != 'done' or not isinstance(job.get('events'), list):
+        flash("That upload expired. Try dropping the file in again.", "error")
         return redirect(url_for('upload_calendar'))
+    all_events = list(job.get('events') or [])
+    file_bytes = job.get('file_bytes')
+    if not isinstance(file_bytes, (bytes, bytearray)):
+        flash("That upload is no longer available. Try dropping the file in again.", "error")
+        return redirect(url_for('upload_calendar'))
+    source_id = 'upload-' + job_id
 
     # Selected indices come in as a list under "keep" (one entry per
     # checked checkbox). Plus per-event title/date overrides.
@@ -49067,6 +45420,16 @@ def upload_calendar_confirm():
     if not keep_indices:
         flash("No events selected — nothing was added.", "info")
         return redirect(url_for('dashboard'))
+
+    try:
+        db.save_uploaded_source(
+            state_owner_id, submitter_id, source_id,
+            job.get('filename') or 'uploaded-calendar',
+            job.get('content_type') or '', file_bytes)
+    except Exception as e:
+        print(f"[upload] source retention failed closed: {type(e).__name__}: {e}")
+        flash("We couldn't safely retain that upload. Try uploading it again.", "error")
+        return redirect(url_for('upload_calendar'))
 
     today_str = datetime.now().strftime('%Y-%m-%d')
     saved = 0
@@ -49100,19 +45463,30 @@ def upload_calendar_confirm():
             except ValueError:
                 pass
         kid = ev.get('child') or 'Family'
+        # The server-owned source and parsed index form a stable per-event
+        # identity. A retry after a partial save skips only the exact event
+        # already written, leaving other selected events eligible.
+        event_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL, f'{state_owner_id}:{source_id}:{idx}'))
+        existing = db.get_pending_event(event_id)
+        if existing:
+            if str(existing.get('user_id') or '') != state_owner_id:
+                print(f"[upload] refusing colliding event identity {event_id}")
+                continue
+            continue
         try:
             db.add_pending_event(
-                event_id=str(_uuid.uuid4()),
+                event_id=event_id,
                 title=title,
                 start_time=start_time,
                 end_time=end_date,
                 description=ev.get('description') or '',
                 all_day=all_day,
                 child_name=kid,
-                source_email_id='',           # no source email for uploads
-                source_subject=f"Uploaded calendar — {request.form.get('calendar_label', '')}",
+                source_email_id=source_id,
+                source_subject=f"Uploaded calendar — {job.get('calendar_label') or job.get('filename') or ''}",
                 source_sender='upload@dailynest.io',
-                user_id=user_id,
+                user_id=state_owner_id,
                 memory_type='durable',
             )
             saved += 1
@@ -50309,7 +46683,7 @@ def admin_first_digest_review_bench():
 
 @app.route('/admin/sms/extraction-bench')
 def admin_sms_extraction_bench():
-    """Run the REAL parser over frozen founder screenshots and report
+    """Run Digest 2.0 over frozen founder screenshots and report
     whether every expected date came back.
 
     Exists because the founder was the only oracle for extraction quality
@@ -50321,27 +46695,6 @@ def admin_sms_extraction_bench():
 
       /admin/sms/extraction-bench?key=...&user=EMAIL
       /admin/sms/extraction-bench?key=...&user=EMAIL&case=camp_newsletter_4_dates
-
-    Add &prompt=dedicated to prove the NEW dedicated user-submitted prompt
-    (SMS_DEDICATED_EXTRACTION_PROMPT, default OFF) BEFORE flipping it on
-    for real traffic — this run forces it on for the bench only, then
-    restores whatever was actually set. &prompt=shared forces the old
-    shared-prompt path for an A/B read; omit for whatever is live now.
-
-    Add &prompt=oneshot to force the 2.0 extraction engine (
-    SUBMITTED_ONESHOT_EXTRACT, Phase 2.1 — default OFF) for this run,
-    BEFORE flipping it on for real traffic. This swaps ONLY the
-    extraction call inside claude_parser._parse_batch_single onto the 2.0
-    writer client (submitted_extract.extract_submitted_buckets) — every
-    post-extraction step (routing, promoters, audience veto, dedup,
-    past-date filter, urgency recompute, summary) runs unchanged, since
-    the real parser this bench builds still owns all of it. &prompt=
-    dedicated / &prompt=shared both force SUBMITTED_ONESHOT_EXTRACT OFF
-    too, so an A/B against the 1.0 dedicated-prompt extraction stays
-    honest even after the new flag is on in prod; omit &prompt for
-    whatever is actually set. Because the rest of the pipeline is held
-    constant either way, this is a clean A/B on the extraction engine
-    alone.
 
     Add &rule=on to force the deadline-vs-occurrence bucket rule
     (DEADLINE_VS_OCCURRENCE_RULE, default OFF) for the bench only. With it
@@ -50364,81 +46717,11 @@ def admin_sms_extraction_bench():
     user = db.get_user_by_email(email)
     if not user:
         return {'ok': False, 'error': 'no_such_user'}
-    prompt_arg = (request.args.get('prompt') or '').strip().lower()
-    force = {'dedicated': True, 'shared': False}.get(prompt_arg)
-    force_oneshot = {'oneshot': True, 'dedicated': False,
-                     'shared': False}.get(prompt_arg)
     rule_arg = (request.args.get('rule') or '').strip().lower()
     force_rule = {'on': True, '1': True, 'off': False, '0': False}.get(rule_arg)
     return sms_extraction_bench.run_bench(
         db, user, only=(request.args.get('case') or '').strip() or None,
-        force_dedicated_prompt=force, force_event_vs_task=force_rule,
-        force_oneshot=force_oneshot)
-
-
-@app.route('/admin/activity-routing/bench')
-def admin_activity_routing_bench():
-    """Run the REAL parser over frozen kid-attribution specimens and judge
-    routing: adult content must never land on a kid, shared-org items must
-    reach EVERY attending kid, named kids are kept.
-
-    The go/no-go gate for ACTIVITY_ROUTING_AGE_BOUND (default OFF) --
-    that flag's own docstring forbids flipping on test-green alone, same
-    discipline as SMS_DEDICATED_EXTRACTION_PROMPT before it. Specimens:
-    the 2026-08-07 tennis-club incident (adult programs attributed to all
-    3 kids, one led the evening SMS), the 2026-08-06 members-club defect
-    class (174/39/32 skew), a shared-camp all-campers control (the
-    over-abstention guard), and a named-kid control.
-
-      /admin/activity-routing/bench?key=...              -> flag forced ON
-      /admin/activity-routing/bench?key=...&flag=off     -> A/B baseline
-      /admin/activity-routing/bench?key=...&case=<name>  -> one case
-
-    Uses each case's own frozen family roster -- no real user data.
-    Read-only: parses text and compares. Writes nothing, sends nothing.
-    Costs one Claude call per case.
-
-    ASYNC (2026-08-08): this service runs a single gunicorn worker with no
-    thread pool, so 4 sequential Claude calls held the worker for the whole
-    run -- measured live at >75s, during which the site 502'd. This route
-    now only STARTS the bench (background thread, returns immediately) and
-    hands back a run_id; poll /admin/activity-routing/bench/status to read
-    the result. The worker is free again the instant this call returns.
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    import activity_routing_bench
-    flag_arg = (request.args.get('flag') or '').strip().lower()
-    force = {'off': False, '0': False, 'on': True, '1': True}.get(flag_arg, True)
-    run_id = activity_routing_bench.start_bench_async(
-        only=(request.args.get('case') or '').strip() or None,
-        force_flag=force)
-    return {
-        'ok': True,
-        'run_id': run_id,
-        'status': 'started',
-        'poll': f'/admin/activity-routing/bench/status?key=...&run_id={run_id}',
-    }
-
-
-@app.route('/admin/activity-routing/bench/status')
-def admin_activity_routing_bench_status():
-    """Poll a run started by /admin/activity-routing/bench. Returns
-    {'status': 'running'|'done'|'error', 'result': ..., 'elapsed_s': ...},
-    or 404 if run_id is unknown (expired -- only the last 20 runs are kept,
-    or the process restarted since the run started)."""
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-    import activity_routing_bench
-    run_id = (request.args.get('run_id') or '').strip()
-    status = activity_routing_bench.get_bench_status(run_id)
-    if status is None:
-        return {'ok': False, 'error': 'unknown_run_id'}, 404
-    return {'ok': True, **status}
+        force_event_vs_task=force_rule)
 
 
 @app.route('/admin/sms/debug-last')

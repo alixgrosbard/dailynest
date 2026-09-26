@@ -189,10 +189,9 @@ def test_forward_shadow_runs_when_gated_on(monkeypatch):
         def add_action_item(self, *a, **k):
             return None
 
-    monkeypatch.setattr(forward_in, '_default_parser',
-                        lambda db, user, tz: _CannedParser(parsed))
     forward_in.ingest_synthetic_email(
         _FakeDB(), _forward_user(), 'u1', email_for_parser, 'fwd-1',
+        parser_factory=lambda user, db: _CannedParser(parsed),
         ground_dates=False)
     assert calls, 'run_shadow should have been called for an allowlisted user'
     # Context tag names the forward channel + anchor source (passed as a kwarg).
@@ -226,9 +225,8 @@ def test_forward_shadow_skipped_for_non_allowlisted(monkeypatch):
         def add_action_item(self, *a, **k):
             return None
 
-    monkeypatch.setattr(forward_in, '_default_parser',
-                        lambda db, user, tz: _CannedParser(parsed))
     forward_in.ingest_synthetic_email(
         _FakeDB(), _forward_user(NOT_ALLOWLISTED), 'u1', email_for_parser,
-        'fwd-1', ground_dates=False)
+        'fwd-1', parser_factory=lambda user, db: _CannedParser(parsed),
+        ground_dates=False)
     assert called['n'] == 0

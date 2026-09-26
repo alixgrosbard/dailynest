@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 
 from digest_qa_checks import (
     check_clip_size,
+    check_orphaned_context_rows,
+    check_repeated_rows,
     check_uneven_distribution,
     check_camp_coverage,
     count_kids_without_camp,
@@ -156,10 +158,8 @@ def _quiet_window_guard_enabled():
 #   10:00 UTC   2 users
 #   00:00, 01:00, 09:00, 13:00, 16:00, 21:00 UTC — 1 user each
 #
-# The genuinely empty band is 02:00-08:00 UTC. weekly_number.py:1133-1135
-# asserts 01:00-10:00 in a COMMENT; that comment is wrong at both ends —
-# 01:00 UTC carries one send and 09:00 UTC carries one send. A window is not
-# quiet because a comment says so, so this is the counted band, not that one.
+# The genuinely empty band is 02:00-08:00 UTC. The measured boundary matters:
+# 01:00 UTC carries one send and 09:00 UTC carries one send.
 QUIET_WINDOW_START_HOUR_UTC = 2
 QUIET_WINDOW_END_HOUR_UTC = 8           # exclusive
 
@@ -1606,6 +1606,15 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         children = _safe(lambda: db.get_user_children(uid), [])
         events = _safe(lambda: db.get_week_ahead_events(uid), [])
         actions = _safe(lambda: db.get_open_action_items(uid), [])
+        # Read back the letter this family actually got and ask the two
+        # questions the renderer was supposed to have answered: does it
+        # say anything twice, and is a to-do standing beside the event it
+        # belongs to. Both fail open.
+        findings += _safe(
+            lambda: check_repeated_rows(html, user=email, children=children), [])
+        findings += _safe(
+            lambda: check_orphaned_context_rows(
+                html, user=email, children=children), [])
         findings += check_uneven_distribution(
             _kid_item_counts(events, actions),
             [c.get("name") for c in children], user=email)
@@ -1802,14 +1811,13 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         except Exception as e:
             print(f"[digest_qa] persist findings skipped (fail-open): {e}")
 
-    # Email only when the same narrow founder-action list that drives the
-    # subject and verdict is non-empty. Routine findings remain in the durable
-    # QA worklist and the returned summary without training the founder to
-    # ignore a routine daily review summary.
+    # Email only for confirmed priority customer problems. Technical findings
+    # remain in the durable QA worklist and returned summary, where an
+    # engineering session can act on them without sending the founder a report
+    # that explicitly says no decision is requested.
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
-    # A self-check system that could not run AT ALL is itself a reason to
-    # send. Without this, the outage stayed silent on an otherwise clean
-    # night — the exact "no email, so everything must be fine" failure.
+    # A self-check system that could not run AT ALL remains a technical item in
+    # the durable report. It no longer generates founder email by itself.
     reg_error = None
     if _selfcheck_reporting_fix_enabled():
         reg_error = str((regression_summary or {}).get("error") or "").strip() or None
@@ -1822,7 +1830,9 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     founder_items = _founder_action_items(
         reg_failing, novel, known, coverage, stale_users, repair_stats,
         reg_error=reg_error, regression_summary=regression_summary)
-    should_send = bool(founder_items)
+    priority_kinds = {'catastrophic', 'never_onboarded'}
+    should_send = any(item.get('kind') in priority_kinds
+                      for item in founder_items)
     sent = False
     if should_send:
         try:

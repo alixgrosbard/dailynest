@@ -114,8 +114,8 @@ demotes a real source. Three hard exemptions are checked first and any
 one of them ends the question:
 
   * A forward (`Fwd:`/`FW:`) or an item she texted / sent to `save@`.
-    That is the channel she chose, and `SMS_DEDICATED_EXTRACTION_PROMPT`
-    exists because deliberate submissions get MORE trust, not less.
+    That is the channel she chose, and the submitted-content extractor
+    treats that deliberate act as the relevance signal.
   * A school / activity comms platform (ParentSquare, Remind,
     Konstella, ClassDojo, CampMinder, iClassPro...). Their digests
     look multi-item but are PRIMARY delivery — the school's message
@@ -422,10 +422,9 @@ def _is_primary_platform(sender):
 def is_submitted_by_parent(email):
     """Content the parent deliberately handed us: a forward, or an item
     that arrived through `save@` / the SMS number. Exempt before any
-    other test runs — `SMS_DEDICATED_EXTRACTION_PROMPT` and the
-    `user_submitted` parser path exist because a deliberate submission
-    earns MORE trust, and quietly demoting that channel would be a
-    worse bug than the one this module fixes."""
+    other test runs because a deliberate submission earns more trust,
+    and quietly demoting that channel would be a worse bug than the one
+    this module fixes."""
     if not isinstance(email, dict):
         return False
     if _FWD_SUBJECT_RE.match(str(email.get('subject') or '')):

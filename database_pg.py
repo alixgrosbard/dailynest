@@ -25,6 +25,7 @@ EXISTS` is retired in favor of real migrations — run
 
 import json
 import os
+import re
 import secrets
 import uuid
 from contextlib import contextmanager
@@ -32,6 +33,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 import complimentary
+import job_liveness as _job_liveness
 
 # Pure-Python helpers with no DB dependency — reused directly from
 # database.py rather than duplicated. Translating a helper function that
@@ -70,6 +72,9 @@ from database import (
     # backends, so SQLite and Postgres cannot drift on an invariant whose
     # entire failure mode is invisibility.
     _dedup_scope_asymmetry_blocks,
+    # horizon-empty proof marker (2026-08-16-ish): one slot-normalizer, both
+    # backends -- a proof key and a lookup key must agree byte-for-byte.
+    _normalize_utc_slot_iso,
     # DEDUP_REVIVE_BLANK_VISIBLE (2026-08-16): same one-predicate rule for
     # the visible-twin unconfirm — imported by name, never re-implemented.
     # The orchestrator is placeholder-parameterized (pass '%s' here).
@@ -134,6 +139,16 @@ class PostgresDatabase:
     should not need to know which engine they're talking to.
     """
 
+    # Same class constant as database.py's Database.HISTORICAL_USER_ID_
+    # CLEANUP_TABLES (retired Digest 1.0 cutover tables that upgraded
+    # databases may still contain, swept by user_id until a production
+    # migration drops them). No Postgres caller reads this today, but it's
+    # a documented single source of truth, not a method to translate --
+    # kept identical rather than left drifted.
+    HISTORICAL_USER_ID_CLEANUP_TABLES = frozenset({
+        'oneshot_cutover_grades',
+    })
+
     def __init__(self, dsn: str = None):
         self.dsn = dsn or os.environ.get('DATABASE_URL')
         if not self.dsn:
@@ -158,6 +173,16 @@ class PostgresDatabase:
             raise
         finally:
             self._pool.putconn(conn)
+
+    def save_uploaded_source(self, user_id, submitting_user_id, source_id,
+                             filename, content_type, data):
+        from uploaded_sources import save_uploaded_source
+        return save_uploaded_source(self, user_id, submitting_user_id, source_id,
+                                    filename, content_type, data)
+
+    def get_uploaded_source(self, user_id, source_id, requester_id=None):
+        from uploaded_sources import get_uploaded_source
+        return get_uploaded_source(self, user_id, source_id, requester_id)
 
     def save_submitted_source(self, user_id, source_id, submitting_user_id,
                               subject, sender, body, truncated=False):
@@ -291,7 +316,8 @@ class PostgresDatabase:
                            'partner_nudge_dismissed_at', 'explainer_dismissed_at',
                            'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at',
                            'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at',
-                           'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at']
+                           'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at',
+                           'zip_code']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -537,175 +563,20 @@ class PostgresDatabase:
             cursor.execute("SELECT * FROM users WHERE is_active = 1")
             return [dict(row) for row in cursor.fetchall()]
 
-    def set_oneshot_live(self, user_id: str) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_live_at = CURRENT_TIMESTAMP "
-                "WHERE id = %s",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
-
-    def clear_oneshot_live(self, user_id: str) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_live_at = NULL WHERE id = %s",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
-
-    def set_oneshot_blocked(self, user_id: str, reason: str = None) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_blocked_at = CURRENT_TIMESTAMP, "
-                "oneshot_blocked_reason = %s, oneshot_live_at = NULL "
-                "WHERE id = %s",
-                ((reason or '')[:500], user_id),
-            )
-            return cursor.rowcount > 0
-
-    def clear_oneshot_blocked(self, user_id: str) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET oneshot_blocked_at = NULL, "
-                "oneshot_blocked_reason = NULL WHERE id = %s",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
-
-    def record_oneshot_grade(self, user_id: str, email: str, verdict: str,
-                             grade: dict = None) -> int:
-        import json as _json
-        grade = grade or {}
-        missed = grade.get('missed') or []
-        titles = [m.get('title') for m in missed if isinstance(m, dict)]
-        classes = grade.get('check_classes') or {}
-        with self._connection() as conn:
-            cursor = self._dict_cursor(conn)
-            cursor.execute(
-                "INSERT INTO oneshot_cutover_grades "
-                "(user_id, email, verdict, pipeline_events, oneshot_events, "
-                " missed_kid_titles, check_classes, error, detail, promoted, "
-                " grader_version) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s) "
-                "RETURNING id",
-                (
-                    user_id, email, verdict,
-                    int(grade.get('pipeline_events') or 0),
-                    int(grade.get('oneshot_events') or 0),
-                    _json.dumps(titles)[:4000],
-                    _json.dumps(classes)[:1000],
-                    (grade.get('error') or '')[:500] or None,
-                    _json.dumps(grade, default=str)[:8000],
-                    int(grade.get('grader_version') or 0),
-                ),
-            )
-            row = cursor.fetchone()
-            cursor.execute(
-                "UPDATE users SET oneshot_graded_at = CURRENT_TIMESTAMP, "
-                "oneshot_grade = %s WHERE id = %s",
-                (verdict, user_id),
-            )
-            return int(row['id']) if row else 0
-
-    def mark_oneshot_grade_promoted(self, user_id: str) -> bool:
-        if not user_id:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE oneshot_cutover_grades SET promoted = 1 "
-                "WHERE id = ("
-                "  SELECT id FROM oneshot_cutover_grades "
-                "   WHERE user_id = %s ORDER BY graded_at DESC, id DESC "
-                "   LIMIT 1)",
-                (user_id,),
-            )
-            return cursor.rowcount > 0
-
-    def get_latest_oneshot_grade(self, user_id: str) -> Optional[Dict]:
-        if not user_id:
-            return None
-        with self._connection() as conn:
-            cursor = self._dict_cursor(conn)
-            cursor.execute(
-                "SELECT * FROM oneshot_cutover_grades "
-                "WHERE user_id = %s ORDER BY graded_at DESC, id DESC LIMIT 1",
-                (user_id,),
-            )
-            row = cursor.fetchone()
-            return dict(row) if row else None
-
-    def get_oneshot_grades(self, user_id: str, limit: int = 2):
-        if not user_id:
-            return []
-        try:
-            limit = max(1, min(int(limit or 2), 20))
-        except (TypeError, ValueError):
-            limit = 2
-        with self._connection() as conn:
-            cursor = self._dict_cursor(conn)
-            cursor.execute(
-                "SELECT * FROM oneshot_cutover_grades "
-                "WHERE user_id = %s ORDER BY graded_at DESC, id DESC "
-                "LIMIT %s",
-                (user_id, limit),
-            )
-            return [dict(r) for r in cursor.fetchall()]
-
-    def get_oneshot_cutover_state(self) -> Optional[Dict]:
-        with self._connection() as conn:
-            cursor = self._dict_cursor(conn)
-            cursor.execute(
-                "SELECT * FROM oneshot_cutover_state WHERE id = 1")
-            row = cursor.fetchone()
-            return dict(row) if row else {}
-
-    def _upsert_oneshot_cutover_state(self, **fields) -> bool:
-        from datetime import timezone
-        cols = {k: v for k, v in fields.items() if k in (
-            'halted_at', 'halt_reason', 'last_wave_at', 'last_report_at')}
-        cols['updated_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "INSERT INTO oneshot_cutover_state (id) VALUES (1) "
-                "ON CONFLICT (id) DO NOTHING")
-            sets = ', '.join(f'{k} = %s' for k in cols)
-            cursor.execute(
-                f"UPDATE oneshot_cutover_state SET {sets} WHERE id = 1",
-                list(cols.values()),
-            )
-            return cursor.rowcount > 0
-
-    def set_oneshot_cutover_halt(self, reason: str = None) -> bool:
-        from datetime import timezone
-        return self._upsert_oneshot_cutover_state(
-            halted_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
-            halt_reason=(reason or '')[:500],
-        )
-
-    def clear_oneshot_cutover_halt(self) -> bool:
-        return self._upsert_oneshot_cutover_state(
-            halted_at=None, halt_reason=None)
-
-    def stamp_oneshot_cutover_wave(self) -> bool:
-        from datetime import timezone
-        now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        return self._upsert_oneshot_cutover_state(
-            last_wave_at=now, last_report_at=now)
+    # set_oneshot_live / clear_oneshot_live / set_oneshot_blocked /
+    # clear_oneshot_blocked / record_oneshot_grade / mark_oneshot_grade_
+    # promoted / get_latest_oneshot_grade / get_oneshot_grades /
+    # get_oneshot_cutover_state / _upsert_oneshot_cutover_state /
+    # set_oneshot_cutover_halt / clear_oneshot_cutover_halt /
+    # stamp_oneshot_cutover_wave -- the whole Digest 1.0 cutover-grading
+    # board -- were removed from database.py 2026-09-16 ("Delete the
+    # retired Digest 1.0 cutover path", `1fd15ca9`, which deleted
+    # oneshot_cutover.py outright: Digest 2.0 is the only customer letter
+    # engine now). Removed here to match (2026-09-19, Postgres-twin
+    # restore session); oneshot_cutover_grades / oneshot_cutover_state
+    # stay as historical Alembic record (migration 0036), same as every
+    # other retired table's migration -- see tests/test_schema_drift.py's
+    # _KNOWN_RETIRED_MIGRATION_TABLES.
 
     def get_active_households(self) -> List[Dict]:
         """Return all active households (is_active=1 or NULL)."""
@@ -1170,6 +1041,79 @@ class PostgresDatabase:
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM user_tokens WHERE user_id = %s", (user_id,))
+
+    # _token_snapshot_values is a pure-Python staticmethod (field order for
+    # the compare-and-swap below) -- read off the SQLite class by name
+    # rather than re-implemented (measurement-parity rule).
+
+    def upsert_user_tokens_if_matches(
+            self, user_id: str, access_token: str, refresh_token: str,
+            token_expiry: datetime, scopes: str, expected: dict) -> bool:
+        """Update tokens only when the stored row is the caller's snapshot.
+
+        SQLite's `col IS ?` is null-safe equality against a bound param;
+        Postgres has no bindable `IS`, so this is `IS NOT DISTINCT FROM %s`
+        (the standard SQL null-safe comparator, verified against a real
+        Postgres 16)."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE user_tokens SET
+                       access_token = %s,
+                       refresh_token = COALESCE(%s, refresh_token),
+                       token_expiry = %s,
+                       scopes = COALESCE(%s, scopes),
+                       updated_at = %s
+                   WHERE user_id = %s
+                     AND access_token IS NOT DISTINCT FROM %s
+                     AND refresh_token IS NOT DISTINCT FROM %s
+                     AND token_expiry IS NOT DISTINCT FROM %s
+                     AND scopes IS NOT DISTINCT FROM %s
+                     AND updated_at IS NOT DISTINCT FROM %s""",
+                (access_token, refresh_token, token_expiry, scopes,
+                 datetime.now(), user_id,
+                 *_SQLiteDatabase._token_snapshot_values(expected)))
+            return cursor.rowcount == 1
+
+    def delete_user_tokens_if_matches(self, user_id: str,
+                                      expected: dict) -> bool:
+        """Delete only the exact token row a failed refresh attempted."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """DELETE FROM user_tokens
+                   WHERE user_id = %s
+                     AND access_token IS NOT DISTINCT FROM %s
+                     AND refresh_token IS NOT DISTINCT FROM %s
+                     AND token_expiry IS NOT DISTINCT FROM %s
+                     AND scopes IS NOT DISTINCT FROM %s
+                     AND updated_at IS NOT DISTINCT FROM %s""",
+                (user_id, *_SQLiteDatabase._token_snapshot_values(expected)))
+            return cursor.rowcount == 1
+
+    def mark_reauth_required_if_no_tokens(self, user_id: str) -> bool:
+        """Pause only while the account still has no stored credentials.
+        Mirrors database.py's SQLite version (2026-09-14, `169e0937`)
+        exactly, including minting reconnect_episode_id -- that commit
+        never touched this file, so this twin (and mark_reauth_required's
+        episode stamp below) had drifted since before the Postgres twin was
+        deleted; fixed here rather than left drifted. Fail-safe -> False."""
+        try:
+            episode = str(uuid.uuid4())
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET reauth_required_at = %s, "
+                    "reconnect_episode_id = COALESCE("
+                    "NULLIF(reconnect_episode_id, ''), %s) "
+                    "WHERE id = %s AND reauth_required_at IS NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM user_tokens "
+                    "WHERE user_tokens.user_id = users.id)",
+                    (datetime.now().isoformat(), episode, user_id))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] mark_reauth_required_if_no_tokens failed: {e}")
+            return False
 
     # ============ STRIPE WEBHOOK IDEMPOTENCY ============
     # mark_stripe_event_processed is gotcha §2.3's `INSERT OR IGNORE` case:
@@ -3855,14 +3799,124 @@ class PostgresDatabase:
             )
         return job_id
 
+    def record_horizon_empty_proof(self, user_id: str, proof_key: str,
+                                   intended_slot: str,
+                                   parent_job_id: str = None) -> str:
+        """Atomically record one terminal no-email proof. Mirrors the
+        SQLite twin exactly; `INSERT OR IGNORE` -> `ON CONFLICT (id) DO
+        NOTHING`, `BEGIN IMMEDIATE` -> nothing (the whole `with
+        self._connection()` block is already one transaction here)."""
+        key = re.sub(r'[^A-Za-z0-9_.:-]+', '-', str(proof_key or '')).strip('-')
+        slot = _normalize_utc_slot_iso(intended_slot)
+        if not key or not slot:
+            raise ValueError('horizon-empty proof requires key and slot')
+        proof_id = f'horizon-empty:{key}'
+        error = ('served without email: all rows begin beyond 90 days; '
+                 f'slot_at={slot}')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO digest_jobs
+                       (id, user_id, status, trigger_source, error,
+                        completed_at, retry_count, parent_job_id)
+                   VALUES (%s, %s, 'success', 'horizon_empty', %s,
+                           CURRENT_TIMESTAMP, 0, %s)
+                   ON CONFLICT (id) DO NOTHING""",
+                (proof_id, user_id, error, parent_job_id))
+            dict_cursor = self._dict_cursor(conn)
+            dict_cursor.execute(
+                'SELECT * FROM digest_jobs WHERE id = %s',
+                (proof_id,))
+            row = dict_cursor.fetchone()
+            proof = dict(row) if row else {}
+            if (proof.get('user_id') != user_id
+                    or proof.get('status') != 'success'
+                    or proof.get('trigger_source') != 'horizon_empty'
+                    or f'slot_at={slot}' not in str(proof.get('error') or '')):
+                raise RuntimeError(
+                    'horizon-empty proof key belongs to different facts')
+        return proof_id
+
+    def has_horizon_empty_proof_for_slot(
+            self, user_id: str, intended_slot: str):
+        """Fail-soft exact-slot lookup for a terminal no-email proof."""
+        try:
+            slot = _normalize_utc_slot_iso(intended_slot)
+            if not slot:
+                raise ValueError('horizon-empty lookup requires aware slot')
+            error = ('served without email: all rows begin beyond 90 days; '
+                     f'slot_at={slot}')
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM digest_jobs WHERE user_id = %s "
+                    "AND trigger_source = 'horizon_empty' "
+                    "AND status = 'success' AND error = %s LIMIT 1",
+                    (user_id, error))
+                row = cursor.fetchone()
+            return row is not None
+        except Exception as e:
+            print(f"[DB] exact horizon-empty proof lookup failed: {e}")
+            return None
+
     def complete_digest_job(self, job_id: str, status: str = 'success', error: str = None):
-        """Mark a digest job as completed (success or failed)."""
+        """Mark a digest job as completed (success or failed).
+
+        Deliberately does NOT call briefing_checkpoints.Checkpoints.finish()
+        the way database.py's twin does: Checkpoints is a raw sqlite3 file
+        store keyed on `self.db_path`, which this backend has no equivalent
+        of (it holds a Postgres `dsn`, not a filesystem path) -- it is not a
+        `database.py` method to translate, it is a second, SQLite-hardwired
+        side-store. See attach_digest_job_checkpoint / renew_digest_job_checkpoint
+        below for the same limit on the other two checkpoint-lease methods."""
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 "UPDATE digest_jobs SET status = %s, error = %s, completed_at = %s WHERE id = %s",
                 (status, error, datetime.now(), job_id)
             )
+
+    def attach_digest_job_checkpoint(self, job_id: str, build_id: str,
+                                     lease_token: str) -> None:
+        """Persist the checkpoint lease owned by a running digest job.
+
+        This part IS a plain column write (portable); only the SQLite-file
+        `Checkpoints` renew/finish calls in the sibling methods are not --
+        see complete_digest_job's docstring above."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE digest_jobs
+                   SET checkpoint_build_id = %s, checkpoint_lease_token = %s
+                   WHERE id = %s AND status = 'running'""",
+                (build_id, lease_token, job_id))
+            changed = cursor.rowcount
+        if changed != 1:
+            raise RuntimeError("digest job is no longer running")
+
+    def renew_digest_job_checkpoint(self, job_id: str) -> bool:
+        """Renew the live checkpoint lease attached to this digest job.
+
+        No-ops to False: briefing_checkpoints.Checkpoints is a raw sqlite3
+        file store keyed on a filesystem db_path, which this Postgres
+        backend has none of (see complete_digest_job's docstring). Not
+        currently called from any live send path (only attach_digest_job_
+        checkpoint is, from briefing_checkpoint_lifecycle.py) -- returning
+        False here reads the same as "no live lease to renew" and never
+        raises, so a caller checking the return value fails safe rather
+        than crashing with AttributeError on a Postgres-backed job."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT checkpoint_build_id, checkpoint_lease_token "
+                "FROM digest_jobs WHERE id = %s AND status = 'running'",
+                (job_id,))
+            row = cursor.fetchone()
+        if not row or not row[0] or not row[1]:
+            return False
+        print(f"[briefing-checkpoint] renew skipped for job {job_id}: "
+              "no Postgres-backed checkpoint store yet")
+        return False
 
     def get_digest_job(self, job_id: str) -> Optional[Dict]:
         """Get a digest job by ID."""
@@ -3940,6 +3994,20 @@ class PostgresDatabase:
                 retry_count = retry_count or 0
                 threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
 
+                # In-process liveness (2026-09-13, Maisie): the build thread
+                # that owns this row is usually still alive on this very
+                # worker. Age alone called a healthy 95-minute freeze build
+                # an orphan and spawned two more full builds. The durable
+                # lease above is the real answer but is off in prod; this is
+                # its process-local twin. A restart empties the registry, so
+                # a row left 'running' by a dead process still expires
+                # exactly as before. Past the ceiling the job is treated as
+                # hung and the old path runs.
+                _alive, _why = _job_liveness.watchdog_leaves_running(job_id)
+                if _alive:
+                    print(f"[Watchdog] Job {job_id} left running: {_why} "
+                          f"(user={email or user_id})")
+                    continue
 
                 # Step 1: success-check. created_at here is a bound parameter
                 # (this job's own timestamp), not 'now' — see docstring note 2.
@@ -4317,7 +4385,18 @@ class PostgresDatabase:
 
     def record_claude_call(self, caller: str, model: str,
                             input_tokens: int = 0, output_tokens: int = 0,
-                            user_id: str = None) -> None:
+                            user_id: str = None, *,
+                            provider: str = None, requested_model: str = None,
+                            outcome: str = 'ok', duration_ms: int = None,
+                            cache_read_tokens: int = 0,
+                            cache_write_tokens: int = 0,
+                            reasoning_tokens: int = 0,
+                            billed_usd: float = None, job_id: str = None,
+                            attempt: int = None, source_kind: str = None,
+                            error_class: str = None) -> None:
+        """See database.py's record_claude_call docstring — same
+        positional signature, same keyword-only accounting-accuracy
+        fields (cost plan Step G, 2026-09-15), same fail-soft contract."""
         if not caller:
             return
         try:
@@ -4325,36 +4404,156 @@ class PostgresDatabase:
                 cursor = conn.cursor()
                 cursor.execute(
                     """INSERT INTO claude_calls
-                       (caller, model, input_tokens, output_tokens, user_id)
-                       VALUES (%s, %s, %s, %s, %s)""",
+                       (caller, model, input_tokens, output_tokens, user_id,
+                        provider, requested_model, outcome, duration_ms,
+                        cache_read_tokens, cache_write_tokens,
+                        reasoning_tokens, billed_usd, job_id, attempt,
+                        source_kind, error_class)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     (caller, model or '', int(input_tokens or 0),
-                     int(output_tokens or 0), user_id)
+                     int(output_tokens or 0), user_id,
+                     provider or '', requested_model or (model or ''),
+                     outcome or 'ok', duration_ms,
+                     int(cache_read_tokens or 0), int(cache_write_tokens or 0),
+                     int(reasoning_tokens or 0), billed_usd,
+                     job_id, attempt, source_kind, error_class)
                 )
         except Exception as e:
             print(f"[claude_call] log failed: {e}")
 
     def get_claude_spend_rollup(self, days: int = 7) -> List[Dict]:
         """§2.4 catalog: datetime('now', '-N days') (inlined interval) ->
-        (NOW() AT TIME ZONE 'UTC') + INTERVAL '-N days'."""
+        (NOW() AT TIME ZONE 'UTC') + INTERVAL '-N days'. Same NULL-outcome-
+        is-ok convention and column set as database.py's version."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    f"""SELECT caller, model,
+                    f"""SELECT COALESCE(provider, '') AS provider,
+                              caller, model,
                               COUNT(*) AS calls,
                               COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                              COALESCE(SUM(output_tokens), 0) AS output_tokens
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                              SUM(CASE WHEN outcome IS NULL
+                                        OR outcome IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS ok_calls,
+                              SUM(CASE WHEN outcome IS NOT NULL
+                                        AND outcome NOT IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS failed_calls,
+                              SUM(billed_usd) AS billed_usd,
+                              SUM(CASE WHEN billed_usd IS NOT NULL
+                                   THEN 1 ELSE 0 END) AS billed_calls,
+                              SUM(CASE WHEN billed_usd IS NULL
+                                        AND COALESCE(input_tokens,0)+COALESCE(output_tokens,0)
+                                            +COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)
+                                            +COALESCE(reasoning_tokens,0) = 0
+                                   THEN 1 ELSE 0 END) AS unknown_calls,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN input_tokens ELSE 0 END), 0) AS unbilled_input_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN output_tokens ELSE 0 END), 0) AS unbilled_output_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_read_tokens ELSE 0 END), 0) AS unbilled_cache_read_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_write_tokens ELSE 0 END), 0) AS unbilled_cache_write_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN reasoning_tokens ELSE 0 END), 0) AS unbilled_reasoning_tokens
                        FROM claude_calls
                        WHERE called_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
-                       GROUP BY caller, model
+                       GROUP BY provider, caller, model
                        ORDER BY (COALESCE(SUM(input_tokens), 0) +
                                 COALESCE(SUM(output_tokens), 0)) DESC""",
                 )
                 cols = [c[0] for c in cursor.description]
-                return [dict(zip(cols, row)) for row in cursor.fetchall()]
+                rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
+                for r in rows:
+                    r['provider'] = r.get('provider') or ''
+                    r['ok_calls'] = int(r.get('ok_calls') or 0)
+                    r['failed_calls'] = int(r.get('failed_calls') or 0)
+                    r['billed_calls'] = int(r.get('billed_calls') or 0)
+                    r['unknown_calls'] = int(r.get('unknown_calls') or 0)
+                    for k in ('unbilled_input_tokens', 'unbilled_output_tokens',
+                              'unbilled_cache_read_tokens', 'unbilled_cache_write_tokens',
+                              'unbilled_reasoning_tokens'):
+                        r[k] = int(r.get(k) or 0)
+                return rows
         except Exception as e:
             print(f"[claude_spend] rollup failed: {e}")
             return []
+
+    def get_claude_spend_daily(self, days: int = 30) -> List[Dict]:
+        """See database.py's version. `day` is a 'YYYY-MM-DD' string via
+        to_char, not a raw date object, so both backends return the same
+        Python type."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT to_char(called_at, 'YYYY-MM-DD') AS day,
+                              COALESCE(provider, '') AS provider,
+                              caller, model,
+                              COUNT(*) AS calls,
+                              SUM(CASE WHEN outcome IS NULL
+                                        OR outcome IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS ok_calls,
+                              SUM(CASE WHEN outcome IS NOT NULL
+                                        AND outcome NOT IN ('ok', 'ok_no_usage')
+                                   THEN 1 ELSE 0 END) AS failed_calls,
+                              SUM(CASE WHEN outcome = 'timeout'
+                                   THEN 1 ELSE 0 END) AS timeout_calls,
+                              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                              COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                              SUM(billed_usd) AS billed_usd,
+                              SUM(CASE WHEN billed_usd IS NOT NULL
+                                   THEN 1 ELSE 0 END) AS billed_calls,
+                              COALESCE(SUM(duration_ms), 0) AS duration_ms_total,
+                              SUM(CASE WHEN billed_usd IS NULL
+                                        AND COALESCE(input_tokens,0)+COALESCE(output_tokens,0)
+                                            +COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)
+                                            +COALESCE(reasoning_tokens,0) = 0
+                                   THEN 1 ELSE 0 END) AS unknown_calls,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN input_tokens ELSE 0 END), 0) AS unbilled_input_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN output_tokens ELSE 0 END), 0) AS unbilled_output_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_read_tokens ELSE 0 END), 0) AS unbilled_cache_read_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN cache_write_tokens ELSE 0 END), 0) AS unbilled_cache_write_tokens,
+                              COALESCE(SUM(CASE WHEN billed_usd IS NULL THEN reasoning_tokens ELSE 0 END), 0) AS unbilled_reasoning_tokens
+                       FROM claude_calls
+                       WHERE called_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
+                       GROUP BY day, provider, caller, model
+                       ORDER BY day, provider, caller""",
+                )
+                cols = [c[0] for c in cursor.description]
+                rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
+                for r in rows:
+                    r['provider'] = r.get('provider') or ''
+                    for k in ('ok_calls', 'failed_calls', 'timeout_calls',
+                              'billed_calls', 'unknown_calls'):
+                        r[k] = int(r.get(k) or 0)
+                    for k in ('unbilled_input_tokens', 'unbilled_output_tokens',
+                              'unbilled_cache_read_tokens', 'unbilled_cache_write_tokens',
+                              'unbilled_reasoning_tokens'):
+                        r[k] = int(r.get(k) or 0)
+                return rows
+        except Exception as e:
+            print(f"[claude_spend] daily failed: {e}")
+            return []
+
+    def count_letters_sent_by_day(self, days: int = 30) -> Dict[str, int]:
+        """See database.py's version."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"""SELECT to_char(sent_at, 'YYYY-MM-DD') AS day, COUNT(*) AS n
+                       FROM digest_history
+                       WHERE sent_at >= (NOW() AT TIME ZONE 'UTC') + INTERVAL '-{int(days)} days'
+                       GROUP BY day""",
+                )
+                return {row[0]: row[1] for row in cursor.fetchall()}
+        except Exception as e:
+            print(f"[claude_spend] letters-by-day failed: {e}")
+            return {}
 
     # ============ EMAIL_EVENTS (Resend webhook) ============
 
@@ -5502,6 +5701,16 @@ class PostgresDatabase:
             cursor.execute(
                 "UPDATE held_digests SET digest_history_id = %s "
                 "WHERE id = %s", (history_id, hold_id))
+            if user_id:
+                # A parked letter carries the same classroom markers as a
+                # live send; without this the paragraph replayed next day.
+                from classroom_opening import receipt_keys
+                cursor.executemany(
+                    """INSERT INTO classroom_opening_receipts
+                       (user_id, source_key) VALUES (%s, %s)
+                       ON CONFLICT (user_id, source_key) DO NOTHING""",
+                    [(user_id, key) for key in receipt_keys(content)],
+                )
             return history_id
 
     def requeue_stale_held_digest_releases(self, minutes: int = 40) -> int:
@@ -6987,15 +7196,21 @@ class PostgresDatabase:
 
     def mark_reauth_required(self, user_id: str) -> bool:
         """Stamp reauth_required_at on FIRST detection only (WHERE it IS
-        NULL), so the founder gets exactly ONE alert per episode. Fail-safe
-        -> False."""
+        NULL), so the founder gets exactly ONE alert per episode. Mints
+        reconnect_episode_id if empty (2026-09-14, `169e0937`, which only
+        ever touched database.py -- backfilled here) so the 3-email
+        money-protection sequence has a stable unique key. Fail-safe ->
+        False."""
         try:
+            episode = str(uuid.uuid4())
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "UPDATE users SET reauth_required_at = %s "
+                    "UPDATE users SET reauth_required_at = %s, "
+                    "reconnect_episode_id = COALESCE("
+                    "NULLIF(reconnect_episode_id, ''), %s) "
                     "WHERE id = %s AND reauth_required_at IS NULL",
-                    (datetime.now().isoformat(), user_id))
+                    (datetime.now().isoformat(), episode, user_id))
                 return cursor.rowcount > 0
         except Exception as e:
             print(f"[DB] mark_reauth_required failed: {e}")
@@ -7259,7 +7474,7 @@ class PostgresDatabase:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute("""
-                    SELECT id, email, display_name FROM users
+                    SELECT id, email, display_name, timezone, google_id FROM users
                     WHERE is_active = 1
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
@@ -7404,6 +7619,20 @@ class PostgresDatabase:
             except psycopg2.IntegrityError:
                 conn.rollback()
                 return False
+
+    def is_provider_notify_waitlisted(self, email: str) -> bool:
+        """True when this address asked to wait for non-Gmail support."""
+        if not (email or '').strip():
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM waitlist "
+                "WHERE LOWER(email) = LOWER(%s) AND source = 'provider_notify' "
+                "LIMIT 1",
+                (email.strip(),),
+            )
+            return cursor.fetchone() is not None
 
     def get_waitlist_count(self) -> int:
         """Get the total number of people on the waitlist."""
@@ -7782,32 +8011,56 @@ class PostgresDatabase:
 
     def upsert_school_calendar(self, school_key: str, school_name: str = '',
                                feed_url: str = '', source: str = 'manual',
-                               status: str = 'active') -> int:
+                               status: str = 'active', source_url: str = '') -> int:
+        """Insert or update one school-scoped calendar. Returns id.
+
+        Ported 2026-09-19 (Postgres-twin restore session) from the
+        SQLite twin's `d58b542d` ("Add independent school calendar source
+        URLs", 2026-09-18 -- landed the day after #433 deleted this file).
+        See database.py's docstring for the full source_url rationale;
+        this is a straight %s-placeholder translation, same CASE/COALESCE
+        shape."""
+        import school_calendar as _sc
+        verified_source_url = _sc.valid_published_source_url(source_url)
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
-                "SELECT id FROM school_calendars WHERE school_key = %s",
+                "SELECT id, feed_url FROM school_calendars WHERE school_key = %s",
                 (school_key,))
             row = cursor.fetchone()
             if row:
                 cal_id = int(row['id'])
+                incoming_feed_url = str(feed_url or '').strip()
+                existing_feed_url = str(row['feed_url'] or '').strip()
+                clear_stale_source_url = bool(
+                    incoming_feed_url
+                    and incoming_feed_url != existing_feed_url
+                    and not verified_source_url)
                 cursor.execute(
                     """UPDATE school_calendars
                           SET school_name = COALESCE(NULLIF(%s, ''), school_name),
                               feed_url = CASE WHEN %s != '' THEN %s ELSE feed_url END,
+                              source_url = CASE
+                                  WHEN %s != '' THEN %s
+                                  WHEN %s THEN ''
+                                  ELSE source_url
+                              END,
                               source = COALESCE(NULLIF(%s, ''), source),
                               status = COALESCE(NULLIF(%s, ''), status)
                         WHERE id = %s""",
-                    (school_name or '', feed_url or '', feed_url or '',
+                    (school_name or '', incoming_feed_url, incoming_feed_url,
+                     verified_source_url, verified_source_url,
+                     clear_stale_source_url,
                      source or '', status or '', cal_id))
                 return cal_id
             cursor.execute(
                 """INSERT INTO school_calendars
-                       (school_key, school_name, feed_url, source, status)
-                   VALUES (%s, %s, %s, %s, %s)
+                       (school_key, school_name, feed_url, source_url,
+                        source, status)
+                   VALUES (%s, %s, %s, %s, %s, %s)
                    RETURNING id""",
                 (school_key, school_name or school_key, feed_url or '',
-                 source or 'manual', status or 'active'))
+                 verified_source_url, source or 'manual', status or 'active'))
             return int(cursor.fetchone()['id'])
 
     def get_school_calendar_by_key(self, school_key: str):
@@ -8857,9 +9110,18 @@ class PostgresDatabase:
                                manifest_row_count: int = 0,
                                dropped_after_emit: int = 0,
                                untraced_rows: int = 0,
-                               conservation_ok: int = None):
+                               conservation_ok: int = None,
+                               op_row_count: int = None,
+                               tray_json: str = None):
         """One render_manifests row per send attempt (status 'sent'|'held').
-        Returns the new row id (RETURNING id — §2.21 identity PK)."""
+        Returns the new row id (RETURNING id — §2.21 identity PK).
+
+        op_row_count / tray_json (B1 phase 2a, 2026-08-07) ported here
+        2026-09-19 (Postgres-twin restore session) -- a pre-existing gap
+        that predates PR #433's deletion, caught by an ast-based
+        signature-parity check while restoring. Both default None so
+        every existing caller keeps its meaning: NULL = "this send
+        predates the column", never 0."""
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -8867,12 +9129,14 @@ class PostgresDatabase:
                        (user_id, status, digest_history_id, local_date,
                         rows_json, state_json, html_row_count,
                         manifest_row_count, dropped_after_emit,
-                        untraced_rows, conservation_ok)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        untraced_rows, conservation_ok, op_row_count,
+                        tray_json)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    RETURNING id""",
                 (user_id, status, digest_history_id, local_date,
                  rows_json, state_json, html_row_count, manifest_row_count,
-                 dropped_after_emit, untraced_rows, conservation_ok))
+                 dropped_after_emit, untraced_rows, conservation_ok,
+                 op_row_count, tray_json))
             row = cursor.fetchone()
             return row[0] if row else None
 
@@ -8887,7 +9151,7 @@ class PostgresDatabase:
                           rm.digest_history_id, rm.sent_at, rm.local_date,
                           rm.html_row_count, rm.manifest_row_count,
                           rm.dropped_after_emit, rm.untraced_rows,
-                          rm.conservation_ok, rm.status
+                          rm.conservation_ok, rm.op_row_count, rm.status
                      FROM render_manifests rm
                 LEFT JOIN users u ON u.id = rm.user_id
                  ORDER BY rm.id DESC LIMIT %s""",
@@ -11320,34 +11584,14 @@ class PostgresDatabase:
                 return result
             return None
 
-    def get_latest_scan_results(self, user_id: str) -> Optional[Dict]:
-        with self._connection() as conn:
-            cursor = self._dict_cursor(conn)
-            cursor.execute(
-                """SELECT * FROM scan_jobs
-                   WHERE user_id = %s AND status = 'complete' AND results IS NOT NULL
-                   ORDER BY completed_at DESC
-                   LIMIT 1""",
-                (user_id,)
-            )
-            row = cursor.fetchone()
-            if row:
-                result = dict(row)
-                if result.get('results'):
-                    result['results'] = json.loads(result['results'])
-                return result
-            return None
-
-    def cleanup_scan_jobs(self, hours: int = 24):
-        """§2.4 catalog: datetime('now', ?) -> (NOW() AT TIME ZONE 'UTC') +
-        %s::interval, bound parameter string reused verbatim."""
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "DELETE FROM scan_jobs WHERE created_at < "
-                "(NOW() AT TIME ZONE 'UTC') + %s::interval",
-                (f'-{hours} hours',)
-            )
+    # get_latest_scan_results (the Inbox Scan Preview feature's data read)
+    # and cleanup_scan_jobs were both removed from database.py 2026-09-16
+    # ("Retire legacy scan and repair paths", `739bf224`, which also
+    # deleted templates/scan_preview.html and most of smart_scanner.py's
+    # legacy paths); removed here to match (2026-09-19, Postgres-twin
+    # restore session). scan_jobs the table is
+    # still live (created, inserted, updated, selected elsewhere) -- only
+    # this one maintenance sweep is gone.
 
     # ============ PDF_RETRY_QUEUE ============
 
@@ -14273,7 +14517,10 @@ class PostgresDatabase:
                 if existing:
                     prior_status = (existing['send_status'] or '')
                     prior_created_at = (existing['created_at'] or '')
-                    if prior_status == 'sent':
+                    # Provider acceptance without a durable receipt is a
+                    # terminal uncertainty. Never blindly resend it. The
+                    # same applies to an explicit provider suppression.
+                    if prior_status in ('sent', 'unknown', 'suppressed'):
                         return False
                     if prior_status == 'claimed':
                         claim_cutoff = (datetime.utcnow()
@@ -14309,22 +14556,82 @@ class PostgresDatabase:
             print(f"[DB] insert_lifecycle_send failed: {e}")
             return False
 
-    def update_lifecycle_send_status(self, user_id: str, campaign: str,
-                                     step: str, episode_id: str,
-                                     send_status: str,
-                                     provider_message_id: str = None):
+    def insert_lifecycle_send_if_absent(self, *, id: str, user_id: str,
+                                        household_id: str = None,
+                                        campaign: str, step: str,
+                                        trigger: str = None,
+                                        template_version: str = None,
+                                        eligibility: str = None,
+                                        send_status: str = 'queued',
+                                        provider_message_id: str = None,
+                                        episode_id: str = '',
+                                        created_at: str = None) -> bool:
+        """Create a lifecycle queue row without reclaiming an existing row
+        (founder alert payloads are immutable). `INSERT OR IGNORE` ->
+        `ON CONFLICT (user_id, campaign, step, episode_id) DO NOTHING`,
+        targeting idx_lifecycle_sends_idempotency."""
+        episode_id = episode_id or ''
+        now = created_at or datetime.utcnow().isoformat()
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
+                    """INSERT INTO lifecycle_sends (
+                       id, user_id, household_id, campaign, step, trigger,
+                       template_version, eligibility, suppression_reason,
+                       send_status, provider_message_id, episode_id, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NULL, %s, %s, %s, %s)
+                    ON CONFLICT (user_id, campaign, step, episode_id) DO NOTHING""",
+                    (id, user_id, household_id, campaign, step, trigger,
+                     template_version, eligibility, send_status,
+                     provider_message_id, episode_id, now))
+                cursor.execute(
+                    "SELECT id FROM lifecycle_sends WHERE user_id = %s "
+                    "AND campaign = %s AND step = %s AND episode_id = %s",
+                    (user_id, campaign, step, episode_id))
+                row = cursor.fetchone()
+                return bool(row and row[0] == id)
+        except Exception as e:
+            print(f"[DB] insert_lifecycle_send_if_absent failed: {e}")
+            return False
+
+    def update_lifecycle_send_status(self, user_id: str, campaign: str,
+                                     step: str, episode_id: str,
+                                     send_status: str,
+                                     provider_message_id: str = None,
+                                     expected_created_at: str = None) -> bool:
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                sql = (
                     "UPDATE lifecycle_sends SET send_status = %s, "
                     "provider_message_id = COALESCE(%s, provider_message_id) "
                     "WHERE user_id = %s AND campaign = %s AND step = %s "
-                    "AND episode_id = %s",
-                    (send_status, provider_message_id, user_id, campaign,
-                     step, episode_id or ''))
+                    "AND episode_id = %s")
+                params = [send_status, provider_message_id, user_id,
+                          campaign, step, episode_id or '']
+                if expected_created_at is not None:
+                    sql += " AND send_status = 'claimed' AND created_at = %s"
+                    params.append(expected_created_at)
+                cursor.execute(sql, tuple(params))
+                if cursor.rowcount != 1:
+                    return False
+                cursor.execute(
+                    "SELECT send_status, provider_message_id, created_at "
+                    "FROM lifecycle_sends WHERE user_id = %s AND campaign = %s "
+                    "AND step = %s AND episode_id = %s",
+                    (user_id, campaign, step, episode_id or ''))
+                row = cursor.fetchone()
+                if not row:
+                    return False
+                return ((row[0] or '') == send_status and
+                        (not provider_message_id or
+                         (row[1] or '') == provider_message_id) and
+                        (expected_created_at is None or
+                         (row[2] or '') == expected_created_at))
         except Exception as e:
             print(f"[DB] update_lifecycle_send_status failed: {e}")
+            return False
 
     def get_lifecycle_send(self, user_id: str, campaign: str, step: str,
                            episode_id: str) -> Optional[Dict]:
@@ -14361,6 +14668,26 @@ class PostgresDatabase:
                 return [dict(r) for r in cursor.fetchall()]
         except Exception as e:
             print(f"[DB] list_lifecycle_sends failed: {e}")
+            return []
+
+    def list_lifecycle_sends_for_campaign(self, campaign: str,
+                                           statuses=None) -> List[Dict]:
+        """Return lifecycle rows for a durable queue owned by one campaign.
+        `IN (...)` -> `= ANY(%s)` (Postgres native array param, same idiom
+        as expire_stale_digest_jobs' trigger-source check)."""
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                sql = "SELECT * FROM lifecycle_sends WHERE campaign = %s"
+                args = [campaign]
+                if statuses:
+                    sql += " AND send_status = ANY(%s)"
+                    args.append(list(statuses))
+                sql += " ORDER BY created_at ASC"
+                cursor.execute(sql, args)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] list_lifecycle_sends_for_campaign failed: {e}")
             return []
 
     # ---- payment dunning episodes (billing webhooks via lifecycle.py) ----
@@ -14528,105 +14855,17 @@ class PostgresDatabase:
             return []
         return out
 
-    # ---- THE WEEKLY NUMBER snapshots (weekly_number.py) ----
-
-    _WEEKLY_NUMBER_COLUMNS = _SQLiteDatabase._WEEKLY_NUMBER_COLUMNS
-
-    def save_weekly_number_snapshot(self, id: int = None, **fields) -> int:
-        """INSERT a snapshot row and return its id (RETURNING id in place
-        of lastrowid — §2.21 identity PK).
-
-        `id` override, same reason and shape as the SQLite twin (2026-09-09):
-        an id-generator dual_write.py's audit cannot see (it only scans
-        database.py's source, where this method's SQLite twin uses
-        `lastrowid`, not a text pattern the regex matches), so it wrongly
-        reports this "safe to add" to WRITE_METHODS. Default unchanged; a
-        future dual-write shim can pass the primary's generated id through.
-
-        `id`'s column is `GENERATED ALWAYS AS IDENTITY` here (SQLite's
-        `INTEGER PRIMARY KEY AUTOINCREMENT` accepts an explicit value with
-        no special syntax; Postgres's GENERATED ALWAYS refuses one outright
-        unless the INSERT says `OVERRIDING SYSTEM VALUE` -- confirmed
-        against a real Postgres before this shipped, since it is exactly
-        the kind of dialect gap this migration exists to catch).
-        """
-        cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
-        unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
-        if unknown:
-            raise ValueError(
-                f"unknown weekly_number_snapshots column(s): {sorted(unknown)}")
-        if not cols:
-            cols = ['run_status']
-            fields = {'run_status': 'running'}
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            if id is not None:
-                insert_cols = ['id'] + cols
-                cursor.execute(
-                    f"INSERT INTO weekly_number_snapshots ({', '.join(insert_cols)}) "
-                    f"OVERRIDING SYSTEM VALUE "
-                    f"VALUES ({', '.join('%s' for _ in insert_cols)}) RETURNING id",
-                    (id,) + tuple(fields[c] for c in cols),
-                )
-                return cursor.fetchone()[0]
-            cursor.execute(
-                f"INSERT INTO weekly_number_snapshots ({', '.join(cols)}) "
-                f"VALUES ({', '.join('%s' for _ in cols)}) RETURNING id",
-                tuple(fields[c] for c in cols),
-            )
-            return cursor.fetchone()[0]
-
-    def finish_weekly_number_snapshot(self, snapshot_id: int, **fields) -> bool:
-        cols = [c for c in self._WEEKLY_NUMBER_COLUMNS if c in fields]
-        unknown = set(fields) - set(self._WEEKLY_NUMBER_COLUMNS)
-        if unknown:
-            raise ValueError(
-                f"unknown weekly_number_snapshots column(s): {sorted(unknown)}")
-        if not cols:
-            return False
-        with self._connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                f"UPDATE weekly_number_snapshots SET "
-                f"{', '.join(c + ' = %s' for c in cols)} WHERE id = %s",
-                tuple(fields[c] for c in cols) + (snapshot_id,),
-            )
-            return cursor.rowcount > 0
-
-    def get_previous_weekly_number_snapshot(self, window_label: str,
-                                            before: str) -> Optional[Dict]:
-        """Newest COMPLETE snapshot for this label created before `before`
-        (an ISO string; Postgres coerces it against the timestamp)."""
-        with self._connection() as conn:
-            cursor = self._dict_cursor(conn)
-            cursor.execute(
-                "SELECT * FROM weekly_number_snapshots "
-                "WHERE window_label = %s AND run_status = 'complete' "
-                "AND created_at < %s ORDER BY created_at DESC LIMIT 1",
-                (window_label, before),
-            )
-            row = cursor.fetchone()
-            return dict(row) if row else None
-
-    def get_latest_weekly_number_snapshot(self,
-                                          window_label: str = None,
-                                          complete_only: bool = False
-                                          ) -> Optional[Dict]:
-        sql = "SELECT * FROM weekly_number_snapshots"
-        clauses, params = [], []
-        if window_label:
-            clauses.append("window_label = %s")
-            params.append(window_label)
-        if complete_only:
-            clauses.append("run_status = 'complete'")
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC, id DESC LIMIT 1"
-        with self._connection() as conn:
-            cursor = self._dict_cursor(conn)
-            cursor.execute(sql, tuple(params))
-            row = cursor.fetchone()
-            return dict(row) if row else None
+    # THE WEEKLY NUMBER (weekly_number.py) and its snapshot methods
+    # (save_weekly_number_snapshot / finish_weekly_number_snapshot /
+    # get_previous_weekly_number_snapshot / get_latest_weekly_number_
+    # snapshot) were retired from database.py 2026-09-16 ("Delete retired
+    # Digest 1.0 infrastructure", `a56c3f8b`) along with weekly_number.py
+    # and cron_weekly_number.py themselves -- Digest 1.0-era infrastructure
+    # with no place in the Digest-2.0-only product. Removed here to match;
+    # the weekly_number_snapshots table's migration (0023) stays as
+    # historical schema record, same as every other retired table's
+    # migration in this codebase (see tests/test_schema_drift.py's
+    # _KNOWN_RETIRED_MIGRATION_TABLES).
 
     # ---- grade-ask one-shots + texting beta (web_server) ----
 

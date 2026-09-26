@@ -69,7 +69,7 @@ def test_live_allowlist_friends_do_not_get_checkin(db, monkeypatch):
     tick from before this fix must not send the letter either."""
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     monkeypatch.delenv('FOUNDER_CHECKIN_ENABLED', raising=False)
-    now = datetime(2026, 8, 15, 11, 0, 0)
+    now = datetime(2026, 8, 15, 13, 0, 0)
     rec = Recorder()
     for email in ('alixgrosbard@gmail.com', 'jpkafenbaum@gmail.com',
                   'beckykatzdavis@gmail.com'):
@@ -99,7 +99,7 @@ def test_the_note_waits_for_seven_briefings(db, monkeypatch):
     monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
     user = _user(db, email='new.mom@example.com', onboarding_complete=1,
                  onboarding_completed_at='2026-08-15T10:00:00')
-    base = datetime(2026, 8, 15, 11, 0, 0)
+    base = datetime(2026, 8, 15, 13, 0, 0)
     rec = Recorder()
 
     _tick_days(db, user, base, 6)
@@ -122,7 +122,7 @@ def test_it_is_one_note_not_two(db, monkeypatch):
     monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
     user = _user(db, email='new.mom@example.com', onboarding_complete=1,
                  onboarding_completed_at='2026-08-15T10:00:00')
-    base = datetime(2026, 8, 15, 11, 0, 0)
+    base = datetime(2026, 8, 15, 13, 0, 0)
     _tick_days(db, user, base, 14)
     rec = Recorder()
     for day in range(7, 15):
@@ -135,7 +135,7 @@ def test_a_customer_mid_flight_on_the_old_notes_is_left_alone(db, monkeypatch):
     """Anyone who already had either old note has heard from Alix. The
     merged note is not a second helping for them."""
     monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
-    base = datetime(2026, 8, 15, 11, 0, 0)
+    base = datetime(2026, 8, 15, 13, 0, 0)
     for legacy in lifecycle.LEGACY_CHECKIN_STEPS:
         user = _user(db, email=f'{legacy}@example.com', onboarding_complete=1,
                      onboarding_completed_at='2026-08-15T10:00:00')
@@ -157,7 +157,7 @@ def test_the_warmed_up_copy(db, monkeypatch):
     user = _user(db, email='new.mom@example.com', name='Sarah Klein',
                  onboarding_complete=1,
                  onboarding_completed_at='2026-08-15T10:00:00')
-    base = datetime(2026, 8, 15, 11, 0, 0)
+    base = datetime(2026, 8, 15, 13, 0, 0)
     _tick_days(db, user, base, 7)
     rec = Recorder()
     lifecycle.process_founder_checkin(

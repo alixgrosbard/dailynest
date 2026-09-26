@@ -8,6 +8,11 @@ depends_on = None
 
 
 def upgrade():
+    # Databases stamped 0047 through 0049 may have skipped the repaired
+    # school-scope branch.  Establish its nullable columns before the partial
+    # index predicate below is parsed.
+    op.execute('ALTER TABLE pending_events ADD COLUMN IF NOT EXISTS school_calendar_key TEXT')
+    op.execute('ALTER TABLE pending_events ADD COLUMN IF NOT EXISTS school_calendar_audience TEXT')
     op.execute('DROP INDEX IF EXISTS idx_pending_events_dedup')
     op.execute("""CREATE UNIQUE INDEX idx_pending_events_dedup ON pending_events
         (user_id, trim(replace(coalesce(start_time, ''), 'T', ' ')),

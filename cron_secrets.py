@@ -11,9 +11,9 @@ the URL verbatim. So a plain `print(f"... {e}")` or a bare
 into Render's logs, in the clear, where it stays.
 
 `cron_lup_aggregator` learned this the hard way in May and grew a
-private `_redact_secrets`. Nothing else adopted it, so four crons kept
-leaking -- `cron_digest_qa`, `cron_regression_checks`,
-`cron_weekly_number`, and `cron_production_log_audit`, which shipped
+private `_redact_secrets`. Nothing else adopted it, so several crons kept
+leaking, including `cron_digest_qa`, `cron_regression_checks`, and
+`cron_production_log_audit`, which shipped
 with the defect on 2026-08-28. This module is that one helper, in one
 place, so the next cron inherits the fix instead of repeating the bug.
 

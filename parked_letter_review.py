@@ -465,9 +465,33 @@ def render_html(report: dict) -> str:
     return ''.join(parts)
 
 
-def send_report(db=None, now=None, base_url: str = BASE_URL) -> dict:
-    """Email the founder the drawer. Sends nothing when the drawer is
-    empty or the kill switch is off. Never raises into the caller."""
+def _has_material_issue(report: dict) -> bool:
+    """Return whether a parked letter needs a founder decision.
+
+    A parser failure and a dated-before-today or duplicate row are real
+    problems.  A title that merely reads like a fragment is cosmetic and is
+    already covered by the automated cleanup rules, so it must not wake the
+    founder on every scheduled tick.
+    """
+    for letter in report.get('letters') or []:
+        if letter.get('unreadable'):
+            return True
+        for flag in letter.get('flags') or []:
+            reasons = set(flag.get('reasons') or [])
+            if any(reason != 'title reads as a fragment' for reason in reasons):
+                return True
+    return False
+
+
+def send_report(db=None, now=None, base_url: str = BASE_URL, *,
+                explicit=False, sender=None) -> dict:
+    """Build the drawer and send only an explicit or material report.
+
+    The scheduled review is a read-only safety check.  Empty, clean, or
+    cosmetic-only drawers stay in the internal run result and do not create a
+    second founder email beside the morning report.  ``explicit=True`` is the
+    admin/manual hatch and preserves the full report on demand.
+    """
     if not review_enabled():
         return {'sent': False, 'reason': 'PARKED_LETTER_REVIEW_ENABLED=0'}
     if db is None:
@@ -476,14 +500,51 @@ def send_report(db=None, now=None, base_url: str = BASE_URL) -> dict:
     report = build_report(db, now=now, base_url=base_url)
     if not report['count']:
         return {'sent': False, 'reason': 'empty drawer', 'count': 0}
-    from email_service import send_email
+    material = _has_material_issue(report)
+    if not explicit and not material:
+        return {'sent': False, 'reason': 'routine parked review',
+                'count': report['count'], 'flagged': report['flagged_count']}
     to = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').strip() \
         or 'alixgrosbard@gmail.com'
-    subject = (f"[Nothing to decide] {report['count']} letters parked for "
-               f"tonight, {report['flagged_count']} with a note")
-    send_email(to, subject, render_html(report), text_body=render_text(report))
-    return {'sent': True, 'to': to, 'count': report['count'],
-            'flagged': report['flagged_count']}
+    material_parts = []
+    for letter in report.get('letters') or []:
+        reasons = []
+        if letter.get('unreadable'):
+            reasons.append('unreadable')
+        for flag in letter.get('flags') or []:
+            reasons.extend(r for r in flag.get('reasons') or []
+                           if r != 'title reads as a fragment')
+        if reasons:
+            material_parts.append('{}:{}'.format(
+                letter.get('hold_id') or letter.get('user_id') or '?',
+                ','.join(sorted(set(reasons)))))
+    fingerprint = hashlib.sha256(
+        '|'.join(sorted(material_parts)).encode('utf-8')).hexdigest()[:16]
+    if material:
+        subject = (f"[Action needed] Review {report['count']} parked "
+                   f"letter{'s' if report['count'] != 1 else ''}")
+        incident_key = 'parked-review:material:{}:{}'.format(
+            report.get('today') or '', fingerprint)
+    else:
+        subject = (f"[Parked letters] {report['count']} held for "
+                   f"tonight, {report['flagged_count']} with a note")
+        # Manual reports are an explicit request. Give each request its own
+        # identity while keeping automatic material findings deduplicated.
+        incident_key = 'parked-review:manual:{}:{}'.format(
+            report.get('today') or '', report.get('generated_at') or '')
+    try:
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            subject, render_text(report), recipient=to, db=db,
+            html_body=render_html(report), kind='parked_review',
+            incident_key=incident_key,
+            sender=sender, now=now)
+        out = {**(result if isinstance(result, dict) else {}), 'to': to,
+               'count': report['count'], 'flagged': report['flagged_count']}
+        out['sent'] = out.get('status') == 'submitted'
+        return out
+    except Exception:
+        raise
 
 
 def run_scheduled():

@@ -43,10 +43,17 @@ def test_interval_processor_runs_unclaimed_render_probe(temp_db, monkeypatch):
         ad, "RENDER_PROBE_QUEUE",
         (("bl-render-probe-test", "alixgrosbard@gmail.com"),))
     summary = ad.process_queued_render_probes(
-        db=temp_db, send=lambda subj, body: sent.append(subj),
+        db=temp_db,
+        send=lambda subj, body: (sent.append(subj) or
+                                 {'id': 'render-probe-receipt-1'}),
         render_runner=_founder_render_runner)
     assert summary["sent"] == 1, summary
     assert len(sent) == 1
+    row = temp_db.get_lifecycle_send(
+        'founder', 'founder_ops', 'render_probe',
+        'render-probe:bl-render-probe-test')
+    assert row['send_status'] == 'sent'
+    assert row['provider_message_id'] == 'render-probe-receipt-1'
 
 
 def test_claim_blocks_double_run_across_boot_and_interval(temp_db, monkeypatch):
@@ -56,7 +63,8 @@ def test_claim_blocks_double_run_across_boot_and_interval(temp_db, monkeypatch):
     monkeypatch.setattr(
         ad, "RENDER_PROBE_QUEUE",
         (("bl-render-probe-dup", "alixgrosbard@gmail.com"),))
-    s = lambda subj, body: sent.append(subj)  # noqa: E731
+    s = lambda subj, body: (sent.append(subj) or
+                            {'id': 'render-probe-receipt-dup'})  # noqa: E731
     first = ad.process_queued_render_probes(
         db=temp_db, send=s, render_runner=_founder_render_runner)
     second = ad.process_queued_render_probes(
@@ -64,6 +72,11 @@ def test_claim_blocks_double_run_across_boot_and_interval(temp_db, monkeypatch):
     assert first["sent"] == 1
     assert second["sent"] == 0 and second["skipped"] == 1
     assert len(sent) == 1, "claim must prevent a double-send"
+    row = temp_db.get_lifecycle_send(
+        'founder', 'founder_ops', 'render_probe',
+        'render-probe:bl-render-probe-dup')
+    assert row['send_status'] == 'sent'
+    assert row['provider_message_id'] == 'render-probe-receipt-dup'
 
 
 def test_boot_lane_runner_runs_all_queues_with_log(temp_db, monkeypatch, capsys):

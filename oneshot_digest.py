@@ -25,12 +25,14 @@ pipeline digest is untouched. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
 `client` and `emails` stay injectable for offline tests.
 """
 
+import hashlib
 import json
 import os
 import threading
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from email.utils import parseaddr
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -65,6 +67,31 @@ _IMAGE_MARKER = attachment_text.IMAGE_MARKER
 _ATTACHMENT_MARKERS = attachment_text.MARKERS
 
 VALID_URGENCIES = ('low', 'medium', 'high')
+
+
+def _is_daily_nest_generated_email(email):
+    """Recognize our generated mail by its sender address only.
+
+    Subjects and bodies are customer data and may legitimately mention
+    DailyNest.  Keep this allowlist tied to the send identities instead of
+    broad domain or text matching.  The configured addresses cover the normal
+    digest, demo, and forward-in confirmation senders.
+    """
+    if not isinstance(email, dict):
+        return False
+    raw_sender = str(email.get('sender') or email.get('from') or '').strip()
+    address = parseaddr(raw_sender)[1].strip().casefold()
+    if not address:
+        return False
+    configured = {
+        'digest@dailynest.io', 'briefing@dailynest.io', 'save@dailynest.io',
+    }
+    for value in (os.environ.get('FROM_EMAIL'),
+                  os.environ.get('FORWARD_IN_ADDRESS')):
+        configured_address = parseaddr(str(value or ''))[1].strip().casefold()
+        if configured_address:
+            configured.add(configured_address)
+    return address in configured
 
 # Conservation is a net for homework, not a dump of the junk tables.
 # Open TO-DOS with a deadline in the next 14 days (or no deadline —
@@ -464,43 +491,11 @@ SCHOOL_GMAIL_QUERY = (
 )
 
 # --------------------------------------------------------------------------
-# Cutover gates (default OFF; read at call time)
+# Runtime helpers
 # --------------------------------------------------------------------------
 
 def _truthy(val):
     return (str(val or '').strip().lower() in ('1', 'true', 'yes', 'on'))
-
-
-def oneshot_digest_enabled():
-    """Master switch for the LIVE 2.0 engine (replaces the pipeline).
-    Default OFF. Sunset: retire when 2.0 is the only path for the fleet."""
-    return _truthy(os.environ.get('ONESHOT_DIGEST_ENABLED'))
-
-
-def oneshot_fleet_enabled():
-    """Everyone except parked families uses 2.0. Default OFF. Read at
-    call time. Chained to ONESHOT_DIGEST_ENABLED. Sunset: delete when
-    2.0 is the only path."""
-    return _truthy(os.environ.get('ONESHOT_FLEET_ENABLED'))
-
-
-def oneshot_new_signups_enabled():
-    """Never-sent accounts dual-render 1.0 vs 2.0 on first digest.
-    Kill switch (unset = ON). See oneshot_cutover.oneshot_new_signups_enabled."""
-    try:
-        import oneshot_cutover
-        return oneshot_cutover.oneshot_new_signups_enabled()
-    except Exception:
-        raw = (os.environ.get('ONESHOT_NEW_SIGNUPS_ENABLED') or '').strip().lower()
-        return raw not in ('0', 'false', 'no', 'off')
-
-
-def oneshot_shadow_enabled():
-    """Master switch for 2.0 shadow copies to the founder. Independent of
-    the live engine so friendlies can stay on the old pipeline. Default OFF.
-    Sunset: delete after friendlies cut over (or keep as a never-shadow kill
-    switch)."""
-    return _truthy(os.environ.get('ONESHOT_SHADOW_ENABLED'))
 
 
 def adaptive_coming_up_enabled():
@@ -659,13 +654,90 @@ def _model_rejects_temperature(model):
     )
 
 
+# WRITER PROMPT CACHE PREFIX (AI-cost plan Step D, 2026-09-15). Default
+# OFF. The writer prompt used to be ONE user message with today's date,
+# the parent, the kids and the calendar strip at the top, then ~4,000
+# tokens of fixed rulebook and schema, then the emails. xAI caches a
+# request prefix only at message granularity (messages at the start of
+# the array that match a previous request exactly), so with the family's
+# name in the first line the rulebook was re-paid in full on every call.
+# ON: the rulebook becomes the `system` message with no per-family or
+# per-day value inside it, and everything that changes (date, parent,
+# kids, calendar strip, per-window email lists, Remember block, emails)
+# rides in the user message. The same rulebook is then byte-identical
+# across every chunk, retry, look-back and family that shares the same
+# feature flags, and the x-grok-conv-id header is a hash of that rulebook
+# so those requests land on the same server (xAI caches per server).
+# OFF = the old single message, byte-identical. Rollback = unset.
+# SUNSET: make unconditional and delete the flag after two clean fleet
+# weeks with cache hits in the logs and letters graded equal off delivered
+# Resend HTML. `WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS` may only narrow.
+PROMPT_SPLIT_MARKER = '\n\x1e<<DAILYNEST-BRIEFING-SPLIT>>\x1e\n'
+
+
+def prompt_cache_prefix_enabled():
+    raw = (os.environ.get('WRITER_PROMPT_CACHE_PREFIX') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+def prompt_cache_prefix_enabled_for(email):
+    """Flag on, and (when the narrowing list is set) this family is on it."""
+    if not prompt_cache_prefix_enabled():
+        return False
+    raw = (os.environ.get('WRITER_PROMPT_CACHE_PREFIX_ACCOUNTS') or '').strip()
+    if not raw:
+        return True
+    wanted = {e.strip().lower() for e in raw.split(',') if e.strip()}
+    return (email or '').strip().lower() in wanted
+
+
+def split_cached_prompt(prompt):
+    """(stable_prefix, dynamic_body) for a marked prompt; (None, prompt)
+    for a plain one. A marker that is not exactly once is treated as
+    plain, so a stray marker can never drop half the prompt."""
+    if not isinstance(prompt, str) or prompt.count(PROMPT_SPLIT_MARKER) != 1:
+        return None, prompt
+    stable, dynamic = prompt.split(PROMPT_SPLIT_MARKER, 1)
+    if not stable.strip() or not dynamic.strip():
+        return None, prompt.replace(PROMPT_SPLIT_MARKER, '\n')
+    return stable, dynamic
+
+
+def prompt_cache_key(stable):
+    """Routing key for x-grok-conv-id: every request carrying this exact
+    rulebook asks the same server, which is where its cache lives."""
+    import hashlib
+    return 'dn-writer-' + hashlib.sha256(
+        (stable or '').encode('utf-8')).hexdigest()[:32]
+
+
 def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
-    """messages.create kwargs. Omit temperature on models that 400 on it."""
+    """messages.create kwargs. Omit temperature on models that 400 on it.
+
+    A prompt carrying PROMPT_SPLIT_MARKER (build_oneshot_prompt with the
+    cache-prefix flag on) is sent as system=rulebook + one user message.
+    xAI's Anthropic-shaped door takes `system` as a plain string and does
+    not accept cache_control; Anthropic proper needs the explicit
+    ephemeral breakpoint to cache anything, so it gets the block form.
+    """
+    stable, body = split_cached_prompt(prompt)
     kw = {
         'model': model,
         'max_tokens': max_tokens,
-        'messages': [{'role': 'user', 'content': prompt}],
+        'messages': [{'role': 'user', 'content': body}],
     }
+    if stable is not None:
+        try:
+            from llm_client import writer_vendor
+            vendor = writer_vendor()
+        except Exception:
+            vendor = 'anthropic'
+        if vendor == 'xai':
+            kw['system'] = stable
+            kw['extra_headers'] = {'x-grok-conv-id': prompt_cache_key(stable)}
+        else:
+            kw['system'] = [{'type': 'text', 'text': stable,
+                             'cache_control': {'type': 'ephemeral'}}]
     if not _model_rejects_temperature(model):
         kw['temperature'] = 0
     elif max_tokens == MAX_OUTPUT_TOKENS:
@@ -677,17 +749,94 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
     return kw
 
 
+def _http_status_from_err(err):
+    """Best-effort HTTP status code off an SDK exception."""
+    for attr in ('status_code', 'status'):
+        val = getattr(err, attr, None)
+        if isinstance(val, int):
+            return val
+    match = re.search(r'Error code:\s*(\d{3})', str(err or ''))
+    return int(match.group(1)) if match else None
+
+
+def _cloudflare_origin_blip(err):
+    """Cloudflare's own 520-524 for the origin (api.x.ai), not the model
+    itself being unwell. Grok writer runs max_retries=0 on purpose (an
+    oversized-request timeout retry burned 15 minutes 2026-08-21), so this
+    class needs its own one-shot retry or it never gets one."""
+    if _http_status_from_err(err) in (520, 521, 522, 523, 524):
+        return True
+    text = str(err or '').lower()
+    return 'cloudflare' in text and 'retryable' in text and 'true' in text
+
+
+def _retry_after_seconds(err, default=60):
+    match = re.search(r'retry_after\D*(\d+)', str(err or ''))
+    if not match:
+        return default
+    seconds = int(match.group(1))
+    return max(15, min(90, seconds))
+
+
 def _messages_create(client, **kw):
     """Call messages.create. If this SDK build does not take
-    temperature, drop it and retry. 1am ET 2026-08-21 died on that."""
+    temperature, drop it and retry. 1am ET 2026-08-21 died on that.
+    Cloudflare 520-524 on api.x.ai is a one-shot wait-and-retry (the
+    writer runs max_retries=0 so the SDK will not).
+
+    Times the call (claude_usage.begin_call()) so a successful response's
+    duration reaches claude_calls via the caller's own _log_oneshot_call
+    -> claude_usage.log. Every attempt that RAISES here is recorded too
+    (outcome timeout/rate_limited/error, zero tokens, cost unknown --
+    never zero) under caller 'oneshot_digest.call_failed', because a
+    failed 2.0 model call used to be invisible to spend telemetry. The
+    Cloudflare blip's first attempt is a real failed call and is logged
+    before the retry; the retry gets its own timer and, if it fails, its
+    own row. Imported lazily, matching every other llm_client use in this
+    module."""
+    def _begin():
+        try:
+            import claude_usage
+            claude_usage.begin_call()
+        except Exception:
+            pass
+
+    def _record_failure(e):
+        try:
+            import claude_usage
+            claude_usage.log_failure(
+                e, caller='oneshot_digest.call_failed', model=kw.get('model'))
+        except Exception:
+            pass
+
+    def _create_once(kwargs):
+        try:
+            return client.messages.create(**kwargs)
+        except TypeError as e:
+            if 'temperature' in str(e) and 'temperature' in kwargs:
+                kwargs = dict(kwargs)
+                kwargs.pop('temperature', None)
+                print('[oneshot] SDK rejected temperature; retrying without it')
+                return client.messages.create(**kwargs)
+            raise
+
+    _begin()
     try:
-        return client.messages.create(**kw)
-    except TypeError as e:
-        if 'temperature' in str(e) and 'temperature' in kw:
-            kw = dict(kw)
-            kw.pop('temperature', None)
-            print('[oneshot] SDK rejected temperature; retrying without it')
-            return client.messages.create(**kw)
+        return _create_once(kw)
+    except Exception as e:
+        # Recorded whether the failure was the first attempt, the
+        # no-temperature retry, or a non-temperature TypeError.
+        _record_failure(e)
+        if _cloudflare_origin_blip(e):
+            wait = _retry_after_seconds(e)
+            print(f'[oneshot] Grok Cloudflare blip; waiting {wait}s then retrying once')
+            time.sleep(wait)
+            _begin()
+            try:
+                return _create_once(kw)
+            except Exception as e2:
+                _record_failure(e2)
+                raise
         raise
 
 
@@ -1137,46 +1286,10 @@ def deep_review_model(fallback=None):
     return raw
 
 
-def user_on_live_path(email, user=None, db=None, strict=False):
-    """True when this account's morning send is the 2.0 engine.
-
-    Master off → False. A parked family (`oneshot_blocked_at`) stays on
-    1.0 even if they are on the allowlist or the fleet switch is on.
-    Otherwise: allowlist, then a promote write, then fleet. New signups
-    dual-render on first digest and promote from there — they are not
-    live just because they have never been sent a letter.
-    """
-    if not oneshot_digest_enabled():
-        return False
-    try:
-        import oneshot_cutover
-        return bool(oneshot_cutover.cutover_live_for(
-            email, user=user, db=db))
-    except Exception as e:
-        if strict:
-            raise RuntimeError('2.0 live-path eligibility is unreadable') from e
-        print(f'[oneshot] cutover live-path fell back to allowlist: {e}')
-        addr = _norm_email(email)
-        return addr in _narrow_allowlist(
-            LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS')
-
-
 def in_shadow_allowlist(email):
-    """Hard allowlist (env may only narrow). Flag-independent so an admin
-    run can fire a copy without waiting on ONESHOT_SHADOW_ENABLED."""
+    """Hard allowlist for manual founder-only previews; env may only narrow."""
     addr = _norm_email(email)
     return addr in _narrow_allowlist(SHADOW_ALLOWLIST, 'ONESHOT_SHADOW_ACCOUNTS')
-
-
-def user_on_shadow_path(email):
-    """True when we generate a 2.0 copy of THIS account for the founder.
-    Live-path accounts are excluded (they already ARE 2.0)."""
-    if not oneshot_shadow_enabled():
-        return False
-    addr = _norm_email(email)
-    if user_on_live_path(addr):
-        return False
-    return in_shadow_allowlist(addr)
 
 
 def shadow_recipient():
@@ -1194,15 +1307,17 @@ def preference_sentences_for(email):
 def _strip_quoted_tail(body: str) -> str:
     """Cut quoted reply history so only the message's new content rides in.
 
-    Prefers the battle-tested ClaudeParser._strip_quoted_reply (same marker
-    definitions the pipeline uses); falls back to a simple local heuristic if
-    that import is unavailable. Fail-open: returns the input on any error.
+    Prefers the battle-tested _strip_quoted_reply (same marker definitions
+    the 1.0 pipeline uses, extracted to a small standalone module so 2.0
+    doesn't have to import the 12,000+-line claude_parser.py to reach it);
+    falls back to a simple local heuristic if that import is unavailable.
+    Fail-open: returns the input on any error.
     """
     if not body:
         return body or ''
     try:
-        from claude_parser import ClaudeParser
-        return ClaudeParser._strip_quoted_reply(body)
+        from oneshot_shared_utils import _strip_quoted_reply
+        return _strip_quoted_reply(body)
     except Exception:
         pass
     try:
@@ -1463,7 +1578,8 @@ def _required_one_brain_prompt_replace(prompt, old, new, label):
 def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          remember_block='', extra_rules=None,
                          variant_override=None,
-                         one_brain_override=None) -> str:
+                         one_brain_override=None,
+                         cache_prefix_override=None) -> str:
     """The whole experiment in one string: a short, human-sized brief.
 
     Rule block deliberately stays under ~60 lines — if this can't match the
@@ -1548,16 +1664,31 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     ]
     source_rule = ''
     evidence_rule = ''
+    # Per-window schema fields and the two rules that name email numbers.
+    # `window_schema` is what the OFF prompt has always emitted (only when
+    # this window has such emails); `window_schema_split` / the *_split
+    # rules are the cache-prefix layout, where the rulebook may not carry a
+    # window's numbers, so the fields are always declared and the numbers
+    # ride in the briefing message under PRIMARY EMAILS / PUBLISHED SOURCE
+    # FACT EMAILS (empty list = nothing to account for).
+    window_schema = ''
+    window_schema_split = ''
+    evidence_rule_split = ''
+    source_rule_split = ''
+    briefing_email_lists = ''
     if one_brain and decision_mail_nums:
-        schema_extra += ''',
+        window_schema += ''',
   "ignored_email_nums": [int]'''
         evidence_rule = f'''\n13. Every EMAIL above must receive your explicit decision. For primary EMAIL
     {decision_mail_nums}, either use it as the source of every real kid row it
     contains, or put its number in ignored_email_nums only when it has no
     current or upcoming kid consequence. Never let an email disappear merely
     because the letter already has enough rows.\n'''
+        briefing_email_lists += (
+            f'PRIMARY EMAILS needing your explicit decision (rule 13): '
+            f'{decision_mail_nums}\n')
     if one_brain and direct_source_nums:
-        schema_extra += ''',
+        window_schema += ''',
   "ignored_source_email_nums": [int]'''
         source_rule = f'''\n14. Every PUBLISHED SOURCE FACT is direct evidence, not an inbox summary.
     Account for every one of EMAIL {direct_source_nums}: either use it as the
@@ -1568,6 +1699,31 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     days, picture days and retakes, first and last days, closures,
     conferences, performances, deadlines, forms, payments, changes, gear,
     and supplies stay. Never omit a source fact silently.\n'''
+        briefing_email_lists += (
+            f'PUBLISHED SOURCE FACT EMAILS to account for (rule 14): '
+            f'{direct_source_nums}\n')
+    if one_brain:
+        window_schema_split = ''',
+  "ignored_email_nums": [int],
+  "ignored_source_email_nums": [int]'''
+        evidence_rule_split = '''\n13. Every EMAIL must receive your explicit decision. For each primary EMAIL
+    number listed under PRIMARY EMAILS in THIS BRIEFING, either use it as the
+    source of every real kid row it contains, or put its number in
+    ignored_email_nums only when it has no current or upcoming kid
+    consequence. Never let an email disappear merely because the letter
+    already has enough rows. If THIS BRIEFING lists no PRIMARY EMAILS,
+    ignored_email_nums is [].\n'''
+        source_rule_split = '''\n14. Every PUBLISHED SOURCE FACT is direct evidence, not an inbox summary.
+    Account for every EMAIL number listed under PUBLISHED SOURCE FACT EMAILS
+    in THIS BRIEFING: either use it as the source of a real row, or put its
+    email number in ignored_source_email_nums. This is your editorial
+    decision; no later checker may make it. Ignore only items with no
+    consequence for these kids, such as prospective-family tours or adult
+    district meetings. Field days, picture days and retakes, first and last
+    days, closures, conferences, performances, deadlines, forms, payments,
+    changes, gear, and supplies stay. Never omit a source fact silently. If
+    THIS BRIEFING lists none, ignored_source_email_nums is [].\n'''
+    schema_rest = ''
     from briefing_upgrades import enabled_for_email as _briefing_upgrades_for
     briefing_upgrades = _briefing_upgrades_for(email)
     from digest_controls_config import enabled as _digest_controls_v2
@@ -1582,13 +1738,26 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         '"source_email_nums": [int]')
     series_fields = ''
     sunday_planning_fields = ''
+    day_highlight_fields = ''
     sunday_planning_on = False
+    day_highlights_on = False
     if one_brain:
         try:
             from sunday_planning import writer_enabled_for
             sunday_planning_on = writer_enabled_for(email, today_iso)
         except Exception:
             sunday_planning_on = False
+        try:
+            from day_highlights import writer_enabled_for
+            day_highlights_on = writer_enabled_for(email, today_iso)
+        except Exception:
+            day_highlights_on = False
+    if day_highlights_on:
+        day_highlight_fields = (
+            ', "day_highlight": {"category": '
+            '"one_time_event|temporary_change|deadline", "as_of": '
+            '"YYYY-MM-DD", "confidence": "high", '
+            '"evidence_quote": "exact source words"} or null')
     if sunday_planning_on:
         sunday_planning_fields = (
             ', "sunday_planning": {"category": '
@@ -1596,7 +1765,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             'planning note", "needed_by": "YYYY-MM-DD", "as_of": '
             '"YYYY-MM-DD", "confidence": "high", '
             '"evidence_quote": "exact source words"} or null')
-        schema_extra += ''',
+        schema_rest += ''',
   "already_handled": [
     {"status": "confirmed|pending|waitlist|declined|canceled|revoked",
       "confidence": "high for confirmed; high|medium|low for a negative status",
@@ -1611,7 +1780,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          '"series_key_evidence": "exact source words or empty"' +
                          (', "schedule_field_evidence": {"start_time": "exact source words", "end_time": "exact source words"}'
                           if schedule_changes else ''))
-        schema_extra += ''',
+        schema_rest += ''',
   "state_updates": [
     {"kind": "event|action", "item_id": "exact ID from SHARED STATE",
       "status": "canceled|active for event, completed for action, or empty",
@@ -1636,7 +1805,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             ', "item_id": "exact SHARED STATE event ID or empty"'
             if not controls_v2 else '') +
             ', "schedule_field_evidence": {"start_time": "exact source words", "end_time": "exact source words"}')
-        schema_extra += ''',
+        schema_rest += ''',
   "state_updates": [
     {"kind": "event", "item_id": "exact SHARED STATE event ID",
       "confirmed": true,
@@ -1681,18 +1850,18 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         '"time": "exact words OR {source_ref, quote} companion evidence"}'
         if one_brain and controls_v2 else '')
     if one_brain and controls_v2:
-        schema_extra += ''',
+        schema_rest += ''',
   "source_groups": [
     {"source_ref": "exact SOURCE ref",
      "events": [{"title": str, "date": "YYYY-MM-DD or null", "time": str,
        "child": str, "location": str, "description": str,
        "source_evidence": {"identity": "exact identifying source words",
          "date": "exact words or companion {source_ref, quote}",
-         "time": "exact words or companion {source_ref, quote}"}}],
+         "time": "exact words or companion {source_ref, quote}"}{day_highlight_fields}}],
      "action_items": [{"task": str, "deadline": "YYYY-MM-DD or null",
        "child": str, "urgency": "low|medium|high", "description": str,
        "source_evidence": {"identity": "exact identifying source words",
-         "date": "exact words or companion {source_ref, quote}", "time": ""}}]}
+         "date": "exact words or companion {source_ref, quote}", "time": ""}{day_highlight_fields}}]}
   ]'''
     source_identity_rule = (
         ' For a MEMORY row, copy its SOURCE item_id, source_email_id, '
@@ -1713,6 +1882,8 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         'remains the row origin. For MEMORY set source_kind=memory and '
         'leave source_ref/source_evidence empty. Never label inbox evidence as '
         'text.' if one_brain and controls_v2 else '')
+    schema_rest = schema_rest.replace('{day_highlight_fields}',
+                                      day_highlight_fields)
 
     try:
         from classroom_opening import enabled as _classroom_opening_enabled
@@ -1728,7 +1899,10 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     classroom_rule = '''\n0. CLASSROOM OPENING: classroom_openings are optional. Emit one only for
    class life: a concrete classroom experience, something the children
    concretely learned, made, read, practiced, or reached as a social
-   milestone, written in concrete teacher-voice. Preserve specific teacher
+   milestone, written in concrete teacher-voice. At most ONE
+   classroom_openings entry per child: when several classroom emails qualify
+   for the same child, write it from the most recent (usually the end-of-week
+   recap). Preserve specific teacher
    language such as “we,” “our,” and “our mathematicians”. Do not flatten
    vivid source language into generic school prose. Do not present a
    paraphrase as a verbatim teacher quote. Skip housekeeping. Omit a thin
@@ -1768,11 +1942,17 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    classroom update is legitimate even with no event or ask. A request to
    send, bring, or upload photos remains a normal action.\n''' if _classroom_on else ''
 
-    out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
-{today_line} You work for {parent_first}. Kids on file:
-{kids_block}
-{calendar_block}
-Read every email below and produce the daily briefing a capable human \
+    head = (
+        "You are a sharp family chief-of-staff reviewing this parent's inbox. "
+        f"{today_line} You work for {parent_first}. Kids on file:\n"
+        f"{kids_block}\n{calendar_block}\n")
+
+    def _core(child_values_text, past_text, evidence_rule_text,
+              source_rule_text, schema_extra_text):
+        """The rulebook. OFF fills the family's names and today's date in;
+        the cache-prefix layout points at THIS BRIEFING instead so the
+        text is the same for every family, chunk and morning."""
+        return f"""Read every email below and produce the daily briefing a capable human \
 assistant would hand this parent: what is coming up for the kids, and what \
 the parent needs to do. Every registered kid belongs, including a baby \
 whose inbox was quiet today. The summary must describe what is actually \
@@ -1785,13 +1965,13 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''"{event_schedule_fields},
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}, "source_quote": str{series_fields}}}
+      "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields}, "source_quote": str{series_fields}}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
-      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields},
-      "source_quote": str, "description": "one short context bullet or empty"{series_fields}{sunday_planning_fields}}}
-  ]{classroom_schema}{schema_extra}
+      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields},
+      "source_quote": str, "description": "one short context bullet or empty", "related_event_title": "exact event title or ''", "related_event_date": "YYYY-MM-DD or null"{series_fields}{sunday_planning_fields}}}
+  ]{classroom_schema}{schema_extra_text}
 }}
 
 Rules:{classroom_rule}
@@ -1801,7 +1981,7 @@ Rules:{classroom_rule}
    form, pay, schedule, watch-for). Skip "if interested", optional,
    donate, photos. Keep "if you have not already" registration when
    that email names a registered kid. RSVP with no due date uses the
-   matching event's date. Never nest a to-do under an event. Dated
+   matching event's date. One game/match is one event; keep updates there. An event task (RSVP, payment, form, bring) stays an action_items row: set exact related_event_title and related_event_date, keep its deadline even earlier, and leave both blank without explicit support. Dated
    events: today, tomorrow, the next few weeks, and enrolled programs
    already on the
    calendar. A signup that opens in six weeks with nothing to do today
@@ -1825,7 +2005,7 @@ Rules:{classroom_rule}
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
    Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).{cal_rule}
-3. "child" must be one of the registered names ({child_values}),
+3. "child" must be one of the registered names ({child_values_text}),
    'Family' (whole household only), or 'Unknown'. Name a kid only when
    the email names them, or a stated grade or age fits exactly one
    registered kid. If unsure: Unknown — never Family. blank beats the wrong name.
@@ -1869,7 +2049,7 @@ Rules:{classroom_rule}
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.
-8. Past events (before {today_iso}) only matter if there is still something
+8. Past events (before {past_text}) only matter if there is still something
    to do; otherwise leave them out. A stored camp-handbook row is not
    "coming up" just because it still has a date. A summer-camp signup
    read in August is out of season — but an enrolled camp's end date, a
@@ -1884,11 +2064,37 @@ its body -- it proves the link; never paraphrase.
     was stored.
 12. Put a place in location. An org goes on a title only when it RUNS it;
     a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
-{evidence_rule}{source_rule}
+{evidence_rule_text}{source_rule_text}
 {extra_rules}
-{remember_block}EMAILS ({len(email_blocks)} total, most recent window):
+"""
 
-{emails_block}"""
+    tail = (f"{remember_block}EMAILS ({len(email_blocks)} total, most recent "
+            f"window):\n\n{emails_block}")
+
+    split_prefix = (prompt_cache_prefix_enabled_for(email)
+                    if cache_prefix_override is None
+                    else bool(cache_prefix_override))
+    if split_prefix:
+        # Stable rulebook: no name, no date, no email number. Everything
+        # per-family / per-day / per-window moves into `briefing`.
+        out = ("You are a sharp family chief-of-staff reviewing a parent's "
+               "inbox. The parent, the kids, today's date, the calendar strip "
+               "and the emails are in the briefing message that follows these "
+               "instructions.\n"
+               + _core('the registered names listed under "Kids on file" '
+                       'in THIS BRIEFING',
+                       "today's date in THIS BRIEFING",
+                       evidence_rule_split, source_rule_split,
+                       schema_extra + window_schema_split + schema_rest))
+        briefing = ("THIS BRIEFING\n"
+                    f"{today_line} You work for {parent_first}. Kids on file:\n"
+                    f"{kids_block}\n{calendar_block}\n"
+                    + briefing_email_lists + tail)
+    else:
+        out = head + _core(child_values, today_iso, evidence_rule,
+                           source_rule,
+                           schema_extra + window_schema + schema_rest) + tail
+        briefing = None
 
     if one_brain:
         # The writer is the editorial authority. The layer is presentation,
@@ -1961,6 +2167,29 @@ its body -- it proves the link; never paraphrase.
             'stays.',
             'cross-day continuity')
 
+        if day_highlights_on:
+            out += '''
+
+TODAY AT A GLANCE: Optionally attach day_highlight metadata to an existing
+event or action that is dated exactly today. This is metadata only: never
+write a new title, summary, instruction, or parent advice. Set as_of to
+today's date and confidence=high. evidence_quote must copy exact source words
+that prove the exceptional context and the right fact. Use one_time_event for
+a dated special or one-off event, including an optional gathering when the
+source says so; temporary_change for a source-explicit change to today's normal
+schedule; deadline for something explicitly due today. Never use this for a
+daily routine, ordinary recurring school or enrolled-class baseline, sunscreen,
+folder, water, shoes, ordinary pickup instructions, or any fact supported only
+by the date. Do not infer attendance, childcare, urgency, or a special status.
+one_time_event means a distinct gathering, appointment, or special activity;
+it never means a dated school-session baseline or transition schedule. A
+phase-in timetable, early dismissal, or temporary school hours is always
+temporary_change, even when it occurs only once. Use the source's meaning,
+never title keywords.
+Omit it unless the source itself proves the exceptional context. At most three
+rows total. When several qualify, prefer one_time_event before
+temporary_change before deadline.\n'''
+
         if sunday_planning_on:
             out = _required_one_brain_prompt_replace(
                 out,
@@ -2024,6 +2253,11 @@ success cannot survive.'''
                 variant_override=variant_override)
         except Exception as _variant_err:
             print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
+    if briefing is not None:
+        # One string still, so every caller that stores, hashes or bench-
+        # prints the prompt keeps working; _oneshot_create_kwargs splits it
+        # into system + user at the marker.
+        return out + PROMPT_SPLIT_MARKER + briefing
     return out
 
 
@@ -2031,21 +2265,178 @@ success cannot survive.'''
 # JSON extraction (same approach as digest_spotcheck._extract_json)
 # --------------------------------------------------------------------------
 
-def _extract_json(text):
-    """Pull the JSON object out of a model reply, tolerating ```json fences
-    and leading/trailing prose. Raises on no parseable object. Mirrors
-    digest_spotcheck._extract_json (kept local so this module imports light)."""
+def _strip_json_fences(text):
+    """Drop a ```json ... ``` wrapper if the reply has one."""
     t = (text or '').strip()
     if t.startswith('```'):
         t = re.sub(r'^```[a-zA-Z]*\n?', '', t)
         t = re.sub(r'\n?```$', '', t).strip()
+    return t
+
+
+def _insert_missing_comma(text, pos):
+    """`err.pos` on 'Expecting \',\' delimiter' points at the NEXT token,
+    not where the comma belongs (Meg Murphy, 2026-09-18: a pretty-printed
+    events array with `}\\n    {` between two rows failed exactly there —
+    inserting AT pos with no backtrack gives the still-invalid
+    `}\\n    ,{`; backing up over whitespace gives `},\\n    {`).
+    Insert right after the last real character. No-op if there isn't a
+    finished JSON value to attach the comma to, so the caller can stop."""
+    if pos is None or pos < 0:
+        return text
+    i = min(int(pos), len(text))
+    while i > 0 and text[i - 1] in ' \t\r\n':
+        i -= 1
+    if i <= 0:
+        return text
+    prev = text[i - 1]
+    # A comma belongs after a finished value: string, object, array,
+    # number, true/false, null. Never after `{`, `[`, `,`, or `:`.
+    if prev not in '}"le' and not prev.isdigit():
+        return text
+    return text[:i] + ',' + text[i:]
+
+
+def _drop_incomplete_tail_property(result):
+    """The tail is either a complete value, a bare `"key"` with no colon
+    yet, or `"key":` with no value at all. Only the last two are ours to
+    drop — never invent the missing value. Leaves a complete value
+    (including a string we just re-closed) untouched."""
+    stripped = result.rstrip()
+    # "key":  (colon written, value never arrived)
+    m = re.search(r'"(?:[^"\\]|\\.)*"\s*:\s*$', stripped)
+    if m:
+        head = stripped[:m.start()].rstrip()
+        if head.endswith(','):
+            head = head[:-1].rstrip()
+        return head
+    # bare "key" with no colon after it at all (cut before the colon)
+    m = re.search(r'(?:^|[{,])\s*("(?:[^"\\]|\\.)*")\s*$', stripped)
+    if m:
+        head = stripped[:m.start(1)].rstrip()
+        if head.endswith(','):
+            head = head[:-1].rstrip()
+        return head
+    return stripped
+
+
+def _close_truncated_json(text):
+    """Best-effort close of a reply cut off mid-token (max_tokens). Closes
+    a dangling string, strips a trailing comma, drops an incomplete
+    trailing property, then closes every open bracket/brace in order.
+    Returns None when the text is already balanced (nothing to close) —
+    a truncated last row is fine to end up short; no letter is not."""
+    stack = []
+    in_string = False
+    escape = False
+    for ch in text:
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch in '{[':
+                stack.append(ch)
+            elif ch in '}]':
+                if stack:
+                    stack.pop()
+    if not stack and not in_string:
+        return None
+
+    result = text
+    if in_string:
+        if escape:
+            result = result[:-1]  # dangling backslash right before EOF
+        result += '"'
+
+    result = result.rstrip()
+    if result.endswith(','):
+        result = result[:-1].rstrip()
+
+    if stack and stack[-1] == '{':
+        result = _drop_incomplete_tail_property(result)
+
+    while stack:
+        opener = stack.pop()
+        result += '}' if opener == '{' else ']'
+    return result
+
+
+def _salvage_json(text):
+    """Repair a near-miss writer reply instead of fail-closing the whole
+    build. Two classes, in order: (A) a missing comma between pretty-
+    printed rows — reapplied up to 8 times, a long letter can miss
+    several; (B) a reply cut off mid-token at max_tokens. Never invents
+    row content, only closes/drops what the model already started.
+    Raises the underlying JSONDecodeError when nothing parses."""
+    candidate = text
+    last_err = None
+    fixed_comma = False
+    for _ in range(8):
+        try:
+            data = json.loads(candidate)
+            if fixed_comma:
+                print('[oneshot] salvaged writer JSON (comma)')
+            return data
+        except json.JSONDecodeError as err:
+            last_err = err
+            if "Expecting ',' delimiter" not in err.msg:
+                break
+            patched = _insert_missing_comma(candidate, err.pos)
+            if patched == candidate:
+                break
+            candidate = patched
+            fixed_comma = True
+
+    closed = _close_truncated_json(candidate)
+    if closed is not None:
+        try:
+            data = json.loads(closed)
+            print('[oneshot] salvaged writer JSON (truncated)')
+            return data
+        except json.JSONDecodeError as err:
+            last_err = err
+
+    raise last_err
+
+
+def _extract_json(text):
+    """Pull the JSON object out of a model reply, tolerating ```json fences,
+    leading/trailing prose, a missing comma between pretty-printed rows,
+    and a reply cut off mid-token (max_tokens). Raises on no parseable
+    object — never returns None. Mirrors digest_spotcheck._extract_json
+    (kept local so this module imports light)."""
+    t = _strip_json_fences(text)
     try:
         return json.loads(t)
-    except Exception:
+    except Exception as err:
+        try:
+            return _salvage_json(t)
+        except Exception:
+            pass
         m = re.search(r'\{.*\}', t, re.DOTALL)
-        if not m:
-            raise
-        return json.loads(m.group(0))
+        if m:
+            slice_ = m.group(0)
+            try:
+                return json.loads(slice_)
+            except Exception:
+                try:
+                    return _salvage_json(slice_)
+                except Exception:
+                    pass
+        else:
+            first_brace = t.find('{')
+            if first_brace != -1:
+                try:
+                    return _salvage_json(t[first_brace:])
+                except Exception:
+                    pass
+        raise err
 
 
 def _json_nudge_retry_enabled():
@@ -2066,7 +2457,10 @@ _JSON_NUDGE_INSTRUCTION = (
 
 
 def _extract_json_or_nudge(client, model, prompt, resp, user_id, caller):
-    """Parse the model reply; on non-JSON prose, re-ask ONCE with a nudge.
+    """Parse the model reply; on TRUE prose with no JSON object anywhere,
+    re-ask ONCE with a nudge. Malformed-but-almost-JSON is not prose — it
+    goes back to the caller so `_brief_gathered`'s existing chunk split
+    can retry a smaller window, without spending a nudge call on it.
 
     Grok sometimes answers a briefing window with a one-sentence refusal
     (~25 output tokens, no JSON anywhere — Allison R, 2026-08-24: nine
@@ -2081,6 +2475,12 @@ def _extract_json_or_nudge(client, model, prompt, resp, user_id, caller):
     try:
         return _extract_json(text), resp
     except Exception:
+        # Meg Sawyer, 2026-09-18: a reply starting `{ "summary": ...`
+        # that _extract_json's salvage still couldn't parse is almost-
+        # JSON, not prose. Nudging it wastes a full writer retry on a
+        # reply that was never going to become "no, here's the object."
+        if '{' in _strip_json_fences(text):
+            raise
         if not _json_nudge_retry_enabled():
             raise
         snippet = ' '.join((text or '').split())[:300]
@@ -3383,6 +3783,13 @@ def _normalize_parsed(data, children, one_brain=False):
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(e.get('layer'))
             try:
+                from day_highlights import normalize_highlight
+                highlight = normalize_highlight(e.get('day_highlight'))
+                if highlight:
+                    row['day_highlight'] = highlight
+            except Exception:
+                pass
+            try:
                 from sunday_planning import normalize_note
                 note = normalize_note(e.get('sunday_planning'))
                 if note:
@@ -3439,6 +3846,26 @@ def _normalize_parsed(data, children, one_brain=False):
         }
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(a.get('layer'))
+            # Relationship fields are display claims only.  A model never
+            # supplies a trusted event id; the renderer can later match this
+            # exact title/date to one visible event or leave the task alone.
+            related_title = str(a.get('related_event_title') or '').strip()
+            raw_related_date = str(a.get('related_event_date') or '').strip()
+            related_date = _normalize_date(raw_related_date)
+            # Preserve a malformed explicit date as a claim rather than
+            # silently loosening it into title-only matching.  The display
+            # matcher rejects that claim and leaves the task standalone.
+            if related_title:
+                row['related_event_title'] = related_title
+            if raw_related_date:
+                row['related_event_date'] = related_date or raw_related_date
+            try:
+                from day_highlights import normalize_highlight
+                highlight = normalize_highlight(a.get('day_highlight'))
+                if highlight:
+                    row['day_highlight'] = highlight
+            except Exception:
+                pass
             try:
                 from sunday_planning import normalize_note
                 note = normalize_note(a.get('sunday_planning'))
@@ -3624,51 +4051,219 @@ def _ship_without_proven_links(parsed, error):
     print('[oneshot] source-bind: shipping letter '
           f'without proven links: {error}')
     return parsed
+
+
+_SOURCE_TRANSFER_FIELDS = frozenset({
+    'source_kind', 'source_ref', 'source_evidence', 'source_quote',
+    'source_subject', 'source_email_num', 'source_email_id', 'gmail_id',
+    'source_sender', 'source_mailbox_user_id', '_source_grouped_input',
+    '_source_binding_ref', '_source_archive_token', '_source_field_refs',
+    '_source_quote_proof', '_source_quote_proof_source',
+    '_source_mailbox_proof', '_source_binding_reason',
+    '_source_email_id_claim', '_source_mailbox_user_id_claim',
+})
+
+
+def _editorial_fingerprint(row, kind):
+    """Canonical full non-source row facts for correction-only mapping."""
+    if not isinstance(row, dict):
+        return None
+    facts = {key: value for key, value in row.items()
+             if key not in _SOURCE_TRANSFER_FIELDS}
+    try:
+        return (kind, json.dumps(facts, sort_keys=True,
+                                 separators=(',', ':')))
+    except (TypeError, ValueError):
+        return None
+
+
+def _copy_retry_source_metadata(original, retry):
+    """Copy only a freshly validated email proof onto an original row."""
+    if (not isinstance(original, dict) or not isinstance(retry, dict)
+            or str(original.get('source_kind') or '').casefold() != 'email'
+            or str(retry.get('source_kind') or '').casefold() != 'email'
+            or not retry.get('_source_binding_ref')
+            or retry.get('_source_quote_proof') is not _SOURCE_QUOTE_PROOF):
+        return False
+    for field in _SOURCE_TRANSFER_FIELDS:
+        original.pop(field, None)
+    for field in _SOURCE_TRANSFER_FIELDS:
+        if field in retry:
+            original[field] = retry[field]
+    return True
+
+
+def _transfer_retry_sources(original, retry):
+    """Transfer retry source metadata only under a unique row bijection."""
+    original_rows = {}
+    retry_rows = {}
+    for key in ('events', 'action_items'):
+        original_rows[key] = {}
+        retry_rows[key] = {}
+        for row in original.get(key) or []:
+            fingerprint = _editorial_fingerprint(row, key)
+            if fingerprint is None or fingerprint in original_rows[key]:
+                return False
+            original_rows[key][fingerprint] = row
+        for row in retry.get(key) or []:
+            fingerprint = _editorial_fingerprint(row, key)
+            if fingerprint is None or fingerprint in retry_rows[key]:
+                return False
+            retry_rows[key][fingerprint] = row
+        if set(original_rows[key]) != set(retry_rows[key]):
+            return False
+    transferred = False
+    for key in ('events', 'action_items'):
+        for fingerprint, original_row in original_rows[key].items():
+            transferred |= _copy_retry_source_metadata(
+                original_row, retry_rows[key][fingerprint])
+    return transferred
+
+
 def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 client, model, prompt, resp, caller,
                                 one_brain, remember_block=''):
     """Validate writer citations once, then give one correction opportunity."""
+    if one_brain:
+        try:
+            from day_highlights import (
+                record_bound, record_normalized, record_writer_raw_attempt)
+        except Exception:
+            record_bound = record_normalized = record_writer_raw_attempt = lambda *_args, **_kwargs: None
+        # This is before source-group expansion and row normalization.  The
+        # preview collector retains only a count, never the model JSON.
+        record_writer_raw_attempt(data)
+    else:
+        record_bound = record_normalized = lambda _value: None
+
     from digest_controls_config import enabled as _controls_v2
     if not one_brain or not _controls_v2():
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        record_normalized(parsed)
         return parsed, resp, data
     from oneshot_source_binding import (
         SourceBindingError, bind_parsed_rows, build_registry,
-        expand_source_groups, memory_sources_from_block)
+        bind_parsed_rows_best_effort, expand_source_groups,
+        memory_sources_from_block)
     from copy import deepcopy
-    try:
-        data = expand_source_groups(data)
-    except SourceBindingError as error:
-        # Citation shape errors must not discard the writer's grouped rows.
-        # Flatten readable rows without treating the group as source proof.
-        data = deepcopy(data)
-        groups = data.get('source_groups') or []
-        if isinstance(groups, dict):
-            groups = [groups]
-        if isinstance(groups, list):
-            for key in ('events', 'action_items'):
-                rows = list(data.get(key) or [])
-                for group in groups:
-                    if not isinstance(group, dict):
-                        continue
-                    grouped = group.get(key) or []
-                    if isinstance(grouped, dict):
-                        grouped = [grouped]
-                    if isinstance(grouped, list):
-                        rows.extend(row for row in grouped
-                                    if isinstance(row, dict))
-                data[key] = rows
-        parsed = _normalize_parsed(data, children, one_brain=one_brain)
-        return _ship_without_proven_links(parsed, error), resp, data
-    parsed = _normalize_parsed(data, children, one_brain=one_brain)
-    original_parsed = deepcopy(parsed)
+
     scope = (user or {}).get('email') or (user or {}).get('id') or user_id or ''
     registry = build_registry(emails, scope, mailbox_user_id=user_id)
     memory_sources = memory_sources_from_block(remember_block)
 
-    def _trusted(result):
+    def _stamp_bound_source_proof(result):
+        for row in ((result.get('events') or []) +
+                    (result.get('action_items') or [])):
+            if not isinstance(row, dict) or not row.get('_source_binding_ref'):
+                continue
+            row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
+            row['_source_quote_proof_source'] = (
+                row.get('source_email_id') or '',
+                row.get('source_subject') or '',
+                row.get('source_sender') or '',
+                row.get('source_mailbox_user_id') or '')
+        return result
+
+    def _fallback(parsed_rows, error, correction=False):
+        # Keep independently proven current-email links when one unrelated
+        # citation makes the strict all-row bind fail. MEMORY rows are
+        # deliberately left for exact durable-store restoration below.
+        bind_parsed_rows_best_effort(parsed_rows, registry,
+                                     require_groups=True)
+        _stamp_bound_source_proof(parsed_rows)
+        record_bound(parsed_rows, correction=correction)
+        return _ship_without_proven_links(parsed_rows, error)
+
+    def _salvage_readable_groups(source_data):
+        """Expand valid groups independently, preserving invalid rows raw."""
+        untrusted_binding_fields = (
+            '_source_grouped_input', '_source_binding_ref',
+            '_source_quote_proof', '_source_quote_proof_source',
+            '_source_field_refs',
+        )
+
+        def _untrusted_editorial_row(row):
+            if not isinstance(row, dict):
+                return row
+            clean = deepcopy(row)
+            for field in untrusted_binding_fields:
+                clean.pop(field, None)
+            kind = str(clean.get('source_kind') or '').strip().casefold()
+            known_non_email_kinds = {
+                'memory', 'text', 'sms', 'calendar', 'upload', 'web',
+                'website', 'forward', 'forwarded', 'fwd',
+            }
+            if kind not in known_non_email_kinds:
+                # An invalid or missing group cannot establish an email
+                # source ref. Preserve explicit non-email provenance, which
+                # is handled by its own route and is not email proof.
+                clean.pop('source_ref', None)
+            return clean
+
+        salvaged = deepcopy(source_data)
+        events = [_untrusted_editorial_row(row)
+                  for row in (source_data.get('events') or [])]
+        actions = [_untrusted_editorial_row(row)
+                   for row in (source_data.get('action_items') or [])]
+        groups = source_data.get('source_groups') or []
+        if isinstance(groups, dict):
+            groups = [groups]
+        if not isinstance(groups, list):
+            salvaged['events'] = events
+            salvaged['action_items'] = actions
+            return salvaged
+        for group in groups:
+            try:
+                expanded = expand_source_groups({
+                    'events': [], 'action_items': [],
+                    'source_groups': [group],
+                })
+            except SourceBindingError:
+                if not isinstance(group, dict):
+                    continue
+                for key, target in (('events', events),
+                                    ('action_items', actions)):
+                    rows = group.get(key) or []
+                    if isinstance(rows, dict):
+                        rows = [rows]
+                    if isinstance(rows, list):
+                        target.extend(_untrusted_editorial_row(row)
+                                      for row in rows
+                                      if isinstance(row, dict))
+                continue
+            events.extend(expanded.get('events') or [])
+            actions.extend(expanded.get('action_items') or [])
+        salvaged['events'] = events
+        salvaged['action_items'] = actions
+        return salvaged
+
+    try:
+        data = expand_source_groups(data)
+    except SourceBindingError as error:
+        # Citation shape errors must not discard the writer's grouped rows.
+        # Salvage each structurally valid group independently. Rows from an
+        # invalid group remain readable editorial content, without a source
+        # ref or grouped marker that could be mistaken for proof.
+        data = _salvage_readable_groups(data)
+        parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        record_normalized(parsed)
+        return _fallback(parsed, error), resp, data
+    parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    record_normalized(parsed)
+    original_parsed = deepcopy(parsed)
+
+    def _trusted(result, correction=False, record=True):
         bind_parsed_rows(result, registry, memory_sources=memory_sources,
                          require_groups=True)
+        _resolve_state_updates(result)
+        _stamp_bound_source_proof(result)
+        # This is the source-binding boundary. Highlight validation runs in
+        # the caller after this function returns.
+        if record:
+            record_bound(result, correction=correction)
+        return result
+
+    def _resolve_state_updates(result):
         by_ref = registry.by_ref
         for update in result.get('_state_updates') or []:
             refs = update.pop('source_refs', []) or []
@@ -3686,30 +4281,14 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             update['source_email_ids'] = [gid for _mailbox, gid in identities]
             update['source_mailbox_user_ids'] = [mailbox
                 for mailbox, _gid in identities]
-        for row in ((result.get('events') or []) +
-                    (result.get('action_items') or [])):
-            if not isinstance(row, dict) or not row.get('_source_binding_ref'):
-                continue
-            row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
-            row['_source_quote_proof_source'] = (
-                row.get('source_email_id') or '',
-                row.get('source_subject') or '',
-                row.get('source_sender') or '',
-                row.get('source_mailbox_user_id') or '')
-        return result
     try:
         return _trusted(parsed), resp, data
     except SourceBindingError as error:
-        semantic_before = [
-            (key, {k: v for k, v in row.items()
-                   if not str(k).startswith('_') and k not in (
-                                'source_kind', 'source_ref', 'source_evidence',
-                                'source_subject', 'source_email_num',
-                                'source_email_id', 'gmail_id', 'source_quote',
-                                'source_mailbox_user_id',
-                                )})
+        semantic_before = {
+            key: sorted(filter(None, (_editorial_fingerprint(row, key)
+                                      for row in parsed.get(key) or [])))
             for key in ('events', 'action_items')
-            for row in parsed.get(key) or [] if isinstance(row, dict)]
+        }
         correction = (
             'Your JSON has invalid source citations: %s. Return the COMPLETE '
             'JSON again. Every current email row must cite an exact SOURCE ref '
@@ -3727,7 +4306,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             # A citation-only repair is optional once a valid letter exists.
             bind_error = SourceBindingError(
                 'source correction provider failed: ' + type(retry_error).__name__)
-            return (_ship_without_proven_links(original_parsed, bind_error),
+            return (_fallback(original_parsed, bind_error),
                     resp, data)
         _log_oneshot_call(retry, f'{caller}.source_correction', model, user_id)
         try:
@@ -3736,41 +4315,175 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
             bind_error = SourceBindingError(
                 'source correction returned no JSON object')
             bind_error.__cause__ = retry_error
-            return (_ship_without_proven_links(original_parsed, bind_error),
+            return (_fallback(original_parsed, bind_error),
                     resp, data)
         if not isinstance(retry_data, dict):
-            return (_ship_without_proven_links(
+            return (_fallback(
                         original_parsed,
                         SourceBindingError(
                             'source correction returned no JSON object')),
                     resp, data)
         try:
+            record_writer_raw_attempt(retry_data, correction=True)
             retry_data = expand_source_groups(retry_data)
         except SourceBindingError as expand_error:
-            return (_ship_without_proven_links(original_parsed, expand_error),
+            return (_fallback(original_parsed, expand_error, correction=True),
                     resp, data)
         retry_parsed = _normalize_parsed(retry_data, children, one_brain=one_brain)
-        semantic_after = [
-            (key, {k: v for k, v in row.items()
-                   if not str(k).startswith('_') and k not in (
-                                'source_kind', 'source_ref', 'source_evidence',
-                                'source_subject', 'source_email_num',
-                                'source_email_id', 'gmail_id', 'source_quote',
-                                'source_mailbox_user_id',
-                                )})
+        record_normalized(retry_parsed, correction=True)
+        semantic_after = {
+            key: sorted(filter(None, (_editorial_fingerprint(row, key)
+                                      for row in retry_parsed.get(key) or [])))
             for key in ('events', 'action_items')
-            for row in retry_parsed.get(key) or [] if isinstance(row, dict)]
+        }
         if semantic_after != semantic_before:
-            return (_ship_without_proven_links(
+            try:
+                from day_highlights import record_rejection
+                record_rejection('source_correction_semantic_change')
+            except Exception:
+                pass
+            return (_fallback(
                         original_parsed,
                         SourceBindingError(
-                            'source correction changed or removed editorial rows')),
+                            'source correction changed or removed editorial rows'),
+                        correction=True),
                     resp, data)
         try:
-            return _trusted(retry_parsed), retry, retry_data
+            retry_bound = _trusted(retry_parsed, record=False)
         except SourceBindingError as retry_error:
-            return (_ship_without_proven_links(original_parsed, retry_error),
+            bind_parsed_rows_best_effort(
+                retry_parsed, registry, require_groups=True)
+            _stamp_bound_source_proof(retry_parsed)
+            retry_bound = retry_parsed
+        # Preserve any source proof that was already valid on the original
+        # parse when the retry fixes a different row but invalidates this one.
+        bind_parsed_rows_best_effort(
+            original_parsed, registry, require_groups=True)
+        _stamp_bound_source_proof(original_parsed)
+        try:
+            _resolve_state_updates(original_parsed)
+        except SourceBindingError as state_error:
+            return (_fallback(original_parsed, state_error, correction=True),
                     resp, data)
+        if not _transfer_retry_sources(original_parsed, retry_bound):
+            return (_fallback(
+                        original_parsed,
+                        SourceBindingError(
+                            'source correction changed or removed editorial rows'),
+                        correction=True),
+                    resp, data)
+        # Keep the original normalized editorial rows and state updates. The
+        # correction response contributes only independently validated source
+        # metadata, so a reorder or a model rewrite cannot alter the letter.
+        record_bound(original_parsed, correction=True)
+        return original_parsed, retry, data
+
+
+def _restore_source_binding_proofs(parsed, emails, user_id, account_scope=None):
+    """Re-prove checkpoint citations using this account's fetched sources.
+
+    JSON preserves citation strings but cannot preserve process-local proof or
+    archive handles. Chunk-local references remain valid only when their full
+    account, source and body hash can be reconstructed from the current input.
+    """
+    if not isinstance(parsed, dict):
+        return parsed
+    from copy import deepcopy
+    from oneshot_source_binding import bind_parsed_rows, build_registry
+
+    source_fields = (
+        'gmail_id', 'source_email_id', 'source_subject', 'source_sender',
+        'source_mailbox_user_id', '_source_binding_ref',
+        '_source_archive_token', '_source_field_refs')
+    proof_fields = ('_source_quote_proof', '_source_quote_proof_source',
+                    '_source_mailbox_proof')
+    rows = [(key, row) for key in ('events', 'action_items')
+            for row in parsed.get(key) or [] if isinstance(row, dict)]
+    for _, row in rows:
+        for field in proof_fields:
+            row.pop(field, None)
+    try:
+        scope = str(account_scope or user_id or '')
+        registry = build_registry(emails or [], scope,
+                                  mailbox_user_id=str(user_id or ''))
+    except Exception:
+        registry = None
+
+    # Hash each body once. Retain ambiguous aliases as ambiguous instead of
+    # allowing a duplicate source ID in another mailbox to win by list order.
+    aliases = {}
+
+    def add_alias(ref, entry):
+        identity = (entry.mailbox_user_id, entry.root_gmail_id, entry.kind,
+                    entry.subject, entry.sender, entry.body, entry.parent_ref)
+        aliases.setdefault(ref, {}).setdefault(identity, entry)
+
+    if registry is not None:
+        for entry in registry.entries:
+            add_alias(entry.source_ref, entry)
+            if entry.kind != 'gmail':
+                continue
+            body_hash = hashlib.sha256(entry.body.encode()).hexdigest()
+            for index in range(len(emails or [])):
+                material = '\x1f'.join((scope, entry.root_gmail_id, 'gmail',
+                                        str(index), body_hash))
+                ref = 'osrc_' + hashlib.sha256(material.encode()).hexdigest()[:24]
+                add_alias(ref, entry)
+
+    def resolve(ref):
+        matches = aliases.get(str(ref or ''), {})
+        return next(iter(matches.values())) if len(matches) == 1 else None
+
+    for key, row in rows:
+        if str(row.get('source_kind') or '').strip().casefold() != 'email':
+            continue
+        trial = deepcopy(row)
+        # Failed validation must not leave a serialized binding masquerading
+        # as a proven current-email source in later rendering or persistence.
+        for field in source_fields:
+            row.pop(field, None)
+        row['_source_binding_reason'] = 'checkpoint_source_unverified'
+        if (registry is None or not trial.get('_source_grouped_input')
+                or not trial.get('_source_binding_ref')):
+            continue
+        entry = resolve(trial.get('source_ref'))
+        if (entry is None
+                or entry.root_gmail_id != str(trial.get('source_email_id')
+                                             or trial.get('gmail_id') or '')
+                or entry.mailbox_user_id != str(
+                    trial.get('source_mailbox_user_id') or '')):
+            continue
+        trial['source_ref'] = entry.source_ref
+        evidence = trial.get('source_evidence')
+        if not isinstance(evidence, dict):
+            continue
+        valid = True
+        for field in ('date', 'time'):
+            companion = evidence.get(field)
+            if isinstance(companion, dict):
+                companion_entry = resolve(companion.get('source_ref'))
+                if companion_entry is None:
+                    valid = False
+                    break
+                companion['source_ref'] = companion_entry.source_ref
+        if not valid:
+            continue
+        trial.pop('_source_field_refs', None)
+        try:
+            bind_parsed_rows({key: [trial]}, registry, require_groups=True)
+        except Exception:
+            continue
+        for field in (*source_fields, 'source_ref', 'source_evidence'):
+            if field in trial:
+                row[field] = trial[field]
+        row.pop('_source_binding_reason', None)
+        proof_tuple = tuple(str(row.get(field) or '') for field in (
+            'source_email_id', 'source_subject', 'source_sender',
+            'source_mailbox_user_id'))
+        row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
+        row['_source_quote_proof_source'] = proof_tuple
+        row['_source_mailbox_proof'] = (_VERIFIED_SOURCE_MAILBOX, proof_tuple)
+    return parsed
 
 
 def _brief_daily(user, children, emails, today_iso, client, model, user_id,
@@ -3794,7 +4507,10 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-daily', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return (saved['parsed'], None, saved.get('data') or {},
+            restored = _restore_source_binding_proofs(
+                saved['parsed'], source, user_id,
+                account_scope=(user or {}).get('email') or user_id)
+            return (restored, None, saved.get('data') or {},
                     bool(saved.get('used_lean')))
     writer_source = source
     prompt = build_oneshot_prompt(
@@ -3842,6 +4558,10 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             parsed = validate_parsed_notes(
                 parsed, writer_source, today_iso, body_filter=trim_body,
                 timezone_name=(user or {}).get('timezone'))
+            from day_highlights import validate_parsed_highlights
+            parsed = validate_parsed_highlights(
+                parsed, writer_source, today_iso, mailbox_user_id=user_id,
+                defer_memory=True)
             parsed = validate_parsed_receipts(
                 parsed, writer_source, today_iso, body_filter=trim_body,
                 children=children,
@@ -3900,12 +4620,14 @@ def _window_email_from_details(mid, details):
     on a mock that only has body + marker."""
     if not details:
         return None
-    sender = (details.get('sender') or '').lower()
-    if 'dailynest' in sender:
+    if _is_daily_nest_generated_email(details):
         return None
     row = {
         'gmail_id': mid,
         'thread_id': details.get('threadId', ''),
+        'message_id': details.get('message_id', ''),
+        'in_reply_to': details.get('in_reply_to', ''),
+        'references': details.get('references', ''),
         'received_at': details.get('received_at', ''),
         'sender': details.get('sender', ''),
         'subject': details.get('subject', ''),
@@ -3936,6 +4658,17 @@ def _window_email_from_details(mid, details):
     return row
 
 
+def _bind_mailbox_user(gmail, user_id):
+    """Name the mailbox a gather client reads (users.id) so a picture the
+    family already paid to transcribe is reused tomorrow instead of re-read
+    (attachment_transcripts.py). No id, no reuse. Tolerates test fakes."""
+    try:
+        gmail._mailbox_user_id = str(user_id) if user_id else None
+    except Exception:
+        pass
+    return gmail
+
+
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                          before_days=None, exclude_email=None,
                          checkpoint_context=None, gmail_client=None, now=None,
@@ -3953,7 +4686,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     older slice does not overlap the recent 30 days.
     """
     from auth import get_user_credentials
-    from gmail_client import GmailClient
+    from gmail_client import GmailClient, _execute_read
 
     gmail = gmail_client
     creds = None
@@ -3963,15 +4696,19 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             raise ValueError(f'Could not load OAuth credentials for user {user_id}. '
                              f'Please re-authenticate.')
         gmail = GmailClient(credentials=creds)
+        _bind_mailbox_user(gmail, user_id)
 
     window_now = now or datetime.now()
     after_ts = int((window_now - timedelta(days=days)).timestamp())
     try:
         # Reuse the scanner's query (skips the Social tab, keeps the
         # school-platform carve-outs) so the window matches the pipeline's.
-        from smart_scanner import SmartScanner
+        # Small standalone module (not smart_scanner.py itself) -- this is
+        # the whole point of the extraction, so 2.0 doesn't have to import
+        # the 3,000+-line scanner file just to build a query string.
+        from oneshot_shared_utils import _build_scan_query
         query = (f'after:{after_ts}' if allow_social
-                 else SmartScanner._build_scan_query(after_ts))
+                 else _build_scan_query(after_ts))
     except Exception:
         query = (f'after:{after_ts}' if allow_social
                  else f'after:{after_ts} -category:social')
@@ -4020,6 +4757,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         client = getattr(detail_local, 'gmail', None)
         if client is None:
             client = GmailClient(credentials=creds)
+            _bind_mailbox_user(client, user_id)
             detail_local.gmail = client
         return client
 
@@ -4030,7 +4768,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             # Gmail list metadata (history/version in fakes and any fields the
             # provider adds) fences reuse when a source revision changes.
             'source_version': {k: v for k, v in message.items() if k != 'id'},
-            'details_version': 1,
+            # Source entries now carry Gmail thread and RFC ancestry headers.
+            # Completed pre-change details cannot prove reply ancestry.
+            'details_version': 2,
         }
         details = (checkpoint_context.load(
             f'gmail-source:{mid}', source_inputs, schema_version=1)
@@ -4140,10 +4880,10 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         if max_results <= 0:
             complete = True
             break
-        resp = gmail.service.users().messages().list(
+        resp = _execute_read(gmail.service.users().messages().list(
             userId='me', q=query, maxResults=max_results,
             pageToken=page_token,
-        ).execute()
+        ))
         for message in (resp.get('messages') or []):
             mid = str(message.get('id') or '')
             if mid and mid not in seen_ids:
@@ -4988,6 +5728,42 @@ def _log_oneshot_call(resp, caller, model, user_id):
         log_claude_call(resp, caller=caller, model=model, user_id=user_id)
     except Exception as e:
         print(f'[oneshot] claude_usage log skipped: {e}')
+    _log_prompt_cache(resp, caller)
+
+
+def cached_input_tokens(resp):
+    """Tokens the provider served from its prompt cache, or None when the
+    reply carries no such field. Both xAI's Anthropic-shaped door and
+    Anthropic report it as usage.cache_read_input_tokens."""
+    usage = getattr(resp, 'usage', None)
+    if usage is None:
+        return None
+    value = getattr(usage, 'cache_read_input_tokens', None)
+    if value is None and isinstance(usage, dict):
+        value = usage.get('cache_read_input_tokens')
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _log_prompt_cache(resp, caller):
+    """One line per writer call naming what the cache did, so the Step D
+    proof is readable off Render logs. Printed whenever the prefix flag
+    is on (zeros included: a flat zero means routing or layout is wrong)
+    and whenever a hit happened with it off."""
+    try:
+        cached = cached_input_tokens(resp)
+        if cached is None:
+            return
+        if not prompt_cache_prefix_enabled() and cached <= 0:
+            return
+        usage = getattr(resp, 'usage', None)
+        fresh = getattr(usage, 'input_tokens', None)
+        print(f'[oneshot] prompt-cache caller={caller} cached={cached} '
+              f'uncached_input={fresh}')
+    except Exception:
+        pass
 
 
 def check_rubric_enabled():
@@ -5266,9 +6042,13 @@ def _transient_failclosed_error(err):
         'overloaded',
         'rate limit',
         'connection error',
+        'cloudflare',
+        'unknown_origin_error',
+        "'retryable': true",
+        '"retryable": true',
     )
     return (any(signal in text for signal in signals)
-            or bool(re.search(r'\b(?:429|500|502|503|504)\b', text)))
+            or bool(re.search(r'\b(?:429|500|502|503|504|520|521|522|523|524)\b', text)))
 
 
 def _actionable_failclosed_email(subject, body):
@@ -5277,14 +6057,25 @@ def _actionable_failclosed_email(subject, body):
     account = match.group(1) if match else 'a customer'
     clear_subject = (
         f'Action needed: DailyNest could not prepare a briefing for {account}')
+    transient = _transient_failclosed_error(body)
+    cause = ("The error looks like a temporary provider failure. "
+             "Automatic recovery is not active for this attempt."
+             if transient else
+             "The error needs engineering investigation.")
+    next_step = (
+        "Engineering needs to check the provider and arrange a retry, "
+        "after confirming the family still has no briefing."
+        if transient else
+        "Engineering needs to inspect the latest failed job and rerun it "
+        "after fixing the reported problem and confirming no briefing was sent. "
+        "If a second family hits the same bug, the outage helper may start; "
+        "a separate notification confirms when it actually starts.")
     clear_body = (
-        f"What happened: DailyNest could not prepare {account}'s briefing, "
-        "and this does not look like a temporary provider outage. No briefing "
-        "was sent from this attempt.\n\n"
-        "What to do: Open /admin/digest-jobs, review the latest failed job, "
-        "and rerun it after fixing the reported problem. If a second family "
-        "hits the same bug, an agent should start itself before the next "
-        "send wave.\n\n"
+        f"What happened: DailyNest could not prepare {account}'s briefing. "
+        f"{cause} No briefing was sent from this attempt.\n\n"
+        f"What to do: {next_step}\n\n"
+        "Alert repair record: "
+        "https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4\n\n"
         f"Technical detail:\n{body}"
     )
     return clear_subject, clear_body
@@ -5363,7 +6154,20 @@ def maybe_alert_failclosed(subject, body, automatic_recovery=False,
             subject, body = _helper_stuck_failclosed_email(decision, body)
         else:
             subject, body = _actionable_failclosed_email(subject, body)
-        send_alert_email(subject, body)
+        result = send_alert_email(
+            subject, body, kind='outage',
+            incident_key=decision.get('alert_key'))
+        if (not isinstance(result, dict) or not result.get('durable') or
+                result.get('status') not in ('queued', 'submitted')):
+            return False
+        try:
+            from letter_outage_pager import acknowledge_alert
+            if not acknowledge_alert(decision):
+                print('[oneshot] outage alert acknowledgement did not commit')
+                return False
+        except Exception as ack_error:
+            print(f'[oneshot] outage alert acknowledgement failed: {ack_error}')
+            return False
         return True
     except Exception as e:
         print(f'[oneshot] founder alert failed: {e}')
@@ -5525,9 +6329,8 @@ CHECK_ACTIONS = {
     'uncertain': 'demote',         # CHECK_UNCERTAIN_CLASS: row stays in
                                    # the letter, never leads the subject
 }
-# Severity ladder the send-hold gate reads. 'severe' is the only verdict
-# that must not reach a customer without a human. 'report' is not severe:
-# Quality OS never parks Digest 2.0 for a vibe.
+# Severity labels retained in quality reporting. Digest 2.0 never parks a
+# customer letter for a second-reader finding.
 CHECK_SEVERITY = {
     'hold': 'severe', 'relabel': 'fixable', 'fold': 'fixable',
     'undate': 'fixable', 'hide': 'fixable', 'report': 'report',
@@ -6241,15 +7044,46 @@ ADULT_ONLY_NEEDLES = (
 # Hiring help is the parent's own errand. "The nanny does pickup Tuesday"
 # is not -- so a caregiver word alone is never enough; it has to sit beside
 # hiring language.
+#
+# Widened for Jen Himmel's Saturday letter (2026-09-19 Resend HTML,
+# "Layla's 5th Birthday at SayNinja"): "Send Catherine the nanny salary
+# range" and "Review revised Nannies by Noa job spec" have a caregiver word
+# but no hire/interview/candidate -- the money and paperwork side of a
+# nanny search is still the parent's own errand.
 _CAREGIVER = r'(?:nanny|nannies|babysitter|baby-?sitter|au\s?pair|sitter|caregiver|housekeeper)'
 _HIRING = (r'(?:hir(?:e|ing)|interview|candidate|applicant|r[eé]sum[eé]|'
            r'cv|agency|placement|screening|trial\s+day|trial\s+shift|'
            r'background\s+check|reference\s+check|payroll|job\s+post|'
+           r'job\s+specs?|salary|compensation|pay\s+range|hourly\s+rate|'
+           r'offer\s+letter|negotiat\w*|counter-?offer|'
            r'search|onboard)')
 _NANNY_HIRING_RE = re.compile(
     r'\b%s\b.{0,60}\b%s\b|\b%s\b.{0,60}\b%s\b'
     % (_CAREGIVER, _HIRING, _HIRING, _CAREGIVER),
     re.I | re.S,
+)
+
+# The salary/comp conversation itself, even with no caregiver word inside
+# 60 chars (a subject-only mention, or a row that only names the money).
+# Deliberately no bare "salary" or "pay" -- both are common outside hiring
+# ("field trip pay-what-you-can", "school's out, pay stub for camp").
+_SALARY_TALK_RE = re.compile(
+    r'\bsalary\s+(?:range|negotiation|talks?|expectations?|offer|band)\b|'
+    r'\bnegotiat\w*\b.{0,40}\b(?:salary|compensation|pay)\b|'
+    r'\bcompensation\s+(?:package|range|band)\b|'
+    r'\b(?:base|starting)\s+salary\b|'
+    r'\bhourly\s+rate\b|\bpay\s+range\b',
+    re.I | re.S,
+)
+
+# A caregiver-search agency by name, for a row that says "Agency" but has
+# no caregiver word within reach ("Complete the Yaya Agency intake form").
+_NANNY_AGENCY_NEEDLES = (
+    'nannies by noa',
+    'yaya agency',
+    'nanny agency',
+    'sitter agency',
+    'au pair agency',
 )
 
 # RETIREMENT-AGE CONTENT. A grandparent's inbox is a different distribution
@@ -6320,8 +7154,13 @@ def _adult_only_hit(blob):
     for n in ADULT_ONLY_NEEDLES:
         if n in low:
             return n
+    for n in _NANNY_AGENCY_NEEDLES:
+        if n in low:
+            return 'nanny agency'
     if _NANNY_HIRING_RE.search(text):
         return 'caregiver hiring'
+    if _SALARY_TALK_RE.search(text):
+        return 'salary talk'
     return _senior_only_hit(text)
 
 
@@ -6464,24 +7303,34 @@ def one_brain_parent_life_floor_enabled():
 
 
 def _one_brain_parent_life_hit(text):
-    """The needle a parent-life row matched, or None."""
+    """The needle a parent-life row matched, and which detector it came
+    from: ``(hit, source)`` where source is one of 'parent_life',
+    'adult_errand' or 'adult_only'. ``(None, None)`` for no hit.
+
+    The source matters downstream: an `adult_only` hit (caregiver hiring,
+    salary talk, a nanny agency) must not be waved through by the kid
+    VOCABULARY exemption, because "nanny"/"sitter" is itself the word
+    that makes the hit -- Jen Himmel's "Zoom with Sara" (nanny interview
+    in the description) and "Send Catherine the nanny salary range"
+    (2026-09-19 Resend HTML) both shipped because that vocabulary
+    exemption fired on the very word that flagged them."""
     blob = text or ''
     m = _PARENT_LIFE_ROW_RE.search(blob)
     if m:
-        return m.group(0).lower()
+        return m.group(0).lower(), 'parent_life'
     try:
         hit = _adult_errand_hit(blob)
         if hit:
-            return hit
+            return hit, 'adult_errand'
     except Exception:
         pass
     try:
         hit = _adult_only_hit(blob)
         if hit:
-            return hit
+            return hit, 'adult_only'
     except Exception:
         pass
-    return None
+    return None, None
 
 
 def _one_brain_row_is_store_carried(row):
@@ -6491,7 +7340,8 @@ def _one_brain_row_is_store_carried(row):
                 or row.get('_empty_fill'))
 
 
-def _one_brain_row_is_kid_shaped(row, title, blob, children):
+def _one_brain_row_is_kid_shaped(row, title, blob, children,
+                                  skip_kid_vocab=False):
     """Registered kid anywhere in the row's WORDS, school-shaped text,
     or kid vocabulary. The kid PILL alone never exempts a row: the
     Rosenbergs' Paris hotel, Eiffel tickets and passport check shipped
@@ -6500,7 +7350,16 @@ def _one_brain_row_is_kid_shaped(row, title, blob, children):
     carries no store marker), and neither time did a kid appear in
     their words. A pill is whoever last guessed; the words are the
     evidence. Unreadable roster reads as kid-shaped: this floor must
-    never guess a kid row away."""
+    never guess a kid row away.
+
+    ``skip_kid_vocab`` (Jen Himmel, 2026-09-19 Resend HTML) drops the
+    generic kid-vocabulary check for an `adult_only` hit: "nanny" and
+    "sitter" ARE kid vocabulary, but they are also the exact words that
+    made "Zoom with Sara" (a nanny interview) and "Send Catherine the
+    nanny salary range" match as caregiver hiring / salary talk in the
+    first place. A registered kid's own name or a school-shaped row
+    still exempts either way -- this only removes the second-chance
+    vocabulary net for a class that vocabulary net was built to defeat."""
     try:
         from attribution_rules import (
             _registered_first_names, _registered_names_in_text)
@@ -6518,6 +7377,8 @@ def _one_brain_row_is_kid_shaped(row, title, blob, children):
             return True
     except Exception:
         return True
+    if skip_kid_vocab:
+        return False
     return bool(_ONE_BRAIN_KID_VOCAB_RE.search(blob or ''))
 
 
@@ -6550,14 +7411,16 @@ def one_brain_parent_life_findings(parsed, children=None):
                 continue
             needle_text = ' '.join(
                 str(row.get(k) or '') for k in (title_key, 'description'))
-            hit = _one_brain_parent_life_hit(needle_text)
+            hit, hit_source = _one_brain_parent_life_hit(needle_text)
             if not hit:
                 continue
             blob = ' '.join(
                 str(row.get(k) or '')
                 for k in (title_key, 'description', 'source_subject',
                           'location'))
-            if _one_brain_row_is_kid_shaped(row, title, blob, children):
+            if _one_brain_row_is_kid_shaped(
+                    row, title, blob, children,
+                    skip_kid_vocab=(hit_source == 'adult_only')):
                 continue
             findings.append({
                 'kind': kind, 'idx': idx, 'title': title,
@@ -7647,18 +8510,23 @@ def _writer_source_emails(emails, self_email, one_brain):
     A third-party AI summary is not family evidence.  It may omit the real
     message, blend several messages, or invent a relationship between them.
     The existing shared roundup predicate proves only that source type; it
-    does not judge kid relevance.  Flag-off callers receive the original
-    object unchanged.
+    does not judge kid relevance.  Generated DailyNest mail is excluded in
+    every writer mode; the one-brain flag only controls the roundup filter.
     """
-    if not one_brain:
-        return emails
     source = list(emails or [])
     kept = [email for email in source
-            if not _is_roundup_email(email, self_email)]
+            if not _is_daily_nest_generated_email(email)
+            and (not one_brain or not _is_roundup_email(email, self_email))]
     removed = len(source) - len(kept)
     if removed:
-        print(f'[one-brain] excluded {removed} machine roundup '
+        print(f'[source-intake] excluded {removed} generated/roundup '
               f'email(s) before the writer')
+    elif not one_brain and isinstance(emails, list):
+        # Preserve the legacy writer's exact input object when its
+        # always-on generated-mail filter has nothing to remove.  Some
+        # callers keep identity with the gathered list for flag-off runs;
+        # one-brain still receives the normalized list above.
+        return emails
     return kept
 
 
@@ -8093,26 +8961,6 @@ def last_check_outage():
     """The most recent second-reader failure, or None. Plain reason text
     so a report can quote it without a stack trace."""
     return dict(_LAST_CHECK_OUTAGE) or None
-
-
-def check_verdict(flags):
-    """'clean' | 'fixable' | 'severe' — what the send-hold gate reads.
-
-    Legacy flags (no severity) count as 'fixable': they are hides, which
-    is a recoverable action, not a reason to keep a customer waiting.
-    """
-    worst = 'clean'
-    for f in (flags or []):
-        sev = (f or {}).get('severity')
-        if sev is None:
-            sev = 'fixable'
-        if sev == 'severe':
-            return 'severe'
-        # 'report' is an unrecognised class: it changes nothing, but a
-        # briefing full of findings we could not classify is NOT clean.
-        if sev in ('fixable', 'report'):
-            worst = 'fixable'
-    return worst
 
 
 # BULK-UNDATE BRAKE (2026-08-28). `date_suspect` -> `undate` exists for the
@@ -9501,6 +10349,14 @@ class _SourceQuoteProof(str):
 _SOURCE_QUOTE_PROOF = _SourceQuoteProof('verified-source-quote')
 
 
+class _VerifiedSourceMailbox(str):
+    """Process-local proof that source mailbox came from a proven email."""
+
+
+_VERIFIED_SOURCE_MAILBOX = _VerifiedSourceMailbox(
+    'verified-source-mailbox')
+
+
 class _StoredControlProof(str):
     """Process-local identity token for one validated durable row."""
 
@@ -9559,6 +10415,272 @@ def verified_source_update(row):
                  update['source_sender'], update['source_mailbox_user_id']):
         return None
     return update
+
+
+def reconcile_source_backed_schedule_amendments(
+        parsed, open_events, emails, today_iso, state_by_event_id=None,
+        parented_event_ids=None):
+    """Project one explicit, source-owned time amendment onto its event.
+
+    This is intentionally narrower than ordinary title matching.  It admits
+    only an email that states one old-to-new kickoff/start pair, names one
+    calendar day, and identifies every meaningful token of one stored title.
+    It is pure: preview callers get the same safe projection without a write;
+    the state store independently validates the process-local proof later.
+    """
+    from briefing_state import _clock_value, _source_clock
+    from source_backed_amendments import (
+        SOURCE_BACKED_AMENDMENT_PROOF, clock, explicit_old_to_new,
+        amendment_identity_context, amendment_identity_matches, names_day)
+
+    parsed = parsed or {}
+    events = [row for row in (parsed.get('events') or [])
+              if isinstance(row, dict)]
+    state_by_event_id = state_by_event_id or {}
+    parented_event_ids = {str(value) for value in (parented_event_ids or [])}
+
+    def _day(row):
+        return _normalize_date(str(row.get('date') or row.get('start_time') or '')[:10])
+
+    def _clock(row):
+        value = row.get('time')
+        if not value:
+            value = str(row.get('date') or row.get('start_time') or '')[11:16]
+        return clock(value)
+
+    def _generic(child):
+        return str(child or '').strip().casefold() in {'', 'unknown', 'family', 'both'}
+
+    def _same_audience(current, stored):
+        left, right = str(current or '').strip(), str(stored or '').strip()
+        if _generic(left) or _generic(right):
+            return _generic(left) and _generic(right)
+        return left.casefold() == right.casefold()
+
+    def _fresh(source, stored, state):
+        source_text = _source_clock(
+            source.get('source_timestamp') or source.get('date') or
+            source.get('received_at'))
+        source_stamp = _clock_value(source_text)
+        old_stamp = _clock_value(_source_clock(
+            (state or {}).get('source_timestamp') or stored.get('created_at')))
+        try:
+            source_day = datetime.fromisoformat(source_text).date()
+            occurrence_day = datetime.strptime(
+                str(stored.get('start_time') or '')[:10], '%Y-%m-%d').date()
+        except ValueError:
+            return False
+        return bool(source_stamp is not None and old_stamp is not None and
+                    source_stamp > old_stamp and
+                    abs((source_day - occurrence_day).days) <= 31)
+
+    def _source_id(source):
+        return str((source or {}).get('gmail_id') or
+                   (source or {}).get('id') or '').strip()
+
+    def _source_by_pointer(source_id, mailbox):
+        matches = [source for source in (emails or [])
+                   if isinstance(source, dict) and
+                   _source_id(source) == source_id and
+                   str(source.get('source_mailbox_user_id') or '').strip() == mailbox]
+        return matches[0] if len(matches) == 1 else None
+
+    def _bound_school_context(stored, state, source, day, old_clock,
+                              new_clock):
+        """Re-derive the one original-school proof from a raw exact message."""
+        try:
+            from bound_school_context import derive_bound_school_context
+        except ImportError:
+            return None
+        mailbox = str(stored.get('source_mailbox_user_id') or '').strip()
+        origin = (state or {}).get('amendment_identity_origin') or {}
+        if origin:
+            canonical = ((state or {}).get('schedule_fields') or {}).get(
+                'start_time') or {}
+            old_value = f'{day} {old_clock}:00'
+            if (not isinstance(origin, dict) or
+                    str(origin.get('source_mailbox_user_id') or '') != mailbox or
+                    str(origin.get('old_value') or '') != old_value or
+                    str(origin.get('target_title') or '') !=
+                    str(stored.get('title') or '') or
+                    str(canonical.get('value') or '') !=
+                    f'{day} {new_clock}:00' or
+                    str(stored.get('source_email_id') or '') != _source_id(source)):
+                return None
+            original_id = str(origin.get('source_email_id') or '').strip()
+        else:
+            original_id = str(stored.get('source_email_id') or '').strip()
+            if (not original_id or original_id == _source_id(source) or
+                    _clock(stored) != old_clock):
+                return None
+        original = _source_by_pointer(original_id, mailbox)
+        if original is None:
+            return None
+        return derive_bound_school_context(
+            str(stored.get('title') or ''), day, old_clock, original,
+            expected_source_id=original_id, expected_mailbox=mailbox,
+            amendment_timestamp=(source.get('source_timestamp') or
+                                 source.get('date') or source.get('received_at')))
+
+    resolved_ids = set()
+    survivors = {}
+    updates = list(parsed.get('_source_backed_schedule_updates') or [])
+    for row in list(events):
+        day, stated_new = _day(row), _clock(row)
+        if not day or not stated_new:
+            continue
+        source_matches = []
+        for source in emails or []:
+            if not isinstance(source, dict):
+                continue
+            if source.get('truncated') or source.get('body_truncated'):
+                continue
+            body = str(source.get('body') or '')
+            amended = explicit_old_to_new(body)
+            if (not amended or amended[1] != stated_new or
+                    not names_day(amended[2], day)):
+                continue
+            source_matches.append((source, amended))
+        if len(source_matches) != 1:
+            continue
+        source, (old_clock, new_clock, body) = source_matches[0]
+        source_mailbox = str(source.get('source_mailbox_user_id') or '').strip()
+        source_id = str(source.get('gmail_id') or source.get('id') or '').strip()
+        if not source_mailbox or not source_id:
+            continue
+        matches = []
+        for stored in open_events or []:
+            if not isinstance(stored, dict):
+                continue
+            event_id = str(stored.get('event_id') or stored.get('id') or '').strip()
+            state = state_by_event_id.get(event_id) or {}
+            stored_mailbox = str(stored.get('source_mailbox_user_id') or '').strip()
+            stored_clock = _clock(stored)
+            bound_context = _bound_school_context(
+                stored, state, source, day, old_clock, new_clock)
+            canonical = ((state.get('schedule_fields') or {}).get('start_time') or {})
+            source_stamp = _source_clock(
+                source.get('source_timestamp') or source.get('date') or
+                source.get('received_at'))
+            canonical_stamp = _source_clock(
+                canonical.get('source_timestamp') or
+                state.get('source_timestamp'))
+            already_accepted = (stored_clock == new_clock and
+                                canonical.get('value') ==
+                                f'{day} {new_clock}:00' and
+                                str(canonical.get('source_email_id') or '') ==
+                                source_id and canonical_stamp == source_stamp and
+                                str(stored.get('source_email_id') or '') ==
+                                source_id and stored_mailbox == source_mailbox)
+            try:
+                proposed_start = datetime.strptime(
+                    f'{day} {new_clock}', '%Y-%m-%d %H:%M')
+                stored_end = str(stored.get('end_time') or '')
+                end_value = datetime.fromisoformat(stored_end.replace('Z', '+00:00')) \
+                    if stored_end else None
+                invalid_range = bool(end_value and end_value.tzinfo is None and
+                                     end_value <= proposed_start)
+            except ValueError:
+                invalid_range = True
+            if (not event_id or event_id in parented_event_ids or
+                    stored.get('dismissed_at') or stored.get('hidden_at') or
+                    state.get('canceled') or invalid_range or
+                    not _same_audience(row.get('child'), stored.get('child_name')) or
+                    _day(stored) != day or stored_mailbox != source_mailbox or
+                    not amendment_identity_matches(
+                        stored.get('title'), str(source.get('body') or ''),
+                        day, new_clock, bound_context) or
+                    not amendment_identity_matches(
+                        row.get('title'), str(source.get('body') or ''),
+                        day, new_clock, bound_context) or
+                    (stored_clock != old_clock and not already_accepted) or
+                    (not already_accepted and not _fresh(source, stored, state))):
+                continue
+            matches.append((stored, event_id, already_accepted,
+                            bound_context))
+        if len(matches) != 1:
+            continue
+        stored, event_id, already_accepted, bound_context = matches[0]
+        proof_tuple = (source_id, str(source.get('subject') or ''),
+                       str(source.get('sender') or ''), source_mailbox)
+        for key in ('_source_binding_ref', '_source_field_refs',
+                    '_source_archive_token', 'source_ref',
+                    'source_evidence'):
+            row.pop(key, None)
+        row['source_kind'] = 'email'
+        row['gmail_id'] = row['source_email_id'] = source_id
+        row['source_subject'] = proof_tuple[1]
+        row['source_sender'] = proof_tuple[2]
+        row['source_mailbox_user_id'] = source_mailbox
+        row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
+        row['_source_quote_proof_source'] = proof_tuple
+        row['_source_mailbox_proof'] = (_VERIFIED_SOURCE_MAILBOX, proof_tuple)
+        # This process-local marker is set only after the raw current source
+        # has proved the complete old-to-new amendment.  It lets the durable
+        # state result later grant this row the normal stored-control proof;
+        # a writer JSON value cannot recreate the identity token.
+        row['_source_backed_amendment_proof'] = SOURCE_BACKED_AMENDMENT_PROOF
+        row['_state_item_id'] = event_id
+        row['date'] = day
+        row['time'] = datetime.strptime(new_clock, '%H:%M').strftime('%-I:%M %p')
+        row['_source_backed_amendment_clock'] = new_clock
+        aliases = list(row.get('_context_event_titles') or [])
+        old_title = str(stored.get('title') or '').strip()
+        if old_title and old_title not in aliases:
+            aliases.append(old_title)
+        if aliases:
+            row['_context_event_titles'] = aliases
+        identity_context = amendment_identity_context(
+            stored.get('title'), str(source.get('body') or ''), day, new_clock,
+            bound_context)
+        detail = re.search(r'\b(?:events?|activities?)\s+start\s+at\s+'
+                           r'\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*\.',
+                           identity_context, re.I)
+        if detail:
+            activity_detail = detail.group(0).strip()
+            existing_description = str(row.get('description') or '').strip()
+            if activity_detail.casefold() not in existing_description.casefold():
+                row['description'] = ' '.join(part for part in (
+                    existing_description, activity_detail) if part)
+        if not already_accepted:
+            raw_evidence = str(source.get('body') or '')
+            update = {
+                'kind': 'event', 'item_id': event_id, 'confirmed': True,
+                'values': {'start_time': f'{day} {new_clock}:00'},
+                'field_quotes': {'start_time': raw_evidence},
+                'evidence_quote': raw_evidence,
+                'source_email_ids': [source_id],
+                'source_mailbox_user_ids': [source_mailbox],
+                '_source_backed_amendment': {
+                    'proof': SOURCE_BACKED_AMENDMENT_PROOF,
+                    'old_value': f'{day} {old_clock}:00',
+                    'new_value': f'{day} {new_clock}:00',
+                    },
+                }
+            if isinstance(bound_context, dict):
+                update['_source_backed_amendment'][
+                    'amendment_identity_origin'] = {
+                        'source_email_id': str(
+                            bound_context.get('source_email_id') or ''),
+                        'source_mailbox_user_id': str(
+                            bound_context.get('source_mailbox_user_id') or ''),
+                        'source_timestamp': str(
+                            bound_context.get('source_timestamp') or ''),
+                        'old_value': f'{day} {old_clock}:00',
+                        'target_title': str(stored.get('title') or ''),
+                    }
+            updates.append(update)
+            parsed.setdefault('_state_updates', []).append(update)
+        resolved_ids.add(event_id)
+        survivors[event_id] = row
+    if resolved_ids:
+        parsed['events'] = [row for row in events
+                            if (str(row.get('_state_item_id') or '')
+                                not in resolved_ids)
+                            or survivors.get(str(row.get('_state_item_id'))) is row]
+    if updates:
+        parsed['_source_backed_schedule_updates'] = updates
+    return parsed
 
 
 def _is_synthetic_school_calendar_row(item):
@@ -9624,11 +10746,28 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
     slice has been resolved, so a later pass over a MERGED window can
     never reuse a slice-local index."""
     parsed = parsed or {}
+    # Keep the original positions for source_email_num.  The writer's prompt
+    # is filtered before model output, but pregraded and legacy callers may
+    # still carry numbers from the unfiltered window.  Removing a generated
+    # message here would shift every later number onto a different email.
     emails = [em for em in (emails or []) if isinstance(em, dict)]
+    source_emails = [em for em in emails
+                     if not _is_daily_nest_generated_email(em)]
+    # Keep inert placeholders so the validated index+subject agreement still
+    # uses the caller's original positions.  The placeholder cannot match a
+    # subject, quote, or ID, so a self slot can never resolve a row.
+    source_index_emails = [
+        em if not _is_daily_nest_generated_email(em) else {}
+        for em in emails]
+    generated_ids = {
+        str(em.get('gmail_id') or em.get('id') or '').strip()
+        for em in emails if _is_daily_nest_generated_email(em)
+    }
+    generated_ids.discard('')
     by_subject = {}
     subject_counts = {}
     by_id = {}
-    for em in emails:
+    for em in source_emails:
         em_id = (em.get('gmail_id') or em.get('id') or '').strip()
         if em_id:
             by_id[em_id] = em
@@ -9667,6 +10806,13 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         mailbox_user_id = str(em.get('source_mailbox_user_id') or '').strip()
         if authoritative:
             item['source_mailbox_user_id'] = mailbox_user_id
+            if mailbox_user_id:
+                item['_source_mailbox_proof'] = (
+                    _VERIFIED_SOURCE_MAILBOX,
+                    (str(item.get('gmail_id') or '').strip(),
+                     str(item.get('source_subject') or '').strip(),
+                     str(item.get('source_sender') or '').strip(),
+                     mailbox_user_id))
         elif mailbox_user_id and not str(
                 item.get('source_mailbox_user_id') or '').strip():
             item['source_mailbox_user_id'] = mailbox_user_id
@@ -9722,6 +10868,8 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         it is the defect; kept to measure the gap while the flag is off."""
         num = _email_num(item)
         if num:
+            if _is_daily_nest_generated_email(emails[num - 1]):
+                return None
             return emails[num - 1]
         subj = (item.get('source_subject') or '').strip().lower()
         em = by_subject.get(subj) if subj else None
@@ -9741,10 +10889,11 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         the model made up is in no email and proves nothing, which is
         the failure mode we want (2026-09-01)."""
         quote = (item.get('source_quote') or '').strip()
+        num = _email_num(item)
         quote_match_count = None
         try:
             from source_link_repair import find_by_quote
-            hits = find_by_quote(quote, emails)
+            hits = find_by_quote(quote, source_emails)
             quote_match_count = len(hits)
             if len(hits) == 1:
                 quote_hits[0] += 1
@@ -9761,14 +10910,13 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
             # same email independently proved by its subject. Do not use a
             # subject-only fallback, and do not break a quote tied across
             # multiple messages.
-            num = _email_num(item)
             if (quote_match_count == 0 and num
                     and not item.get('_stored_source_provenance')):
-                em = _source_email_for(item, emails)
+                em = _source_email_for(item, source_index_emails)
                 if em is emails[num - 1]:
                     return em
             return None
-        em = _source_email_for(item, emails)
+        em = _source_email_for(item, source_index_emails)
         if em:
             return em
         subj = (item.get('source_subject') or '').strip().lower()
@@ -9827,6 +10975,21 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
     quoted = sum(1 for item in rows
                  if (item.get('source_quote') or '').strip())
     for item in rows:
+        # A model cannot mint a source by copying our own sender or an ID from
+        # a generated message that was deliberately withheld from its prompt.
+        # Clear only that self-claimed provenance; unrelated customer facts
+        # remain untouched.
+        claimed_sender = {'sender': item.get('source_sender')}
+        claimed_id = str(item.get('source_email_id') or
+                         item.get('gmail_id') or '').strip()
+        if (_is_daily_nest_generated_email(claimed_sender)
+                or claimed_id in generated_ids):
+            for key in ('gmail_id', 'source_email_id', 'source_subject',
+                        'source_sender', 'source_mailbox_user_id'):
+                item[key] = ''
+            item.pop('_source_quote_proof', None)
+            item.pop('_source_quote_proof_source', None)
+            continue
         if (_is_synthetic_school_calendar_row(item)
                 or item.get('_source_binding_ref')
                 or item.get('_stored_memory_identity')):
@@ -9971,12 +11134,22 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
                 continue
             if proof and not id_exact and date and not rd:
                 continue
+            # THE PILL IS A CLAIM; STORE IDENTITY IS A DIFFERENT QUESTION.
+            # `_one_brain_audit_kid_pills` blanks a pill the row cannot
+            # prove, and a blanked pill must not cost the row its own
+            # stored twin (and with it the real "See email" link). The
+            # label it wore before the audit still matches here.
             item_child = str(item.get('child') or '').strip().casefold()
+            item_children = {item_child}
+            was = str(item.get('_kid_tag_was') or '').strip().casefold()
+            if was:
+                item_children.add(was)
             row_child = str(row.get('child_name') or row.get('child')
                             or '').strip().casefold()
-            if id_exact and item_child != row_child:
+            if id_exact and row_child not in item_children:
                 continue
-            if not id_exact and item_child and row_child and item_child != row_child:
+            if (not id_exact and item_child and row_child
+                    and row_child not in item_children):
                 continue
             if kind == 'event':
                 item_clock = _parse_clock_to_hhmm(item.get('time'))
@@ -10207,7 +11380,7 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
     if not kids:
         return parsed
     try:
-        from claude_parser import _grade_level_attribution_veto_enabled
+        from oneshot_shared_utils import _grade_level_attribution_veto_enabled
         if _grade_level_attribution_veto_enabled():
             from attribution_rules import apply_grade_level_attribution_veto
             lookup = {}
@@ -10363,13 +11536,74 @@ def _one_brain_twin_title(value):
     return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
 
 
-def _row_belongs_to_published_school(row, calendar_key, calendar_name=None):
-    """Writer row vs published calendar: same school, not a studio twin."""
+def _row_belongs_to_published_school(row, calendar_key, calendar_name=None,
+                                     calendar_row=None, children=None):
+    """Writer row vs published calendar: same school, not a studio twin.
+
+    The school's own mail rarely names the school (Meg Vlasto, delivered
+    2026-09-20: "Yom Kippur - school closed" pilled Eddie, no location,
+    beside the published "ECFS: Yom Kippur (school closed)"; the same
+    pair for Indigenous Peoples' Day). A registered kid on the row is
+    school evidence too: the kid is in the calendar's own audience, or
+    the kid's registered school is the calendar's school. A studio's
+    closure on the same holiday still names the studio, not the kid's
+    school, and stays its own row.
+    """
     try:
         import school_calendar as _sc
-        return _sc._row_names_this_school(row, calendar_key, calendar_name=calendar_name)
+        if _sc._row_names_this_school(row, calendar_key,
+                                      calendar_name=calendar_name):
+            return True
     except Exception:
         return False
+    try:
+        return _row_kid_attends_published_school(
+            row, calendar_key, calendar_row, children)
+    except Exception:
+        return False
+
+
+def _row_kid_attends_published_school(row, calendar_key, calendar_row=None,
+                                      children=None):
+    """The row's registered kid is one the published calendar is for."""
+    import school_calendar as _sc
+    if not isinstance(row, dict) or not calendar_key:
+        return False
+    # A row that names another organisation is that organisation's row;
+    # the kid cannot move it into the school's calendar.
+    title = str(row.get('title') or '')
+    location = str(row.get('location') or '').strip()
+    prefix = title.split(':', 1)[0].strip() if ':' in title else ''
+    if prefix and _sc.school_key(prefix) not in (
+            '', _sc.school_key(calendar_key)):
+        return False
+    if location and _sc.school_key(location) != _sc.school_key(calendar_key):
+        return False
+    kids = {k.strip().casefold() for k in str(row.get('child') or '').split(',')
+            if k.strip()}
+    kids.discard('family'); kids.discard('both'); kids.discard('unknown')
+    if not kids:
+        return False
+    audience = []
+    if isinstance(calendar_row, dict):
+        audience = calendar_row.get('_school_calendar_children')
+        if not isinstance(audience, list):
+            try:
+                audience = json.loads(
+                    calendar_row.get('school_calendar_audience') or '[]')
+            except (TypeError, ValueError):
+                audience = []
+    if any(str(a or '').strip().casefold() in kids for a in audience or []):
+        return True
+    want = _sc.school_key(calendar_key)
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        name = str(child.get('name') or '').strip().casefold()
+        school = str(child.get('school') or '').strip()
+        if name in kids and school and _sc.school_key(school) == want:
+            return True
+    return False
 
 
 def _one_brain_calendar_scope(row):
@@ -10394,7 +11628,7 @@ def _one_brain_calendar_scope(row):
             tuple(sorted(audience)))
 
 
-def _one_brain_published_closure_twin(row, calendar_row):
+def _one_brain_published_closure_twin(row, calendar_row, children=None):
     """An exact named occasion with different closure labels is one day off."""
     import school_calendar as sc
     import row_hygiene as rh
@@ -10407,7 +11641,8 @@ def _one_brain_published_closure_twin(row, calendar_row):
             return False
     scope = _one_brain_calendar_scope(calendar_row)
     if not scope or not scope[0] or not _row_belongs_to_published_school(
-            row, scope[0], calendar_row.get('location')):
+            row, scope[0], calendar_row.get('location'),
+            calendar_row=calendar_row, children=children):
         return False
     row_scope = _one_brain_calendar_scope(row)
     if row_scope is not None and row_scope != scope:
@@ -10536,6 +11771,8 @@ def _one_brain_same_fact_key(row, kind):
 
 def _merge_one_brain_provable_twins(existing, duplicate):
     """Keep the fullest deterministic representation of one source fact."""
+    existing_kind = str(existing.get('source_kind') or '').casefold()
+    duplicate_kind = str(duplicate.get('source_kind') or '').casefold()
     for key, value in duplicate.items():
         if not existing.get(key) and value not in (None, ''):
             existing[key] = value
@@ -10545,7 +11782,55 @@ def _merge_one_brain_provable_twins(existing, duplicate):
         existing['description'] = duplicate.get('description')
     if duplicate.get('_editorial_layer') == 'must_know':
         existing['_editorial_layer'] = 'must_know'
+    if existing_kind == 'memory' and duplicate_kind == 'email':
+        # A current-email twin's binding marker must not block the later
+        # exact durable-memory source restoration.
+        existing.pop('_source_binding_ref', None)
     return existing
+
+
+def _preserve_one_brain_highlight_snapshot(survivor, duplicate, kind):
+    """Keep an unsafe validated opening source through an exact fold."""
+    tagged = [row for row in (survivor, duplicate)
+              if isinstance(row.get('day_highlight'), dict)
+              and row['day_highlight'].get('_validated_row_signature')]
+    if not tagged:
+        return
+    from copy import deepcopy
+    from day_highlights import _signature_matches_row
+    candidate = deepcopy(survivor)
+    _merge_one_brain_provable_twins(candidate, duplicate)
+    day_field = 'date' if kind == 'event' else 'deadline'
+    unsafe = []
+    for row in tagged:
+        note = row['day_highlight']
+        if not _signature_matches_row(note.get('_validated_row_signature'),
+                                      candidate, day_field):
+            unsafe.append(row)
+            continue
+        source_id = candidate.get('source_email_id') or candidate.get('gmail_id')
+        if (note.get('_source_gmail_id')
+                and note.get('_source_gmail_id') != source_id):
+            unsafe.append(row)
+            continue
+        if (note.get('_source_subject')
+                and note.get('_source_subject') != candidate.get('source_subject')):
+            unsafe.append(row)
+    if not unsafe:
+        return
+    fields = ('title', 'task', 'date', 'deadline', 'time', 'end_time', 'child',
+              'location', 'description', 'urgency', 'gmail_id',
+              'source_email_id', 'source_subject', 'source_mailbox_user_id',
+              '_source_binding_ref', 'source_kind', 'source_ref',
+              'source_email_num', 'source_sender', 'source_url')
+    tagged_row = unsafe[0]
+    snapshot = {key: tagged_row.get(key) for key in fields
+                if isinstance(tagged_row.get(key),
+                              (str, int, float, bool, type(None)))}
+    note = deepcopy(tagged_row['day_highlight'])
+    note.pop('_opening_snapshot', None)
+    note['_opening_snapshot'] = snapshot
+    survivor['day_highlight'] = note
 
 
 def _one_brain_merge_twin(survivor, twin):
@@ -10624,6 +11909,18 @@ def _one_brain_merge_twin(survivor, twin):
     return survivor
 
 
+def _one_brain_audit_kid_pills(parsed, children):
+    """ONE RULE FOR EVERY KID TAG IN THE LETTER (founder 2026-09-21).
+
+    The rule itself lives in ``kid_tag`` and is imported by name, because
+    the renderer applies the same function to every row it prints; this
+    is the pipeline-side pass that also fixes the STORED label, after
+    every fold and again before persist. See kid_tag.decide.
+    """
+    from kid_tag import audit_letter
+    return audit_letter(parsed, children)
+
+
 def _one_brain_fold_paraphrase_twins(parsed, children):
     """ONE FACT, ONE ROW, however it was worded (founder 2026-09-03).
 
@@ -10656,6 +11953,22 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             if school and school not in org_names:
                 org_names.append(school)
         folded_total = 0
+
+        def _fold_rows_without_crossing_game_guards(candidate_rows):
+            """Keep rejected game rows out of fuzzy cross-occurrence folds."""
+            guarded = {}
+            for candidate in candidate_rows:
+                marker = candidate.get('_one_brain_game_fold_guard')
+                guard_key = ('game', marker) if marker else ('ordinary',)
+                guarded.setdefault(guard_key, []).append(candidate)
+            survivors, twins = [], []
+            for guarded_rows in guarded.values():
+                group_survivors, group_twins = _rh.fold_duplicates(
+                    guarded_rows, kind, kid_names, org_names)
+                survivors.extend(group_survivors)
+                twins.extend(group_twins)
+            return survivors, twins
+
         for kind, key in (('event', 'events'), ('action', 'action_items')):
             rows = [r for r in (parsed.get(key) or []) if isinstance(r, dict)]
             if kind == 'event':
@@ -10686,14 +11999,15 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                         continue
                     matching_calendar_rows = [calendar_row for calendar_row in scoped_rows
                         if (not cal_key or _row_belongs_to_published_school(
-                            row, cal_key, calendar_row.get('location')))
+                            row, cal_key, calendar_row.get('location'),
+                            calendar_row=calendar_row, children=children))
                         and (kind != 'event' or _sc._published_date_span(row)
                              == _sc._published_date_span(calendar_row))]
                     if not matching_calendar_rows:
                         continue
                     closure = next((calendar_row for calendar_row in matching_calendar_rows
                                     if kind == 'event' and _one_brain_published_closure_twin(
-                                        row, calendar_row)), None)
+                                        row, calendar_row, children=children)), None)
                     if closure is not None:
                         folded.append((row, closure))
                         used_unscoped.add(id(row))
@@ -10706,31 +12020,100 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                             for calendar_row in matching_calendar_rows):
                         continue
                     extras.append(row)
-                survivors, twins = _rh.fold_duplicates(
-                    list(scoped_rows) + extras, kind, kid_names, org_names)
+                survivors, twins = _fold_rows_without_crossing_game_guards(
+                    list(scoped_rows) + extras)
                 used_unscoped.update(id(row) for row in extras)
                 kept.extend(survivors)
                 folded.extend(twins)
             leftover = [row for row in unscoped if id(row) not in used_unscoped]
             if leftover:
-                survivors, twins = _rh.fold_duplicates(
-                    leftover, kind, kid_names, org_names)
+                # A team game can have several related notes, but rows that
+                # failed the conservative game-occurrence check must never be
+                # put back together by fuzzy paraphrase matching.  The guard
+                # is set only for event-shaped team-game rows immediately
+                # before this pass; ordinary rows retain their exact existing
+                # fold behavior.
+                survivors, twins = _fold_rows_without_crossing_game_guards(leftover)
                 kept.extend(survivors)
                 folded.extend(twins)
             if len(scopes) > 1:
                 positions = {id(row): i for i, row in enumerate(rows)}
                 kept.sort(key=lambda row: positions[id(row)])
+            safe_folds = []
             for twin, survivor in folded:
+                # A validated opening tag belongs to the exact source-backed
+                # row that carried it. If merging the twin would change the
+                # tagged row's signature or source identity, retain a
+                # sanitized display snapshot on the normal survivor. The
+                # duplicate still folds out of the body.
+                tagged_rows = []
+                for row in (survivor, twin):
+                    note = row.get('day_highlight')
+                    if (isinstance(note, dict)
+                            and note.get('_validated_row_signature')):
+                        tagged_rows.append(row)
+                if tagged_rows:
+                    from copy import deepcopy
+                    from day_highlights import _signature_matches_row
+                    candidate = deepcopy(survivor)
+                    _one_brain_merge_twin(candidate, twin)
+                    day_field = 'date' if kind == 'event' else 'deadline'
+                    unsafe_tagged = []
+                    for row in tagged_rows:
+                        note = row['day_highlight']
+                        merged = candidate
+                        if not _signature_matches_row(
+                                note.get('_validated_row_signature'),
+                                merged, day_field):
+                            unsafe_tagged.append(row)
+                            continue
+                        source_id = (merged.get('source_email_id')
+                                     or merged.get('gmail_id'))
+                        if (note.get('_source_gmail_id')
+                                and note.get('_source_gmail_id') != source_id):
+                            unsafe_tagged.append(row)
+                            continue
+                        if (note.get('_source_subject')
+                                and note.get('_source_subject') !=
+                                merged.get('source_subject')):
+                            unsafe_tagged.append(row)
+                    if unsafe_tagged:
+                        tagged = unsafe_tagged[0]
+                        snapshot_fields = (
+                            'title', 'task', 'date', 'deadline', 'time',
+                            'end_time', 'child', 'location', 'description',
+                            'urgency', 'gmail_id', 'source_email_id',
+                            'source_subject', 'source_mailbox_user_id',
+                            '_source_binding_ref', 'source_kind', 'source_ref',
+                            'source_email_num', 'source_sender', 'source_url')
+                        snapshot = {
+                            key: tagged.get(key) for key in snapshot_fields
+                            if isinstance(tagged.get(key), (str, int, float,
+                                                            bool, type(None)))
+                        }
+                        snapshot_note = deepcopy(tagged['day_highlight'])
+                        snapshot_note.pop('_opening_snapshot', None)
+                        survivor_note = dict(snapshot_note)
+                        survivor_note['_opening_snapshot'] = snapshot
+                        survivor['day_highlight'] = survivor_note
+                safe_folds.append((twin, survivor))
                 _one_brain_merge_twin(survivor, twin)
                 print(f"[one-brain] same fact, two wordings ({kind}): "
                       f"folded {str(twin.get('title') or twin.get('task') or '')[:80]!r}"
                       f" into {str(survivor.get('title') or survivor.get('task') or '')[:80]!r}")
+            folded = safe_folds
             if folded:
                 parsed[key] = kept
                 folded_total += len(folded)
         ev_kept, cross = [], []
         actions = parsed.get('action_items') or []
         for event in parsed.get('events') or []:
+            # An event-shaped game update and an independently due action
+            # must remain separate.  The action's deadline is its own parent
+            # commitment, not a detail of the game card.
+            if event.get('_one_brain_game_fold_guard'):
+                ev_kept.append(event)
+                continue
             scope = _one_brain_calendar_scope(event)
             scoped_actions = [a for a in actions
                               if _one_brain_calendar_scope(a) == scope]
@@ -10758,6 +12141,273 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
     except Exception as e:  # noqa: BLE001
         print(f"[one-brain] paraphrase fold skipped (non-fatal): {e}")
     return parsed
+
+
+_ONE_BRAIN_GAME_MATCHUP_RE = re.compile(
+    r'\bteam\s+(?P<team>[a-z][a-z0-9\'’.-]*(?:\s+[a-z][a-z0-9\'’.-]*){0,3})'
+    r'\s+(?:vs\.?|versus)\s+(?P<opponent>[a-z][a-z0-9\'’.-]*(?:\s+[a-z][a-z0-9\'’.-]*){0,4})\b',
+    re.I)
+_ONE_BRAIN_GAME_TEAM_RE = re.compile(
+    r'\bteam\s+(?P<team>[a-z][a-z0-9\'’.-]*(?:\s+[a-z][a-z0-9\'’.-]*){0,3})'
+    r'(?=\s+(?:vs\.?|versus|game\b|practice\b|post[- ]game\b|warm[- ]?up\b|'
+    r'coach\b|snack\b|treat\b|dessert\b|gear\b|uniform\b|arriv\w*\b|'
+    r'carpool\b|register\w*\b|registration\b|rsvp\b|banquet\b)|\s*[:.,;]|$)',
+    re.I)
+_ONE_BRAIN_GAME_DUTY_RE = re.compile(
+    r'\b(?:bring|pack|post[- ]game|warm[- ]?up|coach|snack|treat|dessert|'
+    r'gear|uniform|arriv\w*|carpool|volunteer|duty)\b', re.I)
+_ONE_BRAIN_GAME_DUTY_OCCURRENCE_RE = re.compile(
+    r'\b(?:post[- ]game|game[- ]day|for (?:the )?game|warm[- ]?ups?)\b', re.I)
+_ONE_BRAIN_GAME_DUTY_LOGISTICS_RE = re.compile(
+    r'\b(?:bring|pack|snack|treat|dessert|gear|uniform|arriv\w*|carpool|'
+    r'volunteer|duty|warm[- ]?up)\b', re.I)
+_ONE_BRAIN_GAME_EXCLUDED_RE = re.compile(
+    r'\b(?:practice|registration|register|sign\s*up|rsvp|tryout|form|payment|banquet)\b',
+    re.I)
+
+
+def _one_brain_game_text_key(value):
+    return ' '.join(re.findall(r'[a-z0-9]+', str(value or '').casefold()))
+
+
+def _one_brain_game_named_team(row):
+    """Return the explicit team name printed in an event title, if any."""
+    title = str((row or {}).get('title') or '')
+    matchup = _ONE_BRAIN_GAME_MATCHUP_RE.search(title)
+    if matchup:
+        return _one_brain_game_text_key(matchup.group('team'))
+    named = _ONE_BRAIN_GAME_TEAM_RE.search(title)
+    if not named:
+        return ''
+    words = _one_brain_game_text_key(named.group('team')).split()
+    # The permissive title matcher deliberately accepts multi-word club
+    # names.  At a game/duty keyword it must stop, though: in a short title
+    # such as "Bring Team Harbor post-game treats", "post game treats" is
+    # the duty, never part of the team name.
+    stop = {'game', 'practice', 'post', 'warmup', 'warm', 'coach', 'snack',
+            'treat', 'treats', 'dessert', 'desserts', 'gear', 'uniform',
+            'arrive', 'arrival', 'carpool', 'register', 'registration',
+            'rsvp', 'banquet'}
+    for index, word in enumerate(words):
+        if word in stop:
+            words = words[:index]
+            break
+    return ' '.join(words)
+
+
+def _one_brain_game_matchup(row):
+    """Return a printed ``(team, opponent)`` matchup, never inferred."""
+    found = _ONE_BRAIN_GAME_MATCHUP_RE.search(str((row or {}).get('title') or ''))
+    if not found:
+        return None
+    return (_one_brain_game_text_key(found.group('team')),
+            _one_brain_game_text_key(found.group('opponent')))
+
+
+def _one_brain_game_row_kind(row):
+    """Classify only the narrow event shapes safe to join to one game."""
+    title = str((row or {}).get('title') or '')
+    if not _one_brain_game_named_team(row) or _ONE_BRAIN_GAME_EXCLUDED_RE.search(title):
+        return ''
+    if _one_brain_game_matchup(row):
+        return 'matchup'
+    if (_ONE_BRAIN_GAME_DUTY_RE.search(title)
+            and _ONE_BRAIN_GAME_DUTY_OCCURRENCE_RE.search(title)
+            and _ONE_BRAIN_GAME_DUTY_LOGISTICS_RE.search(title)):
+        return 'duty'
+    if (re.match(r'^\s*team\b', title, re.I)
+            and re.search(r'\bgame\b', title, re.I)
+            and not re.search(r'\bpost[- ]game\b', title, re.I)):
+        return 'generic'
+    return ''
+
+
+def _one_brain_game_row_protected(row):
+    """Rows with parent or curated state never change grouping ownership."""
+    if not isinstance(row, dict):
+        return True
+    if (row.get('_check_hidden') or row.get('_parent_done')
+            or row.get('_parent_dismissed') or row.get('_parent_hidden')
+            or row.get('done') is True or row.get('done_at')
+            or row.get('dismissed_at')):
+        return True
+    if str(row.get('_state_status') or row.get('status') or '').casefold() in (
+            'canceled', 'cancelled', 'completed', 'done', 'dismissed', 'hidden'):
+        return True
+    try:
+        import row_hygiene as _rh
+        if _rh.is_curated(row):
+            return True
+    except Exception:
+        if row.get('is_curated') or row.get('_curated'):
+            return True
+    return bool(row.get('is_curated') or row.get('_curated'))
+
+
+def _one_brain_game_occurrence_key(row):
+    team = _one_brain_game_named_team(row)
+    child = _norm_twin_field((row or {}).get('child'))
+    day = _norm_twin_field((row or {}).get('date'))[:10]
+    if not team or not day or not child or child in _ONE_BRAIN_GENERIC_CHILD:
+        return None
+    return team, child, day
+
+
+def _one_brain_game_schedule_conflicts(anchor, support):
+    """Only merge facts that do not contradict the anchor's schedule/state."""
+    for field in ('time', 'location', 'end_time', 'end_date', 'status', '_state_status'):
+        left = _one_brain_game_text_key(anchor.get(field))
+        right = _one_brain_game_text_key(support.get(field))
+        if left and right and left != right:
+            return True
+    return False
+
+
+def _one_brain_add_game_detail(parts, value):
+    """Append a source fact once, preserving its original visible wording."""
+    value = str(value or '').strip()
+    if not value:
+        return
+    key = _one_brain_game_text_key(value)
+    if key and not any(_one_brain_game_text_key(old) == key for old in parts):
+        parts.append(value)
+
+
+def _one_brain_group_game_occurrences(parsed):
+    """Group one provable team-game occurrence before paraphrase folding.
+
+    An explicit matchup wins.  Without one, a single generic game row can
+    anchor matching duty-shaped notes.  Every input row needs the same named
+    child, date and team; competing opponents or generic games make the whole
+    context ambiguous and leave it unchanged.
+    """
+    rows = [row for row in (parsed.get('events') or []) if isinstance(row, dict)]
+    contexts = {}
+    for index, row in enumerate(rows):
+        if _one_brain_game_row_protected(row):
+            continue
+        kind = _one_brain_game_row_kind(row)
+        occurrence = _one_brain_game_occurrence_key(row)
+        if kind and occurrence:
+            contexts.setdefault(occurrence, []).append((index, row, kind))
+
+    remove = set()
+    for occurrence, members in contexts.items():
+        matchups = [member for member in members if member[2] == 'matchup']
+        generic = [member for member in members if member[2] == 'generic']
+        opponents = {(_one_brain_game_matchup(row) or ('', ''))[1]
+                     for _index, row, _kind in matchups}
+        if len(opponents) > 1:
+            continue
+        if matchups:
+            # More than one matchup row could be a corrected schedule or a
+            # second occurrence.  Let the existing exact fact fold handle
+            # true twins later; never attach a duty while that is unresolved.
+            if len(matchups) != 1 or len(generic) > 1:
+                continue
+            anchor_index, anchor, _kind = matchups[0]
+        elif len(generic) == 1:
+            anchor_index, anchor, _kind = generic[0]
+        else:
+            continue
+        supports = []
+        for index, row, kind in members:
+            if index == anchor_index or kind not in ('generic', 'duty'):
+                continue
+            if not _one_brain_game_schedule_conflicts(anchor, row):
+                supports.append((index, row, kind))
+        if not supports:
+            continue
+
+        # A blank anchor can inherit a schedule field only when every
+        # attached note agrees.  Conflicting support clocks/locations/end
+        # values leave this whole occurrence untouched rather than selecting
+        # a winner.  These are visible event fields, never source bindings.
+        schedule_values = {}
+        for field in ('time', 'location', 'end_time', 'end_date'):
+            values = [( _one_brain_game_text_key(row.get(field)), row.get(field))
+                      for _index, row in ([(anchor_index, anchor)]
+                                          + [(index, row)
+                                             for index, row, _kind in supports])
+                      if _one_brain_game_text_key(row.get(field))]
+            if len({key for key, _value in values}) > 1:
+                supports = []
+                break
+            if values and not anchor.get(field):
+                schedule_values[field] = sorted(
+                    values, key=lambda item: (item[0], str(item[1])))[0][1]
+        if not supports:
+            continue
+
+        details = []
+        _one_brain_add_game_detail(details, anchor.get('description'))
+        context_titles = list(anchor.get('_context_event_titles') or [])
+        source_refs = list(anchor.get('_game_source_refs') or [])
+        source_members = list(anchor.get('_game_source_members') or [])
+        for index, row, kind in sorted(
+                supports,
+                key=lambda item: (_one_brain_game_text_key(item[1].get('title')),
+                                  _one_brain_game_text_key(item[1].get('description')),
+                                  str(item[1].get('source_ref') or ''))):
+            _one_brain_add_game_detail(details, row.get('title'))
+            _one_brain_add_game_detail(details, row.get('description'))
+            if kind == 'generic':
+                title = str(row.get('title') or '').strip()
+                if title and title not in context_titles:
+                    context_titles.append(title)
+            source_ref = str(row.get('source_ref') or '').strip()
+            if source_ref and source_ref not in source_refs:
+                source_refs.append(source_ref)
+            source_member = {key: row.get(key) for key in (
+                'source_ref', 'gmail_id', 'source_email_id',
+                'source_subject', 'source_url') if row.get(key)}
+            if source_member and source_member not in source_members:
+                source_members.append(source_member)
+            remove.add(index)
+        anchor['description'] = '\n'.join(details)
+        anchor.update(schedule_values)
+        if source_refs:
+            anchor['_game_source_refs'] = source_refs
+        if source_members:
+            anchor['_game_source_members'] = source_members
+        if context_titles:
+            anchor['_context_event_titles'] = context_titles
+        print('[one-brain] grouped team game: %s (%d details)' % (
+            str(anchor.get('title') or '')[:80], len(supports)))
+
+    if remove:
+        rows = [row for index, row in enumerate(rows) if index not in remove]
+        parsed['events'] = rows
+
+    # Game-shaped rows that remain after the strict pass must retain their
+    # separation through the later paraphrase fold.  The marker is temporary
+    # and removed by the caller before the final parsed payload leaves here.
+    for row in parsed.get('events') or []:
+        kind = _one_brain_game_row_kind(row)
+        occurrence = _one_brain_game_occurrence_key(row)
+        if kind and occurrence:
+            row['_one_brain_game_fold_guard'] = (
+                occurrence, kind, _one_brain_game_text_key(row.get('title')),
+                _one_brain_game_text_key(row.get('time')),
+                _one_brain_game_text_key(row.get('location')))
+    return parsed
+
+
+def refold_letter_rows(parsed, children):
+    """Run the paraphrase fold again over a letter that has since grown.
+
+    ``finalize_one_brain_letter`` folds what the writer produced, but rows
+    join the letter after it: the opening-letter second read, the stored
+    school days, the amendment reconciliation. Those rows were never
+    compared with anything. This is the same fold on the same comparator,
+    so a second pass over an already-folded letter changes nothing.
+    Fail-open: any error leaves the letter exactly as it was.
+    """
+    try:
+        return _one_brain_fold_paraphrase_twins(parsed, children) or parsed
+    except Exception as exc:  # noqa: BLE001
+        print(f"[one-brain] refold skipped (non-fatal): {exc}")
+        return parsed
 
 
 def finalize_one_brain_letter(parsed, children, today_iso=None):
@@ -10813,6 +12463,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
                 continue
             identity = _one_brain_provable_twin_identity(row, kind)
             if identity in seen:
+                _preserve_one_brain_highlight_snapshot(seen[identity], row, kind)
                 _merge_one_brain_provable_twins(seen[identity], row)
                 continue
             # SAME FACT, ANY SOURCE (Alix, delivered 2026-09-02): the same
@@ -10825,6 +12476,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
             # stay two rows.
             fact = _one_brain_same_fact_key(row, kind)
             if fact is not None and fact in facts:
+                _preserve_one_brain_highlight_snapshot(facts[fact], row, kind)
                 _merge_one_brain_provable_twins(facts[fact], row)
                 continue
             group = _one_brain_same_source_group(row, kind)
@@ -10836,6 +12488,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
                         twin = prev
                         break
                 if twin is not None:
+                    _preserve_one_brain_highlight_snapshot(twin, row, kind)
                     _merge_one_brain_provable_twins(twin, row)
                     continue
                 groups.setdefault(group, []).append(row)
@@ -10845,7 +12498,22 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
             kept.append(row)
         parsed[key] = kept
 
+    _one_brain_group_game_occurrences(parsed)
     _one_brain_fold_paraphrase_twins(parsed, children)
+    for row in parsed.get('events') or []:
+        if isinstance(row, dict):
+            row.pop('_one_brain_game_fold_guard', None)
+
+    # ONE RULE FOR EVERY KID TAG, AFTER EVERY FOLD (founder 2026-09-21,
+    # off Meg Vlasto's delivered Sunday letter: "Yom Kippur - school
+    # closed" pilled Eddie while Louie and Charlie are at the same
+    # school). A name only when this row's own evidence names that kid;
+    # Family or all the kids when it is the whole household; otherwise
+    # blank, which renders as no pill.
+    try:
+        _one_brain_audit_kid_pills(parsed, children)
+    except Exception as _cl_e:
+        print(f'[one-brain] kid tag audit skipped (non-fatal): {_cl_e}')
 
     # PARENT-LIFE FLOOR (2026-09-06): the parent's own errand leaves the
     # visible letter, recoverably. Deterministic, in the row's own words,
@@ -10875,6 +12543,11 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     parsed['_one_brain_two_layer'] = True
     parsed['_check_flags'] = []
     parsed['_check_actions'] = weekday_flags
+    try:
+        from day_highlights import record_finalized
+        record_finalized(parsed)
+    except Exception:
+        pass
     return parsed
 
 
@@ -10894,6 +12567,28 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
     hidden_ids = []
 
+    def verified_mailbox(item):
+        """Accept only the process-local mailbox stamp from proof mode."""
+        mailbox = str(item.get('source_mailbox_user_id') or '').strip()
+        proof = item.get('_source_mailbox_proof')
+        expected = (str(item.get('gmail_id') or '').strip(),
+                    str(item.get('source_subject') or '').strip(),
+                    str(item.get('source_sender') or '').strip(), mailbox)
+        if (not isinstance(proof, tuple) or len(proof) != 2
+                or proof[0] is not _VERIFIED_SOURCE_MAILBOX
+                or proof[1] != expected or not mailbox):
+            return None
+        try:
+            from source_email_links import authorized_mailbox
+            from source_email_links import native_gmail_id
+            gid = str(item.get('gmail_id') or '').strip()
+            if (not native_gmail_id(gid)
+                    or not authorized_mailbox(db, user_id, mailbox)):
+                return None
+        except Exception:
+            return None
+        return mailbox
+
     filtered_actions = []
     for item in (parsed.get('action_items') or []):
         task = (item.get('task') or '').strip()
@@ -10910,6 +12605,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 urgency=item.get('urgency') or 'medium',
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
+                source_mailbox_user_id=verified_mailbox(item),
                 source_subject=item.get('source_subject') or '',
                 item_type='action',
                 parent_actionable=item.get('parent_actionable', 1),
@@ -10956,6 +12652,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 description=item.get('description') or '',
                 child_name=item.get('child'),
                 source_email_id=item.get('gmail_id') or '',
+                source_mailbox_user_id=verified_mailbox(item),
                 source_subject=item.get('source_subject') or '',
                 user_id=user_id,
                 source_series_key=item.get('source_series_key'),
@@ -11162,7 +12859,7 @@ def _refetch_native_source_snapshot(mailbox_user_id, source_id):
     if not credentials:
         raise _NativeSourceArchiveError('native source mailbox unavailable')
     try:
-        details = GmailClient(credentials)._get_email_details(
+        details = GmailClient(credentials=credentials)._get_email_details(
             source_id, include_source_parts=False)
     except Exception as exc:
         raise _NativeSourceArchiveError('native source refetch failed') from exc
@@ -11237,6 +12934,23 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                 _normalize_event_title(row.get('title' if kind == 'event' else 'task') or ''),
                 str(row.get('date' if kind == 'event' else 'deadline') or '')[:10])
 
+    def carry_stored_source(item, stored):
+        """Keep durable source provenance on the row returned to the renderer.
+
+        Exact control persistence returns the authoritative database row, but
+        the renderer uses the writer-shaped copy that is already in ``item``.
+        Copy the stored source fields across that boundary so a MEMORY row
+        cannot lose its See email link when its existing control is reused.
+        """
+        if not isinstance(stored, dict):
+            return
+        source_id = str(stored.get('source_email_id') or '').strip()
+        item['gmail_id'] = source_id
+        item['source_email_id'] = source_id
+        for field in ('source_subject', 'source_sender',
+                      'source_mailbox_user_id'):
+            item[field] = str(stored.get(field) or '').strip()
+
     control_days = Counter(control_day_key(row, kind)
         for kind, key in (('event', 'events'), ('action', 'action_items'))
         for row in parsed.get(key) or [] if isinstance(row, dict))
@@ -11267,6 +12981,7 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                          if callable(exact_store) else None)
                 if isinstance(exact, dict):
                     action_id = exact['item_id']
+                    carry_stored_source(item, exact)
                     item['_action_id'] = action_id
                     item['_done_url'] = f'{base_url}/done/{action_id}'
                     item['_briefing_new_store_row'] = action_id == proposed_id
@@ -11339,14 +13054,26 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                 proposed_id = (item.get('_state_item_id')
                                if item.get('_state_id_accepted') else None) or str(uuid.uuid4())
                 from digest_controls_config import enabled as _controls_v2
+                # A source-backed amendment earns this exact durable identity
+                # only after the state store has accepted the correction and
+                # stamped its process-local proof.  It must not depend on the
+                # optional controls rollout, or the normal insertion path can
+                # recreate the just-corrected event as a sibling.
+                from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+                has_verified_control = bool(
+                    verified_stored_control_id(item, 'event')) and \
+                    item.get('_source_backed_amendment_proof') is \
+                    SOURCE_BACKED_AMENDMENT_PROOF
                 exact_store = (getattr(db, 'persist_digest_control_row', None)
-                               if _controls_v2() and not _school_calendar_persist_scope(item) else None)
+                               if (_controls_v2() or has_verified_control) and
+                               not _school_calendar_persist_scope(item) else None)
                 control_item = dict(item, _digest_unique_day=(
                     control_days[control_day_key(item, 'event')] == 1))
                 exact = (exact_store(user_id, 'event', control_item, proposed_id)
                          if callable(exact_store) else None)
                 if isinstance(exact, dict):
                     event_id = exact['event_id']
+                    carry_stored_source(item, exact)
                     item['event_id'] = event_id
                     item['_briefing_new_store_row'] = event_id == proposed_id
                     if 'dismissed_at' in exact:
@@ -11550,6 +13277,22 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
                                         'skipped': [dict(update,
                                             reason='ambiguous_source_mailbox')]})
                         continue
+                    # The correction remains the sole evidence ID.  A
+                    # source-backed amendment may additionally need its exact
+                    # earlier invitation so the state boundary can re-derive
+                    # a school-name expansion from raw mail, never from the
+                    # writer's serializable claim.
+                    origin = ((update.get('_source_backed_amendment') or {}).get(
+                        'amendment_identity_origin') or {})
+                    if schedule_only and isinstance(origin, dict):
+                        origin_key = (
+                            str(origin.get('source_mailbox_user_id') or ''),
+                            str(origin.get('source_email_id') or ''))
+                        original = sources.get(origin_key)
+                        if (original is not None and
+                                not original.get('truncated') and
+                                not original.get('body_truncated')):
+                            selected.append(original)
                     results.append(db.apply_briefing_state_updates(
                         user_id, [update], selected,
                         **({'schedule_only': True} if schedule_only else {})))
@@ -11575,6 +13318,21 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
     conflicts = {(x.get('kind'), x.get('item_id')) for x in
                  (parsed.get('_state_update_result') or {}).get('conflicts', [])}
     reconciled = accepted | conflicts
+    from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+    amendment_update_ids = {
+        str(update.get('item_id') or '') for update in (parsed.get('_state_updates') or [])
+        if isinstance(update, dict) and
+        (update.get('_source_backed_amendment') or {}).get('proof') is
+        SOURCE_BACKED_AMENDMENT_PROOF
+    }
+    # A failed state-store call can return only a generic error, with no item
+    # id.  Every current-process amendment that did not receive acceptance
+    # must therefore roll back to its stored projection before persistence.
+    # Acceptance wins when a checkpoint carried an older serialized proposal
+    # for the same item alongside the current accepted update.
+    rejected_amendments = (amendment_update_ids -
+                           {str(item_id or '') for kind, item_id in accepted
+                            if kind == 'event'}) if apply_updates else set()
     # Once an exact event ID has accepted source-owned state, that canonical
     # occurrence remains authoritative on later writer rerenders. Reconcile it
     # before persistence so stale source wording cannot create a duplicate at
@@ -11605,19 +13363,90 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
                 continue
         kept_actions.append(row)
     parsed['action_items'] = kept_actions
+    failed_amendment_rows = set()
     for row in parsed.get('events') or []:
         item_id = row.get('event_id') or row.get('_state_item_id')
+        # Do not turn a rejected projected amendment into a new event.  The
+        # current durable row remains the only safe preview and persistence
+        # candidate after a parent decision, source mismatch, or race rejects
+        # the proposed correction.
+        if (str(item_id or '') in rejected_amendments and
+                row.get('_source_backed_amendment_proof') is
+                SOURCE_BACKED_AMENDMENT_PROOF):
+            stored = db.get_pending_event(item_id) or {}
+            if stored:
+                row['title'] = stored.get('title') or row.get('title')
+                row['description'] = stored.get('description') or ''
+                row['date'] = stored.get('start_time') or row.get('date')
+                start_clock = str(stored.get('start_time') or '')[11:16]
+                row['time'] = (datetime.strptime(start_clock, '%H:%M').strftime('%-I:%M %p')
+                               if re.match(r'^\d{2}:\d{2}$', start_clock) else '')
+                row['end_time'] = stored.get('end_time') or row.get('end_time')
+                row['end_date'] = stored.get('end_time') or row.get('end_date')
+                row['child'] = stored.get('child_name')
+                for field in ('source_email_id', 'source_mailbox_user_id',
+                              'source_subject', 'source_sender'):
+                    row[field] = stored.get(field) or ''
+                row['gmail_id'] = row.get('source_email_id') or ''
+                for field in ('_source_quote_proof',
+                              '_source_quote_proof_source',
+                              '_source_mailbox_proof',
+                              '_source_backed_amendment_proof',
+                              '_source_backed_amendment_clock',
+                              '_stored_control_proof', '_stored_control_snapshot',
+                              '_stored_control_id', '_state_id_accepted'):
+                    row.pop(field, None)
+            else:
+                # The exact target disappeared after projection.  Keeping the
+                # projected row would recreate it under a new ID, so omit it.
+                failed_amendment_rows.add(id(row))
+            continue
         if ('event', item_id) not in reconciled:
             continue
         stored = db.get_pending_event(item_id) or {}
         if stored.get('start_time'):
             row['date'] = stored['start_time']
             row['time'] = ''
+            amendment_clock = str(
+                row.get('_source_backed_amendment_clock') or '')
+            if (re.match(r'^\d{2}:\d{2}$', amendment_clock) and
+                    str(stored.get('start_time') or '')[11:16] == amendment_clock):
+                row['date'] = str(stored['start_time'])[:10]
+                row['time'] = datetime.strptime(
+                    amendment_clock, '%H:%M').strftime('%-I:%M %p')
         if stored.get('end_time'):
             row['end_time'] = stored['end_time']
             row['end_date'] = stored['end_time']
         if stored.get('child_name') is not None:
             row['child'] = stored['child_name']
+        # An accepted, source-backed amendment can use the ordinary exact
+        # control path even when the new source gives the event a fuller
+        # title.  Stamp this only after the stored occurrence itself has the
+        # accepted clock and source.  The marker was created from raw source
+        # in this process, so model output cannot grant itself this authority.
+        try:
+            from source_backed_amendments import SOURCE_BACKED_AMENDMENT_PROOF
+            amendment_clock = str(row.get('_source_backed_amendment_clock') or '')
+            source_update = verified_source_update(row)
+            exact_occurrence = _day_and_clock(row.get('date'), row.get('time'))
+            same_occurrence = (str(exact_occurrence or '').replace('T', ' ')[:16] ==
+                               str(stored.get('start_time') or '').replace('T', ' ')[:16])
+            if (row.get('_source_backed_amendment_proof') is
+                    SOURCE_BACKED_AMENDMENT_PROOF and
+                    row.get('_state_id_accepted') and source_update and
+                    amendment_clock and
+                    str(stored.get('start_time') or '')[11:16] == amendment_clock and
+                    same_occurrence and
+                    source_update.get('source_email_id') ==
+                    str(stored.get('source_email_id') or '') and
+                    source_update.get('source_mailbox_user_id') ==
+                    str(stored.get('source_mailbox_user_id') or '')):
+                row['_stored_control_id'] = item_id
+                row['_stored_control_proof'] = _STORED_CONTROL_PROOF
+                row['_stored_control_snapshot'] = _stored_control_snapshot(
+                    row, 'event', item_id)
+        except Exception as exc:
+            print(f'[briefing-state] amendment control proof skipped: {exc}')
         try:
             state = next(x for x in db.get_briefing_remember_state(user_id)
                          if x.get('kind') == 'event' and
@@ -11628,6 +13457,9 @@ def apply_writer_state_updates(db, user_id, parsed, current_sources,
                 row['_state_status'] = 'active'
         except (StopIteration, AttributeError, TypeError):
             pass
+    if failed_amendment_rows:
+        parsed['events'] = [row for row in (parsed.get('events') or [])
+                            if id(row) not in failed_amendment_rows]
     return parsed
 
 
@@ -11767,6 +13599,39 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed['_model'] = model
                     return parsed
                 parsed = validate_source_series_metadata(parsed, emails or [])
+                # Pregraded payloads crossed a checkpoint boundary, so run
+                # the same raw-source reconciliation used by the normal
+                # writer path before their first finalize/persist cycle.
+                try:
+                    from briefing_upgrades import changes_enabled_for_user
+                    pregraded_schedule_state = changes_enabled_for_user(db, user_id)
+                except Exception:
+                    pregraded_schedule_state = False
+                if pregraded_schedule_state:
+                    try:
+                        states = {str(row.get('item_id') or ''): row for row in
+                                  (db.get_briefing_remember_state(user_id) or [])
+                                  if row.get('kind') == 'event'}
+                        facts = [{'kind': 'event',
+                                  'gmail_id': str(row.get('source_email_id') or ''),
+                                  'title': str(row.get('title') or ''),
+                                  'child': row.get('child_name'),
+                                  'date': row.get('start_time')}
+                                 for row in open_events]
+                        parented = {str(row.get('item_id') or '') for row in
+                                    db.get_parent_decisions_for_facts(user_id, facts)
+                                    if (row.get('values') or {}).get('date') is not None}
+                        from amendment_source_context import \
+                            supplement_amendment_original_sources
+                        emails = supplement_amendment_original_sources(
+                            open_events, states, emails or [])
+                        parsed = reconcile_source_backed_schedule_amendments(
+                            parsed, open_events, emails or [], today_iso,
+                            state_by_event_id=states,
+                            parented_event_ids=parented)
+                    except Exception as pregraded_amendment_error:
+                        print('[briefing-state] pregraded amendment read '
+                              f'skipped: {pregraded_amendment_error}')
                 parsed = finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
                 if persist:
@@ -11782,6 +13647,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 else:
                     parsed = _stub_render_urls(parsed)
                 return parsed
+            # The legacy pregraded payload may have crossed a JSON/checkpoint
+            # boundary, so process-local source proof markers are gone. Rebind
+            # only here, after the one-brain branch has returned, and only
+            # against the exact fetched email set.
+            if emails:
+                parsed = attach_source_from_emails(
+                    parsed, emails, require_subject_proof=True)
             hide_flags = parsed.get('_check_flags') or []
             # A new family's FIRST letter arrives here already written and
             # graded (the dual trial ships the letter it scored). That early
@@ -11913,6 +13785,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             open_events = list(db.get_week_ahead_events(user_id, as_of=today_iso) or [])
         except Exception:
             pass
+        parent_state = schedule_state = False
         try:
             from briefing_upgrades import enabled_for_user, changes_enabled_for_user
             parent_state = enabled_for_user(db, user_id)
@@ -12076,6 +13949,72 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # this never selects, hides, or injects a customer-visible row.
             parsed = attach_source_from_store(
                 parsed, open_events, open_actions, require_exact=True)
+            # MEMORY highlights are held as normalized metadata until the
+            # exact durable row has restored its source identity. Validate
+            # them against the original, untruncated Gmail body only here.
+            try:
+                from day_highlights import validate_restored_memory_highlights
+                _memory_source_cache = {}
+                def _memory_highlight_source(row, kind):
+                    control_id = verified_stored_control_id(row, kind)
+                    state_id = str(row.get('_state_item_id') or '').strip()
+                    if not control_id or control_id != state_id:
+                        return None
+                    stored_rows = open_actions if kind == 'action' else open_events
+                    matches = []
+                    for stored in stored_rows or []:
+                        stored_id = str((stored.get('item_id') if kind == 'action' else
+                                         stored.get('event_id')) or
+                                        stored.get('id') or '').strip()
+                        if stored_id == control_id:
+                            matches.append(stored)
+                    if len(matches) != 1:
+                        return None
+                    stored = matches[0]
+                    source_id = str(stored.get('source_email_id') or
+                                    stored.get('gmail_id') or '').strip()
+                    subject = str(stored.get('source_subject') or '').strip()
+                    mailbox = str(stored.get('source_mailbox_user_id') or '').strip()
+                    if not source_id or not subject or not mailbox:
+                        return None
+                    if (str(row.get('source_email_id') or row.get('gmail_id') or '').strip() != source_id
+                            or str(row.get('source_subject') or '').strip() != subject
+                            or str(row.get('source_mailbox_user_id') or '').strip() != mailbox):
+                        return None
+                    candidates = [source for source in (emails or [])
+                                  if isinstance(source, dict) and
+                                  str(source.get('gmail_id') or source.get('id') or '').strip() == source_id and
+                                  str(source.get('source_mailbox_user_id') or '').strip() == mailbox and
+                                  str(source.get('subject') or '').strip() == subject]
+                    if len(candidates) != 1:
+                        try:
+                            source = _memory_source_cache.get((mailbox, source_id))
+                            if source is None:
+                                source = _refetch_native_source_snapshot(mailbox, source_id)
+                                source = dict(source)
+                                source['gmail_id'] = source_id
+                                source['subject'] = str(
+                                    source.get('subject') or
+                                    source.get('source_subject') or '')
+                                source['source_mailbox_user_id'] = mailbox
+                                _memory_source_cache[(mailbox, source_id)] = source
+                            candidates = [source] if isinstance(source, dict) else []
+                        except Exception:
+                            candidates = []
+                    if len(candidates) != 1:
+                        return None
+                    source = candidates[0]
+                    if (str(source.get('subject') or '').strip() != subject or
+                            source.get('truncated') or source.get('body_truncated')):
+                        return None
+                    return {'control_id': control_id, 'source_email_id': source_id,
+                            'source_subject': subject,
+                            'source_mailbox_user_id': mailbox, 'source': source}
+                parsed = validate_restored_memory_highlights(
+                    parsed, emails, today_iso, mailbox_user_id=user_id,
+                    source_proof=_memory_highlight_source)
+            except Exception as _memory_highlight_error:
+                print(f'[day-highlights] restored MEMORY validation skipped: {_memory_highlight_error}')
             from digest_controls_config import enabled as _source_controls_v2
             if _source_controls_v2():
                 from oneshot_source_binding import (
@@ -12088,6 +14027,37 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, emails, require_subject_proof=True)
             parsed = _gate_source_links(parsed, emails)
             parsed = validate_source_series_metadata(parsed, emails)
+            if schedule_state:
+                states = {}
+                parented = set()
+                amendment_read_ok = True
+                try:
+                    states = {str(row.get('item_id') or ''): row for row in
+                              (db.get_briefing_remember_state(user_id) or [])
+                              if row.get('kind') == 'event'}
+                    facts = [{'kind': 'event',
+                              'gmail_id': str(row.get('source_email_id') or ''),
+                              'title': str(row.get('title') or ''),
+                              'child': row.get('child_name'),
+                              'date': row.get('start_time')}
+                             for row in open_events]
+                    parented = {str(row.get('item_id') or '') for row in
+                                db.get_parent_decisions_for_facts(user_id, facts)
+                                if (row.get('values') or {}).get('date') is not None}
+                    from amendment_source_context import (
+                        fetch_original_source,
+                        supplement_amendment_original_sources)
+                    emails = supplement_amendment_original_sources(
+                        open_events, states, emails,
+                        fetch_source=None if emails_injected else
+                        fetch_original_source)
+                except Exception as exc:
+                    print(f'[briefing-state] amendment read skipped: {exc}')
+                    amendment_read_ok = False
+                if amendment_read_ok:
+                    parsed = reconcile_source_backed_schedule_amendments(
+                        parsed, open_events, emails, today_iso,
+                        state_by_event_id=states, parented_event_ids=parented)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
             # The second read of a family's opening letters (founder
@@ -12103,7 +14073,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         if checkpoint_context is not None else None)
                     if isinstance(_sr_saved, dict) and isinstance(
                             _sr_saved.get('parsed'), dict):
-                        parsed = _sr_saved['parsed']
+                        parsed = _restore_source_binding_proofs(
+                            _sr_saved['parsed'], emails, user_id,
+                            account_scope=user_email or user_id)
                     else:
                         from first_letter_read import second_read
                         parsed = second_read(
@@ -12115,6 +14087,53 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                                 {'parsed': parsed})
                 except Exception as _sr_e:  # noqa: BLE001
                     print(f'[second-read] skipped (fail-open): {_sr_e}')
+            # Checkpoint restoration serializes parsed data and therefore
+            # cannot retain the process-local amendment proof.  Rebuild it
+            # from the fetched source and current stored state before any
+            # live write; a failed read leaves the rows untouched.
+            if schedule_state and persist and first_double_check:
+                try:
+                    states = {str(row.get('item_id') or ''): row for row in
+                              (db.get_briefing_remember_state(user_id) or [])
+                              if row.get('kind') == 'event'}
+                    facts = [{'kind': 'event',
+                              'gmail_id': str(row.get('source_email_id') or ''),
+                              'title': str(row.get('title') or ''),
+                              'child': row.get('child_name'),
+                              'date': row.get('start_time')}
+                             for row in (db.get_week_ahead_events(
+                                 user_id, as_of=today_iso) or [])]
+                    parented = {str(row.get('item_id') or '') for row in
+                                db.get_parent_decisions_for_facts(user_id, facts)
+                                if (row.get('values') or {}).get('date') is not None}
+                    from amendment_source_context import \
+                        supplement_amendment_original_sources
+                    emails = supplement_amendment_original_sources(
+                        db.get_week_ahead_events(user_id, as_of=today_iso),
+                        states, emails)
+                    parsed = reconcile_source_backed_schedule_amendments(
+                        parsed, db.get_week_ahead_events(user_id, as_of=today_iso),
+                        emails, today_iso, state_by_event_id=states,
+                        parented_event_ids=parented)
+                except Exception as _amendment_reread_error:
+                    print('[briefing-state] amendment checkpoint re-read '
+                          f'skipped: {_amendment_reread_error}')
+            # One fact, one row -- including the rows that arrived AFTER
+            # the finalizer ran. The second read of an opening letter adds
+            # kid items the writer left out, and the school and amendment
+            # passes above add their own, so the fold has to run once more
+            # on the finished set or a row minted here ships beside its
+            # own twin (Jen Himmel and Erica Cohn, delivered 2026-09-20).
+            parsed = refold_letter_rows(parsed, children)
+            # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
+            # AFTER the finalizer: the empty-letter store fill and the
+            # opening letters' second read both mint rows with a pill.
+            # Same function, same rule, idempotent -- a row the finalizer
+            # already judged passes through unchanged.
+            try:
+                _one_brain_audit_kid_pills(parsed, children)
+            except Exception as _kt_e:
+                print(f'[one-brain] kid tag audit skipped (non-fatal): {_kt_e}')
             if persist:
                 if checkpoint_context is not None:
                     checkpoint_context.save(
@@ -12327,7 +14346,6 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if _acted:
                 print(f'[check-rubric] uid={user_id} applied={_acted}')
             parsed['_check_actions'] = _acted
-            parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
         # Deterministic detectors: weekday-vs-date UNDATE, ghost-name
@@ -12403,10 +14421,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             """If conserve/seed still missed a dated kid line, copy it
             into this letter. Same copy the overnight check uses, so
             we never move a family on a patched preview we then throw
-            away. Lazy import: oneshot_cutover already imports us."""
+            away. The repair helper is isolated from the retired cutover."""
             try:
-                import oneshot_cutover as _co
-                return _co.copy_back_store_misses(
+                from oneshot_store_repair import copy_back_store_misses
+                return copy_back_store_misses(
                     parsed_in, open_events=open_events,
                     open_actions=open_actions, children=children,
                     as_of=today_iso, flags=hide_flags)
@@ -12654,6 +14672,13 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
         used = parsed.get('_model') or model
         html = (_shadow_banner_html(_norm_email(user_email), model=used)
                 + (html or ''))
+        # The founder-only copy is still a delivered rendering of a
+        # customer's digest. Validate the final bytes, including the shadow
+        # banner, with the same owner/mailbox source contract as the normal
+        # customer send before persisting or crossing the provider boundary.
+        from source_delivery_contract import assert_source_controls
+        assert_source_controls(
+            html, owner_id=user_id, db=db, base_url=base_url)
         tag = _shadow_model_tag(used)
         prefix = f'[2.0 shadow — {local}'
         if tag:
@@ -12711,27 +14736,53 @@ def spawn_preview(user_id, user_email, days=7):
         local = _norm_email(user_email) or 'user'
         try:
             from database import Database
+            from day_highlights import (
+                preview_diagnostics, preview_diagnostics_payload,
+                record_rendered_html)
             db = Database()
-            parsed = run_oneshot_digest(
-                db, user_id, days=days, persist=False,
-                caller_prefix='oneshot_digest.preview')
-            if parsed.get('error'):
-                err = str(parsed.get('error') or 'preview failed')
-                print(f'[oneshot-preview] fail-closed for {local}: {err}')
+            # This context is installed inside the preview thread, then reset
+            # before it exits.  Normal scheduled runs never see a collector.
+            with preview_diagnostics() as diagnostics:
+                def _diagnostic_comment():
+                    """Best-effort artifact annotation must not fail a preview."""
+                    try:
+                        diagnostic = preview_diagnostics_payload(diagnostics)
+                        return '<!-- day-highlights-diagnostic:%s -->' % (
+                            json.dumps(diagnostic, sort_keys=True,
+                                       separators=(',', ':')),
+                        )
+                    except Exception as diagnostic_error:
+                        print('[oneshot-preview] diagnostics skipped: '
+                              f'{type(diagnostic_error).__name__}')
+                        return ''
+
+                parsed = run_oneshot_digest(
+                    db, user_id, days=days, persist=False,
+                    caller_prefix='oneshot_digest.preview')
+                if parsed.get('error'):
+                    err = str(parsed.get('error') or 'preview failed')
+                    print(f'[oneshot-preview] fail-closed for {local}: {err}')
+                    save_shadow_artifact(
+                        user_email,
+                        f'[2.0 preview failed — {local.split("@")[0]}]',
+                        '<pre>Preview failed: %s</pre>' % (
+                            err.replace('&', '&amp;').replace('<', '&lt;')[:4000],
+                        ) + _diagnostic_comment(),
+                    )
+                    return
+                html, _text, subject = render_oneshot_html(db, user_id, parsed)
+                try:
+                    record_rendered_html(html)
+                except Exception as diagnostic_error:
+                    print('[oneshot-preview] diagnostics skipped: '
+                          f'{type(diagnostic_error).__name__}')
+                # Fixed numeric schema only.  Do not put user, source, model,
+                # row, or provider data in a preview artifact comment.
                 save_shadow_artifact(
                     user_email,
-                    f'[2.0 preview failed — {local.split("@")[0]}]',
-                    '<pre>Preview failed: %s</pre>' % (
-                        err.replace('&', '&amp;').replace('<', '&lt;')[:4000],
-                    ),
+                    f'[2.0 preview — {local.split("@")[0]}] {subject}',
+                    (html or '') + _diagnostic_comment(),
                 )
-                return
-            html, _text, subject = render_oneshot_html(db, user_id, parsed)
-            save_shadow_artifact(
-                user_email,
-                f'[2.0 preview — {local.split("@")[0]}] {subject}',
-                html or '',
-            )
             print(f'[oneshot-preview] saved for {local}')
         except Exception as e:
             print(f'[oneshot-preview] thread failed for {local}: {e}')
@@ -12826,18 +14877,6 @@ def spawn_prompt_bench(user_id, user_email, days=2,
     print(f'[prompt-bench] spawned for {user_email} days={days} '
           f'variants={",".join(variants)}')
     return t
-
-
-def maybe_spawn_shadow(user_id, user_email):
-    """Scheduled-path helper. Honors ONESHOT_SHADOW_ENABLED + allowlist.
-    Never raises. Returns True if a thread was started."""
-    try:
-        if user_on_shadow_path(user_email):
-            spawn_shadow(user_id, user_email)
-            return True
-    except Exception as e:
-        print(f'[oneshot-shadow] spawn skipped (non-fatal): {e}')
-    return False
 
 
 # --------------------------------------------------------------------------
@@ -13722,7 +15761,9 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-chunk', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return saved['parsed']
+            return _restore_source_binding_proofs(
+                saved['parsed'], emails, user_id,
+                account_scope=(user or {}).get('email') or user_id)
     prompt = build_oneshot_prompt(
         user, children, emails, today_iso,
         remember_block=remember_block if remember_block is not None
@@ -13748,6 +15789,10 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
             parsed = validate_parsed_notes(
                 parsed, emails, today_iso, body_filter=trim_body,
                 timezone_name=(user or {}).get('timezone'))
+            from day_highlights import validate_parsed_highlights
+            parsed = validate_parsed_highlights(
+                parsed, emails, today_iso, mailbox_user_id=user_id,
+                defer_memory=True)
             parsed = validate_parsed_receipts(
                 parsed, emails, today_iso, body_filter=trim_body,
                 children=children,
@@ -13856,7 +15901,9 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return saved['parsed']
+            return _restore_source_binding_proofs(
+                saved['parsed'], emails, user_id,
+                account_scope=(user or {}).get('email') or user_id)
 
     def _one(i):
         # REMEMBER ONCE (Alix, delivered 2026-09-02 07:01 ET): rule 11
@@ -14495,9 +16542,8 @@ def _deep_scan_failure_alert(db, user_id, user_email, error):
             f'{who}.\n\nError: {error}\n\n'
             'Their daily letter still goes out, but it is missing '
             'anything the family registered for in the spring until this '
-            'is retried:\n'
-            f'https://dailynest.io/admin/oneshot-deep-scan?key=ADMIN_KEY'
-            f'&user={user_email or "EMAIL"}&execute=1&force=1\n')
+            'is retried. Review the work record for the next safe action:\n'
+            'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4\n')
     except Exception as e:
         print(f'[oneshot] may1 failure alert skipped (non-fatal): {e}')
 
@@ -14527,9 +16573,9 @@ def spawn_cutover_deep_scan(user_id, user_email, persist=True, force=False):
 
 
 def maybe_spawn_cutover_deep_scan(user_id, user_email):
-    """Live-path helper. Background, persist=True. Never raises."""
+    """Background May 1 refresh for any customer account. Never raises."""
     try:
-        if user_on_live_path(user_email):
+        if _norm_email(user_email):
             spawn_cutover_deep_scan(user_id, user_email, persist=True)
             return True
     except Exception as e:

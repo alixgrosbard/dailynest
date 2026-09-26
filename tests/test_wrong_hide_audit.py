@@ -19,7 +19,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import wrong_hide_audit as wha
-import weekly_number
+import measurement_consent
 
 
 KIDS = [{'name': 'Lucie', 'grade': 'Pre-K', 'school': 'ECFS'},
@@ -68,12 +68,13 @@ def test_flag_default_off():
 def test_consent_boundary_is_shared_not_reimplemented():
     """One definition of who consented, imported by name — the audit and
     the weekly number must never drift on the boundary."""
-    assert wha.CONSENTED_ACCOUNTS is weekly_number.CONSENTED_ACCOUNTS
+    assert wha.CONSENTED_ACCOUNTS is measurement_consent.CONSENTED_ACCOUNTS
 
 
 def test_default_scope_is_exactly_the_consented_set():
     allowed, refused = wha.accounts_for(env_value='')
-    assert set(allowed) == {e.lower() for e in weekly_number.CONSENTED_ACCOUNTS}
+    assert set(allowed) == {
+        e.lower() for e in measurement_consent.CONSENTED_ACCOUNTS}
     assert refused == []
 
 
