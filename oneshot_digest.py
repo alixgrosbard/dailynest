@@ -1898,7 +1898,9 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
   ]''' if _classroom_on else ''
     classroom_rule = '''\n0. CLASSROOM OPENING: optional, and only for a concrete source-backed classroom
    experience the children learned, made, read, practiced, or reached as a social
-   milestone. Preserve specific teacher language such as “we,” “our,” and “our
+   milestone. At most ONE classroom_openings entry per child: when several
+   classroom emails qualify for the same child, write it from the most recent
+   (usually the end-of-week recap). Preserve specific teacher language such as “we,” “our,” and “our
    mathematicians”. Do not flatten vivid source language into generic school prose.
    Do not present a paraphrase as a verbatim teacher quote. Omit a pure thank-you
    or weekend wishes, meal plan or newsletter-posted notice, class-parent introduction,
