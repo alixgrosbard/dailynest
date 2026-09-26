@@ -1617,6 +1617,30 @@ def _start_scheduler():
         print("[Scheduler] board sweep started (every 20 min; "
               "acts only when the deployed commit changes)")
 
+        # BOARD TIDY (2026-09-26): once a night, check every Cursor Tasks
+        # card against GitHub and how long since anyone touched it, and
+        # every Roadmap row against its own status (board_tidy.py). Fixes
+        # what the rules prove, emails the founder the judgement calls.
+        # 08:10 UTC = 4:10am ET: inside the quiet window, clear of the
+        # 07:15-07:50 backup. Notion + GitHub HTTP only, no model call.
+        # Kill switch BOARD_TIDY_ENABLED (unset = ON).
+        def _board_tidy_tick():
+            try:
+                import board_tidy as _btd
+                _btd.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] board tidy failed: {_e}")
+
+        from apscheduler.triggers.cron import CronTrigger as _TidyCron
+        scheduler.scheduler.add_job(
+            func=_threaded(_board_tidy_tick, 'board_tidy'),
+            trigger=_TidyCron(hour=8, minute=10, timezone=pytz.utc),
+            id='board_tidy',
+            name='Tidy Cursor Tasks and the Roadmap',
+            replace_existing=True,
+        )
+        print("[Scheduler] board tidy started (daily 08:10 UTC)")
+
         # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
         # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
         # ET wave (built 06:00-08:30, releases 11:00), 21:30 UTC for the 7pm
@@ -27787,6 +27811,37 @@ def admin_production_log_audit():
     return result, (200 if result.get('ok') else 500)
 
 
+@app.route('/admin/board-tidy')
+def admin_board_tidy():
+    """Do Cursor Tasks and the Roadmap tell the truth?
+
+    The same pass the nightly job runs (board_tidy.py). Read-only by
+    default: names every card it would move and every judgement call it
+    would email. `&execute=1` writes the moves and sends the email, even
+    if tonight's run already happened.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import board_tidy as _btd
+    if request.args.get('execute') in ('1', 'true', 'yes'):
+        result = _btd.run_scheduled(force=True)
+        return result, (200 if result.get('ok') or result.get('skipped')
+                        else 500)
+    try:
+        from notion_api import NotionClient
+        client = NotionClient()
+    except Exception as e:
+        return {'ok': False, 'reason': f'Notion client unavailable: {e}'}, 500
+    result = _btd.tidy(client, write=False)
+    email = _btd.build_email(result)
+    result['email_preview'] = ({'subject': email[0], 'body': email[1]}
+                               if email else None)
+    return result, (200 if result.get('ok') else 500)
+
+
 @app.route('/admin/board-sweep')
 def admin_board_sweep():
     """Do the boards say what is actually live?
@@ -44627,6 +44682,12 @@ _KNOWN_FLAGS = (
     # SUNSET: permanent kill switch, so a bad sweep can be stopped from
     # the Render dashboard without a deploy.
     ('BOARD_SWEEP_ENABLED', 'killsw', None),
+    # 2026-09-26: nightly tidy of Cursor Tasks and the Roadmap
+    # (board_tidy.py) — merged PRs marked done, closed or abandoned cards
+    # parked, shipped Roadmap rows ticked, judgement calls emailed. Unset =
+    # ON. Set 0 to stop the nightly run; /admin/board-tidy still reads dry.
+    # SUNSET: permanent kill switch.
+    ('BOARD_TIDY_ENABLED', 'killsw', None),
     # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
     # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
     # run two clean weeks, or keep as the named-only rollback.
