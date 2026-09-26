@@ -380,6 +380,36 @@ def freeze_due(reason, now=None) -> bool:
     return now >= release_at
 
 
+def freeze_overdue_by(reason, minutes, now=None) -> bool:
+    """True when a freeze/advance-snapshot hold's OWN release_at is more
+    than `minutes` in the past. Unlike `freeze_due` (which only asks
+    "has release started"), this measures HOW overdue a still-unsent
+    hold is, for the late-letter guard (LATE_LETTER_GUARD, 2026-09-26):
+    the missed-digest watchdog stops exempting a parked family once it
+    is this overdue, and the scheduler's catch-up loop stops deferring
+    to a hold this stale.
+
+    An unreadable/missing release_at is treated as overdue (matching
+    `freeze_due`'s own "unreadable is DUE" rule) rather than exempt
+    forever — a hold with no readable release_at is already being
+    treated as immediately sendable everywhere else, so there is no
+    stamp here to be lenient about.
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    stamp = freeze_meta(reason).get('release_at')
+    if not stamp:
+        return True
+    try:
+        release_at = datetime.fromisoformat(str(stamp))
+        if release_at.tzinfo is None:
+            release_at = release_at.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return True
+    return now > release_at + timedelta(minutes=minutes)
+
+
 def first_letters_hold_due_now(db, user_id, reason) -> bool:
     """An OVERNIGHT-HELD row (overnight_hold.maybe_park) for a family inside
     their first two letters is due the moment the releaser sees it. The
@@ -1216,12 +1246,39 @@ def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
         if not hold:
             return False
         reason = hold.get('reasons') or ''
-        if str(reason).startswith(ADVANCE_SNAPSHOT_PREFIX):
-            return True
         if is_founder_test_hold(reason):
             # A test park never mails, so it must never stop the real
-            # letter from being built.
+            # letter from being built (and, same reason, must never be
+            # treated as a stale park to discard below -- it already
+            # retires itself at its own slot, never mailed).
             return False
+        # STALE PARK, DISCARD (LATE_LETTER_GUARD, 2026-09-26): the
+        # catch-up loop used to defer to an open freeze/advance hold
+        # forever, however long past its own release_at it sat. Past
+        # STALE_PARK_MINUTES, stop waiting on it -- it is stuck, not
+        # "about to send any minute" -- and discard it with the same
+        # atomic supersede CAS the reviewer's reject lever
+        # (FREEZE_DISCARD_HOLDS / /freeze/discard) already uses, so it
+        # cannot release later, behind a fresh catch-up letter, and
+        # double-send. Flag off = the exact old behavior (defer
+        # forever). Fail-open to deferring on any error.
+        try:
+            import late_letter_guard as _llg
+            if (_llg.enabled()
+                    and freeze_overdue_by(reason, _llg.STALE_PARK_MINUTES)):
+                if db.transition_held_digest_status(
+                        hold.get('id'), hold.get('status') or 'held',
+                        'superseded'):
+                    print(f"[freeze] hold_id={hold.get('id')} discarded: "
+                          f"stale parked letter more than "
+                          f"{_llg.STALE_PARK_MINUTES}m past its own "
+                          "release time; catch-up will build fresh")
+                return False
+        except Exception as _stale_err:  # noqa: BLE001
+            print(f"[freeze] stale-park discard check failed open "
+                  f"(deferring as before): {_stale_err}")
+        if str(reason).startswith(ADVANCE_SNAPSHOT_PREFIX):
+            return True
         return freeze_enabled() and is_reviewable_freeze_hold(reason)
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] open-hold check failed open: {e}")
