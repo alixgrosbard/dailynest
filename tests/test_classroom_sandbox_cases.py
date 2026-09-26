@@ -53,7 +53,9 @@ def test_evaluator_detects_repeated_opening_and_duplicate_input():
 
 def test_evaluator_detects_dropped_learning_and_contact_facts():
     first, second = _html()
-    first = first.replace("bridge designs", "projects").replace("email Ms. Chen about later changes", "contact us")
+    # Since #508 only Maya's newest (writing) update is kept, so dropping the
+    # writing words is what loses her learning.
+    first = first.replace("wrote a clear explanation", "had a good day").replace("email Ms. Chen about later changes", "contact us")
     checks = validate_result(_parsed(), first, second, receipt_count=3, decoded_ids=[item["message_id"] for item in get_synthetic_emails()])
     assert checks["learning_topics_present"] is False
     assert checks["later_changes_contact_preserved"] is False

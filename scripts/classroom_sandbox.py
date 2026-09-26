@@ -152,6 +152,11 @@ class CaptureTransport:
 def sandbox_environment(db_path, live_model=False):
     keys = {"DATABASE_PATH": str(db_path), "CLASSROOM_OPENINGS_ENABLED": "1", "ONESHOT_ONE_BRAIN_TWO_LAYER": "1", "ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS": CAPTURE_RECIPIENT, "MODEL_CHECK_ENABLED": "0", "ONESHOT_XAI_ENABLED": "0", "RESEND_API_KEY": "", "GOOGLE_TOKEN_JSON": "", "GOOGLE_CLIENT_ID": "", "GOOGLE_CLIENT_SECRET": "", "DATABASE_URL": "", "SUPABASE_URL": "", "SUPABASE_KEY": "", "RENDER_API_KEY": "", "RENDER_SERVICE_ID": ""}
     keys["ONESHOT_XAI_ENABLED"] = "1" if live_model else "0"
+    # Since 2026-09-18 the send path refuses signed "See email" links with no
+    # signing key and parks the letter instead. A throwaway per-run key keeps
+    # the rehearsal on the real send path; it is never the production key.
+    import secrets
+    keys["SECRET_KEY"] = "sandbox-" + secrets.token_urlsafe(24)
     old = {k: os.environ.get(k) for k in keys}
     os.environ.update(keys)
     try: yield

@@ -49,9 +49,11 @@ def validate_result(parsed, first_html, second_html, receipt_count, decoded_ids)
     counts = {child: sum(1 for box_child, _ in boxes if box_child == child) for child in ("maya", "leo")}
     maya_box = " ".join(text for child, text in boxes if child == "maya")
     leo_box = " ".join(text for child, text in boxes if child == "leo")
+    # One paragraph per kid, the newest kept (founder 2026-09-26, #508):
+    # Maya's writing update (08:30) wins over her bridges update (08:00).
     learning_topics_present = (
         counts["maya"] == 1 and counts["leo"] == 1
-        and "bridge" in maya_box and ("writ" in maya_box or "wrote" in maya_box or "story" in maya_box)
+        and ("writ" in maya_box or "wrote" in maya_box or "story" in maya_box)
         and "read" in leo_box
     )
     logistics_words = ("field-trip", "photo", "dismissal", "attendance", "bus", "nurse", "medical")
