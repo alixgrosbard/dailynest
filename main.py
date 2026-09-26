@@ -1656,6 +1656,14 @@ def _maybe_send_reauth_email(db, user_id, now=None):
     user = db.get_user(user_id)
     if not user or not user.get('email'):
         return
+    try:
+        from lifecycle import _non_gmail_waitlist_opt_out
+        if _non_gmail_waitlist_opt_out(db, user):
+            return
+    except Exception as _waitlist_err:
+        print(f"[reauth-pause] provider waitlist check failed (non-fatal): "
+              f"{_waitlist_err}")
+        return
     if not user.get('reauth_required_at') or user.get('reauth_email_sent_at'):
         return
     try:
@@ -1733,7 +1741,7 @@ def _first_send_gate_sentinel(db, user_id):
             or _dsg_first.first_digest_ai_review_enabled()):
         return None
     # 2026-09-09: was a raw SELECT against a raw SQLite handle (SQLite-only
-    # placeholders); now database.py's has_digest_history.
+    # placeholders); now database.py/database_pg.py's has_digest_history.
     _fd_seen = db.has_digest_history(user_id)
     return None if _fd_seen else _dsg_first.FIRST_DIGEST_SENTINEL
 

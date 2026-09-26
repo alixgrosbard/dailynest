@@ -78,17 +78,17 @@ def _source_backed_row(title, *, kind='event', date='2026-09-18',
     return row
 
 
-def test_gate_requires_flag_pilot_account_and_a_non_sunday_delivery(monkeypatch):
-    """Removing any rollout guard must suppress the opening."""
+def test_gate_requires_flag_and_pilot_account_on_sunday_too(monkeypatch):
+    """Sunday keeps the same narrow account and flag gate."""
     monkeypatch.delenv('DAY_HIGHLIGHTS_ENABLED', raising=False)
     assert dh.enabled_for(FOUNDER, FRIDAY) is False
 
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
     assert dh.enabled_for(FOUNDER, FRIDAY) is True
-    assert dh.enabled_for(f'  {BECKY.upper()}  ', FRIDAY) is True
-    assert dh.enabled_for(JORDAN.upper(), FRIDAY) is True
+    assert dh.enabled_for(f'  {BECKY.upper()}  ', FRIDAY) is False
+    assert dh.enabled_for(JORDAN.upper(), FRIDAY) is False
     assert dh.enabled_for('other@example.com', FRIDAY) is False
-    assert dh.enabled_for(FOUNDER, SUNDAY) is False
+    assert dh.enabled_for(FOUNDER, SUNDAY) is True
 
 
 def _restored_memory_highlight_row(**changes):
@@ -335,6 +335,107 @@ def test_fallback_survives_normalize_bind_finalize_pipeline(monkeypatch):
     assert 'Friday Play Club' in sender._one_brain_day_highlights_html(parsed)
 
 
+def test_same_kind_fold_keeps_validated_highlight_source_row():
+    """A same-kind duplicate cannot discard a source-backed opening row."""
+    source = {
+        'child': 'Family', 'source_kind': 'email',
+        'source_email_id': 'school-1', 'gmail_id': 'school-1',
+        'source_subject': 'School update', 'source_mailbox_user_id': 'box-a',
+        '_source_binding_ref': 'bound-school-1',
+        '_editorial_layer': 'worth_knowing',
+    }
+    event = dict(source, title='Open School Night', date='2026-09-24',
+                 time='6:00 PM', description='School')
+    event['day_highlight'] = {
+        'category': 'one_time_event', 'as_of': '2026-09-24',
+        'confidence': 'high', 'evidence_quote': 'Open School Night',
+    }
+    event['day_highlight']['_validated_row_signature'] = dh._row_signature(
+        event, 'date')
+    event['day_highlight']['_source_gmail_id'] = 'school-1'
+    event['day_highlight']['_source_subject'] = 'School update'
+    twin = dict(
+        source,
+        title='Ethical Culture Fieldston School: 2nd–3rd Grade Open School Night',
+        source_email_id='school-2', gmail_id='school-2',
+        source_subject='Fieldston calendar', _source_binding_ref='bound-school-2',
+        date='2026-09-24', time='6:00 PM', description='School')
+
+    parsed = oneshot_digest.finalize_one_brain_letter(
+        {'events': [twin, event], 'action_items': []},
+        [{'name': 'Alex', 'school': 'Ethical Culture Fieldston School'}],
+        '2026-09-24')
+
+    assert len(parsed['events']) == 1
+    assert parsed['events'][0]['title'].startswith('Ethical Culture Fieldston')
+    selected = dh.collect_highlights(
+        parsed, lambda _row: True, '2026-09-24')
+    assert len(selected) == 1
+    assert selected[0][0] == 'event'
+    assert selected[0][1]['title'] == 'Open School Night'
+
+    parsed['events'][0]['day_highlight']['_opening_snapshot']['source_subject'] = (
+        'Forged source')
+    assert not dh.collect_highlights(
+        parsed, lambda _row: True, '2026-09-24')
+
+
+def test_same_kind_fold_snapshots_the_unsafe_tag_when_both_rows_are_tagged():
+    source = {
+        'child': 'Family', 'source_kind': 'email',
+        'source_email_id': 'school-1', 'gmail_id': 'school-1',
+        'source_subject': 'School update', 'source_mailbox_user_id': 'box-a',
+        '_source_binding_ref': 'bound-school-1',
+        '_editorial_layer': 'worth_knowing',
+    }
+    event = dict(source, title='Open School Night', date='2026-09-24',
+                 time='6:00 PM', description='School')
+    event['day_highlight'] = {
+        'category': 'one_time_event', 'as_of': '2026-09-24',
+        'confidence': 'high', 'evidence_quote': 'Open School Night',
+        '_source_gmail_id': 'school-1', '_source_subject': 'School update',
+        '_validated_row_signature': dh._row_signature(event, 'date'),
+    }
+    twin = dict(
+        source,
+        title='Ethical Culture Fieldston School: 2nd–3rd Grade Open School Night',
+        source_email_id='school-2', gmail_id='school-2',
+        source_subject='Fieldston calendar', _source_binding_ref='bound-school-2',
+        date='2026-09-24', time='6:00 PM', description='School')
+    twin['day_highlight'] = {
+        'category': 'one_time_event', 'as_of': '2026-09-24',
+        'confidence': 'high', 'evidence_quote': twin['title'],
+        '_source_gmail_id': 'school-2', '_source_subject': 'Fieldston calendar',
+        '_validated_row_signature': dh._row_signature(twin, 'date'),
+    }
+    parsed = oneshot_digest.finalize_one_brain_letter(
+        {'events': [twin, event], 'action_items': []},
+        [{'name': 'Alex', 'school': 'Ethical Culture Fieldston School'}],
+        '2026-09-24')
+    assert len(parsed['events']) == 1
+    selected = dh.collect_highlights(
+        parsed, lambda _row: True, '2026-09-24')
+    assert selected[0][1]['title'] == 'Open School Night'
+
+
+def test_opening_snapshot_rejects_empty_source_identity():
+    row = _source_backed_row(
+        'Open School Night', date='2026-09-24',
+        tag={'category': 'one_time_event', 'as_of': '2026-09-24',
+             'confidence': 'high', 'evidence_quote': 'Open School Night'})
+    snapshot = dict(row)
+    snapshot.pop('day_highlight', None)
+    row['day_highlight']['_opening_snapshot'] = snapshot
+    row['day_highlight']['_validated_row_signature'] = dh._row_signature(
+        snapshot, 'date')
+    row['title'] = 'Different final row'
+    row['day_highlight']['_source_gmail_id'] = ''
+    row['day_highlight']['_source_subject'] = ''
+    assert not dh.collect_highlights(
+        {'events': [row], 'action_items': []}, lambda _row: True,
+        '2026-09-24')
+
+
 def test_fallback_requires_source_identity_and_control_and_caps_at_three(monkeypatch):
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
     parsed = {
@@ -366,9 +467,9 @@ def test_fallback_requires_source_identity_and_control_and_caps_at_three(monkeyp
     assert 'Daily shoes' not in opening
 
 
-def test_fallback_stays_off_for_other_accounts_and_sunday(monkeypatch):
+def test_fallback_stays_off_for_other_accounts_but_runs_on_sunday(monkeypatch):
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
-    parsed = {'events': [_source_backed_row('Friday Play Club')],
+    parsed = {'events': [_source_backed_row('Sunday Play Club', date='2026-09-20')],
               'action_items': []}
     other = DigestSender(None, 'https://dailynest.io', None, 'u1')
     other._cached_user_email = 'other@example.com'
@@ -378,7 +479,7 @@ def test_fallback_stays_off_for_other_accounts_and_sunday(monkeypatch):
     sunday._v2_local_now_cache = SUNDAY
 
     assert other._one_brain_day_highlights_html(parsed) == ''
-    assert sunday._one_brain_day_highlights_html(parsed) == ''
+    assert 'Sunday Play Club' in sunday._one_brain_day_highlights_html(parsed)
 
 
 def test_pilot_gate_suppresses_founder_classroom_opening_even_on_sunday(monkeypatch):
@@ -491,7 +592,7 @@ def test_live_oneshot_renderer_keeps_valid_timed_event_highlight(monkeypatch):
     email = {'gmail_id': 'play', 'source_mailbox_user_id': 'box-a',
              'subject': 'Friday plans',
              'body': 'Friday Play Club 3:30 PM at Central Park.'}
-    registry = build_registry([email], BECKY, 'box-a')
+    registry = build_registry([email], FOUNDER, 'box-a')
     row = {
         'title': 'Friday Play Club', 'date': '2026-09-18', 'time': '3:30 PM',
         'child': 'Alex', 'location': 'Central Park',
@@ -510,7 +611,7 @@ def test_live_oneshot_renderer_keeps_valid_timed_event_highlight(monkeypatch):
     folder = tempfile.mkdtemp()
     try:
         db = Database(db_path=os.path.join(folder, 'render.db'))
-        user_id = db.create_user(BECKY, 'g-becky', 'Becky')
+        user_id = db.create_user(FOUNDER, 'g-founder', 'Founder')
         assert db.update_user(user_id, digest_time='12:00')
         html, text, _subject = oneshot_digest.render_oneshot_html(
             db, user_id, parsed, now=datetime(2026, 9, 18, 12, 0))
@@ -539,7 +640,7 @@ def test_live_renderer_keeps_legacy_date_only_signature_after_finalize(monkeypat
     folder = tempfile.mkdtemp()
     try:
         db = Database(db_path=os.path.join(folder, 'render.db'))
-        user_id = db.create_user(BECKY, 'g-becky', 'Becky')
+        user_id = db.create_user(FOUNDER, 'g-founder', 'Founder')
         assert db.update_user(user_id, digest_time='12:00')
         html, _text, _subject = oneshot_digest.render_oneshot_html(
             db, user_id, parsed, now=datetime(2026, 9, 18, 12, 0))
@@ -596,7 +697,7 @@ def test_source_bound_exact_twin_survives_fallback_without_retargeting():
     assert dh.collect_highlights(out, lambda _row: True, '2026-09-18')
 
 
-def test_fallback_twin_drops_tag_when_unvalidated_display_detail_wins():
+def test_fallback_twin_uses_source_snapshot_when_display_detail_wins():
     parsed = _fallback_exact_twin(
         top_description='Bring friends and a picnic blanket.',
         bound_description='Bring friends.')
@@ -605,7 +706,36 @@ def test_fallback_twin_drops_tag_when_unvalidated_display_detail_wins():
 
     assert len(out['events']) == 1
     assert out['events'][0]['description'] == 'Bring friends and a picnic blanket.'
-    assert not dh.collect_highlights(out, lambda _row: True, '2026-09-18')
+    selected = dh.collect_highlights(out, lambda _row: True, '2026-09-18')
+    assert selected[0][1]['description'] == 'Bring friends.'
+    assert out['events'][0]['description'] == (
+        'Bring friends and a picnic blanket.')
+
+
+def test_exact_action_fold_keeps_original_source_for_opening():
+    tagged = _source_backed_row(
+        'Respond to the Support: JG invite', kind='action',
+        date='2026-09-25', tag={'category': 'deadline', 'as_of': '2026-09-25',
+                                'confidence': 'high', 'evidence_quote': 'x'})
+    tagged['description'] = 'old'
+    tagged['day_highlight']['_validated_row_signature'] = dh._row_signature(
+        tagged, 'deadline')
+    other = _source_backed_row(
+        'Respond to the Support: JG invite', kind='action',
+        date='2026-09-25')
+    other.update({'source_email_id': 'other', 'gmail_id': 'other',
+                  'source_subject': 'Other source',
+                  '_source_binding_ref': 'other',
+                  'description': 'A longer unvalidated detail.'})
+    out = oneshot_digest.finalize_one_brain_letter(
+        {'events': [], 'action_items': [other, tagged]},
+        [{'name': 'Alex'}], '2026-09-25')
+    assert len(out['action_items']) == 1
+    assert out['action_items'][0]['description'] == (
+        'A longer unvalidated detail.')
+    selected = dh.collect_highlights(
+        out, lambda _row: True, '2026-09-25')
+    assert selected[0][1]['description'] == 'old'
 
 
 def test_validator_rejects_unbound_wrong_quote_or_id_and_accepts_attachment():
@@ -854,7 +984,7 @@ def test_writer_prompt_requests_row_metadata_only_for_the_target_founder_day(mon
     assert 'daily routine' in target
     assert 'phase-in timetable, early dismissal, or temporary school hours is always' in target
     assert 'temporary_change, even when it occurs only once' in target
-    assert 'day_highlight' not in sunday
+    assert 'day_highlight' in sunday
 
 
 def test_normalization_preserves_grouped_row_metadata_for_later_source_binding():
@@ -957,6 +1087,22 @@ def test_opening_heading_uses_the_recipient_slot_not_overnight_render_clock():
         sender = DigestSender(None, 'https://dailynest.io', _Db(slot), 'u1')
         sender._v2_local_now_cache = datetime(2026, 9, 17, 22, 0)
         assert sender._one_brain_day_highlights_heading() == expected
+
+
+def test_sunday_opening_uses_morning_and_noon_headings(monkeypatch):
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    parsed = {'events': [_source_backed_row('Sunday event', date='2026-09-20')],
+              'action_items': []}
+    for slot, expected in [('08:00', 'Before you head out'),
+                           ('12:00', 'Worth knowing')]:
+        class _Db:
+            def get_user(self, _user_id):
+                return {'digest_time': slot}
+        sender = DigestSender(None, 'https://dailynest.io', _Db(), 'u1')
+        sender._cached_user_email = FOUNDER
+        sender._v2_local_now_cache = SUNDAY
+        html = sender._one_brain_day_highlights_html(parsed)
+        assert expected in html
 
 
 def test_opening_does_not_relabel_unknown_child_as_family(monkeypatch):

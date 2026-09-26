@@ -49,7 +49,7 @@ Write for a busy founder who does not understand engineering shorthand. Use ever
 
 ### Production Log
 
-- Add an entry when a change merges to main.
+- Add an entry the day a change goes live (not the day it merges). Merged-but-not-shipped work lives on its Cursor Tasks card.
 - Update the same entry when deployment or verification progresses. Do not create a second row for the same change.
 - The title describes the actual change and its practical purpose.
 - Do not lead with a PR number, commit ID, internal component name, or release stage.
@@ -84,7 +84,7 @@ The good title explains the change. A separate status or clearly labeled line sa
 Update only the records that belong to this change.
 
 - **Task / work card / source page:** the running story, next action, evidence, and handoff.
-- **Production Log:** merge, deploy, revert, or durable discovery. Same row as the change progresses.
+- **Production Log:** a change going live, a revert, or a closed discovery. Nothing for a merge that has not shipped.
 - **Roadmap:** only when the underlying project itself changes state.
 - **Main project page:** only the short current summary.
 

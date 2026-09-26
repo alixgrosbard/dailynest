@@ -1,0 +1,37 @@
+-- 0026_keep_stamp_provenance
+--
+-- Forged keep-stamp guard (2026-08-07).
+--
+-- user_unhidden_at is the "the parent explicitly chose to keep this"
+-- credential, read as authoritative at a dozen-plus call sites (GREP for the
+-- field; every hand-written list of them so far has been short). Among them:
+-- mark_event_hidden /
+-- mark_action_hidden refuse the row outright, the legal-boilerplate filter is
+-- overridden, DEDUP_RESURRECT_MACHINE_HIDES no-ops, re-tombstoning is blocked,
+-- and get_user_unhidden_topics is the RECOVERED-VETO for the born-hide pass --
+-- a permanent instruction never to bury anything resembling that title again.
+--
+-- The defect: BULK ADMIN UN-HIDE SWEEPS stamp the same column a real parent's
+-- footer Add click does, so once written the two are indistinguishable forever.
+-- Two such operations forged 1,049 events + 697 actions across 47 accounts in
+-- three seconds on 2026-08-03.
+--
+--   user_unhidden_source -- who wrote the keep stamp:
+--                             'user'    a parent tapped Add in the digest's
+--                                       Hidden footer;
+--                             'machine' an admin sweep / remediation write.
+--                           NULL = stamped before this column existed, and is
+--                           read as 'user' by every reader so history is never
+--                           re-judged.
+--
+-- Only ONE reader consults it, and only behind KEEP_PROVENANCE_VETO_ENABLED
+-- (default OFF): get_user_unhidden_topics counts 'user'/NULL keeps only. The
+-- other five readers of user_unhidden_at are deliberately unchanged.
+--
+-- Mirrors the inline SQLite migration in database.py:_init_db (try/except
+-- ALTER per the house pattern on the SQLite side).
+--
+-- Additive + nullable: existing rows unaffected, no backfill. IF NOT EXISTS
+-- keeps this idempotent if re-applied.
+ALTER TABLE pending_events ADD COLUMN IF NOT EXISTS user_unhidden_source TEXT;
+ALTER TABLE action_items ADD COLUMN IF NOT EXISTS user_unhidden_source TEXT;

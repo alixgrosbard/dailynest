@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import database
+import database_pg
 import school_calendar as sc
 from database import Database
 
@@ -194,6 +195,11 @@ def test_list_user_ids_for_school_either_slug(tmp_path):
     assert ids_a == ids_b == ids_c == {kristen, patricia}
 
 
+def test_both_backends_list_school_calendars_for_user_uses_shared_helper():
+    assert 'calendars_for_user' in inspect.getsource(
+        database.Database.list_school_calendars_for_user)
+    assert 'calendars_for_user' in inspect.getsource(
+        database_pg.PostgresDatabase.list_school_calendars_for_user)
 
 
 def test_roster_calendar_keys_includes_stored_old_slug():

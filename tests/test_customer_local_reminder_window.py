@@ -75,6 +75,67 @@ def test_reconnect_due_at_302_et_waits_then_sends_once_at_10(temp_db, monkeypatc
     assert len(founder_calls) == 1
 
 
+def test_non_gmail_waitlist_stops_an_existing_reconnect_sequence(
+        temp_db, monkeypatch):
+    email = 'outlook-parent@example.com'
+    user = _paused_user(temp_db, email)
+    with temp_db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET google_id = ? WHERE id = ?",
+            (f"pending:{email}", user["id"]),
+        )
+        conn.commit()
+    temp_db.add_to_waitlist(email, source='provider_notify')
+    user = temp_db.get_user(user['id'])
+    episode = user['reconnect_episode_id']
+    lifecycle.record_send(
+        temp_db, user, 'reconnect', 'reconnect_1', episode_id=episode,
+        trigger='test', send_status='sent', provider_message_id='old-1',
+        created_at=(_et_clock(10) - timedelta(days=8)).isoformat())
+    lifecycle.record_send(
+        temp_db, user, 'reconnect', 'reconnect_2', episode_id=episode,
+        trigger='test', send_status='sent', provider_message_id='old-2',
+        created_at=(_et_clock(10) - timedelta(days=6)).isoformat())
+    recorder = Recorder()
+    founder_calls = []
+    monkeypatch.setattr(
+        founder_notify, 'queue_recovery_alert',
+        lambda *args, **kwargs: founder_calls.append((args, kwargs)),
+    )
+
+    outcome = lifecycle.send_reconnect_for_user(
+        temp_db, user, now=_et_clock(10), sender=recorder)
+
+    assert outcome == 'skip_non_gmail_waitlist'
+    assert recorder.calls == []
+    assert founder_calls == []
+    assert temp_db.get_lifecycle_send(
+        user['id'], 'reconnect', 'reconnect_3', episode) is None
+
+
+def test_legacy_reconnect_skips_non_gmail_waitlist(temp_db, monkeypatch):
+    email = 'legacy-outlook-parent@example.com'
+    user = _paused_user(temp_db, email)
+    with temp_db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET google_id = ? WHERE id = ?",
+            (f"pending:{email}", user["id"]),
+        )
+        conn.commit()
+    temp_db.add_to_waitlist(email, source='provider_notify')
+    sent = []
+    monkeypatch.setenv('REAUTH_RESCUE_ENABLED', '1')
+    monkeypatch.delenv('CRM_MONEY_PROTECTION_ENABLED', raising=False)
+    monkeypatch.setattr(
+        email_service, 'send_reauth_reconnect_email',
+        lambda recipient, name='': sent.append(recipient))
+
+    main._maybe_send_reauth_email(temp_db, user['id'], now=_et_clock(10))
+
+    assert sent == []
+    assert temp_db.get_user(user['id']).get('reauth_email_sent_at') is None
+
+
 def test_legacy_in_pipeline_reconnect_uses_same_window(temp_db, monkeypatch):
     user = _paused_user(temp_db, "legacy@example.com")
     sent = []
@@ -126,6 +187,30 @@ def test_legacy_hourly_reconnect_uses_same_window(temp_db, monkeypatch):
 
     drip_scheduler.process_reauth_rescue(temp_db, now_utc=_et_clock(10))
     assert sent == ["hourly-legacy@example.com"]
+
+
+def test_legacy_hourly_reconnect_skips_non_gmail_waitlist(
+        temp_db, monkeypatch):
+    email = 'hourly-outlook-parent@example.com'
+    user = _paused_user(temp_db, email)
+    with temp_db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET google_id = ? WHERE id = ?",
+            (f"pending:{email}", user["id"]),
+        )
+        conn.commit()
+    temp_db.add_to_waitlist(email, source='provider_notify')
+    sent = []
+    monkeypatch.setenv('REAUTH_RESCUE_ENABLED', '1')
+    monkeypatch.delenv('CRM_MONEY_PROTECTION_ENABLED', raising=False)
+    monkeypatch.setattr(
+        email_service, 'send_reauth_reconnect_email',
+        lambda recipient, name='': sent.append(recipient))
+
+    drip_scheduler.process_reauth_rescue(temp_db, now_utc=_et_clock(10))
+
+    assert sent == []
+    assert temp_db.get_user(user['id']).get('reauth_email_sent_at') is None
 
 
 def _signup_user(db, email, *, timezone_name="America/New_York", google_id=None,

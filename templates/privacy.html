@@ -20,7 +20,7 @@
 
     <h2>What We Store</h2>
     <p>We store the minimum data needed to operate the service:</p>
-    <p><strong>Account information:</strong> Your name, email address, digest preferences (time, frequency, timezone), and recipient list.</p>
+    <p><strong>Account information:</strong> Your name, email address, digest preferences (time, frequency, timezone), an optional ZIP code used only to look up your local forecast for the briefing, and recipient list.</p>
     <p><strong>OAuth tokens:</strong> Encrypted authentication tokens that allow us to access Gmail and Calendar on your behalf. These are encrypted at rest and never shared.</p>
     <p><strong>Email metadata:</strong> We store the ID, subject line, and sender of processed emails to avoid duplicate processing and link Digest items to their sources.</p>
     <p><strong>Saved originals:</strong> We keep encrypted copies of forwarded emails used to create your saved items. When saved-original retention for connected inboxes is enabled, we also keep an encrypted snapshot of each email that backs a saved Digest item, solely so you can open its source later. We keep an encrypted copy of a calendar PDF or photo only after you confirm events from that upload, so you can open that source later. We do not archive your whole inbox. A connected-inbox snapshot contains the subject, sender, and available email text and HTML; it may be shortened and does not include the original attachment files. Saved copies are labeled when shown.</p>
@@ -44,6 +44,7 @@
     <p><strong>Resend:</strong> Delivers your daily briefing email to your inbox.</p>
     <p><strong>Twilio:</strong> Sends and receives text messages if you turn on texting.</p>
     <p><strong>Stripe:</strong> Handles payments. We never see your full card number.</p>
+    <p><strong>National Weather Service:</strong> If you add a ZIP code, we ask the US National Weather Service for that area's forecast so your briefing can say what to dress the kids in. Only the ZIP code's location is sent. No email content, no name, nothing about your children.</p>
     <p><strong>Render:</strong> Our application is hosted on Render. See Render's privacy policy for infrastructure-level data handling.</p>
 
     <h2>Data Security</h2>

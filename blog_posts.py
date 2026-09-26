@@ -9,6 +9,35 @@ import re
 
 BLOG_POSTS = [
     {
+        "slug": "you-dont-need-another-app-you-need-the-three-things-you-already-have-t",
+        "title": "You don't need another app. You need the three things you already have to actually work.",
+        "date": "2026-09-21",
+        "meta_description": "You've already tried the apps. The shared calendar that nobody updated. The family organizer with the cheerful onboarding. The one with the bear. They...",
+        "content": """
+<p>You've already tried the apps. The shared calendar that nobody updated. The family organizer with the cheerful onboarding. The one with the bear. They lived on your phone for eleven days and then you deleted them, because the only thing worse than forgetting picture day is forgetting picture day inside a $9.99 monthly subscription. So this isn't going to tell you to download something. There are three things that work for a while, using tools you already have. Then there's the part where they stop working. We'll get to that.</p>
+
+<h2>1. One Gmail filter, written ugly</h2>
+
+<p>Not a system. One filter. Open Gmail. Search for the school's domain. Pick the senders that send the actual logistics: the front office, the room parent list, the principal's weekly. Create a filter that labels them "school" and stars them. That's it. No nested folders. No color-coding. The ugliness is the point. Pretty systems collapse. Ugly ones survive. Now when you open Gmail at 9:47 p.m., you scan starred. Forty-seven emails become six. This works until the second school. Or the second kid at the same school with a different teacher and a different room parent and a different Sign-Up Genius.</p>
+
+<h2>2. A standing fifteen minutes on Sunday</h2>
+
+<p>Not a "weekly review." A standing fifteen minutes on Sunday, on the couch, with the laptop, before the Sunday dread sets in fully. You open the starred label. You read top to bottom. You put the three things that matter on the family calendar with the kid's name in the title. "Ethan: picture day, Tuesday, wear the blue one." "Lily: nut-free snack, Wednesday." You delete the rest. You close the laptop. Fifteen minutes buys you a week of not being ambushed by a Tuesday morning permission slip. This works until the week you miss Sunday. Which, eventually, you will. And then the next Sunday there are eighty-three emails and the fifteen minutes is forty, and forty on a Sunday night is the thing you swore you wouldn't do anymore.</p>
+
+<h2>3. Tell the room parent to text you</h2>
+
+<p>This is the one nobody writes down because it sounds rude. It isn't. The room parent is sending sixteen emails a week because email is what the school gave her. If the thing is genuinely urgent, the snack signup that closes Friday, the chaperone ask, she can text. Say it plainly: "Email gets buried for me. Text me if it's time-sensitive." Most room parents are relieved. They didn't want to send sixteen emails either. This works for one classroom. It does not scale to soccer, swim, the pediatrician's portal, the speech therapist who moved Tuesday to Thursday, and the third-grade teacher who CCs both parents but only sometimes.</p>
+
+<h2>Where this stops working</h2>
+
+<p>Around the second kid. Around the third inbox. Around the season your daughter starts club soccer and the coach communicates exclusively through a group email chain with twenty-two reply-alls. The ugly filter holds for one school. The Sunday fifteen minutes holds until life makes Sunday impossible. The text-me-instead works for the one room parent who likes you. What stops working is not your discipline. It's the volume.</p>
+
+<h2>When you're past that</h2>
+
+<p>DailyNest is for the part after that. It reads the school emails, sorts them by kid, and sends one briefing in the morning. Not another app to check. An email. The same place the problem started, except now it's six lines instead of forty-seven. $20 a month. Thirty days to decide. If the filter and the Sunday fifteen are still holding, keep them. They're free and they work. When they stop, we're here.</p>
+""",
+    },
+    {
         "slug": "one-parent-three-kids-one-week-142-emails",
         "title": "One parent. Three kids. One week. 142 emails.",
         "date": "2026-09-15",

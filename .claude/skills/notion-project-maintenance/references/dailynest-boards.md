@@ -19,22 +19,22 @@ Verified against the live schemas on 2026-09-19. Fetch the data source before wr
 - Title `Name` (plain English sentence)
 - `Column`: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked` (Alix drags cards between these)
 - `Status` (status type): `Not started` / `In progress` / `Done`
-- `Where it is`: `Not merged — not tested` / `Not merged — tested` / `Merged — waiting to ship` / `On the site` / `On hold` / `Practice / how-to`
+- `Where it is`: fetch the data source for the current options. Since 2026-09-21 `CLAUDE.md` uses `Merged` (on main, not shipped) and `Live` (the board sweep sets this after a deploy); do not set `Live` by hand.
 - `Who's on it`: `Cursor` / `Codex` / `Claude — main account` / `Claude — second account` / `Alix herself` / `Nobody right now`. Claim on start; set to `Nobody right now` with the exact next step when stopping unfinished. Never take a card another tool holds without Alix's say-so.
 - `Lane`: `Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`
 - `Link`: PR URL
 
-### Production Log: one row per change merged to main
+### Production Log: one row per change that is LIVE (founder 2026-09-20)
 - Database `48bcff01-715c-4a9e-a511-b1b083b98561`, data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`
 - Title `What`: the change and its practical purpose, in everyday words
-- `date:Date:start` = merge date `YYYY-MM-DD`, `date:Date:is_datetime` = 0
+- `date:Date:start` = the day it went live `YYYY-MM-DD`, `date:Date:is_datetime` = 0
 - `Type`: `Fix shipped` (fixes and features) / `Discovery` (closed finding, nothing left to do) / `Data cleanup` / `Revert` / `Diagnosis`
-- `Status` (merged vs live, keep them apart):
-  - `Shipped` = merged to main, not confirmed live. `AI Summary` starts "Merged, not live."
-  - `Verifying` = deployed to dailynest.io, checks still running
-  - `Verified` = live and checked
-  - `Reverted` / `Insight` (closed diagnosis)
-- `Commit`: merge SHA(s), joined with ` + `
+- No row for a merge that has not shipped; that work lives on its Cursor Tasks card at `Merged`. A change closed out another way (reverted, killed, superseded) gets its row then.
+- `Status`:
+  - `Verifying` = the normal starting value: live, and being watched. The board sweep flips it to `Verified` once the deployed commit carries every `Commit` SHA; do not flip it by hand.
+  - `Shipped` = only when you already confirmed it live yourself and want no further checking
+  - `Reverted` (only when you can point at the revert) / `Insight` (closed finding with no single fix)
+- `Commit`: every SHA, joined with ` + `. The sweep can only prove a row live from this field.
 - `Theme` (multi-select): `Discovery mechanism` / `Classification` / `Routing` / `Data model` / `Scheduler` / `Onboarding` / `Admin tools` / `Methodology` / `Dedup`
 - `AI Summary`: one or two plain sentences; what a parent would notice; what is still not done
 - `Needs verification`: `__YES__` / `__NO__`

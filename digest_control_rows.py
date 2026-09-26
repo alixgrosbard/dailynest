@@ -124,7 +124,7 @@ def _verified_same_source_end(db, user_id, row, stored):
     return None
 
 
-def persist_control_row(db, user_id, kind, row, proposed_id):
+def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
     """Return a verified row, atomically reusing an exact identity or inserting.
 
     This bypasses fuzzy matching altogether, including its updates to the
@@ -149,13 +149,19 @@ def persist_control_row(db, user_id, kind, row, proposed_id):
     evidence = row.get('series_key_evidence')
     if not _valid_source_series_key(series, evidence):
         series = evidence = None
+    placeholder = '%s' if postgres else '?'
     with db._connection() as conn:
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        cur.execute('BEGIN IMMEDIATE')
+        if postgres:
+            cur = db._dict_cursor(conn)
+            cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',
+                        ('digest-controls:' + str(user_id),))
+        else:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
+            cur.execute('BEGIN IMMEDIATE')
 
         def execute(sql, params=()):
-            return cur.execute(sql, params)
+            return cur.execute(sql.replace('?', placeholder), params)
 
         series_decision = None
         original_child = child
@@ -170,8 +176,20 @@ def persist_control_row(db, user_id, kind, row, proposed_id):
             if series_decision and series_decision['decision_action'] == 'correct':
                 child = series_decision['new_child']
 
+        # THE PILL IS A CLAIM; THE DURABLE CONTROL IS A DIFFERENT THING.
+        # `oneshot_digest._one_brain_audit_kid_pills` blanks a kid tag
+        # this row's own evidence cannot prove (founder 2026-09-21). The
+        # row is the same row -- same title, same day, same source -- so
+        # the label it wore before that audit still identifies its stored
+        # control, and the parent's Done or Dismiss tap stays attached.
         wanted = (_title_key(title, child, children, kind),
                   _child_key(child, children), _occurrence(occurrence))
+        wanted_forms = [wanted]
+        was = str(row.get('_kid_tag_was') or '').strip()
+        if was and _child_key(was, children) != wanted[1]:
+            wanted_forms.append((_title_key(title, was, children, kind),
+                                 _child_key(was, children),
+                                 _occurrence(occurrence)))
         execute(f"""SELECT * FROM {table} WHERE user_id=?
                     AND substr(COALESCE({date_col},''),1,10)=?""",
                 (user_id, str(occurrence)[:10]))
@@ -185,12 +203,13 @@ def persist_control_row(db, user_id, kind, row, proposed_id):
             identity = (_title_key(candidate[title_col], candidate.get('child_name'), children, kind),
                         _child_key(candidate.get('child_name'), children),
                         _occurrence(candidate[date_col]))
-            if identity == wanted:
+            if identity in wanted_forms:
                 matches.append(candidate)
-            if identity[:2] == wanted[:2]:
+            if any(identity[:2] == form[:2] for form in wanted_forms):
                 same_day.append(candidate)
             same_context = (source and candidate.get('source_email_id') == source
-                            and identity[1:] == wanted[1:])
+                            and any(identity[1:] == form[1:]
+                                    for form in wanted_forms))
             if same_context:
                 if trusted_id and candidate[id_col] == trusted_id:
                     trusted_matches.append(candidate)

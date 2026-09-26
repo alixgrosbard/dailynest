@@ -1,0 +1,23 @@
+-- 0034_kid_write_source
+--
+-- Who last wrote this row's kid pill (2026-08-16). The 0027 lesson
+-- applied to child_name: a parent's own tap must be distinguishable
+-- from a machine sweep, or the sweep will silently undo her fix.
+--
+-- kid_write_source -- 'user'    = a parent set child_name herself
+--                                 (Coming Up edit, tap-to-correct,
+--                                 SMS kid reply, admin hand-fix)
+--                     'machine' = an automated sweep wrote it
+--                                 (/admin/door-kid-restamp execute)
+--                     NULL      = written before this column existed.
+--
+-- NULL is ELIGIBLE for the restamp cleanup (those are the old guessed
+-- pills). This is the OPPOSITE of 0027's unhide column, which reads
+-- NULL as user on purpose -- there the risk was re-hiding a user
+-- restore; here the whole point is re-judging old machine guesses.
+--
+-- Template: 0031_door_kid_source. Revises 0033.
+--
+-- Additive + nullable. IF NOT EXISTS keeps this idempotent if re-applied.
+ALTER TABLE pending_events ADD COLUMN IF NOT EXISTS kid_write_source TEXT;
+ALTER TABLE action_items ADD COLUMN IF NOT EXISTS kid_write_source TEXT;

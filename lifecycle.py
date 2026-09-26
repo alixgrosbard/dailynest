@@ -709,6 +709,8 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
         return 'skip_inactive'
     if not user.get('reauth_required_at'):
         return 'skip_not_paused'
+    if _non_gmail_waitlist_opt_out(db, user):
+        return 'skip_non_gmail_waitlist'
     # Routine reconnect reminders belong in the customer's 10:00–11:59
     # local window. Return before episode creation, lifecycle claim, or
     # founder receipt so the next hourly tick can try again cleanly.
@@ -838,7 +840,10 @@ def process_trial_conversion_emails(db, now: datetime = None, sender=None,
             _first_name(user), label, terms['amount'],
             terms['period'], label)
         # str() first: trial_ends_at is TEXT on SQLite (already a string, so
-        # str() is a no-op). Normalize before slicing so the episode id is stable.
+        # str() is a no-op) but a datetime on the Postgres twin, and slicing
+        # a datetime directly raises. str(datetime(...))[:10] renders the
+        # same 'YYYY-MM-DD' as the stored text, so the episode id is
+        # unchanged either way (2026-09-09, Postgres migration).
         episode = str(user.get('trial_ends_at') or 'once')[:10]
         outcome = _send_lifecycle(
             db, user, 'trial', 'trial_14_no_card',
@@ -1068,6 +1073,26 @@ def _has_gmail(db, user_id: str) -> bool:
         return False
 
 
+def _non_gmail_waitlist_opt_out(db, user: dict) -> bool:
+    """True when a never-connected account chose to wait for another inbox.
+
+    Requiring a pending Google id means a person who later connects Gmail is
+    not permanently blocked by an older waitlist row. A lookup failure stops
+    the reminder because avoiding an unwanted email is the safer outcome.
+    """
+    user = user or {}
+    if not (user.get('google_id') or '').strip().startswith('pending:'):
+        return False
+    email = (user.get('email') or '').strip()
+    if not email:
+        return False
+    try:
+        return bool(db.is_provider_notify_waitlisted(email))
+    except Exception as exc:
+        print(f"[Lifecycle] provider waitlist lookup failed for {email}: {exc}")
+        return True
+
+
 def _first_digest_at(db, user_id: str) -> Optional[datetime]:
     try:
         rows = db.get_user_digest_history(user_id, limit=50)
@@ -1088,6 +1113,8 @@ def never_connected_signup_eligible(db, user: dict) -> bool:
         return False
     google_id = (user.get('google_id') or '').strip()
     if not google_id.startswith('pending:'):
+        return False
+    if _non_gmail_waitlist_opt_out(db, user):
         return False
     try:
         if db.get_user_tokens(user['id']):

@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 
 from digest_qa_checks import (
     check_clip_size,
+    check_orphaned_context_rows,
+    check_repeated_rows,
     check_uneven_distribution,
     check_camp_coverage,
     count_kids_without_camp,
@@ -1604,6 +1606,15 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         children = _safe(lambda: db.get_user_children(uid), [])
         events = _safe(lambda: db.get_week_ahead_events(uid), [])
         actions = _safe(lambda: db.get_open_action_items(uid), [])
+        # Read back the letter this family actually got and ask the two
+        # questions the renderer was supposed to have answered: does it
+        # say anything twice, and is a to-do standing beside the event it
+        # belongs to. Both fail open.
+        findings += _safe(
+            lambda: check_repeated_rows(html, user=email, children=children), [])
+        findings += _safe(
+            lambda: check_orphaned_context_rows(
+                html, user=email, children=children), [])
         findings += check_uneven_distribution(
             _kid_item_counts(events, actions),
             [c.get("name") for c in children], user=email)

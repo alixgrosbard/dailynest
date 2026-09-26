@@ -153,9 +153,18 @@ class TestConnectGmail:
         html = self._to_connect(client)
         assert 'sv2a-card' in html
         assert 'Read-only' in html and 'Google verified' in html and 'Revoke anytime' in html
-        assert '>Connect Gmail' in html or 'Connect Gmail\n' in html
-        assert 'Continue with Google' not in html
-        assert "Now let's find" in html
+        assert 'Continue with Google' in html
+        assert 'href="/auth/google"' in html
+        assert 'signin=1' not in html
+        assert "Let's find the" in html
+        assert 'school emails' in html
+        assert 'Permission slips, practice changes, pack lists' in html
+        assert 'Google will ask for read-only access' in html
+        assert "we can read messages, but we can't send, delete, or move anything" in html
+        assert "We only use school, camp, and activity mail. Everything else is ignored." in html
+        assert "Your personal email stays unopened" not in html
+        assert html.count("Everything else is ignored.") == 1
+        assert 'When you continue' not in html
         # the example is labeled as invented, never her own inbox
         assert 'Lincoln Elementary' in html
         assert '/start' in html  # start without Gmail door

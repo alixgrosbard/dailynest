@@ -30,9 +30,9 @@ Deliberately dumb on purpose:
     the watchdog's per-trigger thresholds, so a job that is registered
     but has been "running" absurdly long (a genuinely hung thread) is
     not protected forever.
-  - No imports from any app module (main, database,
+  - No imports from any app module (main, database, database_pg,
     web_server) -- stdlib only -- so it can be imported by both
-    database.py with zero circular-import risk.
+    database.py and database_pg.py with zero circular-import risk.
 """
 
 import os

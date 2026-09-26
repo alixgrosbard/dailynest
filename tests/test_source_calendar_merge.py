@@ -1,7 +1,7 @@
 """Published school controls and exact email controls coexist after main integration."""
 import copy
 
-from tests.database_fixtures import db, _make_user
+from tests.test_database_dual import db, _make_user
 from oneshot_digest import persist_one_brain_letter
 
 

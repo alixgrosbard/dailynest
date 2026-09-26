@@ -1,0 +1,33 @@
+-- 0018_pending_events_date_stripped
+--
+-- UNDATED_EVENT_PERSIST (2026-08-03). When a guard cannot trust an event's
+-- date it strips the date and marks the event `_date_stripped`
+-- (date_provenance.strip_guessed_dates, date_provenance
+-- .demote_implausible_session_dates, claude_parser
+-- ._strip_fabricated_transport_dates, claude_parser's wrong-session guard).
+-- The digest RENDERED such an event once, under "Date to confirm", but
+-- main.py's persist loop then SKIPPED it because the date was empty, so no
+-- pending_events row was ever created: no event_id, no Hidden-footer entry,
+-- no un-hide, and no way back into a later digest (the source email is
+-- already in processed_emails and is never re-parsed). "Shown once, then
+-- gone."
+--
+--   date_stripped -- 1 iff this row was persisted with an EMPTY start_time
+--                    because a guard stripped a date it could not trust.
+--                    0/NULL for every other row.
+--
+-- This column is the DISCRIMINATOR, and it is load-bearing: it is NOT safe to
+-- key the resurfacing query on `start_time = ''` alone, because
+-- demote_event_dateless() also writes start_time='' and those rows are
+-- deliberately OUT of the week-ahead set. Only rows carrying date_stripped=1
+-- resurface, and only those rows get the never-hard-delete tombstone in
+-- cleanup_old_records.
+--
+-- Mirrors the inline SQLite migration in database.py:_init_db (try/except
+-- ALTER per the house pattern on the SQLite side).
+--
+-- Additive with a 0 default: existing rows read 0, so every gate that reads
+-- this column is inert until UNDATED_EVENT_PERSIST writes a 1. No backfill.
+-- IF NOT EXISTS keeps this idempotent if re-applied.
+ALTER TABLE pending_events
+  ADD COLUMN IF NOT EXISTS date_stripped INTEGER DEFAULT 0;

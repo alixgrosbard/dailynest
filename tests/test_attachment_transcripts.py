@@ -357,6 +357,19 @@ def test_table_is_created_at_boot_and_leaves_with_the_account():
             'text_encrypted', 'text_sha256', 'last_used_at'} <= cols
 
 
+def test_migration_sql_mirrors_the_module_schema():
+    path = os.path.join(os.path.dirname(__file__), '..', 'migrations', 'sql',
+                        '0052_attachment_transcripts.sql')
+    with open(path) as f:
+        sql = f.read()
+    for col in ('user_id TEXT NOT NULL', 'content_key TEXT NOT NULL',
+                'extractor_version TEXT NOT NULL', 'text_encrypted TEXT',
+                'use_count INTEGER NOT NULL DEFAULT 0',
+                'PRIMARY KEY (user_id, content_key, extractor_version)',
+                'idx_attachment_transcripts_last_used'):
+        assert col in sql, col
+
+
 def test_default_encryption_round_trips_through_token_manager(tmp_path):
     """The default codec IS token_manager's (conftest swaps Fernet for a
     round-trip fake, so the wiring is pinned by name, not by ciphertext)."""

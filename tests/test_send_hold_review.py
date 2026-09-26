@@ -900,13 +900,14 @@ def test_timeout_unreviewed_copy():
 
 def test_list_held_digests_selects_subject():
     """Admin queue showed subject=None on 2026-08-15 because the light
-    listing omitted the column. The listing must select it."""
+    listing omitted the column. Both backends must select it."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(root, 'database.py')).read()
-    assert 'def list_held_digests' in src
-    idx = src.index('def list_held_digests')
-    chunk = src[idx:idx + 900]
-    assert 'subject' in chunk
+    for name in ('database.py', 'database_pg.py'):
+        src = open(os.path.join(root, name)).read()
+        assert 'def list_held_digests' in src
+        idx = src.index('def list_held_digests')
+        chunk = src[idx:idx + 900]
+        assert 'subject' in chunk
 
 
 def test_doorbell_silent_when_ai_replaces_hold(monkeypatch):
