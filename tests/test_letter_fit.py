@@ -9,6 +9,7 @@ all users." See letter_fit.py for the three rules these tests pin.
 import os
 import re
 import sys
+import pytest
 from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -155,6 +156,8 @@ def test_near_rows_are_full_and_far_rows_compact_unless_they_need_the_parent():
     assert letter_fit.render_mode(
         'event', _event(0, TODAY + timedelta(days=1)),
         TODAY + timedelta(days=1), TODAY, 2) == 'full'
+    assert letter_fit.render_mode('event', nested, far, TODAY,
+                                  letter_fit.LEVEL_WEEK_COMPACT) == 'full'
 
 
 def test_meg_shaped_letter_fits_under_the_budget_with_every_row_present(monkeypatch):
@@ -278,3 +281,167 @@ def test_a_compact_row_still_shows_its_time_range(monkeypatch):
     html = _sender()._generate_html_v2(parsed, 1)
     assert 'data-dn-compact="1"' in html
     assert '6:00 PM to 8:30 PM' in html
+
+
+def test_compact_event_keeps_date_title_details_and_controls_separate(monkeypatch):
+    """Sanitized shape from delivered HTML; values and identifiers are fake."""
+    from bs4 import BeautifulSoup
+    sender = _sender()
+    monkeypatch.setattr(sender, '_briefing_upgrades_enabled', lambda: True)
+    monkeypatch.setattr(sender, '_briefing_schedule_changes_enabled', lambda: True)
+    sender.user_id = 'fixture-user'
+    row = {
+        'title': 'Sanitized camp event', 'date': '2026-10-04',
+        'time': '11:00 AM', 'end_time': '2026-10-04T15:00:00-04:00',
+        'location': 'Sanitized field', 'description': 'Bring a water bottle.',
+        'event_id': 'fixture-event-1', '_ledger_id': 'fixture-ledger-1',
+        'gmail_id': 'fixture-message-1', 'source_subject': 'Fixture source',
+    }
+    rendered = sender._v2_one_brain_row_compact(row, 'event')
+    soup = BeautifulSoup(rendered, 'html.parser')
+    title = soup.select_one('.dn-row-title')
+    links = soup.select('.dn-row-links a, .dn-row-links [aria-disabled="true"]')
+    assert soup.select_one('.dn-row-date').get_text(' ', strip=True) == 'Sun, Oct 4'
+    assert title.get_text(' ', strip=True) == 'Sanitized camp event · 11:00 AM to 3:00 PM'
+    assert soup.select_one('.dn-row-detail').get_text(' ', strip=True) == (
+        'Sanitized field · Bring a water bottle.')
+    assert [link.get_text(' ', strip=True) for link in links] == [
+        'See email', 'Hide']
+    assert not title.select('.dn-row-links')
+    assert 'fixture-' not in title.get_text()
+    assert 'data-dn-one-brain-row="1"' in rendered
+    assert '<!--dn-acts:2-->' in rendered
+    assert 'Sanitized camp event' in digest_qa_checks.parse_rendered_rows(rendered)[0]['title']
+
+
+@pytest.mark.parametrize(('end_time', 'end_date', 'expected'), [
+    ('2026-10-08T20:00:00-04:00', '', '6:00 PM to 8:00 PM'),
+    ('2026-10-08T20:00:00', '', '6:00 PM to 8:00 PM'),
+    ('', '2026-10-08T20:00:00-04:00', '6:00 PM to 8:00 PM'),
+    ('', '2026-10-08', '6:00 PM'),
+    ('', '2026-10-09', '6:00 PM to Oct 9'),
+    ('', '2026-10-09T00:00:00Z', '6:00 PM to Oct 9 12:00 AM'),
+    ('', '8:00 PM', '6:00 PM to 8:00 PM'),
+])
+def test_compact_event_normalizes_available_end_shapes(end_time, end_date, expected):
+    sender = _sender()
+    rendered = sender._v2_one_brain_row_compact({
+        'title': 'Sanitized evening event', 'date': '2026-10-08',
+        'time': '6:00 PM', 'end_time': end_time, 'end_date': end_date,
+    }, 'event')
+    assert expected in rendered
+
+
+def test_compact_all_day_event_does_not_invent_a_clock():
+    rendered = _sender()._v2_one_brain_row_compact({
+        'title': 'Sanitized school closure', 'date': '2026-10-23',
+        'end_date': '2026-10-24',
+    }, 'event')
+    assert 'dn-row-time' not in rendered
+    assert 'Fri, Oct 23 to Oct 24' in rendered
+
+
+def test_compact_invalid_end_timestamp_is_not_shown_as_machine_text():
+    rendered = _sender()._v2_one_brain_row_compact({
+        'title': 'Sanitized event', 'date': '2026-10-08', 'time': '6:00 PM',
+        'end_time': '2026-10-08Tnot-a-time',
+    }, 'event')
+    assert 'not-a-time' not in rendered
+    assert '2026-10-08T' not in rendered
+
+
+@pytest.mark.parametrize(('source', 'expected', 'forbidden'), [
+    ({'source_kind': 'email', 'gmail_id': 'fixture-source-1'},
+     'See email', 'See source'),
+    ({'source_kind': 'school_calendar', 'source_url': 'https://fixture.invalid/calendar'},
+     'See source', 'https://fixture.invalid'),
+    ({'source_kind': 'text'},
+     '', 'See email'),
+])
+def test_compact_source_contract_uses_only_the_appropriate_source_link(source, expected,
+                                                                       forbidden):
+    rendered = _sender()._v2_one_brain_row_compact({
+        'title': 'Sanitized event', 'date': '2026-10-08', **source,
+    }, 'event')
+    assert expected in rendered
+    assert forbidden not in rendered
+
+
+def test_compact_terminal_event_disables_calendar_and_hide(monkeypatch):
+    sender = _sender()
+    monkeypatch.setattr(sender, '_briefing_upgrades_enabled', lambda: True)
+    rendered = sender._v2_one_brain_row_compact({
+        'title': 'Sanitized completed event', 'date': '2026-10-08',
+        '_state_status': 'completed', 'event_id': 'fixture-event-terminal',
+        '_ledger_id': 'fixture-ledger-terminal',
+    }, 'event')
+    assert '+Calendar' not in rendered
+    assert 'Hide</a>' not in rendered
+    assert 'Hide unavailable: item canceled or completed' in rendered
+
+
+def test_compact_title_escaping_child_and_manifest_are_preserved(monkeypatch):
+    from bs4 import BeautifulSoup
+    sender = _sender()
+    sender._manifest_rows = []
+    monkeypatch.setattr(sender, '_manifest_write_allowed', lambda: True)
+    monkeypatch.setattr(sender, '_manifest_mint_key', lambda ledger: 'fixture_0001')
+    rendered = sender._v2_one_brain_row_compact({
+        'title': 'Sanitized camp <&> day', 'date': '2026-10-08',
+        'child': 'Eddie', 'event_id': 'fixture-event-child',
+    }, 'event')
+    soup = BeautifulSoup(rendered, 'html.parser')
+    assert soup.select_one('.dn-row-title').get_text(' ', strip=True) == 'Sanitized camp <&> day'
+    assert '&lt;&amp;&gt;' in rendered
+    assert soup.select_one('.dn-kid-cell .dn-kid').get_text(strip=True) == 'Eddie'
+    assert '<!--dn-mf:fixture_0001-->' in rendered
+    assert sender._manifest_rows[0][1] == 'event'
+    assert sender._manifest_rows[0][2]['title'] == 'Sanitized camp <&> day'
+
+
+def test_compact_start_iso_clock_is_human_readable():
+    rendered = _sender()._v2_one_brain_row_compact({
+        'title': 'Sanitized evening event',
+        'date': '2026-10-05T18:00:00-04:00',
+    }, 'event')
+    assert 'Mon, Oct 5' in rendered
+    assert '6:00 PM' in rendered
+    assert '2026-10-05T18:00:00' not in rendered
+
+
+@pytest.mark.parametrize(('title', 'day'), [
+    ('Sanitized school night', '2026-10-08'),
+    ('Sanitized birthday party', '2026-10-03'),
+    ('Sanitized early release', '2026-10-20'),
+    ('Sanitized family night', '2026-10-09'),
+    ('Sanitized picture retake', '2026-10-22'),
+])
+def test_compact_report_shapes_keep_exact_title_and_date(title, day):
+    """Other anonymized event shapes from the delivered-letter report."""
+    from bs4 import BeautifulSoup
+    row = {'title': title, 'date': day, 'location': '', 'description': ''}
+    rendered = _sender()._v2_one_brain_row_compact(row, 'event')
+    soup = BeautifulSoup(rendered, 'html.parser')
+    assert soup.select_one('.dn-row-title').get_text(' ', strip=True) == title
+    assert soup.select_one('.dn-row-date').get_text(' ', strip=True)
+    assert soup.select_one('.dn-row-detail') is None
+    parsed = digest_qa_checks.parse_rendered_rows(rendered)
+    assert parsed[0]['title'] == title
+
+
+def test_compact_untimed_event_keeps_its_hide_control_without_inventing_details():
+    """Sanitized untimed festival shape; fixture IDs and source facts are fake."""
+    from bs4 import BeautifulSoup
+    rendered = _sender()._v2_one_brain_row_compact({
+        'title': 'Sanitized fall festival', 'date': '2026-10-17',
+        'event_id': 'fixture-event-untimed', '_ledger_id': 'fixture-ledger-untimed',
+        'source_kind': 'text',
+    }, 'event')
+    soup = BeautifulSoup(rendered, 'html.parser')
+    title = soup.select_one('.dn-row-title')
+    assert title.get_text(' ', strip=True) == 'Sanitized fall festival'
+    assert soup.select_one('.dn-row-detail') is None
+    assert soup.select_one('.dn-row-time') is None
+    controls = soup.select('.dn-row-links a, .dn-row-links [aria-disabled="true"]')
+    assert [x.get_text(' ', strip=True) for x in controls] == ['Hide']
+    assert 'See email' not in rendered

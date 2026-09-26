@@ -26160,7 +26160,8 @@ class DigestSender:
 
     def _v2_one_brain_row(self, item: Dict, kind: str,
                           todo: bool = False,
-                          context_nested: bool = False) -> str:
+                          context_nested: bool = False,
+                          compact: bool = False) -> str:
         """Render writer facts directly, without title, child, or bin policy."""
         upgrades_enabled = self._briefing_upgrades_enabled()
         schedule_changes_enabled = self._briefing_schedule_changes_enabled()
@@ -26169,7 +26170,7 @@ class DigestSender:
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
         time_value = str(item.get('time') or '').strip()
         display_date, display_time = date_value, time_value
-        if kind == 'event' and schedule_display:
+        if kind == 'event' and (schedule_display or compact):
             try:
                 from briefing_changes import normalize_event_date_time
                 display_date, display_time = normalize_event_date_time(
@@ -26225,7 +26226,7 @@ class DigestSender:
         if not terminal_status:
             try:
                 calendar_start = date_value
-                if kind == 'event' and schedule_display:
+                if kind == 'event' and (schedule_display or compact):
                     from briefing_changes import event_start_for_calendar
                     calendar_start = event_start_for_calendar(
                         date_value, time_value)
@@ -26292,6 +26293,11 @@ class DigestSender:
         if (todo and kind == 'action' and not terminal_status and done_url
                 and done_url != '#'):
             links.append(('Did it', done_url))
+        if compact:
+            # Compact rows keep their established lightweight actions: the
+            # source and Hide controls. Calendar creation stays on full rows.
+            links = [(label, href) for label, href in links
+                     if label != '+Calendar']
 
         unavailable_reason = {
             '+Calendar': ('Calendar unavailable: event canceled or completed'
@@ -26312,17 +26318,52 @@ class DigestSender:
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
             'vertical-align:1px;"></span>' if todo and not terminal_status else '')
         display_end_time = ''
-        if kind == 'event' and schedule_changes_enabled and item.get('end_date'):
+        display_end_day_label = ''
+        if kind == 'event' and (compact or schedule_changes_enabled):
             try:
                 from briefing_changes import normalize_event_date_time
-                _end_day, display_end_time = normalize_event_date_time(
-                    item.get('end_date'), '')
-                if _end_day != display_date:
-                    display_end_time = f'{_end_day} {display_end_time}'.strip()
+                raw_end = str(item.get('end_time') or item.get('end_date') or '').strip()
+                _iso_end = bool(re.match(r'^\d{4}-\d{2}-\d{2}', raw_end))
+                if raw_end and _iso_end:
+                    try:
+                        datetime.fromisoformat(raw_end.replace('Z', '+00:00'))
+                    except ValueError:
+                        raw_end = ''
+                if raw_end:
+                    if _iso_end:
+                        _end_day, display_end_time = normalize_event_date_time(raw_end, '')
+                        try:
+                            datetime.strptime(_end_day[:10], '%Y-%m-%d')
+                            if _end_day != display_date:
+                                display_end_day_label = datetime.strptime(
+                                    _end_day[:10], '%Y-%m-%d').strftime('%b %-d')
+                        except (TypeError, ValueError):
+                            display_end_day_label = ''
+                    else:
+                        _end_day = display_date
+                        display_end_time = ''
+                        for _fmt in ('%I:%M %p', '%I %p', '%H:%M', '%H:%M:%S'):
+                            try:
+                                display_end_time = datetime.strptime(
+                                    raw_end.upper(), _fmt).strftime('%-I:%M %p')
+                                break
+                            except ValueError:
+                                continue
+                    if display_end_time and _end_day != display_date:
+                        try:
+                            _end_day_label = (display_end_day_label or datetime.strptime(
+                                _end_day[:10], '%Y-%m-%d').strftime('%b %-d'))
+                        except (TypeError, ValueError):
+                            _end_day_label = _end_day
+                        display_end_time = f'{_end_day_label} {display_end_time}'
             except Exception:
                 display_end_time = ''
         time_label = (f'{display_time} to {display_end_time}'
                       if display_time and display_end_time else display_time)
+        if display_time and display_end_day_label and not display_end_time:
+            time_label = f'{display_time} to {display_end_day_label}'
+        if not display_time and display_end_day_label:
+            date_label = f'{date_label} to {display_end_day_label}'.strip()
         time_html = (f'<span class="dn-row-time"> &middot; '
                      f'{_esc(time_label)}</span>' if time_label else '')
         # The header already shows the date and the clock time; a bullet
@@ -26354,24 +26395,43 @@ class DigestSender:
                          if context_nested and kind == 'action' else title)
         context_attr = (' data-dn-context-action="1"'
                         if context_nested and kind == 'action' else '')
-        row_html = (
-            '<table class="dn-row" data-dn-one-brain-row="1"'
-            + context_attr + ledger_attr + briefing_attr + '>'
-            '<!--dn-row-->'
-            f'<!--dn-acts:{sum(bool(href) for _, href in links)}--><tr><td class="dn-row-cell">'
-            + (f'<div class="dn-row-date">'
-               f'{_esc(date_label)}</div>' if date_label else '')
-            + '<table class="dn-title-row"><tr><td class="dn-title-cell">'
-              '<div class="dn-row-title">'
-            + checkbox + _esc(display_title) + time_html + '</div></td>'
-            + (f'<td class="dn-kid-cell">{pill}</td>'
-               if pill else '')
-            + '</tr></table>'
-            + (f'<div class="dn-row-detail">'
-               f'{detail_html}</div>' if detail_html else '')
-            + (f'<div class="dn-row-links">{links_html}</div>'
-               if links_html else '')
-            + '</td></tr></table>')
+        if compact:
+            row_html = (
+                '<table class="dn-row" data-dn-one-brain-row="1" data-dn-compact="1"'
+                + context_attr + ledger_attr + briefing_attr + '>'
+                '<!--dn-row-->'
+                f'<!--dn-acts:{sum(bool(href) for _, href in links)}-->'
+                '<tr><td style="padding:0 0 12px;">'
+                + (f'<div class="dn-row-date">'
+                   f'{_esc(date_label)}</div>' if date_label else '')
+                + '<div class="dn-row-title">'
+                + checkbox + _esc(display_title) + time_html + '</div>'
+                + (f'<table class="dn-title-row"><tr><td class="dn-kid-cell">'
+                   f'{pill}</td></tr></table>' if pill else '')
+                + (f'<div class="dn-row-detail">{detail_html}</div>'
+                   if detail_html else '')
+                + (f'<div class="dn-row-links">'
+                   f'{links_html}</div>' if links_html else '')
+                + '</td></tr></table>')
+        else:
+            row_html = (
+                '<table class="dn-row" data-dn-one-brain-row="1"'
+                + context_attr + ledger_attr + briefing_attr + '>'
+                '<!--dn-row-->'
+                f'<!--dn-acts:{sum(bool(href) for _, href in links)}--><tr><td class="dn-row-cell">'
+                + (f'<div class="dn-row-date">'
+                   f'{_esc(date_label)}</div>' if date_label else '')
+                + '<table class="dn-title-row"><tr><td class="dn-title-cell">'
+                  '<div class="dn-row-title">'
+                + checkbox + _esc(display_title) + time_html + '</div></td>'
+                + (f'<td class="dn-kid-cell">{pill}</td>'
+                   if pill else '')
+                + '</tr></table>'
+                + (f'<div class="dn-row-detail">'
+                   f'{detail_html}</div>' if detail_html else '')
+                + (f'<div class="dn-row-links">{links_html}</div>'
+                   if links_html else '')
+                + '</td></tr></table>')
 
         # Preserve the existing audit manifest without giving it editorial
         # authority. It records the exact writer row emitted here and never
@@ -26468,111 +26528,12 @@ class DigestSender:
                 + _esc(line) + '</div>')
 
     def _v2_one_brain_row_compact(self, item: Dict, kind: str) -> str:
-        """One line for a far-out row that carries no obligation yet:
-        date, title, clock, kid, and the source link. The same fact, in
-        the same chronological spine, at a third of the bytes. It renders
-        as a full row once its date enters the near window. Rows enter
-        the same ledgers as full rows so counts and the text twin agree."""
-        title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
-        date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
-        time_value = str(item.get('time') or '').strip()
-        end_value = str(item.get('end_time') or '').strip()
-        if kind == 'event':
-            # Same clock handling as the full row: a stored datetime
-            # carries its own clock, and an end date on the same day is
-            # shown as a range ("6:00 PM to 8:30 PM").
-            try:
-                from briefing_changes import normalize_event_date_time
-                date_value, time_value = normalize_event_date_time(
-                    date_value, time_value)
-                if item.get('end_date') and not end_value:
-                    end_day, end_value = normalize_event_date_time(
-                        item.get('end_date'), '')
-                    if end_day != date_value:
-                        end_value = f'{end_day} {end_value}'.strip()
-            except Exception:
-                pass
-        if time_value and end_value:
-            time_value = f'{time_value} to {end_value}'
-        try:
-            date_label = datetime.strptime(
-                date_value[:10], '%Y-%m-%d').strftime('%a, %b %-d')
-        except (TypeError, ValueError):
-            date_label = ''
-        child = str(item.get('child') or '').strip()
-        pill = ''
-        if child and child.lower() not in ('unknown', 'none', '?', 'family',
-                                           'both'):
-            chips = []
-            for name in [n.strip() for n in child.split(',') if n.strip()]:
-                colors = self._v2_kid_pill_colors(name)
-                chips.append(
-                    f'<span class="dn-kid" style="background:{colors["bg"]};'
-                    f'color:{colors["fg"]};">{_esc(name)}</span>')
-            pill = ' ' + '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
-        links = []
-        source_url = self._v2_source_url(
-            str(item.get('gmail_id') or item.get('source_email_id') or ''),
-            str(item.get('source_subject') or ''), item=item)
-        source_label = self._v2_source_link_label(item)
-        if not source_url and source_label == 'See email':
-            source_url = self._v2_gmail_search_url(item)
-        if source_url and source_label:
-            links.append((source_label, source_url))
-        item_id = (item.get('event_id') or item.get('_event_id')
-                   if kind == 'event' else
-                   item.get('_action_id') or item.get('item_id'))
-        ledger_id = str(item.get('_ledger_id') or '').strip()
-        if ledger_id and self.user_id:
-            try:
-                hide_url = signed_ledger_dismiss_url(
-                    self.base_url, self.user_id, ledger_id)
-                if hide_url:
-                    links.append(('Hide', hide_url))
-            except Exception:
-                pass
-        elif item_id and self.user_id and self.db:
-            try:
-                hide_url = (signed_dismiss_url(self.base_url, self.user_id, item_id)
-                            if kind == 'event' else
-                            signed_action_dismiss_url(self.base_url, self.user_id,
-                                                      item_id))
-                if hide_url:
-                    links.append(('Hide', hide_url))
-            except Exception:
-                pass
-        links_html = ' · '.join(
-            f'<a href="{_esc(href)}" class="dn-quiet-link">{_esc(label)}</a>'
-            for label, href in links)
-        time_html = (f'<span class="dn-row-time"> &middot; {_esc(time_value)}</span>'
-                     if time_value else '')
-        row_html = (
-            '<table class="dn-row" data-dn-one-brain-row="1" data-dn-compact="1">'
-            '<!--dn-row-->'
-            f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell" '
-            'style="padding:0 0 12px;">'
-            '<div class="dn-row-title" style="font-size:15px;">'
-            + (f'<span class="dn-row-date" style="display:inline;margin:0 8px 0 0;'
-               f'font-size:11px;">{_esc(date_label)}</span>' if date_label else '')
-            + _esc(title) + time_html + pill
-            + (f' <span class="dn-row-links" style="display:inline;margin:0 0 0 6px;">'
-               f'{links_html}</span>' if links_html else '')
-            + '</div></td></tr></table>')
-        try:
-            import render_manifest as _rm
-            ledger = getattr(self, '_manifest_rows', None)
-            if ledger is not None and self._manifest_write_allowed():
-                key = self._manifest_mint_key(ledger)
-                row_html = _rm.marker(key) + row_html
-                ledger.append((key, kind, _rm.item_attrs(item)))
-        except Exception:
-            pass
-        try:
-            self._v2_rendered_op_rows.append(row_html)
-            self._v2_rendered_op_items.append((kind, item))
-        except Exception:
-            pass
-        return row_html
+        """Compact presentation using the full row's shared facts and controls.
+
+        It renders as a full row once its date enters the near window. Rows
+        enter the same ledgers as full rows so counts and the text twin agree.
+        """
+        return self._v2_one_brain_row(item, kind, compact=True)
 
     def _generate_html_v2_one_brain_once(self, parsed_data: Dict,
                                          email_count: int) -> str:
