@@ -23169,7 +23169,7 @@ def admin_weather_pilot():
     live = (request.args.get('live') or '').strip() == '1'
     db = Database()
     accounts = []
-    for email in sorted(weather_line.WEATHER_ALLOWLIST):
+    for email in sorted(weather_line.WEATHER_PILOT_ACCOUNTS):
         user = db.get_user_by_email(email)
         if not user:
             accounts.append({'user': email, 'status': 'no such account'})
