@@ -34,6 +34,7 @@ from typing import Any, Callable
 
 XAI_ENDPOINT = "https://api.x.ai/v1/messages"
 DEFAULT_MODEL = "grok-4.6"
+MAX_RELAY_OUTPUT_TOKENS = 16000
 MAX_RELAY_REQUEST_TIMEOUT_SECONDS = 600.0
 MAX_OVERALL_DEADLINE_SECONDS = 1800.0
 MAX_PIPE_BYTES = 8 * 1024 * 1024
@@ -90,7 +91,7 @@ def validate_arm_output_token_limits(limits, mapping=None):
 @dataclass(frozen=True)
 class GrokProviderLimits:
     max_wire_attempts: int = 12
-    max_output_tokens_per_attempt: int = 8192
+    max_output_tokens_per_attempt: int = MAX_RELAY_OUTPUT_TOKENS
     max_output_tokens_total: int = 32768
     max_input_chars_total: int = 1_000_000
     request_timeout_seconds: float = 90.0
@@ -895,7 +896,7 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "arm_ceilings": arm_ceilings,
         "aggregate_ceilings": aggregate_ceilings,
         "budget_actor": "parent",
-        "relay_wire_output_ceiling": 8192,
+        "relay_wire_output_ceiling": MAX_RELAY_OUTPUT_TOKENS,
         "relay_wire_timeout_ceiling_seconds": MAX_RELAY_REQUEST_TIMEOUT_SECONDS,
         "credentials_in_parent_artifacts": False,
         "transport_test": transport_test,
@@ -958,7 +959,7 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "relay_cleanup": cleanup,
         "credentials_in_parent_artifacts": False,
         "budget_actor": "parent",
-        "relay_wire_output_ceiling": 8192,
+        "relay_wire_output_ceiling": MAX_RELAY_OUTPUT_TOKENS,
         "relay_wire_timeout_ceiling_seconds": MAX_RELAY_REQUEST_TIMEOUT_SECONDS,
         "transport_test": transport_test,
         "transport_mode": "fake_transport" if transport_test else "relay_process",
@@ -1033,7 +1034,8 @@ def _relay_http_main():
             request = {k: v for k, v in request.items()
                        if k not in {"endpoint", "timeout_seconds"}}
             effective = _validate_effective_payload(
-                request, approved_model=model, max_tokens_ceiling=8192)
+                request, approved_model=model,
+                max_tokens_ceiling=MAX_RELAY_OUTPUT_TOKENS)
             extra_headers = request.get("extra_headers", {})
             payload = json.dumps(effective, ensure_ascii=False).encode("utf-8")
             headers = {"Authorization": f"Bearer {key}",

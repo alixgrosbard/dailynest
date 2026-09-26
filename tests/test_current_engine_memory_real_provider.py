@@ -136,6 +136,23 @@ def test_requested_token_and_input_limits_are_tightened_before_transport():
     assert calls[0]["max_tokens"] == 4
 
 
+def test_normal_writer_request_keeps_full_output_budget():
+    from oneshot_digest import _oneshot_create_kwargs
+
+    attempts = []
+    client = RelayMessagesClient(
+        transport=lambda request: attempts.append(request) or _ok_response())
+
+    request = _oneshot_create_kwargs("grok-4.6", "Return JSON.")
+    client.messages.create(**request)
+
+    assert GrokProviderLimits().max_output_tokens_per_attempt == 16000
+    assert request["max_tokens"] == 16000
+    assert attempts[0]["max_tokens"] == 16000
+    assert client.budget.requested_output_tokens == 16000
+    assert client.comparison.requested_output_tokens == 16000
+
+
 def test_fake_transport_raw_response_is_json_safe_and_never_contains_key(tmp_path):
     secret = "xai-secret-test-only"
 
@@ -249,6 +266,49 @@ def test_actual_relay_loop_uses_nested_request_timeout(monkeypatch):
 
     assert seen["timeout"] == pytest.approx(0.1)
     assert json.loads(output.getvalue())["ok"] is True
+
+
+@pytest.mark.parametrize("max_tokens, accepted", [(16000, True), (16001, False)])
+def test_actual_relay_loop_enforces_output_ceiling(
+        monkeypatch, max_tokens, accepted):
+    sent = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, _limit):
+            return json.dumps({
+                "content": [{"type": "text", "text": "ok"}],
+            }).encode()
+
+    class Opener:
+        def open(self, request, timeout):
+            sent.append(json.loads(request.data))
+            return Response()
+
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setenv("XAI_ENDPOINT", real_provider.XAI_ENDPOINT)
+    monkeypatch.setenv("XAI_MODEL", "grok-4.6")
+    monkeypatch.setattr(real_provider.urllib.request, "build_opener",
+                        lambda _handler: Opener())
+    request = dict(_request(), max_tokens=max_tokens,
+                   endpoint=real_provider.XAI_ENDPOINT, timeout_seconds=0.1)
+    monkeypatch.setattr(real_provider.sys, "stdin",
+                        io.StringIO(json.dumps({"request": request}) + "\n"))
+    output = io.StringIO()
+    monkeypatch.setattr(real_provider.sys, "stdout", output)
+
+    real_provider._relay_http_main()
+
+    result = json.loads(output.getvalue())
+    assert result["ok"] is accepted
+    if not accepted:
+        assert result["diagnostic"] == {"error_category": "request_rejected"}
+    assert sent == ([dict(_request(), max_tokens=16000)] if accepted else [])
 
 
 def test_actual_relay_loop_preserves_selected_six_hundred_second_timeout(monkeypatch):
@@ -565,6 +625,7 @@ def test_run_entrypoint_applies_asymmetric_limits_at_real_wire_boundary(monkeypa
         return _ok_response()
 
     def fake_replay(_fixture, **kwargs):
+        assert kwargs["_provider_metadata"]["relay_wire_output_ceiling"] == 16000
         factory = kwargs["_provider_client_factory"]
         for arm, count in (("baseline", 2), ("memory", 6)):
             client = factory(arm=arm)
@@ -594,6 +655,7 @@ def test_run_entrypoint_applies_asymmetric_limits_at_real_wire_boundary(monkeypa
         "configured_ceilings"]["max_output_tokens_total"] == 48
     assert result["provider"]["aggregate"][
         "configured_ceilings"]["max_output_tokens_total"] == 64
+    assert result["provider"]["relay_wire_output_ceiling"] == 16000
     assert result["provider"]["incomplete_reasons"] == ["output_token_budget"]
 
 
