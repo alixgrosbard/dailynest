@@ -1449,7 +1449,8 @@ def run_offline_replay(fixture, *, task_root=None,
                        base_url="https://dailynest.io", provider_factory=None,
                        _provider_client_factory=None,
                        _provider_mode="offline_provider_double",
-                       _provider_metadata=None, _portable_root=False):
+                       _provider_metadata=None, _portable_root=False,
+                       _before_memory_arm=None):
     """Run a deterministic two-arm current-engine replay.
 
     ``fixture`` contains ``user``, ``children``, ``days`` and optional
@@ -1471,11 +1472,14 @@ def run_offline_replay(fixture, *, task_root=None,
     baseline_root, memory_root = _arm_roots(task_root, portable=_portable_root)
     source_spec = fixture.get("writer_payloads") or {}
     code_metadata = _code_metadata()
+    baseline = _run_arm("baseline", baseline_root, fixture, days,
+                        model, source_spec, base_url, code_metadata,
+                        provider_factory, _provider_client_factory,
+                        _provider_mode, _provider_metadata)
+    if _before_memory_arm is not None:
+        _before_memory_arm(baseline)
     arms = {
-        "baseline": _run_arm("baseline", baseline_root, fixture, days,
-                              model, source_spec, base_url, code_metadata,
-                              provider_factory, _provider_client_factory,
-                              _provider_mode, _provider_metadata),
+        "baseline": baseline,
         "memory": _run_arm("memory", memory_root, fixture, days, model,
                             source_spec, base_url, code_metadata, provider_factory,
                             _provider_client_factory, _provider_mode,

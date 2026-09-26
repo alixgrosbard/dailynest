@@ -1,4 +1,5 @@
 import dataclasses
+import copy
 import io
 import json
 import shutil
@@ -518,6 +519,106 @@ def test_fake_transport_rehearses_both_arms_with_private_live_metadata(tmp_path)
             assert "provider_budget_or_transport" not in day["engine_reasons"]
         assert "quality_measurable" in arm
     assert set(result["quality_measurable_by_arm"]) == {"baseline", "memory"}
+
+
+def _recorded_fixture():
+    return {
+        "user": {"email": "recorded@example.com", "google_id": "recorded-id",
+                 "timezone": "America/New_York"},
+        "children": [{"name": "Maya", "school": "Example School"}],
+        "days": [{"as_of": "2026-09-15", "sources": [{
+            "gmail_id": "mail-1", "source_mailbox_user_id": "mailbox-a",
+            "source_timestamp": "2026-09-15T08:00:00Z",
+            "subject": "School update", "sender": "school@example.com",
+            "body": "Maya soccer practice is Tuesday at 4 PM.",
+        }]}],
+    }
+
+
+def _recorded_response():
+    payload = {
+        "summary": "Maya has soccer practice.",
+        "events": [{"title": "Soccer practice", "date": "2026-09-15",
+                    "time": "4:00 PM", "child": "Maya", "source_email_num": 1,
+                    "source_quote": "Maya soccer practice is Tuesday at 4 PM."}],
+        "action_items": [], "schedule_changes": [], "items_to_bring": [],
+        "coming_up": [],
+    }
+    return {"content": [{"type": "text", "text": json.dumps(payload)}],
+            "usage": {"input_tokens": 11, "output_tokens": 17}}
+
+
+def _recorded_root(stem):
+    return Path(tempfile.gettempdir()) / f"dailynest-{stem}-{uuid.uuid4().hex}"
+
+
+def _remove_recorded_roots(root):
+    for suffix in ("-baseline", "-memory"):
+        shutil.rmtree(root.with_name(root.name + suffix), ignore_errors=True)
+
+
+def _capture_synthetic_baseline():
+    seen = []
+    root = _recorded_root("recorded-capture")
+
+    def transport(request):
+        seen.append(copy.deepcopy(request))
+        return _recorded_response()
+
+    try:
+        result = real_provider.run_real_grok_comparison(
+            _recorded_fixture(), task_root=root, transport=transport)
+    finally:
+        _remove_recorded_roots(root)
+    count = result["provider"]["arms"]["baseline"]["wire_attempts"]
+    assert count > 0
+    return [{"system": request.get("system"), "messages": request["messages"],
+             "raw_response": _recorded_response()} for request in seen[:count]]
+
+
+def test_recorded_baseline_replays_without_baseline_wire_and_counts_memory_only():
+    records = _capture_synthetic_baseline()
+    seen = []
+    root = _recorded_root("recorded-success")
+
+    def transport(request):
+        seen.append(request)
+        return _recorded_response()
+
+    try:
+        result = real_provider.run_real_grok_comparison(
+            _recorded_fixture(), task_root=root, transport=transport,
+            recorded_baseline=records)
+    finally:
+        _remove_recorded_roots(root)
+
+    assert result["mode"] == "recorded_baseline_real_grok_memory_rehearsal"
+    assert result["provider"]["baseline_source"] == "recorded_prior_run"
+    assert result["provider"]["same_run_paired_comparison"] is False
+    assert result["provider"]["arms"]["baseline"]["wire_attempts"] == 0
+    assert result["provider"]["arms"]["baseline"]["recorded_requests_matched"] == len(records)
+    assert result["arms"]["baseline"]["provider_calls"] == []
+    assert result["provider"]["wire_attempts"] == len(seen)
+    assert result["provider"]["arms"]["memory"]["wire_attempts"] == len(seen)
+    assert result["provider"]["usage"] == {
+        "input_tokens": 11 * len(seen), "output_tokens": 17 * len(seen)}
+
+
+def test_recorded_baseline_mismatch_stops_before_memory_provider_wire():
+    records = _capture_synthetic_baseline()
+    records[0]["messages"] = [{"role": "user", "content": "wrong request"}]
+    seen = []
+    root = _recorded_root("recorded-mismatch")
+    try:
+        with pytest.raises(real_provider.RecordedBaselineMismatch,
+                           match="saved baseline requests did not match"):
+            real_provider.run_real_grok_comparison(
+                _recorded_fixture(), task_root=root,
+                transport=lambda request: seen.append(request) or _recorded_response(),
+                recorded_baseline=records)
+    finally:
+        _remove_recorded_roots(root)
+    assert seen == []
 
 
 def test_runner_rejects_non_task_owned_database_root_before_application_work():

@@ -61,6 +61,10 @@ class MalformedProviderResponse(RuntimeError):
     """The provider response could not reach the normal parser safely."""
 
 
+class RecordedBaselineMismatch(RuntimeError):
+    """A saved baseline cannot be used with the current writer request."""
+
+
 def _safe_int(value, label):
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ProviderBudgetError(f"{label} must be a non-negative integer")
@@ -586,6 +590,62 @@ class RelayMessagesClient:
             return response
 
 
+class RecordedBaselineClient:
+    """Replay caller-held baseline responses without touching the provider."""
+
+    def __init__(self, records):
+        if not isinstance(records, list) or not records:
+            raise ValueError("recorded baseline must be a non-empty list")
+        self._records = []
+        for record in records:
+            if not isinstance(record, dict) or set(record) != {
+                    "system", "messages", "raw_response"}:
+                raise ValueError("recorded baseline entry has invalid fields")
+            if not isinstance(record["messages"], list):
+                raise ValueError("recorded baseline messages must be a list")
+            try:
+                saved = json.loads(json.dumps(record, allow_nan=False))
+                _json_response(saved["raw_response"])
+            except (TypeError, ValueError, MalformedProviderResponse) as exc:
+                raise ValueError("recorded baseline entry is invalid") from exc
+            self._records.append(saved)
+        self.messages = self
+        # The replay harness uses calls to report real provider attempts.
+        self.calls = []
+        self.matched_count = 0
+        self.mismatch = False
+
+    def create(self, **kwargs):
+        index = self.matched_count
+        try:
+            current = json.dumps(
+                {"system": kwargs.get("system"),
+                 "messages": kwargs.get("messages")},
+                sort_keys=True, ensure_ascii=False, allow_nan=False)
+            saved = json.dumps(
+                {"system": self._records[index]["system"],
+                 "messages": self._records[index]["messages"]},
+                sort_keys=True, ensure_ascii=False, allow_nan=False)
+        except (IndexError, TypeError, ValueError):
+            current = None
+            saved = "invalid"
+        if current != saved:
+            self.mismatch = True
+            raise RecordedBaselineMismatch(
+                "current baseline request differs from saved baseline")
+        self.matched_count += 1
+        return _json_response(self._records[index]["raw_response"])
+
+    def require_complete(self, baseline):
+        if self.mismatch or self.matched_count != len(self._records):
+            raise RecordedBaselineMismatch(
+                "saved baseline requests did not match the current run")
+        if any(day.get("evidence", {}).get("writer_failure_kind")
+               for day in baseline.get("days", {}).values()):
+            raise RecordedBaselineMismatch(
+                "recorded baseline did not complete; memory arm was not started")
+
+
 def _request_hash(request):
     encoded = json.dumps(request, sort_keys=True, ensure_ascii=False,
                          default=str, separators=(",", ":")).encode()
@@ -841,7 +901,8 @@ def _validate_selected_sources(fixture):
 
 def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
                              transport=None, limits=None, base_url="https://dailynest.io",
-                             arm_output_tokens_total_by_arm=None):
+                             arm_output_tokens_total_by_arm=None,
+                             recorded_baseline=None):
     """Run the approved two-arm private Grok comparison.
 
     ``transport`` is test-only injection at the provider wire boundary.  With
@@ -859,6 +920,8 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
     limits = limits or GrokProviderLimits()
     arm_output_limits = validate_arm_output_token_limits(
         limits, arm_output_tokens_total_by_arm)
+    baseline_client = (RecordedBaselineClient(recorded_baseline)
+                       if recorded_baseline is not None else None)
     transport_test = transport is not None
     process = None
     cleanup = {"exited": True, "terminated": False}
@@ -874,12 +937,14 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
                 limits, max_output_tokens_total=arm_output_limits[arm]),
             model=model, arm=arm,
             comparison=comparison, transport_state=transport_state)
-        for arm in ("baseline", "memory")
+        for arm in (("memory",) if baseline_client else ("baseline", "memory"))
     }
+    if baseline_client is not None:
+        clients["baseline"] = baseline_client
     aggregate_ceilings = comparison.snapshot()["configured_ceilings"]
     arm_ceilings = {
         arm: client.budget.snapshot()["configured_ceilings"]
-        for arm, client in clients.items()
+        for arm, client in clients.items() if hasattr(client, "budget")
     }
     metadata = {
         "provider": "xai",
@@ -901,6 +966,8 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "credentials_in_parent_artifacts": False,
         "transport_test": transport_test,
         "transport_mode": "fake_transport" if transport_test else "relay_process",
+        "baseline_source": ("recorded_prior_run" if baseline_client
+                            else "same_run_provider"),
         "selected_source_count": sum(
             len(day.get("sources") or []) for day in fixture["days"]),
         "source_capture_accounting": fixture.get("captured_source_report"),
@@ -923,8 +990,11 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
             result = run_offline_replay(
                 fixture, task_root=root, model=model, base_url=base_url,
                 _provider_client_factory=factory,
-                _provider_mode="real_grok_private_rehearsal",
-                _provider_metadata=metadata, _portable_root=True)
+                _provider_mode=("recorded_baseline_real_grok_memory_rehearsal"
+                                if baseline_client else "real_grok_private_rehearsal"),
+                _provider_metadata=metadata, _portable_root=True,
+                **({"_before_memory_arm": baseline_client.require_complete}
+                   if baseline_client else {}))
     except (TimeoutError, ProviderBudgetError, RelayHTTPError,
             MalformedProviderResponse):
         raise
@@ -934,17 +1004,34 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
     aggregate = comparison.snapshot()
     arm_reports = {
         arm: client.budget.snapshot() for arm, client in clients.items()
+        if hasattr(client, "budget")
     }
+    if baseline_client is not None:
+        arm_reports["baseline"] = {
+            "arm": "baseline", "source": "recorded_prior_run",
+            "recorded_requests_matched": baseline_client.matched_count,
+            "wire_attempts": 0, "requested_output_tokens": 0,
+            "input_chars": 0, "incomplete_reasons": [],
+        }
     incomplete_reasons_by_arm = {
         arm: list(report["incomplete_reasons"])
         for arm, report in arm_reports.items()
     }
     incomplete_reasons = list(dict.fromkeys(
-        reason for client in clients.values()
+        reason for client in clients.values() if hasattr(client, "budget")
         for reason in client.budget.incomplete_reasons))
     incomplete_reasons.extend(
         reason for reason in aggregate["incomplete_reasons"]
         if reason not in incomplete_reasons)
+    usage = {"input_tokens": 0, "output_tokens": 0}
+    for client in clients.values():
+        for call in client.calls:
+            call_usage = call.get("usage")
+            if isinstance(call_usage, dict):
+                for key in usage:
+                    value = call_usage.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                        usage[key] += value
     result["provider"] = {
         "provider": "xai",
         "model": model,
@@ -952,6 +1039,7 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "wire_attempts": aggregate["wire_attempts"],
         "requested_output_tokens": aggregate["requested_output_tokens"],
         "input_chars": aggregate["input_chars"],
+        "usage": usage,
         "incomplete_reasons": incomplete_reasons,
         "incomplete_reasons_by_arm": incomplete_reasons_by_arm,
         "arms": arm_reports,
@@ -963,6 +1051,9 @@ def run_real_grok_comparison(fixture, *, task_root=None, model=DEFAULT_MODEL,
         "relay_wire_timeout_ceiling_seconds": MAX_RELAY_REQUEST_TIMEOUT_SECONDS,
         "transport_test": transport_test,
         "transport_mode": "fake_transport" if transport_test else "relay_process",
+        "baseline_source": ("recorded_prior_run" if baseline_client
+                            else "same_run_provider"),
+        "same_run_paired_comparison": baseline_client is None,
         "provider_attempted": bool(aggregate["wire_attempts"] and not transport_test),
     }
     if incomplete_reasons:
