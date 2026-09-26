@@ -865,6 +865,20 @@ def _source_group(email, events=None, actions=None):
             'action_items': actions or []}
 
 
+def _reply_by_chunk(email, when_present, otherwise):
+    """Writer chunks run on parallel threads, so call order is not chunk
+    order. Answer each request by whether it carries ``email``'s source."""
+    ref = oneshot_source_binding.build_registry([email], FOUNDER).entries[0].source_ref
+
+    def create(**kwargs):
+        reply = (when_present if ref in json.dumps(kwargs, default=str)
+                 else otherwise)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+    return create
+
+
 def test_flag_on_run_skips_every_acting_downstream_interpreter(monkeypatch):
     """Catches recovery, checker, cap, or attribution code editing the letter."""
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
@@ -985,9 +999,8 @@ def test_one_brain_daily_writer_chunks_a_busy_inbox_without_losing_late_mail(
                      subject=f'Ordinary message {i}') for i in range(40)]
     homecoming = dict(HOMECOMING_EMAIL)
     client = MagicMock()
-    client.messages.create.side_effect = [
-        _writer_response({'summary': '', 'events': [], 'action_items': [],
-                          'source_groups': []}),
+    client.messages.create.side_effect = _reply_by_chunk(
+        homecoming,
         _writer_response({
             'summary': 'Homecoming is coming up.',
             'events': [], 'action_items': [],
@@ -1001,7 +1014,8 @@ def test_one_brain_daily_writer_chunks_a_busy_inbox_without_losing_late_mail(
                                     'time': '11:30 AM'},
             }])],
         }),
-    ]
+        _writer_response({'summary': '', 'events': [], 'action_items': [],
+                          'source_groups': []}))
 
     out = oneshot_digest.run_oneshot_digest(
         db, 'u1', client=client, emails=ordinary + [homecoming],
@@ -1027,10 +1041,9 @@ def test_one_brain_busy_inbox_fails_closed_if_any_writer_chunk_fails(
     emails = [dict(EMAILS[0], gmail_id=f'mail-{i}',
                    subject=f'Ordinary message {i}') for i in range(41)]
     client = MagicMock()
-    client.messages.create.side_effect = [
-        _writer_response({'summary': '', 'events': [], 'action_items': []}),
-        RuntimeError('writer unavailable'),
-    ]
+    client.messages.create.side_effect = _reply_by_chunk(
+        emails[40], RuntimeError('writer unavailable'),
+        _writer_response({'summary': '', 'events': [], 'action_items': []}))
 
     out = oneshot_digest.run_oneshot_digest(
         db, 'u1', client=client, emails=emails, persist=False,
