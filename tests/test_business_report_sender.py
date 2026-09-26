@@ -74,13 +74,14 @@ def test_sender_does_not_claim_sent_when_status_write_cannot_be_read_back(temp_d
         return original_update(*args, **kwargs)
 
     monkeypatch.setattr(temp_db, "update_lifecycle_send_status", drop_sent_write)
+    now = datetime.now(timezone.utc)
+    report_date = _previous_report_date(now)
     result = report.send_business_report(
-        temp_db, now=datetime.now(timezone.utc), data=_data(),
+        temp_db, now=now, data=_data(report_date=report_date),
         sender=lambda *args, **kwargs: (calls.append(args) or {"id": "provider-1"}),
         recipient="founder@example.com", allow_manual=True)
     assert result["status"] == "unconfirmed"
     assert len(calls) == 1
-    report_date = _previous_report_date(datetime.now(timezone.utc))
     row = temp_db.get_lifecycle_send(report.FOUNDER_LEDGER_ID, report.CAMPAIGN,
                                      report.STEP, report_date)
     assert row["send_status"] == "claimed"

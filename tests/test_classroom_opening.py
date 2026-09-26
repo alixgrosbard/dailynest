@@ -93,7 +93,12 @@ class _Receipts:
 
 def test_any_weekday_and_next_digest_suppression_keeps_rows(monkeypatch):
     monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
-    opening = dict(_candidate(), source_email_id='m1', source_mailbox='parent@example.com')
+    # Received an hour ago: a fixed date ages out of the 7-day window and
+    # turned this test red on its own a week after it was written.
+    from datetime import datetime, timedelta, timezone
+    recent = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    opening = dict(_candidate(), source_email_id='m1', source_mailbox='parent@example.com',
+                   source_received_at=recent)
     parsed = {'_classroom_openings': [opening],
               'action_items': [{'task': 'Return the permission slip'}]}
     html = co.render_html(parsed, _Receipts(), 'u1', 'https://dailynest.io')
