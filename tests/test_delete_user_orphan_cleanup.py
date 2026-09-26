@@ -86,6 +86,8 @@ def test_cleanup_tables_list_has_no_stale_entries(temp_db):
     tracked table going unnoticed)."""
     present = _tables_with_user_id_column(temp_db)
     for table in Database.USER_ID_CLEANUP_TABLES:
+        if table in Database.HISTORICAL_USER_ID_CLEANUP_TABLES:
+            continue
         assert table in present, f"{table} is in USER_ID_CLEANUP_TABLES but has no user_id column"
 
 

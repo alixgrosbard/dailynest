@@ -12,6 +12,5 @@ Disallow: /confirm/
 Disallow: /add/
 Disallow: /delete/
 Disallow: /trigger-digest
-Disallow: /scan-preview
 
 Sitemap: https://dailynest.io/sitemap.xml

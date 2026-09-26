@@ -136,6 +136,22 @@ def test_successful_digest_log_atomically_records_receipt(tmp_path):
     assert db.get_classroom_opening_receipts(uid, [key]) == {key}
 
 
+def test_parked_letter_release_records_receipt(tmp_path):
+    """A pre-built letter that mails later must also mark its classroom
+    paragraph delivered, or it replays the next day (Sept 22-23)."""
+    from database import Database
+    db = Database(db_path=str(tmp_path / 'held.db'))
+    uid = db.create_user('parent@example.com', 'g-parent', 'Parent')
+    key = 'b' * 64
+    html = f'<html>{co.receipt_marker(key)}<p>letter</p></html>'
+    hold_id = db.create_held_digest(uid, 'parent@example.com',
+                                    reasons='advance_snapshot|{}', html=html)
+    assert db.get_classroom_opening_receipts(uid, [key]) == set()
+    db.log_held_digest_once(hold_id, user_id=uid, email_count=1,
+                            items_extracted=1, content=html)
+    assert db.get_classroom_opening_receipts(uid, [key]) == {key}
+
+
 def test_normalization_preserves_writer_candidate_for_source_resolution(monkeypatch):
     monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
     parsed = oneshot_digest._normalize_parsed({
@@ -259,20 +275,25 @@ def test_duplicate_candidate_key_renders_once_and_future_source_is_rejected(monk
                               now='2026-09-11T15:00:00+00:00')['html'] == ''
 
 
-def test_three_updates_for_same_child_render_in_one_box_without_losing_sources(
+def test_three_updates_for_same_child_render_one_paragraph_and_consume_all(
         monkeypatch):
+    """Founder 2026-09-26: one paragraph per kid, at most. The newest
+    update wins; the older ones are consumed so they never replay."""
     monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
     openings = [
-        dict(_candidate(), paragraph='First exact writer paragraph.',
+        dict(_candidate(), paragraph='Monday exact writer paragraph.',
              source_email_id='m1', source_mailbox='parent@example.com',
+             source_received_at='2026-09-07T14:00:00+00:00',
              photo_urls=['https://photos.example.org/first']),
-        dict(_candidate(), paragraph='Second exact writer paragraph.',
+        dict(_candidate(), paragraph='Friday recap writer paragraph.',
              child=' maya ',
-             source_email_id='m2', source_mailbox='parent@example.com',
-             photo_urls=['https://photos.example.org/second']),
-        dict(_candidate(), paragraph='Third exact writer paragraph.',
-             child='MAYA',
              source_email_id='m3', source_mailbox='parent@example.com',
+             source_received_at='2026-09-11T14:00:00+00:00',
+             photo_urls=['https://photos.example.org/friday']),
+        dict(_candidate(), paragraph='Wednesday exact writer paragraph.',
+             child='MAYA',
+             source_email_id='m2', source_mailbox='parent@example.com',
+             source_received_at='2026-09-09T14:00:00+00:00',
              photo_urls=[]),
     ]
 
@@ -283,17 +304,20 @@ def test_three_updates_for_same_child_render_in_one_box_without_losing_sources(
     assert frozen['html'].count('data-dn-classroom-opening="1"') == 1
     assert frozen['html'].count('From Maya’s classroom') == 1
     assert frozen['text'].count('From Maya’s classroom') == 1
-    positions = [frozen['html'].index(row['paragraph']) for row in openings]
-    assert positions == sorted(positions)
+    assert 'Friday recap writer paragraph.' in frozen['html']
+    assert 'Friday recap writer paragraph.' in frozen['text']
+    for stale in ('Monday exact writer paragraph.',
+                  'Wednesday exact writer paragraph.'):
+        assert stale not in frozen['html']
+        assert stale not in frozen['text']
+    assert '/email/m3' in frozen['html']
+    assert '/email/m1' not in frozen['html']
+    assert 'https://photos.example.org/friday' in frozen['html']
+    assert 'https://photos.example.org/first' not in frozen['html']
     for row in openings:
-        assert row['paragraph'] in frozen['text']
-        key = co.source_key('u1', row)
-        assert co.receipt_marker(key) in frozen['html']
-        assert f'/email/{row["source_email_id"]}' in frozen['html']
-    assert 'https://photos.example.org/first' in frozen['html']
-    assert 'https://photos.example.org/second' in frozen['html']
-    assert 'https://photos.example.org/first' in frozen['text']
-    assert 'https://photos.example.org/second' in frozen['text']
+        assert co.receipt_marker(co.source_key('u1', row)) in frozen['html']
+    assert co.receipt_keys(frozen['html']) == {
+        co.source_key('u1', row) for row in openings}
 
 
 def test_children_and_unknown_render_in_independent_boxes_after_receipt_filter(

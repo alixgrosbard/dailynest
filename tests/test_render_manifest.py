@@ -17,7 +17,7 @@ Flag default OFF = zero markers, byte-identical HTML, zero table writes.
 Pre-flip fix (post-ba17f81): two additional invariants pinned here.
   Defect A - CONSENT. RENDER_MANIFEST_ENABLED alone is not sufficient at
     either emit site (or the build/persist paths) - the account's email
-    must also be in weekly_number.CONSENTED_ACCOUNTS, the same hard
+    must also be in measurement_consent.CONSENTED_ACCOUNTS, the same hard
     boundary smart_scanner's scan_dispositions ledger uses. A
     non-consented account gets zero markers and zero render_manifests
     rows, flag or no flag.
@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import render_manifest as rm
 from digest_sender import DigestSender
-from weekly_number import CONSENTED_ACCOUNTS
+from measurement_consent import CONSENTED_ACCOUNTS
 
 FLAG = 'RENDER_MANIFEST_ENABLED'
 _MARKER_STRIP_RE = re.compile(r'<!--dn-mf:[A-Za-z0-9_\-]+-->')

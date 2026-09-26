@@ -2,7 +2,7 @@
 the /admin/qa/morning-report endpoint + the scheduled-send flag gate.
 
 Covers:
-  - build_morning_report assembles with a fake db (found/handled/waiting).
+  - build_morning_report assembles with a fake db and live-board pointer.
   - HANDLED section renders Notion rows; a Notion failure degrades to the note.
   - Notion=None degrades to the note.
   - NEEDS_FOUNDER.md parsing incl. the missing-file case.
@@ -63,7 +63,7 @@ def _finding(user, msg, bucket='novel', severity='high', digest_date='Jul 10'):
 # --------------------------------------------------------------------------
 # Pure assembly
 # --------------------------------------------------------------------------
-def test_assembles_with_findings_and_handled_and_waiting(tmp_path):
+def test_assembles_with_findings_handled_and_live_board_pointer(tmp_path):
     import morning_report
     importlib.reload(morning_report)
 
@@ -93,12 +93,13 @@ def test_assembles_with_findings_and_handled_and_waiting(tmp_path):
     assert 'HANDLED OVERNIGHT' in text
     assert 'Fixed karyn date bug' in text
     assert 'Shipped' in text and 'abc1234' in text
-    assert 'WAITING ON YOU' in text
-    assert 'Flip the flag.' in text and 'Empty the Trash.' in text
+    assert 'WAITING ON YOU' not in text
+    assert 'Flip the flag.' not in text and 'Empty the Trash.' not in text
+    assert morning_report.WHATS_HAPPENING_URL in text
     assert 'Pre-send checks' in text  # topline present
     assert 'Production Log' in text     # footer
     # Subject reflects counts.
-    assert '2 found' in subject and '2 waiting on you' in subject
+    assert '2 found' in subject and 'waiting on you' not in subject
     # HTML shell present.
     assert '<html' in html and 'FOUND LAST NIGHT' in html
 
@@ -170,6 +171,16 @@ def test_no_findings_reads_all_clear(tmp_path):
         needs_founder_path=str(tmp_path / 'missing.md'))
     assert 'Nothing new flagged overnight.' in text
     assert 'all clear' in subject
+
+
+def test_all_clear_report_is_not_worth_a_scheduled_email():
+    import morning_report
+    assert morning_report.should_send_morning_report(
+        'Morning QA - all clear (2026-07-12)') is False
+    assert morning_report.should_send_morning_report(
+        'Morning QA - 2 found (2026-07-12)') is True
+    assert morning_report.should_send_morning_report(
+        'Morning QA - 1 customer cut off with no warning (2026-07-12)') is True
 
 
 # --------------------------------------------------------------------------
@@ -292,7 +303,7 @@ def test_endpoint_dry_returns_subject_and_text(client, monkeypatch):
     data = resp.get_json()
     assert data['status'] == 'ok'
     assert 'subject' in data and 'text' in data
-    assert 'FOUND LAST NIGHT' in data['text']
+    assert "Yesterday's Digests" in data['text']
     assert calls == []  # dry never sends
 
 
@@ -303,6 +314,7 @@ def test_endpoint_send_calls_send_email_once(client, monkeypatch):
 
     def _fake_send(to, subject, html_body, text_body=None, **kw):
         calls.append({'to': to, 'subject': subject})
+        return {'id': 'preview-provider-id'}
 
     monkeypatch.setattr(email_service, 'send_email', _fake_send)
     resp = client.get('/admin/qa/morning-report?key=test-admin-key-only&send=1')
@@ -330,6 +342,8 @@ def test_scheduler_tick_noops_when_flag_off(db_path, monkeypatch):
             return 'skipped'
         from database import Database
         subject, html, text = morning_report.build_morning_report(Database(), None)
+        if not morning_report.should_send_morning_report(subject):
+            return 'quiet'
         email_service.send_email('x@y.com', subject, html, text_body=text)
         return 'sent'
 
@@ -337,5 +351,5 @@ def test_scheduler_tick_noops_when_flag_off(db_path, monkeypatch):
     assert calls == []
 
     monkeypatch.setenv('MORNING_REPORT_ENABLED', '1')
-    assert _tick() == 'sent'
-    assert len(calls) == 1
+    assert _tick() == 'quiet'
+    assert calls == []

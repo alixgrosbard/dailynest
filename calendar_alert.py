@@ -429,8 +429,6 @@ def is_kid_calendar_alert(email, children=None):
 def is_kid_calendar_notice(email, children=None):
     """A kid calendar fact for the ledger, including cancellations."""
     return is_kid_shaped_calendar_notice(email, children)
-    """A kid calendar fact for the ledger, including cancellations."""
-    return _kid_shaped_calendar_notice(email, children, inclusive=True)
 
 
 def scanner_should_capture(email, children=None):

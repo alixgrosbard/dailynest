@@ -191,9 +191,6 @@ def automatic_advance_scope() -> set:
         return set()
     try:
         import letter_ledger_live
-        import oneshot_digest
-        if not oneshot_digest.oneshot_digest_enabled():
-            return set()
         if not _truthy(os.environ.get('ONESHOT_ONE_BRAIN_TWO_LAYER')):
             return set()
         return set(letter_ledger_live.scope())
@@ -436,7 +433,109 @@ def automatic_snapshot_has_rendered_rows(reason, html) -> bool:
     """
     if not str(reason or '').startswith(ADVANCE_SNAPSHOT_PREFIX):
         return True
-    return 'data-dn-one-brain-row="1"' in str(html or '')
+    body = str(html or '')
+    return ('data-dn-one-brain-row="1"' in body
+            or 'data-dn-classroom-opening="1"' in body)
+
+
+def automatic_snapshot_is_no_send(reason) -> bool:
+    """A timed marker reserves a slot whose known rows all begin after 90d."""
+    return (str(reason or '').startswith(ADVANCE_SNAPSHOT_PREFIX)
+            and freeze_meta(reason).get('no_send') == 'horizon_empty')
+
+
+def horizon_empty_marker_state(reason, user, now=None):
+    """Return (pending|due|stale|invalid, intended slot ISO).
+
+    A service proof belongs to one scheduled slot. The marker must carry two
+    valid aware instants, preserve the one-minute release offset, and, once
+    due, name the user's current scheduled slot. Malformed or prior-slot
+    markers never become today's proof.
+    """
+    if not automatic_snapshot_is_no_send(reason):
+        return 'invalid', None
+    if not isinstance(user, dict) or not user.get('id'):
+        return 'invalid', None
+    meta = freeze_meta(reason)
+    try:
+        slot_at = datetime.fromisoformat(
+            str(meta.get('slot_at') or '').replace('Z', '+00:00'))
+        release_at = datetime.fromisoformat(
+            str(meta.get('release_at') or '').replace('Z', '+00:00'))
+        if slot_at.tzinfo is None or release_at.tzinfo is None:
+            return 'invalid', None
+    except (TypeError, ValueError):
+        return 'invalid', None
+    slot_utc = slot_at.astimezone(timezone.utc)
+    release_utc = release_at.astimezone(timezone.utc)
+    overnight = bool(meta.get('overnight_hold'))
+    if overnight:
+        try:
+            import overnight_hold
+            release_local = release_utc.astimezone(overnight_hold._tz(user))
+            morning_release = release_local.replace(
+                hour=overnight_hold.MORNING_HOUR,
+                minute=0,
+                second=0,
+                microsecond=0,
+            ) + timedelta(seconds=overnight_hold.RELEASE_DELAY_SECONDS)
+            valid_morning = release_local == morning_release
+        except Exception:
+            valid_morning = False
+        if (not valid_morning
+                or not (timedelta(0) < release_utc - slot_utc
+                        <= timedelta(hours=24))):
+            return 'invalid', None
+        stale_after = release_utc + timedelta(
+            hours=ADVANCE_SNAPSHOT_MAX_LAG_HOURS)
+    else:
+        earliest_release = slot_utc + timedelta(
+            seconds=RELEASE_DELAY_SECONDS)
+        stale_after = slot_utc + timedelta(
+            hours=ADVANCE_SNAPSHOT_MAX_LAG_HOURS)
+        if not (earliest_release <= release_utc <= stale_after):
+            return 'invalid', None
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now_utc = now.astimezone(timezone.utc)
+    slot_iso = slot_utc.isoformat()
+    if now_utc < release_utc:
+        return 'pending', slot_iso
+    if now_utc > stale_after:
+        return 'stale', slot_iso
+    try:
+        import digest_recovery
+        local_slot = slot_utc.astimezone(digest_recovery._tz(user))
+        configured = set(digest_recovery.slot_times(user))
+        valid_slot = (
+            (local_slot.hour, local_slot.minute) in configured
+            and local_slot.second == 0
+            and local_slot.microsecond == 0)
+    except Exception:
+        return 'invalid', slot_iso
+    if not valid_slot:
+        return 'stale', slot_iso
+    return 'due', slot_iso
+
+
+def slot_and_release_at_for(user, now=None):
+    """Return one intended slot and its release time from the same decision."""
+    import digest_recovery
+    now = now or datetime.now(timezone.utc)
+    slot = digest_recovery.scheduled_send_local(user, now)
+    local_now = now.astimezone(slot.tzinfo)
+    intended_slot = slot
+    if slot <= local_now:
+        if prebuild_enabled() and user_on_prebuild(user):
+            release = now + timedelta(seconds=RELEASE_DELAY_SECONDS)
+        else:
+            intended_slot = slot + timedelta(days=1)
+            release = intended_slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
+    else:
+        release = intended_slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
+    return (intended_slot.astimezone(timezone.utc).isoformat(),
+            release.astimezone(timezone.utc).isoformat())
 
 
 def release_at_for(user, now=None) -> str:
@@ -447,17 +546,12 @@ def release_at_for(user, now=None) -> str:
     FIRST_LETTER_FREEZE only waits until tomorrow (byte-identical);
     DIGEST_PREBUILD_ENABLED releases in RELEASE_DELAY_SECONDS so a
     late recovery is not parked until tomorrow morning."""
-    import digest_recovery
-    now = now or datetime.now(timezone.utc)
-    slot = digest_recovery.scheduled_send_local(user, now)
-    local_now = now.astimezone(slot.tzinfo)
-    if slot <= local_now:
-        if prebuild_enabled() and user_on_prebuild(user):
-            release = now + timedelta(seconds=RELEASE_DELAY_SECONDS)
-            return release.astimezone(timezone.utc).isoformat()
-        slot = slot + timedelta(days=1)
-    release = slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
-    return release.astimezone(timezone.utc).isoformat()
+    return slot_and_release_at_for(user, now)[1]
+
+
+def slot_at_for(user, now=None) -> str:
+    """The scheduled slot today's normal/recovery run is serving."""
+    return slot_and_release_at_for(user, now)[0]
 
 
 def _utc_stamp(value):
@@ -964,8 +1058,10 @@ def maybe_mark_sender(sender, db, user, job_id, trigger_source=None):
             trigger = str(trigger_source or '').strip()
         if trigger == 'freeze_build':
             if _take_founder_test(user):
+                _slot_at, _release_at = slot_and_release_at_for(user)
                 sender._freeze_park = {
-                    'release_at': release_at_for(user),
+                    'slot_at': _slot_at,
+                    'release_at': _release_at,
                     'user_email': user.get('email') or '',
                     'founder_test': True,
                 }
@@ -978,8 +1074,10 @@ def maybe_mark_sender(sender, db, user, job_id, trigger_source=None):
             elif (not within_first_letters(db, user.get('id'))
                   and not in_cohort(user)):
                 return False
+            _slot_at, _release_at = slot_and_release_at_for(user)
             sender._freeze_park = {
-                'release_at': release_at_for(user),
+                'slot_at': _slot_at,
+                'release_at': _release_at,
                 'user_email': user.get('email') or '',
             }
             if on_prebuild:
@@ -988,9 +1086,11 @@ def maybe_mark_sender(sender, db, user, job_id, trigger_source=None):
         if trigger == 'recovery' and on_prebuild:
             if not prebuild_covers(db, user):
                 return False
+            _slot_at, _release_at = slot_and_release_at_for(user)
             sender._freeze_must_park = True
             sender._freeze_park = {
-                'release_at': release_at_for(user),
+                'slot_at': _slot_at,
+                'release_at': _release_at,
                 'user_email': user.get('email') or '',
             }
             return True
@@ -1021,6 +1121,7 @@ def maybe_mark_advance_sender(sender, db, user, job_id,
     if datetime.now(timezone.utc) >= _utc_stamp(context.get('slot_at')):
         raise RuntimeError('advance build finished after its scheduled slot')
     sender._freeze_park = {
+        'slot_at': context['slot_at'],
         'release_at': context['release_at'],
         'user_email': user.get('email') or '',
         'automatic_advance_snapshot': True,

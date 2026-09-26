@@ -6,7 +6,7 @@ import pytest
 import main
 import oneshot_digest
 from tests.test_first_letter_may1 import live_path, _brief_kwargs
-from tests.test_oneshot_cutover import _cutover_db
+from tests.test_oneshot_engine import _oneshot_db
 
 
 def email(body, gid='shared-id'):
@@ -50,7 +50,11 @@ def test_household_loader_deep_gathers_every_mailbox(monkeypatch):
         return [email(uid + ' original')]
     monkeypatch.setattr(oneshot_digest, 'gather_may1_emails', gather)
     current = main._stamp_scanned_mailbox([email('Recent only')], 'primary')
-    loader = main._household_oneshot_source_loader(db, {'household_id': 'hh'}, current)
+    monkeypatch.setattr(
+        oneshot_digest, '_fetch_window_emails',
+        lambda uid, days: current if uid == 'primary' else [])
+    loader = main._household_oneshot_source_loader(
+        db, {'household_id': 'hh'}, days=2)
     assert loader('current', '2026-09-10') == current
     assert calls == []
     deep = loader('may1', '2026-09-10')
@@ -69,7 +73,7 @@ def test_live_loader_preserves_claim_order_and_failed_deep_retry(monkeypatch, al
         calls.append(mode)
         raise RuntimeError('Required mailbox unavailable')
     out = oneshot_digest.run_oneshot_digest(
-        _cutover_db(), 'u1', persist=True, may1_first=True,
+        _oneshot_db(), 'u1', persist=True, may1_first=True,
         as_of='2026-09-10', live_source_loader=load)
     assert 'Required mailbox unavailable' in out['error']
     assert calls == (['current'] if already_claimed else ['claim', 'may1', 'release'])
@@ -77,43 +81,15 @@ def test_live_loader_preserves_claim_order_and_failed_deep_retry(monkeypatch, al
 
 def test_live_household_call_supplies_loader_without_injected_emails(live_path, monkeypatch):
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    current = main._stamp_scanned_mailbox([email('Partner original')], 'partner')
+    source_loader = MagicMock(return_value=[email('Partner original')])
     main._run_oneshot_live_digest(
         MagicMock(), {'id': 'primary', 'email': 'parent@example.com', 'household_id': 'hh'},
         'primary', 'parent@example.com', 'job', ['parent@example.com'],
-        {'web_server': {}}, preloaded_emails=current)
+        {'web_server': {}}, source_loader=source_loader)
     kwargs = _brief_kwargs(live_path)
     assert kwargs['may1_first'] is True
     assert 'emails' not in kwargs
-    assert kwargs['live_source_loader']('current', '2026-09-10') == current
-
-
-def test_new_user_trial_deep_gathers_both_mailboxes_without_spending_claim(monkeypatch):
-    import oneshot_cutover
-    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    db = _cutover_db()
-    db.fetch_active_users_for_household.return_value = [{'id': 'primary'}, {'id': 'partner'}]
-    user = {'id': 'primary', 'email': 'owner@example.com', 'household_id': 'hh'}
-    current = main._stamp_scanned_mailbox([email('Only recent mail')], 'primary')
-    gathered = []
-    def gather(uid, as_of):
-        gathered.append(uid)
-        if uid == 'partner':
-            raise RuntimeError('Required partner deep scan failed')
-        return [email('Spring original')]
-    monkeypatch.setattr(oneshot_digest, 'gather_may1_emails', gather)
-    monkeypatch.setattr(oneshot_digest, '_lookback_already_claimed', lambda *a, **k: False)
-    claims = []
-    monkeypatch.setattr(oneshot_digest, '_claim_once', lambda *a, **k: claims.append(a) or True)
-    monkeypatch.setattr(oneshot_cutover, 'decide_new_user_engine', lambda grade: False)
-    result = oneshot_cutover.run_new_user_dual_trial(
-        db, user, emails=current, pipeline_parsed={'events': [], 'action_items': []},
-        persist_grade=False, notify=False, spawn_scan=False, as_of='2026-09-10',
-        live_source_loader=main._household_oneshot_source_loader(db, user, current))
-    assert gathered == ['primary', 'partner']
-    assert claims == []  # Trial is persist=False; it cannot consume the live claim.
-    assert 'Required partner deep scan failed' in result['oneshot_result']['error']
-    assert not result['oneshot_result'].get('_may1_first')
+    assert kwargs['live_source_loader'] is source_loader
 
 
 def test_legacy_action_persists_scanned_mailbox_then_exact_original(temp_db, monkeypatch):

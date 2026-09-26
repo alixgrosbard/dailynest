@@ -43,6 +43,9 @@ def _parsed():
 def sender(tmp_path, monkeypatch):
     monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
     monkeypatch.setenv('QUIET_START_EMAIL', '0')
+    # The delivery contract intentionally fails closed without a signing key.
+    # Use a synthetic test key for these real send-path lifecycle tests.
+    monkeypatch.setenv('SECRET_KEY', 'contract-test-secret')
     monkeypatch.delenv('SEND_HOLD_FOR_REVIEW_ENABLED', raising=False)
     monkeypatch.delenv('RENDER_MANIFEST_ENABLED', raising=False)
     from database import Database
@@ -217,12 +220,12 @@ def test_friday_update_survives_ordinary_digest_until_saturday_delivery(
 def test_early_log_keeps_manifest_row_linked(sender, monkeypatch):
     """log_digest's return id still feeds the sent-manifest persist."""
     import email_service
-    from weekly_number import CONSENTED_ACCOUNTS
+    from measurement_consent import CONSENTED_ACCOUNTS
     s, db, uid = sender
     monkeypatch.setenv('RENDER_MANIFEST_ENABLED', '1')
     # Consent gate: only consented accounts write a manifest row.
     monkeypatch.setattr(
-        'weekly_number.CONSENTED_ACCOUNTS',
+        'measurement_consent.CONSENTED_ACCOUNTS',
         frozenset(set(CONSENTED_ACCOUNTS) | {'blair@example.com'}))
 
     def _fake_send(to=None, subject=None, html_body=None, text_body=None,

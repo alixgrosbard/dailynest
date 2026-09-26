@@ -84,8 +84,13 @@ def test_key_normalization_does_not_merge_other_schools_dates_or_children(change
 
 
 def test_finalizer_keeps_named_children_separate_with_equivalent_school_keys():
+    # Each row is its own kid's calendar day, and the audience is the
+    # proof the kid-tag rule reads -- a two-kid audience would be the
+    # whole school's day and would fold (Meg Vlasto, 2026-09-21).
     result = od.finalize_one_brain_letter({'events': [
-        calendar_row(child='Sam'), calendar_row(CANONICAL, child='Alex'),
+        calendar_row(child='Sam', school_calendar_audience='["Sam"]'),
+        calendar_row(CANONICAL, child='Alex',
+                     school_calendar_audience='["Alex"]'),
     ]}, [{'name': 'Sam'}, {'name': 'Alex'}], today_iso='2026-09-13')
     assert {row['child'] for row in result['events']} == {'Sam', 'Alex'}
 
@@ -126,10 +131,14 @@ def test_unrelated_calendar_closure_does_not_split_school_event_twins(order):
         'title': 'ECFS Pre-K: whole-group morning',
         'date': '2026-09-14', 'time': '9:00 AM', 'child': 'Sam',
     }]
+    # Sam is the only Pre-K kid on the roster, so "Pre-K" is the grade
+    # band that proves his pill to the kid-tag rule.
     result = od.finalize_one_brain_letter(
         {'events': [rows[i] for i in order]},
-        [{'name': 'Sam', 'school': 'Ethical Culture Fieldston School'},
-         {'name': 'Alex', 'school': 'Ethical Culture Fieldston School'}],
+        [{'name': 'Sam', 'school': 'Ethical Culture Fieldston School',
+          'current_grade': 'Pre-K'},
+         {'name': 'Alex', 'school': 'Ethical Culture Fieldston School',
+          'current_grade': '3'}],
         today_iso='2026-09-13')
     assert len(result['events']) == 2
     morning = [row for row in result['events'] if row['date'] == '2026-09-14']

@@ -30,8 +30,7 @@ Sections:
                      warning interlock kept sending to (flag-gated, silent
                      when the gate did nothing)
     HANDLED OVERNIGHT Production Log rows dated yesterday-or-today (Notion)
-    WAITING ON YOU   the verbatim contents of docs/qa/NEEDS_FOUNDER.md
-    footer           where the full detail lives
+    footer           links to the live Notion board and technical detail
 """
 
 import os
@@ -63,6 +62,22 @@ _FINGERPRINT_TOKENS = 8
 # Production Log data source (Chief of Staff Notion DB). Same id the logging
 # protocol uses; query_database_pages takes the plain database id.
 PRODUCTION_LOG_DATA_SOURCE = '1d889967-162c-40b5-9aec-e5140265dda3'
+
+# One live source for founder decisions. The old NEEDS_FOUNDER.md file is kept
+# for backwards-compatible helpers and historical tests, but it no longer
+# drives an email subject or body because a stale checked-in list repeated the
+# same eight supposed decisions every morning.
+WHATS_HAPPENING_URL = (
+    'https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d')
+
+
+def should_send_morning_report(subject):
+    """Return False for the scheduled all-clear receipt.
+
+    Manual previews and explicit ``send=1`` requests still work. This only
+    lets the scheduler stay quiet when the assembled report found no issue.
+    """
+    return not str(subject or '').startswith('Morning QA - all clear ')
 
 # How far back a persisted QA finding counts as "last night".
 FINDINGS_WINDOW_HOURS = 30
@@ -1162,9 +1177,6 @@ def build_morning_report(db, notion_client=None, today_iso=None,
         print(f"[morning-report] entitlement section failed (fail-open): {e}")
         gate_state, gate_lines = {}, []
 
-    # --- WAITING ON YOU ---
-    waiting_lines = waiting_on_you_lines(needs_founder_path)
-
     # --- NEW FAMILIES (folded off their own ping, 2026-08-28) ---
     try:
         family_lines = new_families_lines(db)
@@ -1175,7 +1187,6 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     # --- Subject ---
     n_found = len(fresh)
     n_repeat = len(repeats)
-    n_waiting = len(_read_needs_founder(needs_founder_path))
     if n_repeat:
         subj_lead = f"{n_repeat} repeat offender" + ('s' if n_repeat != 1 else '')
         if n_found:
@@ -1184,7 +1195,7 @@ def build_morning_report(db, notion_client=None, today_iso=None,
         subj_lead = f"{n_found} found"
     else:
         subj_lead = "all clear"
-    subject = f"Morning QA - {subj_lead}, {n_waiting} waiting on you ({today_iso})"
+    subject = f"Morning QA - {subj_lead} ({today_iso})"
 
     # ONE entitlement condition is loud enough to take the subject line: a
     # customer cut off with NO warning on record. Not "the gate fired" (that
@@ -1227,8 +1238,9 @@ def build_morning_report(db, notion_client=None, today_iso=None,
         blocks += reported_lines + [""]
     if family_lines:
         blocks += family_lines + [""]
-    blocks += waiting_lines + [""]
-    blocks.append("Full detail lives in the Production Log and "
+    blocks.append("Founder decisions live on the current board: "
+                  f"{WHATS_HAPPENING_URL}")
+    blocks.append("Technical detail lives in the Production Log and "
                   "/admin/regression-checks.")
     text = "\n".join(blocks)
 

@@ -134,7 +134,7 @@ def parent_actionable_rubric():
 # enumerating them would only fix the sentences we happened to think of.
 #
 # WHY NOT parent_actionable: it is absent from the SMS action_items schema
-# entirely (claude_parser._build_user_submitted_prompt), so on the path this
+# entirely (submitted_extract.build_submitted_prompt), so on the path this
 # specimen actually took the signal does not exist. And on the email path it
 # is the wrong axis: PARENT_ACTIONABLE_RUBRIC sets 0 for save-the-dates AND
 # pure FYIs AND teacher-actor tasks alike, so promoting every dated
@@ -585,7 +585,7 @@ def strip_action_deadline(item, reason=None) -> bool:
 # WHY THE ROW HAS NO TAG. parent_actionable is the MODEL's field. The shared
 # inbox prompt asks for it, and the model simply omits it on a large minority of
 # items (948 of the 969 were NULL, only 21 a deliberate 0). The SMS dedicated
-# prompt (claude_parser._build_user_submitted_prompt) does not carry the field in
+# prompt (submitted_extract.build_submitted_prompt) does not carry the field in
 # its action_items schema at ALL, so every undated to-do a parent TEXTS US is
 # born untagged. items_to_bring has no such field by construction.
 #
