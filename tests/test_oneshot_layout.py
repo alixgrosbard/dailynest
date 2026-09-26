@@ -442,10 +442,15 @@ def test_parse_clock_and_stamp_onto_date():
     assert oneshot_digest._parse_clock_to_hhmm('6:00 PM') == '18:00'
     assert oneshot_digest._parse_clock_to_hhmm('9:00 AM') == '09:00'
     assert oneshot_digest._parse_clock_to_hhmm('12 pm') == '12:00'
+    assert oneshot_digest._parse_clock_to_hhmm('9:00AM') == '09:00'
+    assert oneshot_digest._parse_clock_to_hhmm('9:00AM–3:00PM') == '09:00'
+    assert oneshot_digest._parse_clock_to_hhmm('10 AM - 2 PM') == '10:00'
+    assert oneshot_digest._parse_clock_to_hhmm('time TBD') == ''
     assert oneshot_digest._parse_clock_to_hhmm('') == ''
     assert oneshot_digest._day_and_clock('2026-08-20', '6:00 PM') == '2026-08-20 18:00'
     assert oneshot_digest._day_and_clock('2026-08-20 18:00', '') == '2026-08-20 18:00'
     assert oneshot_digest._day_and_clock('2026-08-20', '') == '2026-08-20'
+    assert oneshot_digest._day_and_clock('2026-08-20', '9:00AM–3:00PM') == '2026-08-20 09:00'
 
 
 def test_oneshot_time_field_renders_product_dot_time():

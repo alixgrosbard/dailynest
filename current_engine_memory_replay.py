@@ -404,15 +404,8 @@ def _missing_operational_rows(parsed, after):
 
 
 def _clock_hhmm(value):
-    normalized = re.sub(r"\s+", " ", str(value or "").strip()).replace(".", "")
-    for fmt in ("%I:%M %p", "%I %p", "%H:%M:%S", "%H:%M"):
-        try:
-            return datetime.strptime(
-                normalized.upper() if "%p" in fmt else normalized, fmt
-            ).strftime("%H:%M")
-        except ValueError:
-            continue
-    return ""
+    from oneshot_digest import _parse_clock_to_hhmm
+    return _parse_clock_to_hhmm(value)
 
 
 _SOURCE_RECEIPT_FIELDS = (

@@ -3822,7 +3822,11 @@ def _parse_clock_to_hhmm(raw):
     if not s:
         return ''
     s = s.replace('.', '')
-    s = re.sub(r'\s+(am|pm)$', r' \1', s, flags=re.I)
+    parts = re.split(r'\s*[-–—]\s*', s, maxsplit=1)
+    if (len(parts) == 2 and re.fullmatch(
+            r'\d{1,2}(?::\d{2})?\s*(?:am|pm)?', parts[1], flags=re.I)):
+        s = parts[0]
+    s = re.sub(r'(?<=\d)\s*(am|pm)$', r' \1', s, flags=re.I)
     for fmt in ('%I:%M %p', '%I %p', '%H:%M:%S', '%H:%M'):
         try:
             sample = s.upper() if '%p' in fmt else s
