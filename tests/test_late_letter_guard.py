@@ -352,3 +352,40 @@ class TestCatchUpStopsDeferring:
         # Never mailed either way, but staleness must not touch it -- the
         # releaser retires a founder-test hold on its own at its slot.
         assert flz_db.get_held_digest(hold_id)['status'] == 'held'
+
+
+class TestStaleDiscardNeverTouchesALetterMidSend:
+    """Review fix: the catch-up lookup also returns rows that are sending
+    or partly sent. Superseding one of those and building fresh would mail
+    some recipients twice, so only a row still just waiting is discarded."""
+
+    @pytest.mark.parametrize('status', ['releasing', 'released_partial',
+                                        'releasing_partial'])
+    def test_a_stale_hold_that_is_sending_is_not_discarded(
+            self, monkeypatch, flz_db, status):
+        monkeypatch.delenv('LATE_LETTER_GUARD', raising=False)
+        uid = _mk_freeze_user(flz_db)
+        release_at = (datetime.now(timezone.utc)
+                      - timedelta(minutes=120)).isoformat()
+        hold_id = flz_db.create_held_digest(
+            uid, 'frozen@example.com', _park_reason(release_at),
+            '<html>sending</html>', subject='s', text_body='t',
+            recipients=json.dumps(['frozen@example.com']))
+        with flz_db._connection() as conn:
+            conn.execute("UPDATE held_digests SET status = ? WHERE id = ?",
+                         (status, hold_id))
+
+        flf.skip_for_open_freeze(flz_db, uid)
+        assert flz_db.get_held_digest(hold_id)['status'] == status
+
+    def test_a_hold_with_no_release_time_is_not_discarded(
+            self, monkeypatch, flz_db):
+        monkeypatch.delenv('LATE_LETTER_GUARD', raising=False)
+        uid = _mk_freeze_user(flz_db)
+        hold_id = flz_db.create_held_digest(
+            uid, 'frozen@example.com', flf.REASON_PREFIX,
+            '<html>no stamp</html>', subject='s', text_body='t',
+            recipients=json.dumps(['frozen@example.com']))
+
+        flf.skip_for_open_freeze(flz_db, uid)
+        assert flz_db.get_held_digest(hold_id)['status'] == 'held'

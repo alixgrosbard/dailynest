@@ -1262,13 +1262,22 @@ def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
         # cannot release later, behind a fresh catch-up letter, and
         # double-send. Flag off = the exact old behavior (defer
         # forever). Fail-open to deferring on any error.
+        #
+        # Only a hold that is still just WAITING ('held') with a readable
+        # release_at is ever discarded. The lookup above also returns rows
+        # that are 'releasing' or partly sent ('released_partial',
+        # 'releasing_partial'); superseding one of those and building a
+        # fresh letter would mail some recipients twice, so those keep
+        # the old deferral. The CAS is always from 'held', so a releaser
+        # that claims the row a moment earlier wins and nothing is lost.
         try:
             import late_letter_guard as _llg
             if (_llg.enabled()
+                    and (hold.get('status') or '') == 'held'
+                    and freeze_meta(reason).get('release_at')
                     and freeze_overdue_by(reason, _llg.STALE_PARK_MINUTES)):
                 if db.transition_held_digest_status(
-                        hold.get('id'), hold.get('status') or 'held',
-                        'superseded'):
+                        hold.get('id'), 'held', 'superseded'):
                     print(f"[freeze] hold_id={hold.get('id')} discarded: "
                           f"stale parked letter more than "
                           f"{_llg.STALE_PARK_MINUTES}m past its own "
