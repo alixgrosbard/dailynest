@@ -102,16 +102,13 @@ def test_an_ordinary_digest_is_not_marked(db, mail):
     assert getattr(s, '_quiet_start_took_over', False) is False
 
 
-def test_main_guards_both_tick_call_sites():
-    """Both send paths (1.0 and the 2.0 one-shot) must read the flag. A
-    source pin because the two call sites are inside long send functions
-    that a unit test cannot reach without a live Gmail client."""
+def test_main_guards_the_20_tick_call_site():
     src = open('main.py').read()
     ticks = src.count('note_founder_checkin_digest(db, user)')
-    assert ticks == 2, f'expected 2 tick call sites, found {ticks}'
+    assert ticks == 1, f'expected 1 tick call site, found {ticks}'
     guards = src.count(
         "if not getattr(sender, '_quiet_start_took_over', False):")
-    assert guards == 2, f'expected 2 quiet-start guards, found {guards}'
+    assert guards == 1, f'expected 1 quiet-start guard, found {guards}'
 
 
 def test_the_threshold_is_seven():

@@ -2,6 +2,7 @@ import os
 import sqlite3
 import base64
 import importlib.util
+import json
 import pytest
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ from letter_ledger_sources import (
     stable_source_id, segment_source,
 )
 from letter_ledger_journal import Journal
+from letter_ledger_renderer import render_journal_letter
 
 
 NOW = datetime(2026, 9, 7, 12, 0, tzinfo=timezone.utc)
@@ -60,6 +62,61 @@ def test_journal_is_idempotent_and_keeps_child_lineage(tmp_path):
         assert row["parent_source_id"] == root.source_id
         assert row["extraction_status"] == "extracted"
         assert row["extractor_version"] == "fixture-v1"
+
+
+def test_stored_attachment_parent_renders_signed_native_message_link(tmp_path,
+                                                                     monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    journal = Journal(tmp_path / "journal.sqlite")
+    root = SourceEnvelope(**{
+        **source(1).__dict__,
+        "gmail_id": "direct-message-id",
+        "thread_id": "different-thread-id",
+        "source_url": "https://mail.google.com/mail/u/?authuser=x#all/direct-message-id",
+    })
+    child = SourceEnvelope(**{
+        **source(2, parent=root.source_id, kind="attachment").__dict__,
+        "gmail_id": "direct-message-id",
+        "thread_id": "different-thread-id",
+        "source_url": None,
+    })
+    journal.journal_sources([root, child])
+    now = NOW.isoformat()
+    with journal.connection:
+        journal.connection.execute(
+            "INSERT INTO facts(fact_id,fact_type,title,visibility,fields,source_ids,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("fact-1", "event", "Stored event", "show", "{}",
+             json.dumps([child.source_id]), now, now))
+    graph = journal.visible_graph()
+    html, _ = render_journal_letter(graph, as_of="2026-09-07")
+    assert "/email/direct-message-id?u=u-1&amp;t=" in html
+    assert "mail.google.com" not in html
+    journal.close()
+
+
+def test_native_sources_without_legacy_urls_dedupe_by_message_not_empty_url(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    journal = Journal(tmp_path / "journal.sqlite")
+    first = source(3)
+    second = source(4)
+    child = source(5, parent=first.source_id, kind="attachment")
+    journal.journal_sources([first, second, child])
+    now = NOW.isoformat()
+    with journal.connection:
+        journal.connection.execute(
+            "INSERT INTO facts(fact_id,fact_type,title,visibility,fields,source_ids,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("fact-2", "event", "Two stored sources", "show", "{}",
+             json.dumps([first.source_id, second.source_id, child.source_id]),
+             now, now))
+    graph = journal.visible_graph()
+    html, _ = render_journal_letter(graph, as_of="2026-09-07")
+    assert html.count("/email/gmail-3?") == 1
+    assert html.count("/email/gmail-4?") == 1
+    assert html.count("See email") == 2
+    journal.close()
 
 
 def test_failed_extraction_is_visible_but_never_offered_to_writer(tmp_path):

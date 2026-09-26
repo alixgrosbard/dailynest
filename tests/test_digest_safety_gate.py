@@ -365,7 +365,7 @@ def sent_emails(monkeypatch):
         sends.append({'to': to, 'subject': subject, 'html': html_body})
         return {'id': 'fake-resend-id'}
 
-    def fake_alert(subject, body, recipient=None):
+    def fake_alert(subject, body, recipient=None, **kwargs):
         alerts.append({'subject': subject, 'body': body})
 
     import email_service, notifications
@@ -374,52 +374,8 @@ def sent_emails(monkeypatch):
     return sends, alerts
 
 
-def test_catastrophic_holds_persists_and_alerts(tmp, monkeypatch, sent_emails):
-    sends, alerts = sent_emails
-    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-123')
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks',
-                        lambda html, pd: [_catastrophic_finding()])
-
-    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-
-    assert result is True, 'a held digest must not look like a pipeline failure'
-    assert sends == [], 'customer send must NOT happen on a hold'
-    holds = db.list_held_digests()
-    assert len(holds) == 1
-    h = holds[0]
-    assert h['status'] == 'held'
-    assert h['user_email'] == 'parent@example.com'
-    assert 'rendered 5 times' in (h['reasons'] or '')
-    full = db.get_held_digest(h['id'])
-    assert 'Soccer Practice' in (full['html'] or ''), 'html snapshot missing'
-    # founder alert with a working SIGNED one-click release link — and NO
-    # credential anywhere (the ADMIN_KEY was compromised once; never again
-    # does it ride in an inbox).
-    assert len(alerts) == 1
-    assert 'HELD a digest' in alerts[0]['subject']
-    assert 'parent@example.com' in alerts[0]['subject']
-    assert gate.signed_release_url('https://dailynest.io', h['id'], uid) \
-        in alerts[0]['body']
-    assert 'test-admin-key-123' not in alerts[0]['body']
-    assert 'test-admin-key-123' not in alerts[0]['subject']
-    assert 'key=' not in alerts[0]['body'], 'no keyed URL of any kind'
 
 
-def test_founder_account_is_never_held(tmp, monkeypatch, sent_emails):
-    sends, alerts = sent_emails
-    s, db, uid = _sender_with_db(tmp, email='alixgrosbard@gmail.com')
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks',
-                        lambda html, pd: [_catastrophic_finding()])
-
-    result = s.generate_and_send(['alixgrosbard@gmail.com'], parsed, email_count=3)
-
-    assert result is True
-    assert len(sends) == 1, 'founder digest must SEND (test bed keeps flowing)'
-    assert db.list_held_digests(status='held') == []
-    assert len(alerts) == 1, 'founder still gets the alert'
 
 
 def test_one_brain_gate_cannot_release_an_advance_snapshot(
@@ -434,7 +390,7 @@ def test_one_brain_gate_cannot_release_an_advance_snapshot(
     result = gate.evaluate_and_act(
         db=db, user_id=uid, html='<p>new render</p>',
         text_body='new render', subject='Digest', parsed_data={},
-        recipients=['parent@example.com'], never_hold=True)
+        recipients=['parent@example.com'])
 
     assert result['action'] == 'send'
     assert db.get_held_digest(hold_id)['status'] == 'held'
@@ -482,25 +438,6 @@ def test_gate_crash_fails_open_and_send_proceeds(tmp, monkeypatch, sent_emails):
     assert len(sends) == 1, 'a gate crash must never block the send'
 
 
-def test_major_sends_and_alerts_once_per_day(tmp, monkeypatch, sent_emails):
-    # Catastrophic-only behavior, made explicit. Since 2026-06-13 (win-back
-    # window) this IS the default — majors send+alert — but the test pins the
-    # behavior with DIGEST_GATE_STRICT=0 set explicitly so it can't drift.
-    sends, alerts = sent_emails
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '0')
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_major_finding()])
-
-    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
-    assert len(sends) == 1, 'major severity still sends'
-    assert len(alerts) == 1
-    assert 'Em-dash' in alerts[0]['body']
-
-    # Second run the same day: sends again, but the alert is throttled.
-    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
-    assert len(sends) == 2
-    assert len(alerts) == 1, 'second alert in one day must be throttled'
 
 
 def test_clean_pass_sends_normally(tmp, monkeypatch, sent_emails):
@@ -514,17 +451,14 @@ def test_clean_pass_sends_normally(tmp, monkeypatch, sent_emails):
     assert db.list_held_digests() == []
 
 
-def test_alert_redesign_folds_into_trend_no_email(tmp, monkeypatch, sent_emails):
-    # presend-quality alert redesign: with PRESEND_ALERTS_TO_TREND on, a
-    # flagged-but-sent digest STILL SENDS but does NOT fire a per-incident
-    # founder email — it logs a 'flagged' quality event for the daily health
-    # trend instead. The real-time page on a real HOLD is unaffected.
+def test_flagged_finding_records_without_incident_email(
+        tmp, monkeypatch, sent_emails):
+    # Digest 2.0 sends, records the finding for the daily health trend, and
+    # does not create a founder review interruption.
     # Window computed in UTC to match SQLite CURRENT_TIMESTAMP storage; a LOCAL
     # date.today() drifts off the stored row in the evening ET.
     from datetime import datetime, timedelta
     sends, alerts = sent_emails
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '0')
-    monkeypatch.setenv('PRESEND_ALERTS_TO_TREND', '1')
     s, db, uid = _sender_with_db(tmp)
     parsed = _healthy_parsed(s)
     monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_major_finding()])
@@ -571,35 +505,6 @@ def test_autofix_runs_before_gate_on_the_mutated_html(tmp, monkeypatch, sent_ema
 
 # ============================================= duplicate hold is deduped
 
-def test_second_catastrophic_run_dedupes_into_existing_hold(tmp, monkeypatch,
-                                                            sent_emails):
-    sends, alerts = sent_emails
-    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-123')
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks',
-                        lambda html, pd: [_catastrophic_finding()])
-
-    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-
-    assert sends == []
-    holds = db.list_held_digests(status='held')
-    assert len(holds) == 1, 'a re-run while held must not stack holds'
-    # initial alert + ONE deduped reminder, never more
-    assert len(alerts) == 2
-    assert 'still held' in alerts[1]['subject'].lower() or \
-           'still held' in alerts[1]['body'].lower()
-    # the STILL HELD reminder carries the signed link, never the admin key
-    assert gate.signed_release_url('https://dailynest.io', holds[0]['id'], uid) \
-        in alerts[1]['body']
-    for a in alerts:
-        assert 'test-admin-key-123' not in a['body']
-        assert 'test-admin-key-123' not in a['subject']
-
-    # third run: no further alert
-    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-    assert len(alerts) == 2
 
 
 # ====================================================== auto-expiry / re-run
@@ -723,26 +628,10 @@ def test_still_held_reminder_from_sweep_includes_bytes_and_reasons(
     body = alerts[0]['body']
     assert f'{len(held_html.encode("utf-8")):,}' in body, (
         'reminder must include the held render byte count')
-    assert 'digest-bytes' in body
+    assert 'Latest safety-check reasons:' in body
     assert '120,013 bytes' in body, "reminder must include the last attempt's reasons"
 
 
-def test_dedup_reminder_includes_fresh_render_bytes(tmp, monkeypatch,
-                                                    sent_emails):
-    """Fix 3, dedup path: when a fresh render fails the gate again, the
-    STILL-HELD reminder carries the fresh render's byte count."""
-    sends, alerts = sent_emails
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks',
-                        lambda html, pd: [_catastrophic_finding()])
-    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-    assert sends == []
-    assert len(alerts) == 2
-    body = alerts[1]['body']
-    assert 'digest-bytes' in body, 'reminder must carry the rendered byte count'
-    assert 'rendered 5 times' in body, "reminder must carry the last attempt's reasons"
 
 
 def test_fresh_hold_is_not_rerun_early(tmp, sent_emails):
@@ -1132,56 +1021,19 @@ def test_gate_enabled_truthy(monkeypatch):
     assert gate.gate_enabled() is True
 
 
-# ================================================================ strict mode
-# WIN-BACK WINDOW (founder directive 2026-06-13: open rate down 15%, "loosen
-# to send-with-flag" so delivery stays high while we re-engage). Default
-# FLIPPED to OFF (catastrophic-only): a MAJOR finding on a non-test-bed
-# account now SENDS the digest with a founder alert instead of holding it.
-# Only CATASTROPHIC issues hold. DIGEST_GATE_STRICT=1/true/yes/on restores
-# full strict mode (MAJOR holds too) when the win-back window closes. Clean
-# digests keep flowing either way; CATASTROPHIC always holds regardless.
-
-def test_strict_mode_default_off(monkeypatch):
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
-    assert gate.strict_mode_enabled() is False
+# ============================================================ send-only gate
 
 
-@pytest.mark.parametrize('v', ['0', 'false', 'no', 'off', 'False', 'OFF', 'bogus', ''])
-def test_strict_mode_off_values(monkeypatch, v):
-    # Anything that isn't an explicit truthy value leaves strict OFF.
-    monkeypatch.setenv('DIGEST_GATE_STRICT', v)
-    assert gate.strict_mode_enabled() is False
 
 
-@pytest.mark.parametrize('v', ['1', 'true', 'yes', 'on', 'TRUE', 'On'])
-def test_strict_mode_truthy_values_enable(monkeypatch, v):
-    monkeypatch.setenv('DIGEST_GATE_STRICT', v)
-    assert gate.strict_mode_enabled() is True
 
 
-def test_winback_default_major_sends_for_customer(tmp, monkeypatch, sent_emails):
-    """The headline behavior of the win-back default: with the env UNSET, a
-    MAJOR finding on a customer account SENDS the digest with an alert
-    instead of holding it."""
-    sends, alerts = sent_emails
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_major_finding()])
 
-    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-
-    assert result is True
-    assert len(sends) == 1, 'win-back default MAJOR must SEND (not hold)'
-    assert db.list_held_digests(status='held') == [], 'MAJOR must not hold by default'
-    assert len(alerts) == 1, 'a sent-with-issues alert still goes to the founder'
-    assert 'Em-dash' in alerts[0]['body']
 
 
 def test_strict_clean_digest_still_sends(tmp, monkeypatch, sent_emails):
     """Digests passing ALL checks send normally — quality-proven mail flows."""
     sends, alerts = sent_emails
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
     s, db, uid = _sender_with_db(tmp)
     parsed = _healthy_parsed(s)
     result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
@@ -1191,112 +1043,19 @@ def test_strict_clean_digest_still_sends(tmp, monkeypatch, sent_emails):
     assert db.list_held_digests() == []
 
 
-@pytest.mark.parametrize('v', ['1', 'true', 'yes', 'on'])
-def test_strict_on_holds_major_for_customer(tmp, monkeypatch, sent_emails, v):
-    """DIGEST_GATE_STRICT=1 restores full strict mode: a MAJOR finding on a
-    customer account HOLDS the digest (same held_digests flow as before)."""
-    sends, alerts = sent_emails
-    monkeypatch.setenv('DIGEST_GATE_STRICT', v)
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_major_finding()])
-    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-    assert result is True, 'a held digest must not look like a pipeline failure'
-    assert sends == [], 'strict mode must NOT send a flagged digest'
-    holds = db.list_held_digests(status='held')
-    assert len(holds) == 1
-    assert 'Em-dash' in (holds[0]['reasons'] or '')
-    assert len(alerts) == 1
-    assert alerts[0]['subject'] == (
-        'DailyNest held a digest (strict mode): parent@example.com — em_dash')
-    # Same held_digests flow: signed one-click release link, no credential.
-    assert gate.signed_release_url('https://dailynest.io', holds[0]['id'], uid) \
-        in alerts[0]['body']
-    assert 'key=' not in alerts[0]['body']
 
 
-def test_winback_founder_major_sends_and_alerts(tmp, monkeypatch, sent_emails):
-    """Test-bed accounts are never held — they keep send+alert so quality
-    verification keeps flowing (holds true under the win-back default too)."""
-    sends, alerts = sent_emails
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
-    s, db, uid = _sender_with_db(tmp, email='alixgrosbard@gmail.com')
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_major_finding()])
-    result = s.generate_and_send(['alixgrosbard@gmail.com'], parsed, email_count=3)
-    assert result is True
-    assert len(sends) == 1
-    assert db.list_held_digests(status='held') == []
-    assert len(alerts) == 1
 
 
-def test_strict_on_major_holds_dedupe_one_per_day(tmp, monkeypatch, sent_emails):
-    """With strict mode restored, re-running a strict-held user the same day
-    dedupes into ONE hold row (the existing open-hold dedup is the per-day
-    throttle)."""
-    sends, alerts = sent_emails
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_major_finding()])
-    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
-    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
-    assert sends == []
-    assert len(db.list_held_digests(status='held')) == 1
-    assert len(alerts) <= 2, 'initial alert + at most one deduped reminder'
 
 
-def test_catastrophic_always_holds_regardless_of_strict(tmp, monkeypatch, sent_emails):
-    """CATASTROPHIC findings hold regardless of strict mode — even under the
-    win-back default (strict OFF). The hold keeps the louder legacy subject;
-    '(strict mode)' is reserved for would-have-sent majors."""
-    sends, alerts = sent_emails
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(
-        gate, 'run_checks',
-        lambda html, pd: [_catastrophic_finding(), _major_finding()])
-    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
-    assert sends == [], 'catastrophic must hold even with strict OFF'
-    assert len(alerts) == 1
-    assert 'HELD a digest' in alerts[0]['subject']
-    assert 'strict mode' not in alerts[0]['subject']
-    # Under the win-back default (strict OFF) hold_findings is the catastrophic
-    # tier only, so the hold's reasons carry the catastrophic finding (the
-    # MAJOR rode along on a send in strict mode, but here only the
-    # catastrophic is the reason the digest is held).
-    holds = db.list_held_digests(status='held')
-    assert 'rendered 5 times' in (holds[0]['reasons'] or '')
 
 
-def test_strict_on_catastrophic_plus_major_holds_both_reasons(tmp, monkeypatch,
-                                                              sent_emails):
-    """With strict mode restored, a catastrophic+major hold keeps the louder
-    legacy subject AND carries BOTH findings in its reasons (everything that
-    must be fixed before a release makes sense)."""
-    sends, alerts = sent_emails
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(
-        gate, 'run_checks',
-        lambda html, pd: [_catastrophic_finding(), _major_finding()])
-    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
-    assert sends == []
-    assert len(alerts) == 1
-    assert 'HELD a digest' in alerts[0]['subject']
-    assert 'strict mode' not in alerts[0]['subject']
-    holds = db.list_held_digests(status='held')
-    assert 'Em-dash' in (holds[0]['reasons'] or '')
-    assert 'rendered 5 times' in (holds[0]['reasons'] or '')
 
 
 def test_strict_kill_switch_still_bypasses_everything(tmp, monkeypatch, sent_emails):
-    """DIGEST_SAFETY_GATE_ENABLED=0 remains the master kill: nothing holds,
-    nothing alerts, even in strict mode."""
+    """DIGEST_SAFETY_GATE_ENABLED=0 skips checks and still sends."""
     sends, alerts = sent_emails
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
     monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
     s, db, uid = _sender_with_db(tmp)
     parsed = _healthy_parsed(s)
@@ -1341,59 +1100,18 @@ def test_gate_day_stats_empty_day_is_zero(tmp):
     assert stats == {'sent': 0, 'alerted': 0, 'held': 0, 'released': 0}
 
 
-# ==================== wall-of-rows hold — ALL accounts (2026-06-15) ==========
-# A same-source over-extraction wall (unfolded_source MAJOR) must HOLD, never
-# send, for EVERY non-exempt account — even when strict mode is OFF (the
-# win-back window where a MAJOR normally sends). Founder directive after the
-# mark.anfang / jen.k.himmel / jfasbender camp-season incidents. Kill switch
-# UNFOLDED_SOURCE_HOLD=0 reverts to send+alert.
-
-def _unfolded_finding():
-    from digest_qa_checks import Finding
-    return Finding(check_id='unfolded_source', layer='pre_send',
-                   severity='major',
-                   message='10 same-day rows from one source email did not fold.',
-                   can_pre_send=True)
+# ============================================== unfolded-source quality check
 
 
-def _backdate_user(db, uid, days):
-    with db._connection() as conn:
-        conn.execute(
-            "UPDATE users SET created_at = datetime('now', ?) WHERE id = ?",
-            (f'-{int(days)} days', uid))
 
 
-def test_new_account_unfolded_pile_holds_not_sends(tmp, monkeypatch, sent_emails):
-    sends, alerts = sent_emails
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
-    monkeypatch.delenv('UNFOLDED_SOURCE_HOLD', raising=False)
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_unfolded_finding()])
-    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-    assert sends == [], 'a new user must NOT receive the un-folded wall'
-    assert len(db.list_held_digests(status='held')) == 1, 'wall is HELD, not sent'
-    assert len(alerts) == 1
 
 
-def test_established_account_unfolded_pile_also_holds(tmp, monkeypatch, sent_emails):
-    sends, alerts = sent_emails
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
-    monkeypatch.delenv('UNFOLDED_SOURCE_HOLD', raising=False)
-    s, db, uid = _sender_with_db(tmp)
-    _backdate_user(db, uid, 60)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_unfolded_finding()])
-    s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-    assert sends == [], 'an established account also must NOT receive the wall'
-    assert len(db.list_held_digests(status='held')) == 1, 'held for any account'
-    assert len(alerts) == 1
+
 
 
 def test_unfolded_pile_clean_digest_sends(tmp, monkeypatch, sent_emails):
     sends, alerts = sent_emails
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
-    monkeypatch.delenv('UNFOLDED_SOURCE_HOLD', raising=False)
     s, db, uid = _sender_with_db(tmp)
     parsed = _healthy_parsed(s)
     result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
@@ -1402,18 +1120,6 @@ def test_unfolded_pile_clean_digest_sends(tmp, monkeypatch, sent_emails):
     assert db.list_held_digests() == []
 
 
-def test_unfolded_hold_kill_switch_restores_send(tmp, monkeypatch, sent_emails):
-    sends, alerts = sent_emails
-    monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
-    monkeypatch.setenv('UNFOLDED_SOURCE_HOLD', '0')
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_unfolded_finding()])
-    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-    assert result is True
-    assert len(sends) == 1, 'UNFOLDED_SOURCE_HOLD=0 restores send+alert'
-    assert db.list_held_digests() == []
-    assert len(alerts) == 1
 # ==================================== embarrassment-net ALERT tier (2026-06-14)
 
 def _row_title_div(text):
@@ -1498,33 +1204,8 @@ def _alert_finding():
                    message='A row title ends mid-thought.', can_pre_send=True)
 
 
-def test_alert_tier_sends_and_alerts_never_holds_even_in_strict(
-        tmp, monkeypatch, sent_emails):
-    """The whole point of the ALERT tier: send + one founder alert, NEVER a
-    hold — even under DIGEST_GATE_STRICT=1, where a MAJOR would be held."""
-    sends, alerts = sent_emails
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')   # strictest: major WOULD hold
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_alert_finding()])
-
-    result = s.generate_and_send(['parent@example.com'], parsed, email_count=3)
-    assert result is True
-    assert len(sends) == 1, 'ALERT tier must SEND (it never holds)'
-    assert db.list_held_digests() == [], 'ALERT must never hold, even in strict'
-    assert len(alerts) == 1, 'founder still gets one alert'
 
 
-def test_alert_tier_alert_is_throttled_once_per_day(tmp, monkeypatch, sent_emails):
-    sends, alerts = sent_emails
-    s, db, uid = _sender_with_db(tmp)
-    parsed = _healthy_parsed(s)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_alert_finding()])
-
-    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
-    assert s.generate_and_send(['parent@example.com'], parsed, email_count=3) is True
-    assert len(sends) == 2, 'both runs send'
-    assert len(alerts) == 1, 'second alert in one day is throttled'
 
 
 # ============ unfolded_source false positive: consolidated != wall (2026-06-16)

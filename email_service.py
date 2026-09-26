@@ -238,9 +238,10 @@ def _resend_throttle():
 class ResendDuplicateBlockedError(RuntimeError):
     """Resend returned 409 invalid_idempotent_request.
 
-    The first send for this idempotency key went through successfully;
-    this retry was correctly blocked as a duplicate. The customer received
-    their email. Callers should treat this as an FYI, not a hard failure.
+    Resend uses this response when the same idempotency key is presented with
+    a different payload. It is not proof that the first request delivered.
+    Callers must keep the incident visible for review rather than treating it
+    as a successful or harmless duplicate.
     (2026-07-10 postmortem item d: reclassify blocked duplicates.)
     """
 
@@ -248,7 +249,8 @@ class ResendDuplicateBlockedError(RuntimeError):
 def send_email(to: str, subject: str, html_body: str, text_body: str = None,
                extra_headers: dict = None,
                from_email: str = None, from_name: str = None,
-               idempotency_key: str = None):
+               idempotency_key: str = None, reply_to: str = None,
+               retry_max_wait_seconds: float = None):
     """Send an email via Resend API.
 
     Raises an exception if the send fails so callers can handle/log it.
@@ -285,7 +287,7 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
         'to': [to],
         'subject': subject,
         'html': html_body,
-        'reply_to': 'hi@dailynest.io',
+        'reply_to': (reply_to or 'hi@dailynest.io').strip(),
     }
 
     if text_body:
@@ -340,6 +342,11 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
             if wait <= 0:
                 # Exponential backoff: 1s, 2s, 4s, 8s
                 wait = 2 ** (attempt - 1)
+            if retry_max_wait_seconds is not None:
+                try:
+                    wait = min(wait, max(0.0, float(retry_max_wait_seconds)))
+                except (TypeError, ValueError):
+                    pass
             print(
                 f"[Resend] {response.status_code} on attempt {attempt}/{max_attempts} "
                 f"for {to}; sleeping {wait}s before retry"
@@ -348,8 +355,8 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
                 time.sleep(wait)
                 continue
 
-        # 409 with invalid_idempotent_request = blocked duplicate.
-        # The first send for this key succeeded; treat as FYI, not hard failure.
+        # 409 with invalid_idempotent_request means the idempotency key was
+        # reused with a different payload. It is not delivery evidence.
         if response.status_code == 409:
             try:
                 err_name = response.json().get('name', '')
@@ -357,7 +364,8 @@ def send_email(to: str, subject: str, html_body: str, text_body: str = None,
                 err_name = ''
             if err_name == 'invalid_idempotent_request':
                 raise ResendDuplicateBlockedError(
-                    f"Resend 409 duplicate-blocked (first send succeeded): {response.text}"
+                    f"Resend 409 duplicate-blocked payload mismatch "
+                    f"(delivery unproven): {response.text}"
                 )
         raise RuntimeError(
             f"Resend API error {response.status_code}: {response.text}"
@@ -1727,125 +1735,45 @@ def reauth_rescue_scope() -> str:
     return 'named' if reauth_rescue_accounts() else 'fleet'
 
 
-def _build_reauth_rescue_html(first_name: str) -> str:
-    """Branded reconnect email, mirroring _build_rescue_v2_html's shell (cream
-    bg, Fraunces two-tone headline, blue pill CTA, manage-prefs/unsubscribe
-    footer) with re-auth-specific copy. No preview card / pricing line — this is
-    a reconnect, not a signup. Copy is founder-approved; no em-dashes."""
-    base_url = 'https://dailynest.io'
-    # display_name is often "First Last" — greet with the first name only.
-    safe_first = (first_name or '').strip().split()[0] if (first_name or '').strip() else 'there'
-    headline_lead = "Your Gmail connection expired."
-    headline_em = "Your digest is waiting."
-    body_paragraph = (
-        "Google occasionally signs apps out after a password change or a "
-        "security review. It happened to your account today. One click "
-        "reconnects it, and your digest picks up right where it left off "
-        "tomorrow morning."
-    )
-    return f"""<!doctype html>
-<html lang="en"><head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="x-apple-disable-message-reformatting">
-<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
-<title>DailyNest</title>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,500;1,400&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
-<style>
-  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
-  body {{ margin: 0 !important; padding: 0 !important; width: 100% !important; }}
-  @media only screen and (max-width: 600px) {{
-    .dn-container {{ width: 100% !important; }}
-    .dn-pad {{ padding-left: 22px !important; padding-right: 22px !important; }}
-    .dn-headline {{ font-size: 26px !important; }}
-  }}
-</style></head>
-<body style="margin:0;padding:0;background:#FDF8F3;font-family:Nunito,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FDF8F3;">
-  <tr><td align="center" style="padding:40px 16px;">
-    <table role="presentation" class="dn-container" width="560" cellpadding="0" cellspacing="0" border="0" style="width:560px;max-width:100%;">
-      <tr><td class="dn-pad" style="padding:0 28px;">
+def _build_reauth_rescue_html(first_name: str, inbox_email: str = '') -> str:
+    """Canonical reconnect body plus the legacy path's visible controls."""
+    from lifecycle import build_reconnect_email, _with_unsubscribe_footer
+    body = build_reconnect_email(
+        1, first_name, inbox_email or 'your Gmail')['html_body']
+    body = _with_unsubscribe_footer(
+        body, 'https://dailynest.io/unsubscribe')
+    manage = ('<p style="font-family:Nunito,sans-serif;font-size:12px;">'
+              '<a href="https://dailynest.io/settings">Manage preferences</a>'
+              '</p>')
+    return body.replace('</body>', manage + '</body>', 1)
 
-        <div style="margin:0 0 32px 0;">
-          <img src="{base_url}/static/brand/logo-horizontal-336.png" alt="DailyNest"
-               width="168" height="44"
-               style="display:block;width:168px;height:auto;max-width:168px;" />
-        </div>
-
-        <div style="font-family:Nunito,sans-serif;font-size:12px;font-weight:800;color:#E8726A;letter-spacing:2.4px;text-transform:uppercase;margin:0 0 14px 0;">
-          Reconnect
-        </div>
-
-        <h1 class="dn-headline" style="font-family:'Fraunces',Georgia,serif;font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;margin:0 0 22px 0;letter-spacing:-0.5px;">
-          {headline_lead} <em style="font-style:italic;font-weight:400;color:#4A7AE5;">{headline_em}</em>
-        </h1>
-
-        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">
-          Hi {safe_first},
-        </p>
-        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 24px 0;font-weight:400;">
-          {body_paragraph}
-        </p>
-
-        <div style="margin:8px 0 30px 0;">
-          <a href="{REAUTH_RECONNECT_URL}" style="display:inline-block;background:#4A7AE5;color:white;font-family:Nunito,sans-serif;font-size:14px;font-weight:700;padding:13px 28px;border-radius:100px;text-decoration:none;letter-spacing:0.2px;">
-            Reconnect Gmail &rarr;
-          </a>
-        </div>
-
-        <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
-
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-          <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;line-height:1.5;">
-            <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a>
-            &nbsp; &middot; &nbsp;
-            <a href="{base_url}/settings" style="color:#8a8a94;text-decoration:none;">Manage preferences</a>
-            &nbsp; &middot; &nbsp;
-            <a href="{base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>
-          </td></tr>
-        </table>
-
-      </td></tr>
-    </table>
-  </td></tr>
-</table>
-</body></html>"""
-
-
-def _build_reauth_rescue_text(first_name: str) -> str:
-    """Plain-text fallback for the reconnect email. No em-dashes."""
-    # display_name is often "First Last" — greet with the first name only.
-    safe_first = (first_name or '').strip().split()[0] if (first_name or '').strip() else 'there'
-    return (
-        f"Hi {safe_first},\n\n"
-        "Your Gmail connection expired. Your digest is waiting.\n\n"
-        "Google occasionally signs apps out after a password change or a "
-        "security review. It happened to your account today. One click "
-        "reconnects it, and your digest picks up right where it left off "
-        "tomorrow morning.\n\n"
-        f"Reconnect Gmail: {REAUTH_RECONNECT_URL}\n\n"
-        "--\n"
-        "DailyNest\n"
-        "https://dailynest.io  ·  Manage preferences: https://dailynest.io/settings"
-        "  ·  Unsubscribe: https://dailynest.io/unsubscribe"
-    )
-
+def _build_reauth_rescue_text(first_name: str, inbox_email: str = '') -> str:
+    """Canonical reconnect text plus the legacy path's visible controls."""
+    from lifecycle import build_reconnect_email
+    body = build_reconnect_email(
+        1, first_name, inbox_email or 'your Gmail')['text_body']
+    return (body + '\nManage preferences: https://dailynest.io/settings\n'
+            'Unsubscribe: https://dailynest.io/unsubscribe\n')
 
 def send_reauth_reconnect_email(to_email: str, user_name: str = ''):
     """Send the branded reconnect email. This function ALWAYS sends (no flag
     check) so the founder-QA preview endpoint can reach any address; callers on
     the automatic path gate on reauth_rescue_enabled() themselves."""
     first_name = (user_name or '').split()[0] if user_name else ''
-    send_email(
+    from lifecycle import build_reconnect_email
+    built = build_reconnect_email(1, first_name, to_email)
+    result = send_email(
         to=to_email,
-        subject='Your DailyNest digest is paused. One click brings it back.',
-        html_body=_build_reauth_rescue_html(first_name),
-        text_body=_build_reauth_rescue_text(first_name),
+        subject=built['subject'],
+        html_body=_build_reauth_rescue_html(first_name, to_email),
+        text_body=_build_reauth_rescue_text(first_name, to_email),
         extra_headers={
             'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
             'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
         }
     )
     print(f"[ReauthRescue] Reconnect email sent to {to_email}")
+    return result
 
 
 # ===========================================================================

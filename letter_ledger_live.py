@@ -61,9 +61,6 @@ def enabled_for(user_email, user=None, db=None, strict=False):
         import oneshot_digest
         if not oneshot_digest.one_brain_two_layer_enabled_for(user_email):
             return False
-        if not oneshot_digest.user_on_live_path(
-                user_email, user=user, db=db, strict=strict):
-            return False
         return _single_send_slot(user)
     except Exception as err:
         if strict:

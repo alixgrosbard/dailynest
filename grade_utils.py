@@ -944,17 +944,6 @@ def _named_failopen_enabled() -> bool:
     return v.strip().lower() not in ('0', 'false', 'no', 'off')
 
 
-def _namelist_full_enabled() -> bool:
-    """Full kid namelist for the named-kid fail-open (2026-08-04). DEFAULT OFF —
-    flip on with GRADE_GUARD_NAMELIST_FULL=1/true/yes/on. Read at call time.
-    CHAINED to GRADE_GUARD_NAMED_FAILOPEN: the namelist only feeds that
-    fail-open, so with the parent off this can never change an outcome."""
-    if not _named_failopen_enabled():
-        return False
-    return os.environ.get('GRADE_GUARD_NAMELIST_FULL', '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
-
-
 def include_gradeless_kid_names(kid_grades: Dict[str, str], children) -> Dict[str, str]:
     """Add every registered child's name to kid_grades, mapped to '' when that
     child has no grade on file. The call sites build kid_grades with an `if g:`
@@ -965,8 +954,10 @@ def include_gradeless_kid_names(kid_grades: Dict[str, str], children) -> Dict[st
     Keep-only by construction: '' does not normalize (_normalize_grade_token and
     _normalize_grade_token_rescue both return None), so the name lands in
     known_kid_names but never in norm_kid_grades or rescue_kid_tokens. Mutates
-    and returns kid_grades. No-op unless GRADE_GUARD_NAMELIST_FULL is on."""
-    if not _namelist_full_enabled():
+    and returns kid_grades. No-op when the named-kid fail-open itself is off
+    (GRADE_GUARD_NAMED_FAILOPEN) — the namelist only feeds that fail-open, so
+    with the parent off this can never change an outcome."""
+    if not _named_failopen_enabled():
         return kid_grades
     try:
         for c in (children or []):

@@ -4827,52 +4827,15 @@ def test_update_scan_job_in_progress_leaves_completed_at_null(db):
     assert job['completed_at'] is None
 
 
-def test_get_latest_scan_results_returns_most_recent_complete(db):
-    user_id = _make_user(db)
-    job_1 = db.create_scan_job(user_id)
-    db.update_scan_job(job_1, "complete", results={"found": 1})
-
-    job_2 = db.create_scan_job(user_id)
-    db.update_scan_job(job_2, "complete", results={"found": 2})
-
-    latest = db.get_latest_scan_results(user_id)
-    assert latest['id'] == job_2
-    assert latest['results'] == {"found": 2}
-
-
-def test_get_latest_scan_results_ignores_incomplete_and_resultless(db):
-    user_id = _make_user(db)
-    pending_job = db.create_scan_job(user_id)  # never completed
-    failed_job = db.create_scan_job(user_id)
-    db.update_scan_job(failed_job, "failed", error="boom")  # no results
-
-    assert db.get_latest_scan_results(user_id) is None
-
-
-def test_get_latest_scan_results_no_jobs(db):
-    user_id = _make_user(db)
-    assert db.get_latest_scan_results(user_id) is None
-
-
-def test_cleanup_scan_jobs_removes_old_rows(db):
-    user_id = _make_user(db)
-    old_job = db.create_scan_job(user_id)
-    fresh_job = db.create_scan_job(user_id)
-
-    old_dt = datetime.now(timezone.utc) - timedelta(hours=48)
-    placeholder = '?' if isinstance(db, Database) else '%s'
-    with db._connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"UPDATE scan_jobs SET created_at = {placeholder} WHERE id = {placeholder}",
-            (old_dt.replace(tzinfo=None), old_job),
-        )
-
-    db.cleanup_scan_jobs(hours=24)
-
-    assert db.get_scan_job(old_job) is None
-    assert db.get_scan_job(fresh_job) is not None
-
+# test_get_latest_scan_results_returns_most_recent_complete,
+# test_get_latest_scan_results_ignores_incomplete_and_resultless,
+# test_get_latest_scan_results_no_jobs and test_cleanup_scan_jobs_removes_
+# old_rows removed 2026-09-19 (Postgres-twin restore session).
+# get_latest_scan_results and cleanup_scan_jobs were both removed from
+# database.py 2026-09-16 ("Retire legacy scan and repair paths",
+# `739bf224`, which also deleted templates/scan_preview.html -- the
+# Inbox Scan Preview feature these methods served). scan_jobs the table
+# is still live; only these two maintenance/read methods are gone.
 
 # ============ pdf_retry_queue ============
 

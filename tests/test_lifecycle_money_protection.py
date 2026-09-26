@@ -4,8 +4,9 @@ Default OFF. When ON: 3-email Gmail reconnect, trial 14/15 split, failed-card
 dunning, cancel confirmation. Billing still sends while Gmail is disconnected.
 Nurture stays paused. No catch-up send.
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -14,9 +15,20 @@ import drip_scheduler
 import lifecycle
 import main
 import web_server
+import founder_notify
 
 
 FLAG = 'CRM_MONEY_PROTECTION_ENABLED'
+# 10:00 America/New_York on a daylight-time date. The customer-local
+# lifecycle window is part of the behavior under test.
+MORNING_UTC = datetime(2026, 8, 13, 14, 0, 0)
+
+
+def _current_morning_utc():
+    """Return today's 10:00 New York instant as a UTC-naive datetime."""
+    local = datetime.now(ZoneInfo('America/New_York')).replace(
+        hour=10, minute=0, second=0, microsecond=0)
+    return local.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 class Recorder:
@@ -123,7 +135,7 @@ def test_flag_off_payment_webhook_sends_nothing(db, flag_off):
 def test_exactly_three_reconnect_emails_then_stop(db, flag_on):
     rec = Recorder()
     user = _pause(db, _user(db, 'disc@example.com'))
-    t0 = datetime(2026, 8, 13, 12, 0, 0)
+    t0 = MORNING_UTC
 
     assert lifecycle.process_reconnect_sequence(db, now=t0, sender=rec)['sent'] == 1
     assert rec.subjects == ['DailyNest needs your Gmail reconnected']
@@ -157,10 +169,49 @@ def test_exactly_three_reconnect_emails_then_stop(db, flag_on):
     assert 'force_consent=1' in rec.calls[0]['html_body']
 
 
+def test_three_reconnect_steps_have_distinct_founder_receipts_for_pending_user(
+        db, flag_on, monkeypatch):
+    """Each customer step gets one durable founder receipt, with setup copy
+    for an email-first account that never connected Google."""
+    customer = Recorder()
+    founder = Recorder()
+    monkeypatch.setattr(founder_notify, '_default_sender', founder)
+    uid = db.create_user('pending-receipts@example.com',
+                         'pending:pending-receipts@example.com', 'Sam')
+    user = _pause(db, db.get_user(uid))
+    t0 = MORNING_UTC
+
+    lifecycle.process_reconnect_sequence(db, now=t0, sender=customer)
+    lifecycle.process_reconnect_sequence(
+        db, now=t0 + timedelta(days=4), sender=customer)
+    lifecycle.process_reconnect_sequence(
+        db, now=t0 + timedelta(days=12), sender=customer)
+    lifecycle.process_reconnect_sequence(
+        db, now=t0 + timedelta(days=21), sender=customer)
+
+    assert len(customer.calls) == 3
+    assert len(founder.calls) == 3
+    assert [call['subject'] for call in founder.calls] == [
+        'DailyNest: First Gmail setup reminder submitted for pending-receipts@example.com',
+        'DailyNest: Second Gmail setup reminder submitted for pending-receipts@example.com',
+        'DailyNest: Final Gmail setup reminder submitted for pending-receipts@example.com',
+    ]
+    assert all('Gmail reconnect reminder' not in call['text_body']
+               for call in founder.calls)
+    assert all('Gmail setup reminder' in call['text_body']
+               for call in founder.calls)
+    assert all('delivery is unconfirmed' in call[body].lower()
+               for call in founder.calls for body in ('html_body', 'text_body'))
+    plan = founder_notify.recovery_plan(
+        db, db.get_user(user['id']), 'pending_never_connected')
+    assert 'stopped' in plan.lower()
+    assert 'enabled' not in plan.lower()
+
+
 def test_duplicate_hourly_job_does_not_duplicate_sends(db, flag_on):
     rec = Recorder()
     _pause(db, _user(db, 'dup@example.com'))
-    t0 = datetime(2026, 8, 13, 12, 0, 0)
+    t0 = MORNING_UTC
     lifecycle.process_reconnect_sequence(db, now=t0, sender=rec)
     lifecycle.process_reconnect_sequence(db, now=t0, sender=rec)
     assert len(rec.calls) == 1
@@ -186,13 +237,14 @@ class TestInFlightClaimBlocks:
         assert self._claim(db, user, datetime.utcnow().isoformat()) is True
         assert self._claim(db, user, datetime.utcnow().isoformat()) is False
 
-    def test_stale_claim_is_retried_in_place(self, db):
-        """A send that crashed after claiming must not be silenced forever:
-        after 15 minutes the claim goes stale and the next tick retries."""
+    def test_stale_claim_is_closed_without_a_second_customer_send(self, db):
+        """An ambiguous stale customer claim is closed rather than resent."""
         user = _user(db, 'crashed@example.com')
         stale = (datetime.utcnow() - timedelta(minutes=20)).isoformat()
         assert self._claim(db, user, stale) is True
-        assert self._claim(db, user, datetime.utcnow().isoformat()) is True
+        assert self._claim(db, user, datetime.utcnow().isoformat()) is False
+        assert db.get_lifecycle_send(
+            user['id'], 'reconnect', 'reconnect_2', 'ep-1')['send_status'] == 'unknown'
 
     def test_sent_row_still_blocks_forever(self, db):
         user = _user(db, 'done@example.com')
@@ -298,8 +350,10 @@ class TestStaleReclaimIsAtomic:
         t1.start(); t2.start()
         t1.join(timeout=10); t2.join(timeout=10)
 
-        # Exactly one thread's UPDATE won the CAS — the old bug let both win.
-        assert sorted(results) == [False, True]
+        # Neither caller may resend an ambiguous stale customer attempt.
+        assert sorted(results) == [False, False]
+        assert db.get_lifecycle_send(
+            user['id'], 'reconnect', 'reconnect_2', 'ep-1')['send_status'] == 'unknown'
 
     def test_two_concurrent_failed_retries_only_one_wins(self, db, monkeypatch):
         user = _user(db, 'racefailed@example.com')
@@ -339,7 +393,7 @@ class TestNeverConnectedCopy:
     def test_never_connected_gets_connect_copy(self, db, flag_on):
         rec = Recorder()
         user = _pause(db, self._pending_user(db, 'neverconn@example.com'))
-        t0 = datetime(2026, 8, 13, 12, 0, 0)
+        t0 = MORNING_UTC
         lifecycle.process_reconnect_sequence(db, now=t0, sender=rec)
         assert rec.subjects == ['Connect your Gmail to start DailyNest']
         assert 'no longer access' not in rec.calls[0]['html_body']
@@ -364,7 +418,7 @@ class TestNeverConnectedCopy:
         rec = Recorder()
         _pause(db, _user(db, 'realtokendied@example.com'))
         lifecycle.process_reconnect_sequence(
-            db, now=datetime(2026, 8, 13, 12, 0, 0), sender=rec)
+            db, now=MORNING_UTC, sender=rec)
         assert rec.subjects == ['DailyNest needs your Gmail reconnected']
 
     def test_builder_default_is_reconnect_copy(self):
@@ -377,7 +431,7 @@ class TestNeverConnectedCopy:
 def test_new_disconnect_after_reconnect_starts_a_new_episode(db, flag_on):
     rec = Recorder()
     user = _pause(db, _user(db, 'again@example.com'))
-    t0 = datetime(2026, 8, 13, 12, 0, 0)
+    t0 = MORNING_UTC
     lifecycle.process_reconnect_sequence(db, now=t0, sender=rec)
     first_episode = db.get_user(user['id'])['reconnect_episode_id']
     assert first_episode
@@ -403,7 +457,7 @@ def test_new_disconnect_after_reconnect_starts_a_new_episode(db, flag_on):
 def test_admin_unpause_keeps_episode_so_sequence_does_not_restart(db, flag_on):
     rec = Recorder()
     user = _pause(db, _user(db, 'admin@example.com'))
-    t0 = datetime(2026, 8, 13, 12, 0, 0)
+    t0 = MORNING_UTC
     lifecycle.process_reconnect_sequence(db, now=t0, sender=rec)
     episode = db.get_user(user['id'])['reconnect_episode_id']
 
@@ -432,41 +486,50 @@ def test_money_protection_reconnect_does_not_need_reauth_rescue_flag(
     must stay silent while money protection is on."""
     rec = Recorder()
     monkeypatch.setattr('email_service.send_email', rec)
+    founder_rec = Recorder()
+    monkeypatch.setattr(founder_notify, '_default_sender', founder_rec)
     dead = _user(db, 'jsedlis@example.com')
     alerts = []
     fake_ws = mock.Mock()
     fake_ws._send_admin_alert = lambda s, b: alerts.append((s, b))
     monkeypatch.setitem(__import__('sys').modules, 'web_server', fake_ws)
-    drip_scheduler.process_reauth_rescue(db)
+    drip_scheduler.process_reauth_rescue(db, now_utc=MORNING_UTC)
     assert db.is_reauth_required(dead['id']) is True
     assert rec.calls == []
-    lifecycle.process_reconnect_sequence(db, sender=rec)
+    assert len(founder_rec.calls) == 1
+    lifecycle.process_reconnect_sequence(db, now=MORNING_UTC, sender=rec)
     assert len(rec.calls) == 1
+    assert len(founder_rec.calls) == 2
     assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
 
 
 def test_legacy_reauth_path_untouched_when_flag_off(db, flag_off, monkeypatch):
     rec = Recorder()
     monkeypatch.setattr('email_service.send_email', rec)
+    founder_rec = Recorder()
+    monkeypatch.setattr(founder_notify, '_default_sender', founder_rec)
     monkeypatch.setenv('REAUTH_RESCUE_ENABLED', '1')
     _user(db, 'legacy@example.com')
     alerts = []
     fake_ws = mock.Mock()
     fake_ws._send_admin_alert = lambda s, b: alerts.append((s, b))
     monkeypatch.setitem(__import__('sys').modules, 'web_server', fake_ws)
-    drip_scheduler.process_reauth_rescue(db)
+    drip_scheduler.process_reauth_rescue(db, now_utc=MORNING_UTC)
     assert len(rec.calls) == 1
-    assert rec.subjects[0] == (
-        'Your DailyNest digest is paused. One click brings it back.')
+    assert len(founder_rec.calls) == 2
+    assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
 
 
-def test_in_pipeline_pause_sends_email_7_immediately(db, flag_on, monkeypatch):
+def test_in_pipeline_pause_sends_email_in_customer_window(db, flag_on, monkeypatch):
     rec = Recorder()
     monkeypatch.setattr('email_service.send_email', rec)
+    founder_rec = Recorder()
+    monkeypatch.setattr(founder_notify, '_default_sender', founder_rec)
     alerts = []
     fake_ws = mock.Mock()
     fake_ws._send_admin_alert = lambda s, b: alerts.append((s, b))
     monkeypatch.setitem(__import__('sys').modules, 'web_server', fake_ws)
+    monkeypatch.setattr(lifecycle, '_now', lambda: MORNING_UTC)
     user = _user(db, 'now@example.com')
     jid = db.create_digest_job(user['id'], trigger_source='scheduled')
     main._handle_reauth_pause(
@@ -474,6 +537,10 @@ def test_in_pipeline_pause_sends_email_7_immediately(db, flag_on, monkeypatch):
     assert db.is_reauth_required(user['id']) is True
     assert len(rec.calls) == 1
     assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
+    assert len(founder_rec.calls) == 2
+    assert founder_rec.subjects[0] == 'Gmail disconnected: now@example.com'
+    assert 'What happened:' in founder_rec.calls[0]['text_body']
+    assert 'What DailyNest did:' in founder_rec.calls[0]['text_body']
 
 
 # ---------------------------------------------------------------------------
@@ -495,8 +562,8 @@ def test_billing_still_sends_while_gmail_is_disconnected(db, flag_on):
     user = _trial_user(db, 'both@example.com', days=6.5)
     _pause(db, user)
     lifecycle.process_trial_conversion_emails(
-        db, sender=rec, price_terms=PRICE)
-    lifecycle.process_reconnect_sequence(db, sender=rec)
+        db, now=_current_morning_utc(), sender=rec, price_terms=PRICE)
+    lifecycle.process_reconnect_sequence(db, now=MORNING_UTC, sender=rec)
     assert 'Add a payment method to keep DailyNest' in rec.subjects
     assert 'DailyNest needs your Gmail reconnected' in rec.subjects
 
@@ -526,7 +593,7 @@ def test_trial_dispatch_uses_lifecycle_when_flag_on(db, flag_on):
 # Payment 21–23 + cancel 24
 # ---------------------------------------------------------------------------
 
-def test_payment_21_then_22_after_three_days(db, flag_on):
+def test_payment_21_then_22_after_three_days(db, flag_on, monkeypatch):
     rec = Recorder()
     user = _user(db, 'fail@example.com')
     invoice = {
@@ -534,18 +601,19 @@ def test_payment_21_then_22_after_three_days(db, flag_on):
         'customer': 'cus_fail', 'next_payment_attempt': 1700000000,
         'period_end': 1700000000,
     }
-    t0 = datetime(2026, 8, 13, 12, 0, 0)
+    monkeypatch.setattr(lifecycle, '_now', lambda: MORNING_UTC)
     assert lifecycle.on_invoice_payment_failed(
         db, user, invoice, sender=rec) == 'sent'
     assert len(rec.calls) == 1
     assert 'Update payment' in rec.calls[0]['html_body']
 
-    # Same-day dunning sweep: too early for email 22.
-    lifecycle.process_payment_dunning(db, now=t0, sender=rec)
-    assert len(rec.calls) == 1
-
     sent21 = lifecycle.last_sent_at(
         db, user['id'], 'payment_failure', 'payment_21', 'sub_fail')
+
+    # Same-day dunning sweep: too early for email 22.
+    lifecycle.process_payment_dunning(db, now=sent21, sender=rec)
+    assert len(rec.calls) == 1
+
     lifecycle.process_payment_dunning(
         db, now=sent21 + timedelta(days=3), sender=rec)
     assert len(rec.calls) == 2
@@ -553,7 +621,7 @@ def test_payment_21_then_22_after_three_days(db, flag_on):
 
     # Duplicate sweep: no third 22.
     lifecycle.process_payment_dunning(
-        db, now=t0 + timedelta(days=4), sender=rec)
+        db, now=sent21 + timedelta(days=4), sender=rec)
     assert len(rec.calls) == 2
 
 
@@ -564,7 +632,7 @@ def test_payment_22_suppressed_after_invoice_paid(db, flag_on):
         'id': 'in_2', 'subscription': 'sub_ok',
         'next_payment_attempt': 1700000000,
     }
-    t0 = datetime(2026, 8, 13, 12, 0, 0)
+    t0 = MORNING_UTC
     lifecycle.on_invoice_payment_failed(db, user, invoice, sender=rec)
     lifecycle.on_invoice_paid(db, user)
     lifecycle.process_payment_dunning(
@@ -618,10 +686,22 @@ def test_cancel_email_once(db, flag_on):
 
 def test_failed_send_can_retry(db, flag_on):
     user = _pause(db, _user(db, 'retry@example.com'))
-    t0 = datetime(2026, 8, 13, 12, 0, 0)
+    t0 = MORNING_UTC
+
+    class Rejected(Exception):
+        status_code = 422
+
+        class _Response:
+            status_code = 422
+
+            @staticmethod
+            def json():
+                return {'name': 'invalid_request'}
+
+        response = _Response()
 
     def boom(**kwargs):
-        raise RuntimeError('resend down')
+        raise Rejected('provider rejected this request')
 
     lifecycle.process_reconnect_sequence(db, now=t0, sender=boom)
     episode = db.get_user(user['id'])['reconnect_episode_id']
@@ -638,7 +718,7 @@ def test_failed_send_can_retry(db, flag_on):
 def test_lifecycle_sends_leave_with_the_account(db, flag_on):
     rec = Recorder()
     user = _pause(db, _user(db, 'gone@example.com'))
-    lifecycle.process_reconnect_sequence(db, sender=rec)
+    lifecycle.process_reconnect_sequence(db, now=MORNING_UTC, sender=rec)
     uid = user['id']
     assert db.get_lifecycle_send(
         uid, 'reconnect', 'reconnect_1',
@@ -670,5 +750,6 @@ def test_email_15_is_gone(db, flag_on):
     user = _user(db, trial_ends_at=(datetime.utcnow() + timedelta(days=1)).isoformat(),
                  stripe_subscription_id='sub_live')
     rec = Recorder()
-    lifecycle.process_trial_conversion_emails(db, sender=rec)
+    lifecycle.process_trial_conversion_emails(
+        db, now=_current_morning_utc(), sender=rec)
     assert rec.calls == []

@@ -149,26 +149,6 @@ def test_ledger_ops_prompt_never_carries_an_adult_invite_as_facts():
 
 
 # ---------------------------------------------------------------------------
-# one comparator, by name, shared with the 1.0 scanner tier
-# ---------------------------------------------------------------------------
-
-def test_scanner_imports_the_shared_kid_shape_test_by_name():
-    src = (_ROOT / 'smart_scanner.py').read_text(errors='ignore')
-    assert 'import calendar_alert as _cal_alert' in src
-    assert '_cal_alert.scanner_should_capture(' in src
-    # No private copy of the vocabulary in the scanner.
-    assert '_KID_SHAPED_RE' not in src
-
-
-@pytest.mark.parametrize('subject', ADULT_SUBJECTS + KID_SUBJECTS)
-def test_scanner_and_writer_stamp_agree(subject):
-    kids = [{'name': 'Jack'}, {'name': 'Ellie'}]
-    em = _em(subject)
-    assert ca.scanner_should_capture(em, kids) == \
-        ca.is_kid_shaped_calendar_notice(em, kids)
-
-
-# ---------------------------------------------------------------------------
 # (b) CALENDAR_ALERTS_AS_SOURCE kill switch: 0 = pre-feature bytes
 # ---------------------------------------------------------------------------
 

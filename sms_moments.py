@@ -27,6 +27,7 @@ catch-up / rescue paths must never import it.
 import json
 import os
 import re
+import uuid
 from datetime import datetime, timedelta
 
 try:
@@ -616,12 +617,12 @@ def backtest_user(db, user: dict, days: int = 14) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Founder SMS recap — ONE email per Eastern day, every timezone in it.
+# Founder SMS recap — at most ONE actionable email per Eastern day.
 # Used to fire once per local 08:00-08:59 window (ET, then CT, then PT).
 # Founder 2026-08-28: send one recap a day, all in one.
 # In the 08:00-11:59 ET morning window (so a missed 8am tick still
 # sends, but a restart at 10pm never mails a preview of a night that is
-# already over), claim once, then evaluate every opted-in parent.
+# already over), evaluate every opted-in parent before queuing a recap.
 # Email, never SMS.
 # ---------------------------------------------------------------------------
 
@@ -635,6 +636,7 @@ RECAP_AFTER_HOUR_ET = 8
 # missed morning spends nothing and the next 8am recap sends normally.
 RECAP_BEFORE_HOUR_ET = 12
 DAILY_RECAP_PURPOSE = 'daily_recap'
+DAILY_RECAP_CAMPAIGN = 'founder_sms_recap'
 FOUNDER_RECAP_EMAIL = 'alixgrosbard@gmail.com'
 FOUNDER_RECAP_USER = '__founder_sms_recap__'
 # Kept so older tests / comments still resolve. The recap no longer
@@ -705,23 +707,61 @@ def _morning_report_html(ev: dict) -> str:
         f"that's a missed-qualifier pilot finding.</p>")
 
 
+def _deliver_daily_recap(db, row, result):
+    """Retry the frozen founder email under the caller's same-day window gate.
+
+    This has its own campaign: account-alert retries must never send an
+    expired SMS preview outside the morning review window. SQLite's claim
+    helper excludes concurrent senders and reclaims crashed claims after
+    15 minutes; the stable provider key covers an uncertain first send.
+    """
+    import email_service
+    payload = json.loads(row['eligibility'])
+    day = row['episode_id']
+    claimed = db.insert_lifecycle_send(
+        id=str(uuid.uuid4()), user_id=FOUNDER_RECAP_USER,
+        campaign=DAILY_RECAP_CAMPAIGN, step=DAILY_RECAP_PURPOSE,
+        episode_id=day, trigger='sms_morning_recap',
+        template_version='sms-recap-1', eligibility=row['eligibility'],
+        send_status='claimed')
+    if not claimed:
+        reason = ('already_sent_today' if row['send_status'] == 'sent'
+                  else 'recap_in_flight')
+        result['skipped'].append(('*', reason))
+        return result
+    try:
+        receipt = email_service.send_email(
+            **payload['message'], idempotency_key=f'founder:sms-recap:{day}')
+        provider_id = receipt.get('id') if isinstance(receipt, dict) else None
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise RuntimeError('SMS recap provider did not confirm acceptance')
+        db.update_lifecycle_send_status(
+            FOUNDER_RECAP_USER, DAILY_RECAP_CAMPAIGN, DAILY_RECAP_PURPOSE,
+            day, 'sent', provider_id)
+        result['emailed'] = payload['emails']
+        print(f"[sms-moment] daily recap emailed queued={len(payload['emails'])}")
+    except Exception as exc:
+        db.update_lifecycle_send_status(
+            FOUNDER_RECAP_USER, DAILY_RECAP_CAMPAIGN, DAILY_RECAP_PURPOSE,
+            day, 'failed')
+        result['skipped'].append(('*', 'email_failed'))
+        print(f'[sms-moment] daily recap failed: {type(exc).__name__}')
+    return result
+
+
 def run_morning_report_tick(db, now: datetime = None) -> dict:
-    """One founder email per Eastern day: tonight's text (or silence)
-    for every opted-in parent, every timezone. Sends only in the
+    """One founder email per Eastern day when at least one draft needs review.
+    Silent accounts are omitted. Evaluates every timezone and sends only in the
     08:00-11:59 ET window, so a missed 8am tick still catches up but a
-    late restart cannot mail a preview of a night already spent. Claim
-    first (race), then send. Never raises."""
+    late restart cannot mail a preview of a night already spent. Freeze a
+    nonempty report, atomically claim, then send; retry an unconfirmed send
+    only within that day's morning window. Never raises."""
     result = {'ran': False, 'emailed': [], 'skipped': []}
     try:
         if not sms_service.sms_enabled() or not sms_moments_enabled():
             result['skipped'].append(('*', 'flags_off'))
             return result
         result['ran'] = True
-
-        users = db.get_sms_optin_users() or []
-        if not users:
-            result['skipped'].append(('*', 'no_optin_users'))
-            return result
 
         et = _founder_et(now)
         if et is None:
@@ -735,11 +775,26 @@ def run_morning_report_tick(db, now: datetime = None) -> dict:
             return result
 
         et_date = et.strftime('%Y-%m-%d')
+        row = db.get_lifecycle_send(
+            FOUNDER_RECAP_USER, DAILY_RECAP_CAMPAIGN,
+            DAILY_RECAP_PURPOSE, et_date)
+        if row:
+            return _deliver_daily_recap(db, row, result)
+        # Respect a recap already sent by the pre-queue implementation.
+        # An old unconfirmed claim may already have reached the provider;
+        # without a saved payload/key it cannot safely be replayed.
         lock_id = _daily_recap_lock_id(db)
-        if not db.claim_sms_moment(lock_id, et_date, DAILY_RECAP_PURPOSE, ''):
-            result['skipped'].append(('*', 'already_sent_today'))
+        legacy = db.get_sms_moment(lock_id, et_date, DAILY_RECAP_PURPOSE)
+        if legacy and legacy.get('status') != 'skipped':
+            reason = ('already_sent_today' if legacy.get('status') == 'sent'
+                      else 'legacy_recap_unconfirmed')
+            result['skipped'].append(('*', reason))
             return result
 
+        users = db.get_sms_optin_users() or []
+        if not users:
+            result['skipped'].append(('*', 'no_optin_users'))
+            return result
         cohort = []
         for user in users:
             email = user.get('email') or ''
@@ -749,34 +804,43 @@ def run_morning_report_tick(db, now: datetime = None) -> dict:
                 continue
             cohort.append((user, evaluate_user(db, user, now)))
         if not cohort:
-            db.stamp_sms_moment(lock_id, et_date, 'skipped',
-                                DAILY_RECAP_PURPOSE)
             result['skipped'].append(('*', 'no_reportable_users'))
             return result
 
-        queued = sum(1 for _, ev in cohort if _report_shows_text(ev))
-        silent = len(cohort) - queued
+        reportable = [(u, ev) for u, ev in cohort if _report_shows_text(ev)]
+        if not reportable:
+            result['skipped'].append(('*', 'no_texts_to_review'))
+            return result
+
+        queued = len(reportable)
         sections = ''.join(
             f"<h3 style=\"margin:18px 0 6px;\">{u.get('email')}</h3>"
             + _morning_report_html(ev)
-            for u, ev in cohort)
-        subject = (f"DailyNest SMS tonight: {queued} text"
-                   f"{'' if queued == 1 else 's'} queued, "
-                   f"{silent} silent")
-        try:
-            import email_service
-            notify = os.environ.get('NOTIFY_EMAIL', FOUNDER_RECAP_EMAIL)
-            email_service.send_email(notify, subject, sections)
-            db.stamp_sms_moment(lock_id, et_date, 'sent',
-                                DAILY_RECAP_PURPOSE)
-            result['emailed'] = [u.get('email') for u, _ in cohort]
-            print(f"[sms-moment] daily recap emailed queued={queued} "
-                  f"silent={silent}")
-        except Exception as e:                        # noqa: BLE001
-            db.stamp_sms_moment(lock_id, et_date, 'failed',
-                                DAILY_RECAP_PURPOSE)
-            result['skipped'].append(('*', 'email_failed'))
-            print(f"[sms-moment] daily recap failed: {type(e).__name__}")
+            for u, ev in reportable)
+        subject = (f"Review {queued} SMS draft"
+                   f"{'' if queued == 1 else 's'} before 8pm ET")
+        import email_service
+        payload = {
+            'emails': [u.get('email') for u, _ in reportable],
+            'message': {
+                'to': os.environ.get('NOTIFY_EMAIL', FOUNDER_RECAP_EMAIL),
+                'subject': subject, 'html_body': sections,
+                'from_email': getattr(email_service, 'FROM_EMAIL', None),
+                'from_name': getattr(email_service, 'FROM_NAME', None),
+            },
+        }
+        db.insert_lifecycle_send_if_absent(
+            id=str(uuid.uuid4()), user_id=FOUNDER_RECAP_USER,
+            campaign=DAILY_RECAP_CAMPAIGN, step=DAILY_RECAP_PURPOSE,
+            episode_id=et_date, trigger='sms_morning_recap',
+            template_version='sms-recap-1', eligibility=json.dumps(payload),
+            send_status='queued')
+        row = db.get_lifecycle_send(
+            FOUNDER_RECAP_USER, DAILY_RECAP_CAMPAIGN,
+            DAILY_RECAP_PURPOSE, et_date)
+        if row:
+            return _deliver_daily_recap(db, row, result)
+        result['skipped'].append(('*', 'recap_queue_failed'))
         return result
     except Exception as e:                            # noqa: BLE001
         print(f"[sms-moment] morning tick raised: {type(e).__name__}: {e}")

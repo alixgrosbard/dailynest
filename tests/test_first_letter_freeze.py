@@ -69,6 +69,38 @@ def _park_advance(db, uid, email, release_at,
         text_body='advance letter', recipients=json.dumps([email]))
 
 
+def _current_horizon_marker(db, uid, *, founder_test=False):
+    """Create a due marker bound to the user's current UTC send slot."""
+    now = datetime.now(timezone.utc)
+    # Use New York around UTC midnight so subtracting one minute stays on
+    # the same local date. Everywhere else UTC is the simplest stable clock.
+    tz = 'America/New_York' if now.hour == 0 else 'UTC'
+    import pytz
+    local_now = now.astimezone(pytz.timezone(tz))
+    slot_local = (local_now - timedelta(minutes=1)).replace(
+        second=0, microsecond=0)
+    with db._connection() as conn:
+        conn.execute(
+            'UPDATE users SET digest_time = ?, timezone = ? WHERE id = ?',
+            (slot_local.strftime('%H:%M'), tz, uid))
+    slot = slot_local.astimezone(timezone.utc)
+    release = slot + timedelta(seconds=flf.RELEASE_DELAY_SECONDS)
+    prefix = (flf.REASON_PREFIX if founder_test
+              else flf.ADVANCE_SNAPSHOT_PREFIX)
+    reason = prefix + '|' + json.dumps({
+        'slot_at': slot.isoformat(),
+        'release_at': release.isoformat(),
+        'no_send': 'horizon_empty',
+        'founder_test': founder_test,
+        'items_count': 0,
+    })
+    hid = db.create_held_digest(
+        uid, 'frozen@example.com', reason,
+        '<html><p>Internal no-send marker.</p></html>',
+        subject='DailyNest')
+    return hid, reason
+
+
 # ------------------------------------------------------------- flag off
 
 class TestFlagOff:
@@ -117,6 +149,7 @@ class TestFlagOff:
                 'release_at': (slot + timedelta(minutes=1)).isoformat(),
             }) is True
         assert sender._freeze_park['automatic_advance_snapshot'] is True
+        assert sender._freeze_park['slot_at'] == slot.isoformat()
 
     def test_orphaned_freeze_job_fails_closed_instead_of_sending_early(
             self, db, monkeypatch):
@@ -213,6 +246,76 @@ class TestFreezeDue:
         assert flf.is_reviewable_freeze_hold(reason) is False
         assert flf.freeze_due(reason) is False
 
+    def test_classroom_opening_counts_as_rendered_advance_content(self):
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|{}'
+        html = '<section data-dn-classroom-opening="1">One spot</section>'
+        assert flf.automatic_snapshot_has_rendered_rows(reason, html) is True
+
+    def test_horizon_marker_for_2359_slot_is_due_after_midnight(self):
+        import pytz
+
+        eastern = pytz.timezone('America/New_York')
+        slot = eastern.localize(datetime(2026, 9, 18, 23, 59))
+        release = slot + timedelta(seconds=flf.RELEASE_DELAY_SECONDS)
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+            'slot_at': slot.astimezone(timezone.utc).isoformat(),
+            'release_at': release.astimezone(timezone.utc).isoformat(),
+            'no_send': 'horizon_empty',
+        })
+        user = {
+            'id': 'u-midnight', 'timezone': 'America/New_York',
+            'digest_time': '23:59',
+        }
+
+        state, intended = flf.horizon_empty_marker_state(
+            reason, user, now=(release + timedelta(seconds=30)).astimezone(
+                timezone.utc))
+
+        assert state == 'due'
+        assert intended == slot.astimezone(timezone.utc).isoformat()
+
+    def test_overnight_horizon_marker_is_due_at_morning_release(self):
+        import pytz
+
+        eastern = pytz.timezone('America/New_York')
+        slot = eastern.localize(datetime(2026, 9, 18, 19, 0))
+        release = eastern.localize(datetime(2026, 9, 19, 6, 1))
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+            'slot_at': slot.astimezone(timezone.utc).isoformat(),
+            'release_at': release.astimezone(timezone.utc).isoformat(),
+            'no_send': 'horizon_empty',
+            'overnight_hold': True,
+        })
+        user = {
+            'id': 'u-overnight', 'timezone': 'America/New_York',
+            'digest_time': '19:00',
+        }
+
+        state, intended = flf.horizon_empty_marker_state(
+            reason, user, now=release + timedelta(seconds=30))
+
+        assert state == 'due'
+        assert intended == slot.astimezone(timezone.utc).isoformat()
+
+    def test_second_daily_slot_marker_is_valid_for_its_exact_slot(self):
+        slot = datetime(2026, 9, 18, 11, 0, tzinfo=timezone.utc)
+        release = slot + timedelta(seconds=flf.RELEASE_DELAY_SECONDS)
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+            'slot_at': slot.isoformat(),
+            'release_at': release.isoformat(),
+            'no_send': 'horizon_empty',
+        })
+        user = {
+            'id': 'u-two-slots', 'timezone': 'UTC',
+            'digest_time': '07:00,11:00',
+        }
+
+        state, intended = flf.horizon_empty_marker_state(
+            reason, user, now=release + timedelta(seconds=30))
+
+        assert state == 'due'
+        assert intended == slot.isoformat()
+
     def test_automatic_snapshot_with_bad_release_time_is_expired(self):
         reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|{"release_at": "??"}'
 
@@ -268,7 +371,7 @@ class TestEligibility:
         assert ok, why
         assert uid in flf._candidates(db)
 
-    def test_live_ledger_cannot_dispatch_when_20_master_is_off(
+    def test_live_ledger_uses_20_without_retired_master_switch(
             self, db, monkeypatch):
         monkeypatch.delenv(FLAG, raising=False)
         monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
@@ -280,8 +383,7 @@ class TestEligibility:
 
         ok, _why = flf.eligible(db, db.get_user(uid), now)
 
-        assert ok is False
-        assert uid not in flf._candidates(db)
+        assert ok is True
 
     def test_live_ledger_cannot_dispatch_a_multi_slot_account(
             self, db, monkeypatch):
@@ -630,7 +732,7 @@ class TestReleaser:
         sent_calls = []
         monkeypatch.setattr(
             web_server, '_send_held_digest_snapshot',
-            lambda hold, recipients: (
+            lambda hold, recipients, **kwargs: (
                 sent_calls.append((hold['id'], list(recipients)))
                 or (list(recipients), [])))
         monkeypatch.setattr(web_server, 'Database', lambda: db)
@@ -669,23 +771,225 @@ class TestReleaser:
 
     def test_due_zero_row_automatic_snapshot_is_blocked(
             self, db, monkeypatch):
+        import email_service
         uid = _mk_user(db)
         past = (datetime.now(timezone.utc)
                 - timedelta(minutes=2)).isoformat()
         hid = _park_advance(
             db, uid, 'frozen@example.com', past,
             html='<html><p>We found nothing.</p></html>')
+        provider_calls = []
+        monkeypatch.setattr(
+            email_service, 'send_email',
+            lambda **kwargs: (provider_calls.append(kwargs)
+                              or {'id': 'founder-hold-alert-1'}))
+
+        sent = self._run_releaser(db, monkeypatch)
+        repeated = self._run_releaser(db, monkeypatch)
+
+        assert sent == []
+        assert repeated == []
+        assert db.get_held_digest(hid)['status'] == 'release_failed_empty'
+        assert len(provider_calls) == 1
+        row = db.get_lifecycle_send(
+            'founder', 'founder_ops', 'incident', f'held-delivery:{hid}')
+        assert row['send_status'] == 'sent'
+        assert row['provider_message_id'] == 'founder-hold-alert-1'
+        assert row['episode_id'] == f'held-delivery:{hid}'
+
+    def test_due_horizon_empty_marker_retires_without_sending_or_alerting(
+            self, db, monkeypatch):
+        uid = _mk_user(db)
+        hid, _reason = _current_horizon_marker(db, uid)
         alerts = []
+        founder_alerts = []
         monkeypatch.setattr(
             flf, 'alert_advance_failure',
             lambda subject, body: alerts.append((subject, body)) or True)
+        monkeypatch.setattr(
+            'founder_ops.send_founder_alert',
+            lambda *args, **kwargs: founder_alerts.append((args, kwargs))
+            or {'status': 'submitted'})
 
         sent = self._run_releaser(db, monkeypatch)
 
         assert sent == []
-        assert db.get_held_digest(hid)['status'] == 'release_failed_empty'
-        assert len(alerts) == 1
-        assert 'zero-row' in alerts[0][0].lower()
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+        assert alerts == []
+        assert founder_alerts == []
+        with db._connection() as conn:
+            assert conn.execute(
+                'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
+                (uid,)).fetchone()[0] == 0
+        proof = db.get_latest_digest_job(uid)
+        assert proof['trigger_source'] == 'horizon_empty'
+        assert proof['status'] == 'success'
+        assert 'without email' in proof['error']
+
+    def test_horizon_empty_marker_stays_held_until_service_proof_succeeds(
+            self, db, monkeypatch):
+        uid = _mk_user(db)
+        hid, _reason = _current_horizon_marker(db, uid)
+        real_record = db.record_horizon_empty_proof
+        monkeypatch.setattr(
+            db, 'record_horizon_empty_proof',
+            lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError('db busy')))
+
+        assert self._run_releaser(db, monkeypatch) == []
+        assert db.get_held_digest(hid)['status'] == 'held'
+
+        monkeypatch.setattr(db, 'record_horizon_empty_proof', real_record)
+        assert self._run_releaser(db, monkeypatch) == []
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+        assert db.get_latest_digest_job(uid)['trigger_source'] == 'horizon_empty'
+
+    def test_stale_horizon_empty_marker_expires_without_service_proof(
+            self, db, monkeypatch):
+        import digest_recovery
+
+        uid = _mk_user(db, tz='UTC')
+        user = db.get_user(uid)
+        now = datetime.now(timezone.utc)
+        current_slot = digest_recovery.scheduled_send_local(user, now)
+        stale_slot = current_slot - timedelta(days=1)
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+            'slot_at': stale_slot.astimezone(timezone.utc).isoformat(),
+            'release_at': (stale_slot + timedelta(
+                seconds=flf.RELEASE_DELAY_SECONDS)).astimezone(
+                    timezone.utc).isoformat(),
+            'no_send': 'horizon_empty', 'items_count': 0,
+        })
+        hid = db.create_held_digest(
+            uid, 'frozen@example.com', reason, '<html></html>')
+
+        assert self._run_releaser(db, monkeypatch) == []
+
+        assert db.get_held_digest(hid)['status'] == 'expired'
+        with db._connection() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM digest_jobs "
+                "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
+                (uid,)).fetchone()[0] == 0
+        assert digest_recovery.has_letter_today(
+            db, db.get_user(uid), datetime.now(timezone.utc)) is False
+        assert db.get_active_hold_for_user(uid) is None
+
+    def test_invalid_horizon_empty_marker_fails_closed_without_service_proof(
+            self, db, monkeypatch):
+        import digest_recovery
+
+        uid = _mk_user(db, tz='UTC')
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+            'slot_at': 'not-a-slot', 'release_at': 'not-a-release',
+            'no_send': 'horizon_empty', 'items_count': 0,
+        })
+        hid = db.create_held_digest(
+            uid, 'frozen@example.com', reason, '<html></html>')
+
+        assert self._run_releaser(db, monkeypatch) == []
+
+        assert db.get_held_digest(hid)['status'] == 'expired'
+        with db._connection() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM digest_jobs "
+                "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
+                (uid,)).fetchone()[0] == 0
+        assert digest_recovery.has_letter_today(
+            db, db.get_user(uid), datetime.now(timezone.utc)) is False
+
+    def test_horizon_empty_marker_must_claim_ownership_before_proof(
+            self, db, monkeypatch):
+        uid = _mk_user(db)
+        hid, _reason = _current_horizon_marker(db, uid)
+        real_transition = db.transition_held_digest_status
+
+        def lose_claim(hold_id, expected, new):
+            if hold_id == hid and expected == 'held' and new == 'releasing':
+                return False
+            return real_transition(hold_id, expected, new)
+
+        monkeypatch.setattr(db, 'transition_held_digest_status', lose_claim)
+
+        assert self._run_releaser(db, monkeypatch) == []
+        assert db.get_held_digest(hid)['status'] == 'held'
+        with db._connection() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM digest_jobs "
+                "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
+                (uid,)).fetchone()[0] == 0
+
+    def test_horizon_empty_service_proof_is_idempotent_for_one_marker(
+            self, db, monkeypatch):
+        uid = _mk_user(db)
+        hid, _reason = _current_horizon_marker(db, uid)
+
+        assert self._run_releaser(db, monkeypatch) == []
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+        # Simulate a crash after the proof committed but before retirement.
+        assert db.update_held_digest_status(hid, 'held') is True
+        assert self._run_releaser(db, monkeypatch) == []
+
+        with db._connection() as conn:
+            rows = conn.execute(
+                "SELECT id, status, error FROM digest_jobs "
+                "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
+                (uid,)).fetchall()
+        assert len(rows) == 1
+        assert rows[0][1] == 'success'
+        assert 'slot_at=' in rows[0][2]
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+
+    def test_atomic_horizon_proof_never_enters_generic_stale_job_retry(
+            self, db):
+        uid = _mk_user(db)
+        proof_id = db.record_horizon_empty_proof(
+            uid, proof_key='hold-77',
+            intended_slot='2026-09-18T11:00:00+00:00',
+            parent_job_id='held_digest:77')
+        with db._connection() as conn:
+            conn.execute(
+                "UPDATE digest_jobs SET created_at = datetime('now', '-1 day'), "
+                "completed_at = datetime('now', '-1 day') WHERE id = ?",
+                (proof_id,))
+
+        expired = db.expire_stale_digest_jobs(max_age_minutes=1)
+
+        assert expired == []
+        proof = db.get_digest_job(proof_id)
+        assert proof['status'] == 'success'
+        with db._connection() as conn:
+            assert conn.execute(
+                'SELECT COUNT(*) FROM digest_jobs WHERE user_id = ?',
+                (uid,)).fetchone()[0] == 1
+
+    def test_horizon_proof_normalizes_and_matches_only_its_utc_slot(self, db):
+        uid = _mk_user(db)
+        proof_id = db.record_horizon_empty_proof(
+            uid, proof_key='normalized-slot',
+            intended_slot='2026-09-18T07:00:00-04:00')
+
+        proof = db.get_digest_job(proof_id)
+        assert 'slot_at=2026-09-18T11:00:00+00:00' in proof['error']
+        assert db.has_horizon_empty_proof_for_slot(
+            uid, '2026-09-18T11:00:00Z') is True
+        assert db.has_horizon_empty_proof_for_slot(
+            uid, '2026-09-18T15:00:00Z') is False
+
+    def test_founder_test_horizon_marker_retires_without_service_proof(
+            self, db, monkeypatch):
+        uid = _mk_user(db, email=flf.FOUNDER_TEST_EMAIL)
+        hid, reason = _current_horizon_marker(
+            db, uid, founder_test=True)
+        assert flf.is_founder_test_hold(reason) is True
+
+        assert self._run_releaser(db, monkeypatch) == []
+
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+        with db._connection() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM digest_jobs "
+                "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
+                (uid,)).fetchone()[0] == 0
 
     def test_due_automatic_snapshot_with_a_rendered_row_releases(
             self, db, monkeypatch):
@@ -747,7 +1051,7 @@ class TestReleaser:
         captured = {}
         monkeypatch.setattr(
             web_server, '_send_held_digest_snapshot',
-            lambda hold, recipients: (
+            lambda hold, recipients, **kwargs: (
                 captured.update(html=hold['html'])
                 or (list(recipients), [])))
         monkeypatch.setattr(web_server, 'Database', lambda: db)
@@ -1174,6 +1478,32 @@ class TestPrebuild:
             now = (slot + timedelta(hours=2)).astimezone(timezone.utc)
         release = datetime.fromisoformat(flf.release_at_for(user, now))
         assert (release - now).total_seconds() > 12 * 3600
+
+        intended = datetime.fromisoformat(flf.slot_at_for(user, now))
+        assert release == intended + timedelta(
+            seconds=flf.RELEASE_DELAY_SECONDS)
+
+    def test_late_prebuild_slot_and_release_share_todays_intended_slot(
+            self, db, monkeypatch):
+        self._on(monkeypatch)
+        uid = _mk_user(db, digest_time='07:00', tz='UTC')
+        user = db.get_user(uid)
+        slot = datetime(2026, 9, 18, 7, 0, tzinfo=timezone.utc)
+        now = slot + timedelta(hours=2)
+
+        intended_raw, release_raw = flf.slot_and_release_at_for(user, now)
+        intended = datetime.fromisoformat(intended_raw)
+        release = datetime.fromisoformat(release_raw)
+
+        assert intended == slot
+        assert release == now + timedelta(seconds=flf.RELEASE_DELAY_SECONDS)
+        reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
+            'slot_at': intended_raw, 'release_at': release_raw,
+            'no_send': 'horizon_empty',
+        })
+        state, _ = flf.horizon_empty_marker_state(
+            reason, user, now=release + timedelta(seconds=1))
+        assert state == 'due'
 
     def test_stale_onboarding_flag_still_gets_a_letter(self, db, monkeypatch):
         """Scheduler treats a prior send as onboarded. Prebuild must too,

@@ -36,6 +36,12 @@ def _et(day, hour, minute=0):
         timezone.utc)
 
 
+def _ack(decision):
+    """Model a durable founder outbox enqueue for direct pager tests."""
+    assert pager.acknowledge_alert(decision) is True
+    return decision
+
+
 def test_signature_strips_people_and_ids():
     a = pager.error_signature(
         'Bind failed for amy@example.com id 9ecb4b42-ae08-49ae-b672-b4c223456092')
@@ -66,6 +72,7 @@ def test_same_family_retry_does_not_mail_again():
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised',
         now=_at(8))
+    _ack(first)
     retry = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised',
@@ -111,10 +118,10 @@ def test_second_family_starts_agent_once(monkeypatch):
             'run_id': 'run-1',
             'run_status': 'RUNNING',
         })
-    pager.note_failclosed(
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised',
-        now=_at(8))
+        now=_at(8)))
     second = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
         'Source bind uniqueness raised',
@@ -124,6 +131,7 @@ def test_second_family_starts_agent_once(monkeypatch):
     assert second['paged'] is True
     assert second['families'] == 2
     assert len(calls) == 1
+    _ack(second)
     third = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for cam@example.com',
         'Source bind uniqueness raised',
@@ -138,10 +146,12 @@ def test_no_key_still_stops_the_email_storm():
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised',
         now=_at(8))
+    _ack(first)
     second = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
         'Source bind uniqueness raised',
         now=_at(8, 5))
+    _ack(second)
     third = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for cam@example.com',
         'Source bind uniqueness raised',
@@ -191,10 +201,10 @@ def test_kill_switch_off_never_starts(monkeypatch):
     monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
     started = []
     monkeypatch.setattr(pager, 'start_agent', lambda *a, **k: started.append(1) or 'x')
-    pager.note_failclosed(
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised',
-        now=_at(8))
+        now=_at(8)))
     out = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
         'Source bind uniqueness raised',
@@ -259,7 +269,7 @@ def test_maybe_alert_pages_then_goes_quiet(monkeypatch):
         lambda *a, **k: 'https://cursor.com/agents/bc-test')
     monkeypatch.setattr(
         'notifications.send_alert_email',
-        lambda *a, **k: sent.append(a))
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
     assert oneshot_digest.maybe_alert_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised') is True
@@ -284,14 +294,15 @@ def test_lost_response_does_not_launch_again(monkeypatch):
 
     monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
     monkeypatch.setattr(pager, 'start_agent', fake_start)
-    pager.note_failclosed(
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised',
-        now=_at(8))
+        now=_at(8)))
     second = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
         'Source bind uniqueness raised',
         now=_at(8, 5))
+    _ack(second)
     still_grace = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for cam@example.com',
         'Source bind uniqueness raised',
@@ -300,6 +311,7 @@ def test_lost_response_does_not_launch_again(monkeypatch):
         'DailyNest: 2.0 digest failed closed for dan@example.com',
         'Source bind uniqueness raised',
         now=_at(8, 10))
+    _ack(after_grace)
     quiet = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for eve@example.com',
         'Source bind uniqueness raised',
@@ -363,10 +375,10 @@ def test_coparents_in_one_household_do_not_launch(monkeypatch):
     started = []
     monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
     monkeypatch.setattr(pager, 'start_agent', lambda *a, **k: started.append(1))
-    pager.note_failclosed(
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised',
-        now=_at(8), household_id='hh-1')
+        now=_at(8), household_id='hh-1'))
     out = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for dad@example.com',
         'Source bind uniqueness raised',
@@ -449,12 +461,12 @@ def test_running_helper_stays_quiet(monkeypatch):
             'run_id': 'run-1',
             'run_status': 'RUNNING',
         })
-    pager.note_failclosed(
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
-        'Source bind uniqueness raised', now=_at(8))
-    pager.note_failclosed(
+        'Source bind uniqueness raised', now=_at(8)))
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
-        'Source bind uniqueness raised', now=_at(8, 5))
+        'Source bind uniqueness raised', now=_at(8, 5)))
     third = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for cam@example.com',
         'Source bind uniqueness raised', now=_at(8, 10))
@@ -480,15 +492,16 @@ def test_finished_helper_escalates_if_letters_still_fail(monkeypatch):
             'run_id': 'run-1',
             'run_status': 'FINISHED',
         })
-    pager.note_failclosed(
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
-        'Source bind uniqueness raised', now=_at(8))
-    pager.note_failclosed(
+        'Source bind uniqueness raised', now=_at(8)))
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
-        'Source bind uniqueness raised', now=_at(8, 5))
+        'Source bind uniqueness raised', now=_at(8, 5)))
     again = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for cam@example.com',
         'Source bind uniqueness raised', now=_at(8, 20))
+    _ack(again)
     quiet = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for dan@example.com',
         'Source bind uniqueness raised', now=_at(8, 21))
@@ -521,12 +534,12 @@ def test_stalled_run_is_cancelled_once(monkeypatch):
     monkeypatch.setattr(
         pager, 'cancel_run',
         lambda *a, **k: cancelled.append(a) or True)
-    pager.note_failclosed(
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
-        'Source bind uniqueness raised', now=_at(8))
-    pager.note_failclosed(
+        'Source bind uniqueness raised', now=_at(8)))
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
-        'Source bind uniqueness raised', now=_at(8, 5))
+        'Source bind uniqueness raised', now=_at(8, 5)))
     later = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for cam@example.com',
         'Source bind uniqueness raised', now=_at(8, 25))
@@ -583,12 +596,12 @@ def test_lost_create_attaches_when_status_finds_the_agent(monkeypatch):
             'run_id': 'run-9',
             'run_status': 'RUNNING',
         })
-    pager.note_failclosed(
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
-        'Source bind uniqueness raised', now=_at(8))
-    pager.note_failclosed(
+        'Source bind uniqueness raised', now=_at(8)))
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
-        'Source bind uniqueness raised', now=_at(8, 5))
+        'Source bind uniqueness raised', now=_at(8, 5)))
     third = pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for cam@example.com',
         'Source bind uniqueness raised', now=_at(8, 10))
@@ -696,13 +709,13 @@ def test_sweep_stops_helper_without_another_failed_letter(monkeypatch):
         pager, 'cancel_run',
         lambda *a, **k: cancelled.append(a) or True)
     monkeypatch.setattr(
-        pager, '_notify_stuck', lambda d: emails.append(d) or True)
-    pager.note_failclosed(
+        pager, '_notify_stuck', lambda d: emails.append(d) or pager.acknowledge_alert(d) or True)
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
-        'Source bind uniqueness raised', now=_at(8))
-    pager.note_failclosed(
+        'Source bind uniqueness raised', now=_at(8)))
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
-        'Source bind uniqueness raised', now=_at(8, 1))
+        'Source bind uniqueness raised', now=_at(8, 1)))
     out = pager.sweep_active_incidents(now=_at(8, 20))
     assert cancelled == [('bc-live', 'run-1')]
     assert out['cancelled'] == 1
@@ -731,13 +744,13 @@ def test_sweep_finished_helper_does_not_email_when_letters_stopped(monkeypatch):
             'run_status': 'FINISHED',
         })
     monkeypatch.setattr(
-        pager, '_notify_stuck', lambda d: emails.append(d) or True)
-    pager.note_failclosed(
+        pager, '_notify_stuck', lambda d: emails.append(d) or pager.acknowledge_alert(d) or True)
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
-        'Source bind uniqueness raised', now=_at(8))
-    pager.note_failclosed(
+        'Source bind uniqueness raised', now=_at(8)))
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
-        'Source bind uniqueness raised', now=_at(8, 1))
+        'Source bind uniqueness raised', now=_at(8, 1)))
     out = pager.sweep_active_incidents(now=_at(8, 10))
     assert emails == []
     assert out['emails'] == 0
@@ -748,13 +761,13 @@ def test_sweep_uncertain_after_grace_emails_stuck(monkeypatch):
     monkeypatch.setenv('CURSOR_API_KEY', 'test-key')
     monkeypatch.setattr(pager, 'start_agent', lambda *a, **k: None)
     monkeypatch.setattr(
-        pager, '_notify_stuck', lambda d: emails.append(d) or True)
-    pager.note_failclosed(
+        pager, '_notify_stuck', lambda d: emails.append(d) or pager.acknowledge_alert(d) or True)
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
-        'Source bind uniqueness raised', now=_at(8))
-    pager.note_failclosed(
+        'Source bind uniqueness raised', now=_at(8)))
+    _ack(pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for ben@example.com',
-        'Source bind uniqueness raised', now=_at(8, 1))
+        'Source bind uniqueness raised', now=_at(8, 1)))
     out = pager.sweep_active_incidents(now=_at(8, 5))
     assert out['emails'] == 1
     assert emails[0]['copy'] == 'stuck'
@@ -799,7 +812,7 @@ def test_confirmed_missing_lets_other_category_start(monkeypatch):
         }
 
     monkeypatch.setattr(pager, 'start_agent', fake_start)
-    monkeypatch.setattr(pager, '_notify_stuck', lambda d: True)
+    monkeypatch.setattr(pager, '_notify_stuck', lambda d: pager.acknowledge_alert(d) or True)
     pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised', now=_at(8))
@@ -870,7 +883,7 @@ def test_failed_cancel_still_blocks_other_category(monkeypatch):
             'run_status': 'RUNNING',
         })
     monkeypatch.setattr(pager, 'cancel_run', lambda *a, **k: False)
-    monkeypatch.setattr(pager, '_notify_stuck', lambda d: True)
+    monkeypatch.setattr(pager, '_notify_stuck', lambda d: pager.acknowledge_alert(d) or True)
     pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised', now=_at(8))
@@ -913,7 +926,7 @@ def test_late_night_helper_is_watched_after_midnight(monkeypatch):
     monkeypatch.setattr(
         pager, 'cancel_run',
         lambda *a, **k: cancelled.append(a) or True)
-    monkeypatch.setattr(pager, '_notify_stuck', lambda d: True)
+    monkeypatch.setattr(pager, '_notify_stuck', lambda d: pager.acknowledge_alert(d) or True)
     pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised', now=_et(12, 23, 50))
@@ -965,7 +978,7 @@ def test_kill_switch_off_still_cancels_a_running_helper(monkeypatch):
     monkeypatch.setattr(
         pager, 'cancel_run',
         lambda *a, **k: cancelled.append(a) or True)
-    monkeypatch.setattr(pager, '_notify_stuck', lambda d: True)
+    monkeypatch.setattr(pager, '_notify_stuck', lambda d: pager.acknowledge_alert(d) or True)
     pager.note_failclosed(
         'DailyNest: 2.0 digest failed closed for amy@example.com',
         'Source bind uniqueness raised', now=_at(8))
@@ -985,4 +998,3 @@ def test_kill_switch_off_still_cancels_a_running_helper(monkeypatch):
         'Writer returned empty JSON', now=_at(8, 22))
     assert started == [1]
     assert blocked['paged'] is False
-

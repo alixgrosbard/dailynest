@@ -5,6 +5,7 @@ her type her email again.
 """
 import os
 import sys
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -71,9 +72,10 @@ def test_scheduler_list_unsubscribe_is_signed():
          patch('drip_scheduler._get_user_stats', return_value={
              'emails_processed': 40, 'events_found': 5,
              'action_items': 3, 'digests_sent': 3,
-         }), \
+        }), \
          patch('email_service.send_email', fake_send):
-        ok = send_drip(uid, 7, db=_DB())
+        ok = send_drip(uid, 7, db=_DB(),
+                       now_utc=datetime(2026, 9, 18, 14, 0, tzinfo=timezone.utc))
     assert ok is True
     want = signed_unsubscribe_url(uid)
     headers = captured.get('extra_headers') or {}

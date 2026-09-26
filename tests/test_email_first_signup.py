@@ -125,8 +125,22 @@ class TestStartCollisionCases:
         user = Database().get_user_by_email('new@example.com')
         assert user is not None
         assert auth.user_is_claimed(user) is False
-        # No mail on this branch: the link goes out after she picks a time.
-        assert no_mail == []
+        # The parent-facing connect link still waits until she picks a time,
+        # but the founder learns about the signup as soon as the row exists.
+        import web_server
+        assert len(no_mail) == 1
+        assert no_mail[0]['to'] == web_server.ADMIN_ALERT_EMAIL
+        assert no_mail[0]['subject'] == 'New signup: new'
+
+    def test_case_c_repeat_does_not_repeat_the_founder_alert(self, client,
+                                                             no_mail):
+        _start(client, 'once@example.com')
+        assert [m['subject'] for m in no_mail] == ['New signup: once']
+
+        # Same browser resumes the one existing row. This is not another
+        # signup and must not produce another founder email.
+        _start(client, 'once@example.com')
+        assert [m['subject'] for m in no_mail] == ['New signup: once']
 
     def test_case_a_claimed_account_creates_nothing_and_mails_a_link(
             self, client, no_mail):

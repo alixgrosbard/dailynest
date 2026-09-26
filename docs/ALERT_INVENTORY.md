@@ -27,6 +27,7 @@ condition, dedup behavior.
 | `[DailyNest] N briefing(s) waiting for review` | `send_hold_review.notify_roster` | Unannounced `manual_review_hold` rows inside the review window (1.0 only; silent when `AI_REVIEW_REPLACES_HOLD` is on) | Per-hold `reminder_sent_at` claim |
 | timeout_unreviewed_subject(n) | `send_hold_review.notify_timeout_unreviewed` | A review hold times out and sends unreviewed | Fires once per releaser pass for that batch |
 | `[DailyNest Alert] send-hold N is empty` | `web_server._alert_founder_empty_hold` | A held digest has no recipients/HTML at release time | None (rare edge; status flips to `release_failed_empty` so a retry sweep won't re-trigger the same row) |
+| `[DailyNest Alert] held digest N has an unresolved delivery` | `web_server._note_stuck_hold` → `_alert_held_delivery_failure` | A parked letter is more than `STUCK_HOLD_ALERT_MINUTES` (15) past its release time and still will not release. Added 2026-09-22 after hold 1429 retried once a minute for three hours with nobody told | The `letter_outage_pager` decides: first household emails, a second household on the same class the same day starts a Cursor agent and goes quiet. Deduped per household per category per Eastern day |
 
 ## Missed/failed digest watchdog (missed_digest_watchdog.py, web_server.py, database.py/database_pg.py)
 
@@ -59,7 +60,6 @@ condition, dedup behavior.
 | `[DailyNest] N regression check(s) failing` | `web_server.py` regression-checks route | Daily cron | No dedup — chronic failures alert once/day by design |
 | Digest 2.0 scoreboard | `oneshot_qa.send_oneshot_qa_report` | Daily 12:15 UTC | Gated on `ONESHOT_QA_REPORT_ENABLED` |
 | Parked-letter review drawer | `parked_letter_review.send_report` | Twice daily, 09:30/21:30 UTC | Gated on `PARKED_LETTER_REVIEW_ENABLED` |
-| Weekly number report | `weekly_number.build_report_email` | Monday, cron-triggered | Gated on `WEEKLY_NUMBER_SEND_ENABLED` |
 | Coverage sweep report | `coverage_sweep.send_coverage_sweep` | On demand / daily tick | Gated on `COVERAGE_SWEEP_ENABLED` |
 | Blog/content pipeline notices | `notifications.py` (draft ready, publish reminder, this-week's-post, post-live) | Various cron | Per-event, own flags |
 

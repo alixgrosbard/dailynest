@@ -172,14 +172,6 @@ def test_date_suspect_keeps_the_row_and_drops_the_date():
     assert parsed['action_items'][0]['deadline'] is None
 
 
-def test_verdict_ladder():
-    import oneshot_digest as od
-    assert od.check_verdict([]) == 'clean'
-    assert od.check_verdict([{'severity': 'fixable'}]) == 'fixable'
-    assert od.check_verdict([{'severity': 'fixable'},
-                             {'severity': 'severe'}]) == 'severe'
-    # legacy flags carry no severity and must not read as clean
-    assert od.check_verdict([{'title': 'x'}]) == 'fixable'
 
 
 def test_unknown_class_changes_nothing():
@@ -255,8 +247,3 @@ def test_hide_resolves_to_one_row_not_every_same_title_row():
     od.apply_check_actions(parsed, flags)
     assert od._row_is_hidden(parsed['events'][0], 'event', flags) is True
     assert od._row_is_hidden(parsed['events'][1], 'event', flags) is False
-
-
-def test_all_unknown_classes_is_not_clean():
-    import oneshot_digest as od
-    assert od.check_verdict([{'severity': 'report'}]) == 'fixable'

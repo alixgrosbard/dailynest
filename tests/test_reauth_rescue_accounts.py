@@ -12,6 +12,7 @@ still eligible the day the list widens.
 """
 import os
 import sys
+from datetime import datetime, timezone
 
 import pytest
 
@@ -44,6 +45,7 @@ class _FakeDB:
 
 ON = {'id': 'u-on', 'email': 'timjasoncc@gmail.com', 'display_name': 'Tim'}
 OFF = {'id': 'u-off', 'email': 'someone.else@gmail.com', 'display_name': 'Sam'}
+CUSTOMER_WINDOW_UTC = datetime(2026, 9, 18, 15, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture
@@ -74,7 +76,7 @@ def test_sweep_sends_only_to_listed_accounts(env, monkeypatch):
     import drip_scheduler
     monkeypatch.setenv('REAUTH_RESCUE_ACCOUNTS', 'timjasoncc@gmail.com')
     db = _FakeDB([OFF, ON])
-    drip_scheduler.process_reauth_rescue(db)
+    drip_scheduler.process_reauth_rescue(db, now_utc=CUSTOMER_WINDOW_UTC)
     assert env == ['timjasoncc@gmail.com']
     assert db.stamped == ['u-on']          # the skipped one stays eligible
 
@@ -82,7 +84,7 @@ def test_sweep_sends_only_to_listed_accounts(env, monkeypatch):
 def test_sweep_unset_list_is_the_old_fleet_behaviour(env):
     import drip_scheduler
     db = _FakeDB([OFF, ON])
-    drip_scheduler.process_reauth_rescue(db)
+    drip_scheduler.process_reauth_rescue(db, now_utc=CUSTOMER_WINDOW_UTC)
     assert sorted(env) == sorted([OFF['email'], ON['email']])
     assert sorted(db.stamped) == ['u-off', 'u-on']
 
@@ -91,9 +93,9 @@ def test_in_pipeline_path_honours_the_list(env, monkeypatch):
     import main
     monkeypatch.setenv('REAUTH_RESCUE_ACCOUNTS', 'timjasoncc@gmail.com')
     db = _FakeDB([OFF, ON])
-    main._maybe_send_reauth_email(db, 'u-off')
+    main._maybe_send_reauth_email(db, 'u-off', now=CUSTOMER_WINDOW_UTC)
     assert env == [] and db.stamped == []
-    main._maybe_send_reauth_email(db, 'u-on')
+    main._maybe_send_reauth_email(db, 'u-on', now=CUSTOMER_WINDOW_UTC)
     assert env == ['timjasoncc@gmail.com'] and db.stamped == ['u-on']
 
 

@@ -355,6 +355,10 @@ PRESETS = {
         'generic': True,
         'domains': ('mpls.k12.mn.us', 'mpschools.org'),
         'timezone': 'America/Chicago',
+        'source_url': (
+            'https://resources.finalsite.net/images/v1773169079/'
+            'mplsk12mnus/ge5clwh0shgydwvthwbs/'
+            'SYCalendar-English-2026-27.pdf'),
         'place_words': ('minneapolis', 'mpls', 'minneapolis public'),
         'schools': ('keewaydin',),
         'dates': MPS_2026_27,
@@ -370,6 +374,9 @@ PRESETS = {
         'families': ('krissi85de@gmail.com',),
         'domains': ('cobbk12.org',),
         'timezone': 'America/New_York',
+        'source_url': (
+            'https://media.cobbk12.org/media/WWWCobb/medialib/'
+            '2026-27-year-at-a-glance.59da33112275.pdf'),
         'place_words': ('cobb', 'cobbk12', 'kennesaw', 'harrison high'),
         'dates': COBB_HARRISON_HIGH_2026_27,
     },
@@ -378,6 +385,9 @@ PRESETS = {
         'school_name': 'Lost Mountain Middle School',
         'domains': ('cobbk12.org',),
         'timezone': 'America/New_York',
+        'source_url': (
+            'https://media.cobbk12.org/media/WWWCobb/medialib/'
+            '2026-27-year-at-a-glance.59da33112275.pdf'),
         'dates': COBB_LOST_MOUNTAIN_MIDDLE_2026_27,
     },
 
@@ -386,6 +396,7 @@ PRESETS = {
         'school_name': 'Ethical Culture Fieldston School',
         'domains': ('ecfs.org',),
         'timezone': 'America/New_York',
+        'source_url': 'https://www.ecfs.org/ecfs-short-calendar/',
         'dates': ECFS_SHORT_CALENDAR_2026_27,
     },
     'avenues-ny-2026-27': {
@@ -404,6 +415,9 @@ PRESETS = {
         'families': ('norafmurphy@gmail.com',),
         'domains': ('hopkinsschools.org',),
         'timezone': 'America/Chicago',
+        'source_url': (
+            'https://www.hopkinsschools.org/fs/resource-manager/view/'
+            'b207b195-c695-41e7-869b-0cd2d6158af3'),
         'place_words': ('hopkins', 'hopkinsschools', 'minnetonka'),
         'dates': HOPKINS_EISENHOWER_2026_27,
     },
@@ -412,6 +426,10 @@ PRESETS = {
         'school_name': 'Waverly Park',
         'domains': ('fwisd.org',),
         'timezone': 'America/Chicago',
+        'source_url': (
+            'https://resources.finalsite.net/images/v1789593116/fwisdorg/'
+            'jucfh8l7efkl4n1nio8g/'
+            'Calendar-2026-2027_Traditional-English.pdf'),
         'place_words': ('fwisd', 'fort worth', 'fortworth'),
         'dates': FWISD_WAVERLY_PARK_2026_27,
     },
@@ -510,7 +528,7 @@ SCHOOL_DOMAINS = {
     'riverdale-country-school': 'riverdale.edu',
     'horace-mann-school': 'horacemann.org',
     'saint-ann-s-school': 'saintannsny.org',
-    'the-brownstone-school': 'thebrownstoneschool.org',
+    'the-brownstone-school': 'brownstoneschool.org',
     'keewaydin-elementary': 'mpls.k12.mn.us',
     'keewaydin': 'mpls.k12.mn.us',
     'minneapolis-public-schools': 'mpls.k12.mn.us',
@@ -919,6 +937,59 @@ def preset_for_calendar_row(cal):
         if _preset_key(preset) in keys:
             return preset
     return None
+
+
+def valid_published_source_url(value):
+    """Return a safe public HTTP(S) source URL, never a browser capability."""
+    raw = str(value or '').strip()
+    if (not raw or any(char in raw for char in '\\"\'<>')
+            or any(ord(char) < 33 or char.isspace() for char in raw)):
+        return ''
+    try:
+        parsed = urlparse(raw)
+        parsed.port
+    except (TypeError, ValueError):
+        return ''
+    if (parsed.scheme.lower() not in ('http', 'https') or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or not _url_is_fetchable(raw)):
+        return ''
+    try:
+        import ipaddress
+        address = ipaddress.ip_address(parsed.hostname)
+    except ValueError:
+        address = None
+    if address is not None and not address.is_global:
+        return ''
+    return raw
+
+
+def published_source_url(cal, event_row):
+    """The source bound to this stored calendar and exact published row."""
+    if not isinstance(cal, dict) or not isinstance(event_row, dict):
+        return ''
+    # source_url is a verified display/provenance link.  It must win over
+    # the refresh feed because a public PDF or page is not necessarily an
+    # ingestible feed.  Refresh continues to read feed_url only.
+    for candidate in (cal.get('source_url'), cal.get('feed_url'), cal.get('source')):
+        safe = valid_published_source_url(candidate)
+        if safe:
+            return safe
+    preset = preset_for_calendar_row(cal)
+    if not preset:
+        return ''
+    source_url = valid_published_source_url(preset.get('source_url'))
+    if not source_url:
+        return ''
+    date = str(event_row.get('date') or '')[:10]
+    title = str(event_row.get('title') or '').strip()
+    for published in preset.get('dates') or ():
+        if (str(published.get('date') or '')[:10] == date
+                and str(published.get('end_date') or published.get('date') or '')[:10]
+                    == str(event_row.get('end_date') or event_row.get('date') or '')[:10]
+                and _structure_titles_match(title, published.get('title'))):
+            return source_url
+    return ''
 
 
 def _row_allowed(cal, typed_name, user_ctx):
@@ -1902,6 +1973,35 @@ def _structure_titles_match(existing_title, new_title):
     return False
 
 
+_PUBLISHED_CLOSURE_RE = re.compile(
+    r'\b(?:no\s+school|school\s+closed|school\s+closure|closed\s+for)\b',
+    re.IGNORECASE,
+)
+
+
+def _published_closure_titles_match(existing_title, new_title, school_name=''):
+    """Strict title equivalence used only for published-source proof."""
+    existing = str(existing_title or '').strip()
+    new = str(new_title or '').strip()
+    if (not existing or not new
+            or not _PUBLISHED_CLOSURE_RE.search(existing)
+            or not _PUBLISHED_CLOSURE_RE.search(new)):
+        return False
+
+    def identity_tokens(value):
+        value = _PUBLISHED_CLOSURE_RE.sub(' ', value.lower())
+        known = str(school_name or '').strip().lower()
+        if known:
+            value = re.sub(r'\b' + re.escape(known) + r'\b', ' ', value)
+        return set(re.findall(r'[a-z0-9]+', value)) - {
+            'the', 'and', 'for', 'day', 'of', 'school', 'closed', 'closure',
+        }
+
+    left = identity_tokens(existing)
+    right = identity_tokens(new)
+    return bool(left) and left == right
+
+
 def _is_adult_service_not_school_day(title):
     """Synagogue service / tickets / yizkor — not a published school day."""
     t = title or ''
@@ -1968,8 +2068,24 @@ def _audience_covers_eligible(audience, eligible_names):
     return False
 
 
+def _calendar_comparison_school_key(calendar_key, school_name=None):
+    """Resolve a stored key using only its exact canonical or legacy name."""
+    key = school_key(calendar_key)
+    if school_name:
+        canonical = school_key(school_name)
+        legacy = school_key(school_name, fold=False)
+        if key == canonical or school_key(calendar_key, fold=False) == legacy:
+            # Parenthesized school numbers can disappear during name folding.
+            # Keep them in comparisons so PS 267 and PS 268 stay distinct.
+            if set(re.findall(r'\d+', legacy)) - set(re.findall(r'\d+', canonical)):
+                return legacy
+            return canonical
+    return key
+
+
 def _row_names_this_school(ev, calendar_key, published_title=None,
-                           eligible_names=None, family_names=None):
+                           eligible_names=None, family_names=None,
+                           calendar_name=None):
     """True when this row is about the published calendar's school.
 
     A dance-studio closure on the same holiday is not the school's day
@@ -1978,17 +2094,24 @@ def _row_names_this_school(ev, calendar_key, published_title=None,
     """
     if not calendar_key:
         return True
-    want = school_key(calendar_key) or str(calendar_key).strip()
+    location = (ev.get('location') or '').strip()
+    want = _calendar_comparison_school_key(calendar_key, location) or str(calendar_key).strip()
     if not want:
         return True
     existing_key = (ev.get('_school_calendar_key')
                     or ev.get('school_calendar_key') or '')
     if existing_key:
-        return existing_key == calendar_key or school_key(existing_key) == want
-    location = (ev.get('location') or '').strip()
+        return _calendar_comparison_school_key(existing_key, location) == want
     if location:
-        loc_key = school_key(location)
-        return loc_key == want or loc_key == calendar_key
+        if calendar_name:
+            # A stored short key need not be a slug of its official name.
+            # The calendar record supplies that name; require an exact
+            # explicit alias match, never a shared first word or tail fold.
+            from school_aliases import normalize_school_name
+            exact = lambda value: ' '.join(normalize_school_name(value).casefold().split())
+            if exact(location) == exact(calendar_name):
+                return True
+        return _calendar_comparison_school_key(location, location) == want
     title = ev.get('title') or ''
     prefix = title.split(':', 1)[0].strip() if ':' in title else ''
     if prefix and (school_key(prefix) == want
@@ -2023,7 +2146,8 @@ def _row_names_this_school(ev, calendar_key, published_title=None,
 
 
 def _existing_covers_published_day(events, date_iso, title, calendar_key=None,
-                                  eligible_names=None, family_names=None):
+                                  eligible_names=None, family_names=None,
+                                  calendar_name=None):
     """Return the matching brief row, or None.
 
     An adult congregation service on the same date is not a match even
@@ -2039,17 +2163,10 @@ def _existing_covers_published_day(events, date_iso, title, calendar_key=None,
         if (ev.get('date') or '')[:10] != want:
             continue
         if calendar_key is not None:
-            existing_key = (ev.get('_school_calendar_key')
-                            or ev.get('school_calendar_key'))
-            if existing_key and existing_key != calendar_key:
-                continue
-            if (not existing_key and ev.get('_school_calendar') and ev.get('location')
-                    and school_key(ev['location']) != calendar_key):
-                continue
             if not _row_names_this_school(
                     ev, calendar_key, published_title=title,
                     eligible_names=eligible_names,
-                    family_names=family_names):
+                    family_names=family_names, calendar_name=calendar_name):
                 continue
             audience = (ev.get('child') or ev.get('child_name') or '').strip()
             eligible = set(eligible_names or [])
@@ -2082,6 +2199,95 @@ def _existing_covers_published_day(events, date_iso, title, calendar_key=None,
         if (ev.get('title') or '').strip().lower() == want_title:
             return ev
     return candidates[0]
+
+
+def _published_date_span(row):
+    """Inclusive explicit calendar dates, or None for an unreadable span."""
+    try:
+        start = date_cls.fromisoformat(str(row.get('date') or '')[:10])
+        end = date_cls.fromisoformat(str(row.get('end_date') or row.get('date') or '')[:10])
+    except (ValueError, TypeError):
+        return None
+    return (start, end) if start <= end and (end - start).days <= 366 else None
+
+
+def _published_span_covering_rows(events, calendar_row):
+    """Rows proving EVERY date of a published closure span, or no match.
+
+    Keep partial coverage separate: a Monday row does not replace a
+    Monday-Tuesday closure. Occasion and audience must agree exactly;
+    school identity requires the key or the calendar's explicit name.
+    """
+    from row_hygiene import row_clock, status_conflict, is_curated
+
+    span = _published_date_span(calendar_row)
+    if not span or span[0] == span[1] or is_curated(calendar_row):
+        return []
+    if (calendar_row.get('_school_calendar_kind') or calendar_row.get('kind')
+            or classify(calendar_row.get('title'))) != 'no_school':
+        return []
+    if str(calendar_row.get('description') or '').strip().casefold() not in ('', 'published school calendar'):
+        return []
+    key = (calendar_row.get('_school_calendar_key') or calendar_row.get('school_calendar_key')
+           or calendar_row.get('school_key'))
+    name = calendar_row.get('school_name') or calendar_row.get('location')
+    if not key or not name:
+        return []
+
+    def audience(row):
+        raw = str(row.get('child') or row.get('child_name') or '').strip().casefold()
+        return 'family' if raw in _GENERIC_COVER_AUDIENCE else raw
+
+    def occasion(row):
+        title = str(row.get('title') or '').casefold()
+        prefix, sep, rest = title.partition(':')
+        if sep and _row_names_this_school({'location': prefix}, key, calendar_name=name):
+            title = rest
+        title = re.sub(r'\b(?:no school|schools? closed|no classes|holiday|closed)\b', ' ', title)
+        return tuple(re.findall(r'[a-z0-9]+', title))
+
+    wanted = occasion(calendar_row)
+    if len(wanted) < 2:
+        return []
+    required = {span[0] + timedelta(days=offset) for offset in range((span[1] - span[0]).days + 1)}
+    covered, matches = set(), []
+    for row in events or []:
+        if row is calendar_row or not isinstance(row, dict):
+            continue
+        candidate_span = _published_date_span(row)
+        if not candidate_span or not _row_names_this_school(row, key, calendar_name=name):
+            continue
+        if audience(row) != audience(calendar_row) or occasion(row) != wanted:
+            continue
+        if (row.get('_school_calendar_kind') or classify(row.get('title'))) != 'no_school':
+            continue
+        recorded = row.get('_school_calendar_children')
+        expected = calendar_row.get('_school_calendar_children')
+        if isinstance(recorded, list) and isinstance(expected, list) and set(recorded) != set(expected):
+            continue
+        clock, other_clock = row_clock(row), row_clock(calendar_row)
+        if (clock and other_clock and clock != other_clock) or status_conflict(row.get('title'), calendar_row.get('title')):
+            continue
+        days = {day for day in required if candidate_span[0] <= day <= candidate_span[1]}
+        if days:
+            covered.update(days)
+            matches.append(row)
+    return matches if covered == required else []
+
+
+def _existing_covers_published_rows(events, row, key, school_name, eligible, family_names):
+    """One-day matching or complete, lossless coverage of a closure range."""
+    shape = dict(row, location=school_name, _school_calendar_key=key,
+                 _school_calendar_children=eligible, child=_kid_label(eligible))
+    span = _published_date_span(shape)
+    if row.get('end_date') and span is None:
+        return []
+    if span and span[0] != span[1]:
+        return _published_span_covering_rows(events, shape)
+    existing = _existing_covers_published_day(
+        events, row.get('date'), row.get('title'), calendar_key=key,
+        eligible_names=eligible, family_names=family_names, calendar_name=school_name)
+    return [existing] if existing is not None else []
 
 
 def _stamp_published_school_day(ev, kind):
@@ -2210,13 +2416,16 @@ def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
                 [c for c in children or [] if c.get('name') in kids_by_key.get(key, [])], title)
             if not eligible:
                 continue
-            existing = _existing_covers_published_day(
-                events, date, title, calendar_key=key, eligible_names=eligible,
-                family_names=[c.get('name') for c in children or [] if c.get('name')])
-            if existing is not None:
+            existing_rows = _existing_covers_published_rows(
+                events, row, key, school_name, eligible,
+                [c.get('name') for c in children or [] if c.get('name')])
+            for existing in existing_rows:
                 _stamp_published_school_day(existing, kind)
-                existing['_school_calendar_key'] = key
+                existing['_school_calendar_key'] = (
+                    existing.get('_school_calendar_key')
+                    or existing.get('school_calendar_key') or key)
                 existing['_school_calendar_children'] = eligible
+            if existing_rows:
                 continue
             ev = {
                 'title': title,
@@ -3368,8 +3577,12 @@ def _calendar_has_events(db, cal):
 
 
 def _notify_calendar_found(notify, user_email, school, result):
-    """One plain note to the founder per stored year: the school, the
-    source, and every date, so a wrong page is caught the same morning."""
+    """Send an explicit preview of a stored calendar when requested.
+
+    The scheduled discovery is a successful background operation with no
+    founder action, so its default ``notify=None`` path stays quiet. Tests,
+    previews, and manual callers can still inject ``notify`` explicitly.
+    """
     try:
         winner = result.get('winner') or {}
         cal = result.get('calendar') or {}
@@ -3399,12 +3612,11 @@ def _notify_calendar_found(notify, user_email, school, result):
             lines.append('- ... and %s more' % (total - len(dates)))
         lines.append('')
         lines.append("These dates ride the family's letters as 'See calendar' rows. "
-                     'If the page was the wrong school, set the calendar again from '
-                     '/admin/school-calendar/set-dates.')
+                     'If the page was the wrong school, review the work record.')
         subject = 'School calendar found: %s (%s dates)' % (school, total)
         sender = notify
         if sender is None:
-            from notifications import send_alert_email as sender
+            return
         sender(subject, '\n'.join(lines))
     except Exception as e:
         print('[school-calendar] found-note skipped (non-fatal): %s' % e)
@@ -3571,12 +3783,14 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
         eligible = _eligible_school_kids(kids_by_key.get(key), title)
         if not eligible:
             continue
-        existing = _existing_covers_published_day(
-            events, date, title, calendar_key=key, eligible_names=eligible,
-            family_names=[c.get('name') for c in children or [] if c.get('name')])
-        if existing is not None:
+        existing_rows = _existing_covers_published_rows(
+            events, row, key, row.get('school_name') or '', eligible,
+            [c.get('name') for c in children or [] if c.get('name')])
+        for existing in existing_rows:
             _stamp_published_school_day(existing, kind)
-            existing['_school_calendar_key'] = key
+            existing['_school_calendar_key'] = (
+                existing.get('_school_calendar_key')
+                or existing.get('school_calendar_key') or key)
             existing['_school_calendar_children'] = eligible
             if (not existing.get('gmail_id') and not existing.get('source_email_id')
                     and str(existing.get('source_subject') or '').strip().lower()
@@ -3589,6 +3803,7 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
                 existing['source'] = 'school_calendar'
                 existing['location'] = row.get('school_name') or ''
             stamped += 1
+        if existing_rows:
             continue
         school_name = (row.get('school_name') or '').strip()
         ev = {

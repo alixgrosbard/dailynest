@@ -151,6 +151,7 @@ GENERIC_MAIL_DOMAINS = frozenset({
 })
 
 _WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'’]*")
+_YEAR_RE = re.compile(r'(?:19|20)\d\d')
 _PAREN_RE = re.compile(r'\([^)]*\)|\[[^\]]*\]')
 _EMAIL_DOMAIN_RE = re.compile(r'@([A-Za-z0-9.-]+\.[A-Za-z]{2,})')
 
@@ -221,6 +222,48 @@ FACT_NOUNS = frozenset({
 # matters there would be the camp, not the form.
 SWAP_VETO_NOUNS = frozenset(
     (FACT_NOUNS | ACTIVITY_NOUNS) - {'form', 'forms', 'slip'})
+_PAYMENT_UNSETTLED_RE = re.compile(
+    r"\b(?:not|no|never|unpaid|pending|overdue|failed|failure|refund(?:ed|s)?|"
+    r"disput(?:e|ed)|declin(?:e|ed)|outstanding|awaiting|unconfirmed|remaining|"
+    r"partial(?:ly)?|unsettled|reversed|reversal|owed|owing)\b|\b[a-z]+n['’]t\b",
+    re.IGNORECASE)
+_PAYMENT_NUMBER_RE = re.compile(
+    r'\d+(?:[.,]\d+)*|[$€£]|\b(?:zero|one|two|three|four|five|six|seven|eight|'
+    r'nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|'
+    r'eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|'
+    r'hundred|thousand|million|dollars?|pounds?|euros?|usd|gbp|eur)\b', re.I)
+# Two rows minutes apart on one day, one title inside the other, are one
+# fact (Jen Himmel 2026-09-20: "All School Shabbat" at 8:25 under
+# "All School Shabbat and Friday Classroom Drop-Off" at 8:15 -- the
+# drop-off window and the service, from two emails). Wider than this and
+# a morning and an afternoon session stay two rows.
+NEAR_CLOCK_MINUTES = 30
+
+# A weekday on a row that already carries that day's date is the date said
+# twice ("Danceworks: Tuesday Ballet/Tap" next to "Danceworks: Ballet/Tap
+# class", Erica Cohn 2026-09-20). Only ever dropped when BOTH rows are on
+# the SAME day, so two weekdays can never be collapsed into one.
+WEEKDAY_WORDS = frozenset({
+    'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday',
+    'sunday', 'mon', 'tue', 'tues', 'wed', 'weds', 'thu', 'thur', 'thurs',
+    'fri', 'sat', 'sun',
+})
+
+# Words that say a thing is STARTING, or name the container it happens in.
+# A swap made only of these is two wordings of one fact ("Fourth
+# Universalist: RE classes begin" / "Fourth Universalist: first Sunday of
+# Religious Education", Karyn Marciniak 2026-09-20). A swap carrying any
+# word outside this set keeps the higher substitution bar and the fact-noun
+# veto, so "Ballet class" and "Ballet recital" stay two rows.
+# "meeting" is deliberately NOT here: it is a fact noun on purpose (an
+# "OT call" and an "OT meeting" are two things), and "open" is left out
+# because an Open House is a real event, not a word about starting.
+WORDING_WORDS = frozenset({
+    'first', 'begin', 'begins', 'beginning', 'begun', 'start', 'starts',
+    'starting', 'opening', 'opens', 'kickoff', 'class', 'classes',
+    'session', 'sessions',
+})
+
 CROSS_KIND_OVERLAP = 0.8           # an event folding into its own to-do
 UNDATED_MIN_TOKENS = 3
 CROSS_KIND_MIN_TOKENS = 3
@@ -469,9 +512,13 @@ def _has_proper_noun(words: Sequence[str]) -> bool:
 
 def _stem(tok: str) -> str:
     for suf in ('ations', 'ation', 'ings', 'ing', 'ies', 'ers', 'er', 'es',
-                'ed', 's'):
+                'ed'):
         if len(tok) - len(suf) >= 4 and tok.endswith(suf):
             return tok[:-len(suf)]
+    # A plain plural is the same word. "class" keeps its double s (it is
+    # not a plural), and a three-letter word like "bus" keeps its own.
+    if tok.endswith('s') and not tok.endswith('ss') and len(tok) - 1 >= 3:
+        return tok[:-1]
     return tok
 
 
@@ -495,6 +542,11 @@ def significant_tokens(title: str, kid_names: Iterable[str] = (),
     for w in _WORD_RE.findall(t.lower()):
         w = w.split("'")[0].split('’')[0]
         if len(w) < 2 or w in drop:
+            continue
+        # A bare year is presentation ("ECFS Homecoming 2026" next to
+        # "ECFS Homecoming", Meg Vlasto 2026-09-20): the date column
+        # already says which year. A row number or grade keeps its digits.
+        if _YEAR_RE.fullmatch(w):
             continue
         out.add(_stem(w))
     return frozenset(out)
@@ -570,12 +622,32 @@ def org_prefix(title: str) -> str:
     return m.group(1).strip().lower()
 
 
-def strip_org_prefix(title: str) -> str:
-    """The title without its "Org: " prefix; unchanged when it has none."""
+def _school_prefix(prefix: str, org_names: Iterable[str] = ()) -> Tuple[str, str]:
+    """Resolve an exact school alias, keeping any grade/campus/activity suffix.
+
+    Use the same explicit alias registry as school calendars, without their
+    generic school-tail folding: similar institution names are not proof.
+    Longest match wins so a short alias cannot eat part of the official name.
+    """
+    from school_aliases import is_known_alias, normalize_school_name
+
+    words = (prefix or '').strip().split()
+    registered = {' '.join(str(n or '').lower().split()) for n in org_names or ()}
+    for end in range(len(words), 0, -1):
+        name = ' '.join(words[:end])
+        if is_known_alias(name) or name.lower() in registered:
+            return normalize_school_name(name).casefold(), ' '.join(words[end:])
+    return '', ''
+
+
+def strip_org_prefix(title: str, org_names: Iterable[str] = ()) -> str:
+    """Remove the organization, retaining a known school's scope qualifiers."""
     m = _ORG_PREFIX_RE.match(title or '')
     if not m:
         return title or ''
-    return (title or '')[m.end(1):].lstrip(' :').strip()
+    _, qualifier = _school_prefix(org_prefix(title), org_names)
+    body = (title or '')[m.end(1):].lstrip(' :').strip()
+    return ' '.join(part for part in (qualifier, body) if part)
 
 
 def _prefix_words(prefix: str) -> List[str]:
@@ -583,7 +655,8 @@ def _prefix_words(prefix: str) -> List[str]:
             for w in _WORD_RE.findall((prefix or '').lower())]
 
 
-def org_prefixes_conflict(title_a: str, title_b: str) -> bool:
+def org_prefixes_conflict(title_a: str, title_b: str,
+                          org_names: Iterable[str] = ()) -> bool:
     """True when BOTH titles name an organisation before the colon and
     those organisations are different ones. "LMMS Band" vs "Harrison HS
     Band" conflict; "Harrison HS Band" vs "Harrison High School Band" do
@@ -593,6 +666,10 @@ def org_prefixes_conflict(title_a: str, title_b: str) -> bool:
     pa, pb = org_prefix(title_a), org_prefix(title_b)
     if not pa or not pb or pa == pb:
         return False
+    school_a, _ = _school_prefix(pa, org_names)
+    school_b, _ = _school_prefix(pb, org_names)
+    if school_a and school_b:
+        return school_a != school_b
     wa, wb = _prefix_words(pa), _prefix_words(pb)
     if not wa or not wb:
         return False
@@ -600,9 +677,10 @@ def org_prefixes_conflict(title_a: str, title_b: str) -> bool:
         return False
     ia = ''.join(w[0] for w in wa)
     ib = ''.join(w[0] for w in wb)
-    if len(wb) == 1 and wb[0] == ia:
-        return False
-    if len(wa) == 1 and wa[0] == ib:
+    if wb[0] == ia or wa[0] == ib:
+        # "Champions Martial Arts" and "CMA Upper West Side" (Karyn
+        # Marciniak 2026-09-20): one side leads with the other's initials
+        # and the rest names a branch, not a different organisation.
         return False
     return True
 
@@ -644,6 +722,114 @@ def leading_verb(title: str) -> str:
     return words[0].split("'")[0] if words else ''
 
 
+_WORDING_STEMS = frozenset(
+    {w for w in WORDING_WORDS} | {_stem(w) for w in WORDING_WORDS})
+_WEEKDAY_STEMS = frozenset(
+    {w for w in WEEKDAY_WORDS} | {_stem(w) for w in WEEKDAY_WORDS})
+_UPPER_ACRONYM_RE = re.compile(r'\b([A-Z]{2,5})\b')
+_CAP_WORD_RE = re.compile(r"\b([A-Z][A-Za-z'’]+)\b")
+
+
+def acronym_expansions(acronym_title: str, spelled_title: str) -> dict:
+    """{acronym -> the words it stands for}, read off the two titles.
+
+    "Register your student for 2026-2027 RE" and "Register for 2026-2027
+    Religious Education" are one fact said twice (Karyn Marciniak
+    2026-09-20), and so are "RSM Upper West Side" and "UWS Evaluation".
+    An initialism is only recognised when it is UPPERCASE in its own title
+    and the other title spells it out in consecutive Capitalised words, so
+    a lowercase coincidence can never stand in for a real word.
+    """
+    out = {}
+    acronyms = {m.group(1) for m in _UPPER_ACRONYM_RE.finditer(acronym_title or '')}
+    if not acronyms:
+        return out
+    caps = _CAP_WORD_RE.findall(spelled_title or '')
+    if len(caps) < 2:
+        return out
+    for acronym in acronyms:
+        letters = acronym.lower()
+        for start in range(len(caps)):
+            end = start + len(letters)
+            if end > len(caps):
+                break
+            window = caps[start:end]
+            if ''.join(w[0].lower() for w in window) == letters:
+                out[letters] = tuple(w.lower() for w in window)
+                break
+    return out
+
+
+def _expand_acronyms(tokens: frozenset, expansions: dict,
+                     kid_names=(), org_names=()) -> frozenset:
+    """Replace a recognised initialism with the words it stands for."""
+    if not expansions:
+        return tokens
+    out = set(tokens)
+    for acronym, words in expansions.items():
+        stem = _stem(acronym)
+        if acronym not in out and stem not in out:
+            continue
+        out.discard(acronym)
+        out.discard(stem)
+        out |= significant_tokens(' '.join(words), kid_names, org_names)
+    return frozenset(out)
+
+
+def _clock_minutes(clock: str):
+    m = re.match(r'^(\d{1,2}):(\d{2})$', clock or '')
+    if not m:
+        return None
+    return int(m.group(1)) * 60 + int(m.group(2))
+
+
+def clocks_are_minutes_apart(ca: str, cb: str,
+                             window: int = NEAR_CLOCK_MINUTES) -> bool:
+    """True when two clock times sit inside the same short window."""
+    ma, mb = _clock_minutes(ca), _clock_minutes(cb)
+    if ma is None or mb is None:
+        return False
+    return abs(ma - mb) <= window
+
+
+def _framing_verbs(ra, rb, kind: str) -> frozenset:
+    """The imperative each to-do opens with. "Meet the bus" and "Be at the
+    bus stop" are the same errand; the opening verb is how the writer said
+    it, not a second fact (Jen Himmel 2026-09-20). Same rule the source-link
+    gate already applies to an imperative verb."""
+    out = set()
+    for row in (ra, rb):
+        verb = leading_verb(row_title(row, kind))
+        if verb:
+            out.add(verb)
+            out.add(_stem(verb))
+    return frozenset(out)
+
+
+def _distinctive_undated_twin(ra, rb, kind: str, ta: frozenset,
+                              tb: frozenset) -> bool:
+    """One side has no date and its words are wholly inside the other's.
+
+    "Blake's 5th Birthday" next to "Blake's 5th Birthday at Snapology" on
+    October 4 (Erica Cohn 2026-09-20) is the party written twice, once
+    without its place. A pure subset only -- no swapped word -- of at
+    least three words, one of which is a name or a number, so a short
+    generic to-do can never be eaten by a longer one.
+    """
+    small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    if len(small) < UNDATED_MIN_TOKENS or not (small < large):
+        return False
+    titles = (row_title(ra, kind), row_title(rb, kind))
+    distinctive = set()
+    for title in titles:
+        for word in _CAP_WORD_RE.findall(title or ''):
+            distinctive.add(_stem(word.lower()))
+    for token in small:
+        if token in distinctive or any(ch.isdigit() for ch in token):
+            return True
+    return False
+
+
 def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
                    org_names: Iterable[str] = (),
                    threshold: float = DUPLICATE_OVERLAP) -> bool:
@@ -677,37 +863,130 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
     if da and db_ and da != db_:
         return False
     ca, cb = row_clock(ra), row_clock(rb)
+    near_clock = False
     if ca and cb and ca != cb:
         # Two clock times on one day are two occurrences (a 9am and a
         # 5pm mini-camp), the same rule the one-brain exact fold keeps.
-        return False
+        # Minutes apart is different: the drop-off window and the service
+        # it opens are one fact from two emails (Jen Himmel 2026-09-20,
+        # 8:15 and 8:25). Such a pair still has to prove itself on its
+        # words below -- one title wholly inside the other, both naming
+        # the organisation -- or it stays two rows.
+        if not (da and db_ and da == db_ and clocks_are_minutes_apart(ca, cb)):
+            return False
+        near_clock = True
     # One fact is one row, whatever said it (founder 2026-09-02): the
     # same words on the same DAY are one row even from two senders (an
     # invitation next to its reminder, a school next to the district).
-    if da and db_ and da == db_:
+    if da and db_ and da == db_ and not near_clock:
         k1 = same_fact_title(ta_raw)
         if k1 and k1 == same_fact_title(tb_raw):
             return True
     if status_conflict(ta_raw, tb_raw):
         return False
-    if org_prefixes_conflict(ta_raw, tb_raw):
-        return False
     orgs = list(org_names or ())
+    prefix_a, prefix_b = org_prefix(ta_raw), org_prefix(tb_raw)
+    if org_prefixes_conflict(ta_raw, tb_raw, orgs):
+        return False
+    school_a, scope_a = _school_prefix(org_prefix(ta_raw), orgs)
+    school_b, scope_b = _school_prefix(org_prefix(tb_raw), orgs)
+    same_school = bool(school_a and school_a == school_b)
     # When BOTH titles name the organisation before the colon and it is
     # the same one ("St. Paul's Day School:" / "SPDS:"), the prefix is
     # presentation and the words after it are the fact. With a prefix on
     # one side only, every word counts.
     if org_prefix(ta_raw) and org_prefix(tb_raw):
-        ta_raw, tb_raw = strip_org_prefix(ta_raw), strip_org_prefix(tb_raw)
+        ta_raw, tb_raw = strip_org_prefix(ta_raw, orgs), strip_org_prefix(tb_raw, orgs)
+    if same_school:
+        from grade_utils import title_explicit_grade
+
+        # Scope before the colon is still a fact. "ECFS Pre-K:" must
+        # find Pre-K on the other side, even if it moved into the body.
+        words_a, words_b = set(_prefix_words(ta_raw)), set(_prefix_words(tb_raw))
+        if ((set(_prefix_words(scope_a)) - STOPWORDS) - words_b
+                or (set(_prefix_words(scope_b)) - STOPWORDS) - words_a):
+            return False
+        numbers_a = {w for w in words_a if any(ch.isdigit() for ch in w)}
+        numbers_b = {w for w in words_b if any(ch.isdigit() for ch in w)}
+        if numbers_a and numbers_b and numbers_a != numbers_b:
+            return False
+        grade_a, grade_b = title_explicit_grade(ta_raw), title_explicit_grade(tb_raw)
+        if grade_a and grade_b and grade_a != grade_b:
+            return False
     ta = significant_tokens(ta_raw, kid_names, orgs)
     tb = significant_tokens(tb_raw, kid_names, orgs)
+    # An initialism stands for the words the other title spells out.
+    ta = _expand_acronyms(ta, acronym_expansions(ta_raw, tb_raw),
+                          kid_names, orgs)
+    tb = _expand_acronyms(tb, acronym_expansions(tb_raw, ta_raw),
+                          kid_names, orgs)
+    if da and db_ and da == db_:
+        # Both rows are on the same day, so a weekday in either title is
+        # that day written twice, never a second fact.
+        ta = frozenset(t for t in ta if t not in _WEEKDAY_STEMS)
+        tb = frozenset(t for t in tb if t not in _WEEKDAY_STEMS)
+    if (kind == 'action'
+            and leading_verb(row_title(ra, kind)) == 'confirm'
+            and leading_verb(row_title(rb, kind)) == 'confirm'
+            and (('payment' in ta and 'paid' in tb)
+                 or ('paid' in ta and 'payment' in tb))):
+        # "Confirm payment" and "Confirm it was paid" ask the same
+        # question. This is only a comparison spelling, never source proof
+        # or a rewrite of a Pay command or payment-status assertion.
+        named_a, named_b = kid_set(row_kid(ra)), kid_set(row_kid(rb))
+        if len(named_a) != 1 or named_a != named_b or not da or da != db_:
+            return False
+        blobs = [row_title(row, kind) + ' ' + str(row.get('description') or '')
+                 for row in (ra, rb)]
+        if any(_PAYMENT_UNSETTLED_RE.search(blob)
+               or set(_WORD_RE.findall(blob.lower())) & STATUS_WORDS
+               for blob in blobs):
+            return False
+        # Preserve amounts, currencies and numeric qualifiers, including a
+        # value provided on only one side. Nothing here guesses equivalence.
+        numbers = [set(_PAYMENT_NUMBER_RE.findall(blob.lower())) for blob in blobs]
+        if numbers[0] != numbers[1]:
+            return False
+        ta = frozenset('payment' if word == 'paid' else word for word in ta)
+        tb = frozenset('payment' if word == 'paid' else word for word in tb)
+        protected = {_stem(word) for word in SWAP_VETO_NOUNS}
+        if (ta ^ tb) & protected:
+            return False
+    if near_clock:
+        # Both titles must name the organisation, read before the strip
+        # above rebinds them, so two unattributed rows minutes apart are
+        # never folded on their words alone.
+        if not (prefix_a and prefix_b):
+            return False
+        small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+        return bool(small) and small < large
     if min(len(ta), len(tb)) < 2:
-        return False
+        # A title that is the school plus one word ("ECFS Homecoming")
+        # leaves one token once the school is dropped, and used to be
+        # unfoldable with anything (Meg Vlasto 2026-09-20: it sat beside
+        # "ECFS Homecoming 2026", same day, same 11:30 clock). One word is
+        # proof only when the day AND the clock agree and the short title
+        # is inside the longer one with at most two extra words.
+        if not (ta and tb and da and db_ and ca and cb):
+            return False
+        small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+        return small <= large and len(large) - len(small) <= 2
     overlap = token_overlap(ta, tb)
     same_source = _same_source(ra, rb)
     only_a, only_b = ta - tb, tb - ta
     swapped = bool(only_a) and bool(only_b)
-    swapped_fact = swapped and bool((only_a | only_b) & SWAP_VETO_NOUNS)
+    swapped_words = (only_a | only_b) - _framing_verbs(ra, rb, kind)
+    if swapped and swapped_words <= _WORDING_STEMS:
+        # Everything that differs only says the thing is starting, or
+        # names the container it happens in. That is one fact in two
+        # wordings, so it is judged at the same-day bar, not the
+        # substitution bar. Any word outside that set keeps both.
+        swapped = False
+    swapped_fact = swapped and bool(swapped_words & SWAP_VETO_NOUNS)
+    if same_school and swapped_fact:
+        # Recognizing an alias must not turn different school forms or
+        # activities into twins merely because their deadline clocks agree.
+        return False
     if da and db_ and ca and cb:
         # Same day, same clock, same kid or blank: one kid cannot be in
         # two places at once, so half the words is proof.
@@ -726,10 +1005,13 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
     # proof, and something has to tie the two rows to one family fact.
     if min(len(ta), len(tb)) < UNDATED_MIN_TOKENS:
         return False
-    if not ((ka and kb and ka == kb) or same_source):
-        return False
     if swapped_fact:
         return False
+    if not ((ka and kb and ka == kb) or same_source):
+        # Nothing ties the two rows to one family fact except the words,
+        # so the words have to be conclusive: one title wholly inside the
+        # other, nothing swapped, and a name or a number in the shorter.
+        return _distinctive_undated_twin(ra, rb, kind, ta, tb)
     return overlap >= UNDATED_OVERLAP
 
 

@@ -452,6 +452,19 @@ def get_authorization_url(force_consent: bool = False,
     return authorization_url, state
 
 
+class ReconnectConsentRequired(ValueError):
+    """Google returned access-only credentials for a paused account."""
+
+
+def _require_durable_reconnect(db, user_id, credentials):
+    """A paused account resumes only with a newly issued refresh token."""
+    if (db.is_reauth_required(user_id)
+            and not getattr(credentials, 'refresh_token', None)):
+        raise ReconnectConsentRequired(
+            "Google did not provide a lasting Gmail connection. Please try "
+            "again using the full consent screen and tap Allow.")
+
+
 def handle_oauth_callback(callback_args: dict) -> dict:
     """
     Handle the OAuth callback.
@@ -664,6 +677,7 @@ def handle_oauth_callback(callback_args: dict) -> dict:
         except Exception as e:
             print(f"[Auth] Failed to schedule drip emails: {e}")
 
+    _require_durable_reconnect(db, user_id, credentials)
     print("[Auth] Storing OAuth tokens...")
     token_manager.store_tokens(user_id, credentials)
     print("[Auth] Tokens stored")
@@ -778,7 +792,8 @@ def logout():
                 pass
 
 
-def get_user_credentials(user_id: str = None) -> Credentials:
+def get_user_credentials(user_id: str = None,
+                         refresh_timeout_seconds=None) -> Credentials:
     """Get OAuth credentials for a user (or current user)."""
     if not user_id:
         user_id = get_current_user_id()
@@ -786,7 +801,8 @@ def get_user_credentials(user_id: str = None) -> Credentials:
         return None
 
     db = Database()
-    token_manager = TokenManager(db)
+    token_manager = TokenManager(
+        db, refresh_timeout_seconds=refresh_timeout_seconds)
     return token_manager.get_credentials(user_id)
 
 
@@ -1032,6 +1048,7 @@ def _handle_connect_callback(account_id: str, connect_token: str,
         raise ConnectRefused(
             "That Google account is already connected to a DailyNest account.")
 
+    _require_durable_reconnect(db, account_id, credentials)
     token_manager = TokenManager(db)
     token_manager.store_tokens(account_id, credentials)
     print(f"[Connect] tokens stored for account={account_id}")

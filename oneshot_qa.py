@@ -107,21 +107,17 @@ def _first_name(user):
 
 
 def live_roster_emails(db=None):
-    """The 2.0 roster the scoreboard covers.
-
-    Allowlist when we have no DB. Once families are promoted (or fleet
-    is on), the cutover board is the roster — parked people drop off.
-    """
+    """All active customer accounts, which now all use Digest 2.0."""
+    if db is None:
+        return []
     try:
-        import oneshot_cutover
-        return oneshot_cutover.live_emails(db)
+        return sorted({
+            _norm_email(user.get('email'))
+            for user in (db.get_active_users() or [])
+            if _norm_email(user.get('email'))
+        })
     except Exception:
-        try:
-            import oneshot_digest
-            return sorted(oneshot_digest._narrow_allowlist(
-                oneshot_digest.LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS'))
-        except Exception:
-            return []
+        return []
 
 
 def _since_iso(now):
@@ -510,12 +506,7 @@ def build_oneshot_qa_report(db, now=None, roster=None,
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    engine_on = False
-    try:
-        import oneshot_digest
-        engine_on = oneshot_digest.oneshot_digest_enabled()
-    except Exception:
-        engine_on = False
+    engine_on = True
     emails = roster if roster is not None else live_roster_emails(db)
     rows = [classify_account(db, em, now=now, base_url=base_url)
             for em in emails]
@@ -524,14 +515,34 @@ def build_oneshot_qa_report(db, now=None, roster=None,
     return subject, html, text
 
 
-def send_oneshot_qa_report(db, now=None):
-    """Build + email NOTIFY_EMAIL. Returns the payload dict. Fail-open."""
+def send_oneshot_qa_report(db, now=None, *, explicit=False, sender=None):
+    """Build the legacy scoreboard and optionally send it.
+
+    The scheduled scoreboard is a routine receipt that is now represented in
+    the previous-day business report.  Keep the builder and explicit admin
+    hatch available, but require ``explicit=True`` before this helper sends.
+    ``sender`` remains injectable for manual and focused-test callers.
+    """
     subject, html, text = build_oneshot_qa_report(db, now=now)
-    from email_service import send_email
+    if not explicit:
+        return {'status': 'recorded', 'sent': False, 'subject': subject,
+                'reason': 'routine scoreboard folded into morning report'}
     to = (os.environ.get('NOTIFY_EMAIL')
           or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
-    send_email(to, subject, html, text_body=text)
-    return {'status': 'sent', 'to': to, 'subject': subject}
+    try:
+        from founder_ops import send_founder_alert
+        result = send_founder_alert(
+            subject, text, recipient=to, db=db, html_body=html,
+            kind='manual_scoreboard',
+            incident_key='manual-scoreboard:' + str(subject),
+            sender=sender, now=now)
+        return {**(result if isinstance(result, dict) else {}),
+                'to': to, 'subject': subject}
+    except Exception:
+        # The durable route is required in production.  Keep the exception
+        # visible to the explicit caller instead of silently falling back to
+        # an untracked founder send.
+        raise
 
 
 def _render_html(text):

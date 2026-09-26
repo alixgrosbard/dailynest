@@ -6,7 +6,7 @@ Handles OAuth2 authentication and email operations.
 import os
 import base64
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from pathlib import Path
@@ -31,6 +31,49 @@ SCOPES = [
     'https://www.googleapis.com/auth/gmail.send',       # Send digest
     'https://www.googleapis.com/auth/calendar'          # Add calendar events
 ]
+
+
+
+# Gmail READ calls (list / get / attachments.get) retry a dropped connection.
+# 2026-09-20, Karyn Marciniak's 2:22pm ET pre-build: the gather read a
+# four-page scanned PDF (four vision calls, minutes of silence on the Gmail
+# socket), Google closed the idle keep-alive connection, and the very next
+# Gmail call died with BrokenPipeError [Errno 32]. Nothing retried it, the
+# 2.0 engine failed closed, and the founder got the "could not prepare a
+# briefing" alert. The Google client already knows how to retry exactly
+# this class (EPIPE / ECONNRESET / ECONNABORTED / ETIMEDOUT, plus 5xx and
+# 429, with a short random backoff) but only when asked via num_retries.
+# Reads only: a retried SEND could double-send if the request reached
+# Google and only the response was lost, so messages.send() stays as is.
+GMAIL_READ_RETRIES = 3
+
+
+def _execute_read(request):
+    """execute() a Gmail read with the client library's own retry.
+
+    Falls back to a bare execute() when the request object does not take
+    num_retries (test fakes; same idiom as oneshot_digest._messages_create
+    dropping temperature). The real HttpRequest.execute has accepted
+    num_retries in every release this project has used.
+    """
+    try:
+        return request.execute(num_retries=GMAIL_READ_RETRIES)
+    except TypeError as e:
+        msg = str(e)
+        if 'num_retries' not in msg or 'unexpected keyword' not in msg:
+            raise
+        return request.execute()
+
+class ImageReadFailed(RuntimeError):
+    """An image read that did not happen (provider / transport), raised
+    only on the `_raise_errors=True` path so a checkpointed build records
+    it as pending instead of as an empty picture."""
+
+    def __init__(self, reason='', error_type=''):
+        self.reason = reason or 'call_failed'
+        self.error_type = error_type or ''
+        super().__init__(f'image read failed ({self.reason}'
+                         f'{": " + self.error_type if self.error_type else ""})')
 
 
 class GmailClient:
@@ -117,11 +160,11 @@ class GmailClient:
             # We'll fetch recent emails and filter locally for more flexibility
             query = f"after:{after_timestamp}"
 
-            results = self.service.users().messages().list(
+            results = _execute_read(self.service.users().messages().list(
                 userId='me',
                 q=query,
                 maxResults=100  # Reasonable limit
-            ).execute()
+            ))
 
             messages = results.get('messages', [])
 
@@ -152,11 +195,11 @@ class GmailClient:
         See parser_diagnostic_2026_04_27.md, Build #1.
         """
         try:
-            message = self.service.users().messages().get(
+            message = _execute_read(self.service.users().messages().get(
                 userId='me',
                 id=message_id,
                 format='full'
-            ).execute()
+            ))
 
             headers = message.get('payload', {}).get('headers', [])
 
@@ -164,6 +207,11 @@ class GmailClient:
             subject = ''
             sender = ''
             date = ''
+            # Gmail/provider-returned transport metadata. RFC header values
+            # are sender-authored and are never treated as independent proof.
+            message_id_header = ''
+            in_reply_to = ''
+            references = ''
             # `To` is carried so the scanner can tell a real hand-off (a parent
             # forwarding a flyer TO HERSELF) from ordinary work mail she
             # forwarded to a colleague, which also lands in SENT with a 'Fwd:'
@@ -180,6 +228,12 @@ class GmailClient:
                     date = header.get('value', '')
                 elif name == 'to':
                     recipient = header.get('value', '')
+                elif name == 'message-id':
+                    message_id_header = header.get('value', '')
+                elif name == 'in-reply-to':
+                    in_reply_to = header.get('value', '')
+                elif name == 'references':
+                    references = header.get('value', '')
 
             # Keep the unaugmented email body. The live parser still receives
             # the historical flattened body below, while the shadow journal can
@@ -316,6 +370,9 @@ class GmailClient:
             result = {
                 'id': message_id,
                 'threadId': message.get('threadId', ''),
+                'message_id': message_id_header,
+                'in_reply_to': in_reply_to,
+                'references': references,
                 # Gmail-owned receipt clock. The Date header below is sender
                 # controlled; freshness-sensitive consumers must use this.
                 'received_at': message.get('internalDate', ''),
@@ -649,26 +706,240 @@ class GmailClient:
             produce)
         return '\n\n'.join(value for value in values if value), complete
 
-    def _extract_image_parts_checkpointed(self, payload, message_id):
+    # Image reads keep a per-JOB attempt budget (sms_media.MAX_ATTEMPTS). A
+    # build that restarts finds the spent count in its checkpoint and does
+    # not buy three more paid tries. Once the budget is gone the part stays
+    # pending; only a resume this long after the last failure is a
+    # deliberate recovery and gets a fresh budget — never an immediate loop.
+    _IMAGE_OCR_RECOVERY_COOLDOWN_SECONDS = 15 * 60
+    _IMAGE_OCR_EXTRACTOR_VERSION = 'image-ocr-v2'
+
+    def _image_parts_for_ocr(self, payload):
+        """Attached images, then gated inline images, in MIME order."""
         parts = []
         self._collect_image_parts(payload, parts)
+        attached = list(parts)
+        inline = []
         if self._inline_image_ocr_enabled():
             inline_parts = []
             self._collect_inline_image_parts(payload, inline_parts)
             candidates = inline_parts[:self._INLINE_IMG_MAX_PER_EMAIL]
-            parts.extend(part for part in candidates if not (
+            inline = [part for part in candidates if not (
                 (part.get('body', {}) or {}).get('size') and (
                     int((part.get('body', {}) or {}).get('size'))
                     < self._INLINE_IMG_MIN_BYTES or
                     int((part.get('body', {}) or {}).get('size'))
-                    > self._INLINE_IMG_MAX_BYTES)))
-        if not parts:
+                    > self._INLINE_IMG_MAX_BYTES))]
+        return ([(part, False) for part in attached]
+                + [(part, True) for part in inline])
+
+    def _extract_image_parts_checkpointed(self, payload, message_id):
+        """Checkpointed image OCR with TYPED outcomes.
+
+        Saved states per part:
+          completed  — text; the value is the labelled transcription
+          empty      — the model read the picture and found no text
+          unreadable — the provider will never accept this request as sent
+                       (e.g. xAI rejects a 23x19 signature logo); terminal,
+                       no text, never reused as "no text" by anything
+          failed     — a read that did not happen (timeout, 429, auth), or a
+                       transcription still cut off after the escalated
+                       re-read. NOT completed: the build stays pending and
+                       the existing recovery path retries it. `attempts`
+                       carries the spent budget across a restart.
+          partial    — cut-off text KEPT for this render, NOT complete: the
+                       part stays pending so a later read (at the bigger
+                       token cap) can finish the transcription.
+        """
+        import sms_media
+        pairs = self._image_parts_for_ocr(payload)
+        if not pairs:
             return '', True
-        return self._extract_text_parts_checkpointed(
-            'image', {'parts': parts}, message_id, 'image-ocr-v1',
-            lambda _payload, out: out.extend(parts),
-            lambda part, mid: self._extract_image_attachments(
-                part, mid, _raise_errors=True))
+        checkpoint = getattr(self, '_briefing_checkpoint_context', None)
+        values = []
+        all_complete = True
+        for index, (part, inline) in enumerate(pairs):
+            part_id = self._attachment_part_id(part, index)
+            inputs = {
+                'provider': 'gmail', 'message_id': str(message_id),
+                'kind': 'image', 'attachment_id': part_id,
+                'source_version': part,
+                'extractor_version': self._IMAGE_OCR_EXTRACTOR_VERSION,
+            }
+            stage = f'gmail-extraction:{message_id}:image:{part_id}'
+            saved = checkpoint.load(stage, inputs) if checkpoint else None
+            attempts_used = 0
+            resume_max_tokens = None
+            if isinstance(saved, dict):
+                status = saved.get('status')
+                if status in {'completed', 'empty', 'unreadable'}:
+                    values.append(saved.get('value') or '')
+                    continue
+                if status in {'failed', 'partial'}:
+                    attempts_used = int(saved.get('attempts') or 0)
+                    if attempts_used >= sms_media.MAX_ATTEMPTS:
+                        if self._image_ocr_recovery_due(saved):
+                            print(f"[image-ocr] deliberate recovery of "
+                                  f"{message_id}:{part_id} after a spent "
+                                  f"budget; granting a fresh one")
+                            attempts_used = 0
+                        else:
+                            print(f"[image-ocr] {message_id}:{part_id} budget "
+                                  f"spent ({attempts_used}/"
+                                  f"{sms_media.MAX_ATTEMPTS}); leaving pending "
+                                  f"for later recovery")
+                            # A cut-off flyer's text is kept for this render
+                            # even while the transcription stays incomplete.
+                            values.append(saved.get('value') or '')
+                            all_complete = False
+                            continue
+                    if status == 'partial':
+                        # Do not waste the resumed attempt re-truncating at
+                        # the small cap that already failed once.
+                        resume_max_tokens = sms_media.MAX_OCR_TOKENS_RETRY
+            # A killed-mid-flight or killed-during-backoff attempt must stay
+            # accounted for, so the reservation lands on disk BEFORE the
+            # provider is ever called — a restart then spends only the
+            # budget that is actually left.
+            on_attempt = None
+            if checkpoint is not None:
+                reservation_value = (
+                    saved.get('value') or ''
+                    if isinstance(saved, dict) and saved.get('status') == 'partial'
+                    else '')
+
+                def on_attempt(attempt_number, event, error_class='',
+                               _stage=stage, _inputs=inputs,
+                               _value=reservation_value):
+                    checkpoint.save(_stage, _inputs, {
+                        'status': 'partial' if _value else 'failed',
+                        'value': _value,
+                        'outcome': ('in_flight' if event == 'reserved'
+                                    else event),
+                        'reason': event, 'attempts': attempt_number,
+                        'error_type': error_class,
+                        'failed_at': self._image_ocr_now_iso()})
+            label, outcome = self._image_part_outcome(
+                part, message_id, inline=inline, attempts_used=attempts_used,
+                on_attempt=on_attempt, max_tokens=resume_max_tokens)
+            value = f'{label}\n{outcome.text}' if outcome.text else ''
+            if outcome.status in (sms_media.STATUS_TEXT,
+                                  sms_media.STATUS_NO_TEXT,
+                                  sms_media.STATUS_SKIPPED):
+                record = {
+                    'status': 'completed' if outcome.text else 'empty',
+                    'value': value, 'outcome': outcome.status,
+                    'reason': outcome.reason,
+                }
+                completed = True
+            elif (outcome.status == sms_media.STATUS_FAILED
+                    and not outcome.retryable):
+                print(f"[image-ocr] {message_id}:{part_id} unreadable by the "
+                      f"provider ({outcome.reason}: {outcome.error_type}); "
+                      f"not retrying in any build")
+                record = {'status': 'unreadable', 'value': '',
+                          'outcome': outcome.status, 'reason': outcome.reason,
+                          'error_type': outcome.error_type}
+                completed = True
+            elif (outcome.status == sms_media.STATUS_UNCERTAIN
+                    and outcome.reason == 'truncated' and outcome.text):
+                # The read escalated the cap and is still cut off (or the
+                # escalation attempt itself failed) — the text is kept for
+                # this render, but the part stays pending so a later read
+                # can finish the transcription.
+                print(f"[image-ocr] {message_id}:{part_id} transcription "
+                      f"still cut off at {outcome.max_tokens} tokens; "
+                      f"keeping partial text, left pending for recovery")
+                record = {'status': 'partial', 'value': value,
+                          'outcome': outcome.status, 'reason': outcome.reason,
+                          'attempts': int(outcome.attempts or 0),
+                          'failed_at': self._image_ocr_now_iso()}
+                completed = False
+            else:
+                # failed-retryable or uncertain: keep the partial text for
+                # THIS render (a cut-off flyer beats an invisible one) but
+                # do not call the part complete.
+                total = int(outcome.attempts or 0)
+                record = {'status': 'failed', 'value': value,
+                          'outcome': outcome.status, 'reason': outcome.reason,
+                          'attempts': total,
+                          'error_type': outcome.error_type,
+                          'failed_at': self._image_ocr_now_iso()}
+                completed = False
+                print(f"[image-ocr] {message_id}:{part_id} {outcome.status} "
+                      f"({outcome.reason}) after {total}/"
+                      f"{sms_media.MAX_ATTEMPTS} attempt(s); left retryable")
+            if checkpoint is not None:
+                checkpoint.save(stage, inputs, record)
+            values.append(value)
+            all_complete = all_complete and completed
+        return '\n\n'.join(v for v in values if v), all_complete
+
+    @staticmethod
+    def _image_ocr_now_iso():
+        return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    def _image_ocr_recovery_due(self, saved) -> bool:
+        """A spent budget may be renewed only after the cooldown."""
+        stamp = (saved or {}).get('failed_at') or ''
+        try:
+            failed_at = datetime.strptime(
+                stamp, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            return False
+        age = (datetime.now(timezone.utc) - failed_at).total_seconds()
+        return age >= self._IMAGE_OCR_RECOVERY_COOLDOWN_SECONDS
+
+    def _image_part_outcome(self, part, message_id, inline=False,
+                            attempts_used=0, on_attempt=None,
+                            max_tokens=None):
+        """`(label, OcrOutcome)` for one image MIME part.
+
+        Fetch problems are a retryable failure (the bytes never arrived), a
+        size-window miss is `skipped`, and everything else is whatever the
+        vision reader says.
+        """
+        import sms_media
+        body = part.get('body', {}) or {}
+        size = body.get('size') or 0
+        label = ('[inline image]' if inline
+                 else f"[{part.get('filename') or 'image.png'}]")
+        if inline:
+            if size and (size < self._INLINE_IMG_MIN_BYTES
+                         or size > self._INLINE_IMG_MAX_BYTES):
+                return label, sms_media.OcrOutcome(
+                    sms_media.STATUS_SKIPPED, reason='size_window')
+            allow_vision = self._inline_image_ocr_enabled()
+        else:
+            if size and size > 20 * 1024 * 1024:
+                return label, sms_media.OcrOutcome(
+                    sms_media.STATUS_SKIPPED, reason='too_large')
+            allow_vision = self._pdf_picture_ocr_enabled()
+        try:
+            data = self._part_image_data(part, message_id)
+        except Exception as e:                        # noqa: BLE001
+            return label, sms_media.OcrOutcome(
+                sms_media.STATUS_FAILED, reason='fetch_failed',
+                retryable=True, error_type=type(e).__name__)
+        if not data:
+            return label, sms_media.OcrOutcome(
+                sms_media.STATUS_FAILED, reason='fetch_failed',
+                retryable=True)
+        try:
+            raw = base64.urlsafe_b64decode(data)
+        except Exception as e:                        # noqa: BLE001
+            return label, sms_media.OcrOutcome(
+                sms_media.STATUS_FAILED, reason='decode_failed',
+                retryable=False, error_type=type(e).__name__)
+        if inline and (len(raw) < self._INLINE_IMG_MIN_BYTES
+                       or len(raw) > self._INLINE_IMG_MAX_BYTES):
+            return label, sms_media.OcrOutcome(
+                sms_media.STATUS_SKIPPED, reason='size_window')
+        ctype = (part.get('mimeType') or 'image/png').lower()
+        return label, self._ocr_image_outcome(
+            raw, ctype, allow_vision=allow_vision,
+            attempts_used=attempts_used, message_id=str(message_id or ''),
+            on_attempt=on_attempt, max_tokens=max_tokens)
 
     def _pdf_fetch_sleep(self, seconds):
         """Backoff between attachment-fetch retries. Isolated as a method so
@@ -697,11 +968,12 @@ class GmailClient:
         last_exc = None
         for attempt in range(self._PDF_FETCH_MAX_ATTEMPTS):
             try:
-                att = self.service.users().messages().attachments().get(
-                    userId='me',
-                    messageId=message_id,
-                    id=attachment_id,
-                ).execute()
+                att = _execute_read(
+                    self.service.users().messages().attachments().get(
+                        userId='me',
+                        messageId=message_id,
+                        id=attachment_id,
+                    ))
                 data = att.get('data')
                 if checkpoint is not None and data:
                     checkpoint.save(
@@ -905,7 +1177,8 @@ class GmailClient:
                     if not raw:
                         continue
                     seen_images += 1
-                    text = self._ocr_image_bytes(raw, ctype, allow_vision=True)
+                    text = self._ocr_image_bytes(raw, ctype, allow_vision=True,
+                                                 caller='gmail_pdf_ocr')
                     if text:
                         texts.append(text.strip())
                 except Exception as e:
@@ -1173,7 +1446,8 @@ class GmailClient:
 
     def _ocr_image_bytes(self, raw: bytes, content_type: str,
                          allow_vision: bool = False,
-                         _raise_errors: bool = False) -> str:
+                         _raise_errors: bool = False,
+                         caller: str = 'gmail_image_ocr') -> str:
         """OCR raw image bytes to text, fail-open to '' on any error.
 
         A local tesseract is always tried first as a free fast path (dev boxes /
@@ -1188,9 +1462,64 @@ class GmailClient:
         byte-identical to today's prod (tesseract-only → '' when absent). The
         vision flip is a deliberate, cost-estimated decision, not a side effect
         of this bugfix."""
+        import sms_media
+        outcome = self._ocr_image_outcome(raw, content_type,
+                                          allow_vision=allow_vision,
+                                          caller=caller)
+        if (_raise_errors and outcome.status == sms_media.STATUS_FAILED
+                and outcome.retryable):
+            raise ImageReadFailed(outcome.reason, outcome.error_type)
+        return (outcome.text or '').strip()
+
+    # The mailbox this client is scanning (users.id). Set by the scan
+    # builders (main._build_gmail_client_from_creds, the 2.0 gather); when it
+    # is absent no cross-day transcript reuse happens, by construction, so an
+    # unattributed client can never read or write another account's rows.
+    _mailbox_user_id = None
+
+    def _transcript_store(self):
+        """`attachment_transcripts.TranscriptStore` for this mailbox, or None
+        (switch off, mailbox unknown, or the store cannot be opened).
+        Resolved once per client so a 400-email gather asks once."""
+        cached = getattr(self, '_transcript_store_cache', None)
+        if cached is not None:
+            return cached[0]
+        store = None
+        user_id = getattr(self, '_mailbox_user_id', None)
+        if user_id:
+            try:
+                import attachment_transcripts
+                store = attachment_transcripts.store_for(user_id)
+            except Exception as e:                    # noqa: BLE001
+                print(f"[attachment-reuse] disabled for this scan: "
+                      f"{type(e).__name__}")
+                store = None
+        self._transcript_store_cache = (store,)
+        return store
+
+    def _ocr_image_outcome(self, raw: bytes, content_type: str,
+                           allow_vision: bool = False,
+                           attempts_used: int = 0,
+                           caller: str = 'gmail_image_ocr',
+                           message_id: str = '',
+                           on_attempt=None, max_tokens=None):
+        """Typed image read: tesseract fast path, then the vision engine.
+
+        Returns an `sms_media.OcrOutcome`. A vision read that is switched
+        off is `skipped`, never `no_text` — nobody looked. Never raises.
+
+        Between the free path and the paid one sits the cross-day memory
+        (`attachment_transcripts.read_with_reuse`): the same bytes this
+        mailbox already paid to transcribe come back as `text` with
+        reason `reused` and no provider call. Only applies when vision is
+        allowed, so a picture policy says not to read is not read from
+        memory either.
+        """
+        import sms_media
         raw = raw or b''
         if not raw:
-            return ''
+            return sms_media.OcrOutcome(sms_media.STATUS_SKIPPED,
+                                        reason='empty_bytes')
         # Free local fast path when tesseract actually exists (always tried).
         try:
             import pytesseract
@@ -1199,21 +1528,41 @@ class GmailClient:
             img = Image.open(_io.BytesIO(raw))
             text = (pytesseract.image_to_string(img) or '').strip()
             if text:
-                return text
+                return sms_media.OcrOutcome(sms_media.STATUS_TEXT, text=text,
+                                            reason='tesseract')
         except Exception:
             pass  # not installed / failed → maybe fall through to vision
         # Vision path (works on Render) — gated so prod cost is opt-in.
         if not allow_vision:
-            return ''
+            return sms_media.OcrOutcome(sms_media.STATUS_SKIPPED,
+                                        reason='vision_disabled')
+
+        def _paid_read(bytes_, ctype):
+            return sms_media.ocr_image_outcome(
+                bytes_, ctype or 'image/png',
+                attempts_used=attempts_used, caller=caller,
+                on_attempt=on_attempt, max_tokens=max_tokens)
+
         try:
-            import sms_media
-            text = sms_media.ocr_image(raw, content_type or 'image/png')
-            return (text or '').strip()
-        except Exception as e:
+            store = self._transcript_store()
+            if store is not None:
+                import attachment_transcripts
+                outcome = attachment_transcripts.read_with_reuse(
+                    getattr(self, '_mailbox_user_id', None), raw,
+                    content_type or 'image/png', _paid_read,
+                    caller=caller, message_id=message_id, store=store)
+            else:
+                outcome = _paid_read(raw, content_type)
+        except Exception as e:                        # noqa: BLE001
             print(f"[Gmail] vision OCR failed for one part: {type(e).__name__}")
-            if _raise_errors:
-                raise
-            return ''
+            return sms_media.OcrOutcome(
+                sms_media.STATUS_FAILED, reason='call_failed',
+                retryable=True, error_type=type(e).__name__)
+        if outcome.status == sms_media.STATUS_FAILED:
+            print(f"[Gmail] vision OCR {outcome.reason} for one part "
+                  f"({outcome.error_type or 'no exception'}, "
+                  f"{outcome.attempts} attempt(s))")
+        return outcome
 
     def _extract_image_attachments(self, payload: Dict, message_id: str,
                                    _raise_errors: bool = False) -> str:
@@ -1236,75 +1585,35 @@ class GmailClient:
         # An INLINE body image is usually a logo or a banner, arrives on nearly
         # every marketing email, and stays behind its own opt-in flag: that is
         # the high-volume, low-value spend the flag was created to hold back.
-        allow_vision_attached = self._pdf_picture_ocr_enabled()
-        allow_vision_inline = self._inline_image_ocr_enabled()
-
-        parts: List[Dict] = []
-        self._collect_image_parts(payload, parts)
-
-        inline_parts: List[Dict] = []
-        if allow_vision_inline:
-            self._collect_inline_image_parts(payload, inline_parts)
-            # Cap inline images per email to bound vision cost.
-            inline_parts = inline_parts[:self._INLINE_IMG_MAX_PER_EMAIL]
-
-        if not parts and not inline_parts:
+        import sms_media
+        pairs = self._image_parts_for_ocr(payload)
+        if not pairs:
             return ''
 
         chunks: List[str] = []
-        MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20 MB — attachments larger we skip
-        # Attachments first, then inline flyers.
-        for part in parts:
+        # Attachments first, then inline flyers (same order as the
+        # checkpointed path so a restart renders the same body).
+        for part, inline in pairs:
             try:
-                body = part.get('body', {}) or {}
-                size = body.get('size') or 0
-                if size and size > MAX_IMAGE_SIZE:
-                    continue
-                data = self._part_image_data(part, message_id)
-                if not data:
-                    continue
-                raw = base64.urlsafe_b64decode(data)
-                ctype = (part.get('mimeType') or 'image/png').lower()
-                text = self._ocr_image_bytes(
-                    raw, ctype, allow_vision=allow_vision_attached,
-                    _raise_errors=_raise_errors)
-                if text:
-                    filename = part.get('filename') or 'image.png'
-                    chunks.append(f'[{filename}]\n{text}')
-            except Exception as e:
+                label, outcome = self._image_part_outcome(
+                    part, message_id, inline=inline)
+            except Exception as e:                    # noqa: BLE001
                 print(f"[Gmail] image OCR failed for one part: {e}")
                 if _raise_errors:
                     raise
                 continue
-
-        for part in inline_parts:
-            try:
-                body = part.get('body', {}) or {}
-                size = body.get('size') or 0
-                # Size window: skip logos/pixels (< 30KB) and huge images.
-                if size and (size < self._INLINE_IMG_MIN_BYTES
-                             or size > self._INLINE_IMG_MAX_BYTES):
-                    continue
-                data = self._part_image_data(part, message_id)
-                if not data:
-                    continue
-                raw = base64.urlsafe_b64decode(data)
-                # Enforce the byte window again once we know the true size (the
-                # part 'size' header can be missing/approximate).
-                if (len(raw) < self._INLINE_IMG_MIN_BYTES
-                        or len(raw) > self._INLINE_IMG_MAX_BYTES):
-                    continue
-                ctype = (part.get('mimeType') or 'image/png').lower()
-                text = self._ocr_image_bytes(
-                    raw, ctype, allow_vision=allow_vision_inline,
-                    _raise_errors=_raise_errors)
-                if text:
-                    chunks.append(f'[inline image]\n{text}')
-            except Exception as e:
-                print(f"[Gmail] inline image OCR failed for one part: {e}")
-                if _raise_errors:
-                    raise
-                continue
+            if outcome.text:
+                chunks.append(f'{label}\n{outcome.text}')
+            if outcome.status == sms_media.STATUS_FAILED:
+                # Loud, typed, and never mistaken for an empty picture. The
+                # non-checkpointed scan has no retry ledger, so the read is
+                # simply missing from this pass; the next scan of this
+                # email tries again.
+                print(f"[Gmail] image read FAILED for one part "
+                      f"({outcome.reason}; retryable={outcome.retryable}); "
+                      f"no text from it this pass")
+                if _raise_errors and outcome.retryable:
+                    raise ImageReadFailed(outcome.reason, outcome.error_type)
 
         return '\n\n'.join(chunks)
 

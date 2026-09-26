@@ -153,6 +153,17 @@ def dual_write_enabled() -> bool:
 # generate their own primary key internally, and verified to exist on both
 # Database and PostgresDatabase. See the module docstring for exactly how
 # this was derived and what's deliberately excluded.
+#
+# 2026-09-19 (Postgres-twin restore session): `cleanup_scan_jobs` ("Retire
+# legacy scan and repair paths", `739bf224`) and `clear_oneshot_blocked` /
+# `clear_oneshot_live` / `mark_oneshot_grade_promoted` /
+# `record_oneshot_grade` / `set_oneshot_blocked` / `set_oneshot_live`
+# ("Delete the retired Digest 1.0 cutover path", `1fd15ca9`, which deleted
+# oneshot_cutover.py outright) were removed from database.py 2026-09-16,
+# the day after PR #433 deleted database_pg.py -- so the restored twin
+# still had them and this set still named them, both now stale. Removed
+# from both; test_dual_write.py::test_write_methods_exist_on_both_backends
+# is what would have caught it.
 WRITE_METHODS = frozenset({
     'save_submitted_source',
     'save_native_source',
@@ -168,8 +179,8 @@ WRITE_METHODS = frozenset({
     'release_code_test_send',
     'claim_first_digest', 'claim_sms_moment',
     'cleanup_expired_pending_forms', 'cleanup_old_records',
-    'cleanup_scan_jobs', 'clear_marketing_sender',
-    'clear_oneshot_blocked', 'clear_oneshot_live', 'clear_preview_mode',
+    'clear_marketing_sender',
+    'clear_preview_mode',
     'clear_reauth', 'clear_school_calendar_announcements',
     'clear_user_sms_optin', 'complete_aggregator_run',
     'complete_digest_job',
@@ -202,7 +213,6 @@ WRITE_METHODS = frozenset({
     'mark_hold_reminder_sent', 'mark_hold_rerun_attempted',
     'mark_hold_resolved_followup_sent', 'mark_household_invite_accepted',
     'mark_incomplete_onboarding_email_sent',
-    'mark_oneshot_grade_promoted',
     'mark_pending_confirm_consumed', 'mark_reauth_email_sent',
     'mark_referral_converted',
     'mark_roster_confirmed', 'mark_school_calendar_changes_reported',
@@ -213,7 +223,7 @@ WRITE_METHODS = frozenset({
     'plan_grade_advance_for_child',
     'purge_old_discovery_telemetry', 'record_affordance_click',
     'record_claude_call', 'record_coverage_ack', 'record_email_event',
-    'record_finding_sighting', 'record_oneshot_grade',
+    'record_finding_sighting',
     'record_qa_findings', 'record_texting_beta_request',
     'rekey_school_calendar',
     'release_first_digest', 'remove_sms_optout',
@@ -223,7 +233,7 @@ WRITE_METHODS = frozenset({
     'schedule_user_drips',
     'set_content_categories', 'set_digests_stopped',
     'set_entity_block_key', 'set_item_assignment',
-    'set_oneshot_blocked', 'set_oneshot_live', 'set_pause_until',
+    'set_pause_until',
     'set_preview_mode', 'set_user_priorities', 'set_user_sms_optin',
     'stamp_sms_moment', 'stash_pending_form',
     'sync_household_schedule_from_primary', 'touch_school_calendar',

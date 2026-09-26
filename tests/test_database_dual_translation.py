@@ -784,34 +784,14 @@ def test_sms_source_items_attribute_rename_undo(db):
                       (uid,)) == 'user_undo'
 
 
-# ---------------------------------------------------------------------------
-# Batch C: weekly number snapshots
-# ---------------------------------------------------------------------------
-
-def test_weekly_number_snapshot_lifecycle(db):
-    first = db.save_weekly_number_snapshot()
-    assert isinstance(first, int)
-    assert db.get_latest_weekly_number_snapshot()['run_status'] == 'running'
-    assert db.get_latest_weekly_number_snapshot(complete_only=True) is None
-    assert db.finish_weekly_number_snapshot(first, run_status='complete',
-                                            window_label='sept', recall=0.5,
-                                            detail_json='{}') is True
-    assert db.finish_weekly_number_snapshot(first) is False
-    with pytest.raises(ValueError):
-        db.finish_weekly_number_snapshot(first, not_a_column=1)
-    with pytest.raises(ValueError):
-        db.save_weekly_number_snapshot(not_a_column=1)
-    second = db.save_weekly_number_snapshot(run_status='running', window_label='sept')
-    assert second > first
-    latest = db.get_latest_weekly_number_snapshot(window_label='sept')
-    assert latest['id'] == second
-    prev = db.get_previous_weekly_number_snapshot(
-        'sept', (datetime.utcnow() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S'))
-    assert prev['id'] == first and float(prev['recall']) == 0.5
-    assert db.get_previous_weekly_number_snapshot('other', '2099-01-01') is None
-    assert db.get_latest_weekly_number_snapshot(window_label='sept',
-                                                complete_only=True)['id'] == first
-
+# Batch C: weekly number snapshots -- test_weekly_number_snapshot_lifecycle
+# removed 2026-09-19 (Postgres-twin restore session). weekly_number.py,
+# cron_weekly_number.py and the four snapshot methods on both `Database`
+# and `PostgresDatabase` were retired 2026-09-16 ("Delete retired Digest
+# 1.0 infrastructure", `a56c3f8b`) -- Digest 1.0-era infrastructure with
+# no place in the Digest-2.0-only product. The table's migration (0023)
+# stays as historical schema record; see tests/test_schema_drift.py's
+# _KNOWN_RETIRED_MIGRATION_TABLES.
 
 # ---------------------------------------------------------------------------
 # Batch C: grade-ask stamps, texting beta, account audits

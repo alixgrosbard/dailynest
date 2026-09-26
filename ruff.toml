@@ -1,0 +1,22 @@
+# Minimal lint gate — item 1.4 of the codebase cleanup project.
+#
+# Deliberately narrow: E9 (syntax errors) and F821 (undefined names) only.
+# Both are the "this would crash at runtime" class, not style. The full
+# pyflakes set also flags 285 unused imports (F401), 78 unused variables
+# (F841), 65 f-strings with no placeholder (F541) and 28 redefinitions
+# (F811) across the existing codebase — real findings, but fixing all of
+# them is a bigger, more careful pass than this one (some "unused" imports
+# may be intentional side-effect imports or re-exports) and would violate
+# the "no reformatting of existing code" rule this cleanup is working
+# under. Widen this rule set deliberately, later, file by file.
+#
+# This file existing at all was worth it on its first run: it caught 6
+# real bugs, each a NameError silently swallowed by a bare `except` --
+# exactly the class of bug this gate exists to catch before a 30-minute
+# test run has to find it. See PR history for calendar_alert.py,
+# claude_parser.py, database.py, main.py, and web_server.py (x2).
+target-version = "py311"
+line-length = 120
+
+[lint]
+select = ["E9", "F821"]

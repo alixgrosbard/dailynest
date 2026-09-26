@@ -193,6 +193,23 @@ def test_source_version_change_invalidates_only_that_result(tmp_path):
     assert result[0]["body"] == "updated"
 
 
+def test_pre_ancestry_detail_checkpoint_is_refetched_on_resume(tmp_path):
+    ctx = context(tmp_path)
+    # Simulate a completed pre-change detail checkpoint.  It has no ancestry
+    # headers and must not be reused by the new source binder.
+    ctx.save('gmail-source:a', {
+        'provider': 'gmail', 'source_id': 'a', 'source_version': {'version': '1'},
+        'details_version': 1,
+    }, details('a'))
+    gmail = FakeGmail(
+        {None: {'messages': [{'id': 'a', 'version': '1'}]}},
+        {'a': {**details('a'), 'message_id': '<a@example.org>',
+               'in_reply_to': '<root@example.org>'}})
+    result = fetch(gmail, ctx)
+    assert gmail.detail_calls == ['a']
+    assert result[0]['message_id'] == '<a@example.org>'
+
+
 def test_concurrent_source_completion_reassembles_gmail_order(tmp_path):
     ctx = context(tmp_path)
     gmail = FakeGmail(
@@ -423,19 +440,27 @@ def test_inline_image_checkpointing_respects_gate_and_attachment_order(tmp_path)
     inline = {"mimeType": "image/png", "filename": "",
               "body": {"data": "Yg==", "size": 40 * 1024}}
     payload = {"parts": [inline, attached]}
-    client._extract_image_attachments = lambda part, _mid, **_kwargs: (
-        "INLINE" if not part.get("filename") else "ATTACHED")
+    import sms_media
+
+    def outcome(part, _mid, inline=False, attempts_used=0,
+                on_attempt=None, max_tokens=None):
+        label = "[inline image]" if inline else "[flyer.png]"
+        return label, sms_media.OcrOutcome(
+            sms_media.STATUS_TEXT,
+            text="INLINE" if inline else "ATTACHED", attempts=1)
+
+    client._image_part_outcome = outcome
     client._inline_image_ocr_enabled = lambda: True
 
     assert client._extract_image_parts_checkpointed(payload, "mail") == (
-        "ATTACHED\n\nINLINE", True)
+        "[flyer.png]\nATTACHED\n\n[inline image]\nINLINE", True)
 
     off = GmailClient.__new__(GmailClient)
     off._briefing_checkpoint_context = context(tmp_path, owner="other")
-    off._extract_image_attachments = client._extract_image_attachments
+    off._image_part_outcome = outcome
     off._inline_image_ocr_enabled = lambda: False
     assert off._extract_image_parts_checkpointed(payload, "mail") == (
-        "ATTACHED", True)
+        "[flyer.png]\nATTACHED", True)
 
 
 def test_source_cache_hit_repairs_missing_complete_status(tmp_path):

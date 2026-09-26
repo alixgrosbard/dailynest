@@ -291,10 +291,22 @@ def _check_household(db, household: dict, now_utc: datetime):
     try:
         import digest_recovery as _drec_mdw
         slot_since_utc = _drec_mdw.slot_window_start_utc(household, now_utc)
+        slot_identity = _drec_mdw.slot_identity_utc(household, now_utc)
     except Exception:                             # noqa: BLE001 — fail-open
         slot_since_utc = since_utc
+        slot_identity = None
 
-    sent = db.has_digest_job_since(primary_uid, slot_since_utc, statuses=_SENT_STATUSES)
+    if slot_identity:
+        no_send = db.has_horizon_empty_proof_for_slot(
+            primary_uid, slot_identity)
+        if no_send is None:
+            return {'_skip': 'jobs_query_error'}
+        if no_send:
+            return {'_skip': 'sent_today'}
+
+    sent = db.has_digest_job_since(
+        primary_uid, slot_since_utc, statuses=_SENT_STATUSES,
+        exclude_triggers=('horizon_empty',))
     if sent is None:
         return {'_skip': 'jobs_query_error'}
     if sent:
@@ -416,9 +428,10 @@ def _send_alert(db, missed: list, send_alert_fn=None):
         )
     lines += [
         "",
-        "What to do: Open /admin/digest-jobs and inspect the latest job for "
-        "each household. Rerun only after confirming no briefing was sent. "
-        "This alert is sent at most once per household per day.",
+        "What to do: review the work record and confirm whether each household "
+        "needs a safe rerun. This alert is sent at most once per household "
+        "per day.",
+        "Work record: https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4",
     ]
     try:
         send_alert_fn(subject, "\n".join(lines))

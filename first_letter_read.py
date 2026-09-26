@@ -406,8 +406,14 @@ def second_read(db, parsed, emails, children, today_iso, user_id=None,
               f"added={len(totals['added'])} details={len(totals['details'])} "
               f"twins={len(totals['twins'])} refused={len(totals['refused'])} "
               f"emails={len(ranked)} reader={model}")
-        _report(notify, user_email or user_id or 'a new family', ordinal,
-                totals, model)
+        # The second read has already applied its changes to the letter.  A
+        # clean receipt, and a receipt that merely lists those changes, gives
+        # the founder nothing to decide and duplicates the morning business
+        # report.  Keep the explicit ``notify`` seam for an on-demand/manual
+        # caller and stay silent for the live opening-letter path.
+        if notify is not None:
+            _report(notify, user_email or user_id or 'a new family', ordinal,
+                    totals, model)
         return parsed
     except Exception as e:  # noqa: BLE001
         print(f'[second-read] failed open, letter unchanged: {e}')
@@ -420,10 +426,15 @@ def second_read(db, parsed, emails, children, today_iso, user_id=None,
 
 
 def _report(notify, who, ordinal, totals, model):
-    """One plain note per opening letter, clean ones included."""
+    """Render an explicitly requested manual note.
+
+    The live path deliberately does not call this helper.  Keeping the
+    callback-only seam makes focused tests and a manual diagnostic caller
+    possible without reintroducing a routine founder email.
+    """
     try:
         if notify is None:
-            from notifications import send_alert_email as notify
+            return
         n_add, n_det, n_twin = (len(totals['added']), len(totals['details']),
                                 len(totals['twins']))
         if n_add or n_det or n_twin:
