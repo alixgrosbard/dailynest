@@ -560,9 +560,15 @@ def test_email_14_skips_when_list_price_unreadable(db, flag_on):
 def test_billing_still_sends_while_gmail_is_disconnected(db, flag_on):
     rec = Recorder()
     user = _trial_user(db, 'both@example.com', days=6.5)
-    _pause(db, user)
+    # Measure the trial end from the same 10am the send uses. Measured from
+    # the wall clock, a late-evening ET run put "today's 10am" 13 hours
+    # behind "now", pushed the end past the 7-day window, and failed.
+    morning = _current_morning_utc()
+    db.update_user(user['id'],
+                   trial_ends_at=(morning + timedelta(days=6.5)).isoformat())
+    _pause(db, db.get_user(user['id']))
     lifecycle.process_trial_conversion_emails(
-        db, now=_current_morning_utc(), sender=rec, price_terms=PRICE)
+        db, now=morning, sender=rec, price_terms=PRICE)
     lifecycle.process_reconnect_sequence(db, now=MORNING_UTC, sender=rec)
     assert 'Add a payment method to keep DailyNest' in rec.subjects
     assert 'DailyNest needs your Gmail reconnected' in rec.subjects
