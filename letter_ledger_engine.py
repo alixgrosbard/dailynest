@@ -144,13 +144,16 @@ HIGH, LOW = 'high', 'low'
 
 # The letter shows what is DUE; memory holds everything else. A published
 # school calendar is read through the end of the academic year so the
-# ledger knows June's last day in September, but the letter only prints
-# rows inside this window -- the same 60 days Digest 2.0's Coming Up uses.
-# Rows beyond it are CARRIED (open, on the ledger, not rendered) and become
-# due as the window reaches them. Undated rows are always due. Measured
+# ledger knows June's last day in September. Durable due-state decisions and
+# render floors retain their original 60-day scope. Letter supply reaches the
+# renderer's maximum adaptive 90-day window; the renderer chooses 30, 60, or
+# 90 from that candidate set. Rows beyond it are CARRIED (open, on the ledger,
+# not rendered) and become due as the window reaches them.
+# Undated rows are always due. Measured
 # 2026-09-02 (founder shadow, graded D): 14 school-calendar rows through
 # June 2027 rendered in one morning letter because "due" meant "open".
 DUE_HORIZON_DAYS = 60
+RENDER_SUPPLY_HORIZON_DAYS = 90
 
 # A deterministic floor for parent-life admin that the writer let in with a
 # verified quote: a delivery estimate, an order, a rental, onboarding swag.
@@ -237,6 +240,17 @@ def _local(email):
 
 def state_path(email):
     return os.path.join(ledger_dir(), f'{_local(email)}.json')
+
+
+def plain_state_path(email):
+    """A second, separate memory file for the PLAIN shadow -- the writer
+    plus memory, nothing edits its answer afterward. It runs side by side
+    with the gated shadow (`state_path`) so the two can be graded against
+    the same delivered letter without either touching the other's list.
+    Founder 2026-09-02: why can't this be as simple as connecting Gmail
+    to Claude and asking it to find the important kid stuff."""
+    root, ext = os.path.splitext(state_path(email))
+    return f'{root}.plain{ext}'
 
 
 def blank_state(email=''):
@@ -1110,7 +1124,9 @@ def apply_render_floors(state, day, children=None, findings=None):
     judgment and always leaves a survivor).
     """
     state = _copy_state(state)
-    parsed = to_parsed(state, day=day)
+    # Floors mutate durable state, so keep their historical 60-day scope even
+    # though the customer renderer receives candidates through day 90.
+    parsed = to_parsed(state, day=day, horizon_days=DUE_HORIZON_DAYS)
     if findings is None:
         try:
             import oneshot_digest as od
@@ -1582,12 +1598,22 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
 
 def _mark_read(state, emails):
     """Remember the mail this day read, so tomorrow asks only about what
-    is new. Bounded -- see SEEN_IDS_KEPT."""
+    is new. Bounded -- see SEEN_IDS_KEPT.
+
+    A `direct-source:` id is not a Gmail message -- it is the pseudo
+    email `source_evidence_emails` mints to hand a published-calendar
+    fact to the writer as evidence. It never comes back from Gmail, so
+    recording it here buys nothing, and read-receipt bookkeeping is not
+    the seam that already governs re-offering a source fact (that is
+    `_source_already_current`, an explicit writer ignore, and -- in
+    plain mode -- `source_offered`)."""
     seen = state['seen_gmail_ids']
     known = set(seen)
     for em in (emails or []):
         gid = (em or {}).get('gmail_id')
-        if gid and gid not in known:
+        if not gid or gid.startswith('direct-source:'):
+            continue
+        if gid not in known:
             seen.append(gid)
             known.add(gid)
     if len(seen) > SEEN_IDS_KEPT:
@@ -2717,7 +2743,27 @@ def due_entries(state, day, horizon_days=DUE_HORIZON_DAYS):
             if row_is_due(r, day, horizon_days)]
 
 
-def to_parsed(state, email_count=0, day=None):
+def render_entries(state, day):
+    """Rows selected by the same adaptive 30/60/90 output projection."""
+    day = _day(day or datetime.now().strftime('%Y-%m-%d'))
+    parsed = to_parsed(
+        state, day=day, horizon_days=RENDER_SUPPLY_HORIZON_DAYS)
+    from digest_sender import one_brain_render_projection
+    projected = one_brain_render_projection(
+        parsed, datetime.strptime(day, '%Y-%m-%d').date())
+    rendered_ids = {
+        str(item.get('_ledger_id') or '').strip()
+        for key in ('events', 'action_items')
+        for item in projected.get(key) or []
+        if isinstance(item, dict)
+        if str(item.get('_ledger_id') or '').strip()
+    }
+    return [row for row in open_entries(state)
+            if str(row.get('id') or '').strip() in rendered_ids]
+
+
+def to_parsed(state, email_count=0, day=None,
+              horizon_days=RENDER_SUPPLY_HORIZON_DAYS):
     """The ledger as the parsed dict the 2.0 renderer already eats.
 
     Rows are carried word-for-word out of the ledger. Nothing here
@@ -2734,20 +2780,21 @@ def to_parsed(state, email_count=0, day=None):
     for row in (state.get('rows') or {}).values():
         if not isinstance(row, dict) or row.get('status') != 'floor_hidden':
             continue
-        if not row_is_due(row, day):
+        if not row_is_due(row, day, horizon_days):
             # A hidden row beyond the window would name a survivor the
             # letter does not print; it joins the footer when it is due.
             continue
         floor_hidden.append({
             'id': row.get('id') or '',
             'title': row.get('title') or '',
+            'date': row.get('date') or '',
             'floor_name': row.get('floor_name') or '',
             'floor_reason': row.get('floor_reason') or '',
         })
     due_ids = []
     carried_ids = []
     for row in open_entries(state):
-        if not row_is_due(row, day):
+        if not row_is_due(row, day, horizon_days):
             carried_ids.append(row.get('id'))
             continue
         due_ids.append(row.get('id'))
@@ -2988,10 +3035,11 @@ def compare_to_shipped(state, shipped_html, day=None):
         from the other end.
     """
     day = _day(day or datetime.now().strftime('%Y-%m-%d'))
-    # Only DUE rows are compared: a row the window has not reached yet
-    # was never supposed to be in the letter, so counting it as "only in
-    # the ledger" would grade the design choice as a loss.
-    ledger_rows = due_entries(state, day)
+    # Compare the exact adaptive candidate set the output renderer receives.
+    # Durable floors and twin mutation remain scoped to 60 days, but a sparse
+    # letter expands to 90; comparison must not call a rendered day-75 row
+    # absent from the ledger.
+    ledger_rows = render_entries(state, day)
     carried = len(open_entries(state)) - len(ledger_rows)
     shipped_raw = rows_from_shipped(shipped_html)
     shipped = dedupe_shipped(shipped_raw, ledger_rows)
@@ -3142,27 +3190,36 @@ def _settled_match(settled, row):
 # same day (a re-run after a crash) must not land on one filename and
 # silently overwrite each other's evidence.
 _ARTIFACT_RE = re.compile(
-    r'^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[a-z0-9._-]+\.(html|json)$')
+    r'^(?:'
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[a-z0-9._-]+\.(?:html|json)'
+    r'|'
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{12}_[a-z0-9._-]+'
+    r'_[0-9a-f]{10}_[0-9a-f]{12}\.plain\.(?:html|json|txt)'
+    r')$')
 
 
 def artifact_dir():
     return os.path.join(ledger_dir(), 'runs')
 
 
-def save_artifact(email, suffix, body, day=None):
+def save_artifact(email, suffix, body, day=None, label=None):
     """Write one run file. Returns the path, or None if the disk said no.
 
     A missing or full disk is a report problem, not a ledger problem --
     yesterday's list still advanced. The caller must not treat a failed
     write as a failed day, or a glitch in /var/data/letter_ledger/runs
     would throw away the one turn we already spent.
+
+    `label` overrides the filename's email part (e.g. `alixgrosbard.plain`
+    for a plain-mode run) so the two shadows never share an artifact.
     """
     try:
         folder = artifact_dir()
         os.makedirs(folder, exist_ok=True)
         stamp = _day(day) or datetime.now().strftime('%Y-%m-%d')
         clock = datetime.now().strftime('%H%M%S')
-        path = os.path.join(folder, f'{stamp}_{clock}_{_local(email)}.{suffix}')
+        name = label or _local(email)
+        path = os.path.join(folder, f'{stamp}_{clock}_{name}.{suffix}')
         with open(path, 'w', encoding='utf-8') as f:
             f.write(body or '')
         print(f'[letter-ledger] saved {path}')
@@ -3222,15 +3279,15 @@ def shipped_letter_html(db, user_id, day, lookback_days=3):
     comes back with the HTML so the report can say which morning it read.
     """
     try:
-        import resend_grader as rg
+        import delivered_letter_history as history
         for back in range(int(lookback_days) + 1):
-            probe = rg._shift_days(_day(day), -back)
-            rows = rg._digest_rows_in_window(
-                db, user_id, probe, rg._shift_days(probe, 1))
+            probe = history.shift_days(_day(day), -back)
+            rows = history.digest_rows_in_window(
+                db, user_id, probe, history.shift_days(probe, 1))
             if not rows:
                 continue
             row = rows[-1]
-            html, source = rg._fetch_delivered_html(
+            html, source = history.fetch_delivered_html(
                 row.get('resend_message_id'), row.get('digest_content'))
             if html:
                 return html, f'{source} ({probe})'
@@ -3245,7 +3302,7 @@ def already_ran(state, day):
                for h in (state.get('history') or []))
 
 
-def claim_day(email, day):
+def claim_day(email, day, plain=False):
     """Take today's single turn, or return False because someone else has.
 
     The tick rides the watchdog sweep, and that sweep runs from TWO
@@ -3261,11 +3318,16 @@ def claim_day(email, day):
     began. If that run then dies, the day is spent -- the right trade:
     a missed morning is a gap in a shadow report, a doubled morning is
     two model calls and a clobbered ledger.
+
+    A `plain` run claims a separate file (`<local>-plain_<day>`) so the
+    gated shadow and the plain shadow can both run the same family the
+    same day without racing each other's claim.
     """
     folder = os.path.join(ledger_dir(), 'claims')
+    suffix = '-plain' if plain else ''
     try:
         os.makedirs(folder, exist_ok=True)
-        fd = os.open(os.path.join(folder, f'{_local(email)}_{_day(day)}'),
+        fd = os.open(os.path.join(folder, f'{_local(email)}{suffix}_{_day(day)}'),
                      os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
         return False
@@ -3277,7 +3339,7 @@ def claim_day(email, day):
     return True
 
 
-def release_day(email, day):
+def release_day(email, day, plain=False):
     """Give today's turn back, but only where retrying is free.
 
     Called when a run died before it chose a mode -- i.e. before any
@@ -3287,12 +3349,80 @@ def release_day(email, day):
     silly way to spend a day. A run that got as far as a mode keeps its
     claim.
     """
+    suffix = '-plain' if plain else ''
     try:
         os.remove(os.path.join(ledger_dir(), 'claims',
-                               f'{_local(email)}_{_day(day)}'))
+                               f'{_local(email)}{suffix}_{_day(day)}'))
         return True
     except OSError:
         return False
+
+
+def shadow_skip_reason(db, user):
+    """Why a shadow should NOT be attempted for this family today, or ''.
+
+    Two reads, both fail-open to '' (an unreadable answer runs the shadow
+    as before). First the fleet's own "this family is supposed to be
+    quiet" predicate -- `digest_recovery._intentionally_quiet`, imported
+    by name so the shadow and the recovery pass cannot drift on what
+    quiet means (account off, digests paused, vacation, stopped, marked
+    for reconnect). Then a direct look for a Gmail token row, because a
+    family whose tokens were DELETED rather than flagged carries no
+    reauth mark and still cannot be read.
+
+    Nora, 2026-09-14 and again 2026-09-15 (Render logs): her shadow was
+    claimed, failed on "No OAuth tokens found", handed the day back, and
+    was claimed again by the next 5-minute tick -- about 70 attempts a
+    night for the whole quiet window. It spent no model call (the fetch
+    failed first) but it is a broken loop, and the same release path
+    would also re-pay a Gmail fetch all night for an account whose token
+    refresh fails. The AI-cost plan's Step F: fix ownership defects where
+    the logs show them.
+    """
+    if not user:
+        return ''
+    try:
+        import digest_recovery
+        quiet = digest_recovery._intentionally_quiet(db, user)
+        if quiet:
+            return quiet
+    except Exception:
+        pass
+    try:
+        if user.get('id') and not db.get_user_tokens(user['id']):
+            return 'no Gmail tokens'
+    except Exception:
+        pass
+    return ''
+
+
+def shadow_failure_keeps_claim(error_text):
+    """True when a failed shadow run should KEEP its day claim rather than
+    hand it back for the next tick to retry.
+
+    The release-on-failure in `spawn_shadow_day` exists so one transient
+    Gmail hiccup does not cost a night of the proof. A missing, revoked or
+    unrefreshable token is not transient -- nothing about the next tick
+    changes it -- so retrying it every five minutes until the quiet window
+    closes buys nothing. The classification is `main._is_reauth_error`,
+    imported by name (measurement-parity rule); if that import is not
+    available the answer is False and the old release behaviour stands.
+    """
+    if not error_text:
+        return False
+    try:
+        from main import _is_reauth_error
+    except Exception:
+        return False
+    try:
+        return bool(_is_reauth_error(str(error_text)))
+    except Exception:
+        return False
+
+
+# (email, day) pairs whose quiet skip has already been logged this process,
+# so a 5-minute tick does not print the same sentence 70 times a night.
+_quiet_skip_logged = set()
 
 
 def daily_tick(db, now_utc=None):
@@ -3309,7 +3439,7 @@ def daily_tick(db, now_utc=None):
     during the 7am ET wave. `digest_qa.quiet_window_state` is reused rather
     than reimplemented so there is one clock, not two.
     """
-    out = {'ran': [], 'skipped': ''}
+    out = {'ran': [], 'skipped': '', 'quiet': []}
     try:
         if not shadow_enabled():
             out['skipped'] = 'flag off'
@@ -3333,6 +3463,18 @@ def daily_tick(db, now_utc=None):
                     continue
                 user = db.get_user_by_email(email)
                 if not user:
+                    continue
+                # A family that cannot be read tonight is skipped BEFORE
+                # the claim, not claimed-failed-released every tick. No
+                # claim is taken, so a reconnect later in the window still
+                # gets its shadow. Logged once per (family, day).
+                quiet = shadow_skip_reason(db, user)
+                if quiet:
+                    out['quiet'].append((email, quiet))
+                    if (email, day) not in _quiet_skip_logged:
+                        _quiet_skip_logged.add((email, day))
+                        print(f'[letter-ledger] {day} shadow skipped for '
+                              f'{email}: {quiet}')
                     continue
                 # The claim lives inside spawn_shadow_day so every path
                 # to a run goes through it -- the tick AND the admin
@@ -3532,20 +3674,46 @@ def _shadow_initial_fetch(user_id, day, days, db=None, store=None):
 def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                    children=None, client=None, model=None,
                    fetch_emails=None, full_brief=None, render=None,
-                   shipped_html=None, path=None, days=2, rebuild=False):
+                   shipped_html=None, path=None, days=2, rebuild=False,
+                   plain=False):
     """Yesterday's ledger + today's changes, rendered to disk, compared to
     the letter that actually shipped. Emails nobody. Never raises.
 
     Every seam is injectable so the tests run with no network, no model
     and no mailbox. `rebuild=True` sets the saved ledger aside (renamed,
     not deleted) and opens a fresh one with a May-1 seed.
+
+    `plain=True` runs the OTHER shadow, side by side in its own memory
+    file (`plain_state_path`), its own day claim, and its own artifacts:
+    the writer plus memory, and nothing edits its answer afterward. No
+    store seed, no deterministic calendar or school-calendar injection,
+    no render floors -- a published-calendar fact is only ever OFFERED
+    to the writer as evidence, same as `letter_ledger_live`. Founder
+    2026-09-02: why can't this be as simple as connecting Gmail to
+    Claude and asking it to find the important kid stuff.
     """
     day = _day(day or datetime.now().strftime('%Y-%m-%d'))
-    report = {'day': day, 'email': _norm_email(user_email), 'ok': False}
+    report = {'day': day, 'email': _norm_email(user_email), 'ok': False,
+              'flavor': 'plain' if plain else 'gated'}
+    if plain:
+        import letter_ledger_shadow as _journal_shadow
+        if _journal_shadow.journal_shadow_enabled_for(user_email):
+            # The replacement plain path opens customer state itself through
+            # ShadowCustomerReader(mode=ro, query_only). Do not hand it this
+            # mutable Database instance.
+            return _journal_shadow.run_application_shadow(
+                user_id, user_email, day=day, rebuild=rebuild)
+    if plain:
+        report['plain_skipped'] = [
+            'store_seed', 'calendar_injection', 'published_injection',
+            'render_floors', 'kid_scrub']
     try:
         if not shadow_enabled_for(user_email):
             report['skipped'] = 'flag off or account not in scope'
             return report
+
+        if path is None and plain:
+            path = plain_state_path(user_email)
 
         if rebuild:
             moved = quarantine_state_for_rebuild(user_email, day, path=path)
@@ -3560,10 +3728,18 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                   'evidence was one of our own letters')
 
         used_may1 = False
-        store = store_rows(db, user_id, day) if first_letter else []
+        # Plain mode never reads the store -- not for the opening fetch
+        # plan, not for seeding. It has to work from the inbox and its own
+        # memory alone, or it is not testing what it says it tests.
+        store = (store_rows(db, user_id, day)
+                 if (first_letter and not plain) else [])
         if emails is None:
             if fetch_emails is not None:
                 emails = fetch_emails()
+            elif first_letter and plain:
+                window = max(int(days or 0), OPENING_WINDOW_DAYS)
+                emails = __import__('oneshot_digest')._fetch_window_emails(
+                    user_id, window)
             elif first_letter:
                 emails, used_may1 = _shadow_initial_fetch(
                     user_id, day, days, db=db, store=store)
@@ -3588,21 +3764,29 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
         emails = _stamp_calendar_facts(emails, day, children)
         fresh = new_mail(emails, state)
 
-        # Trusted kid calendar notifications are direct facts. They are
-        # admitted deterministically and are not also offered to the model,
-        # which would create two independent writers for the same source.
-        calendar_mail = []
-        model_mail = []
-        try:
-            import calendar_alert as _calendar
-            for em in fresh:
-                if _calendar.is_kid_calendar_notice(em, children):
-                    calendar_mail.append(em)
-                else:
-                    model_mail.append(em)
-        except Exception:
-            model_mail = list(fresh)
+        if plain:
+            # The one writer sees every fresh email, calendar notices
+            # included, and decides for itself -- nothing is split out
+            # for deterministic injection in plain mode.
             calendar_mail = []
+            model_mail = list(fresh)
+        else:
+            # Trusted kid calendar notifications are direct facts. They are
+            # admitted deterministically and are not also offered to the
+            # model, which would create two independent writers for the
+            # same source.
+            calendar_mail = []
+            model_mail = []
+            try:
+                import calendar_alert as _calendar
+                for em in fresh:
+                    if _calendar.is_kid_calendar_notice(em, children):
+                        calendar_mail.append(em)
+                    else:
+                        model_mail.append(em)
+            except Exception:
+                model_mail = list(fresh)
+                calendar_mail = []
 
         if first_letter:
             # ONE full write, once, ever. Day one is today's engine.
@@ -3621,12 +3805,20 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             # may1_first only when the gather really was May 1.
             seed_kwargs = {'as_of': day, 'remember_override': '',
                            'may1_first': bool(used_may1)}
+            if plain:
+                # The 2.0 writer's own finalizer runs as it does in every
+                # letter; the second-reader checker does not, so the
+                # opening list is the writer's word alone and this costs
+                # one model call, not two.
+                seed_kwargs['check'] = False
             seed_days = days if used_may1 else max(
                 int(days or 0), OPENING_WINDOW_DAYS)
+            caller_prefix = ('letter_ledger.plain_seed' if plain
+                             else 'letter_ledger.seed')
             brief = full_brief or (
                 lambda: __import__('oneshot_digest').run_oneshot_digest(
                     db, user_id, days=seed_days, emails=model_mail,
-                    persist=False, caller_prefix='letter_ledger.seed',
+                    persist=False, caller_prefix=caller_prefix,
                     **seed_kwargs))
             parsed = brief() or {}
             if parsed.get('error'):
@@ -3634,18 +3826,49 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                 return report
             state, seeded = seed_from_parsed(
                 state, parsed, model_mail, day, children=children)
-            state, from_store = seed_from_store(
-                state, db, user_id, day, children=children, rows=store)
             report['mode'] = 'seed'
             report['seeded'] = len(seeded)
-            report['seeded_from_store'] = len(from_store)
-            report['opening'] = 'may1' if used_may1 else 'store_window'
+            if plain:
+                # The writer's own list IS the opening ledger, word for
+                # word -- no store copy behind it.
+                report['seeded_from_store'] = 0
+                report['opening'] = 'window'
+            else:
+                state, from_store = seed_from_store(
+                    state, db, user_id, day, children=children, rows=store)
+                report['seeded_from_store'] = len(from_store)
+                report['opening'] = 'may1' if used_may1 else 'store_window'
             log = []
         else:
-            n = scrub_unsure_kids(state, children)
-            if n:
-                print(f'[letter-ledger] blanked {n} unproved kid tag(s)')
+            fresh_source_mail = []
+            if not plain:
+                # Plain mode does not scrub kid tags -- there is no proof
+                # standard to hold the writer's own answer to; scrubbing
+                # here would be code editing the plain writer's word, the
+                # one thing this mode exists to measure the absence of.
+                n = scrub_unsure_kids(state, children)
+                if n:
+                    print(f'[letter-ledger] blanked {n} unproved kid tag(s)')
             offered = [r['id'] for r in repairable_rows(open_entries(state))]
+            if plain:
+                # A published school-calendar fact is OFFERED as evidence
+                # for the same writer to accept or ignore -- never admitted
+                # by code -- the same seam `letter_ledger_live` uses.
+                school_candidates = published_school_candidates(
+                    db, user_id, day)
+                source_mail = source_evidence_emails(
+                    state, school_candidates, day)
+                # Offer each published fact to the writer once, not
+                # forever. A candidate the writer neither cited nor
+                # ignored would otherwise keep has_work() true every
+                # single day with no new mail -- one model call a day,
+                # forever, over a fact already put in front of it.
+                already_offered = state.get('source_offered') or {}
+                fresh_source_mail = [
+                    item for item in source_mail
+                    if item.get('_ledger_source_key') not in already_offered]
+                model_mail = require_evidence_decisions(
+                    model_mail + fresh_source_mail)
             if not has_work(state, model_mail):
                 # Nothing to ask. Not a failure -- the commonest good day.
                 ops, log, meta = [], [], {}
@@ -3677,19 +3900,40 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             report['ops_applied'] = sum(1 for r in log if r['verdict'] == 'applied')
             report['ops_skipped'] = [r for r in log if r['verdict'] == 'skipped']
             report['op_log'] = log
+            if plain and fresh_source_mail:
+                # Record every key just offered, whatever the writer did
+                # with it -- cited, ignored, or said nothing at all. A
+                # fact this run put in front of the writer does not go
+                # back in the pile tomorrow.
+                offered_map = state.setdefault('source_offered', {})
+                for item in fresh_source_mail:
+                    key = item.get('_ledger_source_key')
+                    if key:
+                        offered_map[key] = day
 
-        state, calendar_added, calendar_consumed = inject_calendar_alert_rows(
-            state, calendar_mail, children, day, return_consumed=True)
-        # Calendar mail bypassed apply_ops, so record its read receipt here.
-        _mark_read(state, calendar_consumed)
-        state, school_added = inject_published_school_rows(
-            state, db, user_id, day, children=children)
-        source_added = list(calendar_added) + list(school_added)
-        report['source_rows_added'] = len(source_added)
-        report['source_row_ids'] = source_added
-        if (not first_letter and report.get('mode') == 'quiet'
-                and source_added):
-            report['mode'] = 'source'
+        if plain:
+            # Deterministic admission is exactly what plain mode measures
+            # the absence of: calendar mail already rode in as ordinary
+            # fresh mail above, and the school calendar was only ever
+            # offered as evidence for the writer to decide.
+            report['source_rows_added'] = 0
+            report['source_row_ids'] = []
+        else:
+            state, calendar_added, calendar_consumed = (
+                inject_calendar_alert_rows(
+                    state, calendar_mail, children, day,
+                    return_consumed=True))
+            # Calendar mail bypassed apply_ops, so record its read receipt
+            # here.
+            _mark_read(state, calendar_consumed)
+            state, school_added = inject_published_school_rows(
+                state, db, user_id, day, children=children)
+            source_added = list(calendar_added) + list(school_added)
+            report['source_rows_added'] = len(source_added)
+            report['source_row_ids'] = source_added
+            if (not first_letter and report.get('mode') == 'quiet'
+                    and source_added):
+                report['mode'] = 'source'
 
         # Age once more, AFTER seeding and admission: a row that arrived
         # already past its date (an August form seeded in September) must
@@ -3698,14 +3942,19 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
         # the very top of the letter.
         advance_and_age_rows(state, day)
 
-        state, floor_log = apply_render_floors(
-            state, day, children=children)
-        report['floor_log'] = floor_log
-        report['floor_hidden'] = len(floor_log)
+        if plain:
+            # No floors in plain mode -- whatever the writer said stands.
+            report['floor_log'] = []
+            report['floor_hidden'] = 0
+        else:
+            state, floor_log = apply_render_floors(
+                state, day, children=children)
+            report['floor_log'] = floor_log
+            report['floor_hidden'] = len(floor_log)
 
         report['new_mail'] = len(fresh)
         report['rows'] = len(open_entries(state))
-        report['due'] = len(due_entries(state, day))
+        report['due'] = len(render_entries(state, day))
         report['carried_beyond_window'] = report['rows'] - report['due']
         report['high'] = sum(
             1 for row in open_entries(state)
@@ -3757,13 +4006,17 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
         save_state(state, user_email, path=path)
         report['ok'] = True
         # Artifacts after the ledger write, and fail-soft: a full disk
-        # must not un-save a day we already spent.
+        # must not un-save a day we already spent. A plain run gets its
+        # own label so its files never collide with the gated shadow's.
+        artifact_label = f'{_local(user_email)}.plain' if plain else None
         if html:
-            html_path = save_artifact(user_email, 'html', html, day)
+            html_path = save_artifact(user_email, 'html', html, day,
+                                      label=artifact_label)
             if html_path:
                 report['html_path'] = html_path
         json_path = save_artifact(
-            user_email, 'json', json.dumps(report, indent=1, default=str), day)
+            user_email, 'json', json.dumps(report, indent=1, default=str),
+            day, label=artifact_label)
         if json_path:
             report['json_path'] = json_path
         return report
@@ -3803,8 +4056,12 @@ def _first_name(db, user_id):
 
 
 def spawn_shadow_day(user_id, user_email, day=None, force=False,
-                     rebuild=False):
+                     rebuild=False, plain=False):
     """Fire-and-forget. Keeps the model call off the one web worker.
+
+    `plain=True` runs the plain shadow (see `run_shadow_day`) with its own
+    claim and its own thread name, so it cannot collide with a gated run
+    of the same family on the same day.
 
     TAKES THE DAY'S CLAIM ITSELF, and returns None when the day is
     already spent. Every path to a run comes through here -- the
@@ -3841,8 +4098,9 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False,
     # no claim taken, none released.
     force = bool(force or rebuild)
     claimed = not force
-    if claimed and not claim_day(user_email, day):
-        print(f'[letter-ledger] {day} already claimed for {user_email}')
+    if claimed and not claim_day(user_email, day, plain=plain):
+        print(f'[letter-ledger] {day} already claimed for {user_email}'
+              f'{" (plain)" if plain else ""}')
         return None
 
     def _run():
@@ -3856,22 +4114,36 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False,
                         'skipped': 'advance build in flight on this worker',
                     }
                 else:
-                    from database import Database
-                    report = run_shadow_day(
-                        Database(), user_id, user_email, day=day,
-                        rebuild=rebuild)
+                    import letter_ledger_shadow as _journal_shadow
+                    if (plain and
+                            _journal_shadow.journal_shadow_enabled_for(user_email)):
+                        report = _journal_shadow.run_application_shadow(
+                            user_id, user_email, day=day, rebuild=rebuild)
+                    else:
+                        from database import Database
+                        report = run_shadow_day(
+                            Database(), user_id, user_email, day=day,
+                            rebuild=rebuild, plain=plain)
         except Exception as e:
             print(f'[letter-ledger] thread failed for {user_email}: {e}')
         # Died before it chose a mode -> nothing was asked and nothing was
         # written, so hand the day back rather than burning a morning of
         # the proof on one transient Gmail error. Only ever hand back a
         # claim THIS call took: a forced run releasing one it never took
-        # is how a second run gets in.
-        if (claimed and day and not (report or {}).get('mode')
-                and not (report or {}).get('state_corrupt')):
-            release_day(user_email, day)
+        # is how a second run gets in. A reauth-class failure (no tokens,
+        # revoked, unrefreshable) KEEPS the claim: the next tick cannot
+        # fix it, and releasing is what made Nora's shadow retry every
+        # five minutes all night (2026-09-14/15).
+        report = report or {}
+        if (claimed and day and not report.get('mode')
+                and not report.get('state_corrupt')):
+            if shadow_failure_keeps_claim(report.get('error')):
+                print(f'[letter-ledger] {day} claim kept for {user_email}: '
+                      'Gmail needs reconnecting; no retry until tomorrow')
+            else:
+                release_day(user_email, day, plain=plain)
 
-    t = threading.Thread(target=_run, name=f'letter-ledger-{user_email}',
-                         daemon=True)
+    name = f'letter-ledger-{user_email}{"-plain" if plain else ""}'
+    t = threading.Thread(target=_run, name=name, daemon=True)
     t.start()
     return t

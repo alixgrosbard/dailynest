@@ -117,6 +117,57 @@ def _make_user(db_, **overrides):
     return db_.create_user(**kwargs)
 
 
+def test_submitted_source_roundtrip_scope_and_immutable_identity(db, monkeypatch):
+    monkeypatch.setenv('ENCRYPTION_KEY', 'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+    owner, other = _make_user(db), _make_user(db)
+    args = (owner, 'fwd-original', owner, 'Actual subject', 'Actual sender', 'Actual body')
+    assert db.save_submitted_source(*args) == 'fwd-original'
+    assert db.save_submitted_source(*args) == 'fwd-original'
+    assert db.get_submitted_source(other, 'fwd-original') is None
+    retained = db.get_submitted_source(owner, 'fwd-original')
+    assert retained['source_kind'] == 'forwarded_email'
+    assert retained['body'] == 'Actual body'
+    with pytest.raises(ValueError, match='different content'):
+        db.save_submitted_source(*args[:-1], 'Different body')
+    assert db.get_submitted_source(owner, 'fwd-original') == retained
+    assert db.delete_user(owner)
+    assert db.get_submitted_source(owner, 'fwd-original') is None
+
+
+def test_submitted_source_partner_deletion_removes_retained_content(db, monkeypatch):
+    monkeypatch.setenv('ENCRYPTION_KEY', 'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+    owner, partner = _make_user(db), _make_user(db)
+    db.update_user(partner, household_id=db.get_user(owner)['household_id'], role='partner')
+    db.save_submitted_source(owner,'fwd-partner',partner,'Subject','Sender','Body')
+    assert db.get_submitted_source(owner,'fwd-partner')['submitting_user_id'] == partner
+    assert db.delete_user(partner)
+    assert db.get_submitted_source(owner,'fwd-partner') is None
+
+
+def test_item_source_mailbox_is_explicit_without_legacy_backfill(db):
+    owner = _make_user(db)
+    db.add_pending_event('mail-event','Mail event','2099-10-10',user_id=owner,
+                         source_email_id='native-mail',source_mailbox_user_id=owner)
+    db.add_action_item('mail-action','Mail task',owner,source_email_id='native-mail',
+                       source_mailbox_user_id=owner)
+    assert db.get_pending_event('mail-event')['source_mailbox_user_id'] == owner
+    assert db.get_action_item('mail-action')['source_mailbox_user_id'] == owner
+    db.add_pending_event('legacy-event','Another old event','2099-10-11',user_id=owner,
+                         source_email_id='old-mail')
+    assert db.get_pending_event('legacy-event')['source_mailbox_user_id'] is None
+
+
+def test_event_metadata_comes_from_explicit_source_mailbox(db):
+    owner, mailbox = _make_user(db), _make_user(db)
+    db.mark_email_processed('shared-id','Wrong owner subject','wrong@example.com',user_id=owner)
+    db.mark_email_processed('shared-id','Actual mailbox subject','school@example.com',user_id=mailbox)
+    db.add_pending_event('mail-event','Event','2099-10-10',user_id=owner,
+                         source_email_id='shared-id',source_mailbox_user_id=mailbox)
+    row = db.get_pending_event('mail-event')
+    assert row['source_subject'] == 'Actual mailbox subject'
+    assert row['source_sender'] == 'school@example.com'
+
+
 def _fetch_one_dict(db_, table, where_col, where_val):
     """Backend-agnostic single-row fetch, for the one test that needs to
     inspect a row database.py/database_pg.py don't already return as a dict
@@ -885,6 +936,40 @@ def test_add_pending_event_dedups_same_date_similar_title(db):
         assert cursor.fetchone()[0] == 1
 
 
+def test_digest_control_identity_preserves_children_and_full_occurrence(db):
+    user_id = _make_user(db)
+    base = {'title': 'Soccer practice', 'date': '2026-09-17',
+            'time': '4:00 PM', 'child': 'Jack', 'gmail_id': 'source-a'}
+    first = db.persist_digest_control_row(user_id, 'event', base, 'control-one')
+    repeat = db.persist_digest_control_row(user_id, 'event', base, 'unused')
+    sibling = db.persist_digest_control_row(
+        user_id, 'event', dict(base, child='Lucie'), 'control-two')
+    later = db.persist_digest_control_row(
+        user_id, 'event', dict(base, time='5:00 PM'), 'control-three')
+    assert first['event_id'] == repeat['event_id'] == 'control-one'
+    assert {first['event_id'], sibling['event_id'], later['event_id']} == {
+        'control-one', 'control-two', 'control-three'}
+    assert db.dismiss_event(user_id, first['event_id'])
+    repeated = db.persist_digest_control_row(user_id, 'event', base, 'unused')
+    assert repeated['dismissed_at']
+    assert not db.get_pending_event(sibling['event_id'])['dismissed_at']
+
+
+def test_digest_action_control_identity_does_not_use_fuzzy_matching(db):
+    user_id = _make_user(db)
+    db.add_action_item('old-action', 'Return medical permission form for camp', user_id,
+                       deadline='2026-09-17', child_name='Jack')
+    base = {'task': 'Return medical permission form', 'deadline': '2026-09-17',
+            'child': 'Jack', 'gmail_id': 'source-a'}
+    first = db.persist_digest_control_row(user_id, 'action', base, 'new-action')
+    assert first['item_id'] == 'new-action'
+    db.mark_action_done(first['item_id'])
+    repeat = db.persist_digest_control_row(user_id, 'action', base, 'unused')
+    assert repeat['item_id'] == first['item_id']
+    assert repeat['done']
+    assert not db.get_action_item('old-action')['done']
+
+
 def test_add_pending_event_different_dates_not_deduped(db):
     user_id = _make_user(db)
     id_a = db.add_pending_event(
@@ -1241,6 +1326,145 @@ def test_expire_stale_digest_jobs_auto_retry_once(db):
     job = db.get_digest_job(job_id)
     assert job['status'] == 'failed'
     assert 'auto-retry spawned' in job['error']
+    assert 'Killed during deploy' not in job['error']
+
+
+def _create_ready_freeze_hold(db, user_id, created_at, reasons=None,
+                              html='<p>ready</p>'):
+    reasons = reasons or (
+        'first_letter_freeze|'
+        + json.dumps({'release_at': (
+            created_at + timedelta(hours=4)).isoformat()})
+    )
+    hold_id = db.create_held_digest(
+        user_id, 'parent@example.com', reasons, html,
+        subject='Ready letter', text_body='Ready letter',
+        recipients=json.dumps(['parent@example.com']),
+    )
+    _set_held_digest_fields(db, hold_id, created_at=created_at)
+    return hold_id
+
+
+def _count_digest_history(db, user_id):
+    placeholder = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f'SELECT COUNT(*) FROM digest_history WHERE user_id = {placeholder}',
+            (user_id,),
+        )
+        return cursor.fetchone()[0]
+
+
+def test_expire_stale_freeze_build_skips_retry_when_its_hold_is_ready(db):
+    user_id = _make_user(db)
+    for days_ago in (30, 15):
+        _insert_digest_history(
+            db, user_id,
+            datetime.now(timezone.utc) - timedelta(days=days_ago),
+        )
+    job_id = db.create_digest_job(user_id, trigger_source='freeze_build')
+    created = datetime.now(timezone.utc) - timedelta(minutes=120)
+    _set_digest_job_created_at(db, job_id, created)
+    hold_id = _create_ready_freeze_hold(
+        db, user_id, created + timedelta(minutes=45))
+
+    assert db.expire_stale_digest_jobs(max_age_minutes=10) == []
+
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'skipped'
+    assert f'held_digests row {hold_id}' in job['error']
+    assert 'ready for its scheduled release' in job['error']
+    assert _count_digest_history(db, user_id) == 2
+
+
+@pytest.mark.parametrize('invalid_hold', [
+    'older',
+    'ordinary',
+    'malformed',
+    'empty_envelope',
+    'wrong_recipient',
+    'naive_release_at',
+    'future_day',
+])
+def test_expire_stale_freeze_build_ignores_unrelated_holds(db, invalid_hold):
+    user_id = _make_user(db)
+    for days_ago in (30, 15):
+        _insert_digest_history(
+            db, user_id,
+            datetime.now(timezone.utc) - timedelta(days=days_ago),
+        )
+    job_id = db.create_digest_job(user_id, trigger_source='freeze_build')
+    created = datetime.now(timezone.utc) - timedelta(minutes=120)
+    _set_digest_job_created_at(db, job_id, created)
+    if invalid_hold == 'older':
+        hold_created = created - timedelta(minutes=1)
+        reasons = None
+    elif invalid_hold == 'ordinary':
+        hold_created = created + timedelta(minutes=45)
+        reasons = json.dumps(['manual_review'])
+    elif invalid_hold in ('malformed', 'empty_envelope'):
+        hold_created = created + timedelta(minutes=45)
+        reasons = ('first_letter_freeze|not-json'
+                   if invalid_hold == 'malformed' else None)
+    elif invalid_hold == 'naive_release_at':
+        hold_created = created + timedelta(minutes=45)
+        reasons = ('first_letter_freeze|'
+                   + json.dumps({'release_at': (
+                       created + timedelta(hours=4)).replace(
+                           tzinfo=None).isoformat()}))
+    elif invalid_hold == 'future_day':
+        hold_created = created + timedelta(minutes=45)
+        reasons = ('first_letter_freeze|'
+                   + json.dumps({'release_at': (
+                       created + timedelta(hours=48)).isoformat()}))
+    else:
+        hold_created = created + timedelta(minutes=45)
+        reasons = None
+    html = '' if invalid_hold == 'empty_envelope' else '<p>ready</p>'
+    hold_id = _create_ready_freeze_hold(
+        db, user_id, hold_created, reasons=reasons, html=html)
+    if invalid_hold == 'wrong_recipient':
+        _set_held_digest_fields(
+            db, hold_id, recipients=json.dumps(['other@example.com']))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert len(retries) == 1
+    assert retries[0]['original_job_id'] == job_id
+    assert db.get_digest_job(job_id)['status'] == 'failed'
+
+
+def test_expire_stale_freeze_build_ready_hold_claim_is_one_shot(db):
+    user_id = _make_user(db)
+    for days_ago in (30, 15):
+        _insert_digest_history(
+            db, user_id,
+            datetime.now(timezone.utc) - timedelta(days=days_ago),
+        )
+    job_id = db.create_digest_job(user_id, trigger_source='freeze_build')
+    created = datetime.now(timezone.utc) - timedelta(minutes=120)
+    _set_digest_job_created_at(db, job_id, created)
+    _create_ready_freeze_hold(db, user_id, created + timedelta(minutes=45))
+
+    assert db.expire_stale_digest_jobs(max_age_minutes=10) == []
+    first = db.get_digest_job(job_id)
+    assert db.expire_stale_digest_jobs(max_age_minutes=10) == []
+    second = db.get_digest_job(job_id)
+
+    assert first['status'] == second['status'] == 'skipped'
+    assert first['completed_at'] == second['completed_at']
+
+
+def test_ready_freeze_resolution_keeps_hold_status_in_atomic_claim():
+    import inspect
+    from database_pg import PostgresDatabase
+
+    for implementation in (Database, PostgresDatabase):
+        source = inspect.getsource(implementation.expire_stale_digest_jobs)
+        assert 'EXISTS (SELECT 1 FROM held_digests' in source
+        assert "WHERE id = ? AND status = 'held'" in source or (
+            "WHERE id = %s AND status = 'held'" in source)
 
 
 def test_expire_stale_digest_jobs_skips_retry_when_newer_job_running(db):
@@ -4603,52 +4827,15 @@ def test_update_scan_job_in_progress_leaves_completed_at_null(db):
     assert job['completed_at'] is None
 
 
-def test_get_latest_scan_results_returns_most_recent_complete(db):
-    user_id = _make_user(db)
-    job_1 = db.create_scan_job(user_id)
-    db.update_scan_job(job_1, "complete", results={"found": 1})
-
-    job_2 = db.create_scan_job(user_id)
-    db.update_scan_job(job_2, "complete", results={"found": 2})
-
-    latest = db.get_latest_scan_results(user_id)
-    assert latest['id'] == job_2
-    assert latest['results'] == {"found": 2}
-
-
-def test_get_latest_scan_results_ignores_incomplete_and_resultless(db):
-    user_id = _make_user(db)
-    pending_job = db.create_scan_job(user_id)  # never completed
-    failed_job = db.create_scan_job(user_id)
-    db.update_scan_job(failed_job, "failed", error="boom")  # no results
-
-    assert db.get_latest_scan_results(user_id) is None
-
-
-def test_get_latest_scan_results_no_jobs(db):
-    user_id = _make_user(db)
-    assert db.get_latest_scan_results(user_id) is None
-
-
-def test_cleanup_scan_jobs_removes_old_rows(db):
-    user_id = _make_user(db)
-    old_job = db.create_scan_job(user_id)
-    fresh_job = db.create_scan_job(user_id)
-
-    old_dt = datetime.now(timezone.utc) - timedelta(hours=48)
-    placeholder = '?' if isinstance(db, Database) else '%s'
-    with db._connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            f"UPDATE scan_jobs SET created_at = {placeholder} WHERE id = {placeholder}",
-            (old_dt.replace(tzinfo=None), old_job),
-        )
-
-    db.cleanup_scan_jobs(hours=24)
-
-    assert db.get_scan_job(old_job) is None
-    assert db.get_scan_job(fresh_job) is not None
-
+# test_get_latest_scan_results_returns_most_recent_complete,
+# test_get_latest_scan_results_ignores_incomplete_and_resultless,
+# test_get_latest_scan_results_no_jobs and test_cleanup_scan_jobs_removes_
+# old_rows removed 2026-09-19 (Postgres-twin restore session).
+# get_latest_scan_results and cleanup_scan_jobs were both removed from
+# database.py 2026-09-16 ("Retire legacy scan and repair paths",
+# `739bf224`, which also deleted templates/scan_preview.html -- the
+# Inbox Scan Preview feature these methods served). scan_jobs the table
+# is still live; only these two maintenance/read methods are gone.
 
 # ============ pdf_retry_queue ============
 

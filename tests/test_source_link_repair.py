@@ -700,10 +700,18 @@ def test_a_row_whose_email_is_not_in_the_window_is_never_judged():
 
 def test_the_gate_is_wired_into_both_send_paths_and_fails_open():
     import pathlib
+    import oneshot_digest
     src = pathlib.Path('oneshot_digest.py').read_text()
     assert src.count('_gate_source_links(parsed, emails)') == 2
-    wrapper = src.split('def _gate_source_links', 1)[1][:1200]
-    assert 'fail-open' in wrapper and 'return parsed' in wrapper
+    parsed = {'events': [{'title': 'Keep this row'}], 'action_items': []}
+    original = slr.enforce_link_support
+    try:
+        slr.enforce_link_support = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError('gate unavailable'))
+        assert oneshot_digest._gate_source_links(parsed, []) is parsed
+        assert parsed['events'][0]['title'] == 'Keep this row'
+    finally:
+        slr.enforce_link_support = original
     # The subject-conflict guard is gone: it could not catch the case.
     assert '_resolve_source_link_conflicts' not in src
     assert 'resolve_render_conflicts' not in pathlib.Path(
@@ -744,10 +752,19 @@ def test_the_writer_is_asked_for_the_quote_in_both_prompts():
 
 
 def test_the_quote_is_tried_before_the_email_number():
-    import pathlib
-    src = pathlib.Path('oneshot_digest.py').read_text()
-    proven = src.split('    def _proven(item):', 1)[1][:1200]
-    assert proven.index('find_by_quote') < proven.index('_source_email_for')
+    import oneshot_digest as od
+    party = {'gmail_id': PARTY, 'sender': 'parent@example.com',
+             'subject': REAL_SUBJECTS[PARTY],
+             'body': 'Squishy Dumpling party at Dumpling Time on Friday.'}
+    parsed = {'events': [{
+        'title': 'Birthday party', 'date': '2026-09-11',
+        'source_email_num': 1, 'source_subject': ENRICHMENT['subject'],
+        'source_quote': 'Squishy Dumpling party at Dumpling Time',
+        'gmail_id': '',
+    }], 'action_items': []}
+    od.attach_source_from_emails(
+        parsed, [ENRICHMENT, party], require_subject_proof=True)
+    assert parsed['events'][0]['gmail_id'] == PARTY
 
 
 # ------------------------------------------------- the store cleanup (once)

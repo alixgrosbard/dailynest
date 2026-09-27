@@ -44,6 +44,10 @@ import missed_digest_watchdog as mdw
 from database import Database
 
 
+DAYTIME_NOW = datetime.now().replace(
+    hour=10, minute=30, second=0, microsecond=0)
+
+
 # --------------------------------------------------------------------------
 # Fixtures / helpers (same shapes as tests/test_entitlement_gate.py)
 # --------------------------------------------------------------------------
@@ -590,24 +594,34 @@ class TestTheCourtesyNoticeKeepsItsOwnOneShot:
             self, db, monkeypatch):
         """End to end through drip_scheduler, not just the DB helper."""
         import drip_scheduler
+        # Weekday floor off: DAYTIME_NOW is "today", so a weekend run
+        # deferred the send. The 10am window still applies.
+        monkeypatch.setenv('RESCUE_EMAIL_TIME_GATE_ENABLED', '0')
         monkeypatch.setattr(
             drip_scheduler, '_trial_ending_charge_label',
             lambda sub_id: '$20 a month, billed annually as one payment of $240')
-        uid = _mk_user(db, onboarding_complete=1, trial_ends_at=_iso(3.5),
+        uid = _mk_user(db, onboarding_complete=1,
+                       trial_ends_at=(DAYTIME_NOW + timedelta(days=3.5)).isoformat(),
                        stripe_customer_id='cus_live',
                        stripe_subscription_id='sub_live')
         out = drip_scheduler._send_one_trial_ending(
-            db.get_user(uid), db, final=False, sender=lambda **k: None)
+            db.get_user(uid), db, final=False, now=DAYTIME_NOW,
+            sender=lambda **k: None)
         assert out == 'sent_card_on_file'
         row = db.get_user(uid)
         assert row['trial_ending_courtesy_sent_at']
         assert row['trial_ending_email_sent_at'] is None
 
-    def test_the_real_send_path_still_stamps_the_warning_for_no_card(self, db):
+    def test_the_real_send_path_still_stamps_the_warning_for_no_card(
+            self, db, monkeypatch):
         import drip_scheduler
-        uid = _mk_user(db, onboarding_complete=1, trial_ends_at=_iso(3.5))
+        monkeypatch.setenv('RESCUE_EMAIL_TIME_GATE_ENABLED', '0')
+        uid = _mk_user(
+            db, onboarding_complete=1,
+            trial_ends_at=(DAYTIME_NOW + timedelta(days=3.5)).isoformat())
         out = drip_scheduler._send_one_trial_ending(
-            db.get_user(uid), db, final=False, sender=lambda **k: None)
+            db.get_user(uid), db, final=False, now=DAYTIME_NOW,
+            sender=lambda **k: None)
         assert out == 'sent_no_card'
         row = db.get_user(uid)
         assert row['trial_ending_email_sent_at']

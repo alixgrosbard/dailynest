@@ -78,9 +78,26 @@ from datetime import datetime, timedelta
 import pytz
 
 ALERT_KIND = 'digest_missed_alert'
+# LEGACY value, kept only for LATE_LETTER_GUARD=0 (byte-for-byte rollback).
+# See late_letter_guard.py: the founder's 2026-09-26 rule ("late means
+# late, 15 minutes after the promised time") lowered this to
+# late_letter_guard.LATE_LETTER_MINUTES for everyone by default.
 GRACE_MINUTES = 30
 _DAY_TOKENS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
 _SENT_STATUSES = ('success', 'duplicate_blocked')
+
+
+def _grace_minutes() -> int:
+    """Minutes of lateness before an ordinary (non-parked) letter alerts.
+    Read at call time via the LATE_LETTER_GUARD kill switch (unset = ON
+    = 15 minutes; '0' = the legacy 30-minute grace, byte-identical)."""
+    try:
+        import late_letter_guard as _llg
+        if _llg.enabled():
+            return _llg.LATE_LETTER_MINUTES
+    except Exception:                             # noqa: BLE001 — fail-soft
+        pass
+    return GRACE_MINUTES
 
 
 def alerts_enabled() -> bool:
@@ -210,7 +227,7 @@ def _check_household(db, household: dict, now_utc: datetime):
         return {'_skip': 'not_a_send_day'}
 
     now_local = now_utc.astimezone(expected.tzinfo)
-    if now_local <= expected + timedelta(minutes=GRACE_MINUTES):
+    if now_local <= expected + timedelta(minutes=_grace_minutes()):
         return {'_skip': 'before_grace'}
 
     # The household did not exist yet at today's expected send time (the
@@ -248,17 +265,13 @@ def _check_household(db, household: dict, now_utc: datetime):
     try:
         import digest_safety_gate as _dsg_fd
         if _dsg_fd.first_digest_on_schedule_enabled():
-            with db._connection() as _fd_conn:
-                _fd_history = _fd_conn.execute(
-                    "SELECT 1 FROM digest_history WHERE user_id = ? LIMIT 1",
-                    (primary_uid,)).fetchone()
-                _fd_backfill = None
-                if not _fd_history:
-                    _fd_backfill = _fd_conn.execute(
-                        "SELECT 1 FROM digest_jobs WHERE user_id = ? "
-                        "AND trigger_source = 'initial_scan' "
-                        "AND created_at >= ? LIMIT 1",
-                        (primary_uid, since_utc)).fetchone()
+            # 2026-09-09: was two raw SELECTs against a raw SQLite handle
+            # (SQLite-only placeholders); now real methods on both backends.
+            _fd_history = db.has_digest_history(primary_uid)
+            _fd_backfill = False
+            if not _fd_history:
+                _fd_backfill = bool(db.count_digest_jobs_since(
+                    primary_uid, 'initial_scan', since_utc))
             if not _fd_history and _fd_backfill:
                 return {'_skip': 'first_digest_pending'}
     except Exception:                             # noqa: BLE001 — fail-open
@@ -273,15 +286,33 @@ def _check_household(db, household: dict, now_utc: datetime):
     # digest_jobs to say so and the checks below would read "no success
     # job today" and false-alarm on a family whose letter is sitting
     # there exactly as designed, waiting for their slot (norafmurphy@,
-    # karyn.marciniak@, 2026-09-01, hold 271/272). Fail-open: any error
-    # here falls through to the normal alert logic.
+    # karyn.marciniak@, 2026-09-01, hold 271/272).
+    #
+    # "PARKED" IS FINE ONLY WHILE ITS RELEASE TIME IS STILL COMING
+    # (LATE_LETTER_GUARD, 2026-09-26). Commit 288e0dd9 (2026-09-01) made
+    # this skip unconditional the moment a freeze hold existed and had
+    # not yet started releasing, with no upper bound on how long a STUCK
+    # hold could keep exempting the household — that is how ypearse went
+    # 27 hours with no letter and no alert (2026-09-21/22). With the
+    # guard on, a hold stops being "fine" once it is more than
+    # LATE_PARK_GRACE_MINUTES past its own release_at and still unsent;
+    # past that it falls through to the normal alert logic below, same
+    # as any other missed digest. Flag off restores the exact old rule
+    # (freeze_due alone, no upper bound). Fail-open: any error here falls
+    # through to the normal alert logic.
     try:
         import first_letter_freeze as _flf_mdw
+        import late_letter_guard as _llg_mdw
         _open_hold = db.get_open_hold_for_user(primary_uid)
-        if (_open_hold and _flf_mdw.is_freeze_hold(_open_hold.get('reasons'))
-                and not _flf_mdw.freeze_due(_open_hold.get('reasons'),
-                                            now=now_utc)):
-            return {'_skip': 'letter_parked_for_later_slot'}
+        if _open_hold and _flf_mdw.is_freeze_hold(_open_hold.get('reasons')):
+            _reason = _open_hold.get('reasons')
+            if _llg_mdw.enabled():
+                _still_fine = not _flf_mdw.freeze_overdue_by(
+                    _reason, _llg_mdw.LATE_PARK_GRACE_MINUTES, now=now_utc)
+            else:
+                _still_fine = not _flf_mdw.freeze_due(_reason, now=now_utc)
+            if _still_fine:
+                return {'_skip': 'letter_parked_for_later_slot'}
     except Exception:                             # noqa: BLE001 — fail-open
         pass
 
@@ -295,10 +326,22 @@ def _check_household(db, household: dict, now_utc: datetime):
     try:
         import digest_recovery as _drec_mdw
         slot_since_utc = _drec_mdw.slot_window_start_utc(household, now_utc)
+        slot_identity = _drec_mdw.slot_identity_utc(household, now_utc)
     except Exception:                             # noqa: BLE001 — fail-open
         slot_since_utc = since_utc
+        slot_identity = None
 
-    sent = db.has_digest_job_since(primary_uid, slot_since_utc, statuses=_SENT_STATUSES)
+    if slot_identity:
+        no_send = db.has_horizon_empty_proof_for_slot(
+            primary_uid, slot_identity)
+        if no_send is None:
+            return {'_skip': 'jobs_query_error'}
+        if no_send:
+            return {'_skip': 'sent_today'}
+
+    sent = db.has_digest_job_since(
+        primary_uid, slot_since_utc, statuses=_SENT_STATUSES,
+        exclude_triggers=('horizon_empty',))
     if sent is None:
         return {'_skip': 'jobs_query_error'}
     if sent:
@@ -404,11 +447,11 @@ def _send_alert(db, missed: list, send_alert_fn=None):
     if send_alert_fn is None:
         from notifications import send_alert_email as send_alert_fn
     n = len(missed)
-    subject = (f"DailyNest watchdog: {n} household"
-               f"{'s' if n != 1 else ''} missed today's digest")
+    subject = (f"Action needed: {n} household"
+               f"{'s' if n != 1 else ''} missed today's briefing")
     lines = [
         "The digest watchdog found households whose scheduled digest is more "
-        f"than {GRACE_MINUTES} minutes late with no successful send recorded "
+        f"than {_grace_minutes()} minutes late with no successful send recorded "
         "today (their local day).",
         "",
     ]
@@ -420,8 +463,10 @@ def _send_alert(db, missed: list, send_alert_fn=None):
         )
     lines += [
         "",
-        "Each household is alerted at most once per day. Start at "
-        "/admin/digest-jobs or the scheduler health card on /admin.",
+        "What to do: review the work record and confirm whether each household "
+        "needs a safe rerun. This alert is sent at most once per household "
+        "per day.",
+        "Work record: https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4",
     ]
     try:
         send_alert_fn(subject, "\n".join(lines))

@@ -96,6 +96,31 @@ def test_env_flag_on_renders_home_v4(app, temp_db, monkeypatch):
     assert 'where it belongs' in html
 
 
+def test_disconnected_customer_sees_force_consent_reconnect(app, temp_db,
+                                                             monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db, email='family@example.com')
+    temp_db.mark_reauth_required(uid)
+
+    html = _render_dashboard(app, uid)
+
+    assert 'family@example.com' in html
+    assert 'approve Gmail access' in html
+    assert 'href="/auth/google?force_consent=1"' in html
+    assert 'password' not in html.lower()
+
+
+def test_healthy_customer_does_not_see_reconnect_notice(app, temp_db,
+                                                         monkeypatch):
+    monkeypatch.setenv('HOME_V4', '1')
+    uid = _make_user(temp_db, email='healthy@example.com')
+
+    html = _render_dashboard(app, uid)
+
+    assert 'DailyNest needs Gmail access again' not in html
+    assert 'href="/auth/google?force_consent=1"' not in html
+
+
 # ---------------- texting row (2026-07-29 fix) ----------------
 # Founder: a friend on the live dashboard "wasn't able to click on it to
 # sign up." The row was a dead <div> — no href, cursor:default — a

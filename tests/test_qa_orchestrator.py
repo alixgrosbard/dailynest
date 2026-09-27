@@ -92,7 +92,7 @@ class TestRunDigestQA:
         assert summary["sent"] is False
         assert summary["reviewed"] == 2
 
-    def test_regression_failure_forces_send_even_when_digests_clean(self):
+    def test_regression_failure_is_recorded_without_emailing_the_founder(self):
         calls = []
         def send_fn(subject, body):
             calls.append((subject, body))
@@ -100,9 +100,24 @@ class TestRunDigestQA:
             _make_db(), _FakeClient(), send_fn, today_iso="2026-06-06", now_utc=NOW,
             regression_summary={"total": 5, "failing": 1,
                                 "failing_titles": ["dupe events check"]})
+        assert summary["sent"] is False
+        assert calls == []
+        assert summary["subject"] == "Digest check: technical review needed"
+
+    def test_confirmed_catastrophic_problem_still_emails_once(self):
+        calls = []
+        client = _FakeClient(
+            '{"findings":[{"severity":"catastrophic",'
+            '"message":"Digest sent to the wrong family entirely"}]}')
+
+        summary = run_digest_qa(
+            _make_db(), client, lambda s, b: calls.append((s, b)),
+            today_iso="2026-06-06", now_utc=NOW)
+
         assert summary["sent"] is True
         assert len(calls) == 1
-        assert "dupe events check" in calls[0][1]
+        assert calls[0][0] == "Digest check: priority review needed"
+        assert "wrong family" in calls[0][1].lower()
 
     def test_paired_household_coverage_not_double_counted(self):
         # Two parents in one household share kids; coverage + no-camp count
@@ -123,7 +138,7 @@ class TestRunDigestQA:
                                 today_iso="2026-06-06", now_utc=NOW)
         assert summary["coverage_gaps"] == 1   # Jack's Ramapo gap counted once
 
-    def test_clip_and_camp_gap_surface_in_email(self):
+    def test_routine_clip_and_camp_gap_are_recorded_without_email(self):
         db = _make_db(
             digests={"u1": [{"digest_content": "x" * 90_000,  # clips
                              "sent_at": "2026-06-05", "items_extracted": 9}],
@@ -131,13 +146,16 @@ class TestRunDigestQA:
                              "sent_at": "2026-06-05", "items_extracted": 1}]},
             events={"u1": [], "u2": []},   # Jack's Ramapo -> no camp events ingested
         )
-        sent = {}
+        sent = []
         def send_fn(subject, body):
-            sent["subject"], sent["body"] = subject, body
-        run_digest_qa(db, _FakeClient(), send_fn, today_iso="2026-06-06", now_utc=NOW)
-        assert "all clear" not in sent["subject"].lower()
-        assert "long" in sent["body"].lower()           # clip finding
-        assert "Jack" in sent["body"] and "Ramapo" in sent["body"]  # camp gap
+            sent.append((subject, body))
+        summary = run_digest_qa(
+            db, _FakeClient(), send_fn,
+            today_iso="2026-06-06", now_utc=NOW)
+        assert sent == []
+        assert summary["sent"] is False
+        assert summary["known"] >= 1
+        assert summary["coverage_gaps"] >= 1
 
     def test_missing_digest_history_is_skipped_not_fatal(self):
         db = _make_db(digests={"u1": [], "u2": [
@@ -175,8 +193,8 @@ class TestGateStatsWiring:
         sent = {}
         run_digest_qa(db, None, lambda s, b: sent.update(subject=s, body=b),
                       today_iso="2026-06-06", now_utc=NOW)
-        assert ("Quality pass rate: 3 of 4 digests sent clean yesterday; "
-                "2 held (strict), 1 released.") in sent["body"]
+        assert ("Pre-send checks: 3 of 4 sent digests had no automated alert "
+                "yesterday; 2 held, 1 released.") in sent["body"]
         assert db.asked_day == "2026-06-05"   # yesterday relative to NOW
 
     def test_db_without_stats_accessor_is_fine(self):
@@ -186,7 +204,7 @@ class TestGateStatsWiring:
         db = _make_db(digests={"u1": [], "u2": []})  # stale -> forces a send
         run_digest_qa(db, None, lambda s, b: sent.update(subject=s, body=b),
                       today_iso="2026-06-06", now_utc=NOW)
-        assert "Quality pass rate" not in sent.get("body", "")
+        assert "Pre-send checks" not in sent.get("body", "")
 
 
 class TestRecallWiring:
@@ -211,7 +229,7 @@ class TestRecallWiring:
             children={"u1": [{"name": "Jack", "camp": "Ramapo Country Day Camp"}]},
             events={"u1": []}, actions={"u1": []})
 
-    def test_recall_line_surfaces_and_forces_send(self):
+    def test_recall_gap_is_tracked_without_email(self):
         dropped = {"u1": [
             {"gmail_id": "g1", "sender": "office@ramapocamp.com",
              "subject": "Summer schedule", "verdict": "dropped",
@@ -225,8 +243,8 @@ class TestRecallWiring:
             db, None, lambda s, b: sent.update(subject=s, body=b),
             today_iso="2026-06-06", now_utc=NOW)
         assert summary["recall"]["likely_missed"] == 1   # only the camp one
-        assert summary["sent"] is True
-        assert "recall" in sent["body"].lower()
+        assert summary["sent"] is False
+        assert sent == {}
 
     def test_db_without_capture_log_is_fine(self):
         # Plain _FakeDB has no get_capture_log_for_user — no crash, no recall.
@@ -266,7 +284,7 @@ class TestDetectedCampsWiring:
             children={"u1": []},  # NO camp on file — the 99% case
             events={"u1": []}, actions={"u1": []})
 
-    def test_detected_camp_line_surfaces(self):
+    def test_detected_camp_gap_is_tracked_without_email(self):
         db = self._db_with_detection()
         sent = {}
         summary = run_digest_qa(
@@ -276,8 +294,8 @@ class TestDetectedCampsWiring:
         assert ds is not None
         assert ds["detected"] >= 1
         assert ds["gaps"] >= 1
-        assert summary["sent"] is True
-        assert "detected camp" in sent["body"].lower()
+        assert summary["sent"] is False
+        assert sent == {}
 
     def test_db_without_detection_accessor_is_fine(self):
         summary = run_digest_qa(_make_db(), None, lambda s, b: None,

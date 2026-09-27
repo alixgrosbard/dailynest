@@ -90,12 +90,15 @@ def test_flag_off_sends_whenever(monkeypatch):
 
 
 def test_maybe_park_stamps_sender_with_morning_release(flag_on):
+    now = _at(0, 46, day=2)
     sender = SimpleNamespace()
     assert oh.maybe_park(sender, None, MEG, 'j1', 'catch_up',
-                         now=_at(0, 46, day=2)) is True
+                         now=now) is True
     park = sender._freeze_park
     assert park['overnight_hold'] is True
     assert park['user_email'] == 'meg@example.com'
+    assert park['slot_at'] == oh.intended_slot_at(MEG, now)
+    assert park['render_at'] == park['release_at']
     rel = datetime.fromisoformat(park['release_at'])
     assert rel.astimezone(CT).hour == 6
 
@@ -107,9 +110,9 @@ def test_maybe_park_never_overrides_a_freeze_park(flag_on):
     assert sender._freeze_park == {'release_at': 'x'}
 
 
-def test_main_calls_the_hold_at_both_sender_sites():
+def test_main_calls_the_hold_at_the_20_sender_site():
     src = open(os.path.join(os.path.dirname(__file__), '..', 'main.py')).read()
-    assert src.count('_onh.maybe_park(sender, db, user, job_id') == 2
+    assert src.count('_onh.maybe_park(sender, db, user, job_id') == 1
 
 
 def test_morning_slot_family_is_skipped_not_held(flag_on):
@@ -185,6 +188,14 @@ class _DBWithLetters:
 
     def complete_digest_job(self, *a, **k):
         pass
+
+    def count_digest_history(self, user_id):
+        # 2026-09-09: first_letter_freeze.letters_sent stopped running its
+        # own SELECT against `_connection()` and started calling this
+        # shared method instead. Match the real Database.count_digest_history
+        # contract (an int) so `never_had_a_letter` sees the same count
+        # this fixture's `_count` always meant.
+        return self._count
 
 
 def test_first_two_letters_are_never_held(flag_on, monkeypatch):

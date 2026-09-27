@@ -39,6 +39,7 @@ recorded Stripe-dunning ownership decision.
 from __future__ import annotations
 
 import html
+import json
 import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -57,7 +58,6 @@ RECONNECT_3_DELAY = timedelta(days=5)
 PAYMENT_2_DELAY = timedelta(days=3)
 
 TRIAL_NO_CARD_LEAD_DAYS = 7
-TRIAL_CARD_LEAD_DAYS = 1
 
 DASHBOARD_URL = 'https://dailynest.io/dashboard'
 SETTINGS_URL = 'https://dailynest.io/settings'
@@ -72,7 +72,6 @@ CATCHUP_EPISODE = 'catchup'
 EMAIL2_DELAY = timedelta(hours=2)
 EMAIL3_DELAY = timedelta(days=4)
 EMAIL4_DELAY = timedelta(days=9)
-EMAIL5_DELAY = timedelta(days=16)
 # Alix's note waits +2h after the briefing that earns it (see the block
 # below). It no longer shares Email 2's first-morning slot, so Email 2 does
 # not need its old 24h stand-off.
@@ -178,18 +177,37 @@ def _parse_dt(value) -> Optional[datetime]:
     if value is None or value == '':
         return None
     if isinstance(value, datetime):
-        return value.replace(tzinfo=None) if value.tzinfo else value
+        if value.tzinfo is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
     text = str(value).strip()
     if not text:
         return None
     try:
-        return datetime.fromisoformat(text.replace('Z', ''))
+        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
     except Exception:
         return None
 
 
 def _now() -> datetime:
     return datetime.utcnow()
+
+
+def _utc_naive(value: datetime = None) -> datetime:
+    """Normalize injected clocks for lifecycle delay arithmetic.
+
+    Database lifecycle timestamps are stored as UTC-naive strings. A caller
+    may provide either an aware UTC/local datetime or a naive UTC datetime;
+    normalize both before subtracting delays so a timezone marker cannot
+    accidentally bypass or crash a reminder.
+    """
+    current = value if value is not None else _now()
+    if current.tzinfo is not None:
+        return current.astimezone(timezone.utc).replace(tzinfo=None)
+    return current
 
 
 # ---------------------------------------------------------------------------
@@ -218,6 +236,22 @@ def record_send(db, user: dict, campaign: str, step: str, *,
                 created_at: str = None) -> bool:
     """Insert one lifecycle_sends row. Returns False if the unique key
     already exists (duplicate job / retry) — caller must not send again."""
+    # A customer provider call which returned ambiguously must not be reclaimed
+    # after its short claim lease. A stale claim has no proof that the provider
+    # rejected it, so close it as unknown rather than sending twice.
+    if campaign in {'reconnect', 'signup'}:
+        existing = db.get_lifecycle_send(user['id'], campaign, step, episode_id or '')
+        if existing and (existing.get('send_status') or '') == 'claimed':
+            previous = _parse_dt(existing.get('created_at'))
+            current = _parse_dt(created_at)
+            if previous and current and current - previous >= timedelta(minutes=15):
+                try:
+                    db.update_lifecycle_send_status(
+                        user['id'], campaign, step, episode_id or '', 'unknown',
+                        expected_created_at=existing.get('created_at'))
+                except Exception:
+                    pass
+                return False
     return db.insert_lifecycle_send(
         id=str(uuid.uuid4()),
         user_id=user['id'],
@@ -242,10 +276,29 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
                     now: datetime = None,
                     from_name: str = None) -> str:
     """Claim the unique row, send, stamp provider id. Duplicate claims skip."""
-    created = (now or _now()).isoformat()
+    routine_window_steps = {
+        'reconnect': {'reconnect_1', 'reconnect_2', 'reconnect_3'},
+        'signup': {'signup_10', 'signup_11', 'signup_12'},
+        'founder_checkin': {'checkin'},
+        'trial': {'trial_14_no_card'},
+        'payment_failure': {'payment_22'},
+    }
+    if step in routine_window_steps.get(campaign, set()):
+        window_now = _utc_naive(now)
+        if not _is_morning_send_hour(user.get('timezone'), window_now):
+            return 'outside_customer_window'
+        now = window_now
+    from recovery_delivery import (persist_send_status, provider_message_id,
+                                   send_exception_status, send_result_status)
+    created = _utc_naive(now).isoformat()
+    frozen_eligibility = json.dumps({
+        'eligibility': 'eligible',
+        'recipient_email': user.get('email') or '',
+        'subject': subject,
+    }, sort_keys=True, separators=(',', ':'))
     if not record_send(db, user, campaign, step, episode_id=episode_id,
                        trigger=trigger, send_status='claimed',
-                       eligibility='eligible', created_at=created):
+                       eligibility=frozen_eligibility, created_at=created):
         return 'duplicate'
     sender = sender or _resend_send
     from email_service import signed_unsubscribe_url
@@ -267,20 +320,35 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
         if from_name:
             send_kwargs['from_name'] = from_name
         result = sender(**send_kwargs)
-        provider_id = None
-        if isinstance(result, dict):
-            provider_id = result.get('id')
-        db.update_lifecycle_send_status(
-            user['id'], campaign, step, episode_id or '',
-            send_status='sent', provider_message_id=provider_id)
-        return 'sent'
+        provider_id = provider_message_id(result)
+        if send_result_status(result) == 'suppressed':
+            persist_send_status(
+                db, user_id=user['id'], campaign=campaign, step=step,
+                episode_id=episode_id or '', send_status='suppressed',
+                provider_message_id=provider_id,
+                expected_created_at=created)
+            return 'send_suppressed'
+        if not provider_id:
+            persist_send_status(
+                db, user_id=user['id'], campaign=campaign, step=step,
+                episode_id=episode_id or '', send_status='unknown',
+                expected_created_at=created)
+            return 'send_unknown'
+        persisted = persist_send_status(
+            db, user_id=user['id'], campaign=campaign, step=step,
+            episode_id=episode_id or '', send_status='sent',
+            provider_message_id=provider_id, expected_created_at=created)
+        return 'sent' if persisted else 'send_unknown'
     except Exception as e:
         print(f"[Lifecycle] send failed {campaign}/{step} "
               f"{user.get('email')}: {e}")
-        db.update_lifecycle_send_status(
-            user['id'], campaign, step, episode_id or '',
-            send_status='failed')
-        return 'send_failed'
+        status = send_exception_status(e)
+        persist_send_status(
+            db, user_id=user['id'], campaign=campaign, step=step,
+            episode_id=episode_id or '', send_status=status,
+            expected_created_at=created)
+        return {'failed': 'send_failed', 'suppressed': 'send_suppressed',
+                'unknown': 'send_unknown'}[status]
 
 
 def _resend_send(**kwargs):
@@ -304,6 +372,31 @@ def _with_unsubscribe_footer(html_body: str, unsub_url: str) -> str:
     if '</body>' in html_body:
         return html_body.replace('</body>', footer + '</body>', 1)
     return html_body + footer
+
+
+def _is_morning_send_hour(timezone_str: str, now: datetime = None) -> bool:
+    """10:00-11:59 in the customer's own timezone, any day of the week.
+
+    Onboarding letters ride this instead of firing the moment their delay
+    expires. Weekends included on purpose: a Saturday signup should not
+    wait until Monday to hear from us.
+    """
+    import pytz
+    if now is None:
+        now_utc = datetime.now(pytz.utc)
+    elif now.tzinfo is None:
+        now_utc = pytz.utc.localize(now)
+    else:
+        now_utc = now
+    tz_name = (timezone_str or '').strip() or 'America/New_York'
+    try:
+        local = now_utc.astimezone(pytz.timezone(tz_name))
+    except Exception:
+        try:
+            local = now_utc.astimezone(pytz.timezone('America/New_York'))
+        except Exception:
+            return False
+    return local.hour in ANNOUNCE_SEND_HOURS
 
 
 def _is_catchup_send_hour(timezone_str: str, now: datetime = None) -> bool:
@@ -445,36 +538,36 @@ def build_reconnect_email(step: int, first_name: str, inbox_email: str,
         }
     if step == 1:
         paras = [
-            f"DailyNest can no longer access {html.escape(inbox)}, so new email from that inbox isn’t being included.",
-            "Reconnect Gmail to restore coverage.",
-            "It should only take a minute.",
+            f"DailyNest can’t read new school and activity email from {html.escape(inbox)} until you reconnect Gmail.",
+            "Your kids, settings, and schedule are saved.",
+            "Tap Reconnect Gmail, choose that inbox on Google, and approve access. Once connected, new email from that inbox will be available for your next scheduled Digest.",
         ]
         text = [
-            f"DailyNest can no longer access {inbox}, so new email from that inbox isn't being included.",
-            "Reconnect Gmail to restore coverage.",
-            "It should only take a minute.",
+            f"DailyNest can't read new school and activity email from {inbox} until you reconnect Gmail.",
+            "Your kids, settings, and schedule are saved.",
+            "Tap Reconnect Gmail, choose that inbox on Google, and approve access. Once connected, new email from that inbox will be available for your next scheduled Digest.",
         ]
         subject = 'DailyNest needs your Gmail reconnected'
     elif step == 2:
         paras = [
             f"A quick reminder that DailyNest still can’t access {html.escape(inbox)}.",
-            "Until it’s reconnected, information arriving in that inbox won’t be available to DailyNest.",
+            "Tap Reconnect Gmail, choose that inbox on Google, and approve access. Your saved setup is still here. Once connected, new email will be available for your next scheduled Digest.",
         ]
         text = [
             f"A quick reminder that DailyNest still can't access {inbox}.",
-            "Until it's reconnected, information arriving in that inbox won't be available to DailyNest.",
+            "Tap Reconnect Gmail, choose that inbox on Google, and approve access. Your saved setup is still here. Once connected, new email will be available for your next scheduled Digest.",
         ]
         subject = 'Your Gmail is still disconnected from DailyNest'
     elif step == 3:
         paras = [
             f"One last reminder: {html.escape(inbox)} is still disconnected from DailyNest.",
             "We won’t keep emailing you about it.",
-            "Whenever you’re ready, reconnect Gmail and DailyNest can start using new school and activity email from that inbox again.",
+            "Whenever you’re ready, choose that inbox on Google and approve Gmail access. Your saved setup will still be here, and the next scheduled Digest can use new school and activity email after reconnection succeeds.",
         ]
         text = [
             f"One last reminder: {inbox} is still disconnected from DailyNest.",
             "We won't keep emailing you about it.",
-            "Whenever you're ready, reconnect Gmail and DailyNest can start using new school and activity email from that inbox again.",
+            "Whenever you're ready, choose that inbox on Google and approve Gmail access. Your saved setup will still be here, and the next scheduled Digest can use new school and activity email after reconnection succeeds.",
         ]
         subject = 'Last reminder to reconnect DailyNest'
     else:
@@ -512,27 +605,6 @@ def build_trial_no_card_email(first_name: str, trial_end_date: str,
         'subject': 'Add a payment method to keep DailyNest',
         'html_body': _shell_html(first_name, paras, 'Add payment method', ADD_PAYMENT_URL),
         'text_body': _shell_text(first_name, text, 'Add payment method', ADD_PAYMENT_URL),
-    }
-
-
-def build_trial_card_email(first_name: str, billing_amount: str,
-                           charge_date: str, billing_period: str) -> dict:
-    paras = [
-        "Your DailyNest free trial ends tomorrow.",
-        f"Amount: {html.escape(billing_amount)}<br>Charge date: {html.escape(charge_date)}<br>Membership: {html.escape(billing_period)}",
-        "No action is needed to continue.",
-        "You can manage or cancel your membership online anytime before the charge.",
-    ]
-    text = [
-        "Your DailyNest free trial ends tomorrow.",
-        f"Amount: {billing_amount}\nCharge date: {charge_date}\nMembership: {billing_period}",
-        "No action is needed to continue.",
-        "You can manage or cancel your membership online anytime before the charge.",
-    ]
-    return {
-        'subject': 'Your DailyNest membership starts tomorrow',
-        'html_body': _shell_html(first_name, paras, 'Manage membership', MANAGE_MEMBERSHIP_URL),
-        'text_body': _shell_text(first_name, text, 'Manage membership', MANAGE_MEMBERSHIP_URL),
     }
 
 
@@ -637,6 +709,14 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
         return 'skip_inactive'
     if not user.get('reauth_required_at'):
         return 'skip_not_paused'
+    if _non_gmail_waitlist_opt_out(db, user):
+        return 'skip_non_gmail_waitlist'
+    # Routine reconnect reminders belong in the customer's 10:00–11:59
+    # local window. Return before episode creation, lifecycle claim, or
+    # founder receipt so the next hourly tick can try again cleanly.
+    now = _utc_naive(now)
+    if not _is_morning_send_hour(user.get('timezone'), now):
+        return 'outside_customer_window'
     episode = (user.get('reconnect_episode_id') or '').strip()
     if not episode:
         episode = db.ensure_reconnect_episode(user['id'])
@@ -661,6 +741,36 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
         episode_id=episode, trigger='gmail_disconnected',
         subject=built['subject'], html_body=built['html_body'],
         text_body=built['text_body'], sender=sender, now=now)
+    if outcome in ('sent', 'send_failed', 'send_unknown', 'send_suppressed'):
+        try:
+            from founder_notify import queue_recovery_alert
+            next_step = ({1: ('Nothing now. DailyNest will send the next reminder if Gmail is still '
+                              + ('not connected.' if _never_connected else 'disconnected.')),
+                          2: ('Nothing now. DailyNest will send the final reminder if Gmail is still '
+                              + ('not connected.' if _never_connected else 'disconnected.')),
+                          3: 'Automatic reminders have stopped. Follow up personally if needed.'}.get(step))
+            recovery_step = ({1: 'First Gmail setup reminder',
+                              2: 'Second Gmail setup reminder',
+                              3: 'Final Gmail setup reminder'} if _never_connected else
+                             {1: 'First Gmail reconnect reminder',
+                              2: 'Second Gmail reconnect reminder',
+                              3: 'Final Gmail reconnect reminder'}).get(
+                                  step, 'Gmail reconnect reminder')
+            if outcome == 'send_failed':
+                next_step = 'DailyNest will retry this reminder; check Admin if it keeps failing.'
+            elif outcome == 'send_unknown':
+                next_step = 'DailyNest could not confirm the provider receipt; it will not resend automatically.'
+            elif outcome == 'send_suppressed':
+                next_step = 'The provider suppressed this reminder; DailyNest will not resend it automatically.'
+            queue_recovery_alert(
+                db, user, recovery_step=recovery_step,
+                subject=built['subject'],
+                result={'sent': 'sent', 'send_failed': 'failed',
+                        'send_unknown': 'unknown',
+                        'send_suppressed': 'suppressed'}[outcome],
+                next_step=next_step, now=now, event_step=f'reconnect_{step}')
+        except Exception as exc:
+            print(f"[Lifecycle] founder recovery receipt failed for {user.get('email')}: {exc}")
     if outcome == 'sent' and step == 1:
         try:
             db.mark_reauth_email_sent(user['id'])
@@ -729,7 +839,12 @@ def process_trial_conversion_emails(db, now: datetime = None, sender=None,
         built = build_trial_no_card_email(
             _first_name(user), label, terms['amount'],
             terms['period'], label)
-        episode = (user.get('trial_ends_at') or 'once')[:10]
+        # str() first: trial_ends_at is TEXT on SQLite (already a string, so
+        # str() is a no-op) but a datetime on the Postgres twin, and slicing
+        # a datetime directly raises. str(datetime(...))[:10] renders the
+        # same 'YYYY-MM-DD' as the stored text, so the episode id is
+        # unchanged either way (2026-09-09, Postgres migration).
+        episode = str(user.get('trial_ends_at') or 'once')[:10]
         outcome = _send_lifecycle(
             db, user, 'trial', 'trial_14_no_card',
             episode_id=episode, trigger='trial_end_minus_7d',
@@ -742,49 +857,11 @@ def process_trial_conversion_emails(db, now: datetime = None, sender=None,
                 pass
         _tally(outcome)
 
-    # Email 15 — card on file, 1 day out. Uses the courtesy stamp so it
-    # never counts as a "you were warned the product will stop" signal.
-    try:
-        carded = db.get_trial_courtesy_eligible_users(
-            lead_days=TRIAL_CARD_LEAD_DAYS, now=now)
-    except Exception as e:
-        print(f"[Lifecycle] trial-15 query failed: {e}")
-        carded = []
-    for row in carded:
-        user = db.get_user(row['id']) or row
-        if not _has_payment_method(user):
-            _tally('skip_no_card')
-            continue
-        if user.get('grandfathered') or _inactive(user):
-            _tally('skip_inactive')
-            continue
-        from drip_scheduler import _trial_ending_charge_label
-        charge = _trial_ending_charge_label(user.get('stripe_subscription_id'))
-        if not charge:
-            _tally('skip_no_charge_label')
-            continue
-        ends = db._parse_naive_dt(user.get('trial_ends_at'))
-        if ends is None:
-            _tally('skip_no_end')
-            continue
-        label = trial_end_label(ends, user.get('timezone'))
-        period = 'one year' if 'annually' in charge else 'one month'
-        # Amount is the sentence Stripe gave us; also used as billing_amount.
-        built = build_trial_card_email(
-            _first_name(user), charge, label, period)
-        episode = (user.get('trial_ends_at') or 'once')[:10]
-        outcome = _send_lifecycle(
-            db, user, 'trial', 'trial_15_card',
-            episode_id=episode, trigger='trial_end_minus_1d',
-            subject=built['subject'], html_body=built['html_body'],
-            text_body=built['text_body'], sender=sender, now=now)
-        if outcome == 'sent':
-            try:
-                db.mark_trial_ending_email_sent(
-                    user['id'], final=False, courtesy=True)
-            except Exception:
-                pass
-        _tally(outcome)
+    # EMAIL 15 DELETED (Alix, 2026-09-06). "Your DailyNest membership
+    # starts tomorrow" told a customer with a card on file something she
+    # had already agreed to, the day before it happened, and Stripe's own
+    # receipt lands the next day anyway. Email 14 (no card, 7 days out) is
+    # the only trial letter that asks for something.
 
     if counts:
         print(f"[Lifecycle] trial {counts}")
@@ -973,7 +1050,13 @@ def _disconnected(user: dict) -> bool:
 
 
 def _grandfathered(user: dict) -> bool:
-    return bool(user.get('grandfathered'))
+    try:
+        import complimentary
+        if complimentary.is_complimentary((user or {}).get('email')):
+            return True
+    except Exception:                                  # noqa: BLE001
+        pass
+    return bool((user or {}).get('grandfathered'))
 
 
 def _trial_ends_soon(user: dict, now: datetime) -> bool:
@@ -990,6 +1073,26 @@ def _has_gmail(db, user_id: str) -> bool:
         return False
 
 
+def _non_gmail_waitlist_opt_out(db, user: dict) -> bool:
+    """True when a never-connected account chose to wait for another inbox.
+
+    Requiring a pending Google id means a person who later connects Gmail is
+    not permanently blocked by an older waitlist row. A lookup failure stops
+    the reminder because avoiding an unwanted email is the safer outcome.
+    """
+    user = user or {}
+    if not (user.get('google_id') or '').strip().startswith('pending:'):
+        return False
+    email = (user.get('email') or '').strip()
+    if not email:
+        return False
+    try:
+        return bool(db.is_provider_notify_waitlisted(email))
+    except Exception as exc:
+        print(f"[Lifecycle] provider waitlist lookup failed for {email}: {exc}")
+        return True
+
+
 def _first_digest_at(db, user_id: str) -> Optional[datetime]:
     try:
         rows = db.get_user_digest_history(user_id, limit=50)
@@ -998,6 +1101,31 @@ def _first_digest_at(db, user_id: str) -> Optional[datetime]:
     times = [_parse_dt(r.get('sent_at')) for r in (rows or [])]
     times = [t for t in times if t is not None]
     return min(times) if times else None
+
+
+def never_connected_signup_eligible(db, user: dict) -> bool:
+    """True only with positive evidence that Gmail was never connected."""
+    if not user or _inactive(user) or not (user.get('email') or '').strip():
+        return False
+    if _grandfathered(user):
+        return False
+    if _disconnected(user):
+        return False
+    google_id = (user.get('google_id') or '').strip()
+    if not google_id.startswith('pending:'):
+        return False
+    if _non_gmail_waitlist_opt_out(db, user):
+        return False
+    try:
+        if db.get_user_tokens(user['id']):
+            return False
+    except Exception:
+        return False
+    try:
+        history = db.get_user_digest_history(user['id'], limit=1)
+    except Exception:
+        return False
+    return not bool(history)
 
 
 def _household_sharing_configured(db, user: dict) -> bool:
@@ -1016,6 +1144,15 @@ def _household_sharing_configured(db, user: dict) -> bool:
     except Exception:
         pass
     return False
+
+
+def signed_unsubscribe_url_for(user_id: str, base_url: str = None) -> str:
+    """Tokenized one-click unsubscribe, for callers outside this module."""
+    try:
+        from email_service import signed_unsubscribe_url
+        return signed_unsubscribe_url(user_id)
+    except Exception:
+        return f"{(base_url or 'https://dailynest.io').rstrip('/')}/unsubscribe"
 
 
 def stamp_onboarding_completed(db, user_id: str, now: datetime = None) -> None:
@@ -1040,55 +1177,72 @@ def maybe_send_welcome(db, user: dict, sender=None, now: datetime = None) -> str
         db, user, 'onboarding', 'onboard_1',
         episode_id=ONBOARD_EPISODE, trigger='onboarding_complete',
         subject=built['subject'], html_body=built['html_body'],
-        text_body=built['text_body'], sender=sender, now=now)
+        text_body=built['text_body'], sender=sender, now=now,
+        from_name=TOUR_FROM_NAME)
 
 
-def build_welcome_email(first_name: str) -> dict:
-    paras = [
-        "DailyNest is set up and ready to go.",
-        "Your first briefing will arrive at your next scheduled delivery time. From there, DailyNest will keep turning school and activity emails into one clear briefing.",
-        "A few things worth knowing:",
-        "• DailyNest has read-only access to Gmail, and your data is never sold.",
-        "• Your briefing time can be changed anytime in your Dashboard. You can also pause Digests when you’re on vacation, add recipients, and more.",
-        "• If something doesn’t look right, just reply to any DailyNest email. A real person will help.",
-        "That’s it. We’ll take it from here.",
-    ]
-    text = [
-        "DailyNest is set up and ready to go.",
-        "Your first briefing will arrive at your next scheduled delivery time. From there, DailyNest will keep turning school and activity emails into one clear briefing.",
-        "A few things worth knowing:",
-        "- DailyNest has read-only access to Gmail, and your data is never sold.",
-        "- Your briefing time can be changed anytime in your Dashboard. You can also pause Digests when you're on vacation, add recipients, and more.",
-        "- If something doesn't look right, just reply to any DailyNest email. A real person will help.",
-        "That's it. We'll take it from here.",
-    ]
+TOUR_FROM_NAME = "Alix at DailyNest"
+TOUR_SIGN_OFF = "Alix"
+
+TOUR_THINGS = [
+    "Turn on texting, so you can send us a photo of a flyer or the class "
+    "WhatsApp thread",
+    "Upload a schedule you want in your briefings",
+    "Update your kids, their schools and grades",
+    "Change the time your briefing arrives",
+    "Add recipients",
+    "Pause it while you're away",
+    "Add senders to watch or ignore",
+]
+
+
+def build_welcome_email(first_name: str, returning: bool = False) -> dict:
+    """ONE letter (Alix, 2026-09-06). The welcome and the tour were the same
+    email trying to be two, so they are now one: sent the moment onboarding
+    finishes for a new customer, and once to existing customers who never
+    got it. Only the subject and two lines differ.
+
+    Copy is Alix's, verbatim, with one addition she did not cut: the
+    read-only Gmail line. That reassurance belongs at the moment somebody
+    hands us their inbox, and the tour is now that moment.
+    """
+    # Alix, 2026-09-07: an existing customer should hear that we know
+    # they are not new -- "we made some updates and improved DailyNest
+    # over the summer." A brand-new customer keeps the shorter opener.
+    if returning:
+        lead = ("We made some updates and improved DailyNest over the "
+                "summer. A few things worth knowing to get the most out "
+                "of it.")
+    else:
+        lead = "A few things worth knowing to get the most out of DailyNest."
+    where = ("Everything about your account lives in your Dashboard. You can "
+             "access it anytime by logging in at DailyNest.io or clicking the "
+             "link at the bottom of every daily briefing.")
+    html_list = '<br>'.join(f"\u2022 {html.escape(t)}" for t in TOUR_THINGS)
+    text_list = '\n'.join(f"- {t}" for t in TOUR_THINGS)
+    # "And more." was cut 2026-09-07: the list already implies it.
+    privacy = ("DailyNest has read-only access to Gmail, and your data is "
+               "never sold.")
+    if returning:
+        close = ("You can always reply to a briefing with questions or "
+                 "feedback.")
+    else:
+        close = ("Your first briefing arrives at your next scheduled "
+                 "delivery time. You can always reply to it with questions "
+                 "or feedback.")
     return {
-        'subject': "You're all set with DailyNest",
-        'html_body': _shell_html(first_name, paras, DASHBOARD_CTA, DASHBOARD_URL),
-        'text_body': _shell_text(first_name, text, DASHBOARD_CTA, DASHBOARD_URL),
+        'subject': 'DailyNest Tour' if returning else 'Welcome to DailyNest',
+        'html_body': _shell_html(
+            first_name, [lead, where, html_list, privacy, close],
+            'Open my Dashboard', DASHBOARD_URL, sign_off=TOUR_SIGN_OFF),
+        'text_body': _shell_text(
+            first_name, [lead, where, text_list, privacy, close],
+            'Open my Dashboard', DASHBOARD_URL, sign_off=TOUR_SIGN_OFF),
     }
 
-
-def build_first_briefing_email(first_name: str) -> dict:
-    paras = [
-        "Now that you’ve received your first DailyNest briefing, here are the buttons worth knowing in the Digest:",
-        "<strong>See email</strong><br>Need more context? Open the source email directly from the item in your Digest.",
-        "<strong>+ Calendar</strong><br>Tap “+ Calendar” to add an event from your Digest to your calendar.",
-        "<strong>Hide</strong><br>Tap “Hide” when something isn’t useful so it stops appearing in your Digest.",
-        "Something look wrong? Just reply to the briefing. A real person reads those replies.",
-    ]
-    text = [
-        "Now that you've received your first DailyNest briefing, here are the buttons worth knowing in the Digest:",
-        "See email\nNeed more context? Open the source email directly from the item in your Digest.",
-        "+ Calendar\nTap \"+ Calendar\" to add an event from your Digest to your calendar.",
-        "Hide\nTap \"Hide\" when something isn't useful so it stops appearing in your Digest.",
-        "Something look wrong? Just reply to the briefing. A real person reads those replies.",
-    ]
-    return {
-        'subject': 'A few things you can do with your DailyNest briefing',
-        'html_body': _shell_html(first_name, paras, DASHBOARD_CTA, DASHBOARD_URL),
-        'text_body': _shell_text(first_name, text, DASHBOARD_CTA, DASHBOARD_URL),
-    }
+# EMAIL 2 DELETED (Alix, 2026-09-06). It was the tour, sent hours after
+# the welcome. The welcome IS the tour now, so this was the same letter
+# twice. Nothing waits on the first briefing any more.
 
 
 def build_texting_email(first_name: str) -> dict:
@@ -1420,17 +1574,12 @@ def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
             # Pause-cohort path owns 3–5 after Email 6; don't also fire
             # the new-customer clock.
             continue
-        first = _first_digest_at(db, user['id'])
-        # The buttons email used to wait an extra 24h so it never shared a
-        # morning with the Alix note in this same +2h slot. The note moved
-        # to the seventh briefing (2026-08-30), so they cannot collide and
-        # the buttons email goes back to its designed +2h.
-        if first and (now - first) >= EMAIL2_DELAY:
-            if not already_sent(db, user['id'], 'onboarding', 'onboard_2', ONBOARD_EPISODE):
-                out = _send_onboard_step(
-                    db, user, 'onboard_2', 'first_briefing_plus_2h',
-                    build_first_briefing_email, sender, now)
-                counts[out] = counts.get(out, 0) + 1
+        # 10:00-11:59 in HER timezone, or wait for the next tick (Alix,
+        # 2026-09-06: "what if it's the 7pm send? they get it at 9pm?").
+        # The gate was written that day and never called; Patricia Ryfa
+        # got "Share the load" at 9:26pm ET on 2026-09-08 (Resend).
+        if not _is_morning_send_hour(user.get('timezone'), now):
+            continue
         if (now - clock) >= EMAIL3_DELAY:
             if user.get('sms_opted_in_at'):
                 pass
@@ -1447,16 +1596,6 @@ def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
                     db, user, 'onboard_4', 'onboarding_plus_9d',
                     build_household_email, sender, now)
                 counts[out] = counts.get(out, 0) + 1
-        if (now - clock) >= EMAIL5_DELAY:
-            if not already_sent(db, user['id'], 'onboarding', 'onboard_5', ONBOARD_EPISODE):
-                checkin5 = _last_checkin_at(db, user['id'])
-                if checkin5 and (now - checkin5) < timedelta(hours=48):
-                    pass
-                else:
-                    out = _send_onboard_step(
-                        db, user, 'onboard_5', 'onboarding_plus_16d',
-                        build_checkup_email, sender, now)
-                    counts[out] = counts.get(out, 0) + 1
     return counts
 
 
@@ -1526,16 +1665,6 @@ def process_catchup(db, now: datetime = None, sender=None) -> dict:
                     db, user, 'onboard_4', 'catchup_plus_9d',
                     build_household_email, sender, now)
                 sent[out] = sent.get(out, 0) + 1
-        if (now - sent6) >= EMAIL5_DELAY:
-            if not already_sent(db, user['id'], 'onboarding', 'onboard_5', ONBOARD_EPISODE):
-                checkin5 = _last_checkin_at(db, user['id'])
-                if checkin5 and (now - checkin5) < timedelta(hours=48):
-                    pass
-                else:
-                    out = _send_onboard_step(
-                        db, user, 'onboard_5', 'catchup_plus_16d',
-                        build_checkup_email, sender, now)
-                    sent[out] = sent.get(out, 0) + 1
     sent['dry_run'] = 0
     return sent
 
@@ -1545,9 +1674,13 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
     the onboarding flag is on. Does not send the old abandoned-billing
     card-ask (that stays its own processor; card-free already no-ops it)."""
     counts = {}
-    now = now or _now()
+    now = _utc_naive(now)
     for user in db.get_active_users():
         if _grandfathered(user) or not user.get('email'):
+            continue
+        # All three incomplete-signup reminders share the same customer-local
+        # window. Deferring here happens before any claim or founder notice.
+        if not _is_morning_send_hour(user.get('timezone'), now):
             continue
         created = _parse_dt(user.get('created_at'))
         if created is None:
@@ -1555,6 +1688,8 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
         has_gmail = _has_gmail(db, user['id'])
         onboarded = bool(user.get('onboarding_complete'))
         if not has_gmail:
+            if not never_connected_signup_eligible(db, user):
+                continue
             if (now - created) < EMAIL10_DELAY:
                 continue
             if not already_sent(db, user['id'], 'signup', 'signup_10', SIGNUP_EPISODE):
@@ -1564,6 +1699,25 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
                     episode_id=SIGNUP_EPISODE, trigger='no_gmail_plus_2h',
                     subject=built['subject'], html_body=built['html_body'],
                     text_body=built['text_body'], sender=sender, now=now)
+                if out in ('sent', 'send_failed', 'send_unknown', 'send_suppressed'):
+                    try:
+                        from founder_notify import queue_recovery_alert
+                        queue_recovery_alert(
+                            db, user, recovery_step='Gmail setup reminder 1',
+                            subject=built['subject'],
+                            result={'sent': 'sent', 'send_failed': 'failed',
+                                    'send_unknown': 'unknown',
+                                    'send_suppressed': 'suppressed'}[out],
+                            next_step=('Nothing now. DailyNest will send the second setup reminder if Gmail is still not connected.'
+                                       if out == 'sent' else
+                                       'DailyNest could not confirm the provider receipt; it will not resend automatically.'
+                                       if out == 'send_unknown' else
+                                       'The provider suppressed this reminder; DailyNest will not resend it automatically.'
+                                       if out == 'send_suppressed' else
+                                       'DailyNest will retry this reminder; check Admin if it keeps failing.'),
+                            now=now, event_step='signup_10')
+                    except Exception as exc:
+                        print(f"[Lifecycle] founder setup receipt failed for {user.get('email')}: {exc}")
                 counts[out] = counts.get(out, 0) + 1
                 continue
             sent10 = last_sent_at(db, user['id'], 'signup', 'signup_10', SIGNUP_EPISODE)
@@ -1575,6 +1729,25 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
                         episode_id=SIGNUP_EPISODE, trigger='no_gmail_next_morning',
                         subject=built['subject'], html_body=built['html_body'],
                         text_body=built['text_body'], sender=sender, now=now)
+                    if out in ('sent', 'send_failed', 'send_unknown', 'send_suppressed'):
+                        try:
+                            from founder_notify import queue_recovery_alert
+                            queue_recovery_alert(
+                                db, user, recovery_step='Gmail setup reminder 2',
+                                subject=built['subject'],
+                                result={'sent': 'sent', 'send_failed': 'failed',
+                                        'send_unknown': 'unknown',
+                                        'send_suppressed': 'suppressed'}[out],
+                                next_step=('Automatic setup reminders have stopped. Follow up personally if needed.'
+                                           if out == 'sent' else
+                                           'DailyNest could not confirm the provider receipt; it will not resend automatically.'
+                                           if out == 'send_unknown' else
+                                           'The provider suppressed this reminder; DailyNest will not resend it automatically.'
+                                           if out == 'send_suppressed' else
+                                           'DailyNest will retry this reminder; check Admin if it keeps failing.'),
+                                now=now, event_step='signup_11')
+                        except Exception as exc:
+                            print(f"[Lifecycle] founder setup receipt failed for {user.get('email')}: {exc}")
                     counts[out] = counts.get(out, 0) + 1
             continue
         if onboarded:
@@ -1589,6 +1762,25 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
             episode_id=SIGNUP_EPISODE, trigger='gmail_onboarding_unfinished',
             subject=built['subject'], html_body=built['html_body'],
             text_body=built['text_body'], sender=sender, now=now)
+        if out in ('sent', 'send_failed', 'send_unknown', 'send_suppressed'):
+            try:
+                from founder_notify import queue_recovery_alert
+                queue_recovery_alert(
+                    db, user, recovery_step='onboarding reminder',
+                    subject=built['subject'],
+                    result={'sent': 'sent', 'send_failed': 'failed',
+                            'send_unknown': 'unknown',
+                            'send_suppressed': 'suppressed'}[out],
+                    next_step=('This setup reminder was submitted. Delivery is unconfirmed.'
+                               if out == 'sent' else
+                               'DailyNest could not confirm the provider receipt; it will not resend automatically.'
+                               if out == 'send_unknown' else
+                               'The provider suppressed this reminder; DailyNest will not resend it automatically.'
+                               if out == 'send_suppressed' else
+                               'DailyNest will retry this reminder; check Admin if it keeps failing.'),
+                    now=now, event_step='signup_12')
+            except Exception as exc:
+                print(f"[Lifecycle] founder onboarding receipt failed for {user.get('email')}: {exc}")
         counts[out] = counts.get(out, 0) + 1
     return counts
 
@@ -1639,7 +1831,7 @@ UPLOAD_URL = 'https://dailynest.io/upload'
 
 # variant -> (step key, builder). The step key is half the idempotency key,
 # so changing it re-sends to everyone. Don't.
-ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'checkup')
+ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'recipient', 'dashboard')
 
 # The Tuesday run (Alix, 2026-08-31). One letter a week, 10:00-11:59 in the
 # customer's own timezone, three weeks, then done. A date that is missed —
@@ -1647,29 +1839,58 @@ ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'checkup')
 # announcement, not a queue, and a late "before the school year" letter is
 # worse than none. Dates are the schedule; the claim is what stops a repeat.
 ANNOUNCE_SCHEDULE = {
-    date(2026, 9, 1): 'upload_schedule',
-    date(2026, 9, 8): 'texting',
-    date(2026, 9, 15): 'checkup',
+    date(2026, 9, 8): 'dashboard',      # the tour: everything, in one place
+    date(2026, 9, 15): 'texting',       # the thing nobody knows we do
+    date(2026, 9, 22): 'recipient',     # one line, and it makes them stickier
 }
+# 'upload_schedule' is BUILT and deliberately NOT on the schedule (Alix,
+# 2026-09-06). The tour's own bullet — "Upload a schedule you want in your
+# briefings" — already says the whole thing, and school calendars land in
+# late August, so a late-September letter arrives after its moment. It stays
+# available for a hand-run next August. Three letters, three Tuesdays, done.
 ANNOUNCE_SEND_HOURS = (10, 11)
 
 
-def build_texting_announcement_email(first_name: str) -> dict:
+def _texting_number_label() -> str:
+    """The number a parent texts, as a person would write it. Read at send
+    time so a Twilio number change never ships a stale digit."""
+    raw = (os.environ.get('TWILIO_PHONE_NUMBER') or '+18336325313').strip()
+    digits = ''.join(ch for ch in raw if ch.isdigit())
+    if len(digits) == 11 and digits.startswith('1'):
+        d = digits[1:]
+        return f"({d[:3]}) {d[3:6]}-{d[6:]}"
+    return raw
+
+
+def build_texting_announcement_email(first_name: str,
+                                     signed_up: bool = False) -> dict:
+    """Everyone gets this one (Alix, 2026-09-01): it is a how-to for the
+    fall, not a sign-up pitch. The ending is the only thing that changes —
+    a parent who already texts us gets the number; one who doesn't gets
+    the setup button."""
     paras = [
         "Not everything about your kids arrives by email.",
         "The class WhatsApp thread. A flyer that came home in a backpack. "
         "A sign-up sheet taped to the school door. Something another parent "
         "mentions at pickup.",
-        "You can send those to DailyNest by text. Screenshot it, photograph "
-        "it, or just type the note. We pull out the dates and the to-dos, "
-        "and they land in your briefing alongside your school email.",
+        "Snap a photo, take a screenshot, or just type the thing you want "
+        "to remember, and text it to DailyNest. We pull out the dates and "
+        "the to-dos, and they land in your briefing alongside your school "
+        "email.",
     ]
+    if signed_up:
+        number = _texting_number_label()
+        paras.append(f"Your number is already set up. Text {number} any "
+                     f"time, day or night.")
+        cta_label, cta_url = 'See how it works', DASHBOARD_URL
+    else:
+        cta_label, cta_url = 'Set up texting', DASHBOARD_URL
     return {
         'subject': 'Text us the class WhatsApp thread',
-        'html_body': _shell_html(first_name, paras, 'Set up texting',
-                                 DASHBOARD_URL, sign_off='-DailyNest team'),
-        'text_body': _shell_text(first_name, paras, 'Set up texting',
-                                 DASHBOARD_URL, sign_off='-DailyNest team'),
+        'html_body': _shell_html(first_name, paras, cta_label, cta_url,
+                                 sign_off=TOUR_SIGN_OFF),
+        'text_body': _shell_text(first_name, paras, cta_label, cta_url,
+                                 sign_off=TOUR_SIGN_OFF),
     }
 
 
@@ -1685,16 +1906,42 @@ def build_upload_schedule_announcement_email(first_name: str) -> dict:
     ]
     return {
         'subject': 'Upload the schedule once',
-        'html_body': _shell_html(first_name, paras,
-                                 'Upload a schedule', UPLOAD_URL),
-        'text_body': _shell_text(first_name, paras,
-                                 'Upload a schedule', UPLOAD_URL),
+        'html_body': _shell_html(first_name, paras, 'Upload a schedule',
+                                 UPLOAD_URL, sign_off=TOUR_SIGN_OFF),
+        'text_body': _shell_text(first_name, paras, 'Upload a schedule',
+                                 UPLOAD_URL, sign_off=TOUR_SIGN_OFF),
     }
+
+
+def build_recipient_announcement_email(first_name: str) -> dict:
+    """For a household where the briefing goes to one person only."""
+    paras = [
+        "Right now your briefing goes to you and nobody else.",
+        "It can go to a partner, a sitter, a grandparent, anyone who does "
+        "pickup or needs to know about picture day. They get the same email "
+        "at the same time, and they don't need a DailyNest account.",
+        "Less \u201cI thought you saw that email.\u201d",
+    ]
+    return {
+        'subject': 'Add someone to your briefing',
+        'html_body': _shell_html(first_name, paras, 'Add someone',
+                                 DASHBOARD_URL, sign_off=TOUR_SIGN_OFF),
+        'text_body': _shell_text(first_name, paras, 'Add someone',
+                                 DASHBOARD_URL, sign_off=TOUR_SIGN_OFF),
+    }
+
+
+def build_dashboard_announcement_email(first_name: str) -> dict:
+    """The Sep 8 letter for existing customers: the same tour, subject
+    'DailyNest Tour'."""
+    return build_welcome_email(first_name, returning=True)
 
 
 ANNOUNCE_BUILDERS = {
     'texting': build_texting_announcement_email,
     'upload_schedule': build_upload_schedule_announcement_email,
+    'recipient': build_recipient_announcement_email,
+    'dashboard': build_dashboard_announcement_email,
 }
 
 
@@ -1711,6 +1958,9 @@ def build_announcement(db, variant: str, user: dict) -> dict:
         except Exception:
             recipients = []
         return build_checkup_for_customer(user, children, recipients)
+    if variant == 'texting':
+        return build_texting_announcement_email(
+            _first_name(user), signed_up=bool(user.get('sms_opted_in_at')))
     return ANNOUNCE_BUILDERS[variant](_first_name(user))
 
 
@@ -1731,33 +1981,242 @@ def announcement_recipients(db, variant: str, now: datetime = None,
     is the authority, so a crashed run resumes without double-sending.
     """
     now = now or _now()
-    step = variant
-    out = []
-    for user in db.get_active_users():
-        if not user.get('onboarding_complete'):
+    return [u for u in db.get_active_users()
+            if announcement_exclusion(db, variant, u, now,
+                                      min_account_age_days) is None]
+
+
+def announcement_exclusion(db, variant: str, user: dict, now: datetime,
+                           min_account_age_days: int = 14):
+    """Why this customer is NOT getting this letter, in plain words, or
+    None if they are.
+
+    This is the single definition of the audience: announcement_recipients
+    is a filter over it, and the queue page reports it. A page computed any
+    other way is decoration -- it could say one thing while the sender did
+    another, which is exactly the gap that let Aug 31 happen.
+    """
+    if not user.get('onboarding_complete'):
+        return 'never finished signing up'
+    if user.get('email_unsubscribed_at'):
+        return 'unsubscribed'
+    if user.get('digests_stopped_at'):
+        return 'stopped their briefings'
+    if _disconnected(user):
+        return 'Gmail is disconnected'
+    created = _parse_dt(user.get('created_at'))
+    if created is not None and (now - created).days < min_account_age_days:
+        return (f'joined {(now - created).days} days ago, still inside the '
+                f'new-customer sequence')
+    if not (user.get('email') or '').strip():
+        return 'no email address on file'
+    # Don't say the same thing twice: onboarding Email 5 is the checkup.
+    # The texting letter is deliberately NOT twinned with Email 3: that
+    # one was a sign-up pitch, this one is a how-to for the fall, and
+    # Alix wants it in front of people who already text us too.
+    if variant == 'recipient':
+        try:
+            if db.get_user_recipients(user['id']):
+                return 'already shares their briefing with someone'
+        except Exception:
+            return 'could not read their recipients, so assumed shared'
+    # The welcome IS the tour (Alix, 2026-09-07: "make sure users who get
+    # the new welcome email don't get the tour"). The 14-day age rule
+    # already keeps most of them out; this is the explicit one, so a
+    # customer who got the welcome on day 1 never sees the same letter
+    # again under a second subject, however old the account gets.
+    _twin = {'recipient': 'onboard_4', 'dashboard': 'onboard_1'}.get(variant)
+    if _twin and already_sent(db, user['id'], 'onboarding', _twin,
+                              ONBOARD_EPISODE):
+        return 'already got the same thing as a new customer'
+    if already_sent(db, user['id'], ANNOUNCE_CAMPAIGN, variant,
+                    ANNOUNCE_EPISODE):
+        return 'already got this letter'
+    return None
+
+
+# ---------------------------------------------------------------------------
+# THE QUEUE: what goes out in the next seven days, and to whom.
+#
+# On 31 August a letter reached 38 customers and the only thing anyone could
+# have read beforehand was a log line saying n=1. The number was true and
+# useless: it counted people due for that letter and said nothing about the
+# three follow-ons riding off its send date. Nobody could have caught it,
+# because there was nowhere to look.
+#
+# This is the somewhere to look. It answers one question -- who gets what in
+# the next seven days, and why -- and it is built out of the SAME functions
+# that decide the real sends (announcement_exclusion, the Email 3/4 clocks,
+# the flag readers). It cannot report an audience the sender would not use,
+# because it does not have its own idea of the audience.
+#
+# It also reports every person NOT getting each letter, grouped by reason.
+# That half is the point: "why is nobody excluded" is the question that
+# catches a broken filter, and "why is EVERYONE getting this" is the question
+# that would have caught Aug 31.
+#
+# Read-only. It sends nothing and writes nothing.
+# ---------------------------------------------------------------------------
+QUEUE_HORIZON_DAYS = 7
+
+
+def _queue_person(user):
+    return {'email': user.get('email'), 'name': _first_name(user)}
+
+
+def queue_next_7_days(db=None, now: datetime = None,
+                      horizon_days: int = QUEUE_HORIZON_DAYS,
+                      min_account_age_days: int = 14) -> dict:
+    """Every letter due in the window, with its real audience."""
+    from database import Database
+    db = db or Database()
+    now = now or _now()
+    horizon = now + timedelta(days=horizon_days)
+
+    try:
+        users = list(db.get_active_users())
+    except Exception as e:
+        return {'error': f'could not read the customer list: {e}'}
+
+    letters = []
+
+    # ---- the one-off Tuesday letters -------------------------------- #
+    announce_on = feature_announce_enabled()
+    for when, variant in sorted(ANNOUNCE_SCHEDULE.items()):
+        when_dt = datetime(when.year, when.month, when.day)
+        if not (now.date() <= when <= horizon.date()):
             continue
-        if user.get('email_unsubscribed_at'):
-            continue
-        if user.get('digests_stopped_at'):
-            continue
-        if _disconnected(user):
+        going, held = [], {}
+        for user in users:
+            why = announcement_exclusion(db, variant, user, when_dt,
+                                         min_account_age_days)
+            if why is None:
+                going.append(_queue_person(user))
+            else:
+                held.setdefault(why, []).append(user.get('email'))
+        letters.append({
+            'date': when.isoformat(),
+            'what': variant,
+            'subject': _queue_subject(db, variant, going, users),
+            'sends_in_their_morning': '10am-noon, their own timezone',
+            'will_actually_send': announce_on,
+            'blocked_by': None if announce_on else 'FEATURE_ANNOUNCE_ENABLED is off',
+            'going_to': going,
+            'count': len(going),
+            'not_going_to': {k: {'count': len(v), 'who': sorted(v)}
+                             for k, v in sorted(held.items())},
+        })
+
+    # ---- the new-customer letters, per person ----------------------- #
+    onboarding_on = onboarding_lifecycle_enabled()
+    incomplete_due = {'signup_10': [], 'signup_11': []}
+    for user in users:
+        if not never_connected_signup_eligible(db, user):
             continue
         created = _parse_dt(user.get('created_at'))
-        if created is not None and (now - created).days < min_account_age_days:
+        if created is None:
             continue
-        if not (user.get('email') or '').strip():
+        try:
+            sent10 = last_sent_at(
+                db, user['id'], 'signup', 'signup_10', SIGNUP_EPISODE)
+        except Exception:
             continue
-        # Don't say the same thing twice: onboarding Email 3 is the texting
-        # letter and Email 5 is the checkup.
-        _twin = {'texting': 'onboard_3', 'checkup': 'onboard_5'}.get(variant)
-        if _twin and already_sent(db, user['id'], 'onboarding', _twin,
-                                  ONBOARD_EPISODE):
-            continue
-        if already_sent(db, user['id'], ANNOUNCE_CAMPAIGN, step,
-                        ANNOUNCE_EPISODE):
-            continue
-        out.append(user)
-    return out
+        if sent10 is None:
+            step, when_dt = 'signup_10', created + EMAIL10_DELAY
+        else:
+            try:
+                sent11 = last_sent_at(
+                    db, user['id'], 'signup', 'signup_11', SIGNUP_EPISODE)
+            except Exception:
+                continue
+            if sent11 is not None:
+                continue
+            step, when_dt = 'signup_11', sent10 + EMAIL11_DELAY
+        if when_dt <= horizon:
+            person = _queue_person(user)
+            person['date'] = max(now, when_dt).date().isoformat()
+            incomplete_due[step].append(person)
+    for step, label in (('signup_10', 'finish setup'),
+                        ('signup_11', 'finish setup reminder')):
+        due = incomplete_due[step]
+        if due:
+            letters.append({
+                'date': min(p['date'] for p in due),
+                'what': f'new customer: {label}',
+                'subject': build_gmail_not_connected_email(
+                    'there', 1 if step == 'signup_10' else 2)['subject'],
+                'sends_in_their_morning': '10am-noon, their own timezone',
+                'will_actually_send': onboarding_on,
+                'blocked_by': (None if onboarding_on else
+                               'CRM_ONBOARDING_LIFECYCLE_ENABLED is off'),
+                'going_to': sorted(due, key=lambda p: p['date']),
+                'count': len(due),
+                'not_going_to': {},
+            })
+    for step, delay, label in (('onboard_3', EMAIL3_DELAY, 'texting'),
+                               ('onboard_4', EMAIL4_DELAY, 'household')):
+        due = []
+        for user in users:
+            if not user.get('onboarding_complete'):
+                continue
+            if _disconnected(user) or user.get('digests_stopped_at'):
+                continue
+            clock = _parse_dt(user.get('onboarding_completed_at'))
+            if clock is None:
+                continue
+            when_dt = clock + delay
+            if not (now <= when_dt <= horizon):
+                continue
+            if already_sent(db, user['id'], 'onboarding', step, ONBOARD_EPISODE):
+                continue
+            person = _queue_person(user)
+            person['date'] = when_dt.date().isoformat()
+            due.append(person)
+        if due:
+            letters.append({
+                'date': min(p['date'] for p in due),
+                'what': f'new customer: {label}',
+                'subject': None,
+                'sends_in_their_morning': '10am-noon, their own timezone',
+                'will_actually_send': onboarding_on,
+                'blocked_by': (None if onboarding_on
+                               else 'CRM_ONBOARDING_LIFECYCLE_ENABLED is off'),
+                'going_to': sorted(due, key=lambda p: p['date']),
+                'count': len(due),
+                'not_going_to': {},
+            })
+
+    letters.sort(key=lambda l: l['date'])
+    total = sum(l['count'] for l in letters if l['will_actually_send'])
+    return {
+        'today': now.date().isoformat(),
+        'through': horizon.date().isoformat(),
+        'customers_considered': len(users),
+        'letters_due': len(letters),
+        'people_who_will_actually_get_mail': total,
+        'letters': letters,
+        'switches': {
+            'FEATURE_ANNOUNCE_ENABLED': announce_on,
+            'CRM_ONBOARDING_LIFECYCLE_ENABLED': onboarding_on,
+            'CRM_CATCHUP_EMAIL_ENABLED': catchup_email_enabled(),
+            'FOUNDER_CHECKIN_ENABLED': founder_checkin_enabled(),
+        },
+    }
+
+
+def _queue_subject(db, variant, going, users):
+    """The subject line, built for a real person on the list so it is the
+    one they will actually receive -- the texting letter has two endings."""
+    try:
+        if going:
+            addr = going[0]['email']
+            for u in users:
+                if (u.get('email') or '') == addr:
+                    return build_announcement(db, variant, u)['subject']
+        return build_announcement(db, variant, {'email': 'x@example.com',
+                                                'display_name': 'Sarah'})['subject']
+    except Exception:
+        return None
 
 
 def process_feature_announcement(db=None, variant: str = 'texting',
@@ -1785,7 +2244,8 @@ def process_feature_announcement(db=None, variant: str = 'texting',
             db, user, ANNOUNCE_CAMPAIGN, variant,
             episode_id=ANNOUNCE_EPISODE, trigger=f'announce_{variant}',
             subject=built['subject'], html_body=built['html_body'],
-            text_body=built['text_body'], sender=sender, now=now)
+            text_body=built['text_body'], sender=sender, now=now,
+            from_name=TOUR_FROM_NAME)
         counts[outcome] = counts.get(outcome, 0) + 1
     return {'variant': variant, 'dry_run': False, 'attempted': len(users),
             'counts': counts}
@@ -1979,7 +2439,8 @@ def process_announcement_schedule(db=None, now: datetime = None,
             db, user, ANNOUNCE_CAMPAIGN, variant,
             episode_id=ANNOUNCE_EPISODE, trigger=f'announce_{variant}',
             subject=built['subject'], html_body=built['html_body'],
-            text_body=built['text_body'], sender=sender, now=now)
+            text_body=built['text_body'], sender=sender, now=now,
+            from_name=TOUR_FROM_NAME)
         counts[outcome] = counts.get(outcome, 0) + 1
     if counts:
         print(f"[announce] {variant} {counts}")

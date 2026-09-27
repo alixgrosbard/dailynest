@@ -80,9 +80,15 @@ class TestOnboardingHasNoTextingCard:
     def test_neither_onboarding_screen_offers_texting(self):
         for tpl in ('templates/onboard/schedule.html', 'templates/onboard/plan.html'):
             src = _read(tpl)
-            assert 'sms_channel_live' not in src, tpl
+            # No opt-in form on either screen, in either signup flow.
             assert 'sms_beta_optin' not in src, tpl
             assert 'sms_beta_phone' not in src, tpl
+            # The SIGNUP_V2 last step (2026-09-02) carries a one-line
+            # "texting is included, set it up next" note and no form; the
+            # opt-in itself lives on /welcome. The legacy screen stays bare.
+            if '{% if signup_v2_on %}' in src:
+                src = src[src.index('\n{% else %}\n'):]
+            assert 'sms_channel_live' not in src, tpl
 
     def test_neither_route_passes_the_flag(self):
         src = _read('web_server.py')

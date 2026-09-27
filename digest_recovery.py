@@ -329,6 +329,14 @@ def slot_window_start_utc(user, now, upcoming=False):
     return start.astimezone(pytz.utc).strftime('%Y-%m-%d %H:%M:%S')
 
 
+def slot_identity_utc(user, now, upcoming=False):
+    """Canonical UTC ISO identity of the slot whose window is in scope."""
+    start = slot_window_start_utc(user, now, upcoming=upcoming)
+    opened = datetime.strptime(start, '%Y-%m-%d %H:%M:%S').replace(
+        tzinfo=timezone.utc)
+    return (opened + timedelta(minutes=SLOT_GRACE_MINUTES)).isoformat()
+
+
 def _parse_stamp(value):
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
@@ -377,7 +385,7 @@ def _parse_stamp(value):
 # for a brand-new account a successful signup scan is good reason NOT to
 # alarm on signup day. So the watchdog keeps counting every job kind, and
 # only the build-her-a-letter callers pass this list.
-NON_SENDING_TRIGGERS = ('initial_scan', 'freeze_build')
+NON_SENDING_TRIGGERS = ('initial_scan', 'freeze_build', 'horizon_empty')
 
 
 def history_has_letter_today(db, user, now, upcoming=False):
@@ -401,13 +409,15 @@ def history_has_letter_today(db, user, now, upcoming=False):
 
 
 def has_letter_today(db, user, now, upcoming=False):
-    """Authoritative same-day stop. True when a letter really went out.
+    """Authoritative same-slot stop. True when the slot was served.
 
     Reads digest_history first (a row there means Resend was called) and
-    falls back to a success/duplicate_blocked digest_jobs row. Fails
-    CLOSED — an unreadable answer counts as "already sent", because the
-    cost of a wrong False here is a second letter in her inbox and the
-    cost of a wrong True is one more quiet sweep.
+    falls back to a success/duplicate_blocked digest_jobs row. A
+    ``horizon_empty`` success is an explicit served-without-email result:
+    every known row starts beyond the 90-day maximum, so recovery must not
+    retry the same intentional no-send. Fails CLOSED — an unreadable answer
+    counts as served, because the cost of a wrong False is a duplicate or
+    retry loop and the cost of a wrong True is one more quiet sweep.
 
     Both reads use the same slot window (slot_window_start_utc), so a
     letter that landed after midnight for LAST NIGHT's slot never blocks
@@ -422,6 +432,14 @@ def has_letter_today(db, user, now, upcoming=False):
               f"{user.get('email')}, treating as sent: {e}")
         return True
     try:
+        exact_no_send = db.has_horizon_empty_proof_for_slot(
+            user['id'], slot_identity_utc(user, now, upcoming=upcoming))
+        if exact_no_send is None:
+            print(f"[digest-recovery] exact no-send proof read failed for "
+                  f"{user.get('email')}, treating as served")
+            return True
+        if exact_no_send:
+            return True
         sent = db.has_digest_job_since(
             user['id'], since, exclude_triggers=NON_SENDING_TRIGGERS)
         if sent is None:
@@ -438,19 +456,22 @@ def has_letter_today(db, user, now, upcoming=False):
 def attempts_today(db, user, now):
     """How many recovery jobs we already spent on this family today.
 
-    Raw SQL because there is one caller and no reason for a database.py
-    method. SQLite placeholders, which is the live backend; on the dark
-    Postgres twin this raises and the except below fails CLOSED (the cap,
-    so no recovery), which is the right way round.
+    2026-09-09: was raw SQL inline here (SQLite-only placeholders, which
+    raised on the dark Postgres twin and fell through to the except below).
+    Now calls `db.count_digest_jobs_since`, a real method on both backends,
+    so a real count comes back on either one; the except below still fails
+    CLOSED (the cap, so no recovery) on a genuine read failure, and also
+    when the method itself returns None (fail-soft, same convention as
+    `has_digest_job_since`) rather than treating None as zero attempts.
     """
     since = local_day_start_utc(user, now)
     try:
-        with db._connection() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM digest_jobs WHERE user_id = ? "
-                "AND trigger_source = ? AND created_at >= ?",
-                (user['id'], TRIGGER, since)).fetchone()
-        return int(row[0]) if row else 0
+        count = db.count_digest_jobs_since(user['id'], TRIGGER, since)
+        if count is None:
+            print(f"[digest-recovery] attempt count unreadable for "
+                  f"{user.get('email')}")
+            return MAX_ATTEMPTS_PER_DAY
+        return count
     except Exception as e:                        # noqa: BLE001 — fail-closed
         print(f"[digest-recovery] attempt count failed for "
               f"{user.get('email')}: {e}")
@@ -648,19 +669,22 @@ def _alert_exhausted(db, rows, now, send_alert_fn=None):
     if not fresh:
         return 0
     n = len(fresh)
-    subject = (f"{n} famil{'y' if n == 1 else 'ies'} got no briefing today")
+    subject = (f"Action needed: {n} famil"
+               f"{'y' if n == 1 else 'ies'} still "
+               f"{'has' if n == 1 else 'have'} no briefing today")
     lines = [
-        "These accounts are past their send time, have no letter today, "
-        "and we have used up every automatic retry. Nobody is coming to "
-        "fix this on its own.",
+        "Automatic recovery is finished. These accounts are past their "
+        "send time, have no briefing today, and have used every automatic "
+        "retry.",
         "",
     ]
     for r in fresh:
         lines.append(f"- {r['email']}: {r['skip']}")
     lines += [
         "",
-        "The usual cause is the box restarting while their letter was "
-        "being written. Check /deploy-safety before the next deploy.",
+        "What to do: review the work record, inspect the latest failure, and "
+        "rerun the briefing only after the cause is fixed.",
+        "Work record: https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4",
     ]
     try:
         send_alert_fn(subject, "\n".join(lines))

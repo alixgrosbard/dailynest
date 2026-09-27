@@ -16,7 +16,7 @@ import oneshot_digest
 from tests.test_oneshot_digest import (
     CANNED_JSON, CHILDREN, _mock_client, _mock_db,
 )
-from tests.test_oneshot_cutover import _cutover_db
+from tests.test_oneshot_engine import _oneshot_db
 
 
 AS_OF = '2026-08-15'
@@ -116,7 +116,7 @@ def test_union_parsed_dedupes_same_title_and_date():
 # ---------------------------------------------------------------- deep scan
 
 def test_deep_scan_persists_and_skips_gmail_when_emails_injected():
-    db = _cutover_db()
+    db = _oneshot_db()
     db.claim_code_test_send.return_value = True
     client = _mock_client(CANNED_JSON)
     parsed = oneshot_digest.run_oneshot_deep_scan(
@@ -131,7 +131,7 @@ def test_deep_scan_persists_and_skips_gmail_when_emails_injected():
 
 
 def test_deep_scan_already_claimed_skips():
-    db = _cutover_db()
+    db = _oneshot_db()
     db.claim_code_test_send.return_value = False
     parsed = oneshot_digest.run_oneshot_deep_scan(
         db, 'u1', client=_mock_client(CANNED_JSON),
@@ -141,7 +141,7 @@ def test_deep_scan_already_claimed_skips():
 
 
 def test_deep_scan_runs_check_and_lookback_double_check():
-    db = _cutover_db()
+    db = _oneshot_db()
     db.claim_code_test_send.return_value = True
     client = _mock_client(CANNED_JSON)
     hide = [{'title': 'School potluck', 'reason': 'wrong kid'}]
@@ -158,7 +158,7 @@ def test_deep_scan_runs_check_and_lookback_double_check():
 def test_deep_scan_claude_fail_open_does_not_run_grok_check(monkeypatch):
     monkeypatch.setenv('ONESHOT_CLAUDE_CHECK', '1')
     monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
-    db = _cutover_db()
+    db = _oneshot_db()
     db.claim_code_test_send.return_value = True
     client = _mock_client(CANNED_JSON)
     with patch.object(oneshot_digest, 'run_check') as rc, \
@@ -183,7 +183,7 @@ def test_deep_scan_claude_applies_relabel(monkeypatch):
         'title': 'Picture day — wear uniform', 'cls': 'wrong_kid',
         'reason': 'no evidence for this kid',
     }]
-    db = _cutover_db()
+    db = _oneshot_db()
     db.claim_code_test_send.return_value = True
     client = _mock_client(CANNED_JSON)
     with patch.object(oneshot_digest, 'run_check', return_value=findings), \
@@ -203,7 +203,7 @@ def test_deep_scan_claude_applies_relabel(monkeypatch):
 def test_deep_scan_strips_foreign_org_prefix_before_persist():
     # Bugbot on dce87bf: May-1 persist skipped the camp/school strip.
     from tests.test_foreign_org_prefix import CHILDREN as ALIX_KIDS
-    db = _cutover_db()
+    db = _oneshot_db()
     db.claim_code_test_send.return_value = True
     db.get_user_children.return_value = ALIX_KIDS
     mixed = {
@@ -232,19 +232,19 @@ def test_deep_scan_strips_foreign_org_prefix_before_persist():
     assert not any((t or '').startswith('Ramapo') for t in stored)
 
 
-def test_maybe_spawn_cutover_only_on_live_path(monkeypatch):
+def test_maybe_spawn_deep_scan_for_every_customer(monkeypatch):
     monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
     with patch.object(oneshot_digest, 'spawn_cutover_deep_scan') as spawn:
         assert oneshot_digest.maybe_spawn_cutover_deep_scan(
-            'u1', 'alixgrosbard@gmail.com') is False
-        assert spawn.called is False
+            'u1', 'alixgrosbard@gmail.com') is True
+        assert spawn.called is True
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     with patch.object(oneshot_digest, 'spawn_cutover_deep_scan') as spawn:
         assert oneshot_digest.maybe_spawn_cutover_deep_scan(
             'u1', 'alixgrosbard@gmail.com') is True
         assert spawn.called is True
         assert oneshot_digest.maybe_spawn_cutover_deep_scan(
-            'u1', 'stranger@example.com') is False
+            'u1', 'stranger@example.com') is True
 
 
 # ---------------------------------------------------------------- first-send double-check
@@ -259,7 +259,7 @@ def _deep_parsed():
 
 def _new_family_db(sent=0):
     """A family with `sent` letters behind them and a working claim table."""
-    db = _cutover_db()
+    db = _oneshot_db()
     spent = set()
     # Every distinct claim key wins once; a repeat of the same key loses.
     db.claim_code_test_send.side_effect = (
@@ -462,7 +462,7 @@ def test_deep_read_count_clamped(monkeypatch):
 
 def test_deep_read_off_reads_no_letters():
     """Count 0 is a real off switch: no claim spent, no model call."""
-    db = _cutover_db()
+    db = _oneshot_db()
     db.claim_code_test_send.return_value = True
     with patch.object(oneshot_digest, 'first_letters_deep_count',
                       return_value=0), \
@@ -489,7 +489,7 @@ def test_graded_letter_deep_read_fails_open_with_no_reader():
 
 
 def test_run_oneshot_digest_first_double_check_adds_hide_flags():
-    db = _cutover_db()
+    db = _oneshot_db()
     db.claim_code_test_send.return_value = True
     extra = [{'title': 'School potluck', 'reason': 'wrong kid'}]
     with patch.object(oneshot_digest, 'run_pre_send_deep_review',

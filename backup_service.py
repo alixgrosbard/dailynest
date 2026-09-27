@@ -277,12 +277,9 @@ def latest_backup_event(db):
     {created_at, severity, summary} or None. Reads digest_quality_events
     directly. Fail-open: any error returns None."""
     try:
-        with db._connection() as conn:
-            row = conn.execute(
-                "SELECT created_at, severity, detail "
-                "FROM digest_quality_events "
-                "WHERE kind = 'db_backup' "
-                "ORDER BY created_at DESC LIMIT 1").fetchone()
+        # 2026-09-11: was a raw SELECT against a raw SQLite handle; now a
+        # real method on both backends.
+        row = db.get_latest_quality_event_by_kind('db_backup')
     except Exception as e:                              # noqa: BLE001 — fail-open
         print(f"[backup] latest-event read failed (fail-open): {e}")
         return None
@@ -303,12 +300,9 @@ def recent_backup_events(db, limit: int = 10):
     limit = max(1, min(int(limit or 10), 100))
     out = []
     try:
-        with db._connection() as conn:
-            rows = conn.execute(
-                "SELECT created_at, severity, detail "
-                "FROM digest_quality_events "
-                "WHERE kind = 'db_backup' "
-                "ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        # 2026-09-11: was a raw SELECT against a raw SQLite handle; now a
+        # real method on both backends.
+        rows = db.get_recent_quality_events_by_kind('db_backup', limit)
     except Exception as e:                              # noqa: BLE001 — fail-open
         print(f"[backup] recent-events read failed (fail-open): {e}")
         return []

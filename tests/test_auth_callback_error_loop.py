@@ -21,6 +21,40 @@ string for the next Google error name nobody's seen yet.
 import pytest
 
 
+def test_paused_reconnect_without_refresh_token_gets_force_consent_retry(
+        client, monkeypatch):
+    import auth
+    import web_server
+    monkeypatch.setattr(
+        web_server, 'handle_oauth_callback',
+        lambda args: (_ for _ in ()).throw(
+            auth.ReconnectConsentRequired('fresh consent required')))
+
+    resp = client.get('/auth/callback?code=accepted&state=x')
+
+    assert resp.status_code == 302
+    assert '/auth/login?' in resp.headers['Location']
+    assert 'show_login=1' in resp.headers['Location']
+    assert 'reconnect=1' in resp.headers['Location']
+
+    retry = client.get(resp.headers['Location'])
+    assert retry.status_code == 200
+    assert b'approve Gmail access on Google' in retry.data
+    assert b'/auth/google?force_consent=1' in retry.data
+
+
+def test_reconnect_retry_ignores_stale_signup_kids_shelf(client):
+    with client.session_transaction() as session:
+        session['pending_kids'] = [{'id': 'old', 'name': 'Mia'}]
+
+    retry = client.get('/auth/login?show_login=1&reconnect=1')
+
+    assert retry.status_code == 200
+    assert b'Reconnect Gmail' in retry.data
+    assert b'/auth/google?force_consent=1' in retry.data
+    assert b'/onboard/connect' not in retry.data
+
+
 class TestAnyErrorBreaksTheLoop:
     def test_known_error_still_redirects_with_show_login(self, client):
         # The three originally-enumerated codes must keep working.
