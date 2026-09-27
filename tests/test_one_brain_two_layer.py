@@ -1627,6 +1627,65 @@ def test_verified_stored_event_just_past_day_thirty_survives_busy_render():
     assert sender._render_horizon_days == 30
 
 
+def test_proven_email_event_with_related_preparation_survives_busy_render():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 16, 7, 0)
+    event = {
+        'title': 'October parent meeting', 'date': '2026-10-19 08:45',
+        'source_kind': 'email', 'source_email_id': 'email-1',
+        'source_mailbox_user_id': 'mailbox-1',
+        '_source_quote_proof': 'verified-source-quote',
+        '_source_binding_ref': 'bound-email-1',
+        '_source_quote_proof_source': [
+            'email-1', 'quote-fingerprint', 'bound-email-1', 'mailbox-1'],
+    }
+    preparation = {
+        'task': 'Bring questions',
+        'related_event_date': '2026-10-19',
+        'source_kind': 'email', 'source_email_id': 'email-1',
+        'source_mailbox_user_id': 'mailbox-1',
+        '_source_quote_proof': 'verified-source-quote',
+        '_source_binding_ref': 'bound-email-1',
+        '_source_quote_proof_source': [
+            'email-1', 'action-quote-fingerprint', 'bound-email-1', 'mailbox-1'],
+    }
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_memory_accounting': {},
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-17'}
+              for index in range(10)],
+            event,
+        ],
+        'action_items': [preparation],
+    }
+
+    html = sender._generate_html_v2(parsed, 12)
+    text = sender._generate_text(parsed, 12)
+
+    assert 'October parent meeting' in html
+    assert 'October parent meeting' in text
+    assert sender._render_horizon_days == 60
+
+    baseline = copy.deepcopy(parsed)
+    baseline.pop('_memory_accounting')
+    html = sender._generate_html_v2(baseline, 12)
+    assert 'October parent meeting' not in html
+    assert sender._render_horizon_days == 30
+
+    unproven = copy.deepcopy(parsed)
+    unproven['events'][-1].pop('_source_quote_proof')
+    html = sender._generate_html_v2(unproven, 12)
+    assert 'October parent meeting' not in html
+    assert sender._render_horizon_days == 30
+
+    unproven_action = copy.deepcopy(parsed)
+    unproven_action['action_items'][0].pop('_source_quote_proof')
+    html = sender._generate_html_v2(unproven_action, 12)
+    assert 'October parent meeting' not in html
+    assert sender._render_horizon_days == 30
+
+
 def test_one_brain_horizon_recomputes_when_the_same_sender_advances_in_time():
     """Catches a cached render projection permanently hiding future rows."""
     sender = _one_brain_sender()

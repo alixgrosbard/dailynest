@@ -4243,13 +4243,26 @@ def one_brain_render_projection(parsed_data: Dict, today: date) -> Dict:
     # A verified stored event remains useful even when ten nearer rows would
     # otherwise choose the 30-day tier. The memory writer has already carried
     # it into the letter; do not silently drop it at the render boundary.
+    def _proved_email_row(row):
+        proof = row.get('_source_quote_proof_source')
+        return (
+            row.get('source_kind') == 'email' and
+            row.get('_source_quote_proof') == 'verified-source-quote' and
+            bool(row.get('_source_binding_ref')) and
+            isinstance(proof, (list, tuple)) and len(proof) == 4 and
+            bool(row.get('source_email_id')) and
+            bool(row.get('source_mailbox_user_id')) and
+            proof[0] == row.get('source_email_id') and
+            proof[3] == row.get('source_mailbox_user_id'))
+
     memory_floor = 30
     for kind, item, day in candidates:
-        receipt = item.get('_memory_source_receipt')
-        if (kind == 'event' and day is not None and
+        if kind != 'event' or day is None or not (
                 today + timedelta(days=30) < day <=
-                today + timedelta(days=60) and
-                item.get('source_kind') == 'memory' and
+                today + timedelta(days=60)):
+            continue
+        receipt = item.get('_memory_source_receipt')
+        if (item.get('source_kind') == 'memory' and
                 item.get('_stored_memory_identity') is True and
                 isinstance(receipt, dict) and
                 receipt.get('kind') == 'event' and
@@ -4260,6 +4273,21 @@ def one_brain_render_projection(parsed_data: Dict, today: date) -> Dict:
                 str(item.get('title') or '') and
                 str(receipt.get('date') or '') ==
                 str(item.get('date') or '')):
+            memory_floor = 60
+            break
+        # An email can announce an important plan a little beyond the busy
+        # letter's default horizon. Keep it with its source-backed preparation
+        # task when both came from the same verified message.
+        if (isinstance(source.get('_memory_accounting'), dict) and
+                _proved_email_row(item) and any(
+                action_kind == 'action' and
+                str(action.get('related_event_date') or '')[:10] ==
+                day.isoformat() and
+                action.get('source_email_id') == item.get('source_email_id') and
+                action.get('source_mailbox_user_id') ==
+                item.get('source_mailbox_user_id') and
+                _proved_email_row(action)
+                for action_kind, action, _action_day in candidates)):
             memory_floor = 60
             break
 
