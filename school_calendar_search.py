@@ -48,6 +48,18 @@ _REFUSED_HOSTS = (
     'facebook.com', 'instagram.com', 'greatschools.org', 'niche.com',
     'wikipedia.org', 'yelp.com', 'twitter.com', 'x.com', 'linkedin.com',
     'youtube.com', 'tiktok.com', 'pinterest.com',
+    # School-messaging and mail platforms: a family's inbox is full of
+    # mail from these, so a sender-domain match on one proves nothing
+    # about which school it is.
+    'parentsquare.com', 'schoolmessenger.com', 'brightwheel.com',
+    'remind.com', 'konstella.com', 'bloomz.com', 'bloomz.net',
+    'seesaw.me', 'classdojo.com', 'procareconnect.com', 'finalsite.net',
+    'finalsite.com', 'blackbaud.com', 'myschoolapp.com', 'veracross.com',
+    'mailchimp.com', 'mcsv.net', 'constantcontact.com', 'sendgrid.net',
+    'amazonaws.com', 'microsoft.com', 'outlook.com', 'office.com',
+    'eventbrite.com', 'signupgenius.com', 'paperlesspost.com',
+    'evite.com', 'smore.com', 'canva.com', 'wixsite.com',
+    'squarespace.com',
 )
 
 # A rough US timezone -> candidate-state map. Multi-zone states appear
@@ -56,7 +68,8 @@ _REFUSED_HOSTS = (
 _TZ_STATES = {
     'America/New_York': {
         'NY', 'NJ', 'CT', 'MA', 'PA', 'ME', 'NH', 'VT', 'RI', 'DE', 'MD',
-        'VA', 'WV', 'NC', 'SC', 'GA', 'FL', 'OH', 'MI', 'IN', 'KY',
+        'VA', 'WV', 'NC', 'SC', 'GA', 'FL', 'OH', 'MI', 'IN', 'KY', 'DC',
+        'TN',
     },
     'America/Detroit': {'MI'},
     'America/Chicago': {
@@ -676,19 +689,23 @@ def _refused_host(url, domain, school):
     return False
 
 
-def _identity_ok(website_url, school, hints):
-    """domain equals or is a parent/subdomain of a family sender domain,
-    OR school_calendar.inbox_school_domain([domain], school) recognizes
+def _identity_ok(website_url, school, hints, seen_hosts=()):
+    """school_calendar.inbox_school_domain([domain], school) recognizes
     it (a curated preset / guessed domain, or the school's own
-    distinctive name inside the host)."""
+    distinctive name inside the host), OR the family's own mail comes
+    from that domain AND the search itself returned a page on it. The
+    second half needs both: a sender match alone would let any
+    organisation the family hears from pass as their school, and a
+    model-named site the search never showed is a guess."""
     domain = _official_domain(website_url)
     if not domain or _refused_host(website_url, domain, school):
         return False
-    sender_domains = hints.get('sender_domains') or ()
-    if school_calendar._domain_hit(sender_domains, [domain]):
-        return True
     if school_calendar.inbox_school_domain([domain], school):
         return True
+    sender_domains = hints.get('sender_domains') or ()
+    if school_calendar._domain_hit(sender_domains, [domain]):
+        if any(_domain_match(h, domain) for h in (seen_hosts or ())):
+            return True
     return False
 
 
@@ -724,6 +741,20 @@ def _domain_match(host, domain):
     return bool(d) and (h == d or h.endswith('.' + d))
 
 
+def _same_site(host, domain):
+    """The official host, a subdomain of it, or its parent (a school at
+    lincoln.district.org whose calendar lives on district.org). A parent
+    must itself look like a site (two labels or more), never a bare
+    'org'."""
+    h = (host or '').lower()
+    if h.startswith('www.'):
+        h = h[4:]
+    if _domain_match(h, domain):
+        return True
+    d = (domain or '').lower()
+    return bool(h) and h.count('.') >= 1 and d.endswith('.' + h)
+
+
 def verify(school, hints, parsed, seen_urls):
     """Decide whether a web-search reply proves ONE right school.
 
@@ -736,12 +767,13 @@ def verify(school, hints, parsed, seen_urls):
     parsed = parsed if isinstance(parsed, dict) else {}
     candidates = [c for c in (parsed.get('candidates') or []) if isinstance(c, dict)]
     seen_urls = set(seen_urls or ())
+    seen_hosts = {_hostname(u) for u in seen_urls if u}
     timezones = hints.get('timezones') or ()
 
     identity_pass = []
     for cand in candidates:
         website = cand.get('official_website') or ''
-        if _identity_ok(website, school, hints):
+        if _identity_ok(website, school, hints, seen_hosts):
             identity_pass.append((cand, _official_domain(website)))
 
     if not identity_pass:
@@ -750,7 +782,10 @@ def verify(school, hints, parsed, seen_urls):
     state_pass = [(c, d) for c, d in identity_pass
                   if _state_consistent(c.get('state'), timezones)]
     if not state_pass:
-        return {'outcome': 'wrong_state'}
+        return {'outcome': 'wrong_state',
+                'candidates': ['%s (%s)' % (c.get('name') or d,
+                                            c.get('state') or '?')
+                               for c, d in identity_pass]}
 
     campus_pass = []
     for cand, domain in state_pass:
@@ -761,7 +796,11 @@ def verify(school, hints, parsed, seen_urls):
         campus_pass.append((cand, domain))
 
     if not campus_pass:
-        return {'outcome': 'ambiguous'}
+        names = []
+        for c, d in state_pass:
+            for camp in (c.get('campuses') or []):
+                names.append('%s: %s' % (c.get('name') or d, camp))
+        return {'outcome': 'ambiguous', 'candidates': names}
     if len(campus_pass) > 1:
         return {'outcome': 'ambiguous',
                 'candidates': [c.get('name') or d for c, d in campus_pass]}
@@ -771,7 +810,11 @@ def verify(school, hints, parsed, seen_urls):
     for u in (cand.get('calendar_urls') or []):
         if not isinstance(u, str) or not u.strip():
             continue
-        if _domain_match(_hostname(u), domain) or u in seen_urls:
+        # On the school's own site only. A page elsewhere that the search
+        # happened to show may be another school's calendar; an embedded
+        # Google Doc on the school's own page is still followed, one hop,
+        # by discover_school itself.
+        if _same_site(_hostname(u), domain):
             calendar_urls.append(u)
         else:
             dropped += 1
@@ -819,15 +862,27 @@ def zip_verified(zip_code, domain, http_get=None):
 # ---------------------------------------------------------------------------
 
 def _feed_trustworthy(dates, as_of):
-    """A feed found by SEARCH gets the same year-and-count floor as a
-    scraped page, even though discover_school's own feed path does not
-    ask for one -- a search result is not as trusted as mail the family
-    actually received."""
-    structure = [d for d in (dates or []) if isinstance(d, dict)
-                 and d.get('kind') in school_calendar.STRUCTURE_KINDS]
-    if len(structure) < MIN_FEED_STRUCTURE:
-        return False
-    return school_calendar.page_dates_trustworthy(dates, as_of)
+    """A feed found by SEARCH must carry at least three days off, half
+    days or conferences inside THIS school year (Aug 1 - Jul 31), even
+    though discover_school's own feed path asks for none -- a search
+    result is not as trusted as mail the family actually received. A
+    real ICS feed spans several years and hundreds of rows, so the
+    page rule's 80-row cap is not applied here; a feed of last year
+    alone fails."""
+    start = school_calendar.academic_year_start(
+        _as_date(as_of) if as_of else datetime.utcnow().date())
+    lo = start.strftime('%Y-%m-%d')
+    hi = date_cls(start.year + 1, 7, 31).strftime('%Y-%m-%d')
+    n = 0
+    for d in dates or []:
+        if not isinstance(d, dict):
+            continue
+        if d.get('kind') not in school_calendar.STRUCTURE_KINDS:
+            continue
+        day = str(d.get('date') or '')[:10]
+        if lo <= day <= hi:
+            n += 1
+    return n >= MIN_FEED_STRUCTURE
 
 
 def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
@@ -845,11 +900,8 @@ def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
 
     def _still_thin():
         try:
-            key_guess = school_calendar.school_key(school)
-        except Exception:
-            key_guess = ''
-        try:
-            existing = db.get_school_calendar_by_key(key_guess) if key_guess else None
+            existing = school_calendar.find_calendar(
+                db, school, user_ctx=school_calendar.ANY_FAMILY)
         except Exception:
             existing = None
         return school_needs_search(db, existing, today_iso)
@@ -1005,6 +1057,8 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
                                candidates=found.get('candidates') or [])
                     if outcome == 'ambiguous':
                         summary['ambiguous'] += 1
+                    elif outcome == 'wrong_state':
+                        summary['failed_check'] += 1
                     else:
                         summary['no_public_calendar'] += 1
         except Exception as e:
@@ -1014,7 +1068,9 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
             consecutive_errors += 1
             summary['provider_errors'] += 1
         summary['schools'].append(row)
-        if execute:
+        # A night the AI account was down is not a search: no cooldown,
+        # so the school is tried again tomorrow.
+        if execute and row.get('outcome') not in ('provider_error', 'error'):
             memory[key] = {
                 'searched_at': now.strftime('%Y-%m-%dT%H:%M:%S'),
                 'outcome': row.get('outcome') or '',
@@ -1049,9 +1105,11 @@ def report_email(summary):
     saved = [s for s in schools
             if s.get('outcome') in ('saved', 'would_save')]
     ambiguous = [s for s in schools if s.get('outcome') == 'ambiguous']
-    failed_check = [s for s in schools if s.get('outcome') == 'failed_check']
+    failed_check = [s for s in schools
+                    if s.get('outcome') in ('failed_check', 'wrong_state')]
     nothing_public = [s for s in schools if s.get('outcome') in (
-        'login_only', 'not_found', 'no_official_site', 'wrong_state')]
+        'login_only', 'not_found', 'no_official_site', 'nothing',
+        'no_dates_on_page')]
     provider_errors = [s for s in schools
                        if s.get('outcome') in ('provider_error', 'error')]
     not_working = bool(provider_errors) or \
@@ -1090,15 +1148,30 @@ def report_email(summary):
         plain = {'feed_year_or_count': 'wrong year or too few days off',
                 'page_year_or_count': 'wrong year or too few days off'}
         for s in failed_check:
+            if s.get('outcome') == 'wrong_state':
+                names = ', '.join(str(n) for n in (s.get('candidates') or []))
+                lines.append('- %s -- the school we found is in a different '
+                             'state from the family%s' % (
+                                 s.get('school') or '?',
+                                 (': ' + names) if names else ''))
+                continue
             reason = s.get('reason') or ''
-            lines.append('- %s -- %s' % (
-                s.get('school') or '?', plain.get(reason, 'did not look right')))
+            lines.append('- %s -- %s%s' % (
+                s.get('school') or '?', plain.get(reason, 'did not look right'),
+                (' -- ' + s['source_url']) if s.get('source_url') else ''))
         lines.append('')
 
     if nothing_public:
         lines.append('Nothing public (login only or not found):')
         for s in nothing_public:
-            lines.append('- %s' % (s.get('school') or '?'))
+            why = {'login_only': 'calendar is behind a parent login',
+                   'no_official_site': 'could not confirm the school website',
+                   'not_found': 'search found nothing',
+                   'nothing': 'no calendar on the school website',
+                   'no_dates_on_page': 'calendar page had no dates we could read',
+                   }.get(s.get('outcome'), '')
+            lines.append('- %s%s' % (s.get('school') or '?',
+                                     (' -- ' + why) if why else ''))
         lines.append('')
 
     if not_working:
@@ -1118,6 +1191,31 @@ def report_email(summary):
     if ambiguous:
         subject += ', %s needs you' % len(ambiguous)
     return subject, body
+
+
+def _last_run_path():
+    return os.path.join(_disk_dir(), 'school_calendar_search_last.json')
+
+
+def save_last_run(summary):
+    """Keep the most recent run on disk so the admin page can show it
+    after an on-demand run finished in the background."""
+    try:
+        path = _last_run_path()
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump(summary, fh, default=str)
+        os.replace(tmp, path)
+    except Exception as e:
+        print('[school-calendar-search] last run not saved (non-fatal): %s' % e)
+
+
+def load_last_run():
+    try:
+        with open(_last_run_path(), encoding='utf-8') as fh:
+            return json.load(fh)
+    except Exception:
+        return None
 
 
 def send_report(summary, now=None):

@@ -1870,6 +1870,7 @@ def _start_scheduler():
                     return
                 summary = scs.run_nightly(
                     Database(), execute=scs.web_search_execute_enabled())
+                scs.save_last_run(summary)
                 scs.send_report(summary)
                 print(f"[Scheduler] school calendar search: "
                       f"saved={summary.get('saved')} "
@@ -24554,6 +24555,8 @@ def admin_school_calendar_web_search():
            &execute=1     store what verifies (still needs &run=1)
            &email=1       also send the founder the combined report
            &force=1       ignore the quiet-window refusal
+           &last=1        read the most recent run's result
+    A run happens on a background thread; nothing is sent to a customer.
     """
     denied = _admin_key_or_404()
     if denied:
@@ -24569,6 +24572,9 @@ def admin_school_calendar_web_search():
         want = _sc.school_key(school_arg)
         targets = [t for t in targets
                   if t.get('school_key') == want or t.get('school') == school_arg]
+
+    if request.args.get('last') in ('1', 'true', 'yes'):
+        return jsonify({'status': 'last_run', 'summary': scs.load_last_run()})
 
     if request.args.get('run') not in ('1', 'true', 'yes'):
         return jsonify({
@@ -24596,15 +24602,34 @@ def admin_school_calendar_web_search():
         limit = 3
     limit = max(1, min(limit, 20))
     execute = request.args.get('execute') in ('1', 'true', 'yes')
-    actionable = [t for t in targets if not t.get('skip_reason')]
-    summary = scs.run_nightly(
-        db, now_utc=datetime.utcnow(), execute=execute,
-        schools=actionable[:limit])
-    sent = False
-    if request.args.get('email') in ('1', 'true', 'yes'):
-        sent = bool(scs.send_report(summary))
-    summary['emailed'] = sent
-    return jsonify(summary)
+    send_email = request.args.get('email') in ('1', 'true', 'yes')
+    actionable = [t for t in targets if not t.get('skip_reason')][:limit]
+
+    # A search plus a site crawl can take minutes per school, longer
+    # than a request may run, so the work happens on a background
+    # thread. Read the result with &last=1 (or the emailed report).
+    def _run():
+        try:
+            summary = scs.run_nightly(
+                Database(), now_utc=datetime.utcnow(), execute=execute,
+                schools=actionable)
+            summary['emailed'] = bool(scs.send_report(summary)) if send_email else False
+            scs.save_last_run(summary)
+            print('[school-calendar-search] on-demand run done: saved=%s '
+                  'ambiguous=%s failed_check=%s' % (
+                      summary.get('saved'), summary.get('ambiguous'),
+                      summary.get('failed_check')))
+        except Exception as e:
+            print('[school-calendar-search] on-demand run failed: %s' % e)
+
+    import threading
+    threading.Thread(target=_run, daemon=True,
+                     name='school-calendar-search-admin').start()
+    return jsonify({'status': 'started', 'execute': execute,
+                    'emailing_report': send_email,
+                    'schools': [t.get('school') for t in actionable],
+                    'note': 'add &last=1 (without &run) in a few minutes '
+                            'to read the result'})
 
 
 @app.route('/admin/send-reconnect')

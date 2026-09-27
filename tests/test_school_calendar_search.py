@@ -271,8 +271,30 @@ class TestVerify:
             'state': 'NY', 'campuses': ['Eastside Lower Campus',
                                          'Westside Upper Campus']}]}
         hints = self._hints(domains={'lakeside.org'})
-        out = scs.verify('Lakeside Eastside', hints, parsed, [])
+        out = scs.verify('Lakeside Eastside', hints, parsed,
+                         ['https://lakeside.org/'])
         assert out['outcome'] == 'verified'
+
+    def test_sender_domain_alone_without_search_sighting_fails(self):
+        # The family hears from lakeside.org, but the search never showed
+        # a page there: a model-named site is a guess, not a proof.
+        parsed = {'candidates': [{
+            'name': 'Lakeside School',
+            'official_website': 'https://lakeside.org',
+            'state': 'NY'}]}
+        hints = self._hints(domains={'lakeside.org'})
+        out = scs.verify('Lakeside Eastside', hints, parsed, [])
+        assert out['outcome'] == 'no_official_site'
+
+    def test_messaging_platform_is_never_the_school(self):
+        parsed = {'candidates': [{
+            'name': 'Lakeside School',
+            'official_website': 'https://www.parentsquare.com',
+            'state': 'NY'}]}
+        hints = self._hints(domains={'parentsquare.com'})
+        out = scs.verify('Lakeside School', hints, parsed,
+                         ['https://www.parentsquare.com/'])
+        assert out['outcome'] == 'no_official_site'
 
     def test_login_only(self):
         parsed = {'candidates': [{
@@ -307,15 +329,33 @@ class TestVerify:
         assert out['calendar_urls'] == []
         assert out['dropped_urls'] == 1
 
-    def test_url_returned_by_search_tool_is_kept_even_off_domain(self):
-        seen = ['https://cdn.finalsite.net/riverside/calendar.pdf']
+    def test_off_site_url_is_dropped_even_when_search_returned_it(self):
+        # Another host's calendar may be another school's year; only the
+        # school's own site is followed from a search.
+        seen = ['https://riverside.k12.ny.us/',
+                'https://cdn.finalsite.net/riverside/calendar.pdf']
         parsed = {'candidates': [{
             'name': 'Riverside Elementary',
             'official_website': 'https://riverside.k12.ny.us',
-            'state': 'NY', 'calendar_urls': seen}]}
+            'state': 'NY', 'calendar_urls': seen[1:]}]}
         hints = self._hints(domains={'riverside.k12.ny.us'})
         out = scs.verify('Riverside Elementary', hints, parsed, seen)
-        assert out['calendar_urls'] == seen
+        assert out['outcome'] == 'verified'
+        assert out['calendar_urls'] == []
+        assert out['dropped_urls'] == 1
+
+    def test_parent_district_site_url_is_kept(self):
+        parsed = {'candidates': [{
+            'name': 'Lincoln Elementary',
+            'official_website': 'https://lincoln.springfieldschools.org',
+            'state': 'IL',
+            'calendar_urls': ['https://springfieldschools.org/calendar.pdf']}]}
+        out = scs.verify('Lincoln Elementary',
+                         self._hints(tz='America/Chicago',
+                                     domains={'lincoln.springfieldschools.org'}),
+                         parsed, ['https://lincoln.springfieldschools.org/'])
+        assert out['calendar_urls'] == [
+            'https://springfieldschools.org/calendar.pdf']
 
     def test_no_candidates_is_not_found(self):
         out = scs.verify('Nowhere School', self._hints(), {'candidates': []}, [])
@@ -606,10 +646,11 @@ class TestRunNightly:
         scs.run_nightly(db, now_utc=datetime(2026, 9, 27), execute=False)
         assert 'riverside' not in scs._load_memory()
 
+        # A night the AI account was down starts no cooldown either: the
+        # school is tried again tomorrow.
         scs.run_nightly(db, now_utc=datetime(2026, 9, 27), execute=True)
-        mem = scs._load_memory()
-        assert 'riverside' in mem
-        assert mem['riverside']['outcome'] == 'provider_error'
+        assert 'riverside' not in scs._load_memory()
+        assert scs._load_memory().get('_failures', 0) >= 1
 
 
 # ---------------------------------------------------------------------------
@@ -654,3 +695,30 @@ def test_discover_school_extra_pages_are_followed_first(tmp, monkeypatch):
         extra_pages=['https://riverside.org/my-search-result'])
     assert result['outcome'] == 'found_html'
     assert result['_candidate']['url'] == 'https://riverside.org/my-search-result'
+
+
+def test_feed_trust_counts_this_school_year_only():
+    # A real ICS feed carries several years and far more than 80 rows.
+    rows = []
+    for i in range(120):
+        rows.append({'date': '2025-%02d-%02d' % (9 + i % 4, 1 + i % 27),
+                     'title': 'Old %d' % i, 'kind': 'no_school'})
+    assert not scs._feed_trustworthy(rows, '2026-09-27')
+    rows += [
+        {'date': '2026-10-12', 'title': 'Indigenous Peoples Day', 'kind': 'no_school'},
+        {'date': '2026-11-26', 'title': 'Thanksgiving', 'kind': 'no_school'},
+        {'date': '2026-12-21', 'title': 'Winter break', 'kind': 'no_school'},
+    ]
+    assert scs._feed_trustworthy(rows, '2026-09-27')
+
+
+def test_report_puts_wrong_state_under_failed_check():
+    built = scs.report_email({'dry_run': False, 'schools': [
+        {'school': 'Waverly Park', 'outcome': 'wrong_state',
+         'candidates': ['Waverly Park Elementary (NY)']},
+        {'school': 'Kid Zone', 'outcome': 'nothing'},
+    ]})
+    subject, body = built
+    assert 'failed a check' in body
+    assert 'different state' in body
+    assert 'Kid Zone -- no calendar on the school website' in body
