@@ -2138,6 +2138,14 @@ def _memory_sources(snapshot):
     return result
 
 
+class _StoredMemoryReceiptProof(str):
+    """Process-local proof that a receipt came from the exact store snapshot."""
+
+
+_STORED_MEMORY_RECEIPT_PROOF = _StoredMemoryReceiptProof(
+    'verified-stored-memory-receipt')
+
+
 def _bind_typed_memory_rows(parsed, snapshot):
     """Stamp only exact stored identities; invalid claims remain readable."""
     # The compact index is prompt metadata, not an authority. A page can
@@ -2158,7 +2166,8 @@ def _bind_typed_memory_rows(parsed, snapshot):
                 '_source_mailbox_user_id_claim', '_source_grouped_input',
                 '_source_binding_ref', '_source_quote_proof',
                 '_source_quote_proof_source', '_stored_memory_identity',
-                '_state_item_id', '_memory_source_receipt'):
+                '_state_item_id', '_memory_source_receipt',
+                '_memory_receipt_proof'):
             row.pop(field, None)
     for key in ('events', 'action_items'):
         for row in parsed.get(key) or []:
@@ -2193,6 +2202,7 @@ def _bind_typed_memory_rows(parsed, snapshot):
                               if isinstance(fact.get('source'), dict) else None)
             if isinstance(stored_receipt, dict):
                 row['_memory_source_receipt'] = dict(stored_receipt)
+                row['_memory_receipt_proof'] = _STORED_MEMORY_RECEIPT_PROOF
                 # The receipt describes the original email, but this row is
                 # still a typed MEMORY row.  Keep the route marker as
                 # ``memory`` so it reaches the durable-memory binder instead
@@ -14413,6 +14423,23 @@ def persist_one_brain_letter(db, user_id, parsed, base_url, *, strict=False):
             source_id = item_source_id
         item['gmail_id'] = source_id
         item['source_email_id'] = source_id
+        receipt = item.get('_memory_source_receipt')
+        memory_sender_proven = (
+            item.get('_memory_receipt_proof') is
+            _STORED_MEMORY_RECEIPT_PROOF and
+            item.get('_stored_memory_identity') is True and
+            item.get('source_kind') == 'memory' and
+            isinstance(receipt, dict) and
+            str(item.get('_state_item_id') or '') ==
+            str(stored.get('item_id') or stored.get('event_id') or '') and
+            str(receipt.get('source_email_id') or '') == source_id and
+            str(receipt.get('source_subject') or '') ==
+            str(stored.get('source_subject') or '') and
+            str(receipt.get('source_mailbox_user_id') or '') ==
+            str(stored.get('source_mailbox_user_id') or '') and
+            str(item.get('source_sender') or '') ==
+            str(receipt.get('source_sender') or '')
+        )
         # The exact store is authoritative when it has a nonblank value, but
         # older rows can legitimately omit source fields (notably action rows
         # have no source_sender column). A server-verified source correction
@@ -14422,7 +14449,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url, *, strict=False):
         for field in ('source_subject', 'source_sender',
                       'source_mailbox_user_id'):
             stored_value = str(stored.get(field) or '').strip()
-            if stored_value or not proven_source:
+            if stored_value or not (proven_source or
+                                    (field == 'source_sender' and
+                                     memory_sender_proven)):
                 item[field] = stored_value
 
     control_days = Counter(control_day_key(row, kind)
@@ -15789,6 +15818,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # on the finished set or a row minted here ships beside its
             # own twin (Jen Himmel and Erica Cohn, delivered 2026-09-20).
             parsed = refold_letter_rows(parsed, children)
+            parsed = _restore_source_quote_proof_identity(parsed)
+            if memory_snapshot is not None:
+                # Final folding and checkpoint copies can discard process-local
+                # receipt proof. Restore it from the trusted snapshot before
+                # exact-store persistence copies the writer rows.
+                parsed = _bind_typed_memory_rows(parsed, memory_snapshot)
             # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
             # AFTER the finalizer: the empty-letter store fill and the
             # opening letters' second read both mint rows with a pill.

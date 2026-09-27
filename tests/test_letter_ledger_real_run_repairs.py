@@ -190,6 +190,8 @@ def test_receipt_cannot_attach_to_different_persisted_item_content():
 
 
 def test_post_persist_state_receipts_round_trip_event_and_action(temp_db):
+    import copy
+    import json
     import oneshot_digest
     from briefing_memory import read_memory_snapshot
     from current_engine_memory_replay import _source_coverage, _trusted_source_receipts
@@ -264,12 +266,28 @@ def test_post_persist_state_receipts_round_trip_event_and_action(temp_db):
         "description": "Model action detail",
     }]}
     oneshot_digest._bind_typed_memory_rows(day_two, snapshot)
+    json.dumps(day_two)
     receipts = _trusted_source_receipts(
         day_two, [source], memory_snapshot=snapshot)
     coverage = _source_coverage(day_two, [source], receipts)
     assert coverage["status"] == "complete"
     assert len(receipts) == 2
     assert day_two["action_items"][0]["description"] == "Bring the signed form."
+
+    # Action controls do not store a sender column. Reusing the exact action
+    # must keep the sender proved by the immutable memory receipt.
+    day_two["action_items"][0]["_state_id_accepted"] = True
+    persisted = oneshot_digest.persist_one_brain_letter(
+        temp_db, user_id, day_two, "https://dailynest.io")
+    assert persisted["action_items"][0]["source_sender"] == source["sender"]
+    assert _source_coverage(
+        persisted, [source], _trusted_source_receipts(
+            persisted, [source], memory_snapshot=snapshot))["status"] == "complete"
+    copied = copy.deepcopy(day_two)
+    copied["action_items"][0]["_memory_receipt_proof"] = "claimed-proof"
+    unproved = oneshot_digest.persist_one_brain_letter(
+        temp_db, user_id, copied, "https://dailynest.io")
+    assert unproved["action_items"][0]["source_sender"] == ""
 
 
 def test_receipt_registration_stays_off_for_ordinary_calls(temp_db):
@@ -300,6 +318,35 @@ def test_receipt_registration_stays_off_for_ordinary_calls(temp_db):
             "SELECT COUNT(*) FROM briefing_item_state WHERE user_id=?",
             (user_id,)).fetchone()[0]
     assert count == 0
+
+
+def test_original_source_receipt_accepts_a_matching_display_time_range():
+    from briefing_state import _source_receipt_for_item
+
+    source = {
+        "gmail_id": "mail-range", "source_mailbox_user_id": "mailbox-a",
+        "source_timestamp": "2026-09-16 09:00:00", "subject": "Open house",
+        "sender": "school@example.com",
+        "body": "Open house runs from 6:00pm to 8:00pm.",
+        "_source_receipt": {
+            "kind": "event", "item_id": "event-range",
+            "source_email_id": "mail-range",
+            "source_mailbox_user_id": "mailbox-a",
+            "source_subject": "Open house",
+            "source_sender": "school@example.com",
+            "source_quote": "Open house runs from 6:00pm to 8:00pm.",
+            "title": "Open house", "date": "2026-09-20",
+            "time": "6:00pm–8:00pm", "child": "Jack",
+        },
+    }
+    target = {
+        "title": "Open house", "start_time": "2026-09-20 18:00:00",
+        "child_name": "Jack", "description": "",
+    }
+    assert _source_receipt_for_item(
+        target, "event", "event-range", source)["time"] == "18:00"
+    source["_source_receipt"]["time"] = "7:00pm–8:00pm"
+    assert _source_receipt_for_item(target, "event", "event-range", source) is None
 
 
 def test_saved_memory_items_generate_exact_signed_urls_and_fail_closed(temp_db, monkeypatch):

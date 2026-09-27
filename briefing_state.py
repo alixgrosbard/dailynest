@@ -487,7 +487,15 @@ def _source_receipt_for_item(target, kind, item_id, source):
     for field, value in values.items():
         candidate_value = str(candidate.get(field) or '')
         if field == 'time' and candidate_value and value:
-            candidate_value = _clock_hhmm(candidate_value)
+            # The writer can display a start-to-end range while the stored
+            # event keeps the start clock. Compare that first clock rather
+            # than rejecting an otherwise exact original-source receipt.
+            first_clock = re.split(
+                r'\s*(?:\bto\b|[–—-])\s*', candidate_value,
+                maxsplit=1, flags=re.I)[0]
+            first_clock = re.sub(
+                r'(?<=\d)\s*(am|pm)\b', r' \1', first_clock, flags=re.I)
+            candidate_value = _clock_hhmm(first_clock)
         if field in candidate and candidate_value != value:
             return None
     # Descriptions are editorial summaries and may paraphrase the source.
