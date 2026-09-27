@@ -1592,6 +1592,41 @@ def test_one_brain_horizon_is_shared_by_html_text_subject_and_manifest():
     assert parsed == original
 
 
+def test_verified_stored_event_just_past_day_thirty_survives_busy_render():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 17, 7, 0)
+    stored = {
+        'title': 'Stored October meeting', 'date': '2026-10-19',
+        'source_kind': 'memory', '_stored_memory_identity': True,
+        '_state_item_id': 'stored-event-1',
+        '_memory_source_receipt': {
+            'kind': 'event', 'item_id': 'stored-event-1',
+            'title': 'Stored October meeting', 'date': '2026-10-19'},
+    }
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-18'}
+              for index in range(10)],
+            stored,
+        ],
+        'action_items': [],
+    }
+
+    html = sender._generate_html_v2(parsed, 11)
+    text = sender._generate_text(parsed, 11)
+
+    assert 'Stored October meeting' in html
+    assert 'Stored October meeting' in text
+    assert sender._render_horizon_days == 60
+
+    unverified = copy.deepcopy(parsed)
+    unverified['events'][-1]['_memory_source_receipt']['item_id'] = 'other'
+    html = sender._generate_html_v2(unverified, 11)
+    assert 'Stored October meeting' not in html
+    assert sender._render_horizon_days == 30
+
+
 def test_one_brain_horizon_recomputes_when_the_same_sender_advances_in_time():
     """Catches a cached render projection permanently hiding future rows."""
     sender = _one_brain_sender()

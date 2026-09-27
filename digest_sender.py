@@ -4240,8 +4240,33 @@ def one_brain_render_projection(parsed_data: Dict, today: date) -> Dict:
                 day = None
             candidates.append((kind, item, day))
 
+    # A verified stored event remains useful even when ten nearer rows would
+    # otherwise choose the 30-day tier. The memory writer has already carried
+    # it into the letter; do not silently drop it at the render boundary.
+    memory_floor = 30
+    for kind, item, day in candidates:
+        receipt = item.get('_memory_source_receipt')
+        if (kind == 'event' and day is not None and
+                today + timedelta(days=30) < day <=
+                today + timedelta(days=60) and
+                item.get('source_kind') == 'memory' and
+                item.get('_stored_memory_identity') is True and
+                isinstance(receipt, dict) and
+                receipt.get('kind') == 'event' and
+                str(receipt.get('item_id') or '') ==
+                str(item.get('_state_item_id') or '') and
+                str(receipt.get('item_id') or '') and
+                str(receipt.get('title') or '') ==
+                str(item.get('title') or '') and
+                str(receipt.get('date') or '') ==
+                str(item.get('date') or '')):
+            memory_floor = 60
+            break
+
     horizon_days = 90
     for candidate_days in (30, 60, 90):
+        if candidate_days < memory_floor:
+            continue
         cutoff = today + timedelta(days=candidate_days)
         eligible_count = sum(
             1 for _kind, _item, day in candidates
