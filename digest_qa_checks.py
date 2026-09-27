@@ -95,6 +95,17 @@ _CAMP_STOPWORDS = {
 }
 
 
+def _mailed_bytes(html):
+    """Bytes as Resend gets them. Imported lazily so this module keeps its
+    no-dependency posture; falls back to the raw count if letter_fit is
+    unavailable, which can only over-report, never under-report."""
+    try:
+        import letter_fit
+        return letter_fit.mailed_bytes(html)
+    except Exception:
+        return len((html or "").encode("utf-8"))
+
+
 @dataclass(frozen=True)
 class Finding:
     """One QA observation about one digest (or one household, for coverage).
@@ -123,8 +134,10 @@ def check_clip_size(html, user=""):
 
     Measures raw-HTML UTF-8 bytes (not characters) against GMAIL_CLIP_HTML_BYTES
     — the raw size that inflates past Gmail's on-wire limit once encoded.
+    Measured on the MAILED bytes (letter_fit.mailed_bytes): the stored copy
+    carries an invisible snapshot comment the provider never gets.
     """
-    size = len((html or "").encode("utf-8"))
+    size = _mailed_bytes(html)
     if size >= CLIP_HTML_WARN_BYTES:
         return [Finding(
             check_id="clip_size",
@@ -555,3 +568,234 @@ def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=
                         can_pre_send=False,
                     ))
     return findings
+
+# ---------------------------------------------------------------- repeats
+# Reads the letter that was actually DELIVERED, the way the founder grades
+# one (Resend HTML, never a log line): pull the rendered rows back out of
+# the HTML and ask the same two questions the renderer was supposed to have
+# answered already. A repeat, or a to-do left standing beside the event it
+# belongs to, shows up as a failing check the next morning instead of being
+# found by hand weeks later. Both checks call the renderer's own rules by
+# name (`row_hygiene.are_duplicates`, `event_context._named_event_target`)
+# so a letter can never pass the check and fail the render, or the reverse.
+
+_QA_ROW_OPEN = '<table class="dn-row" data-dn-one-brain-row="1"'
+_QA_DATE_RE = re.compile(r'<div class="dn-row-date">(.*?)</div>', re.S)
+_QA_TITLE_RE = re.compile(r'<div class="dn-row-title">(.*?)</div>', re.S)
+_QA_KID_RE = re.compile(r'<td class="dn-kid-cell">(.*?)(?:</td>|\Z)', re.S)
+_QA_TIME_RE = re.compile(r'<span class="dn-row-time">(.*?)</span>', re.S)
+_QA_TAG_RE = re.compile(r'<[^>]+>')
+_MIDDOT = '·'
+
+
+def _qa_text(fragment):
+    import html as _html
+    text = _QA_TAG_RE.sub('', fragment or '')
+    return ' '.join(_html.unescape(text).replace(' ', ' ').split())
+
+
+def parse_rendered_rows(html):
+    """The rows a reader can actually see in a delivered one-brain letter.
+
+    Each row is a dict the row-hygiene comparator understands: ``title``
+    and ``task`` carry the same visible words, ``date`` / ``deadline`` a
+    stand-in ISO date that is equal for rows sharing a day label and empty
+    for an undated row, ``time`` the clock the row printed, ``child`` its
+    pill, ``_nested`` whether it already sits under an event, and
+    ``_parent`` the index of that event.
+    """
+    rows = []
+    day_ids = {}
+    # Rows are split on their own opening tag rather than matched whole: a
+    # context row renders INSIDE its event's table, so a closing tag is not
+    # a reliable end marker.
+    chunks = (html or '').split(_QA_ROW_OPEN)
+    for chunk in chunks[1:]:
+        attrs, _, body = chunk.partition('>')
+        body = body.split(_QA_ROW_OPEN)[0]
+        title_html = _QA_TITLE_RE.search(body)
+        if not title_html:
+            continue
+        title = _qa_text(title_html.group(1))
+        clock = ''
+        clock_match = _QA_TIME_RE.search(title_html.group(1))
+        if clock_match:
+            printed = _qa_text(clock_match.group(1)).lstrip(_MIDDOT + ' ').strip()
+            if printed and title.endswith(printed):
+                title = title[:-len(printed)].rstrip(' ' + _MIDDOT).strip()
+            clock = printed.split(' to ')[0].strip()
+        nested = 'data-dn-context-action' in attrs
+        if nested and title.lower().startswith('to do:'):
+            title = title[len('to do:'):].strip()
+        day_match = _QA_DATE_RE.search(body)
+        day_label = _qa_text(day_match.group(1)) if day_match else ''
+        if day_label.lower().startswith('due '):
+            day_label = day_label[4:].strip()
+        if day_label and day_label not in day_ids:
+            day_ids[day_label] = '2000-01-%02d' % min(len(day_ids) + 1, 31)
+        parent = None
+        if nested:
+            for earlier in range(len(rows) - 1, -1, -1):
+                if not rows[earlier].get('_nested'):
+                    parent = earlier
+                    break
+        kid_match = _QA_KID_RE.search(body)
+        rows.append({
+            'title': title,
+            'task': title,
+            'date': day_ids.get(day_label, ''),
+            'deadline': day_ids.get(day_label, ''),
+            'time': clock,
+            'child': _qa_text(kid_match.group(1)) if kid_match else '',
+            '_nested': nested,
+            '_parent': parent,
+        })
+    return rows
+
+
+def _qa_roster(children):
+    kid_names, org_names = [], []
+    for child in (children or []):
+        if not isinstance(child, dict):
+            continue
+        name = str(child.get('name') or '').strip()
+        if name:
+            kid_names.append(name)
+        school = str(child.get('school') or '').strip()
+        if school and school not in org_names:
+            org_names.append(school)
+    return kid_names, org_names
+
+
+_QA_TODO_VERBS = frozenset({
+    'rsvp', 'register', 'sign', 'submit', 'send', 'bring', 'pay', 'complete',
+    'fill', 'confirm', 'reply', 'respond', 'return', 'order', 'book',
+    'schedule', 'review', 'download', 'upload', 'add', 'update', 'tell',
+    'email', 'call', 'pack', 'wear', 'drop', 'pick', 'meet', 'be', 'join',
+    'watch', 'follow', 'buy', 'renew', 'approve', 'create', 'make',
+    'arrange', 'enroll', 'contact', 'read', 'check', 'apply', 'keep',
+})
+
+
+def _qa_looks_like_a_todo(title):
+    """A row that opens with an imperative is a to-do, whatever section it
+    rendered in. The letter does not label a top-level to-do, so its own
+    first word is the only signal the delivered HTML carries."""
+    words = re.findall(r"[A-Za-z']+", title or '')
+    return bool(words) and words[0].lower() in _QA_TODO_VERBS
+
+
+def _qa_row_kind(row):
+    """'action' for a row that is a to-do, 'event' otherwise."""
+    if row.get('_nested'):
+        return 'action'
+    return 'action' if _qa_looks_like_a_todo(row.get('title')) else 'event'
+
+
+def _qa_orphan_pairs(rows, children):
+    """(to-do row, the event it belongs under) for every standalone row the
+    renderer's own rule would have nested. Another to-do is never a target;
+    only an event carries context rows."""
+    try:
+        import event_context as _ec
+    except Exception:  # noqa: BLE001
+        return []
+    standalone = [row for row in rows if not row.get('_nested')]
+    if len(standalone) < 2:
+        return []
+    kid_names, org_names = _qa_roster(children)
+    events = [row for row in standalone
+              if row.get('date') and not _qa_looks_like_a_todo(row['title'])]
+    out = []
+    for row in standalone:
+        if not _qa_looks_like_a_todo(row['title']):
+            continue
+        try:
+            target = _ec._named_event_target(
+                row, [e for e in events if e is not row], kid_names, org_names)
+        except Exception:  # noqa: BLE001
+            continue
+        if target is not None:
+            out.append((row, target))
+    return out
+
+
+def check_repeated_rows(html, user="", children=None):
+    """One fact, one row. Flag a delivered letter that says the same thing
+    twice, however it was worded and whatever source each row came from."""
+    try:
+        import row_hygiene as _rh
+    except Exception:  # noqa: BLE001
+        return []
+    rows = parse_rendered_rows(html)
+    if len(rows) < 2:
+        return []
+    kid_names, org_names = _qa_roster(children)
+    misplaced = {id(row) for row, _ in _qa_orphan_pairs(rows, children)}
+    pairs = []
+    for i, first in enumerate(rows):
+        for j in range(i + 1, len(rows)):
+            second = rows[j]
+            if second.get('_parent') == i or first.get('_parent') == j:
+                # A to-do already sitting under its event is the nesting
+                # working, not the event written twice.
+                continue
+            if id(first) in misplaced or id(second) in misplaced:
+                # Reported as a row in the wrong place, not as a repeat.
+                continue
+            if _qa_row_kind(first) != _qa_row_kind(second):
+                # An event and a to-do about it are two kinds of row, and
+                # the pipeline compares those with its own stricter
+                # cross-kind rule. Asking the same-kind comparator would
+                # call "Tell the gym Louie can be invited" the try-out
+                # itself (Meg Vlasto, delivered 2026-09-20).
+                continue
+            try:
+                if (_rh.are_duplicates(first, second, 'event',
+                                       kid_names, org_names)
+                        # A live event next to its own cancellation is one
+                        # fact said twice, the older half wrong (Alix,
+                        # delivered 2026-09-26: "ECFS Homecoming" above
+                        # "Homecoming canceled").
+                        or (_qa_row_kind(first) == 'event' and (
+                            _rh.canceled_twin(first, second, kid_names, org_names)
+                            or _rh.canceled_twin(second, first, kid_names,
+                                                 org_names)))):
+                    pairs.append((first['title'], second['title']))
+            except Exception:  # noqa: BLE001
+                continue
+    if not pairs:
+        return []
+    shown = '; '.join('"%s" and "%s"' % pair for pair in pairs[:3])
+    more = ' (and %d more)' % (len(pairs) - 3) if len(pairs) > 3 else ''
+    return [Finding(
+        check_id="repeated_rows",
+        layer="gate",
+        severity="high",
+        message=("This briefing says the same thing twice: %s%s. A parent "
+                 "reads the second one as a second thing to do."
+                 % (shown, more)),
+        user=user,
+        bucket="known",
+        can_pre_send=False,
+    )]
+
+
+def check_orphaned_context_rows(html, user="", children=None):
+    """A to-do that belongs to an event has to sit UNDER that event."""
+    orphans = _qa_orphan_pairs(parse_rendered_rows(html), children)
+    if not orphans:
+        return []
+    shown = '; '.join('"%s" belongs under "%s"' % (row['title'], target['title'])
+                      for row, target in orphans[:3])
+    more = ' (and %d more)' % (len(orphans) - 3) if len(orphans) > 3 else ''
+    return [Finding(
+        check_id="orphaned_context_row",
+        layer="gate",
+        severity="medium",
+        message=("This briefing lists a to-do on its own line instead of "
+                 "under the thing it belongs to: %s%s." % (shown, more)),
+        user=user,
+        bucket="known",
+        can_pre_send=False,
+    )]

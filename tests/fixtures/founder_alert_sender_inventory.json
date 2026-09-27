@@ -44,6 +44,22 @@
       "policy": "Alert only for a confirmed pending Publish this card blocked by missing credentials; retain cooldown."
     },
     {
+      "module": "board_sweep.py",
+      "qualname": "_alert_if_stuck",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder only, never a customer. Fires when the board sweep has been unable to finish for six hours, then at most once a day for the same reason, and names what to click. Exists because the first failure retried every twenty minutes for a month behind one log line and nobody knew the Notion boards had stopped updating themselves."
+    },
+    {
+      "module": "board_tidy.py",
+      "qualname": "run_scheduled",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Founder only, never a customer. The nightly Cursor Tasks and Roadmap tidy emails what it moved and the judgement calls it left alone. Silent on a quiet night, and the same list of judgement calls two nights running does not email again. Deduped once per UTC day by incident key."
+    },
+    {
       "module": "business_report.py",
       "qualname": "send_business_report",
       "callee": "send_email",

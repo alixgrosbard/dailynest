@@ -594,6 +594,9 @@ class TestTheCourtesyNoticeKeepsItsOwnOneShot:
             self, db, monkeypatch):
         """End to end through drip_scheduler, not just the DB helper."""
         import drip_scheduler
+        # Weekday floor off: DAYTIME_NOW is "today", so a weekend run
+        # deferred the send. The 10am window still applies.
+        monkeypatch.setenv('RESCUE_EMAIL_TIME_GATE_ENABLED', '0')
         monkeypatch.setattr(
             drip_scheduler, '_trial_ending_charge_label',
             lambda sub_id: '$20 a month, billed annually as one payment of $240')
@@ -609,8 +612,10 @@ class TestTheCourtesyNoticeKeepsItsOwnOneShot:
         assert row['trial_ending_courtesy_sent_at']
         assert row['trial_ending_email_sent_at'] is None
 
-    def test_the_real_send_path_still_stamps_the_warning_for_no_card(self, db):
+    def test_the_real_send_path_still_stamps_the_warning_for_no_card(
+            self, db, monkeypatch):
         import drip_scheduler
+        monkeypatch.setenv('RESCUE_EMAIL_TIME_GATE_ENABLED', '0')
         uid = _mk_user(
             db, onboarding_complete=1,
             trial_ends_at=(DAYTIME_NOW + timedelta(days=3.5)).isoformat())

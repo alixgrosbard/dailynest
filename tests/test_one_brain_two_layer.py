@@ -1870,8 +1870,10 @@ def test_one_brain_renderer_is_one_complete_chronological_letter():
     assert body.index('Today') < body.index('Picture day today')
     assert body.index('Picture day today') < body.index('Tomorrow')
     assert body.index('Tomorrow') < body.index('Pay ballet tuition tomorrow')
-    assert body.index('Pay ballet tuition tomorrow') < body.index('Later')
-    assert body.index('Later') < body.index('Fall soccer calendar')
+    # LETTER FIT (2026-09-20): a row three weeks out sits under "Further
+    # out"; it is must-know, so it keeps its full row there.
+    assert body.index('Pay ballet tuition tomorrow') < body.index('Further out')
+    assert body.index('Further out') < body.index('Fall soccer calendar')
     assert body.index('Fall soccer calendar') < body.index('To do')
     assert body.index('To do') < body.index('Save the pediatrician paperwork')
     for text in (
@@ -2284,7 +2286,10 @@ def test_every_advance_build_park_failure_refuses_an_early_send(monkeypatch):
     provider.assert_not_called()
 
 
-def test_live_ledger_snapshot_carries_version_and_conservation_manifest():
+def test_live_ledger_snapshot_carries_version_and_conservation_manifest(monkeypatch):
+    # The source contract refuses to deliver signed See email links with no
+    # signing key, so a key-less run parks the letter for review instead.
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
     sender = _live_ledger_parking_sender()
     parsed = _live_ledger_parsed()
 
@@ -2301,7 +2306,8 @@ def test_live_ledger_snapshot_carries_version_and_conservation_manifest():
     assert meta['letter_ledger_manifest']['due_ids'] == ['r1']
 
 
-def test_one_brain_held_snapshot_count_matches_rendered_body():
+def test_one_brain_held_snapshot_count_matches_rendered_body(monkeypatch):
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
     sender = _live_ledger_parking_sender()
     sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
     near = [
@@ -2330,6 +2336,8 @@ def test_one_brain_held_snapshot_count_matches_rendered_body():
 
 def test_one_brain_sent_history_count_matches_rendered_body(monkeypatch):
     import email_service
+
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
 
     sender = _one_brain_sender()
     sender.db = MagicMock()
@@ -2552,7 +2560,8 @@ def test_overnight_horizon_marker_keeps_actual_scheduled_slot(monkeypatch):
     assert meta['overnight_hold'] is True
 
 
-def test_live_ledger_snapshot_uses_atomic_replacement():
+def test_live_ledger_snapshot_uses_atomic_replacement(monkeypatch):
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
     sender = _live_ledger_parking_sender()
 
     assert sender.generate_and_send(
@@ -2775,7 +2784,13 @@ def test_one_brain_safety_checks_can_never_create_a_hold(monkeypatch):
 
 
 def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():
-    """Catches brevity being achieved by deletion instead of dense rendering."""
+    """Catches brevity being achieved by deletion instead of dense rendering.
+
+    LETTER FIT (2026-09-20): every title still renders exactly once. Rows
+    inside the near window keep their detail line; rows further out are
+    one compact line each and grow back as their date approaches. The
+    clock is pinned so the near window is the same on every run.
+    """
     events = []
     for idx in range(59):
         events.append({
@@ -2795,11 +2810,18 @@ def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():
         'items_to_bring': [], 'coming_up': [],
     }
 
-    html = _one_brain_sender()._generate_html_v2(parsed, 59)
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 1, 7, 0)
+    html = sender._generate_html_v2(parsed, 59)
     body = _body_only(html)
+    near_days = {f'2026-09-{day:02d}' for day in range(1, 9)}
     for idx in range(59):
         assert body.count(f'Kid information row {idx + 1:02d}') == 1
-        assert body.count(f'Complete source-backed detail {idx + 1:02d}.') == 1
+        detail = body.count(f'Complete source-backed detail {idx + 1:02d}.')
+        if events[idx]['date'] in near_days or idx < 4:
+            assert detail == 1, idx
+    assert body.count('Complete source-backed detail') >= 8
+    assert 'Further out' in body
     # Stay under DailyNest's own conservative pre-send ceiling, not merely
     # Gmail's larger clipping boundary.
     assert len(html.encode('utf-8')) < 61_608

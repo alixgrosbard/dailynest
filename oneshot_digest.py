@@ -1891,35 +1891,56 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     except Exception:
         _classroom_on = False
     classroom_schema = '''\n  ,"classroom_openings": [
-    {"paragraph": "optional source-backed classroom insight: 1-3 warm, concrete sentences about a concrete classroom experience: what this class learned, made, read, practiced, or reached a social milestone in",
+    {"paragraph": "optional source-backed classroom insight: 1-3 warm, concrete teacher-voice sentences about a concrete classroom experience: what this class learned, made, read, practiced, or reached a social milestone in; omit a thin welcome, gallery-posted notice, or housekeeping with no class life",
       "child": "one registered child or Unknown", "source_subject": str,
       "source_email_num": 1, "source_quote": "exact source words supporting the paragraph",
       "photo_urls": ["exact https URL printed in that same email"]}
   ]''' if _classroom_on else ''
-    classroom_rule = '''\n0. CLASSROOM OPENING: optional, and only for a concrete source-backed classroom
-   experience the children learned, made, read, practiced, or reached as a social
-   milestone. Preserve specific teacher language such as “we,” “our,” and “our
-   mathematicians”. Do not flatten vivid source language into generic school prose.
-   Do not present a paraphrase as a verbatim teacher quote. Omit a pure thank-you
-   or weekend wishes, meal plan or newsletter-posted notice, class-parent introduction,
-   link-only ping, welcome, or gallery-posted announcement. A photo or gallery link
-   may accompany a substantive classroom narrative but cannot create an opening by
-   itself. Never write meta-commentary such as "no learning recap," "logistics-only,"
-   or "email does not contain." Every distinct real request stays in normal rows:
-   conditional forms and photo requests; teacher, office, attendance, bus, and medical
-   contact routing; recurring pickup and checkout instructions; daily gear and every
-   intake option. Preserve standing follow-up and contingency instructions separately
-   from an initial one-time form. Use a concise natural task title. Put conditions and
-   detailed routing in its description. Never leave a dangling clause. Preserve every
-   source fact. Do not invent a deadline.
-   A photo request is an action; a photo gallery is only a link. Keep important logistics
-   as normal event or action rows. For an inaccessible portal's required form, test result,
-   or urgent notice, keep a specific follow-up action and state the uncertainty. Do not
-   turn ads or optional generic program offers into errands. Preserve enrolled activities,
-   real requests, deadlines, baby care, school closures, and learning-only insights. Do
-   not infer a child, activity, URL, or detail. Copy one supporting quote and only photo
-   or gallery URLs printed in that exact email. Do not emit school-wide bulletins,
-   activity-program mail, remembered state, or an update with no exact source.\n''' if _classroom_on else ''
+    classroom_rule = '''\n0. CLASSROOM OPENING: classroom_openings are optional. Emit one only for
+   class life: a concrete classroom experience, something the children
+   concretely learned, made, read, practiced, or reached as a social
+   milestone, written in concrete teacher-voice. At most ONE
+   classroom_openings entry per child: when several classroom emails qualify
+   for the same child, write it from the most recent (usually the end-of-week
+   recap). Preserve specific teacher
+   language such as “we,” “our,” and “our mathematicians”. Do not flatten
+   vivid source language into generic school prose. Do not present a
+   paraphrase as a verbatim teacher quote. Skip housekeeping. Omit a thin
+   welcome, settling-in small talk, photos-were-posted-to-the-gallery notice,
+   a great-start or wonderful-job line, summer catch-up plus classroom
+   routines with no class life, pure thank-you or weekend wishes, meal plan
+   or newsletter-posted notice, class-parent introduction, or link-only ping.
+   A photo or gallery link may accompany a substantive classroom narrative
+   but cannot create an opening by itself. A gallery link belongs only on a
+   real recap, never as the recap itself. Never write meta-commentary such as
+   "no learning recap," "logistics-only," or "email does not contain."
+   Keep important logistics as normal event or action rows with every
+   condition, date, and source fact intact; they do not require an opening.
+   Every distinct classroom ask is its own action_item, including a
+   conditional photo request (if you have not already sent two photos),
+   contact-routing details (who to email or call), dismissal confirmation,
+   intake booking, and clothing or PE items. Do not fold two asks into one
+   row or skip an ask because the opening mentioned other logistics.
+   Every distinct real request stays in normal rows: conditional forms and
+   photo requests; teacher, office, attendance, bus, and medical contact
+   routing; recurring pickup and checkout instructions; daily gear and every
+   intake option. Preserve standing follow-up and contingency instructions
+   separately from an initial one-time form. Use a concise natural task
+   title. Put conditions and detailed routing in its description. Never
+   leave a dangling clause. Preserve every source fact. Do not invent a
+   deadline. A photo request is an action; a photo gallery is only a link.
+   If an inaccessible but important portal message says a required form,
+   test result, or urgent notice awaits, keep a specific follow-up action
+   and state the uncertainty rather than dropping every "open" task.
+   Do not turn ads or optional generic program offers into commitments or
+   errands merely because they name a school or child. Preserve enrolled
+   activities, real requests, deadlines, baby care, school closures, and
+   learning-only insights. Do not infer a child, activity, URL, or detail.
+   Copy one supporting quote and only photo or gallery URLs printed in that
+   exact email. Do not emit school-wide bulletins, activity-program mail,
+   remembered state, or an update with no exact source. A learning-only
+   classroom update is legitimate even with no event or ask. A request to
+   send, bring, or upload photos remains a normal action.\n''' if _classroom_on else ''
 
     head = (
         "You are a sharp family chief-of-staff reviewing this parent's inbox. "
@@ -2857,13 +2878,8 @@ def _strip_title_markup(text):
     Do not cut on '">' — a real headline in front of the leak
     would be thrown away and only the button label would remain.
     """
-    import html as _html
-    t = _html.unescape(text or '')
-    t = re.sub(r'(?is)<script.*?</script>', ' ', t)
-    t = re.sub(r'(?is)<style.*?</style>', ' ', t)
-    t = re.sub(r'<[^>]+>', ' ', t)
-    t = re.sub(r'<[^>]*$', ' ', t)
-    t = re.sub(r'\s+', ' ', t).strip()
+    from title_utils import strip_title_html
+    t = strip_title_html(text)
     if re.search(r'(?i)font-family:|font-size:|\d+px;', t):
         t = re.sub(
             r'(?i)(?:[\d.]+px\s*;\s*)?(?:font-family|font-size|'
@@ -3702,6 +3718,7 @@ def _normalize_parsed(data, children, one_brain=False):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
     coming_up) so the existing renderer can render it unchanged."""
+    from title_utils import strip_title_html
     from digest_controls_config import enabled as _digest_controls_v2
     controls_v2 = _digest_controls_v2()
     events = []
@@ -3712,7 +3729,7 @@ def _normalize_parsed(data, children, one_brain=False):
         if not title:
             continue
         row = {
-            'title': (title if one_brain
+            'title': (strip_title_html(title) if one_brain
                       else _shorten_oneshot_line(title)),
             'date': _day_and_clock(e.get('date'), e.get('time')),
             'time': (str(e.get('time') or '')).strip(),
@@ -7562,8 +7579,10 @@ def creator_pitch_findings(parsed, children=None):
     is not kid-shaped, so the exemption still wins.
 
     A registered kid in the row's own words, a school-shaped row, or
-    kid vocabulary exempts, and so does a kid pill the writer put on a
-    row it wrote this morning. Off = no findings.
+    kid vocabulary exempts. The kid pill alone never does: the writer
+    re-emits Remember-block rows with no store marker, so trusting a
+    pill on a "writer" row is a hole the size of that block. Off = no
+    findings.
     """
     if not creator_pitch_floor_enabled():
         return []
@@ -10310,9 +10329,11 @@ def _gate_source_links(parsed, emails=None):
         unchecked = {
             'events': [row for row in (parsed or {}).get('events') or []
                        if not (row.get('_source_binding_ref')
+                               or row.get('_stored_original_unavailable')
                                or row.get('_stored_memory_identity'))],
             'action_items': [row for row in (parsed or {}).get('action_items') or []
                              if not (row.get('_source_binding_ref')
+                                     or row.get('_stored_original_unavailable')
                                      or row.get('_stored_memory_identity'))],
         }
         enforce_link_support(unchecked, emails, act=content_gate_enabled())
@@ -10971,6 +10992,7 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
             continue
         if (_is_synthetic_school_calendar_row(item)
                 or item.get('_source_binding_ref')
+                or item.get('_stored_original_unavailable')
                 or item.get('_stored_memory_identity')):
             continue
         if proof:
@@ -11113,12 +11135,22 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
                 continue
             if proof and not id_exact and date and not rd:
                 continue
+            # THE PILL IS A CLAIM; STORE IDENTITY IS A DIFFERENT QUESTION.
+            # `_one_brain_audit_kid_pills` blanks a pill the row cannot
+            # prove, and a blanked pill must not cost the row its own
+            # stored twin (and with it the real "See email" link). The
+            # label it wore before the audit still matches here.
             item_child = str(item.get('child') or '').strip().casefold()
+            item_children = {item_child}
+            was = str(item.get('_kid_tag_was') or '').strip().casefold()
+            if was:
+                item_children.add(was)
             row_child = str(row.get('child_name') or row.get('child')
                             or '').strip().casefold()
-            if id_exact and item_child != row_child:
+            if id_exact and row_child not in item_children:
                 continue
-            if not id_exact and item_child and row_child and item_child != row_child:
+            if (not id_exact and item_child and row_child
+                    and row_child not in item_children):
                 continue
             if kind == 'event':
                 item_clock = _parse_clock_to_hhmm(item.get('time'))
@@ -11505,13 +11537,74 @@ def _one_brain_twin_title(value):
     return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
 
 
-def _row_belongs_to_published_school(row, calendar_key, calendar_name=None):
-    """Writer row vs published calendar: same school, not a studio twin."""
+def _row_belongs_to_published_school(row, calendar_key, calendar_name=None,
+                                     calendar_row=None, children=None):
+    """Writer row vs published calendar: same school, not a studio twin.
+
+    The school's own mail rarely names the school (Meg Vlasto, delivered
+    2026-09-20: "Yom Kippur - school closed" pilled Eddie, no location,
+    beside the published "ECFS: Yom Kippur (school closed)"; the same
+    pair for Indigenous Peoples' Day). A registered kid on the row is
+    school evidence too: the kid is in the calendar's own audience, or
+    the kid's registered school is the calendar's school. A studio's
+    closure on the same holiday still names the studio, not the kid's
+    school, and stays its own row.
+    """
     try:
         import school_calendar as _sc
-        return _sc._row_names_this_school(row, calendar_key, calendar_name=calendar_name)
+        if _sc._row_names_this_school(row, calendar_key,
+                                      calendar_name=calendar_name):
+            return True
     except Exception:
         return False
+    try:
+        return _row_kid_attends_published_school(
+            row, calendar_key, calendar_row, children)
+    except Exception:
+        return False
+
+
+def _row_kid_attends_published_school(row, calendar_key, calendar_row=None,
+                                      children=None):
+    """The row's registered kid is one the published calendar is for."""
+    import school_calendar as _sc
+    if not isinstance(row, dict) or not calendar_key:
+        return False
+    # A row that names another organisation is that organisation's row;
+    # the kid cannot move it into the school's calendar.
+    title = str(row.get('title') or '')
+    location = str(row.get('location') or '').strip()
+    prefix = title.split(':', 1)[0].strip() if ':' in title else ''
+    if prefix and _sc.school_key(prefix) not in (
+            '', _sc.school_key(calendar_key)):
+        return False
+    if location and _sc.school_key(location) != _sc.school_key(calendar_key):
+        return False
+    kids = {k.strip().casefold() for k in str(row.get('child') or '').split(',')
+            if k.strip()}
+    kids.discard('family'); kids.discard('both'); kids.discard('unknown')
+    if not kids:
+        return False
+    audience = []
+    if isinstance(calendar_row, dict):
+        audience = calendar_row.get('_school_calendar_children')
+        if not isinstance(audience, list):
+            try:
+                audience = json.loads(
+                    calendar_row.get('school_calendar_audience') or '[]')
+            except (TypeError, ValueError):
+                audience = []
+    if any(str(a or '').strip().casefold() in kids for a in audience or []):
+        return True
+    want = _sc.school_key(calendar_key)
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        name = str(child.get('name') or '').strip().casefold()
+        school = str(child.get('school') or '').strip()
+        if name in kids and school and _sc.school_key(school) == want:
+            return True
+    return False
 
 
 def _one_brain_calendar_scope(row):
@@ -11536,7 +11629,7 @@ def _one_brain_calendar_scope(row):
             tuple(sorted(audience)))
 
 
-def _one_brain_published_closure_twin(row, calendar_row):
+def _one_brain_published_closure_twin(row, calendar_row, children=None):
     """An exact named occasion with different closure labels is one day off."""
     import school_calendar as sc
     import row_hygiene as rh
@@ -11549,7 +11642,8 @@ def _one_brain_published_closure_twin(row, calendar_row):
             return False
     scope = _one_brain_calendar_scope(calendar_row)
     if not scope or not scope[0] or not _row_belongs_to_published_school(
-            row, scope[0], calendar_row.get('location')):
+            row, scope[0], calendar_row.get('location'),
+            calendar_row=calendar_row, children=children):
         return False
     row_scope = _one_brain_calendar_scope(row)
     if row_scope is not None and row_scope != scope:
@@ -11696,6 +11790,50 @@ def _merge_one_brain_provable_twins(existing, duplicate):
     return existing
 
 
+def _preserve_one_brain_highlight_snapshot(survivor, duplicate, kind):
+    """Keep an unsafe validated opening source through an exact fold."""
+    tagged = [row for row in (survivor, duplicate)
+              if isinstance(row.get('day_highlight'), dict)
+              and row['day_highlight'].get('_validated_row_signature')]
+    if not tagged:
+        return
+    from copy import deepcopy
+    from day_highlights import _signature_matches_row
+    candidate = deepcopy(survivor)
+    _merge_one_brain_provable_twins(candidate, duplicate)
+    day_field = 'date' if kind == 'event' else 'deadline'
+    unsafe = []
+    for row in tagged:
+        note = row['day_highlight']
+        if not _signature_matches_row(note.get('_validated_row_signature'),
+                                      candidate, day_field):
+            unsafe.append(row)
+            continue
+        source_id = candidate.get('source_email_id') or candidate.get('gmail_id')
+        if (note.get('_source_gmail_id')
+                and note.get('_source_gmail_id') != source_id):
+            unsafe.append(row)
+            continue
+        if (note.get('_source_subject')
+                and note.get('_source_subject') != candidate.get('source_subject')):
+            unsafe.append(row)
+    if not unsafe:
+        return
+    fields = ('title', 'task', 'date', 'deadline', 'time', 'end_time', 'child',
+              'location', 'description', 'urgency', 'gmail_id',
+              'source_email_id', 'source_subject', 'source_mailbox_user_id',
+              '_source_binding_ref', 'source_kind', 'source_ref',
+              'source_email_num', 'source_sender', 'source_url')
+    tagged_row = unsafe[0]
+    snapshot = {key: tagged_row.get(key) for key in fields
+                if isinstance(tagged_row.get(key),
+                              (str, int, float, bool, type(None)))}
+    note = deepcopy(tagged_row['day_highlight'])
+    note.pop('_opening_snapshot', None)
+    note['_opening_snapshot'] = snapshot
+    survivor['day_highlight'] = note
+
+
 def _one_brain_merge_twin(survivor, twin):
     """Fold ``twin`` into ``survivor``: the fuller description, the higher
     layer, any field the survivor left empty — and the named kid, because
@@ -11772,6 +11910,18 @@ def _one_brain_merge_twin(survivor, twin):
     return survivor
 
 
+def _one_brain_audit_kid_pills(parsed, children):
+    """ONE RULE FOR EVERY KID TAG IN THE LETTER (founder 2026-09-21).
+
+    The rule itself lives in ``kid_tag`` and is imported by name, because
+    the renderer applies the same function to every row it prints; this
+    is the pipeline-side pass that also fixes the STORED label, after
+    every fold and again before persist. See kid_tag.decide.
+    """
+    from kid_tag import audit_letter
+    return audit_letter(parsed, children)
+
+
 def _one_brain_fold_paraphrase_twins(parsed, children):
     """ONE FACT, ONE ROW, however it was worded (founder 2026-09-03).
 
@@ -11823,6 +11973,16 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
         for kind, key in (('event', 'events'), ('action', 'action_items')):
             rows = [r for r in (parsed.get(key) or []) if isinstance(r, dict)]
             if kind == 'event':
+                # A cancellation replaces the event it cancels. Alix's
+                # Saturday letter (Resend HTML 2026-09-26) led with "ECFS
+                # Homecoming · 11:30 AM" right above "Homecoming canceled".
+                rows, superseded = _rh.drop_canceled_originals(
+                    rows, kid_names, org_names)
+                for live_row, cancel_row in superseded:
+                    print(f"[one-brain] canceled replaces the original: dropped "
+                          f"{str(live_row.get('title') or '')[:80]!r} for "
+                          f"{str(cancel_row.get('title') or '')[:80]!r}")
+                folded_total += len(superseded)
                 # Keep the dated writer rows when they cover every day of a
                 # published span. Partial coverage never removes the span.
                 for calendar_row in list(rows):
@@ -11850,14 +12010,15 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                         continue
                     matching_calendar_rows = [calendar_row for calendar_row in scoped_rows
                         if (not cal_key or _row_belongs_to_published_school(
-                            row, cal_key, calendar_row.get('location')))
+                            row, cal_key, calendar_row.get('location'),
+                            calendar_row=calendar_row, children=children))
                         and (kind != 'event' or _sc._published_date_span(row)
                              == _sc._published_date_span(calendar_row))]
                     if not matching_calendar_rows:
                         continue
                     closure = next((calendar_row for calendar_row in matching_calendar_rows
                                     if kind == 'event' and _one_brain_published_closure_twin(
-                                        row, calendar_row)), None)
+                                        row, calendar_row, children=children)), None)
                     if closure is not None:
                         folded.append((row, closure))
                         used_unscoped.add(id(row))
@@ -11889,11 +12050,69 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             if len(scopes) > 1:
                 positions = {id(row): i for i, row in enumerate(rows)}
                 kept.sort(key=lambda row: positions[id(row)])
+            safe_folds = []
             for twin, survivor in folded:
+                # A validated opening tag belongs to the exact source-backed
+                # row that carried it. If merging the twin would change the
+                # tagged row's signature or source identity, retain a
+                # sanitized display snapshot on the normal survivor. The
+                # duplicate still folds out of the body.
+                tagged_rows = []
+                for row in (survivor, twin):
+                    note = row.get('day_highlight')
+                    if (isinstance(note, dict)
+                            and note.get('_validated_row_signature')):
+                        tagged_rows.append(row)
+                if tagged_rows:
+                    from copy import deepcopy
+                    from day_highlights import _signature_matches_row
+                    candidate = deepcopy(survivor)
+                    _one_brain_merge_twin(candidate, twin)
+                    day_field = 'date' if kind == 'event' else 'deadline'
+                    unsafe_tagged = []
+                    for row in tagged_rows:
+                        note = row['day_highlight']
+                        merged = candidate
+                        if not _signature_matches_row(
+                                note.get('_validated_row_signature'),
+                                merged, day_field):
+                            unsafe_tagged.append(row)
+                            continue
+                        source_id = (merged.get('source_email_id')
+                                     or merged.get('gmail_id'))
+                        if (note.get('_source_gmail_id')
+                                and note.get('_source_gmail_id') != source_id):
+                            unsafe_tagged.append(row)
+                            continue
+                        if (note.get('_source_subject')
+                                and note.get('_source_subject') !=
+                                merged.get('source_subject')):
+                            unsafe_tagged.append(row)
+                    if unsafe_tagged:
+                        tagged = unsafe_tagged[0]
+                        snapshot_fields = (
+                            'title', 'task', 'date', 'deadline', 'time',
+                            'end_time', 'child', 'location', 'description',
+                            'urgency', 'gmail_id', 'source_email_id',
+                            'source_subject', 'source_mailbox_user_id',
+                            '_source_binding_ref', 'source_kind', 'source_ref',
+                            'source_email_num', 'source_sender', 'source_url')
+                        snapshot = {
+                            key: tagged.get(key) for key in snapshot_fields
+                            if isinstance(tagged.get(key), (str, int, float,
+                                                            bool, type(None)))
+                        }
+                        snapshot_note = deepcopy(tagged['day_highlight'])
+                        snapshot_note.pop('_opening_snapshot', None)
+                        survivor_note = dict(snapshot_note)
+                        survivor_note['_opening_snapshot'] = snapshot
+                        survivor['day_highlight'] = survivor_note
+                safe_folds.append((twin, survivor))
                 _one_brain_merge_twin(survivor, twin)
                 print(f"[one-brain] same fact, two wordings ({kind}): "
                       f"folded {str(twin.get('title') or twin.get('task') or '')[:80]!r}"
                       f" into {str(survivor.get('title') or survivor.get('task') or '')[:80]!r}")
+            folded = safe_folds
             if folded:
                 parsed[key] = kept
                 folded_total += len(folded)
@@ -12185,6 +12404,23 @@ def _one_brain_group_game_occurrences(parsed):
     return parsed
 
 
+def refold_letter_rows(parsed, children):
+    """Run the paraphrase fold again over a letter that has since grown.
+
+    ``finalize_one_brain_letter`` folds what the writer produced, but rows
+    join the letter after it: the opening-letter second read, the stored
+    school days, the amendment reconciliation. Those rows were never
+    compared with anything. This is the same fold on the same comparator,
+    so a second pass over an already-folded letter changes nothing.
+    Fail-open: any error leaves the letter exactly as it was.
+    """
+    try:
+        return _one_brain_fold_paraphrase_twins(parsed, children) or parsed
+    except Exception as exc:  # noqa: BLE001
+        print(f"[one-brain] refold skipped (non-fatal): {exc}")
+        return parsed
+
+
 def finalize_one_brain_letter(parsed, children, today_iso=None):
     """Apply provable corrections without making editorial judgments.
 
@@ -12238,6 +12474,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
                 continue
             identity = _one_brain_provable_twin_identity(row, kind)
             if identity in seen:
+                _preserve_one_brain_highlight_snapshot(seen[identity], row, kind)
                 _merge_one_brain_provable_twins(seen[identity], row)
                 continue
             # SAME FACT, ANY SOURCE (Alix, delivered 2026-09-02): the same
@@ -12250,6 +12487,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
             # stay two rows.
             fact = _one_brain_same_fact_key(row, kind)
             if fact is not None and fact in facts:
+                _preserve_one_brain_highlight_snapshot(facts[fact], row, kind)
                 _merge_one_brain_provable_twins(facts[fact], row)
                 continue
             group = _one_brain_same_source_group(row, kind)
@@ -12261,6 +12499,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
                         twin = prev
                         break
                 if twin is not None:
+                    _preserve_one_brain_highlight_snapshot(twin, row, kind)
                     _merge_one_brain_provable_twins(twin, row)
                     continue
                 groups.setdefault(group, []).append(row)
@@ -12275,6 +12514,17 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     for row in parsed.get('events') or []:
         if isinstance(row, dict):
             row.pop('_one_brain_game_fold_guard', None)
+
+    # ONE RULE FOR EVERY KID TAG, AFTER EVERY FOLD (founder 2026-09-21,
+    # off Meg Vlasto's delivered Sunday letter: "Yom Kippur - school
+    # closed" pilled Eddie while Louie and Charlie are at the same
+    # school). A name only when this row's own evidence names that kid;
+    # Family or all the kids when it is the whole household; otherwise
+    # blank, which renders as no pill.
+    try:
+        _one_brain_audit_kid_pills(parsed, children)
+    except Exception as _cl_e:
+        print(f'[one-brain] kid tag audit skipped (non-fatal): {_cl_e}')
 
     # PARENT-LIFE FLOOR (2026-09-06): the parent's own errand leaves the
     # visible letter, recoverably. Deterministic, in the row's own words,
@@ -13347,9 +13597,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         db.get_week_ahead_events(user_id, as_of=today_iso) or [])
                 except Exception:
                     open_events = []
-                parsed, _ = ensure_one_brain_letter_has_row(
-                    db, user_id, user_email, parsed, [], children, today_iso,
-                    client, model, user=user, emails_injected=False,
+                parsed, emails = ensure_one_brain_letter_has_row(
+                    db, user_id, user_email, parsed, emails or [], children, today_iso,
+                    client, model, user=user, emails_injected=emails is not None,
                     rescue_emails=school_retry_may1_emails,
                     open_actions=open_actions, open_events=open_events,
                     school_ctx=school_ctx,
@@ -13879,6 +14129,22 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 except Exception as _amendment_reread_error:
                     print('[briefing-state] amendment checkpoint re-read '
                           f'skipped: {_amendment_reread_error}')
+            # One fact, one row -- including the rows that arrived AFTER
+            # the finalizer ran. The second read of an opening letter adds
+            # kid items the writer left out, and the school and amendment
+            # passes above add their own, so the fold has to run once more
+            # on the finished set or a row minted here ships beside its
+            # own twin (Jen Himmel and Erica Cohn, delivered 2026-09-20).
+            parsed = refold_letter_rows(parsed, children)
+            # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
+            # AFTER the finalizer: the empty-letter store fill and the
+            # opening letters' second read both mint rows with a pill.
+            # Same function, same rule, idempotent -- a row the finalizer
+            # already judged passes through unchanged.
+            try:
+                _one_brain_audit_kid_pills(parsed, children)
+            except Exception as _kt_e:
+                print(f'[one-brain] kid tag audit skipped (non-fatal): {_kt_e}')
             if persist:
                 if checkpoint_context is not None:
                     checkpoint_context.save(
@@ -14977,7 +15243,8 @@ def select_lookback_emails(emails, as_of=None,
     return recent + older
 
 
-def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
+def _union_parsed(chunks, one_brain=False, children=None, today_iso=None,
+                  finalize=True):
     """Greedy union by kind + fuzzy title + date. First chunk wins."""
     events, actions = [], []
     summaries = []
@@ -15053,8 +15320,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             combined['_ignored_source_ids'] = ignored_source_ids
         if handled_coverage is not None:
             combined['_already_handled_coverage'] = handled_coverage
-        return finalize_one_brain_letter(
-            combined, children or [], today_iso=today_iso)
+        return (finalize_one_brain_letter(
+            combined, children or [], today_iso=today_iso) if finalize else combined)
 
     classroom_openings = []
     for parsed in chunks or []:
@@ -15617,7 +15884,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                     user_id, remember_block=None,
                     caller='oneshot_digest.may1', one_brain=None,
                     chunk_size=None, require_all=False,
-                    checkpoint_context=None):
+                    checkpoint_context=None, defer_finalization=False):
     """Chunk-and-union a long gather so the first letter can see May 1
     mail without blowing the one-call cap."""
     if not emails:
@@ -15642,7 +15909,8 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, emails, today_iso, model, remember_block, one_brain,
         extra={'caller': caller, 'kind': 'gathered', 'chunk_size': n,
-               'require_all': bool(require_all)})
+               'require_all': bool(require_all),
+               **({'defer_finalization': True} if defer_finalization else {})})
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
@@ -15708,7 +15976,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         chunks,
         one_brain=one_brain,
         children=children,
-        today_iso=today_iso)
+        today_iso=today_iso, finalize=not defer_finalization)
     if checkpoint_context is not None:
         checkpoint_context.save(
             'writer-gathered', checkpoint_inputs, {'parsed': parsed})
@@ -15917,9 +16185,13 @@ def ensure_one_brain_letter_has_row(
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx,
             db=db, user_id=user_id, user_email=user_email)
-        parsed = fill_empty_letter_from_store(
-            parsed, open_actions, open_events, children=children,
-            today_iso=today_iso)
+        from stored_letter_recovery import review_stored_candidates
+        parsed, emails = review_stored_candidates(
+            db, user_id, parsed, emails, open_actions, open_events,
+            children, today_iso, client, model, user=user,
+            injected=emails_injected, checkpoint_context=checkpoint_context)
+        if parsed.get('error'):
+            return parsed, emails
         parsed = hold_if_still_empty(parsed, user_email=user_email)
     return parsed, emails
 

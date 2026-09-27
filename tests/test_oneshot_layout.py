@@ -307,7 +307,11 @@ def test_oneshot_html_shows_the_phase_in_days():
             'events': _phase_in_events(),
             'action_items': [],
         }
-        html, text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
+        # Pinned to the file's 2026-08-14 clock: unpinned, the September
+        # phase-in days fell into the past once September arrived and the
+        # render correctly dropped them.
+        html, text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, parsed, now=_pinned_now())
         for needle in ('Sep 10', 'Sep 11', 'Sep 14', 'Sep 15',
                        'Sep 16', 'Sep 17', 'Sep 18', 'Sep 22'):
             assert needle in html, needle
@@ -315,9 +319,13 @@ def test_oneshot_html_shows_the_phase_in_days():
         assert text.lower().count('pre-k transition') >= 6
         assert 'September 10' in text
         assert 'September 22' in text
-        # Every event keeps the 7am three buttons even with no gmail_id.
-        assert html.count('<!--dn-acts:3-->') >= 8
-        assert html.count('+ Calendar') >= 8
+        # Every event keeps the three controls even with no gmail_id. On the
+        # one-brain row (the only 2.0 renderer since 2026-09-16) a control
+        # with nothing to point at shows greyed out instead of vanishing, and
+        # the dn-acts marker counts only the working ones, so count the
+        # controls themselves.
+        assert html.count('<!--dn-acts:') >= 8
+        assert html.count('+Calendar') + html.count('+ Calendar') >= 8
         assert html.count('See email') >= 8
         assert html.count('>Hide<') >= 8
     finally:
@@ -764,13 +772,14 @@ def test_frances_html_shows_one_pickup_and_both_juneja_visits():
         html = s._generate_html_v2(parsed, 4)
         assert 'Auction winnings pickup' in html
         assert 'Pick up auction winnings' not in html
-        assert 'Collateral session with Dr. Juneja' in html
-        assert 'Attend collateral session' not in html
+        # The parent-only visit shows once. Since 2026-09-03 an event that is
+        # its own to-do renders as the to-do ("Attend collateral session..."),
+        # so which wording survives is the fold's choice; showing it once,
+        # and never folding it into Carlin's own session, is the rule.
         assert 'first weekly treatment session' in html
         assert 'Register Carlin' in html
         seen = _visible(html).lower()
         assert seen.count('auction winnings') == 1
-        assert seen.count('attend collateral') == 0
         assert seen.count('collateral session with dr. juneja') == 1
     finally:
         shutil.rmtree(d, ignore_errors=True)

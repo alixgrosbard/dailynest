@@ -980,6 +980,7 @@ def _release_expired_review_holds():
             elif release['claimed'] and not release.get('primary_delivered'):
                 print(f"[send-hold] hold_id={hold['id']} release incomplete; "
                       f"snapshot requeued for idempotent retry: {errors}")
+                _note_stuck_hold(hold, errors, now=now)
             elif release['claimed'] and not release['released']:
                 print(f"[send-hold] hold_id={hold['id']} primary delivered; "
                       f"remaining recipients will retry: {errors}")
@@ -1615,6 +1616,30 @@ def _start_scheduler():
         )
         print("[Scheduler] board sweep started (every 20 min; "
               "acts only when the deployed commit changes)")
+
+        # BOARD TIDY (2026-09-26): once a night, check every Cursor Tasks
+        # card against GitHub and how long since anyone touched it, and
+        # every Roadmap row against its own status (board_tidy.py). Fixes
+        # what the rules prove, emails the founder the judgement calls.
+        # 08:10 UTC = 4:10am ET: inside the quiet window, clear of the
+        # 07:15-07:50 backup. Notion + GitHub HTTP only, no model call.
+        # Kill switch BOARD_TIDY_ENABLED (unset = ON).
+        def _board_tidy_tick():
+            try:
+                import board_tidy as _btd
+                _btd.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] board tidy failed: {_e}")
+
+        from apscheduler.triggers.cron import CronTrigger as _TidyCron
+        scheduler.scheduler.add_job(
+            func=_threaded(_board_tidy_tick, 'board_tidy'),
+            trigger=_TidyCron(hour=8, minute=10, timezone=pytz.utc),
+            id='board_tidy',
+            name='Tidy Cursor Tasks and the Roadmap',
+            replace_existing=True,
+        )
+        print("[Scheduler] board tidy started (daily 08:10 UTC)")
 
         # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
         # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
@@ -20244,6 +20269,13 @@ def admin_preview_reauth():
     from email_service import send_reauth_reconnect_email
     db = Database()
     user = db.get_user_by_email(to)
+    if user:
+        from lifecycle import _non_gmail_waitlist_opt_out
+        if _non_gmail_waitlist_opt_out(db, user):
+            return {
+                'error': 'non_gmail_waitlist',
+                'message': 'This address chose the non-Gmail waitlist.',
+            }, 409
     # 2026-08-03: a preview was pointed at a REAL customer's address during
     # debugging, adding a duplicate reconnect email to his inbox. Preview is
     # for QA-ing the template, not for messaging customers: refuse any address
@@ -23161,7 +23193,7 @@ def admin_weather_pilot():
     live = (request.args.get('live') or '').strip() == '1'
     db = Database()
     accounts = []
-    for email in sorted(weather_line.WEATHER_ALLOWLIST):
+    for email in sorted(weather_line.WEATHER_PILOT_ACCOUNTS):
         user = db.get_user_by_email(email)
         if not user:
             accounts.append({'user': email, 'status': 'no such account'})
@@ -24482,6 +24514,13 @@ def admin_send_reconnect():
     user = db.get_user_by_email(email_target)
     if not user:
         return {'error': f"no user found for {email_target}"}, 404
+
+    from lifecycle import _non_gmail_waitlist_opt_out
+    if _non_gmail_waitlist_opt_out(db, user):
+        return {
+            'error': 'non_gmail_waitlist',
+            'message': 'This address chose the non-Gmail waitlist.',
+        }, 409
 
     from email_service import send_reauth_reconnect_email
     send_reauth_reconnect_email(
@@ -27772,6 +27811,37 @@ def admin_production_log_audit():
     return result, (200 if result.get('ok') else 500)
 
 
+@app.route('/admin/board-tidy')
+def admin_board_tidy():
+    """Do Cursor Tasks and the Roadmap tell the truth?
+
+    The same pass the nightly job runs (board_tidy.py). Read-only by
+    default: names every card it would move and every judgement call it
+    would email. `&execute=1` writes the moves and sends the email, even
+    if tonight's run already happened.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import board_tidy as _btd
+    if request.args.get('execute') in ('1', 'true', 'yes'):
+        result = _btd.run_scheduled(force=True)
+        return result, (200 if result.get('ok') or result.get('skipped')
+                        else 500)
+    try:
+        from notion_api import NotionClient
+        client = NotionClient()
+    except Exception as e:
+        return {'ok': False, 'reason': f'Notion client unavailable: {e}'}, 500
+    result = _btd.tidy(client, write=False)
+    email = _btd.build_email(result)
+    result['email_preview'] = ({'subject': email[0], 'body': email[1]}
+                               if email else None)
+    return result, (200 if result.get('ok') else 500)
+
+
 @app.route('/admin/board-sweep')
 def admin_board_sweep():
     """Do the boards say what is actually live?
@@ -27781,7 +27851,7 @@ def admin_board_sweep():
     it is leaving alone and why. `&execute=1` writes.
 
     It only ever makes two moves -- a Cursor Tasks card from
-    `Merged — waiting to ship` to `On the site`, and a Production Log row
+    `Merged` to `Live`, and a Production Log row
     from `Verifying` to `Verified` -- and only when the deployed commit
     proves the work is on the site. Anything it cannot place with
     confidence is left exactly as it is and listed under `left`.
@@ -38812,6 +38882,71 @@ def admin_send_hold_list():
     return jsonify({'held': out, 'count': len(out)})
 
 
+# A parked letter that cannot be released retries once a minute, forever,
+# and until 2026-09-22 nobody was ever told. The watchdog reads digest jobs,
+# the STILL HELD alarm skips a snapshot parked for a future slot, and the
+# agent pager only ever watched letters that failed to be WRITTEN, never one
+# that failed to go OUT. Hold 1429 sat stuck for over three hours and the
+# only trace was a log line. A letter this late is not coming on its own, so
+# hand it to the same pager: one founder email on the first household, a
+# Cursor agent once a second household hits the same class the same day.
+_STUCK_HOLD_MINUTES = 15
+
+
+def _stuck_hold_minutes():
+    try:
+        value = int(os.environ.get('STUCK_HOLD_ALERT_MINUTES')
+                    or _STUCK_HOLD_MINUTES)
+    except (TypeError, ValueError):
+        return _STUCK_HOLD_MINUTES
+    return max(5, min(value, 180))
+
+
+def _note_stuck_hold(hold, errors, now=None):
+    """Page for a parked letter that is late and still will not release."""
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    try:
+        moment = now or _dt.now(_tz.utc)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=_tz.utc)
+        # Give a transient failure room to clear itself before we wake
+        # anyone. Only a letter that is genuinely late is an incident.
+        due = None
+        for field in ('release_at', 'created_at'):
+            try:
+                raw = str(hold.get(field) or '').replace('Z', '+00:00')
+                due = _dt.fromisoformat(raw) if raw else None
+            except (TypeError, ValueError):
+                due = None
+            if due is not None:
+                break
+        if due is None:
+            return False
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=_tz.utc)
+        if moment - due < _td(minutes=_stuck_hold_minutes()):
+            return False
+        detail = '; '.join(
+            str((item or {}).get('error') or '') for item in (errors or []))
+        detail = detail.strip() or 'release failed with no reason recorded'
+        subject = (f"[DailyNest Alert] {hold.get('user_email')} letter parked "
+                   f"and not sending")
+        body = (f"Hold {hold.get('id')} has been ready since {due.isoformat()} "
+                f"and still will not release: {detail}")
+        from letter_outage_pager import note_failclosed
+        result = note_failclosed(subject, body, now=moment,
+                                 household_id=hold.get('household_id')) or {}
+        if result.get('email'):
+            _alert_held_delivery_failure(hold, detail, now=moment)
+        print(f"[send-hold] hold_id={hold.get('id')} STUCK "
+              f"families={result.get('families')} paged={result.get('paged')} "
+              f"status={result.get('status')}")
+        return True
+    except Exception as err:  # noqa: BLE001 - the releaser must never crash
+        print(f"[send-hold] stuck-hold page failed (non-fatal): {err}")
+        return False
+
+
 def _held_digest_recipients(hold):
     """Recipient list for a held_digests row: the JSON snapshot, falling
     back to the user's own address. The household address is always first."""
@@ -38864,9 +38999,36 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
             db=(db if db is not None else Database()),
             base_url='https://dailynest.io', diagnostics=_source_diagnostics)
     except SourceControlViolation as contract_error:
-        _log_source_contract_diagnostics(_source_diagnostics)
-        return sent, [{'to': '', 'error': 'source controls invalid: '
-                       + contract_error.reason}]
+        # One unprovable See email button is not a reason to withhold a
+        # family's whole briefing. Disable just those controls and send the
+        # rest of the letter byte for byte; a snapshot that still fails
+        # afterwards is refused exactly as before.
+        _source_diagnostics = []
+        _neutralized = None
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _safe_html, _disabled_codes = neutralize_source_controls(
+                hold.get('html') or '', owner_id=hold.get('user_id'),
+                db=(db if db is not None else Database()),
+                base_url='https://dailynest.io')
+            if _disabled_codes:
+                assert_source_controls(
+                    _safe_html, owner_id=hold.get('user_id'),
+                    db=(db if db is not None else Database()),
+                    base_url='https://dailynest.io',
+                    diagnostics=_source_diagnostics)
+                _neutralized = _safe_html
+                print(f"[held-send] hold_id={hold.get('id')} disabled "
+                      f"{len(_disabled_codes)} unprovable source control(s): "
+                      f"{', '.join(_disabled_codes)}")
+        except Exception:
+            _neutralized = None
+        if _neutralized is None:
+            _log_source_contract_diagnostics(_source_diagnostics)
+            return sent, [{'to': '', 'error': 'source controls invalid: '
+                           + contract_error.reason}]
+        hold = dict(hold)
+        hold['html'] = _neutralized
     except Exception:
         _log_source_contract_diagnostics(_source_diagnostics)
         return sent, [{'to': '', 'error': 'source controls unavailable: '
@@ -38958,10 +39120,14 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
         return sent, errors
     for recipient, idempotency_key, html_to_send, text_to_send, extra_headers in envelopes:
         try:
+            # LETTER FIT rule 1: the stored hold keeps its invisible "what
+            # changed" snapshot (the history row is written from
+            # hold['html']); the copy Resend gets does not carry it.
+            import letter_fit as _letter_fit
             provider_result = email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
-                html_body=html_to_send,
+                html_body=_letter_fit.mailed_html(html_to_send),
                 text_body=text_to_send,
                 extra_headers=extra_headers,
                 idempotency_key=idempotency_key,
@@ -39217,6 +39383,32 @@ def _claim_and_release_held_digest(db, hold, recipients):
     # Validate the stored legacy bytes before reserving any release state. A
     # failed check returns the row to `held`, keeping it reviewable and
     # preventing an invalid snapshot from consuming an attempt.
+    #
+    # First, though: a family is never left without their briefing because
+    # ONE row's See email button can no longer be proven to point at their
+    # own mail. Before giving up on the whole letter, disable just the
+    # controls that fail and keep every other byte. Hold 1429 (2026-09-21)
+    # sat unsendable for hours over a single button, retrying every minute,
+    # while the repair path below - which exists to fix exactly this - was
+    # gated behind the very check it was built to satisfy. Neutralizing
+    # first turns the offending link back into the inert span that repair
+    # path already knows how to upgrade, so a provable row is relinked in
+    # the same pass and an unprovable one simply loses its button. Nothing
+    # here invents a link, so the gate stays as strict as it ever was.
+    if _source_contract_error(claimed):
+        try:
+            from source_delivery_contract import neutralize_source_controls
+            _safe_html, _disabled_codes = neutralize_source_controls(
+                claimed.get('html') or '', owner_id=claimed.get('user_id'),
+                db=db, base_url='https://dailynest.io')
+            if _disabled_codes:
+                claimed['html'] = _safe_html
+                print(f"[held-release] hold_id={hold_id} disabled "
+                      f"{len(_disabled_codes)} unprovable source control(s): "
+                      f"{', '.join(_disabled_codes)}")
+        except Exception as _neutralize_err:  # noqa: BLE001
+            print(f"[held-release] hold_id={hold_id} control disable skipped "
+                  f"(non-fatal): {_neutralize_err}")
     _source_error = _source_contract_error(claimed)
     if _source_error:
         db.transition_held_digest_status(hold_id, claim_status, 'held')
@@ -43918,6 +44110,19 @@ _KNOWN_FLAGS = (
     #   letter). Set 0 for the old bytes. SUNSET: retire after two
     #   clean weeks; keep the rule.
     ('ONE_BRAIN_WHEN_ECHO_STRIP', 'killsw', None),
+    #   ONE_BRAIN_FIT_LETTER -- KILL SWITCH, unset = ON. Every one-brain
+    #   letter fits in Gmail and reads as what matters now (founder
+    #   2026-09-20, Meg Vlasto's 60-row, 107 KB Sunday letter). The
+    #   invisible "what changed" snapshot comment stays in the stored
+    #   copy and leaves the mailed copy; rows past the next week render
+    #   as one compact line under "Further out" unless they still need
+    #   the parent (must-know, to-dos, school closures, curated); a
+    #   letter still over the renderer's budget tightens one notch at a
+    #   time and, past the hard ceiling, defers the farthest
+    #   obligation-free rows with an honest count. Set 0 for the pre-fit
+    #   letter byte for byte. SUNSET: retire after two clean fleet
+    #   weeks; keep the near-window rule. See letter_fit.py.
+    ('ONE_BRAIN_FIT_LETTER', 'killsw', None),
     #   FIRST_LETTERS_SECOND_READ -- KILL SWITCH, unset = ON. A new
     #   family's first two letters (one-brain engine) get a second
     #   read for what the writer LEFT OUT or DOUBLED: missing kid
@@ -43937,6 +44142,26 @@ _KNOWN_FLAGS = (
     #   whenever the build finishes. SUNSET: permanent product rule;
     #   retire the switch after two clean weeks.
     ('OVERNIGHT_HOLD_ENABLED', 'killsw', None),
+    #   LATE_LETTER_GUARD -- KILL SWITCH, unset = ON (2026-09-26). Founder:
+    #   "Every letter has a promised send time. If it has not actually
+    #   sent 15 minutes after that time, it is late, whatever the cause."
+    #   Three changes, one switch: (1) the missed-digest watchdog founder
+    #   alert fires 15 minutes late instead of the old 30; (2) a parked
+    #   (first-letter-freeze) letter is exempt from that alert only while
+    #   its own release_at is still in the future, plus 15 minutes of
+    #   releaser slack -- past that it alerts like any other missed
+    #   digest, closing the hole where commit 288e0dd9 taught the
+    #   watchdog "parked" always means "fine" (ypearse, 27 hours with no
+    #   letter and no alert, 2026-09-21/22); (3) the scheduler's catch-up
+    #   loop stops deferring to a parked letter once it is more than 60
+    #   minutes past its own release_at, and discards that stale hold
+    #   (same atomic supersede the reviewer's reject lever already uses)
+    #   so it cannot double-send behind a fresh catch-up letter. Set 0 to
+    #   restore the exact pre-2026-09-26 behavior: 30-minute grace, a
+    #   parked hold exempt with no upper bound, catch-up defers forever.
+    #   SUNSET: permanent product rule ("late means late"), not a
+    #   rollout -- retire the switch after two clean weeks.
+    ('LATE_LETTER_GUARD', 'killsw', None),
     #   FIRST_LETTERS_SEND_NOW — ON = a family's first two letters skip the
     #     overnight hold and release the moment they are built (the
     #     2026-09-02 Kristin rule). OFF (default since 2026-09-03, founder:
@@ -44469,14 +44694,20 @@ _KNOWN_FLAGS = (
     # own review replaces it.
     ('PARKED_LETTER_EDIT_ENABLED', 'killsw', None),
     # 2026-09-21: after a deploy, make the boards say what is actually
-    # live (board_sweep.py) — Cursor Tasks cards from "Merged — waiting to
-    # ship" to "On the site", Production Log rows from Verifying to
+    # live (board_sweep.py) — Cursor Tasks cards from "Merged" to "Live",
+    # Production Log rows from Verifying to
     # Verified, only where the deployed commit proves it. Unset = ON,
     # because the whole point is that nobody has to remember. Set 0 to
     # stop the tick; /admin/board-sweep still reads dry.
     # SUNSET: permanent kill switch, so a bad sweep can be stopped from
     # the Render dashboard without a deploy.
     ('BOARD_SWEEP_ENABLED', 'killsw', None),
+    # 2026-09-26: nightly tidy of Cursor Tasks and the Roadmap
+    # (board_tidy.py) — merged PRs marked done, closed or abandoned cards
+    # parked, shipped Roadmap rows ticked, judgement calls emailed. Unset =
+    # ON. Set 0 to stop the nightly run; /admin/board-tidy still reads dry.
+    # SUNSET: permanent kill switch.
+    ('BOARD_TIDY_ENABLED', 'killsw', None),
     # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
     # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
     # run two clean weeks, or keep as the named-only rollback.

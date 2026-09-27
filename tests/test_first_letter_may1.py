@@ -706,8 +706,13 @@ def test_graded_one_brain_may1_letter_claims_one_brain_key(monkeypatch):
     graded = dict(PARSED)
     graded['_may1_first'] = True
 
+    # The graded letter is empty, so the saved rows go back through the
+    # writer before they can fill it (#401). Give that writer a real reply;
+    # with no client it read an unconfigured SDK's garbage and correctly
+    # refused, which is not what this test is about (the claim key).
     parsed = oneshot_digest.run_oneshot_digest(
-        db, 'u1', persist=True, parsed=graded, check=False,
+        db, 'u1', client=_mock_client(CAMP_ONLY_JSON), persist=True,
+        parsed=graded, check=False, as_of=AS_OF,
         school_retry_may1_emails=[])
 
     assert parsed.get('error') is None

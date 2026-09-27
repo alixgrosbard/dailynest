@@ -18800,7 +18800,7 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute("""
-                    SELECT id, email, display_name, timezone FROM users
+                    SELECT id, email, display_name, timezone, google_id FROM users
                     WHERE is_active = 1
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
@@ -19580,6 +19580,19 @@ class Database:
                 return True
             except sqlite3.IntegrityError:
                 return False
+
+    def is_provider_notify_waitlisted(self, email: str) -> bool:
+        """True when this address asked to wait for non-Gmail support."""
+        if not (email or '').strip():
+            return False
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM waitlist "
+                "WHERE LOWER(email) = LOWER(?) AND source = 'provider_notify' "
+                "LIMIT 1",
+                (email.strip(),),
+            ).fetchone()
+            return row is not None
 
     def get_waitlist_count(self) -> int:
         """Get the total number of people on the waitlist."""
@@ -21829,6 +21842,15 @@ class Database:
             cursor.execute(
                 "UPDATE held_digests SET digest_history_id = ? WHERE id = ?",
                 (history_id, hold_id))
+            if user_id:
+                # A parked letter carries the same classroom markers as a
+                # live send; without this the paragraph replayed next day.
+                from classroom_opening import receipt_keys
+                cursor.executemany(
+                    """INSERT OR IGNORE INTO classroom_opening_receipts
+                       (user_id, source_key) VALUES (?, ?)""",
+                    [(user_id, key) for key in receipt_keys(content)],
+                )
             return history_id
 
     def requeue_stale_held_digest_releases(self, minutes: int = 40) -> int:

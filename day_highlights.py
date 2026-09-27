@@ -3,7 +3,12 @@
 The writer may classify an existing row. This module only validates that
 metadata and selects already-rendered rows; it never writes new parent copy.
 
-SUNSET: remove the three-account pilot gate after a deliberate fleet rollout decision.
+Every family gets it when DAY_HIGHLIGHTS_ENABLED is on (founder 2026-09-26,
+"ship fleet wide"). DAY_HIGHLIGHTS_ACCOUNTS, if set, may only narrow it to the
+named addresses, for a fast rollback without a deploy.
+
+SUNSET: keep DAY_HIGHLIGHTS_ENABLED as the never-open kill switch; delete
+DAY_HIGHLIGHTS_ACCOUNTS after two clean fleet weeks graded off delivered HTML.
 """
 import os
 import re
@@ -12,11 +17,6 @@ from contextvars import ContextVar
 from datetime import datetime
 
 
-DAY_HIGHLIGHTS_ALLOWLIST = frozenset({
-    'alixgrosbard@gmail.com',
-    'beckykatzdavis@gmail.com',
-    'jpkafenbaum@gmail.com',
-})
 _CATEGORIES = frozenset({'one_time_event', 'temporary_change', 'deadline'})
 _MAX_QUOTE_CHARS = 500
 
@@ -201,17 +201,22 @@ def _norm_email(value):
     return str(value or '').strip().lower()
 
 
+def _narrowed_accounts():
+    raw = os.environ.get('DAY_HIGHLIGHTS_ACCOUNTS') or ''
+    return {_norm_email(part) for part in raw.split(',') if _norm_email(part)}
+
+
 def pilot_enabled_for(email):
-    """Three-account pilot gate shared by pilot-only presentation changes."""
-    return bool(_truthy(os.environ.get('DAY_HIGHLIGHTS_ENABLED'))
-                and _norm_email(email) in DAY_HIGHLIGHTS_ALLOWLIST)
+    """Fleet gate: the switch is on and the optional narrow list allows it."""
+    if not _truthy(os.environ.get('DAY_HIGHLIGHTS_ENABLED')):
+        return False
+    narrowed = _narrowed_accounts()
+    return not narrowed or _norm_email(email) in narrowed
 
 
 def enabled_for(email, local_dt):
-    """Hard-narrowed pilot, never active on Sunday planning."""
-    return bool(
-        pilot_enabled_for(email)
-        and getattr(local_dt, 'weekday', lambda: 6)() != 6)
+    """Same gate on every delivery day, Sunday included."""
+    return bool(pilot_enabled_for(email))
 
 
 def writer_enabled_for(email, today_iso):
@@ -485,10 +490,34 @@ def _row_signature(row, day_field):
             'source_mailbox_user_id', '_source_binding_ref')]
 
 
+# Position of the kid label inside _row_signature's list.
+_CHILD_SIGNATURE_INDEX = 4
+
+
+def _signature_candidates(row, day_field):
+    """The signature forms that still describe THIS row.
+
+    The kid-tag audit (`oneshot_digest._one_brain_audit_kid_pills`) blanks
+    a pill the row's own evidence cannot prove. That is a change of CLAIM,
+    not of fact: same title, same day, same time, same source. A tag
+    validated against the older label still describes this event, so the
+    pre-audit label is an accepted form here -- otherwise blanking a pill
+    would silently drop the row's day highlight.
+    """
+    expected = _row_signature(row, day_field)
+    forms = [expected]
+    was = _clean(row.get('_kid_tag_was'))
+    if was and was != expected[_CHILD_SIGNATURE_INDEX]:
+        relabelled = list(expected)
+        relabelled[_CHILD_SIGNATURE_INDEX] = was
+        forms.append(relabelled)
+    return forms
+
+
 def _signature_matches_row(stored, row, day_field):
     """Accept the pre-clock-stamp event form without hiding fact changes."""
-    expected = _row_signature(row, day_field)
-    if stored == expected:
+    forms = _signature_candidates(row, day_field)
+    if stored in forms:
         return True
     if day_field != 'date' or not isinstance(stored, list):
         return False
@@ -497,13 +526,16 @@ def _signature_matches_row(stored, row, day_field):
     time_clock = _clock_signature(row.get('time'))
     if stamped_clock and stamped_clock != time_clock:
         return False
-    legacy = list(expected)
-    legacy[1] = raw_date
-    if stored == legacy:
-        return True
     day = raw_date[:10] if re.match(r'^\d{4}-\d{2}-\d{2}', raw_date) else raw_date
-    legacy[1] = day
-    return stored == legacy
+    for form in forms:
+        legacy = list(form)
+        legacy[1] = raw_date
+        if stored == legacy:
+            return True
+        legacy[1] = day
+        if stored == legacy:
+            return True
+    return False
 
 
 def _fallback_source_proof(row):
@@ -611,18 +643,40 @@ def collect_highlights(parsed, visible, today_iso):
                     'source_email_id': note.get('_source_gmail_id'),
                     'source_subject': note.get('_source_subject'),
                 })
+            snapshot = note.get('_opening_snapshot')
+            used_snapshot = False
             if not _signature_matches_row(
                     note.get('_validated_row_signature'), signature_row, day_field):
-                reject('signature')
-                continue
+                if not isinstance(snapshot, dict):
+                    reject('signature')
+                    continue
+                snapshot_row = dict(snapshot)
+                snapshot_day = _clean(snapshot_row.get(day_field))[:10]
+                snapshot_source = (_clean(snapshot_row.get('source_email_id')
+                                           or snapshot_row.get('gmail_id')),
+                                   _clean(snapshot_row.get('source_subject')))
+                note_source = (_clean(note.get('_source_gmail_id')),
+                               _clean(note.get('_source_subject')))
+                if (snapshot_day != str(today_iso)[:10]
+                        or not all(note_source)
+                        or snapshot_source != note_source
+                        or not _signature_matches_row(
+                            note.get('_validated_row_signature'),
+                            snapshot_row, day_field)):
+                    reject('signature')
+                    continue
+                display_row = snapshot_row
+                used_snapshot = True
+            else:
+                display_row = row
             if (_clean(note.get('_source_gmail_id'))
                     and _clean(note.get('_source_gmail_id'))
-                    != _clean(row.get('source_email_id') or row.get('gmail_id'))
+                    != _clean(display_row.get('source_email_id')
+                              or display_row.get('gmail_id'))
                     and not note.get('_memory_source_proof')):
                 reject('render_source_identity')
                 continue
-            display_row = row
-            if note.get('_memory_source_proof'):
+            if note.get('_memory_source_proof') and not used_snapshot:
                 # Keep the normal body row's current source, but render the
                 # opening from a source-identity copy proven above.
                 display_row = dict(row)

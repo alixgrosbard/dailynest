@@ -1648,7 +1648,13 @@ def check_size(html, parsed_data=None):
     pass this check cleanly and still arrive cut off. Sizing the reader's
     actual experience is check_clip_size's job, in digest_qa_checks.
     """
-    size = len((html or '').encode('utf-8'))
+    # Mailed bytes, not stored bytes: the "what changed" snapshot comment
+    # stays in digest_history and never reaches Resend (letter_fit rule 1).
+    try:
+        import letter_fit as _letter_fit
+        size = _letter_fit.mailed_bytes(html)
+    except Exception:
+        size = len((html or '').encode('utf-8'))
     if size > CATASTROPHIC_BYTES:
         return [Finding(
             check_id='gmail_clip', layer='pre_send', severity='catastrophic',

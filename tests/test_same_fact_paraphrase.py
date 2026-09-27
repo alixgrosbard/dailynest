@@ -291,3 +291,133 @@ def test_row_clock_reads_every_common_spelling():
     assert rh.row_clock({'time': '12:15 AM'}) == '00:15'
     assert rh.row_clock({'time': ''}) == ''
     assert rh.row_clock({'time': 'after practice'}) == ''
+
+
+# ---------------------------------------------------------------------------
+# Meg Vlasto, delivered Sunday 2026-09-20 (Resend HTML), after the 2026-09-12
+# "one school holiday is one row" ship: three pairs still rendered twice.
+# ---------------------------------------------------------------------------
+_MEG_KIDS = [{'name': 'Eddie', 'school': 'Fieldston Middle School'},
+             {'name': 'Louie', 'school': 'Ethical Culture Fieldston School'},
+             {'name': 'Charlie', 'school': 'Ethical Culture Fieldston School'}]
+
+
+def _published_closure(title, date, audience):
+    return _ev(title, date, '', location='Ethical Culture Fieldston School',
+               _school_calendar=True, _school_calendar_kind='no_school',
+               school_calendar_key='ethical-culture-fieldston-school',
+               _school_calendar_key='ethical-culture-fieldston-school',
+               _school_calendar_children=list(audience),
+               source='school_calendar')
+
+
+def test_kid_on_the_row_is_school_evidence_for_a_published_closure():
+    """The school's own mail never names the school: "Yom Kippur - school
+    closed" pilled Eddie, no location, beside the published ECFS row."""
+    published = _published_closure(
+        'ECFS: Yom Kippur (school closed)', '2026-09-21',
+        ['Eddie', 'Louie', 'Charlie'])
+    writer = _ev('Yom Kippur - school closed', '2026-09-21', 'Eddie',
+                 sender='Fieldston Middle <news@ecfs.org>', sid='g3')
+    parsed = {'events': [published, writer], 'action_items': []}
+    od._one_brain_fold_paraphrase_twins(parsed, _MEG_KIDS)
+    assert len(parsed['events']) == 1
+    assert 'Yom Kippur' in parsed['events'][0]['title']
+
+
+def test_kids_registered_school_is_evidence_when_audience_is_missing():
+    published = _published_closure(
+        "ECFS: Indigenous Peoples' Day (school closed)", '2026-10-12', [])
+    writer = _ev("Indigenous Peoples' Day - school closed", '2026-10-12',
+                 'Louie', sid='g4')
+    parsed = {'events': [published, writer], 'action_items': []}
+    od._one_brain_fold_paraphrase_twins(parsed, _MEG_KIDS)
+    assert len(parsed['events']) == 1
+
+
+def test_a_kid_at_another_school_does_not_move_a_closure_into_this_calendar():
+    published = _published_closure(
+        'ECFS: Yom Kippur (school closed)', '2026-09-21', ['Louie'])
+    other = _ev('Yom Kippur - school closed', '2026-09-21', 'Nora',
+                location='Riverside Day School', sid='g5')
+    kids = _MEG_KIDS + [{'name': 'Nora', 'school': 'Riverside Day School'}]
+    parsed = {'events': [published, other], 'action_items': []}
+    od._one_brain_fold_paraphrase_twins(parsed, kids)
+    assert len(parsed['events']) == 2
+
+
+def test_school_plus_one_word_title_folds_with_its_dated_twin():
+    """"ECFS Homecoming" next to "ECFS Homecoming 2026", same day, same
+    11:30 clock: one word is proof when the day and the clock agree."""
+    a = _ev('ECFS Homecoming 2026', '2026-09-26', '', time='11:30 AM', sid='g1')
+    b = _ev('ECFS Homecoming', '2026-09-26', '', time='11:30 AM',
+            end_time='4:30 PM', sid='g2')
+    orgs = ['Fieldston Middle School', 'Ethical Culture Fieldston School']
+    assert rh.are_duplicates(a, b, 'event', ['Eddie'], orgs)
+    parsed = {'events': [a, b], 'action_items': []}
+    od._one_brain_fold_paraphrase_twins(parsed, _MEG_KIDS)
+    assert len(parsed['events']) == 1
+
+
+def test_one_word_title_needs_the_clock_to_agree():
+    orgs = ['Ethical Culture Fieldston School']
+    a = _ev('ECFS Homecoming 2026', '2026-09-26', '', time='11:30 AM')
+    assert not rh.are_duplicates(
+        a, _ev('ECFS Homecoming', '2026-09-26', '', time='3:00 PM'), 'event', [], orgs)
+    assert not rh.are_duplicates(
+        a, _ev('ECFS Homecoming', '2026-09-26', ''), 'event', [], orgs)
+    assert not rh.are_duplicates(
+        a, _ev('ECFS Homecoming', '2026-09-27', '', time='11:30 AM'), 'event', [], orgs)
+    # The short title must sit inside the long one: a different one-word
+    # thing at the same clock is a different thing.
+    assert not rh.are_duplicates(
+        _ev('ECFS Picnic', '2026-09-26', '', time='11:30 AM'),
+        _ev('ECFS Homecoming 2026', '2026-09-26', '', time='11:30 AM'),
+        'event', [], orgs)
+
+
+def test_school_wide_closure_folded_with_a_kid_row_loses_the_kid_pill():
+    """Founder 2026-09-21: "why would school closed just be Eddie? We set
+    it so it is blank when unsure. She has 3 kids at the same school."
+    The writer's row was the fold survivor, so its Eddie pill rode out
+    on top of the calendar's three-kid audience."""
+    published = _published_closure(
+        'ECFS: Yom Kippur (school closed)', '2026-09-21',
+        ['Eddie', 'Louie', 'Charlie'])
+    published['child'] = 'Family'
+    writer = _ev('Yom Kippur - school closed', '2026-09-21', 'Eddie',
+                 sender='Fieldston Middle <news@ecfs.org>', sid='g3')
+    parsed = {'events': [published, writer], 'action_items': []}
+    od.finalize_one_brain_letter(parsed, _MEG_KIDS, '2026-09-20')
+    assert len(parsed['events']) == 1
+    assert rh.kid_set(parsed['events'][0]['child']) == frozenset()
+
+
+def test_closure_pilled_one_sibling_at_a_shared_school_names_both():
+    """A whole-school day is never one kid's day when a sibling is there
+    too. Cal is the only registered kid at Riverside, so his own closure
+    keeps his name."""
+    kids = [{'name': 'Ana', 'school': 'PS 41'}, {'name': 'Ben', 'school': 'PS 41'},
+            {'name': 'Cal', 'school': 'Riverside Day School'}]
+    parsed = {'events': [
+        _ev('No school - Rosh Hashanah', '2026-09-23', 'Ana', sid='g9'),
+        _ev('No school - Rosh Hashanah', '2026-09-23', 'Cal', sid='g10',
+            location='Riverside Day School'),
+    ], 'action_items': []}
+    od.finalize_one_brain_letter(parsed, kids, '2026-09-20')
+    by_kid = [r['child'] for r in parsed['events']]
+    assert by_kid == ['Ana,Ben', 'Cal']
+
+
+def test_a_closure_that_names_the_kid_or_a_grade_keeps_its_pill():
+    """The must-keep cases: the row's own words name the kid, or a grade
+    that fits exactly one registered kid. An unevidenced picnic does not."""
+    kids = [{'name': 'Ana', 'school': 'PS 41', 'current_grade': 'K'},
+            {'name': 'Ben', 'school': 'PS 41', 'current_grade': '4'}]
+    parsed = {'events': [
+        _ev('Kindergarten closed Friday for screening', '2026-09-25', 'Ana', sid='g11'),
+        _ev("No school for Ana's class (teacher conference)", '2026-09-28', 'Ana', sid='g12'),
+        _ev('Fall Picnic', '2026-09-26', 'Ana', sid='g13'),
+    ], 'action_items': []}
+    od.finalize_one_brain_letter(parsed, kids, '2026-09-20')
+    assert [r['child'] for r in parsed['events']] == ['Ana', 'Ana', 'Unknown']

@@ -568,3 +568,168 @@ Commits: `a16886fa` (schedule-change engine + the three send-path files),
 `33aaaccc` (billing, first-digest review, backup status). Branch
 `claude/postgres-admin-files`, pushed to origin, no PR opened per the
 task instructions.
+
+## 2026-09-20, pre-rehearsal readiness pass (Claude Code, Opus 5)
+
+**Claim:** the migration tooling is proven at the current Alembic head
+(0054) end to end, all seven letter-send-path files are still free of raw
+SQL, and the real rehearsal is **blocked on the state of the target
+database**, not on the code. `dailynest_dev_pg` must be reset and upgraded
+before step 1 of the runbook; `REHEARSAL_RUNBOOK.md` now opens with that as
+Step 0.
+
+**Nothing in this pass touched production, held a production credential, or
+wrote to `dailynest_dev_pg`.** The one thing done against the Render dev
+instance was a single read-only `SELECT` through the Render MCP tool, to
+answer "what state is the rehearsal target actually in."
+
+### Evidence
+
+Environment: Postgres 16.13 local, schema built by the repo's own Alembic
+chain; SQLite built by `database.py:_init_db()`, not hand-rolled.
+
+1. **Alembic chain, clean to head.** Fresh database, `alembic upgrade head`
+   → `0054`, 54 migrations, no errors. Separately: a database stamped at
+   `0028` with real rows in `users` and `children` upgrades `0028 -> 0054`
+   cleanly and preserves those rows (2/2 before, 2/2 after).
+2. **Migration tooling tests at head: 130 passed, 0 failed.**
+   - `test_postgres_backfill_hardening.py`, `test_postgres_backfill_verify.py`,
+     `test_dual_write_parity_check.py` — 26 passed.
+   - `test_database_dual_translation.py`, `test_dual_write.py` against a real
+     Postgres migrated to 0054 — 104 passed.
+3. **Full local rehearsal, all three runbook steps, CLEAN.** Synthetic
+   SQLite (5 users, 6 children incl. one deliberate FK orphan, 22 rows
+   across 97 tables) against a head-0054 Postgres:
+   - Step 1 dry run: 96 tables, `source=22 would_insert=21 skipped=1`.
+     Notably `sqlite-only, not backfilled: []` — at head, every SQLite table
+     has a Postgres twin. Four Postgres-only tables named, nothing to copy.
+   - Step 2 execute: `source=22 inserted=20 skipped=1`, the skip being the
+     planted orphan, reported as `user_id -> users.id does not resolve`.
+     Verdict `Clean.`
+   - Step 3 independent verify: **CLEAN** — exact PK parity, matched content
+     hashes, sane identity sequences. 95 tables checked, 1 skipped
+     (`school_calendar_announcements`, the one documented no-PK table — the
+     list has not grown).
+   - Target guard re-proven: `--expect-db-name dailynest_prod` against a
+     database actually named `dn_rehearsal` refuses to run and exits 1.
+4. **Raw-SQL regrowth check on the seven letter-send-path files:** zero
+   `sqlite3.connect` / `_connection()` / `.cursor()` calls in
+   `digest_sender.py`, `first_letter_freeze.py`, `scheduler.py`, `main.py`,
+   `oneshot_digest.py`, `digest_recovery.py`, `missed_digest_watchdog.py`.
+   No regrowth since the 2026-09-11 pass, and the #486 restore did not
+   reintroduce any. 30 non-backend files still carry raw SQL, almost all
+   `web_server.py` admin-diagnostic routes — unchanged scope from 09-11.
+
+### The blocker, measured not assumed
+
+Read-only query against `dailynest_dev_pg` on 2026-09-20:
+
+```
+alembic_head = 0028      (repo head is 0054 -- 26 migrations behind)
+table_count  = 79        (a database at head has 96 the backfill wants)
+users        = 76
+digest_history = 1,383
+claude_calls = 169,328
+```
+
+The row counts are leftovers from rehearsal attempts 1-5 (instance last
+updated 2026-08-10). They matter because `postgres_backfill.py` treats a
+table as already-migrated when `dest_count >= source_count`.
+
+Reproduced locally to be sure rather than reasoning about it: a head-0054
+Postgres seeded with 9 leftover `users` rows, backfilled from a SQLite
+holding 5 real users, inserted **zero** users and then failed `children`,
+`households` and `digest_parents` on foreign keys. Final line was
+`⚠️ UNEXPECTED INSERT ERRORS in 3 table(s)` — so the script fails loudly
+rather than reporting a false clean, which is the script behaving correctly.
+It still costs the whole quiet window.
+
+### One type-compatibility note
+
+SQLite stores text in a column declared `INTEGER` without complaint;
+Postgres rejects it. Local rehearsal hit this on `children.grade` with
+synthetic data (`'1st'`). `Database.add_child` types `grade` as `int`, so
+production is probably clean — but that is an inference, not a measurement,
+and it is cheap to check. Added to the runbook as Step 0b:
+
+```sql
+SELECT count(*) FROM children
+ WHERE grade IS NOT NULL AND typeof(grade) NOT IN ('integer', 'null');
+```
+
+### What this unblocks
+
+Nothing about the code is in the way of the rehearsal. What is needed is a
+quiet window (02:00-08:00 UTC, skip 07:15-07:50) and someone with Render
+access to run Step 0, then Steps 1-3 as written. No agent holds those
+credentials, per the charter.
+
+### 2026-09-20, follow-up: the guard, not just the note
+
+The readiness pass above ended with "someone must remember to reset the
+target first," which is the kind of instruction that gets skipped at 3am.
+`postgres_backfill.py` now refuses to start on either condition instead.
+
+**Guard 1 — target schema behind the repo's head.** `_check_target_schema_version`
+compares the destination's `alembic_version` against the head derived from
+`migrations/versions/` (the one revision nothing names as its
+`down_revision`, worked out by reading the files — this script runs
+standalone on Render and cannot assume alembic is importable). `--execute`
+refuses; a dry run warns and continues, since surfacing this is the dry
+run's job. Fails open: an unreadable chain or an unstamped target is
+reported, never blocked.
+
+**Guard 2 — destination rows that did not come from this source.**
+`_check_target_has_no_foreign_rows` compares primary keys, sampled at
+`FOREIGN_ROW_SAMPLE` (5,000) per table. `--execute` refuses; dry run warns.
+`--resume` is the escape hatch.
+
+The second guard's first implementation asked "is the target empty," and
+running it against a real head-0054 database immediately proved that wrong:
+migration 0040 seeds a row into `trial_experiment_meta`, and SQLite's own
+`_init_db` seeds the same key, so a freshly migrated target is never empty
+and an emptiness test would have refused every honest run. Asking whether
+the rows are FOREIGN answers the question that actually matters and needs
+no hand-maintained list of seeded tables. It also means **a genuine resume
+is never blocked** — rows a previous run of this source put there share its
+keys — so the resumability the 2026-09-01 hardening pass built is intact.
+`--resume` is only for resuming against a newer source snapshot.
+
+Both guards run before any write, and both record what they saw in the JSON
+report (`target_schema`, `target_foreign_rows`) so the checkpoint can carry
+it.
+
+**Evidence** (real local Postgres 16, schema built by the repo's own Alembic
+chain, source SQLite built by `database.py:_init_db()`):
+
+| case | expected | result |
+|---|---|---|
+| fresh target at head, `--execute` | proceeds | proceeds, `inserted=20 skipped=1`, Clean |
+| stale target at head (9 foreign users), `--execute` | refuses | refuses, exit 1, names `users=9`, zero writes |
+| target at 0028, `--execute` | refuses | refuses, exit 1, names 0028 vs 0054 |
+| target at 0028, dry run | warns, continues | warns, still prints its preview |
+| second run of same source, no `--resume` | proceeds | proceeds — keys match, correctly not foreign |
+| second run with `--resume` | proceeds | proceeds |
+
+Tests: `tests/test_postgres_backfill_preflight.py`, 12 cases, all against a
+real Postgres. Full migration-tooling suite after the change: **38 passed**
+(26 pre-existing + 12 new), ruff clean.
+
+## 2026-09-22, the reset paste must not freeze yesterday's version
+
+The Sept 20 write-up above is still true for that day: head was `0054`.
+The next morning the zip-code column shipped as migration `0055`, and the
+chain test on `main` was left expecting `0054`, so it failed the moment
+both files were in the same tree. The one-paste reset in the runbook would
+have rebuilt the practice database to `0055` and then told Alix to look for
+`0054`.
+
+The paste now reads the version from the migration files on the machine it
+runs on — the same question the backfill's schema guard asks — and it reads
+that **before** it empties anything. A rebuild that does not land on that
+version, or that still has users, stops instead of printing a success line.
+The chain test's newest revision is `0055`, hanging off `0054`. The Sept 20
+evidence above is left as that day's measurement.
+
+Rechecked the same day: the seven letter-send files named in the Sept 20
+evidence still have no raw SQLite calls.

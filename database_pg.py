@@ -5701,6 +5701,16 @@ class PostgresDatabase:
             cursor.execute(
                 "UPDATE held_digests SET digest_history_id = %s "
                 "WHERE id = %s", (history_id, hold_id))
+            if user_id:
+                # A parked letter carries the same classroom markers as a
+                # live send; without this the paragraph replayed next day.
+                from classroom_opening import receipt_keys
+                cursor.executemany(
+                    """INSERT INTO classroom_opening_receipts
+                       (user_id, source_key) VALUES (%s, %s)
+                       ON CONFLICT (user_id, source_key) DO NOTHING""",
+                    [(user_id, key) for key in receipt_keys(content)],
+                )
             return history_id
 
     def requeue_stale_held_digest_releases(self, minutes: int = 40) -> int:
@@ -7464,7 +7474,7 @@ class PostgresDatabase:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute("""
-                    SELECT id, email, display_name FROM users
+                    SELECT id, email, display_name, timezone, google_id FROM users
                     WHERE is_active = 1
                       AND reauth_required_at IS NOT NULL
                       AND reauth_email_sent_at IS NULL
@@ -7609,6 +7619,20 @@ class PostgresDatabase:
             except psycopg2.IntegrityError:
                 conn.rollback()
                 return False
+
+    def is_provider_notify_waitlisted(self, email: str) -> bool:
+        """True when this address asked to wait for non-Gmail support."""
+        if not (email or '').strip():
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM waitlist "
+                "WHERE LOWER(email) = LOWER(%s) AND source = 'provider_notify' "
+                "LIMIT 1",
+                (email.strip(),),
+            )
+            return cursor.fetchone() is not None
 
     def get_waitlist_count(self) -> int:
         """Get the total number of people on the waitlist."""

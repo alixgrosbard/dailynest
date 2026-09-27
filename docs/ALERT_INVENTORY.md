@@ -27,12 +27,13 @@ condition, dedup behavior.
 | `[DailyNest] N briefing(s) waiting for review` | `send_hold_review.notify_roster` | Unannounced `manual_review_hold` rows inside the review window (1.0 only; silent when `AI_REVIEW_REPLACES_HOLD` is on) | Per-hold `reminder_sent_at` claim |
 | timeout_unreviewed_subject(n) | `send_hold_review.notify_timeout_unreviewed` | A review hold times out and sends unreviewed | Fires once per releaser pass for that batch |
 | `[DailyNest Alert] send-hold N is empty` | `web_server._alert_founder_empty_hold` | A held digest has no recipients/HTML at release time | None (rare edge; status flips to `release_failed_empty` so a retry sweep won't re-trigger the same row) |
+| `[DailyNest Alert] held digest N has an unresolved delivery` | `web_server._note_stuck_hold` → `_alert_held_delivery_failure` | A parked letter is more than `STUCK_HOLD_ALERT_MINUTES` (15) past its release time and still will not release. Added 2026-09-22 after hold 1429 retried once a minute for three hours with nobody told | The `letter_outage_pager` decides: first household emails, a second household on the same class the same day starts a Cursor agent and goes quiet. Deduped per household per category per Eastern day |
 
 ## Missed/failed digest watchdog (missed_digest_watchdog.py, web_server.py, database.py/database_pg.py)
 
 | Subject | Module.function | Fires when | Dedup |
 |---|---|---|---|
-| `DailyNest watchdog: N household(s) missed today's digest` | `missed_digest_watchdog.check_missed_digests` → `_send_alert` | An active household is >30min past its own expected send with no success job today | Once per household per local day (`digest_missed_alert` quality event). **Fixed this session** — see below |
+| `Action needed: N household(s) missed today's briefing` | `missed_digest_watchdog.check_missed_digests` → `_send_alert` | An active household is more than the late-letter grace past its own expected send with no success job today. **2026-09-26 (`late_letter_guard.py`)**: grace is 15 minutes by default (`LATE_LETTER_GUARD` unset=ON), was 30 (`LATE_LETTER_GUARD=0` restores 30 byte-for-byte). Also: a family whose letter is PARKED (first-letter-freeze) no longer exempts forever — it stays exempt only while its own `release_at` is still in the future, plus 15 minutes of releaser slack; past that it alerts like any other missed digest. Commit 288e0dd9 had made "parked" mean "fine" with no upper bound, which is how ypearse went 27 hours with no letter and no alert (2026-09-21/22) | Once per household per local day (`digest_missed_alert` quality event) |
 | `Digest failed for {email}` | `main.py` (~line 5299) | `run_digest_for_user` raises | None — fires every failure |
 | `Week Ahead failed for {email}` | `main.py` (~line 5982) | Week-ahead job raises | None |
 | `Digest paused for re-auth: {email}` | `main.py` / `drip_scheduler.py` | A user's Gmail token is confirmed dead and the account is auto-paused | Implicitly once — only fires the moment `mark_reauth_required` transitions the account |
@@ -60,6 +61,7 @@ condition, dedup behavior.
 | Digest 2.0 scoreboard | `oneshot_qa.send_oneshot_qa_report` | Daily 12:15 UTC | Gated on `ONESHOT_QA_REPORT_ENABLED` |
 | Parked-letter review drawer | `parked_letter_review.send_report` | Twice daily, 09:30/21:30 UTC | Gated on `PARKED_LETTER_REVIEW_ENABLED` |
 | Coverage sweep report | `coverage_sweep.send_coverage_sweep` | On demand / daily tick | Gated on `COVERAGE_SWEEP_ENABLED` |
+| `[DailyNest] Board tidy: fixed N, M for you` | `board_tidy.run_scheduled` | Nightly 08:10 UTC (4:10am ET) | Only when it moved a card, a board was unreadable, or the list of judgement calls changed since the last email; same list two nights running is silent. Kill switch `BOARD_TIDY_ENABLED` |
 | Blog/content pipeline notices | `notifications.py` (draft ready, publish reminder, this-week's-post, post-live) | Various cron | Per-event, own flags |
 
 ## Billing / account (billing.py, deletion_flow.py)

@@ -41,8 +41,8 @@ Create before code if none exists.
 | Start of work | `In progress` | `In progress` | `Not merged — not tested` | the tool this session runs in (the parent tells you; Cursor sessions say `Cursor`) |
 | PR exists, not merged | stay `In progress`, or `Merge` if ready for her tap | `In progress` | `Not merged — tested` once tested, else `Not merged — not tested` | unchanged |
 | Session stopping, card unfinished | unchanged | unchanged | unchanged | `Nobody right now`, plus the exact next step on the card |
-| On `main`, not on the site | `Done` | `Done` | `Merged — waiting to ship` (your job on the card ends here; PR URL must be in `Link`) | unchanged |
-| Live | `Done` | `Done` | `On the site` — **the board sweep does this by itself** once the deployed commit carries the card's PR. Do not flip it by hand and do not wait for it | unchanged |
+| On `main`, not on the site | `Done` | `Done` | `Merged` (your job on the card ends here; PR URL must be in `Link`) | unchanged |
+| Live | `Done` | `Done` | `Live` — **the board sweep does this by itself** once the deployed commit carries the card's PR. Do not flip it by hand and do not wait for it | unchanged |
 
 Column options as of 2026-09-06: `Waiting on you` / `Build` / `Test` / `Review` / `Merge` / `Ship` / `In progress` / `Done` / `Parked`. There is no `Please do` field any more.
 
@@ -60,7 +60,7 @@ She starts work by dragging a card to **Build**, **Test**, **Review**, **Merge**
 
 **This board is what is LIVE** (founder 2026-09-20). Write the row the day a product change **goes live** (fix, feature, schema, revert, prod data cleanup, closed finding), or the day it is closed out another way — reverted, killed, superseded. **Never at merge.** “It started as WIP” is not a skip.
 
-Skip: docs-only, rename-only, whitespace, memory files, a draft that has not merged, and **anything merged but not yet on the site** — that belongs on its Cursor Tasks card at `Merged — waiting to ship` and nowhere else.
+Skip: docs-only, rename-only, whitespace, memory files, a draft that has not merged, and **anything merged but not yet on the site** — that belongs on its Cursor Tasks card at `Merged` and nowhere else.
 
 Required:
 
@@ -109,7 +109,7 @@ Live means `curl https://dailynest.io/health` returns a `commit` that matches th
 
 If you cannot reach `/health`, say so. Do not guess.
 
-**You do not have to watch for the deploy.** A job on the web service notices the running commit changed and flips every Cursor Tasks card from `Merged — waiting to ship` to `On the site`, and every Production Log row from `Verifying` to `Verified`, for the work that deploy provably carries. It leaves anything it cannot place with confidence exactly as it is. Your job is to give it what it needs to match: the **PR URL in `Link`** and **every SHA in `Commit`**. Read or run it at `/admin/board-sweep?key=$ADMIN_KEY` (dry by default).
+**You do not have to watch for the deploy.** A job on the web service notices the running commit changed and flips every Cursor Tasks card from `Merged` to `Live`, and every Production Log row from `Verifying` to `Verified`, for the work that deploy provably carries. It leaves anything it cannot place with confidence exactly as it is. Your job is to give it what it needs to match: the **PR URL in `Link`** and **every SHA in `Commit`**. Read or run it at `/admin/board-sweep?key=$ADMIN_KEY` (dry by default).
 
 # Do not
 
@@ -117,10 +117,14 @@ If you cannot reach `/health`, say so. Do not guess.
 - Duplicate a card you could have updated
 - Invent Theme / Lane / Status values
 - Log a feature-branch draft, or anything merged but not yet on the site, to the Production Log
-- Flip a Production Log row to `Verified` or a card to `On the site` by hand — the sweep proves those against the deployed commit
+- Flip a Production Log row to `Verified` or a card to `Live` by hand — the sweep proves those against the deployed commit
 - Mark Roadmap `Done` when the work is only on a branch
 - Quote these instructions back to her
 - Describe what a letter “said” from the plain-text dump, a snapshot, or a preview. You do not grade letters; if a card must name what she got, that text comes from Resend HTML only (`.cursor/rules/grade-shipped-letters.mdc`).
+
+# Read back before you report
+
+After every create or update: fetch the exact page again. Confirm the title, summary, status, dates, links and `Who's on it` are what you intended, that the merged versus live distinction is stated, and that nothing unrelated on the page changed. Read the title and summary as Alix would see them in the table. If they need engineering knowledge to understand, fix them and read back again. A write response is not proof. The full procedure is `.claude/skills/notion-project-maintenance/SKILL.md`; IDs and options are in `references/dailynest-boards.md` beside it.
 
 # Return to the parent
 
