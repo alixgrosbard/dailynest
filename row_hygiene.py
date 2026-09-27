@@ -693,6 +693,182 @@ def status_conflict(title_a: str, title_b: str) -> bool:
     return bool(sa) != bool(sb)
 
 
+# A cancellation REPLACES the event it cancels. status_conflict keeps a
+# canceled row and a live row apart on purpose (two facts), but when both
+# describe the same event on the same day the live one is simply out of
+# date: Alix's Saturday letter (Resend HTML 2026-09-26) led with "ECFS
+# Homecoming · 11:30 AM" directly above "Ethical Culture Fieldston
+# School: Homecoming canceled". Only cancel words. Postponed, moved, and
+# rescheduled name a new date, so the original day stays
+# (tests/test_calendar_duplicate_keys.py: "Veterans Day holiday postponed"
+# stays beside the published holiday).
+CANCEL_WORDS = frozenset({
+    'cancel', 'canceled', 'cancelled', 'cancellation',
+})
+_CANCEL_STEMS = frozenset(_stem(w) for w in CANCEL_WORDS) | CANCEL_WORDS
+# A single remaining word must be this long to prove the pair is one
+# event ("Homecoming" is; "Game" or "Party" is not).
+CANCEL_ONE_WORD_MIN_LEN = 5
+
+
+def _cancel_words(title: str) -> set:
+    return {w for w in _WORD_RE.findall((title or '').lower())} & CANCEL_WORDS
+
+
+def canceled_twin(live, canceled, kid_names: Iterable[str] = (),
+                  org_names: Iterable[str] = ()) -> bool:
+    """True when ``canceled`` is the cancellation of ``live``: both events,
+    the same day, the canceled title says cancel and the live
+    one carries no status word at all, the kids do not disagree, the
+    organisations before the colon do not conflict, and once the status
+    words are set aside the two titles say the same thing (identical
+    content words, or the live row's two or more words all inside the
+    canceled title). A one-word match must be a long word."""
+    if not (isinstance(live, dict) and isinstance(canceled, dict)):
+        return False
+    if is_curated(live):
+        return False
+    # A day the school's own published calendar states is the school's
+    # record, not an event somebody can call off in passing: a "Veterans
+    # Day holiday canceled" email does not remove the published holiday.
+    if (live.get('_school_calendar') or live.get('school_calendar_key')
+            or live.get('_school_calendar_key')
+            or live.get('source') == 'school_calendar'):
+        return False
+    day = row_date(live, 'event')
+    if not day or day != row_date(canceled, 'event'):
+        return False
+    lt, ct = row_title(live, 'event'), row_title(canceled, 'event')
+    if not _cancel_words(ct):
+        return False
+    if {w for w in _WORD_RE.findall(lt.lower())} & STATUS_WORDS:
+        return False
+    if not _kids_compatible(effective_kid(live, 'event', kid_names),
+                            effective_kid(canceled, 'event', kid_names)):
+        return False
+    if org_prefixes_conflict(lt, ct, org_names):
+        return False
+    # Compare with the organisation set aside on both sides, and again
+    # with it kept on both sides: "West Side Little League game" names its
+    # league in the words while "West Side Little League: Saturday games
+    # cancelled" names it before the colon.
+    for strip in (True, False):
+        live_tokens = significant_tokens(
+            strip_org_prefix(lt, org_names) if strip else lt,
+            kid_names, org_names) - _CANCEL_STEMS
+        canceled_tokens = significant_tokens(
+            strip_org_prefix(ct, org_names) if strip else ct,
+            kid_names, org_names) - _CANCEL_STEMS
+        if not live_tokens or not canceled_tokens:
+            continue
+        if live_tokens == canceled_tokens:
+            if len(live_tokens) == 1:
+                (word,) = tuple(live_tokens)
+                if len(word) >= CANCEL_ONE_WORD_MIN_LEN:
+                    return True
+                continue
+            return True
+        if len(live_tokens) >= 2 and live_tokens <= canceled_tokens:
+            return True
+    return False
+
+
+def drop_canceled_originals(events: List[dict], kid_names: Iterable[str] = (),
+                            org_names: Iterable[str] = ()):
+    """Return ``(kept, dropped)``: every live event whose same-day
+    cancellation is also in the list leaves; the canceled row stays. The
+    list order is kept. Never drops a canceled row, and never drops a
+    row that is its own cancellation's only record."""
+    rows = [r for r in (events or []) if isinstance(r, dict)]
+    canceled = [r for r in rows if _cancel_words(row_title(r, 'event'))]
+    if not canceled:
+        return list(events or []), []
+    canceled_ids = {id(r) for r in canceled}
+    dropped_ids = set()
+    dropped = []
+    for row in rows:
+        if id(row) in canceled_ids:
+            continue
+        for cancel_row in canceled:
+            if canceled_twin(row, cancel_row, kid_names, org_names):
+                dropped_ids.add(id(row))
+                dropped.append((row, cancel_row))
+                break
+    kept = [r for r in (events or []) if id(r) not in dropped_ids]
+    return kept, dropped
+
+
+def _is_bare_calendar_copy(row) -> bool:
+    """A published-calendar row minted from the school's year, not from
+    any email and not yet stored: no id, no source email, and the stock
+    "Published school calendar" detail."""
+    if not isinstance(row, dict):
+        return False
+    if row.get('id') or row.get('event_id') or row.get('_event_id'):
+        return False
+    if row.get('gmail_id') or row.get('source_email_id'):
+        return False
+    if not (row.get('_school_calendar') or row.get('source') == 'school_calendar'):
+        return False
+    return (str(row.get('description') or '').strip().casefold()
+            in ('', 'published school calendar'))
+
+
+def _schools_disagree(a, b) -> bool:
+    """Both rows name a school, and they are not the same one.
+
+    A holiday title is shared across schools ("Indigenous Peoples' Day -
+    school closed"). Dropping a bare calendar copy is only safe when the
+    row that stays is that same school. A different location or a
+    different calendar key means the other school's day stays.
+    """
+    def key(row):
+        return str(row.get('_school_calendar_key')
+                   or row.get('school_calendar_key') or '').strip().casefold()
+
+    def place(row):
+        return ' '.join(str(row.get('location') or '').split()).casefold()
+
+    ka, kb = key(a), key(b)
+    if ka and kb and ka != kb:
+        return True
+    pa, pb = place(a), place(b)
+    return bool(pa and pb and pa != pb)
+
+
+def drop_calendar_copies(events: List[dict], kid_names: Iterable[str] = ()):
+    """Return ``(kept, dropped)``: a bare published-calendar copy leaves
+    when another row in the letter already says the same day with the same
+    title for kids that agree, at the same school. The last line of "one
+    fact, one row" at render time (Alix, Resend HTML 2026-09-26:
+    "Indigenous Peoples' Day - school closed" twice on Oct 12, once from
+    her own store and once straight from the school's calendar)."""
+    rows = [r for r in (events or []) if isinstance(r, dict)]
+    dropped_ids, dropped = set(), []
+    for copy_row in rows:
+        if not _is_bare_calendar_copy(copy_row):
+            continue
+        key = (same_fact_title(row_title(copy_row, 'event')),
+               row_date(copy_row, 'event'))
+        if not key[0] or not key[1]:
+            continue
+        for other in rows:
+            if other is copy_row or id(other) in dropped_ids:
+                continue
+            if (same_fact_title(row_title(other, 'event')),
+                    row_date(other, 'event')) != key:
+                continue
+            if _schools_disagree(copy_row, other):
+                continue
+            if not _kids_compatible(effective_kid(copy_row, 'event', kid_names),
+                                    effective_kid(other, 'event', kid_names)):
+                continue
+            dropped_ids.add(id(copy_row))
+            dropped.append((copy_row, other))
+            break
+    return [r for r in (events or []) if id(r) not in dropped_ids], dropped
+
+
 def effective_kid(row, kind: str, kid_names: Iterable[str] = ()) -> frozenset:
     """The kid a row is about: the pill when it names one, else a
     registered kid named in the title itself ("Pay Charlie's cafeteria

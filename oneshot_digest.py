@@ -11973,6 +11973,16 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
         for kind, key in (('event', 'events'), ('action', 'action_items')):
             rows = [r for r in (parsed.get(key) or []) if isinstance(r, dict)]
             if kind == 'event':
+                # A cancellation replaces the event it cancels. Alix's
+                # Saturday letter (Resend HTML 2026-09-26) led with "ECFS
+                # Homecoming · 11:30 AM" right above "Homecoming canceled".
+                rows, superseded = _rh.drop_canceled_originals(
+                    rows, kid_names, org_names)
+                for live_row, cancel_row in superseded:
+                    print(f"[one-brain] canceled replaces the original: dropped "
+                          f"{str(live_row.get('title') or '')[:80]!r} for "
+                          f"{str(cancel_row.get('title') or '')[:80]!r}")
+                folded_total += len(superseded)
                 # Keep the dated writer rows when they cover every day of a
                 # published span. Partial coverage never removes the span.
                 for calendar_row in list(rows):

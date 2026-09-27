@@ -751,8 +751,16 @@ def check_repeated_rows(html, user="", children=None):
                 # itself (Meg Vlasto, delivered 2026-09-20).
                 continue
             try:
-                if _rh.are_duplicates(first, second, 'event',
-                                      kid_names, org_names):
+                if (_rh.are_duplicates(first, second, 'event',
+                                       kid_names, org_names)
+                        # A live event next to its own cancellation is one
+                        # fact said twice, the older half wrong (Alix,
+                        # delivered 2026-09-26: "ECFS Homecoming" above
+                        # "Homecoming canceled").
+                        or (_qa_row_kind(first) == 'event' and (
+                            _rh.canceled_twin(first, second, kid_names, org_names)
+                            or _rh.canceled_twin(second, first, kid_names,
+                                                 org_names)))):
                     pairs.append((first['title'], second['title']))
             except Exception:  # noqa: BLE001
                 continue

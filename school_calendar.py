@@ -2047,25 +2047,36 @@ def _audience_first(audience):
     return re.sub(r'[^a-z0-9]+', '', parts[0])
 
 
+def _audience_names(audience):
+    """Each kid a label names. The kid-tag rule writes two kids as
+    "Jack,Lucie" with no space (and the renderer shows "Jack · Lucie"),
+    so a whitespace split read that as ONE unknown kid called
+    "jacklucie" and the published closure was added a second time
+    (Alix, Resend HTML 2026-09-26: Indigenous Peoples' Day twice)."""
+    parts = re.split(r'\s*(?:,|&|\+|/|\u00b7|\band\b)\s*',
+                     (audience or '').strip().lower())
+    return [first for first in (_audience_first(part) for part in parts)
+            if first]
+
+
 def _audience_covers_eligible(audience, eligible_names):
     """A named kid on this school still covers a school-wide day.
 
     Saturday 2026-09-12 (Resend HTML): a Jack-labeled Yom Kippur at ECFS
     did not count because Lucie also attends, so the calendar added the
     same closure again. Unknown / Family / blank are the same generic
-    bucket the letter already uses.
+    bucket the letter already uses. A row naming several kids covers the
+    day when any of them attends this school.
     """
     raw = (audience or '').strip()
     if raw.lower() in _GENERIC_COVER_AUDIENCE:
         return True
-    want = _audience_first(raw)
-    if not want:
+    wanted = _audience_names(raw)
+    if not wanted:
         return True
-    for name in eligible_names or []:
-        first = _audience_first(name)
-        if first and first == want:
-            return True
-    return False
+    eligible = {_audience_first(name) for name in eligible_names or []}
+    eligible.discard('')
+    return any(name in eligible for name in wanted)
 
 
 def _calendar_comparison_school_key(calendar_key, school_name=None):
