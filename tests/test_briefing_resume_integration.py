@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 
@@ -6,7 +7,9 @@ from database import Database
 from briefing_checkpoints import CheckpointContext, Checkpoints
 
 
-ROOT = '/Users/alixanfang/Documents/GitHub/dailynest/.worktrees/codex-briefing-autosave'
+# The repo root, so the child processes import this checkout's modules. This
+# was a path on one laptop, which no CI runner or other checkout has.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_checkpoint_survives_worker_termination(tmp_path):
