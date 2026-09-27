@@ -376,6 +376,7 @@ def test_dense_memory_chunks_keep_full_window_source_refs(monkeypatch):
                 "action_items": [{
                     "task": phrases[index], "description": phrases[index],
                     "deadline": None, "child": "Sam", "urgency": "medium",
+                    "source_quote": phrases[index],
                     "source_evidence": {"identity": phrases[index],
                                         "date": "", "time": ""},
                 }],

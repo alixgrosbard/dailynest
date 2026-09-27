@@ -571,6 +571,7 @@ def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
                 receipts.append({
                     "kind": kind,
                     "item_id": _source_row_item_id(kind, row),
+                    "memory_ref": str(row.get("_memory_ref") or "").strip(),
                     "row_fingerprint": _source_row_fingerprint(kind, row),
                     "source_id": source_id,
                     "source_body_digest": stored_receipt["source_body_digest"],
@@ -596,6 +597,7 @@ def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
             receipts.append({
                 "kind": kind,
                 "item_id": _source_row_item_id(kind, row),
+                "memory_ref": str(row.get("_memory_ref") or "").strip(),
                 "row_fingerprint": _source_row_fingerprint(kind, row),
                 "source_id": source_id,
                 "source_body_digest": hashlib.sha256(
@@ -812,9 +814,14 @@ def _source_coverage(parsed, sources, trusted_receipts=None):
         receipt_candidates = [receipt for receipt in trusted_receipts
                               if receipt.get("kind") == kind and
                               receipt.get("source_id") == source_id and
-                              (not receipt.get("item_id") or
-                               receipt.get("item_id") ==
-                               _source_row_item_id(kind, row))]
+                              ((not receipt.get("item_id") and
+                                not receipt.get("memory_ref")) or
+                               (receipt.get("item_id") and
+                                receipt.get("item_id") ==
+                                _source_row_item_id(kind, row)) or
+                               (receipt.get("memory_ref") and
+                                receipt.get("memory_ref") ==
+                                str(row.get("_memory_ref") or "").strip()))]
         receipt_match = _source_receipt_matches(
             kind, row, sources, trusted_receipts)
         calendar_provenance = (kind == "event" and
