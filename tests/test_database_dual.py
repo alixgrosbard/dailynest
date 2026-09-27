@@ -1523,6 +1523,9 @@ def test_expire_stale_digest_jobs_stale_retry_does_not_block_original(db):
     """Original + dead retry, both stale. The retry is about to be given
     up, so it must not count as a live gather that blocks the original."""
     user_id = _make_user(db)
+    # established family (first-letters families get longer patience)
+    for _d in (30, 15):
+        _insert_digest_history(db, user_id, datetime.now(timezone.utc) - timedelta(days=_d))
     original = db.create_digest_job(user_id, trigger_source="catch_up")
     retry = db.create_digest_job(
         user_id, trigger_source="catch_up", retry_count=1,
@@ -1538,6 +1541,26 @@ def test_expire_stale_digest_jobs_stale_retry_does_not_block_original(db):
     assert retries[0]['original_job_id'] == original
     assert db.get_digest_job(original)['status'] == 'failed'
     assert db.get_digest_job(retry)['status'] == 'failed'
+
+
+def test_expire_stale_digest_jobs_first_letters_retry_still_live(db):
+    """A first-letters family's retry is left running until
+    FIRST_LETTERS_JOB_MINUTES, so it still counts as a live gather and the
+    long-dead original must not start a second one beside it."""
+    user_id = _make_user(db)
+    original = db.create_digest_job(user_id, trigger_source="catch_up")
+    retry = db.create_digest_job(
+        user_id, trigger_source="catch_up", retry_count=1,
+        parent_job_id=original)
+    _set_digest_job_created_at(
+        db, original, datetime.now(timezone.utc) - timedelta(minutes=200))
+    _set_digest_job_created_at(
+        db, retry, datetime.now(timezone.utc) - timedelta(minutes=50))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert retries == []
+    assert db.get_digest_job(retry)['status'] == 'running'
 
 
 def test_has_running_digest_job_false_when_idle(db):

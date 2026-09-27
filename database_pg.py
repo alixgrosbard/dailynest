@@ -4104,16 +4104,21 @@ class PostgresDatabase:
                     # Becky 2026-08-31: retrying a dead pre-restart row
                     # piled a second gather onto the live one. The sibling
                     # must itself be fresh; a stale retry this sweep is
-                    # about to give up is not a live gather.
+                    # about to give up is not a live gather. First-letters
+                    # patience applies to the sibling too (see SQLite twin).
+                    _sib_slow, _sib_max = slow_age_minutes, max_age_minutes
+                    if _inside_first_letters(cursor, user_id, '%s'):
+                        _sib_slow = max(_sib_slow, FIRST_LETTERS_JOB_MINUTES)
+                        _sib_max = max(_sib_max, FIRST_LETTERS_JOB_MINUTES)
                     cursor.execute(
                         f"""SELECT id FROM digest_jobs WHERE user_id = %s
                             AND status = 'running' AND id != %s
                             AND created_at > %s
                             AND NOT (
                                 (trigger_source = ANY(%s)
-                                     AND created_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '{slow_age_minutes} minutes')
+                                     AND created_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '{_sib_slow} minutes')
                                 OR (NOT (trigger_source = ANY(%s))
-                                     AND created_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '{max_age_minutes} minutes')
+                                     AND created_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '{_sib_max} minutes')
                             )
                             LIMIT 1""",
                         (user_id, job_id, created_at,
