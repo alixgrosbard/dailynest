@@ -444,3 +444,12 @@ class TestTwinsAreRealTwins:
             _row('MEA break (no school)', 'Thu, Oct 15', rid='b')),
             '', [{'name': 'August', 'school': 'Keewaydin'}], sent_at=SENT)
         assert 'one_fact_one_row' in {f['rule'] for f in result['findings']}
+
+
+def test_a_different_number_is_a_different_thing():
+    result = ls.grade(_letter(
+        _section('Later'),
+        _row('Yonkers Force: Game 1', 'Sat, Oct 3', '9:00 AM', rid='a'),
+        _row('Yonkers Force: Game 6', 'Sat, Oct 3', '9:00 AM', rid='b')),
+        '', KIDS, sent_at=SENT)
+    assert 'one_fact_one_row' not in {f['rule'] for f in result['findings']}

@@ -573,6 +573,15 @@ def _html_twins(a, b, kid_names, org_names) -> bool:
         str(a.get('title') or a.get('task') or ''), org_names), kid_names, org_names)
     tb = rh.significant_tokens(rh.strip_org_prefix(
         str(b.get('title') or b.get('task') or ''), org_names), kid_names, org_names)
+    # A different number is a different thing: Game 1 / Game 6, Week 2 /
+    # Week 3, row 01 / row 29.
+    def _numbers(r):
+        return {n.lstrip('0') or '0' for n in re.findall(
+            r'\d+', str(r.get('title') or r.get('task') or ''))
+            if not re.fullmatch(r'(?:19|20)\d\d', n)}
+    na, nb = _numbers(a), _numbers(b)
+    if na and nb and na != nb:
+        return False
     if ta and ta == tb:
         return True
     return len((ta & tb) - _GENERIC_TOKENS) >= 2
