@@ -663,10 +663,14 @@ def school_calendar_lookup_enabled():
     wall-clock budget (`SCHOOL_CALENDAR_LOOKUP_SECONDS`, default 90,
     15-300), and a published page or PDF whose extracted dates pass
     `page_dates_trustworthy` is stored ACTIVE instead of parked for a
-    human (the founder gets one note per school naming the source and
-    the dates). Set `0` to go back to admin-only discovery with pages
-    parked as needs_user. SUNSET: retire the switch after two clean
-    weeks of new signups; keep the rule."""
+    human. That founder note is OFF for the ordinary live-build path
+    (commit 20c1c6e turned it off; `ensure_calendars_for_user`'s default
+    `notify=None` stays quiet) — the nightly web-search job
+    (`school_calendar_search.py`, 2026-09-27) is what tells the founder
+    now, in one combined daily report, not a note per school. Set `0` to
+    go back to admin-only discovery with pages parked as needs_user.
+    SUNSET: retire the switch after two clean weeks of new signups; keep
+    the rule."""
     if not school_calendar_spine_enabled():
         return False
     return _killsw_on('SCHOOL_CALENDAR_LOOKUP')
@@ -3850,7 +3854,8 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
 def discover_school(db, school, domain=None, user_id=None, days=90,
                     execute=False, http_get=None, claude_call=None,
                     scan_pdfs=True, as_of=None, pdf_http_get=None,
-                    apply_pages=False, email_blobs=None, include_candidate=False):
+                    apply_pages=False, email_blobs=None, include_candidate=False,
+                    extra_pages=None):
     """Email ICS/webcal + HTML follow, then site-probe, then PDFs.
 
     execute=True stores an ICS that has structure kinds as active
@@ -3859,6 +3864,12 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     unless apply_pages=True (the live lookup, 2026-09-09) AND its dates
     pass `page_dates_trustworthy`; then it is stored active with the
     page as its link, and the caller tells the founder.
+
+    `extra_pages` (2026-09-27, school_calendar_search.py): URLs a caller
+    has already proven belong to this school (a nightly web-search
+    result) and wants followed FIRST, ahead of the guessed
+    SCHOOL_CALENDAR_PAGES / calendar_page_urls(domain) fallback. Default
+    None is an empty list, so every existing caller is byte-identical.
     """
     school = (school or '').strip()
     domain = (domain or guess_domain(school) or '').strip()
@@ -3919,7 +3930,8 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
 
     # Known concierge pages + /calendar HTML. Skip when a feed already won.
     if scan_pdfs and not email_feed and not structure and domain:
-        pages = list(SCHOOL_CALENDAR_PAGES.get(domain, ()))
+        pages = list(extra_pages or ())
+        pages.extend(SCHOOL_CALENDAR_PAGES.get(domain, ()))
         pages.extend(calendar_page_urls(domain)[:5])
         for page_url in pages:
             hit = _take(page_url, 'site', page_url)

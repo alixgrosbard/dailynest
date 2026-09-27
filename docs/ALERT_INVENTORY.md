@@ -50,7 +50,7 @@ condition, dedup behavior.
 | various fail-closed subjects | `oneshot_digest.maybe_alert_failclosed` | A 2.0 letter can't be written | First family emails. Same error on a second family starts a Cursor agent (`letter_outage_pager`) and then goes quiet. Shadows are not clustered. Transient + automatic recovery still muted |
 | cutover wave subject | `oneshot_cutover.py` (~1761) | Daily grade-then-promote wave report / halt | Once per wave run |
 | exhausted-family subject | `digest_recovery._alert_exhausted` | A named recovery family spends all attempts with still nothing sent | Once per family per local day (`EXHAUSTED_KIND` quality event) — deliberately NOT on `ONESHOT_FAILCLOSED_ALERTS` |
-| `School calendar found: {school} ({n} dates)` | `school_calendar._notify_calendar_found` (via `ensure_calendars_for_user`) | A live build's calendar lookup stored a year for a registered school (an ICS feed, a structured page, or a page/PDF whose model-read dates passed `page_dates_trustworthy`); names the family, the source URL and every date | Once per store: the school then has an active calendar and the lookup skips it; a lookup that finds nothing sends nothing (marker row, retried after `REFRESH_AFTER_DAYS`) |
+| `School calendar found: {school} ({n} dates)` | `school_calendar._notify_calendar_found` (via `ensure_calendars_for_user`) | Built for a live build's own calendar lookup, but **OFF in practice**: `ensure_calendars_for_user` calls it with `notify=None`, and that function stays quiet whenever `notify` is `None` (commit 20c1c6e). Nobody gets a note per school from the ordinary live-build path. Still wired for tests/previews/manual callers that pass `notify=` explicitly | N/A — see the nightly report below for what actually tells the founder |
 
 ## Scheduled reports (no incident, informational)
 
@@ -61,6 +61,7 @@ condition, dedup behavior.
 | Digest 2.0 scoreboard | `oneshot_qa.send_oneshot_qa_report` | Daily 12:15 UTC | Gated on `ONESHOT_QA_REPORT_ENABLED` |
 | Parked-letter review drawer | `parked_letter_review.send_report` | Twice daily, 09:30/21:30 UTC | Gated on `PARKED_LETTER_REVIEW_ENABLED` |
 | Coverage sweep report | `coverage_sweep.send_coverage_sweep` | On demand / daily tick | Gated on `COVERAGE_SWEEP_ENABLED` |
+| `School calendar search: N saved, M needs you` | `school_calendar_search.send_report` | Nightly tick, 20-min interval, one run per night (quiet-window-gated, day-claimed) | Gated on `SCHOOL_CALENDAR_WEB_SEARCH`; sends nothing on a night with nothing to say |
 | `[DailyNest] Board tidy: fixed N, M for you` | `board_tidy.run_scheduled` | Nightly 08:10 UTC (4:10am ET) | Only when it moved a card, a board was unreadable, or the list of judgement calls changed since the last email; same list two nights running is silent. Kill switch `BOARD_TIDY_ENABLED` |
 | Blog/content pipeline notices | `notifications.py` (draft ready, publish reminder, this-week's-post, post-live) | Various cron | Per-event, own flags |
 

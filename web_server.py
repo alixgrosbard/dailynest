@@ -1844,6 +1844,52 @@ def _start_scheduler():
         print("[Scheduler] Coverage sweep started (every 20 min, runs only "
               "inside the quiet band; gated on COVERAGE_SWEEP_ENABLED)")
 
+        # School calendar web search — a nightly, per-school search for a
+        # published calendar when a family's own mail never carried the
+        # year for their registered school (school_calendar_search.py,
+        # 2026-09-27). Same token/quiet-window/day-claim idiom as the
+        # coverage sweep right above it; customers are never emailed, the
+        # founder gets one combined report.
+        def _school_calendar_search_tick():
+            try:
+                import school_calendar_search as scs
+                token = scs.pending_run_now_token()
+                if not token and not scs.web_search_enabled():
+                    return
+                allowed, reason = scs._quiet_window(datetime.utcnow())
+                if not allowed:
+                    if token:
+                        print(f"[Scheduler] school calendar search waiting: {reason}")
+                    return
+                if token:
+                    if not scs.consume_run_now(token):
+                        print("[Scheduler] school calendar search: cannot "
+                              "remember the run-now token, refusing to loop")
+                        return
+                elif not scs.claim_today():
+                    return
+                summary = scs.run_nightly(
+                    Database(), execute=scs.web_search_execute_enabled())
+                scs.send_report(summary)
+                print(f"[Scheduler] school calendar search: "
+                      f"saved={summary.get('saved')} "
+                      f"ambiguous={summary.get('ambiguous')} "
+                      f"failed_check={summary.get('failed_check')}")
+            except Exception as _e:
+                print(f"[Scheduler] school calendar search failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_school_calendar_search_tick, 'school_calendar_search'),
+            trigger='interval', minutes=20,
+            next_run_time=datetime.now(pytz.utc) + timedelta(seconds=60),
+            id='school_calendar_search',
+            name='School calendar web search (finds a public calendar mail never carried)',
+            replace_existing=True,
+        )
+        print("[Scheduler] School calendar web search started (every 20 "
+              "min, runs only inside the quiet band; gated on "
+              "SCHOOL_CALENDAR_WEB_SEARCH)")
+
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
         # file (cron services have no disk). Daily at 07:30 UTC (3:30am ET —
@@ -24496,6 +24542,71 @@ def admin_school_calendar_ingest_pdf():
     return jsonify(payload)
 
 
+@app.route('/admin/school-calendar/web-search')
+def admin_school_calendar_web_search():
+    """The nightly per-school web search, readable and runnable on demand.
+
+    Usage: /admin/school-calendar/web-search?key=...
+               lists tonight's targets (and every skipped school, with
+               why) -- no model call, no network.
+           &school=NAME   restrict the list/run to one school
+           &run=1         actually search (at most &limit=N, default 3)
+           &execute=1     store what verifies (still needs &run=1)
+           &email=1       also send the founder the combined report
+           &force=1       ignore the quiet-window refusal
+    """
+    denied = _admin_key_or_404()
+    if denied:
+        return denied
+    import school_calendar as _sc
+    import school_calendar_search as scs
+
+    db = Database()
+    today = datetime.utcnow().date()
+    targets = scs.search_targets(db, today, include_skipped=True)
+    school_arg = (request.args.get('school') or '').strip()
+    if school_arg:
+        want = _sc.school_key(school_arg)
+        targets = [t for t in targets
+                  if t.get('school_key') == want or t.get('school') == school_arg]
+
+    if request.args.get('run') not in ('1', 'true', 'yes'):
+        return jsonify({
+            'status': 'dry',
+            'today': today.isoformat(),
+            'in_season': scs.in_season(today),
+            'flag_on_now': scs.web_search_enabled(),
+            'execute_flag_on_now': scs.web_search_execute_enabled(),
+            'targets': targets,
+            'note': ('add &run=1 to actually search tonight\'s (or the '
+                     'named) school now; &execute=1 stores what verifies, '
+                     '&limit=N changes how many (default 3), &email=1 also '
+                     'sends the founder report, &force=1 ignores the '
+                     'quiet-window refusal'),
+        })
+
+    force = request.args.get('force') in ('1', 'true', 'yes')
+    allowed, reason = scs._quiet_window(datetime.utcnow())
+    if not allowed and not force:
+        return jsonify({'status': 'refused', 'reason': reason}), 200
+
+    try:
+        limit = int(request.args.get('limit') or 3)
+    except (TypeError, ValueError):
+        limit = 3
+    limit = max(1, min(limit, 20))
+    execute = request.args.get('execute') in ('1', 'true', 'yes')
+    actionable = [t for t in targets if not t.get('skip_reason')]
+    summary = scs.run_nightly(
+        db, now_utc=datetime.utcnow(), execute=execute,
+        schools=actionable[:limit])
+    sent = False
+    if request.args.get('email') in ('1', 'true', 'yes'):
+        sent = bool(scs.send_report(summary))
+    summary['emailed'] = sent
+    return jsonify(summary)
+
+
 @app.route('/admin/send-reconnect')
 def admin_send_reconnect():
     """Send a 'reconnect your Gmail' email to a user.
@@ -44398,6 +44509,32 @@ _KNOWN_FLAGS = (
     #     wrong-day line, then widen to every family with a ZIP; delete
     #     the flag when it is the default. Keep the ZIP field forever.
     ('WEATHER_LINE_ENABLED', 'bool', None),
+    #   SCHOOL_CALENDAR_WEB_SEARCH (2026-09-27, default OFF,
+    #     school_calendar_search.py) — a nightly, per-school web search
+    #     for a THIN registered school (no useful near-term dates on
+    #     file): finds the school's official site, verifies it is the
+    #     right school/campus/year (identity via a family sender domain
+    #     or school_calendar's own domain recognition, state consistent
+    #     with the family's timezone, a matching campus when there is
+    #     more than one), and runs the found domain/pages through the
+    #     EXISTING school_calendar pipeline (discover_school,
+    #     page_dates_trustworthy, apply_dates) so nothing new decides
+    #     whether a date is safe to store. Customers are never emailed;
+    #     the founder gets one combined daily report. Default OFF = the
+    #     tick does nothing. SUNSET: retire both switches (make search
+    #     unconditional) once ON two clean fleet weeks with no wrongly
+    #     saved calendar found in the daily report; keep the report.
+    ('SCHOOL_CALENDAR_WEB_SEARCH', 'bool', None),
+    #   SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE — the run may actually STORE a
+    #     verified calendar (and remember a verified ZIP for weather).
+    #     Deliberately NOT chained to SCHOOL_CALENDAR_WEB_SEARCH: the
+    #     on-demand admin route honours this alone, same idiom as
+    #     COVERAGE_SWEEP_EXECUTE. Default OFF = the night's report says
+    #     what it WOULD have saved and changes nothing — no calendar row,
+    #     no location overlay, no search-memory cooldown — so the real
+    #     run still happens once this is flipped. SUNSET: dies with
+    #     SCHOOL_CALENDAR_WEB_SEARCH.
+    ('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'bool', None),
     # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
     # hard-narrows to Alix, Becky, and Jordan and skips Sunday planning. SUNSET:
     # remove after two clean pilot weeks and an explicit rollout decision.
