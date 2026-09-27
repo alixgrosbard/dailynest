@@ -2,7 +2,8 @@
 
 Founder: "adding local weather for the day/evening on people's digests so
 they know what to dress kids in", then "yes to ZIP, numbers then clothes,
-start with me". Flag WEATHER_LINE_ENABLED, default OFF, founder-only.
+start with me". Flag WEATHER_LINE_ENABLED, default OFF, available to every
+account with a safely placed location when enabled.
 
 The two things these tests exist to hold:
 
@@ -87,27 +88,23 @@ def test_flag_is_off_by_default(monkeypatch):
     assert wl.enabled_for(FOUNDER) is False
 
 
-def test_flag_on_admits_the_pilot_and_nobody_else(monkeypatch):
-    # Founder 2026-09-21: her account plus Jordan and Becky. The same
-    # three the day-highlights pilot runs on.
+def test_flag_on_admits_every_account(monkeypatch):
     monkeypatch.setenv(wl.FLAG, '1')
     monkeypatch.delenv(wl.ACCOUNTS_ENV, raising=False)
-    for allowed in (FOUNDER, FRIENDLY, 'jpkafenbaum@gmail.com'):
-        assert wl.enabled_for(allowed) is True, allowed
-    assert wl.enabled_for(STRANGER) is False
+    for account in (FOUNDER, FRIENDLY, 'jpkafenbaum@gmail.com', STRANGER):
+        assert wl.enabled_for(account) is True, account
     assert wl.enabled_for('') is False
-    assert len(wl.WEATHER_ALLOWLIST) == 3
+    assert len(wl.WEATHER_PILOT_ACCOUNTS) == 3
 
 
 def test_accounts_env_can_only_narrow(monkeypatch):
     monkeypatch.setenv(wl.FLAG, '1')
-    monkeypatch.setenv(wl.ACCOUNTS_ENV, STRANGER)
-    # Naming an address that is not on the frozenset admits nobody --
-    # the env list subtracts, it never adds.
-    assert wl.enabled_for(STRANGER) is False
+    monkeypatch.setenv(wl.ACCOUNTS_ENV, f' {STRANGER.upper()} ')
+    assert wl.enabled_for(STRANGER) is True
     assert wl.enabled_for(FOUNDER) is False
     monkeypatch.setenv(wl.ACCOUNTS_ENV, FOUNDER)
     assert wl.enabled_for(FOUNDER) is True
+    assert wl.enabled_for(STRANGER) is False
 
 
 # ---- the ZIP ------------------------------------------------------------
@@ -340,6 +337,9 @@ class _FakeDB:
     def get_user(self, user_id):
         return dict(self._user)
 
+    def get_user_children(self, user_id):
+        return []
+
 
 def _sender(email=FOUNDER, zip_code=ZIP, tz='America/New_York'):
     sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
@@ -371,10 +371,19 @@ def test_the_letter_asks_for_no_line_for_a_family_with_no_zip(monkeypatch):
     assert _sender(zip_code='')._one_brain_weather_sentence() == ''
 
 
-def test_a_stranger_gets_no_line_even_with_a_zip(monkeypatch):
+def test_any_family_with_a_typed_zip_can_get_the_weather_line(monkeypatch):
     monkeypatch.setenv(wl.FLAG, '1')
     monkeypatch.delenv(wl.ACCOUNTS_ENV, raising=False)
-    assert _sender(email=STRANGER)._one_brain_weather_sentence() == ''
+    calls = []
+    monkeypatch.setattr(wl, 'line_for',
+                        lambda zip_code, day, **kwargs:
+                        calls.append(zip_code) or 'Today: 52°. Jacket.')
+    import school_location
+    monkeypatch.setattr(school_location, 'resolve_zip',
+                        lambda user, children: (user['zip_code'], 'typed'))
+    assert _sender(email=STRANGER)._one_brain_weather_sentence() == (
+        'Today: 52°. Jacket.')
+    assert calls == [ZIP]
 
 
 def test_the_two_surfaces_share_one_fetch(monkeypatch):

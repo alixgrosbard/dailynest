@@ -43,16 +43,21 @@ def _capture_sends(monkeypatch):
 
 
 def _parsed():
+    # Relative dates: the fixed August dates went past and the first-letter
+    # rule then sent nothing at all, which read as "no recipient got it".
+    from datetime import date, timedelta
+    event_day = (date.today() + timedelta(days=10)).isoformat()
+    due_day = (date.today() + timedelta(days=5)).isoformat()
     return {
         'summary': 'Two events and one action item this week.',
         'events': [{
-            'title': 'Spring Concert', 'date': '2026-08-15', 'child': 'Jack',
+            'title': 'Spring Concert', 'date': event_day, 'child': 'Jack',
             'location': 'School Auditorium', 'all_day': False,
             'source_subject': 'Spring Concert Reminder',
         }],
         'action_items': [{
             'task': 'Sign permission slip', 'child': 'Jack',
-            'deadline': '2026-08-10', 'urgency': 'high',
+            'deadline': due_day, 'urgency': 'high',
             'source_subject': 'Field Trip Permission',
         }],
         'schedule_changes': [],

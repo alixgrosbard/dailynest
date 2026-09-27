@@ -1617,6 +1617,30 @@ def _start_scheduler():
         print("[Scheduler] board sweep started (every 20 min; "
               "acts only when the deployed commit changes)")
 
+        # BOARD TIDY (2026-09-26): once a night, check every Cursor Tasks
+        # card against GitHub and how long since anyone touched it, and
+        # every Roadmap row against its own status (board_tidy.py). Fixes
+        # what the rules prove, emails the founder the judgement calls.
+        # 08:10 UTC = 4:10am ET: inside the quiet window, clear of the
+        # 07:15-07:50 backup. Notion + GitHub HTTP only, no model call.
+        # Kill switch BOARD_TIDY_ENABLED (unset = ON).
+        def _board_tidy_tick():
+            try:
+                import board_tidy as _btd
+                _btd.run_scheduled()
+            except Exception as _e:
+                print(f"[Scheduler] board tidy failed: {_e}")
+
+        from apscheduler.triggers.cron import CronTrigger as _TidyCron
+        scheduler.scheduler.add_job(
+            func=_threaded(_board_tidy_tick, 'board_tidy'),
+            trigger=_TidyCron(hour=8, minute=10, timezone=pytz.utc),
+            id='board_tidy',
+            name='Tidy Cursor Tasks and the Roadmap',
+            replace_existing=True,
+        )
+        print("[Scheduler] board tidy started (daily 08:10 UTC)")
+
         # PARKED-LETTER REVIEW (2026-09-01): read the freeze drawer before
         # each wave, AFTER its pre-builds have parked: 09:30 UTC for the 7am
         # ET wave (built 06:00-08:30, releases 11:00), 21:30 UTC for the 7pm
@@ -23169,7 +23193,7 @@ def admin_weather_pilot():
     live = (request.args.get('live') or '').strip() == '1'
     db = Database()
     accounts = []
-    for email in sorted(weather_line.WEATHER_ALLOWLIST):
+    for email in sorted(weather_line.WEATHER_PILOT_ACCOUNTS):
         user = db.get_user_by_email(email)
         if not user:
             accounts.append({'user': email, 'status': 'no such account'})
@@ -27784,6 +27808,37 @@ def admin_production_log_audit():
         run_at=run_at,
         ceiling=ceiling)
     result['run_at'] = run_at
+    return result, (200 if result.get('ok') else 500)
+
+
+@app.route('/admin/board-tidy')
+def admin_board_tidy():
+    """Do Cursor Tasks and the Roadmap tell the truth?
+
+    The same pass the nightly job runs (board_tidy.py). Read-only by
+    default: names every card it would move and every judgement call it
+    would email. `&execute=1` writes the moves and sends the email, even
+    if tonight's run already happened.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import board_tidy as _btd
+    if request.args.get('execute') in ('1', 'true', 'yes'):
+        result = _btd.run_scheduled(force=True)
+        return result, (200 if result.get('ok') or result.get('skipped')
+                        else 500)
+    try:
+        from notion_api import NotionClient
+        client = NotionClient()
+    except Exception as e:
+        return {'ok': False, 'reason': f'Notion client unavailable: {e}'}, 500
+    result = _btd.tidy(client, write=False)
+    email = _btd.build_email(result)
+    result['email_preview'] = ({'subject': email[0], 'body': email[1]}
+                               if email else None)
     return result, (200 if result.get('ok') else 500)
 
 
@@ -44087,6 +44142,26 @@ _KNOWN_FLAGS = (
     #   whenever the build finishes. SUNSET: permanent product rule;
     #   retire the switch after two clean weeks.
     ('OVERNIGHT_HOLD_ENABLED', 'killsw', None),
+    #   LATE_LETTER_GUARD -- KILL SWITCH, unset = ON (2026-09-26). Founder:
+    #   "Every letter has a promised send time. If it has not actually
+    #   sent 15 minutes after that time, it is late, whatever the cause."
+    #   Three changes, one switch: (1) the missed-digest watchdog founder
+    #   alert fires 15 minutes late instead of the old 30; (2) a parked
+    #   (first-letter-freeze) letter is exempt from that alert only while
+    #   its own release_at is still in the future, plus 15 minutes of
+    #   releaser slack -- past that it alerts like any other missed
+    #   digest, closing the hole where commit 288e0dd9 taught the
+    #   watchdog "parked" always means "fine" (ypearse, 27 hours with no
+    #   letter and no alert, 2026-09-21/22); (3) the scheduler's catch-up
+    #   loop stops deferring to a parked letter once it is more than 60
+    #   minutes past its own release_at, and discards that stale hold
+    #   (same atomic supersede the reviewer's reject lever already uses)
+    #   so it cannot double-send behind a fresh catch-up letter. Set 0 to
+    #   restore the exact pre-2026-09-26 behavior: 30-minute grace, a
+    #   parked hold exempt with no upper bound, catch-up defers forever.
+    #   SUNSET: permanent product rule ("late means late"), not a
+    #   rollout -- retire the switch after two clean weeks.
+    ('LATE_LETTER_GUARD', 'killsw', None),
     #   FIRST_LETTERS_SEND_NOW — ON = a family's first two letters skip the
     #     overnight hold and release the moment they are built (the
     #     2026-09-02 Kristin rule). OFF (default since 2026-09-03, founder:
@@ -44627,6 +44702,12 @@ _KNOWN_FLAGS = (
     # SUNSET: permanent kill switch, so a bad sweep can be stopped from
     # the Render dashboard without a deploy.
     ('BOARD_SWEEP_ENABLED', 'killsw', None),
+    # 2026-09-26: nightly tidy of Cursor Tasks and the Roadmap
+    # (board_tidy.py) — merged PRs marked done, closed or abandoned cards
+    # parked, shipped Roadmap rows ticked, judgement calls emailed. Unset =
+    # ON. Set 0 to stop the nightly run; /admin/board-tidy still reads dry.
+    # SUNSET: permanent kill switch.
+    ('BOARD_TIDY_ENABLED', 'killsw', None),
     # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
     # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
     # run two clean weeks, or keep as the named-only rollback.

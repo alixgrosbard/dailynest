@@ -78,9 +78,26 @@ from datetime import datetime, timedelta
 import pytz
 
 ALERT_KIND = 'digest_missed_alert'
+# LEGACY value, kept only for LATE_LETTER_GUARD=0 (byte-for-byte rollback).
+# See late_letter_guard.py: the founder's 2026-09-26 rule ("late means
+# late, 15 minutes after the promised time") lowered this to
+# late_letter_guard.LATE_LETTER_MINUTES for everyone by default.
 GRACE_MINUTES = 30
 _DAY_TOKENS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
 _SENT_STATUSES = ('success', 'duplicate_blocked')
+
+
+def _grace_minutes() -> int:
+    """Minutes of lateness before an ordinary (non-parked) letter alerts.
+    Read at call time via the LATE_LETTER_GUARD kill switch (unset = ON
+    = 15 minutes; '0' = the legacy 30-minute grace, byte-identical)."""
+    try:
+        import late_letter_guard as _llg
+        if _llg.enabled():
+            return _llg.LATE_LETTER_MINUTES
+    except Exception:                             # noqa: BLE001 — fail-soft
+        pass
+    return GRACE_MINUTES
 
 
 def alerts_enabled() -> bool:
@@ -210,7 +227,7 @@ def _check_household(db, household: dict, now_utc: datetime):
         return {'_skip': 'not_a_send_day'}
 
     now_local = now_utc.astimezone(expected.tzinfo)
-    if now_local <= expected + timedelta(minutes=GRACE_MINUTES):
+    if now_local <= expected + timedelta(minutes=_grace_minutes()):
         return {'_skip': 'before_grace'}
 
     # The household did not exist yet at today's expected send time (the
@@ -269,15 +286,33 @@ def _check_household(db, household: dict, now_utc: datetime):
     # digest_jobs to say so and the checks below would read "no success
     # job today" and false-alarm on a family whose letter is sitting
     # there exactly as designed, waiting for their slot (norafmurphy@,
-    # karyn.marciniak@, 2026-09-01, hold 271/272). Fail-open: any error
-    # here falls through to the normal alert logic.
+    # karyn.marciniak@, 2026-09-01, hold 271/272).
+    #
+    # "PARKED" IS FINE ONLY WHILE ITS RELEASE TIME IS STILL COMING
+    # (LATE_LETTER_GUARD, 2026-09-26). Commit 288e0dd9 (2026-09-01) made
+    # this skip unconditional the moment a freeze hold existed and had
+    # not yet started releasing, with no upper bound on how long a STUCK
+    # hold could keep exempting the household — that is how ypearse went
+    # 27 hours with no letter and no alert (2026-09-21/22). With the
+    # guard on, a hold stops being "fine" once it is more than
+    # LATE_PARK_GRACE_MINUTES past its own release_at and still unsent;
+    # past that it falls through to the normal alert logic below, same
+    # as any other missed digest. Flag off restores the exact old rule
+    # (freeze_due alone, no upper bound). Fail-open: any error here falls
+    # through to the normal alert logic.
     try:
         import first_letter_freeze as _flf_mdw
+        import late_letter_guard as _llg_mdw
         _open_hold = db.get_open_hold_for_user(primary_uid)
-        if (_open_hold and _flf_mdw.is_freeze_hold(_open_hold.get('reasons'))
-                and not _flf_mdw.freeze_due(_open_hold.get('reasons'),
-                                            now=now_utc)):
-            return {'_skip': 'letter_parked_for_later_slot'}
+        if _open_hold and _flf_mdw.is_freeze_hold(_open_hold.get('reasons')):
+            _reason = _open_hold.get('reasons')
+            if _llg_mdw.enabled():
+                _still_fine = not _flf_mdw.freeze_overdue_by(
+                    _reason, _llg_mdw.LATE_PARK_GRACE_MINUTES, now=now_utc)
+            else:
+                _still_fine = not _flf_mdw.freeze_due(_reason, now=now_utc)
+            if _still_fine:
+                return {'_skip': 'letter_parked_for_later_slot'}
     except Exception:                             # noqa: BLE001 — fail-open
         pass
 
@@ -416,7 +451,7 @@ def _send_alert(db, missed: list, send_alert_fn=None):
                f"{'s' if n != 1 else ''} missed today's briefing")
     lines = [
         "The digest watchdog found households whose scheduled digest is more "
-        f"than {GRACE_MINUTES} minutes late with no successful send recorded "
+        f"than {_grace_minutes()} minutes late with no successful send recorded "
         "today (their local day).",
         "",
     ]
