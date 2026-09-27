@@ -77,6 +77,10 @@ class TestCancellationReplacesTheEvent:
         assert not rh.canceled_twin(
             {'title': 'Homecoming', 'date': '2026-09-26'},
             {'title': 'Homecoming rescheduled', 'date': '2026-09-26'})
+        assert not rh.canceled_twin(
+            {'title': 'Veterans Day - holiday', 'date': '2026-11-11'},
+            {'title': 'Placerita Junior High: Veterans Day holiday postponed',
+             'date': '2026-11-11'})
 
     def test_the_finalizer_keeps_only_the_cancellation(self):
         import oneshot_digest as od
@@ -132,6 +136,16 @@ class TestSchoolHolidayOnce:
     def test_a_stored_row_is_never_the_copy(self):
         two_stored = [copy.deepcopy(STORED), dict(copy.deepcopy(STORED), id='x2')]
         kept, dropped = rh.drop_calendar_copies(two_stored, KIDS)
+        assert len(kept) == 2 and not dropped
+
+    def test_another_schools_holiday_stays(self):
+        """Same holiday title, same day, different school. The other
+        school's day is not a copy of this one."""
+        other = dict(copy.deepcopy(CALENDAR_COPY),
+                     location='Riverside Elementary',
+                     _school_calendar_key='riverside')
+        kept, dropped = rh.drop_calendar_copies(
+            [copy.deepcopy(STORED), other], KIDS)
         assert len(kept) == 2 and not dropped
 
 
