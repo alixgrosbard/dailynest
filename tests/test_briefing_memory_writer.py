@@ -988,6 +988,7 @@ def test_private_memory_schema_embeds_memory_contract_in_root_json_shape():
 
     assert '"memory_decisions"' in shape
     assert '"new_context_proposals"' in shape
+    assert '"context_display_requests"' in shape
 
 
 def test_private_memory_prompt_accounts_for_every_current_source_without_flags():

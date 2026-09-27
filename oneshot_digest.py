@@ -2506,7 +2506,12 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
   "new_context_proposals": [{"response_ref": str, "reason": str,
     "fields": {"context_type|title|name|description|instructions|policy|contact|audience|school|program|child": str},
     "source_email_id": str, "source_mailbox_user_id": str,
-    "source_timestamp": str, "evidence_quote": str, "field_quotes": {}}]'''
+    "source_timestamp": str, "evidence_quote": str, "field_quotes": {}}],
+  "context_display_requests": [{"section": "Today|Tomorrow|Later",
+    "memory_ref": "stored context ref", "revision": int,
+    "title": str, "fields": {"description|instructions|policy|contact": str}},
+    {"section": "Today|Tomorrow|Later", "response_ref": "new context ref",
+    "title": str, "fields": {"description|instructions|policy|contact": str}}]'''
     from briefing_upgrades import enabled_for_email as _briefing_upgrades_for
     briefing_upgrades = _briefing_upgrades_for(email)
     from digest_controls_config import enabled as _digest_controls_v2
