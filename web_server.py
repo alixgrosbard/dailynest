@@ -28078,6 +28078,8 @@ def admin_qa_findings():
 
     fp = (request.args.get('repaired') or '').strip()
     if fp:
+        if fp.startswith('business:'):
+            return {'error': 'Business Report repairs require later delivered HTML and source proof'}, 400
         note = (request.args.get('note') or '').strip()
         ok = db.record_finding_repaired(fp, note=note or None)
         if not ok:
@@ -28085,6 +28087,18 @@ def admin_qa_findings():
         from digest_qa import build_repair_queue
         return {'repaired': fp, 'note': note,
                 'open_count': len(build_repair_queue(db))}, 200
+
+    class_key = (request.args.get('class_key') or '').strip()
+    if class_key:
+        try:
+            from business_report_repairs import class_findings
+            findings = class_findings(db, class_key)
+        except ValueError as exc:
+            return {'error': str(exc)}, 404
+        except Exception:
+            return {'error': 'repair evidence unavailable'}, 503
+        return {'class_key': class_key, 'count': len(findings),
+                'findings': findings}, 200
 
     date = (request.args.get('date') or '').strip()
     if date:
@@ -28106,6 +28120,56 @@ def admin_qa_findings():
         return {'error': f'{type(e).__name__}: {e}'}, 500
     return {'lookback_days': days, 'open_count': len(queue),
             'queue': queue}, 200
+
+
+@app.route('/admin/qa/repair', methods=['POST'])
+def admin_qa_repair():
+    """Manage a source-proven repair after a builder has diagnosed its cause."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get('action') or '').strip()
+    class_key = str(payload.get('class_key') or '').strip()
+    if not class_key:
+        return {'error': 'class_key is required'}, 400
+    import business_report_repairs as repairs
+    db = Database()
+    try:
+        if action == 'combine':
+            result = repairs.combine_classes(
+                db, str(payload.get('source_key') or ''), class_key)
+        elif action == 'propose':
+            result = repairs.propose_fix(
+                db, class_key, payload.get('cause'), payload.get('change'))
+        elif action == 'approve':
+            result = repairs.approve_fix(db, class_key, payload.get('approval_ref'))
+        elif action == 'correction_review':
+            result = repairs.record_correction_review(
+                db, class_key, payload.get('needed'), payload.get('reason'),
+                payload.get('draft'))
+        elif action == 'request_correction_approval':
+            result = repairs.request_correction_approval(db, class_key)
+        elif action == 'approve_correction_draft':
+            result = repairs.approve_correction_draft(
+                db, class_key, payload.get('approval_ref'))
+        elif action == 'advance':
+            result = repairs.advance_repair(
+                db, class_key, payload.get('stage'), payload.get('evidence'))
+        elif action == 'verify':
+            result = repairs.verify_repair(
+                db, class_key, payload.get('receipt_id'), payload.get('source_id'),
+                payload.get('delivered_quote'), payload.get('source_quote'),
+                payload.get('common_fact'), payload.get('proof_note'))
+        else:
+            return {'error': 'unknown repair action'}, 400
+    except ValueError as exc:
+        return {'error': str(exc)}, 400
+    except Exception as exc:
+        print(f'[admin/qa/repair] {action} failed: {type(exc).__name__}: {exc}')
+        return {'error': 'repair action unavailable'}, 503
+    return result, 200
 
 
 @app.route('/admin/qa/morning-report')

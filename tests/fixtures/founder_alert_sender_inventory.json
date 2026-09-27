@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-09-18",
+  "reviewed_on": "2026-09-26",
   "scope": "Git-tracked Python outside tests/ and eval/; includes root modules and scripts. Named direct helpers, import aliases, simple named-helper assignments and attribute calls only. Function/class qualname + canonical helper + count, no line-number snapshots.",
   "review_note": "Classified from current source recipient intent. This guard detects changed call sites, not working delivery, safe runtime policy, or completion of the alert audit. Parent review required before merge.",
   "limitations": [
@@ -66,6 +66,22 @@
       "count": 1,
       "classification": "founder",
       "policy": "One previous-day business report for the founder. Shared scheduled/manual sender freezes destination, sender, body and idempotency key; durable CAS claims; bounded same-morning scheduled retries; explicit manual same-day send; never resends customer mail. Provider acceptance is not delivered-email proof."
+    },
+    {
+      "module": "business_report_repairs.py",
+      "qualname": "propose_fix",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Send Alix the exact proposed Digest repair and affected scope. A provider receipt only records submission; the repair cannot start until her separate, recorded OK. A scope change requires a fresh proposal. Never sends customer mail."
+    },
+    {
+      "module": "business_report_repairs.py",
+      "qualname": "request_correction_approval",
+      "callee": "send_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "Send Alix an unsent parent correction draft for separate approval. A newly affected family requires fresh review. This path never sends the draft to a customer."
     },
     {
       "module": "calendar_connect.py",
