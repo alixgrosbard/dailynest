@@ -1,0 +1,38 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__Notion",
+      "mcp__notion",
+      "mcp__Notion__*",
+      "mcp__notion__*",
+      "mcp__Resend",
+      "mcp__resend",
+      "mcp__Resend__*",
+      "mcp__resend__*",
+      "mcp__Render__list_logs",
+      "mcp__Render__list_deploys",
+      "mcp__Render__get_deploy",
+      "mcp__Render__get_service",
+      "mcp__Render__list_services",
+      "mcp__Render__list_workspaces",
+      "mcp__render__list_logs",
+      "mcp__render__list_deploys",
+      "mcp__render__get_deploy",
+      "mcp__render__get_service",
+      "mcp__render__list_services",
+      "mcp__render__list_workspaces"
+    ]
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat \"$CLAUDE_PROJECT_DIR/.claude/hooks/every-turn.md\""
+          }
+        ]
+      }
+    ]
+  }
+}

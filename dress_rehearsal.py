@@ -32,6 +32,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 # A rehearsal is a full model call per family, so each batch is capped
@@ -643,7 +644,7 @@ def run_dress_rehearsal(db, emails=None, days=REHEARSAL_WINDOW_DAYS,
 
 
 def send_dress_rehearsal(db, emails=None, days=REHEARSAL_WINDOW_DAYS,
-                         now=None, repair=None):
+                         now=None, repair=None, sender=None):
     """Rehearse, then email the founder the report card. Fail-open."""
     result = run_dress_rehearsal(db, emails=emails, days=days, now=now,
                                  repair=repair)
@@ -657,10 +658,35 @@ def send_dress_rehearsal(db, emails=None, days=REHEARSAL_WINDOW_DAYS,
     text = founder_notify.with_why(
         result['text'], founder_notify.dress_rehearsal_why(result))
     try:
-        from email_service import send_email
         html = _render_html(text)
-        send_email(to, result['subject'], html, text_body=text)
-        result['sent_to'] = to
+        issue_parts = []
+        for card in result.get('cards') or []:
+            if not card.get('ok') or card.get('check_outage'):
+                issue_parts.append('{}:{}'.format(
+                    card.get('email') or '?',
+                    '|'.join(sorted(
+                        str(f.get('check') or f.get('detail') or '')
+                        for f in card.get('findings') or []
+                        if f.get('severity') == 'fail'))
+                    or str(card.get('error') or card.get('check_outage') or 'failed')))
+        issue_fingerprint = hashlib.sha256(
+            '|'.join(sorted(issue_parts)).encode('utf-8')).hexdigest()[:16]
+        from founder_ops import send_founder_alert
+        outcome = send_founder_alert(
+            result['subject'], text, recipient=to, db=db, html_body=html,
+            kind='dress_rehearsal',
+            incident_key='dress-rehearsal:' + str(
+                (now or datetime.now(timezone.utc)).date()) + ':' +
+                issue_fingerprint,
+            sender=sender, now=now)
+        if isinstance(outcome, dict):
+            result.update(outcome)
+        if isinstance(outcome, dict) and outcome.get('status') == 'submitted':
+            result['sent_to'] = to
+        elif isinstance(outcome, dict) and outcome.get('status') == 'queued':
+            result['queued_to'] = to
+        elif isinstance(outcome, dict):
+            result['send_error'] = outcome.get('error') or outcome.get('status')
         result['text'] = text
     except Exception as e:
         result['send_error'] = str(e)[:200]

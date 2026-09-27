@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import oneshot_digest
+import oneshot_source_binding
 import digest_autofix
 import digest_safety_gate
 import main
@@ -88,19 +89,33 @@ def _prompt(email):
         '2026-08-29')
 
 
-def test_one_brain_flag_is_default_off_and_founder_only(monkeypatch):
-    """Catches an unset or broad rollout exposing an unproved send path."""
+def test_one_brain_flag_is_default_off_and_fleet_wide_when_on(monkeypatch):
+    """Flag off = nobody. Flag on = every 2.0 family (widened 2026-09-03
+    after the Sept 2 letters were graded off delivered mail). The env
+    list is the narrowing rollback: name the founder alone and this is
+    the founder-only ship again."""
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
     assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is False
+    assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is False
 
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is True
+    assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is True
+    assert oneshot_digest.one_brain_two_layer_enabled_for('') is False
+    assert oneshot_digest.one_brain_two_layer_enabled_for(None) is False
+
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', FOUNDER)
     assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is True
     assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is False
 
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', OUTSIDER)
     assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is False
-    assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is False
+    assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is True
+
+
+
+
 
 
 def test_flag_off_keeps_the_existing_writer_contract(monkeypatch):
@@ -197,12 +212,16 @@ def test_one_brain_prompt_cannot_be_replaced_by_legacy_slim_variant(
     assert 'caregiver schedules and trials' in prompt
 
 
-def test_flag_does_not_change_prompt_for_non_allowlisted_account(monkeypatch):
-    """Catches the feature flag leaking beyond the founder boundary."""
+def test_env_list_narrows_the_prompt_back_to_the_founder(monkeypatch):
+    """The rollback: naming the founder alone leaves every other family
+    on the pre-widening prompt, byte for byte."""
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
     expected = _prompt(OUTSIDER)
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', FOUNDER)
     assert _prompt(OUTSIDER) == expected
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    assert '"layer"' in _prompt(OUTSIDER)
 
 
 def test_policy_gate_shadow_never_uses_customer_architecture(monkeypatch):
@@ -287,6 +306,98 @@ def test_one_brain_normalization_preserves_writer_layers():
     assert [e['_editorial_layer'] for e in parsed['events']] == [
         'must_know', 'worth_knowing']
     assert parsed['action_items'][0]['_editorial_layer'] == 'must_know'
+
+
+def test_one_brain_writer_must_account_for_each_published_source_fact():
+    direct = {
+        'gmail_id': 'direct-source:field-day',
+        'sender': 'School published calendar',
+        'subject': 'School published calendar',
+        'date': '2026-09-01',
+        'body': 'PUBLISHED SOURCE FACT\nTitle: Field Day\nDate: 2026-09-25',
+        '_ledger_direct_source': {
+            'title': 'Field Day', 'date': '2026-09-25',
+            'source_kind': 'school_calendar',
+        },
+    }
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat Parent', 'email': FOUNDER}, CHILDREN,
+        [direct], '2026-09-01', one_brain_override=True)
+
+    assert '"ignored_source_email_nums": [int]' in prompt
+    assert 'Every PUBLISHED SOURCE FACT' in prompt
+    assert re.search(
+        r'Field\s+days, picture days and retakes', prompt)
+
+
+def test_ledger_writer_must_account_for_each_primary_email():
+    evidence = [{
+        'gmail_id': 'homecoming',
+        'sender': 'School',
+        'subject': 'Homecoming',
+        'date': '2026-09-01',
+        'body': 'Homecoming is September 26.',
+        '_ledger_requires_decision': True,
+    }]
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat Parent', 'email': FOUNDER}, CHILDREN,
+        evidence, '2026-09-01', one_brain_override=True)
+
+    assert '"ignored_email_nums": [int]' in prompt
+    assert 'Every EMAIL above must receive your explicit decision' in prompt
+
+
+def test_one_brain_normalization_preserves_explicit_source_decisions():
+    parsed = oneshot_digest._normalize_parsed({
+        'summary': 'One source item matters.',
+        'events': [], 'action_items': [],
+        'ignored_source_email_nums': [2, '3', 0, 'bad'],
+    }, CHILDREN, one_brain=True)
+
+    assert parsed['_ignored_source_email_nums'] == [2, 3]
+
+
+def test_chunked_one_brain_keeps_source_decisions_by_stable_id(monkeypatch):
+    source_one = {
+        'gmail_id': 'direct-source:one',
+        'sender': 'Published school calendar',
+        'subject': 'Published school calendar',
+        'body': 'PUBLISHED SOURCE FACT\nTitle: Adult district meeting',
+        '_ledger_direct_source': {
+            'title': 'Adult district meeting', 'date': '2026-09-10',
+        },
+    }
+    source_two = {
+        'gmail_id': 'direct-source:two',
+        'sender': 'Published school calendar',
+        'subject': 'Published school calendar',
+        'body': 'PUBLISHED SOURCE FACT\nTitle: Prospective family tour',
+        '_ledger_direct_source': {
+            'title': 'Prospective family tour', 'date': '2026-09-11',
+        },
+    }
+    seen = []
+
+    def fake_chunk(_user, _children, chunk, *_args, **_kwargs):
+        seen.append(chunk[0]['gmail_id'])
+        return {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+            '_ignored_source_ids': [chunk[0]['gmail_id']],
+        }
+
+    monkeypatch.setattr(oneshot_digest, '_brief_chunk', fake_chunk)
+
+    parsed = oneshot_digest._brief_gathered(
+        {'display_name': 'Pat Parent', 'email': FOUNDER}, CHILDREN,
+        [source_one, source_two], '2026-09-01', MagicMock(), 'model', 'u1',
+        one_brain=True, chunk_size=1, require_all=True)
+
+    assert seen == ['direct-source:one', 'direct-source:two']
+    assert parsed['_ignored_source_ids'] == [
+        'direct-source:one', 'direct-source:two']
 
 
 def test_one_brain_invalid_or_missing_layer_keeps_row_as_worth_knowing():
@@ -461,11 +572,13 @@ def test_one_brain_finalizer_merges_provable_same_source_twins():
     out = oneshot_digest.finalize_one_brain_letter(
         parsed, CHILDREN, '2026-08-29')
 
-    assert len(out['action_items']) == 2
+    # Founder 2026-09-02 (her own letter had twins of nearly everything):
+    # the same words, day and kid are ONE fact however many emails said it,
+    # so the copy from the second email folds too.
+    assert len(out['action_items']) == 1
     merged = out['action_items'][0]
     assert merged['description'] == richer['description']
     assert merged['_editorial_layer'] == 'must_know'
-    assert out['action_items'][1]['gmail_id'] == 'outdoor-ed-2'
 
 
 def test_a_recurring_subject_alone_does_not_merge_two_rows():
@@ -553,7 +666,10 @@ def test_a_named_kid_never_folds_into_a_generic_row():
 
 
 def test_one_brain_does_not_merge_placeholder_source_ids():
-    """EMAIL 1 is a writer placeholder, never proof of one source message."""
+    """EMAIL 1 is a writer placeholder, never proof of one source message.
+    The rows still fold, because the same words on the same day for the
+    same kid are one fact (founder 2026-09-02); the fold keeps the fuller
+    description."""
     first = {
         'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
         'time': '', 'child': 'Jack', 'location': '',
@@ -567,7 +683,8 @@ def test_one_brain_does_not_merge_placeholder_source_ids():
         'events': [], 'action_items': [first, second],
     }, CHILDREN, '2026-08-29')
 
-    assert len(out['action_items']) == 2
+    assert len(out['action_items']) == 1
+    assert out['action_items'][0]['description'] == second['description']
 
 
 def _patch_augmenters(monkeypatch, calls, delay=0.0):
@@ -696,13 +813,13 @@ def test_one_brain_never_collapses_two_distinct_facts(a, b):
 
 
 @pytest.mark.parametrize('field,value', [
-    ('gmail_id', 'ed-2'),
     ('child', 'Lucie'),
     ('deadline', '2026-09-08'),
 ])
 def test_one_brain_twin_merge_needs_one_provable_source(field, value):
-    """Near-identical wording is not enough on its own: a different
-    source email, kid or date is a different fact."""
+    """A different kid or date is a different fact. (A different source
+    email alone is not: founder 2026-09-02, same words + day + kid is one
+    row however many emails said it.)"""
     base = {
         'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
         'time': '', 'child': 'Jack', 'location': '', 'description': '',
@@ -742,6 +859,12 @@ def _writer_response(payload):
     return response
 
 
+def _source_group(email, events=None, actions=None):
+    ref = oneshot_source_binding.build_registry([email], FOUNDER).entries[0].source_ref
+    return {'source_ref': ref, 'events': events or [],
+            'action_items': actions or []}
+
+
 def test_flag_on_run_skips_every_acting_downstream_interpreter(monkeypatch):
     """Catches recovery, checker, cap, or attribution code editing the letter."""
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
@@ -772,20 +895,28 @@ def test_flag_on_run_skips_every_acting_downstream_interpreter(monkeypatch):
         'task': 'Stored component tries to re-inject this'}]
     db.get_week_ahead_events.return_value = [{
         'title': 'Stored component tries to re-inject this'}]
+    source_email = dict(
+        EMAILS[0], gmail_id='week-source',
+        body=('School picture day is September 1. '
+              'Pay ballet tuition by September 3.'))
     payload = {
         'summary': 'The writer owns this letter.',
-        'events': [{
+        'events': [], 'action_items': [], 'source_groups': [_source_group(
+            source_email, events=[{
             'title': 'School picture day', 'date': '2026-09-01',
             'child': 'Jack', 'layer': 'must_know',
-        }],
-        'action_items': [{
+            'source_evidence': {'identity': 'School picture day',
+                                'date': 'September 1'},
+        }], actions=[{
             'task': 'Pay ballet tuition', 'deadline': '2026-09-03',
             'child': 'Lucie', 'layer': 'worth_knowing',
-        }],
+            'source_evidence': {'identity': 'Pay ballet tuition',
+                                'date': 'September 3'},
+        }])],
     }
 
     out = oneshot_digest.run_oneshot_digest(
-        db, 'u1', client=_writer_client(payload), emails=EMAILS,
+        db, 'u1', client=_writer_client(payload), emails=[source_email],
         persist=False, as_of='2026-08-29', check=True,
         first_double_check=True)
 
@@ -809,14 +940,15 @@ def test_one_brain_writer_excludes_machine_roundups_but_keeps_direct_mail(
     db.get_week_ahead_events.return_value = []
     client = _writer_client({
         'summary': 'Homecoming is on the calendar.',
-        'events': [{
+        'events': [], 'action_items': [],
+        'source_groups': [_source_group(HOMECOMING_EMAIL, events=[{
             'title': 'ECFS Homecoming', 'date': '2026-09-26',
             'time': '11:30 AM', 'child': 'Family',
             'description': 'Fieldston campus. RSVP by September 22.',
-            'layer': 'must_know', 'source_email_num': 1,
-            'source_subject': HOMECOMING_EMAIL['subject'],
-        }],
-        'action_items': [],
+            'layer': 'must_know',
+            'source_evidence': {'identity': 'Homecoming is Saturday',
+                                'date': 'September 26', 'time': '11:30 AM'},
+        }])],
     })
 
     out = oneshot_digest.run_oneshot_digest(
@@ -854,17 +986,20 @@ def test_one_brain_daily_writer_chunks_a_busy_inbox_without_losing_late_mail(
     homecoming = dict(HOMECOMING_EMAIL)
     client = MagicMock()
     client.messages.create.side_effect = [
-        _writer_response({'summary': '', 'events': [], 'action_items': []}),
+        _writer_response({'summary': '', 'events': [], 'action_items': [],
+                          'source_groups': []}),
         _writer_response({
             'summary': 'Homecoming is coming up.',
-            'events': [{
+            'events': [], 'action_items': [],
+            'source_groups': [_source_group(homecoming, events=[{
                 'title': 'ECFS Homecoming', 'date': '2026-09-26',
                 'time': '11:30 AM', 'child': 'Family',
                 'description': 'Fieldston campus.',
-                'layer': 'worth_knowing', 'source_email_num': 1,
-                'source_subject': homecoming['subject'],
-            }],
-            'action_items': [],
+                'layer': 'worth_knowing',
+                'source_evidence': {'identity': 'Homecoming is Saturday',
+                                    'date': 'September 26',
+                                    'time': '11:30 AM'},
+            }])],
         }),
     ]
 
@@ -933,6 +1068,7 @@ def test_one_brain_restores_provenance_from_exact_stored_row(monkeypatch):
     db.get_user_children.return_value = CHILDREN
     db.get_open_action_items.return_value = []
     db.get_week_ahead_events.return_value = [{
+        'event_id': 'stored-event-1',
         'title': 'ECFS Homecoming', 'start_time': '2026-09-26',
         'child_name': 'Family', 'source_email_id': 'stored-homecoming',
         'source_subject': HOMECOMING_EMAIL['subject'],
@@ -942,10 +1078,11 @@ def test_one_brain_restores_provenance_from_exact_stored_row(monkeypatch):
     client = _writer_client({
         'summary': 'Homecoming is coming up.',
         'events': [{
-            'title': 'ECFS Homecoming', 'date': '2026-09-26',
-            'child': 'Family', 'layer': 'worth_knowing',
-            'source_email_num': 1,
-            'source_subject': HOMECOMING_EMAIL['subject'],
+                'title': 'ECFS Homecoming', 'date': '2026-09-26',
+                'child': 'Family', 'layer': 'worth_knowing',
+                'source_kind': 'memory', 'item_id': 'stored-event-1',
+                'source_email_id': 'stored-homecoming',
+                'source_subject': HOMECOMING_EMAIL['subject'],
         }],
         'action_items': [],
     })
@@ -998,13 +1135,14 @@ def test_roundups_cannot_spend_the_writer_email_cap(monkeypatch):
     db.get_week_ahead_events.return_value = []
     client = _writer_client({
         'summary': 'Homecoming is on the calendar.',
-        'events': [{
+        'events': [], 'action_items': [],
+        'source_groups': [_source_group(HOMECOMING_EMAIL, events=[{
             'title': 'ECFS Homecoming', 'date': '2026-09-26',
             'time': '11:30 AM', 'child': 'Family',
-            'layer': 'must_know', 'source_email_num': 1,
-            'source_subject': HOMECOMING_EMAIL['subject'],
-        }],
-        'action_items': [],
+            'layer': 'must_know',
+            'source_evidence': {'identity': 'Homecoming is Saturday',
+                                'date': 'September 26', 'time': '11:30 AM'},
+        }])],
     })
     roundups = [dict(ROUNDUP_EMAIL, gmail_id=f'roundup-{i}')
                 for i in range(oneshot_digest.MAX_EMAILS)]
@@ -1037,7 +1175,7 @@ def test_one_brain_fetch_pages_until_the_primary_evidence_cap(monkeypatch):
         'cc-summary': ROUNDUP_EMAIL,
         'homecoming-direct': HOMECOMING_EMAIL,
     }
-    gmail._get_email_details.side_effect = lambda mid: by_id[mid]
+    gmail._get_email_details.side_effect = lambda mid, **_kwargs: by_id[mid]
     monkeypatch.setattr(auth, 'get_user_credentials', lambda _user_id: object())
     monkeypatch.setattr(gmail_client, 'GmailClient', lambda credentials: gmail)
 
@@ -1060,24 +1198,34 @@ def test_one_brain_writer_receives_cross_day_store_memory(monkeypatch):
     db.get_user_children.return_value = CHILDREN
     db.get_dismissed_titles.return_value = []
     db.get_open_action_items.return_value = [{
+        'item_id': 'stored-action-1',
         'task': 'Return the camp medical form',
         'deadline': '2026-09-08', 'child_name': 'Jack',
+        'source_email_id': 'sms-action-source',
+        'source_subject': 'Text message',
     }]
     db.get_week_ahead_events.return_value = [{
+        'event_id': 'stored-event-1',
         'title': 'Soccer season begins',
         'start_time': '2026-09-12 09:00', 'child_name': 'Jack',
+        'source_email_id': 'direct-source:event-1',
+        'source_subject': 'Calendar',
     }]
     db.get_digest_history.return_value = []
     client = _writer_client({
         'summary': 'The writer saw the stored facts.',
         'events': [{
-            'title': 'Soccer season begins', 'date': '2026-09-12',
-            'time': '9:00 AM', 'child': 'Jack', 'layer': 'worth_knowing',
-        }],
+                'title': 'Soccer season begins', 'date': '2026-09-12',
+                'time': '9:00 AM', 'child': 'Jack', 'layer': 'worth_knowing',
+                'source_kind': 'memory', 'item_id': 'stored-event-1',
+                'source_email_id': 'direct-source:event-1',
+            }],
         'action_items': [{
-            'task': 'Return the camp medical form',
-            'deadline': '2026-09-08', 'child': 'Jack',
-            'layer': 'must_know',
+                'task': 'Return the camp medical form',
+                'deadline': '2026-09-08', 'child': 'Jack',
+                'layer': 'must_know',
+                'source_kind': 'memory', 'item_id': 'stored-action-1',
+                'source_email_id': 'sms-action-source',
         }],
     })
 
@@ -1306,6 +1454,384 @@ def _one_brain_sender():
     return sender
 
 
+@pytest.mark.parametrize(('prior_dates', 'boundary_date', 'included', 'excluded'), [
+    (['2026-09-19'] * 9,
+     '2026-10-18', 'day 30 boundary', 'day 31 outside'),
+    (['2026-09-19'] * 9,
+     '2026-11-17', 'day 60 boundary', 'day 61 outside'),
+    (['2026-09-19'] * 8 + ['2026-11-17'],
+     '2026-12-17', 'day 90 boundary', 'day 91 outside'),
+])
+@pytest.mark.parametrize('kind', ['event', 'action'])
+def test_one_brain_horizon_expands_only_while_fewer_than_ten_rows_are_visible(
+        prior_dates, boundary_date, included, excluded, kind):
+    """Catches threshold or inclusive-boundary drift in the 30/60/90 rule."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    title_key = 'title' if kind == 'event' else 'task'
+    date_key = 'date' if kind == 'event' else 'deadline'
+    rows = [
+        {title_key: f'prior {index}', date_key: date}
+        for index, date in enumerate(prior_dates)
+    ]
+    rows.extend([
+        {title_key: included, date_key: boundary_date},
+        {title_key: excluded, date_key: {
+            '2026-10-18': '2026-10-19',
+            '2026-11-17': '2026-11-18',
+            '2026-12-17': '2026-12-18',
+        }[boundary_date]},
+    ])
+
+    sections = sender._one_brain_chronological_sections({
+        '_one_brain_two_layer': True,
+        'events': rows if kind == 'event' else [],
+        'action_items': rows if kind == 'action' else [],
+    })
+    titles = [
+        item[title_key] for _heading, section_rows in sections
+        for row_kind, item in section_rows if row_kind == kind
+    ]
+
+    assert included in titles
+    assert excluded not in titles
+
+
+def test_one_brain_horizon_hidden_and_done_rows_do_not_prevent_expansion():
+    """Catches non-rendered rows incorrectly satisfying the ten-row threshold."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-19'}
+              for index in range(8)],
+            {'title': 'hidden near', 'date': '2026-09-19',
+             'hidden_at': '2026-09-18'},
+            {'title': 'done near', 'date': '2026-09-19', 'done': True},
+            {'title': 'sixty day event', 'date': '2026-11-17'},
+            {'title': 'next summer', 'date': '2027-06-28'},
+        ],
+        'action_items': [],
+    }
+
+    sections = sender._one_brain_chronological_sections(parsed)
+    rendered = [
+        str(item.get('title') or item.get('task'))
+        for _heading, rows in sections for _kind, item in rows
+    ]
+
+    assert 'sixty day event' in rendered
+    assert 'hidden near' not in rendered
+    assert 'done near' not in rendered
+    assert 'next summer' not in rendered
+
+
+def test_one_brain_horizon_keeps_undated_invalid_and_overdue_rows():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    sections = sender._one_brain_chronological_sections({
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'invalid date event', 'date': 'not-a-date'}],
+        'action_items': [
+            {'task': 'overdue task', 'deadline': '2026-09-01'},
+            {'task': 'undated task', 'deadline': None},
+        ],
+    })
+    rendered = [str(item.get('title') or item.get('task'))
+                for _heading, rows in sections for _kind, item in rows]
+
+    assert rendered == ['overdue task', 'invalid date event', 'undated task']
+
+
+def test_one_brain_horizon_is_shared_by_html_text_subject_and_manifest():
+    """Catches a deferred row leaking through a companion surface or count."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-19',
+               '_ledger_id': f'n{index}'} for index in range(10)],
+            {'title': 'deferred essential event', 'date': '2027-06-28',
+             '_editorial_layer': 'must_know', '_ledger_id': 'far-event'},
+        ],
+        'action_items': [{
+            'task': 'near deadline for deferred event',
+            'deadline': '2026-09-20', '_ledger_id': 'near-action',
+        }],
+    }
+    original = copy.deepcopy(parsed)
+
+    html = sender._generate_html_v2(parsed, 12)
+    text = sender._generate_text(parsed, 12)
+    subject = sender._generate_subject(parsed)
+
+    assert 'near deadline for deferred event' in html
+    assert 'near deadline for deferred event' in text
+    assert 'deferred essential event' not in html
+    assert 'deferred essential event' not in text
+    assert 'deferred essential event' not in subject
+    assert sender._v2_rendered_op_row_count == 11
+    assert sender._render_horizon_days == 30
+    assert [item.get('_ledger_id') for _kind, item
+            in sender._v2_rendered_op_items][-1] == 'near-action'
+    assert parsed == original
+
+
+def test_one_brain_horizon_recomputes_when_the_same_sender_advances_in_time():
+    """Catches a cached render projection permanently hiding future rows."""
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-19'}
+              for index in range(10)],
+            {'title': 'winter concert', 'date': '2026-12-17'},
+        ],
+        'action_items': [],
+    }
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    first = sender._generate_html_v2(parsed, 11)
+    sender._v2_local_now_cache = datetime(2026, 11, 18, 7, 0)
+    later = sender._generate_html_v2(parsed, 11)
+
+    assert 'winter concert' not in first
+    assert 'winter concert' in later
+
+
+def test_parked_one_brain_uses_delivery_day_for_day_ninety_boundary():
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u1'
+    sender.db.get_user.return_value = {
+        'timezone': 'America/New_York', 'digest_time': '07:00'}
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 20, 0)
+    sender._freeze_park = {
+        'slot_at': '2026-09-19T11:00:00+00:00',
+        'release_at': '2026-09-19T11:01:00+00:00',
+    }
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'Day ninety event', 'date': '2026-12-18'}],
+        'action_items': [],
+    }
+
+    rendered = sender.generate_and_send('parent@example.com', parsed, 1,
+                                        dry_run=True)
+
+    assert 'Day ninety event' in rendered['html']
+    assert sender._render_horizon_days == 90
+    assert sender._v2_local_now_cache.date().isoformat() == '2026-09-19'
+
+
+def test_overnight_park_uses_morning_delivery_day_for_day_ninety_boundary():
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u1'
+    sender.db.get_user.return_value = {
+        'timezone': 'America/New_York', 'digest_time': '19:00'}
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 20, 0)
+    sender._freeze_park = {
+        'slot_at': '2026-09-18T23:00:00+00:00',
+        'render_at': '2026-09-19T10:01:00+00:00',
+        'release_at': '2026-09-19T10:01:00+00:00',
+        'overnight_hold': True,
+    }
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'Day ninety after delivery',
+                    'date': '2026-12-18'}],
+        'action_items': [],
+    }
+
+    rendered = sender.generate_and_send('parent@example.com', parsed, 1,
+                                        dry_run=True)
+
+    assert 'Day ninety after delivery' in rendered['html']
+    assert sender._render_horizon_days == 90
+    assert sender._v2_local_now_cache.date().isoformat() == '2026-09-19'
+
+
+def test_one_brain_live_ledger_conserves_only_rows_due_for_this_render():
+    """Catches horizon-deferred IDs becoming false missing-row failures."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    near_ids = [f'n{index}' for index in range(10)]
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': near_ids + ['far'],
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-19',
+               '_ledger_id': row_id}
+              for index, row_id in enumerate(near_ids)],
+            {'title': 'next summer', 'date': '2027-06-28',
+             '_ledger_id': 'far'},
+        ],
+        'action_items': [],
+    }
+
+    sender._generate_html_v2(parsed, 11)
+    manifest = sender._enforce_letter_ledger_conservation(parsed)
+
+    assert manifest['conservation_ok'] is True
+    assert manifest['due_ids'] == near_ids
+    assert manifest['render_deferred_ids'] == ['far']
+    assert manifest['rendered_ids'] == near_ids
+    assert parsed['_letter_ledger_due_ids'] == near_ids + ['far']
+
+
+def test_one_brain_live_ledger_accepts_a_letter_with_every_row_deferred():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['far'],
+        'events': [{
+            'title': 'next summer', 'date': '2027-06-28',
+            '_ledger_id': 'far',
+        }],
+        'action_items': [],
+    }
+
+    sender._generate_html_v2(parsed, 1)
+    manifest = sender._enforce_letter_ledger_conservation(parsed)
+
+    assert manifest['conservation_ok'] is True
+    assert manifest['due_ids'] == []
+    assert manifest['render_deferred_ids'] == ['far']
+    assert manifest['rendered_ids'] == []
+
+
+def test_one_brain_live_ledger_still_fails_for_a_due_id_missing_from_input():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['missing', 'far'],
+        'events': [{
+            'title': 'next summer', 'date': '2027-06-28',
+            '_ledger_id': 'far',
+        }],
+        'action_items': [],
+    }
+
+    sender._generate_html_v2(parsed, 1)
+    with pytest.raises(RuntimeError, match='missing=missing'):
+        sender._enforce_letter_ledger_conservation(parsed)
+
+
+def test_one_brain_live_ledger_does_not_exempt_an_eligible_duplicate_id():
+    """A future twin cannot hide an eligible row with the same ledger id."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['same'],
+        'events': [
+            {'title': 'Due now', 'date': '2026-09-19', '_ledger_id': 'same'},
+            {'title': 'Next summer', 'date': '2027-06-28',
+             '_ledger_id': 'same'},
+        ],
+        'action_items': [],
+    }
+
+    sender._generate_html_v2(parsed, 2)
+    with pytest.raises(RuntimeError, match='repeated=same'):
+        sender._enforce_letter_ledger_conservation(parsed)
+
+
+def test_one_brain_live_ledger_fails_closed_on_duplicate_deferred_due_ids():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['far', 'far'],
+        'events': [{
+            'title': 'Next summer', 'date': '2027-06-28',
+            '_ledger_id': 'far',
+        }],
+        'action_items': [],
+    }
+
+    sender._generate_html_v2(parsed, 1)
+    with pytest.raises(RuntimeError, match='repeated=far'):
+        sender._enforce_letter_ledger_conservation(parsed)
+
+
+def test_one_brain_live_ledger_rejects_input_and_deferred_ids_not_in_due_set():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': [],
+        'events': [{
+            'title': 'Unowned future row', 'date': '2027-06-28',
+            '_ledger_id': 'ghost',
+        }],
+        'action_items': [],
+    }
+
+    sender._generate_html_v2(parsed, 1)
+    with pytest.raises(
+            RuntimeError,
+            match=r'unexpected_input=ghost; unexpected_deferred=ghost'):
+        sender._enforce_letter_ledger_conservation(parsed)
+
+
+def test_one_brain_live_ledger_keeps_emitted_unexpected_check_separate():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['owned'],
+        'events': [{
+            'title': 'Owned row', 'date': '2026-09-19',
+            '_ledger_id': 'owned',
+        }],
+        'action_items': [],
+    }
+
+    sender._generate_html_v2(parsed, 1)
+    sender._v2_rendered_op_items.append(
+        ('event', {'title': 'Injected', '_ledger_id': 'emitted-ghost'}))
+    with pytest.raises(RuntimeError, match=r'unexpected=emitted-ghost'):
+        sender._enforce_letter_ledger_conservation(parsed)
+
+
+def test_one_brain_selected_horizon_filters_floor_hidden_footer_and_gate_date():
+    sender = _one_brain_sender()
+    sender.user_id = 'u1'
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [
+            {'title': f'Near {index}', 'date': '2026-09-19'}
+            for index in range(10)
+        ],
+        'action_items': [],
+        '_letter_ledger_floor_hidden': [
+            {'id': 'hidden-near', 'title': 'Hidden near',
+             'date': '2026-09-20'},
+            {'id': 'hidden-later', 'title': 'Hidden later',
+             'date': '2026-11-17'},
+        ],
+    }
+
+    html = sender._generate_html_v2(parsed, 12)
+
+    assert 'Hidden near' in html
+    assert 'Hidden later' not in html
+    assert sender._v2_gate_horizon_days() == 30
+
+
 def test_one_brain_renderer_is_one_complete_chronological_letter():
     """Writer layers cannot override date order or delete the long tail."""
     sender = _one_brain_sender()
@@ -1344,8 +1870,10 @@ def test_one_brain_renderer_is_one_complete_chronological_letter():
     assert body.index('Today') < body.index('Picture day today')
     assert body.index('Picture day today') < body.index('Tomorrow')
     assert body.index('Tomorrow') < body.index('Pay ballet tuition tomorrow')
-    assert body.index('Pay ballet tuition tomorrow') < body.index('Later')
-    assert body.index('Later') < body.index('Fall soccer calendar')
+    # LETTER FIT (2026-09-20): a row three weeks out sits under "Further
+    # out"; it is must-know, so it keeps its full row there.
+    assert body.index('Pay ballet tuition tomorrow') < body.index('Further out')
+    assert body.index('Further out') < body.index('Fall soccer calendar')
     assert body.index('Fall soccer calendar') < body.index('To do')
     assert body.index('To do') < body.index('Save the pediatrician paperwork')
     for text in (
@@ -1431,6 +1959,620 @@ def test_one_brain_renderer_keeps_render_manifest_conservation(monkeypatch):
     assert manifest['manifest_row_count'] == 2
     assert manifest['html_row_count'] == 2
     assert {row['kind'] for row in manifest['rows']} == {'event', 'action'}
+
+
+def test_one_brain_renderer_emits_each_letter_ledger_id_once():
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_due_ids': ['r1', 'r2'],
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-02',
+            'gmail_id': 'mail-1', '_ledger_id': 'r1',
+        }],
+        'action_items': [{
+            'task': 'Return the permission slip',
+            'deadline': '2026-09-03', 'gmail_id': 'mail-2',
+            '_ledger_id': 'r2',
+        }],
+    }
+
+    html = sender._generate_html_v2(parsed, 2)
+
+    assert html.count('data-dn-ledger-id="r1"') == 1
+    assert html.count('data-dn-ledger-id="r2"') == 1
+    emitted = [
+        item.get('_ledger_id')
+        for _kind, item in sender._v2_rendered_op_items
+    ]
+    assert emitted == ['r1', 'r2']
+
+
+def test_one_brain_renderer_shows_when_school_changed_a_parent_edit():
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'Recital', 'date': '2026-09-26',
+            '_changed_since_parent_edit': True,
+        }],
+        'action_items': [],
+    }
+
+    html = sender._generate_html_v2(parsed, 1)
+
+    assert 'Changed since your edit' in html
+
+
+def test_one_brain_renderer_gives_floor_hidden_rows_an_undo_link(monkeypatch):
+    sender = _one_brain_sender()
+    sender.user_id = 'u1'
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [], 'action_items': [],
+        '_letter_ledger_floor_hidden': [{
+            'id': 'r9', 'title': 'Nordy Club promotion',
+            'floor_name': 'junk_needles_floor',
+        }],
+    }
+
+    html = sender._generate_html_v2(parsed, 1)
+
+    assert 'Hidden by a safety check (1)' in html
+    assert 'Nordy Club promotion' in html
+    assert '/letter-ledger/r9/undismiss?' in html
+    assert '>Undo</a>' in html
+
+
+def test_advance_render_uses_the_delivery_day_not_the_build_evening():
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u-founder'
+    sender.db.get_user.return_value = {
+        'email': FOUNDER, 'timezone': 'America/New_York',
+        'digest_time': '07:00',
+    }
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [{
+            'title': 'First day of school', 'date': '2026-09-02',
+            '_ledger_id': 'r1',
+        }],
+        'action_items': [],
+    }
+
+    rendered = sender.generate_and_send(
+        FOUNDER, parsed, 1, dry_run=True)
+
+    assert sender._v2_now_local().strftime('%Y-%m-%d %H:%M') \
+        == '2026-09-02 07:00'
+    assert 'WEDNESDAY · SEPTEMBER 2' in rendered['html']
+    assert '>Today</div>' in rendered['html']
+    assert '>Tomorrow</div>' not in rendered['html']
+
+
+def test_one_brain_calendar_source_keeps_honest_disabled_source_control():
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-18',
+            'source_kind': 'school_calendar',
+            'source_subject': 'published school calendar',
+            'source_url': 'https://school.example/calendar',
+            'source_label': 'Avenues published calendar',
+        }],
+        'action_items': [],
+    }
+
+    html = sender._generate_html_v2(parsed, 0)
+
+    from bs4 import BeautifulSoup
+    row = BeautifulSoup(html, 'html.parser').select_one('[data-dn-one-brain-row]')
+    controls = row.select('a.dn-quiet-link, [aria-disabled="true"]')
+    assert [control.get_text() for control in controls] == ['+Calendar', 'See source', 'Hide']
+    assert controls[1].get('aria-disabled') == 'true'
+    assert controls[1].get('title') == 'Published source unavailable'
+    assert not controls[1].has_attr('href')
+    assert 'https://school.example/calendar' not in html
+    assert 'Avenues published calendar' not in html
+    assert 'mail.google.com' not in html
+
+
+def test_live_ledger_row_has_a_signed_parent_hide_link(monkeypatch):
+    monkeypatch.setenv('SECRET_KEY', 'ledger-link-test')
+    sender = DigestSender(
+        gmail_client=None, base_url='https://dailynest.io',
+        database=MagicMock(), user_id='u-parent')
+    sender._use_v2_layout = True
+    sender._render_variant = 'new'
+    sender._force_layout_refresh = True
+    sender._cached_user_email = FOUNDER
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-18',
+            '_ledger_id': 'r1', 'gmail_id': 'mail-1',
+        }],
+        'action_items': [],
+    }
+
+    html = sender._generate_html_v2(parsed, 1)
+
+    assert '/letter-ledger/r1/dismiss?u=u-parent&amp;t=' in html
+    assert '>Hide</a>' in html
+
+
+def test_letter_ledger_conservation_fails_before_a_missing_row_can_send():
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u-founder'
+    sender.db.get_user.return_value = {
+        'timezone': 'America/New_York', 'digest_time': '07:00'}
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [], 'action_items': [],
+    }
+
+    with pytest.raises(RuntimeError, match='missing=r1'):
+        sender.generate_and_send('alix@example.com', parsed, 1, dry_run=True)
+
+
+def test_letter_ledger_conservation_fails_on_a_repeated_row():
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u-founder'
+    sender.db.get_user.return_value = {
+        'timezone': 'America/New_York', 'digest_time': '07:00'}
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [
+            {'title': 'Field Day', 'date': '2026-09-02', '_ledger_id': 'r1'},
+            {'title': 'Field Day again', 'date': '2026-09-03',
+             '_ledger_id': 'r1'},
+        ],
+        'action_items': [],
+    }
+
+    with pytest.raises(RuntimeError, match='repeated=r1'):
+        sender.generate_and_send('alix@example.com', parsed, 1, dry_run=True)
+
+
+def test_letter_ledger_conservation_accepts_exact_and_proven_empty_letters():
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u-founder'
+    sender.db.get_user.return_value = {
+        'timezone': 'America/New_York', 'digest_time': '07:00'}
+    exact = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-02', '_ledger_id': 'r1',
+        }],
+        'action_items': [],
+    }
+    rendered = sender.generate_and_send(
+        'alix@example.com', exact, 1, dry_run=True)
+    assert rendered['html']
+    assert exact['_letter_ledger_manifest']['conservation_ok'] is True
+
+    empty_sender = _one_brain_sender()
+    empty_sender.db = MagicMock()
+    empty_sender.user_id = 'u-founder'
+    empty_sender.db.get_user.return_value = {
+        'timezone': 'America/New_York', 'digest_time': '07:00'}
+    empty = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
+        '_letter_ledger_due_ids': [],
+        '_empty_proven': True,
+        '_empty_explanation': 'We checked every connected family source.',
+        'events': [], 'action_items': [],
+    }
+    rendered_empty = empty_sender.generate_and_send(
+        'alix@example.com', empty, 0, dry_run=True)
+    assert 'We checked every connected family source.' in rendered_empty['html']
+
+
+def _live_ledger_parsed():
+    return {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
+        '_letter_ledger_version': 7,
+        '_letter_ledger_source_cursor': {
+            'seen_count': 12, 'seen_hash': 'cursor-proof'},
+        '_letter_ledger_due_ids': ['r1'],
+        'events': [{
+            'title': 'Field Day', 'date': '2026-09-02',
+            '_ledger_id': 'r1',
+        }],
+        'action_items': [],
+    }
+
+
+def _live_ledger_parking_sender():
+    db = MagicMock()
+    db.get_user.return_value = {'email': FOUNDER}
+    db.get_open_hold_for_user.return_value = None
+    db.get_open_safety_hold_for_user.return_value = None
+    db.replace_held_digest.return_value = 77
+    sender = DigestSender(
+        gmail_client=None, base_url='https://dailynest.io',
+        database=db, user_id='u-founder')
+    sender._use_v2_layout = True
+    sender._render_variant = 'new'
+    sender._force_layout_refresh = True
+    sender._cached_user_email = FOUNDER
+    sender._freeze_park = {
+        'slot_at': '2026-09-02T11:00:00+00:00',
+        'release_at': '2026-09-02T11:01:00+00:00',
+        'automatic_advance_snapshot': True,
+    }
+    return sender
+
+
+def test_live_ledger_zero_row_snapshot_fails_before_it_can_park(monkeypatch):
+    sender = _live_ledger_parking_sender()
+    monkeypatch.setattr(
+        sender, '_maybe_send_quiet_start',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('zero-row barrier ran too late')))
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-02',
+        '_letter_ledger_version': 7,
+        '_letter_ledger_due_ids': [],
+        '_empty_proven': True,
+        '_empty_explanation': 'We checked the available family sources.',
+        'events': [], 'action_items': [],
+    }
+
+    with pytest.raises(RuntimeError, match='zero-row Digest'):
+        sender.generate_and_send([FOUNDER], parsed, 0)
+    sender.db.replace_held_digest.assert_not_called()
+
+
+def test_live_ledger_park_failure_never_falls_through_to_an_early_send(
+        monkeypatch):
+    sender = _live_ledger_parking_sender()
+    sender.db.replace_held_digest.side_effect = RuntimeError(
+        'disk unavailable')
+    provider = MagicMock()
+    monkeypatch.setattr(sender, '_send_via_provider', provider, raising=False)
+
+    with pytest.raises(RuntimeError, match='advance snapshot park failed'):
+        sender.generate_and_send([FOUNDER], _live_ledger_parsed(), 1)
+
+    provider.assert_not_called()
+
+
+def test_every_advance_build_park_failure_refuses_an_early_send(monkeypatch):
+    sender = _live_ledger_parking_sender()
+    sender._freeze_park = {
+        'release_at': '2026-09-02T11:01:00+00:00',
+        'automatic_advance_snapshot': False,
+    }
+    sender.db.replace_held_digest.side_effect = RuntimeError(
+        'disk unavailable')
+    provider = MagicMock()
+    monkeypatch.setattr(sender, '_send_via_provider', provider, raising=False)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'Field Day', 'date': '2026-09-02'}],
+        'action_items': [],
+    }
+
+    with pytest.raises(RuntimeError, match='advance snapshot park failed'):
+        sender.generate_and_send([FOUNDER], parsed, 1)
+
+    provider.assert_not_called()
+
+
+def test_live_ledger_snapshot_carries_version_and_conservation_manifest(monkeypatch):
+    # The source contract refuses to deliver signed See email links with no
+    # signing key, so a key-less run parks the letter for review instead.
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
+    sender = _live_ledger_parking_sender()
+    parsed = _live_ledger_parsed()
+
+    assert sender.generate_and_send([FOUNDER], parsed, 1) is True
+
+    reason = sender.db.replace_held_digest.call_args.args[2]
+    prefix, raw = reason.split('|', 1)
+    meta = json.loads(raw)
+    assert prefix == 'advance_snapshot'
+    assert meta['letter_ledger_version'] == 7
+    assert meta['letter_ledger_source_cursor'] == {
+        'seen_count': 12, 'seen_hash': 'cursor-proof'}
+    assert meta['letter_ledger_manifest']['conservation_ok'] is True
+    assert meta['letter_ledger_manifest']['due_ids'] == ['r1']
+
+
+def test_one_brain_held_snapshot_count_matches_rendered_body(monkeypatch):
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
+    sender = _live_ledger_parking_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    near = [
+        {'title': f'Near {index}', 'date': '2026-09-19',
+         '_ledger_id': f'n{index}'}
+        for index in range(10)
+    ]
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-18',
+        '_letter_ledger_due_ids': [f'n{index}' for index in range(10)] + ['far'],
+        'events': near + [{
+            'title': 'Next summer', 'date': '2027-06-28',
+            '_ledger_id': 'far',
+        }],
+        'action_items': [],
+    }
+
+    assert sender.generate_and_send([FOUNDER], parsed, 11) is True
+
+    reason = sender.db.replace_held_digest.call_args.args[2]
+    meta = json.loads(reason.split('|', 1)[1])
+    assert meta['items_count'] == 10
+
+
+def test_one_brain_sent_history_count_matches_rendered_body(monkeypatch):
+    import email_service
+
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
+
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u1'
+    sender.db.get_user.return_value = {
+        'email': FOUNDER, 'timezone': 'America/New_York',
+        'digest_time': '07:00',
+    }
+    sender.db.get_user_recipients.return_value = []
+    sender.db.log_digest.return_value = 44
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    monkeypatch.setattr(email_service, 'send_email',
+                        lambda **_kwargs: {'id': 'message-1'})
+    near = [
+        {'title': f'Near {index}', 'date': '2026-09-19'}
+        for index in range(10)
+    ]
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': near + [{
+            'title': 'Next summer', 'date': '2027-06-28',
+        }],
+        'action_items': [],
+    }
+
+    assert sender.generate_and_send([FOUNDER], parsed, 11) is True
+
+    assert sender.db.log_digest.call_args.args[1] == 10
+
+
+def test_one_brain_all_beyond_ninety_is_an_intentional_no_send(monkeypatch):
+    import email_service
+
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u1'
+    sender.db.get_user.return_value = {
+        'email': FOUNDER, 'timezone': 'America/New_York',
+        'digest_time': '07:00',
+    }
+    sender.db.get_user_recipients.return_value = []
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    provider = MagicMock()
+    monkeypatch.setattr(email_service, 'send_email', provider)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'Next summer', 'date': '2027-06-28'}],
+        'action_items': [],
+    }
+
+    assert sender.generate_and_send([FOUNDER], parsed, 1) is True
+
+    assert sender._horizon_empty_skipped is True
+    provider.assert_not_called()
+    sender.db.log_digest.assert_not_called()
+
+
+def test_all_beyond_ninety_still_sends_a_rendered_classroom_opening(
+        monkeypatch):
+    import email_service
+
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u1'
+    sender.db.get_user.return_value = {
+        'email': FOUNDER, 'timezone': 'America/New_York',
+        'digest_time': '07:00',
+    }
+    sender.db.get_user_recipients.return_value = []
+    sender.db.log_digest.return_value = 45
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    monkeypatch.setattr(
+        sender, '_classroom_opening_parts',
+        lambda _parsed: {
+            'html': '<section data-dn-classroom-opening="1">One spot</section>',
+            'text': 'One classroom spot is open.',
+        })
+    provider = MagicMock(return_value={'id': 'message-opening'})
+    monkeypatch.setattr(email_service, 'send_email', provider)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'Next summer', 'date': '2027-06-28'}],
+        'action_items': [],
+    }
+
+    assert sender.generate_and_send([FOUNDER], parsed, 1) is True
+
+    assert sender._horizon_empty_skipped is False
+    provider.assert_called_once()
+    sender.db.log_digest.assert_called_once()
+
+
+def test_advance_all_carried_still_parks_a_rendered_classroom_opening(
+        monkeypatch):
+    import email_service
+
+    sender = _live_ledger_parking_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    monkeypatch.setattr(
+        sender, '_classroom_opening_parts',
+        lambda _parsed: {
+            'html': '<section data-dn-classroom-opening="1">One spot</section>',
+            'text': 'One classroom spot is open.',
+        })
+    provider = MagicMock()
+    monkeypatch.setattr(email_service, 'send_email', provider)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-18',
+        '_letter_ledger_due_ids': [],
+        '_letter_ledger_carried_ids': ['far'],
+        'events': [], 'action_items': [],
+    }
+
+    assert sender.generate_and_send([FOUNDER], parsed, 0) is True
+
+    assert sender._horizon_empty_skipped is False
+    provider.assert_not_called()
+    reason = sender.db.replace_held_digest.call_args.args[2]
+    assert reason.startswith('advance_snapshot|')
+    assert json.loads(reason.split('|', 1)[1]).get('no_send') is None
+    assert 'data-dn-classroom-opening="1"' in (
+        sender.db.replace_held_digest.call_args.args[3])
+
+
+def test_live_ledger_all_carried_rows_parks_a_no_send_marker(monkeypatch):
+    import email_service
+
+    sender = _live_ledger_parking_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    provider = MagicMock()
+    monkeypatch.setattr(email_service, 'send_email', provider)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_letter_ledger_live': True,
+        '_letter_ledger_day': '2026-09-18',
+        '_letter_ledger_due_ids': [],
+        '_letter_ledger_carried_ids': ['far'],
+        'events': [], 'action_items': [],
+    }
+
+    assert sender.generate_and_send([FOUNDER], parsed, 0) is True
+
+    assert sender._horizon_empty_skipped is True
+    assert sender._freeze_parked is True
+    provider.assert_not_called()
+    reason = sender.db.replace_held_digest.call_args.args[2]
+    meta = json.loads(reason.split('|', 1)[1])
+    assert meta['no_send'] == 'horizon_empty'
+    assert meta['items_count'] == 0
+    assert meta['slot_at'] == '2026-09-02T11:00:00+00:00'
+    assert meta['letter_ledger_manifest']['intentional_no_send'] is True
+    assert meta['letter_ledger_manifest']['conservation_ok'] is True
+
+
+def test_founder_test_horizon_empty_keeps_review_prefix_and_semantics(
+        monkeypatch):
+    import email_service
+
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u-founder'
+    sender.db.get_user.return_value = {'email': FOUNDER}
+    sender.db.replace_held_digest.return_value = 91
+    sender._freeze_park = {
+        'slot_at': '2026-09-18T11:00:00+00:00',
+        'release_at': '2026-09-18T11:01:00+00:00',
+        'founder_test': True,
+    }
+    sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
+    provider = MagicMock()
+    monkeypatch.setattr(email_service, 'send_email', provider)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'Next summer', 'date': '2027-06-28'}],
+        'action_items': [],
+    }
+
+    assert sender.generate_and_send([FOUNDER], parsed, 1) is True
+
+    provider.assert_not_called()
+    reason = sender.db.replace_held_digest.call_args.args[2]
+    assert reason.startswith('first_letter_freeze|')
+    meta = json.loads(reason.split('|', 1)[1])
+    assert meta['founder_test'] is True
+    assert meta['no_send'] == 'horizon_empty'
+
+
+def test_overnight_horizon_marker_keeps_actual_scheduled_slot(monkeypatch):
+    import email_service
+
+    sender = _one_brain_sender()
+    sender.db = MagicMock()
+    sender.user_id = 'u-overnight'
+    sender.db.get_user.return_value = {
+        'email': FOUNDER, 'timezone': 'America/New_York',
+        'digest_time': '19:00'}
+    sender.db.replace_held_digest.return_value = 92
+    sender._freeze_park = {
+        'slot_at': '2026-09-18T23:00:00+00:00',
+        'release_at': '2026-09-19T10:01:00+00:00',
+        'overnight_hold': True,
+    }
+    provider = MagicMock()
+    monkeypatch.setattr(email_service, 'send_email', provider)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'Next summer', 'date': '2027-06-28'}],
+        'action_items': [],
+    }
+
+    assert sender.generate_and_send([FOUNDER], parsed, 1) is True
+
+    provider.assert_not_called()
+    reason = sender.db.replace_held_digest.call_args.args[2]
+    meta = json.loads(reason.split('|', 1)[1])
+    assert meta['slot_at'] == '2026-09-18T23:00:00+00:00'
+    assert meta['release_at'] == '2026-09-19T10:01:00+00:00'
+    assert meta['overnight_hold'] is True
+
+
+def test_live_ledger_snapshot_uses_atomic_replacement(monkeypatch):
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
+    sender = _live_ledger_parking_sender()
+
+    assert sender.generate_and_send(
+        [FOUNDER], _live_ledger_parsed(), 1) is True
+
+    sender.db.replace_held_digest.assert_called_once()
+    assert sender.db.replace_held_digest.call_args.kwargs[
+        'replace_reason_prefixes'] == (
+            'first_letter_freeze', 'advance_snapshot')
+    sender.db.create_held_digest.assert_not_called()
+    sender.db.update_held_digest_status.assert_not_called()
 
 
 def test_one_brain_skips_post_render_contract_subtraction(monkeypatch):
@@ -1573,15 +2715,12 @@ def test_one_brain_render_error_never_falls_back_to_legacy(monkeypatch):
         sender._generate_html({'_one_brain_two_layer': True}, 1)
 
 
-def test_one_brain_dual_trial_error_never_falls_into_legacy(monkeypatch):
-    """Catches the new-user send wrapper swallowing a render failure."""
-    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
-    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
-    assert main._one_brain_dual_trial_must_fail_closed(FOUNDER) is True
-    assert main._one_brain_dual_trial_must_fail_closed(OUTSIDER) is False
+def test_customer_send_has_no_legacy_fallback(monkeypatch):
     source = inspect.getsource(main.run_digest_for_user)
-    assert '_one_brain_dual_trial_must_fail_closed(user_email)' in source
-    assert 'raise\n            print(f"[Digest] dual trial skipped' in source
+    assert 'return _run_oneshot_live_digest(' in source
+    assert 'ClaudeParser(' not in source
+    assert 'SmartScanner(' not in source
+    assert 'dual trial' not in source
 
 
 def test_flag_off_keeps_existing_html_text_and_subject(monkeypatch):
@@ -1616,22 +2755,11 @@ def test_one_brain_flag_is_visible_in_admin_registry():
     assert 'ONESHOT_ONE_BRAIN_TWO_LAYER' in names
 
 
-def test_one_brain_adds_no_manual_review_hold():
-    """Catches the architecture accidentally re-entering a waiting room."""
-    sender = _one_brain_sender()
-    sender._oneshot_path = True
-    parsed = {
-        '_one_brain_two_layer': True,
-        'events': [{'title': 'A real kid row'}],
-        'action_items': [],
-    }
-    assert sender._oneshot_live_skips_manual_park(parsed) is True
 
 
 def test_one_brain_safety_checks_can_never_create_a_hold(monkeypatch):
     """Catches the deterministic safety gate becoming a waiting room."""
     monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '1')
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
     finding = Finding(
         check_id='test_catastrophic', layer='render',
         severity='catastrophic', message='Test-only broken render.')
@@ -1647,22 +2775,22 @@ def test_one_brain_safety_checks_can_never_create_a_hold(monkeypatch):
     result = digest_safety_gate.evaluate_and_act(
         db=db, user_id='u1', html='<div>letter</div>', text_body='letter',
         subject='DailyNest', parsed_data={'_one_brain_two_layer': True},
-        recipients=[OUTSIDER], never_hold=True)
+        recipients=[OUTSIDER])
 
     assert result['action'] == 'send'
     db.create_held_digest.assert_not_called()
 
 
-def test_one_brain_sender_marks_safety_gate_send_only():
-    """Catches the live sender forgetting the no-hold architecture marker."""
-    sender = _one_brain_sender()
-    assert sender._one_brain_safety_gate_never_holds({
-        '_one_brain_two_layer': True}) is True
-    assert sender._one_brain_safety_gate_never_holds({}) is False
 
 
 def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():
-    """Catches brevity being achieved by deletion instead of dense rendering."""
+    """Catches brevity being achieved by deletion instead of dense rendering.
+
+    LETTER FIT (2026-09-20): every title still renders exactly once. Rows
+    inside the near window keep their detail line; rows further out are
+    one compact line each and grow back as their date approaches. The
+    clock is pinned so the near window is the same on every run.
+    """
     events = []
     for idx in range(59):
         events.append({
@@ -1682,11 +2810,18 @@ def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():
         'items_to_bring': [], 'coming_up': [],
     }
 
-    html = _one_brain_sender()._generate_html_v2(parsed, 59)
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 1, 7, 0)
+    html = sender._generate_html_v2(parsed, 59)
     body = _body_only(html)
+    near_days = {f'2026-09-{day:02d}' for day in range(1, 9)}
     for idx in range(59):
         assert body.count(f'Kid information row {idx + 1:02d}') == 1
-        assert body.count(f'Complete source-backed detail {idx + 1:02d}.') == 1
+        detail = body.count(f'Complete source-backed detail {idx + 1:02d}.')
+        if events[idx]['date'] in near_days or idx < 4:
+            assert detail == 1, idx
+    assert body.count('Complete source-backed detail') >= 8
+    assert 'Further out' in body
     # Stay under DailyNest's own conservative pre-send ceiling, not merely
     # Gmail's larger clipping boundary.
     assert len(html.encode('utf-8')) < 61_608
@@ -1838,15 +2973,22 @@ def test_a_failed_rescue_brief_cannot_claim_the_spring_was_empty():
 
 
 def test_the_rescue_is_not_gated_on_the_may1_first_letter_path():
-    """The escalating lookback only ran when gathered_via_may1 was true,
-    which is exactly why the blank letter shipped. Gating the rescue the
-    same way would reproduce the defect."""
-    import inspect
-    src = inspect.getsource(oneshot_digest.run_oneshot_digest)
-    call = src.index('rescue_empty_letter(')
-    guard = src.rindex('if one_brain and not letter_has_any_row', 0, call)
-    between = src[guard:call]
-    assert 'gathered_via_may1' not in between
+    """Every empty one-brain build gets the same rescue, independent of
+    whether the earlier May-1 first-letter branch ran."""
+    rescued = dict(_EMPTY)
+    rescued['events'] = [{
+        'title': 'First day of school', 'date': '2026-09-08',
+        'child': 'Avery'}]
+    with patch.object(
+            oneshot_digest, 'rescue_empty_letter',
+            return_value=(rescued, [])) as rescue:
+        parsed, _ = oneshot_digest.ensure_one_brain_letter_has_row(
+            MagicMock(), 'u1', 'f@x.com', dict(_EMPTY), [], _ROSTER,
+            '2026-08-30', MagicMock(), 'm', user={'email': 'f@x.com'},
+            rescue_emails=[])
+
+    rescue.assert_called_once()
+    assert parsed['events'][0]['title'] == 'First day of school'
 
 
 def test_the_rescue_is_not_gated_on_a_listed_school():

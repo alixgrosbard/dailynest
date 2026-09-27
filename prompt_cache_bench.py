@@ -1,0 +1,393 @@
+"""AI-cost plan Step D pass check: does the cache-prefix layout actually
+get cache reuse and lower cost on a representative repeated request.
+
+WHY THIS EXISTS
+
+`WRITER_PROMPT_CACHE_PREFIX` (see `oneshot_digest.py`) restructures the
+writer prompt so the ~4,000-token rulebook rides as a `system` message
+with no per-family content, while everything that changes per family,
+per day and per email window moves into the user message. The claim is
+that this lets the provider serve the rulebook from cache on the SECOND
+of two back-to-back calls that share it (the writer's daily-brief chunks
+already make more than one call per family per morning, each carrying
+the identical rulebook). This module is the proof: build the same prompt
+two ways (the old single-message layout, and the split layout) over two
+overlapping synthetic email windows, and — with `execute=1` — actually
+call the model to see whether the split layout's second call reports
+cached input tokens and the single layout's does not.
+
+WHAT THIS COSTS
+
+Four writer calls per run (2 layouts x 2 windows), times `runs`. No
+customer table is touched and nothing is emailed to anyone. `spawn()`
+saves ONE JSON artifact to the persistent disk, readable under
+`/admin/oneshot-shadows`, the same posture as the 2.0 shadow copies.
+
+DATA
+
+The email pack below is entirely invented: a made-up parent ("Sam
+Rivera"), two made-up kids ("Avery", "Rowan") at a made-up school
+("Maple Street Elementary"), and eight made-up school emails. No
+customer name, address, or content appears anywhere in this file.
+"""
+
+import json
+import threading
+import time
+
+import oneshot_digest
+
+BENCH_EMAIL = 'sam.rivera.bench@example.com'
+
+PROFILE = {'display_name': 'Sam Rivera', 'email': BENCH_EMAIL}
+
+KIDS = [
+    {'name': 'Avery', 'grade': 2, 'school': 'Maple Street Elementary',
+     'activities': ['soccer']},
+    {'name': 'Rowan', 'grade': -1, 'school': 'Maple Street Elementary'},
+]
+
+# Eight invented emails, ~300-600 chars of body each, so the assembled
+# prompt clears the roughly 1,024-token floor xAI needs before it will
+# cache a prefix at all. Windows A (1-6) and B (3-8) overlap on purpose —
+# that overlap is what a real daily-chunk-then-next-window call shares.
+_BENCH_EMAILS = [
+    {
+        'gmail_id': 'bench-001',
+        'sender': 'Maple Street Elementary <office@maplestreet.example.org>',
+        'subject': '2nd Grade Curriculum Night — Thursday',
+        'date': 'Mon, 08 Sep 2025 09:12:00 -0400',
+        'body': (
+            'Dear 2nd Grade Families, please join Ms. Okafor this Thursday '
+            'at 6:30pm in Room 214 for Curriculum Night. We will walk '
+            'through the fall reading and math units, share how homework '
+            'will be assigned this year, and answer questions about the '
+            'class field trip planned for October. Light refreshments will '
+            'be served in the cafeteria beforehand starting at 6:00pm. '
+            'Parking is available in the north lot after 5:30pm.'
+        ),
+    },
+    {
+        'gmail_id': 'bench-002',
+        'sender': 'Maple Street PTA <pta@maplestreet.example.org>',
+        'subject': 'Fall Book Fair volunteers needed',
+        'date': 'Tue, 09 Sep 2025 14:03:00 -0400',
+        'body': (
+            'The Fall Book Fair runs September 22-26 in the library. We '
+            'still need volunteers for the Tuesday and Wednesday afternoon '
+            'shifts, 2:30-4:00pm, helping students find books and running '
+            'the register. Sign up using the link in this email if you can '
+            'spare an hour. All proceeds go toward new classroom libraries '
+            'for both the 1st and 2nd grade wings.'
+        ),
+    },
+    {
+        'gmail_id': 'bench-003',
+        'sender': 'Coach Ruiz <soccer@maplestreetsoccer.example.org>',
+        'subject': 'Avery — practice moved to Wednesday this week',
+        'date': 'Wed, 10 Sep 2025 08:45:00 -0400',
+        'body': (
+            'Hi Rivera family, a quick note that Avery\'s U8 soccer practice '
+            'this week is moved from Tuesday to Wednesday at 5:00pm because '
+            'the field is closed for mowing on Tuesday. Same location, same '
+            'gear — cleats, shin guards, and a water bottle. Please have '
+            'Avery there by 4:50pm so we can start warmups on time. Game '
+            'schedule for the following week is unchanged.'
+        ),
+    },
+    {
+        'gmail_id': 'bench-004',
+        'sender': 'Maple Street Pre-K <prek@maplestreet.example.org>',
+        'subject': 'Rowan — Pre-K photo day is next Monday',
+        'date': 'Wed, 10 Sep 2025 16:20:00 -0400',
+        'body': (
+            'Pre-K photo day is Monday, September 15. Please dress Rowan in '
+            'a solid color that is not white, and send the order form back '
+            'in the folder by Friday if you would like to purchase prints. '
+            'Retakes for anyone absent or unhappy with their photo will be '
+            'held the following Monday. No need to bring anything extra — '
+            'photos are taken during the regular morning circle time.'
+        ),
+    },
+    {
+        'gmail_id': 'bench-005',
+        'sender': 'Maple Street Elementary <office@maplestreet.example.org>',
+        'subject': 'Early dismissal Friday for staff development',
+        'date': 'Thu, 11 Sep 2025 10:00:00 -0400',
+        'body': (
+            'This Friday is an early dismissal day for staff development. '
+            'All students, including Pre-K, will be released at 12:15pm '
+            'instead of the usual 3:00pm. Aftercare is not available that '
+            'day. Please make arrangements for pickup or an alternate ride '
+            'home by 12:15pm sharp. Buses will run on the early schedule as '
+            'well.'
+        ),
+    },
+    {
+        'gmail_id': 'bench-006',
+        'sender': 'Maple Street Cafeteria <cafeteria@maplestreet.example.org>',
+        'subject': 'Lunch account balance reminder',
+        'date': 'Thu, 11 Sep 2025 12:30:00 -0400',
+        'body': (
+            'This is a reminder that the school lunch account for the '
+            'Rivera household has a balance of $4.50, which will cover about '
+            'one more lunch. Please add funds through the parent portal to '
+            'avoid a lapse in service. Balances under $5 trigger an '
+            'automatic reminder each week until the account is topped up.'
+        ),
+    },
+    {
+        'gmail_id': 'bench-007',
+        'sender': 'Coach Ruiz <soccer@maplestreetsoccer.example.org>',
+        'subject': 'Avery — Saturday game moved to 10am',
+        'date': 'Fri, 12 Sep 2025 09:00:00 -0400',
+        'body': (
+            'Quick update: Saturday\'s soccer game against the Riverside '
+            'Wildcats has moved from 9am to 10am at the same field '
+            '(Maple Street Park, Field 2). Please arrive by 9:40am for '
+            'warmups. Bring a labeled water bottle since it is expected to '
+            'be warm. No practice Monday since we play Saturday instead.'
+        ),
+    },
+    {
+        'gmail_id': 'bench-008',
+        'sender': 'Maple Street Pre-K <prek@maplestreet.example.org>',
+        'subject': 'Rowan — permission slip for nature walk due Monday',
+        'date': 'Fri, 12 Sep 2025 15:10:00 -0400',
+        'body': (
+            'Pre-K is taking a short nature walk around the school pond on '
+            'Wednesday morning. Please sign and return the attached '
+            'permission slip by Monday so Rowan can join. Closed-toe shoes '
+            'are required; no need for anything else. Students who do not '
+            'return the slip will stay with the other class for the '
+            'morning.'
+        ),
+    },
+]
+
+WINDOW_A = _BENCH_EMAILS[0:6]
+WINDOW_B = _BENCH_EMAILS[2:8]
+
+# Deliberately a Monday, not a Sunday: this bench measures the writer's
+# ordinary daily-brief prompt, not the Sunday-planning block.
+TODAY_ISO_DEFAULT = '2025-09-15'
+
+
+def _emails_for_window(name):
+    return list(WINDOW_A) if name == 'A' else list(WINDOW_B)
+
+
+def build_layouts(today_iso=None):
+    """Prompts for each of ('single', 'split') x ('A', 'B').
+
+    Returns {'single': {'A': prompt, 'B': prompt},
+             'split': {'A': prompt, 'B': prompt},
+             'sizes': {layout: {window: {'stable_chars', 'body_chars'}}},
+             'split_stable_matches': bool}
+    """
+    today_iso = today_iso or TODAY_ISO_DEFAULT
+    prompts = {'single': {}, 'split': {}}
+    sizes = {'single': {}, 'split': {}}
+    for layout in ('single', 'split'):
+        for window in ('A', 'B'):
+            emails = _emails_for_window(window)
+            prompt = oneshot_digest.build_oneshot_prompt(
+                PROFILE, KIDS, emails, today_iso,
+                remember_block='', extra_rules='',
+                one_brain_override=True,
+                cache_prefix_override=(layout == 'split'))
+            prompts[layout][window] = prompt
+            stable, body = oneshot_digest.split_cached_prompt(prompt)
+            sizes[layout][window] = {
+                'stable_chars': len(stable) if stable is not None else 0,
+                'body_chars': len(body),
+            }
+    split_stable_a, _ = oneshot_digest.split_cached_prompt(
+        prompts['split']['A'])
+    split_stable_b, _ = oneshot_digest.split_cached_prompt(
+        prompts['split']['B'])
+    return {
+        'prompts': prompts,
+        'sizes': sizes,
+        'split_stable_matches': (split_stable_a is not None
+                                 and split_stable_a == split_stable_b),
+    }
+
+
+def _row_titles(data):
+    """Sorted, case-insensitive comparable set of what the reply produced:
+    event titles plus action-item tasks."""
+    titles = []
+    for ev in (data.get('events') or []):
+        if isinstance(ev, dict) and ev.get('title'):
+            titles.append(str(ev['title']))
+    for item in (data.get('action_items') or []):
+        if isinstance(item, dict) and item.get('task'):
+            titles.append(str(item['task']))
+    return sorted(titles)
+
+
+def _letters_compare(single_titles, split_titles):
+    single_set = {t.strip().lower() for t in single_titles}
+    split_set = {t.strip().lower() for t in split_titles}
+    only_single = sorted(single_set - split_set)
+    only_split = sorted(split_set - single_set)
+    both = sorted(single_set & split_set)
+    verdict = 'same rows' if (not only_single and not only_split) \
+        else 'rows differ — read both'
+    return {
+        'only_in_single': only_single,
+        'only_in_split': only_split,
+        'in_both': both,
+        'quality_verdict': verdict,
+    }
+
+
+def run(execute=False, runs=1, model=None):
+    """Dry run by default. execute=True makes real writer calls, window A
+    then window B immediately after, per layout, per run. Never raises."""
+    try:
+        runs = max(1, int(runs or 1))
+    except (TypeError, ValueError):
+        runs = 1
+
+    layouts = build_layouts()
+    provider = None
+    resolved_model = None
+    try:
+        import llm_client
+        provider = llm_client.writer_vendor()
+        resolved_model = oneshot_digest._oneshot_model(model)
+    except Exception as e:
+        provider = f'unknown ({e})'
+
+    if not execute:
+        return {
+            'bench': 'prompt_cache_bench',
+            'executed': False,
+            'provider': provider,
+            'model': resolved_model,
+            'runs': runs,
+            'planned_calls': 2 * 2 * runs,
+            'layout_sizes': layouts['sizes'],
+            'split_stable_matches_across_windows': (
+                layouts['split_stable_matches']),
+            'note': ('dry run: no model call was made. Pass execute=1 to '
+                     'actually call the writer and measure cache reuse.'),
+        }
+
+    calls = []
+    parsed_by_layout_window = {}
+    for layout in ('single', 'split'):
+        for run_index in range(runs):
+            for window in ('A', 'B'):
+                prompt = layouts['prompts'][layout][window]
+                record = {
+                    'layout': layout, 'window': window,
+                    'run_index': run_index,
+                }
+                started = time.monotonic()
+                try:
+                    call_model = oneshot_digest._oneshot_model(model)
+                    client = oneshot_digest._oneshot_client(call_model)
+                    kw = oneshot_digest._oneshot_create_kwargs(
+                        call_model, prompt)
+                    resp = oneshot_digest._messages_create(client, **kw)
+                    elapsed = time.monotonic() - started
+                    usage = getattr(resp, 'usage', None)
+                    input_tokens = getattr(usage, 'input_tokens', None)
+                    output_tokens = getattr(usage, 'output_tokens', None)
+                    cached = oneshot_digest.cached_input_tokens(resp)
+                    text = oneshot_digest._response_text(resp)
+                    try:
+                        data = oneshot_digest._extract_json(text)
+                        titles = _row_titles(data)
+                    except Exception as parse_err:
+                        data = None
+                        titles = []
+                        record['parse_error'] = str(parse_err)
+                    try:
+                        oneshot_digest._log_oneshot_call(
+                            resp, 'prompt_cache_bench', call_model, None)
+                    except Exception:
+                        pass
+                    record.update({
+                        'input_tokens': input_tokens,
+                        'cached_tokens': cached,
+                        'output_tokens': output_tokens,
+                        'elapsed_seconds': round(elapsed, 3),
+                        'titles': titles,
+                    })
+                    parsed_by_layout_window[(layout, window, run_index)] = (
+                        titles)
+                except Exception as e:
+                    record['error'] = f'{type(e).__name__}: {e}'
+                calls.append(record)
+
+    def _second_call_cached(layout):
+        for rec in calls:
+            if (rec.get('layout') == layout and rec.get('window') == 'B'
+                    and rec.get('run_index') == 0):
+                return rec.get('cached_tokens')
+        return None
+
+    split_second = _second_call_cached('split') or 0
+    single_second = _second_call_cached('single') or 0
+    verdict = ('cache reuse demonstrated'
+               if split_second > 0 and split_second > single_second
+               else 'no cache reuse observed')
+
+    single_titles = parsed_by_layout_window.get(('single', 'A', 0), [])
+    split_titles = parsed_by_layout_window.get(('split', 'A', 0), [])
+    letters = _letters_compare(single_titles, split_titles)
+
+    return {
+        'bench': 'prompt_cache_bench',
+        'executed': True,
+        'provider': provider,
+        'model': resolved_model,
+        'runs': runs,
+        'calls': calls,
+        'cache': {
+            'split_second_call_cached_tokens': split_second,
+            'single_second_call_cached_tokens': single_second,
+            'verdict': verdict,
+        },
+        'letters': letters,
+    }
+
+
+def spawn(runs=1, model=None):
+    """Background daemon thread: run(execute=True, ...), then save one
+    JSON artifact to the shadow folder on disk. Fire-and-forget."""
+
+    def _run():
+        print(f'[prompt-cache-bench] starting runs={runs} model={model or "config"}')
+        try:
+            report = run(execute=True, runs=runs, model=model)
+            verdict = (report.get('cache') or {}).get(
+                'verdict', 'unknown')
+            payload = json.dumps(report, indent=1, default=str)
+            escaped = (payload.replace('&', '&amp;').replace('<', '&lt;'))
+            oneshot_digest.save_shadow_artifact(
+                oneshot_digest.FOUNDER_SHADOW_TO,
+                f'[prompt cache bench] {verdict}',
+                f'<pre>{escaped}</pre>',
+            )
+            print(f'[prompt-cache-bench] done verdict={verdict}')
+        except Exception as e:
+            print(f'[prompt-cache-bench] thread failed: '
+                  f'{type(e).__name__}: {e}')
+            try:
+                oneshot_digest.save_shadow_artifact(
+                    oneshot_digest.FOUNDER_SHADOW_TO,
+                    '[prompt cache bench failed]',
+                    f'<pre>{type(e).__name__}: {e}</pre>',
+                )
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_run, name='prompt-cache-bench', daemon=True)
+    t.start()
+    print(f'[prompt-cache-bench] spawned runs={runs} model={model or "config"}')
+    return t

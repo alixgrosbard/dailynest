@@ -46,6 +46,9 @@ from forward_in import (ingest_synthetic_email, _resolve_state_owner,
 # processed_emails marker we dedupe MessageSids + count the daily cap against.
 SMS_PREFIX = 'sms-'
 
+FOUNDER_WORK_RECORD_URL = (
+    'https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4')
+
 # Per-user texts accepted per 24h. A parent snapping a stack of flyers is fine;
 # this is only a runaway guard. Same spirit as forward_in's MAX_FORWARDS_PER_DAY.
 MAX_TEXTS_PER_DAY = 30
@@ -820,8 +823,10 @@ def _alert_founder_frustration(user, body_text: str, log) -> None:
         notifications.send_alert_email(
             subject='DailyNest SMS: a user said something is wrong',
             body=(f"{who} texted:\n\n  {(body_text or '').strip()[:400]}\n\n"
-                  f"They got the acknowledgement reply. Check "
-                  f"/admin/sms/debug-last for the parse behind it."))
+                  "They got the acknowledgement reply.\n"
+                  "Next step: review this complaint and decide whether the "
+                  "customer needs personal help.\n"
+                  f"Work record: {FOUNDER_WORK_RECORD_URL}"))
     except Exception as e:                            # noqa: BLE001
         log(f"frustration alert failed (non-fatal): {type(e).__name__}: {e}")
 
@@ -2873,7 +2878,7 @@ class _CannedParser:
 
 def _parse_only(db, user, email_for_parser, parser_factory, _diag=None):
     """Run extraction ONCE to inspect confidence, without persisting. On the
-    real path builds the same ClaudeParser forward_in uses; tests inject
+    real path uses the same Digest 2.0 extractor as forward-in; tests inject
     parser_factory.
 
     `_diag` collects the out-of-band facts a zero-item parse needs to be
@@ -2884,16 +2889,16 @@ def _parse_only(db, user, email_for_parser, parser_factory, _diag=None):
     """
     if parser_factory is not None:
         parser = parser_factory(user, db)
+        parsed = parser.parse_emails([email_for_parser]) or {}
+        past_dropped = getattr(parser, '_last_past_dropped', 0)
     else:
-        from forward_in import _default_parser
-        user_tz = user.get('timezone') or 'America/New_York'
-        parser = _default_parser(db, user, user_tz)
-    parsed = parser.parse_emails([email_for_parser]) or {}
+        from submitted_extract import parse_submitted_email
+        parsed, diagnostics = parse_submitted_email(
+            db, user, email_for_parser)
+        past_dropped = diagnostics.get('past_dropped', 0)
     if _diag is not None:
-        # Absent on an injected test parser -> 0, same as "dropped nothing".
         try:
-            _diag['past_dropped'] = int(
-                getattr(parser, '_last_past_dropped', 0) or 0)
+            _diag['past_dropped'] = int(past_dropped or 0)
         except (TypeError, ValueError):
             _diag['past_dropped'] = 0
     _debug_capture(db, user, email_for_parser, parsed)

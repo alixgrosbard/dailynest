@@ -100,7 +100,6 @@ def test_wave_dead_row_beats_everything():
         'kind': 'bool',
         'any_read': False,
         'product_reads': [],
-        'in_flip_plan': False,
         'prod_bucket': 'bool_flipped_on',
         'has_sunset': True,
         'parent_could_notice': True,
@@ -115,28 +114,12 @@ def test_wave_dark_never_on():
         'kind': 'bool',
         'any_read': True,
         'product_reads': ['main.py'],
-        'in_flip_plan': False,
         'prod_bucket': 'bool_dark',
         'has_sunset': False,
         'parent_could_notice': True,
     }
     wave, label = inv.wave_for(f)
     assert wave == 1 and label == 'dark_never_on'
-
-
-def test_wave_flip_plan_protects_a_dark_flag():
-    f = {
-        'name': 'CHECK_ROW_EVIDENCE',
-        'kind': 'bool',
-        'any_read': True,
-        'product_reads': ['oneshot_digest.py'],
-        'in_flip_plan': True,
-        'prod_bucket': 'bool_dark',
-        'has_sunset': True,
-        'parent_could_notice': True,
-    }
-    wave, label = inv.wave_for(f)
-    assert wave == 8 and label == 'waiting_in_flip_plan'
 
 
 def test_on_in_prod_is_not_a_delete():
@@ -147,7 +130,6 @@ def test_on_in_prod_is_not_a_delete():
         'kind': 'bool',
         'any_read': True,
         'product_reads': ['digest_sender.py'],
-        'in_flip_plan': False,
         'prod_bucket': 'bool_flipped_on',
         'has_sunset': True,
         'parent_could_notice': True,
@@ -164,7 +146,6 @@ def test_script_only_is_not_dead():
         'product_reads': [],
         'reads': {'script': ['scripts/backfill.py'], 'test': [],
                   'letter': [], 'crm': [], 'other': []},
-        'in_flip_plan': False,
         'prod_bucket': 'bool_dark',
         'has_sunset': False,
         'parent_could_notice': False,

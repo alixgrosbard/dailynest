@@ -1,9 +1,8 @@
 """Defect 5 (2026-06-10 QA spot-check): Gmail clipping returned on 3 accounts.
 
-The never-clip cap (_v2_byte_cap_coming_up) measures only today + rest-of-week
-row bytes against a 72KB budget — the rest of the email (shell, tips,
-schoolwide, hidden footer, completeness-floor re-adds, narrative) isn't
-counted, so the FINAL rendered email can still blow past Gmail's ~102KB clip.
+The retired soft cap measured only today + rest-of-week row bytes against a
+72KB budget. The rest of the email was not counted, so the final rendered
+email could still exceed Gmail's clip threshold.
 
 Fix under test: a final-size enforcement pass measures the FULL rendered HTML
 against a ~95KB hard budget and trims ONLY far-future (>14d) Looking Ahead

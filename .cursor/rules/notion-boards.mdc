@@ -7,31 +7,54 @@ alwaysApply: true
 
 Alix reads these boards. If you skip them, she has to reconstruct the session from git. That is a shipping defect.
 
+They answer three different questions, and mixing them up is what makes her distrust them: **Cursor Tasks** = where a piece of work is right now. **Roadmap** = the project list. **Production Log** = what is live.
+
+**Name everything in Notion in plain English** (founder 2026-09-06): every card, row, page, and event title reads like a sentence Alix would say, e.g. "Updated agent directions for using Notion", never a flag name, a file path, a commit hash, or a code word. Same for the body.
+
 Write the row **when the thing happens**. Do not batch to end-of-session. Do not wait for her to ask. Search first; update an existing row instead of duplicating.
 
 Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). It writes. It does not email her a list.
+
+**Notion work record (mandatory, every session; DailyNest and Verbatim only).**
+1. Read the shared rules page first: https://app.notion.com/p/3bc4f2f99ec581249e3bc3f16d2f9597 . It wins over anything you remember.
+2. Find the existing work record before creating anything: search Cursor Tasks, the project page and the newest Production Log rows. Update it; do not duplicate.
+3. Titles and summaries in plain English Alix can understand: what changed and why it matters. Never lead with a PR number, commit, file, flag or release stage; those go inside the record.
+4. Write the Production Log row the day the change goes LIVE (founder 2026-09-20), in the existing row if one exists. Merged-but-not-shipped work lives on its Cursor Tasks card.
+5. Merged is not live. Never imply a merged change is already available to customers.
+6. Update only the records the work touches. No new Roadmap row for a piece of an existing project. Do not change priority, scope, ownership or completion status while fixing wording.
+7. After every Notion write, fetch the record again and read its title and summary as Alix would see them. A write response is not proof. Do not say Notion is updated until the readback matches.
+8. If Notion cannot be reached, keep working, say "Notion was not updated", and end with a **NOTION HANDOFF — NOT YET RECORDED** block.
+
+When an update is warranted, follow the `notion-project-maintenance` skill: `.claude/skills/notion-project-maintenance/SKILL.md` (procedure) and `references/dailynest-boards.md` next to it (links, IDs, field mappings). Simple questions and read-only checks with no new finding create no record.
 
 If a card names what a letter said, that text comes from **Resend HTML** (what she saw in Gmail), never the plain-text dump. `.cursor/rules/grade-shipped-letters.mdc`.
 
 ## 1. Cursor Tasks — what this session is doing
 
-Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`. Title property is `Name`. Plain English.
+Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`. Title property is `Name`. Plain English. Holds work from **every** tool (Cursor, Codex, both Claude accounts), not just Cursor.
 
-- Start of work: create the card *before* code if none exists. Column `In progress`. Status `In progress`. Name it in words Alix would say. Put the PR in `Link`.
-- Merged, not on the site yet: `Where it is` = `Merged — waiting to ship`. Column `Ship please`. Please do `Ship it`.
-- Live (`curl https://dailynest.io/health` SHA matches the commit): `Where it is` = `On the site`. Column `Done`. Status `Done`. Please do `Nothing yet`.
+- Start of work: create the card *before* code if none exists. Column `In progress`. Status `In progress`. **`Who's on it` = `Cursor`** — this is how Alix tells her parallel sessions apart. Name it in words Alix would say. Put the PR in `Link`.
+- Stopping with the card unfinished: `Who's on it` = `Nobody right now`, and write the exact next step on the card so any session in any tool can pick it up. Do not claim a card another tool holds without her say-so.
+- Merged, not on the site yet: Column `Done`. Status `Done`. `Where it is` = `Merged`, and the **PR URL in `Link`**. Your job on the card ends here; do not wait for the deploy, and do not write a Production Log row yet — the change is not live.
+- Live: `Where it is` = `Live`. **Nobody does this by hand.** The board sweep on the web service notices the running commit changed and flips every card the deploy proves, matching each one through the PR number in its `Link`. A card with no PR link, or one it cannot place with confidence, is left exactly as it is and named in the report. Read or run it at `/admin/board-sweep?key=$ADMIN_KEY` (dry by default). A nightly tidy (`/admin/board-tidy`) also moves merged work to Done and parks closed or abandoned cards; it is a safety net for what sessions forget, not a reason to skip these rules.
 - Lane is the workstream (`Digest 2.0`, `CRM`, `Cleanup`, `Site`, `How to use`).
 
-## 2. Production Log — what happened to the system
+Her one-page overview of all of this is "What's happening now — start here": https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d — live views, nothing to maintain, but it only tells the truth if `Who's on it` is set.
+
+## 2. Production Log — what is LIVE
 
 Data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`. Full field list lives in `CLAUDE.md`.
 
-A row when a product change **merges to `main` or goes live** (fix, feature, schema, revert, prod data cleanup, diagnosis). Same day. “It started as WIP” is not a skip. Status `Verifying` until `/health` matches the SHA. Title and AI Summary in words Alix would say to a friend — no flag names.
+A row when a product change **goes live** (fix, feature, schema, revert, prod data cleanup, closed finding) — **not when it merges** (founder 2026-09-20: this board is what customers can already see, and logging at merge is why it filled with work nobody could see). A change closed out another way — reverted, killed, superseded — gets its row then. Same day. “It started as WIP” is not a skip.
 
-Docs-only / rename-only / a draft that has not merged and is not live can skip this log.
+Status `Verifying` is the normal starting value; the board sweep flips it to `Verified` once the deployed commit provably carries your `Commit` SHAs, so **record every SHA** — that field is the only thing that lets the machine prove the row is live. Title and AI Summary in words Alix would say to a friend — no flag names.
+
+Skip this log for: docs-only, rename-only, a draft that has not merged, and anything merged but not yet on the site (that lives on its Cursor Tasks card at `Merged`).
 
 Also in `AGENTS.md`. Keep the copies in sync.
 
 ## 3. Roadmap
 
-Still required. Tick `Done` on finished items; add a row for to-dos we name and do not do now. Schema in `CLAUDE.md`.
+Alix's project list. One row per project, not every bug inside it. `Task` is a sentence that names the outcome ("Stop the website freezing when morning letters are being written"), never a code word. Prefer Status `In progress` when a whole project is being built. Put the full story on a Source page under Important Projects and paste that URL in `Source page`. Finished work is already hidden (`Done`); she only looks at P0 / P1 / P2 / Urgent.
+
+Search first. If the work is a piece of an existing project, append it to that Source page or put it on Cursor Tasks. Do not add another P0/P1/P2. Tick `Done` when the whole project is finished. Schema in `CLAUDE.md`.

@@ -84,7 +84,9 @@ def process_queued_test_sends(db=None, runner=None):
                     runner = run_digest_for_user
                 job_id = db.create_digest_job(user['id'],
                                               trigger_source='code_test')
-                runner(user['id'], recipient_emails=[norm], job_id=job_id)
+                runner(
+                    user['id'], recipient_emails=[norm], job_id=job_id,
+                    _job_trigger_source='code_test')
                 summary['sent'] += 1
             except Exception as e:        # noqa: BLE001 — fail-open per entry
                 print(f"[code-test-send] {send_key} failed (non-fatal): {e}")

@@ -10,6 +10,7 @@ import io
 import os
 import sys
 import time
+from urllib.parse import urlsplit
 from unittest.mock import patch
 
 import pytest
@@ -118,6 +119,48 @@ def test_start_job_busy_when_inflight_full(monkeypatch):
         if upload_jobs.get_job(job_id, 'u').get('status') != 'pending':
             break
         time.sleep(0.02)
+
+
+def test_start_job_enforces_process_wide_retained_byte_cap(monkeypatch):
+    monkeypatch.setattr(upload_jobs, 'MAX_RETAINED_BYTES', 10)
+    gate = {'go': False}
+
+    def _slow(*_a, **_k):
+        while not gate['go']:
+            time.sleep(0.005)
+        return {'events': [], 'calendar_label': '', 'error': None}
+
+    first, err = upload_jobs.start_job('u', 'a.pdf', b'123456789', runner=_slow)
+    assert err == ''
+    second, err = upload_jobs.start_job('u', 'b.pdf', b'123', runner=_slow)
+    assert err == 'busy' and second == ''
+    gate['go'] = True
+    for _ in range(50):
+        if upload_jobs.get_job(first, 'u').get('status') != 'pending':
+            break
+        time.sleep(0.01)
+    # Completed jobs still retain their bytes until review/TTL expiry.
+    third, err = upload_jobs.start_job('u', 'c.pdf', b'12', runner=_slow)
+    assert err == 'busy' and third == ''
+
+
+def test_expired_pending_job_remains_counted_until_parser_finishes(monkeypatch):
+    monkeypatch.setattr(upload_jobs, 'MAX_RETAINED_BYTES', 10)
+    clock = {'now': 100.0}
+    monkeypatch.setattr(upload_jobs.time, 'time', lambda: clock['now'])
+    gate = {'go': False}
+
+    def _slow(*_a, **_k):
+        while not gate['go']:
+            time.sleep(0.005)
+        return {'events': [], 'calendar_label': '', 'error': None}
+
+    first, err = upload_jobs.start_job('u', 'a.pdf', b'123456789', runner=_slow)
+    assert err == ''
+    clock['now'] += upload_jobs.JOB_TTL_SECONDS + 1
+    second, err = upload_jobs.start_job('u', 'b.pdf', b'12', runner=_slow)
+    assert (second, err) == ('', 'busy')
+    gate['go'] = True
 
 
 def test_extract_pdf_text_stops_at_page_cap():
@@ -237,3 +280,205 @@ def test_upload_post_does_not_call_parser(app, temp_db):
     assert args[1] == 'cal.pdf'
     assert resp.status_code in (301, 302, 303)
     assert '/upload/working/job-test' in (resp.headers.get('Location') or '')
+
+
+def test_upload_declared_oversize_rejected_before_file_access(app, temp_db):
+    import web_server as ws
+    uid = temp_db.create_user('oversize@example.com', 'g-oversize', 'Alix')
+    temp_db.update_user(uid, onboarding_complete=1, grandfathered=1, is_active=1)
+    with app.test_request_context(
+            '/upload', method='POST',
+            environ_overrides={'CONTENT_LENGTH': str(
+                upload_jobs.MAX_UPLOAD_BYTES + 256 * 1024 + 1)}):
+        from flask import session
+        session['user_id'] = uid
+        response = ws.upload_calendar()
+    assert 'over 10 MB' in response
+
+
+def test_upload_file_read_is_bounded(app, temp_db, monkeypatch):
+    import web_server as ws
+    uid = temp_db.create_user('bounded@example.com', 'g-bounded', 'Alix')
+    temp_db.update_user(uid, onboarding_complete=1, grandfathered=1, is_active=1)
+
+    class RecordingFile:
+        filename = 'calendar.pdf'
+        mimetype = 'application/pdf'
+        def __init__(self):
+            self.limit = None
+        def read(self, limit=-1):
+            self.limit = limit
+            return b'%PDF-' + b'x' * 200
+        def close(self):
+            pass
+
+    uploaded = RecordingFile()
+    with app.test_request_context('/upload', method='POST'):
+        from flask import session
+        session['user_id'] = uid
+        monkeypatch.setattr(ws.request, 'files', {'file': uploaded})
+        monkeypatch.setattr(upload_jobs, 'start_job',
+                            lambda *args, **kwargs: ('job-bounded', ''))
+        response = ws.upload_calendar()
+        monkeypatch.undo()
+    assert response.status_code in (301, 302, 303)
+    assert uploaded.limit == upload_jobs.MAX_UPLOAD_BYTES + 1
+
+
+def test_confirm_uses_server_job_and_retries_partial_events(app, monkeypatch):
+    import web_server as ws
+    from flask import session
+
+    db = ws.Database()
+    monkeypatch.setenv(
+        'ENCRYPTION_KEY',
+        'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+    uid = db.create_user('upload-confirm@example.com', 'g-up-confirm', 'Alix')
+    db.update_user(uid, onboarding_complete=1, grandfathered=1, is_active=1)
+    job_id = 'job-12345678'
+    job = {
+        'status': 'done',
+        'user_id': uid,
+        'filename': 'calendar.bin',
+        'content_type': 'text/plain',  # forged header is ignored by storage
+        'file_bytes': b'%PDF-1.7 calendar',
+        'calendar_label': 'School calendar',
+        'events': [
+            {'title': 'First', 'date': '2099-09-01', 'child': 'Family'},
+            {'title': 'Second', 'date': '2099-09-02', 'child': 'Family'},
+        ],
+    }
+    monkeypatch.setattr(upload_jobs, 'get_job',
+                        lambda requested, owner, include_bytes=False:
+                        job if requested == job_id and owner == uid else None)
+    original_add = ws.Database.add_pending_event
+    failed = {'once': True}
+
+    def flaky_add(self, *args, **kwargs):
+        if failed['once']:
+            failed['once'] = False
+            raise RuntimeError('injected write failure')
+        return original_add(self, *args, **kwargs)
+
+    monkeypatch.setattr(ws.Database, 'add_pending_event', flaky_add)
+    with app.test_request_context('/upload/confirm', method='POST', data={
+            'job_id': job_id, 'keep': ['0', '1'],
+            'events_json': '[{"title":"attacker","date":"2099-01-01"}]'}):
+        session['user_id'] = uid
+        first = ws.upload_calendar_confirm()
+        assert first.status_code in (301, 302, 303)
+    # Retry after an injected partial failure. The first exact per-index
+    # identity is added once, and the second is added on the same retry.
+    with app.test_request_context('/upload/confirm', method='POST', data={
+            'job_id': job_id, 'keep': ['0', '1']}):
+        session['user_id'] = uid
+        second = ws.upload_calendar_confirm()
+        assert second.status_code in (301, 302, 303)
+    with db._connection() as conn:
+        rows = conn.execute(
+            "SELECT title,start_time,source_email_id FROM pending_events "
+            "WHERE user_id=? ORDER BY start_time", (uid,)).fetchall()
+    assert [(r[0], r[1]) for r in rows] == [
+        ('First', '2099-09-01'), ('Second', '2099-09-02')]
+    assert rows[0][2] == rows[1][2]
+    assert rows[0][2].startswith('upload-')
+
+
+def test_partner_confirmation_uses_primary_state_and_downloads_source(app,
+                                                                      monkeypatch):
+    from digest_sender import DigestSender
+    import web_server as ws
+
+    monkeypatch.setenv(
+        'ENCRYPTION_KEY',
+        'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+    monkeypatch.setenv('SECRET_KEY', 'upload-test-secret')
+    db = ws.Database()
+    owner = db.create_user('primary-upload@example.com', 'g-primary-upload', 'Primary')
+    partner = db.create_user('partner-upload@example.com', 'g-partner-upload', 'Partner')
+    db.update_user(owner, onboarding_complete=1, grandfathered=1, is_active=1)
+    db.update_user(partner, onboarding_complete=1, grandfathered=1, is_active=1)
+    db.update_user(partner, household_id=db.get_user(owner)['household_id'], role='partner')
+    job_id = 'job-partner1234'
+    job = {'status': 'done', 'user_id': partner, 'filename': 'x.pdf',
+           'content_type': 'ignored', 'file_bytes': b'%PDF-partner',
+           'calendar_label': 'Shared calendar',
+           'events': [{'title': 'Shared event', 'date': '2099-09-03'}]}
+    monkeypatch.setattr(upload_jobs, 'get_job',
+                        lambda requested, requester, include_bytes=False:
+                        job if requested == job_id and requester == partner else None)
+    with app.test_request_context('/upload/confirm', method='POST',
+                                  data={'job_id': job_id, 'keep': ['0']}):
+        from flask import session
+        session['user_id'] = partner
+        ws.upload_calendar_confirm()
+    with db._connection() as conn:
+        row = conn.execute(
+            "SELECT event_id,source_email_id FROM pending_events WHERE user_id=?",
+            (owner,)).fetchone()
+    assert row and row[1] == 'upload-' + job_id
+    sender = DigestSender(None, 'https://dailynest.io', db, user_id=owner)
+    item = {'event_id': row[0], 'source_email_id': row[1],
+            'source_subject': 'Uploaded calendar'}
+    url = sender._v2_source_url(row[1], item=item)
+    assert sender._v2_source_link_label(item) == 'See source'
+    response = app.test_client().get(urlsplit(url).path + '?' + urlsplit(url).query)
+    assert response.status_code == 200
+    assert response.data == b'%PDF-partner'
+    db.update_user(partner, is_active=0)
+    assert app.test_client().get(
+        urlsplit(url).path + '?' + urlsplit(url).query).status_code == 404
+    db.update_user(partner, is_active=1)
+    assert app.test_client().get(
+        urlsplit(url).path + '?' + urlsplit(url).query).status_code == 200
+
+
+@pytest.mark.parametrize('job_mode', ['expired', 'cross-owner'])
+def test_confirm_rejects_expired_or_cross_owner_job_without_items(app,
+                                                                  monkeypatch,
+                                                                  job_mode):
+    import web_server as ws
+    from flask import session
+
+    db = ws.Database()
+    owner = db.create_user('confirm-owner@example.com', 'g-confirm-owner', 'Owner')
+    other = db.create_user('confirm-other@example.com', 'g-confirm-other', 'Other')
+    job_id = 'job-reject1234'
+    job = {'status': 'done', 'user_id': other, 'filename': 'x.pdf',
+           'content_type': 'application/pdf', 'file_bytes': b'%PDF-x',
+           'events': [{'title': 'Should not save', 'date': '2099-09-04'}]}
+    monkeypatch.setattr(upload_jobs, 'get_job',
+                        lambda requested, requester, include_bytes=False:
+                        (None if job_mode == 'expired' else
+                         (job if requester == other else None)))
+    with app.test_request_context('/upload/confirm', method='POST',
+                                  data={'job_id': job_id, 'keep': ['0']}):
+        session['user_id'] = owner
+        ws.upload_calendar_confirm()
+    with db._connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM pending_events WHERE user_id=?",
+                            (owner,)).fetchone()[0] == 0
+
+
+def test_confirm_retention_failure_writes_no_items(app, monkeypatch):
+    import web_server as ws
+    from flask import session
+
+    db = ws.Database()
+    owner = db.create_user('retention-owner@example.com', 'g-retention-owner', 'Owner')
+    job_id = 'job-retention1'
+    job = {'status': 'done', 'user_id': owner, 'filename': 'x.pdf',
+           'content_type': 'application/pdf', 'file_bytes': b'%PDF-x',
+           'events': [{'title': 'Should not save', 'date': '2099-09-05'}]}
+    monkeypatch.setattr(upload_jobs, 'get_job',
+                        lambda requested, requester, include_bytes=False: job)
+    monkeypatch.setattr(ws.Database, 'save_uploaded_source',
+                        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                            ValueError('retention unavailable')))
+    with app.test_request_context('/upload/confirm', method='POST',
+                                  data={'job_id': job_id, 'keep': ['0']}):
+        session['user_id'] = owner
+        ws.upload_calendar_confirm()
+    with db._connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM pending_events WHERE user_id=?",
+                            (owner,)).fetchone()[0] == 0

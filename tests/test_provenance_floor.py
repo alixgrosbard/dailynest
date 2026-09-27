@@ -235,6 +235,46 @@ def test_user_submitted_sms_and_forward_pass(vocab):
         vocab) == 'user_submitted'
 
 
+def test_k12_district_domain_without_state_suffix_passes(vocab):
+    """Cobb County (GA) mails from cobbk12.org, not name.k12.ga.us."""
+    assert pf.item_provenance(
+        {'title': 'Band glove pick-up at Spirit Shack',
+         'source_sender': 'Harrison High <noreply@cobbk12.org>'},
+        vocab) == 'known_sender'
+    assert pf.item_provenance(
+        {'title': 'Glove pickup', 'source_sender': 'lmms@mail.cobbk12.org'},
+        vocab) == 'known_sender'
+
+
+def test_school_life_rows_are_never_unproven(vocab):
+    """Kristin Pinnell, 2026-09-02: the brownout floor hid these from a
+    high-schooler's first letter because her kids had no vocabulary on
+    file. School life by its own words is proof enough."""
+    for title in (
+        'First Band Concert of the Year',
+        'Band football game (polos and shorts)',
+        'ASVAB Career Assessment',
+        'Music College Fair',
+        'Register and pay $15 for the PSAT on MyPaymentsPlus',
+        'Register student for Dual Enrollment Chat & Chew',
+        'Picture Day at Harrison High',
+        'Virtual Financial Aid Night',
+        'Submit marching band field trip form',
+    ):
+        assert pf.item_provenance({'title': title}, vocab) == 'school_life', title
+
+
+def test_school_life_regex_does_not_admit_the_incident_junk(vocab):
+    for title in (
+        'Your U-Haul quote is ready',
+        'S.F. Chronicle: what tech salaries look like now',
+        'Your daily digest has arrived',
+        'Weekly tech newsletter: 10 tools to try',
+        'Summer day camp for kids: family fun at school!',
+    ):
+        assert pf.item_provenance({'title': title}, vocab) is None, title
+
+
 def test_generic_tokens_alone_never_prove(vocab):
     """'school', 'camp', 'kids', 'summer', 'day', 'family' are in half the
     marketing on the internet — the stoplist keeps them out of the vocab."""

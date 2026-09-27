@@ -10,8 +10,8 @@ was green throughout. Worse, the "fix" was guarded by
 `assert 'EXTRACT EVERY DATED ITEM' in header`, which asserts the prompt
 contains a sentence I wrote, not that four dates produce four items.
 
-This runs the REAL ClaudeParser (user_submitted=True, exactly as inbound
-SMS builds it) over frozen transcriptions of the founder's actual
+This runs the real Digest 2.0 submitted-content extractor over frozen
+transcriptions of the founder's actual
 screenshots, and checks EVERY expected date came back. It runs
 server-side via /admin/sms/extraction-bench, where ANTHROPIC_API_KEY
 lives — so a prompt change is proven BEFORE it reaches her phone.
@@ -339,25 +339,23 @@ def _restore_env(name, prior):
 
 
 def run_bench(db, user, only=None, parser_factory=None,
-             force_dedicated_prompt=None, force_event_vs_task=None) -> dict:
-    """Parse every case with the REAL user-submitted parser and report
+             force_dedicated_prompt=None, force_event_vs_task=None,
+             force_oneshot=None) -> dict:
+    """Parse every case with the real 2.0 submitted extractor and report
     pass/fail per case. parser_factory is an injectable seam so the unit
-    test can run offline; production passes None and gets the real one.
+    test can run offline; production passes None and gets 2.0.
 
-    force_dedicated_prompt: True/False temporarily overrides the
-    SMS_DEDICATED_EXTRACTION_PROMPT env flag for this run only (restored
-    after), so the bench can prove the new prompt BEFORE flipping it on
-    for real traffic — the whole reason this bench exists. None reads
-    whatever is actually set in the environment.
+    ``force_dedicated_prompt`` and ``force_oneshot`` remain accepted for
+    old callers but no longer select a 1.0 path.
 
     force_event_vs_task: same seam for DEADLINE_VS_OCCURRENCE_RULE (the
     deadline-vs-occurrence bucket rule, default OFF). With it off, the
     save_the_date_is_an_event case is EXPECTED to fail — that failure is
     the reproduction of the founder's bug. Force it on to prove the fix
-    before the flag is flipped for real traffic."""
+    before the flag is flipped for real traffic.
+
+    """
     results = []
-    _restore_flag = _override_env('SMS_DEDICATED_EXTRACTION_PROMPT',
-                                  force_dedicated_prompt)
     _restore_rule = _override_env('DEADLINE_VS_OCCURRENCE_RULE',
                                   force_event_vs_task)
     for case in CASES:
@@ -374,11 +372,11 @@ def run_bench(db, user, only=None, parser_factory=None,
         try:
             if parser_factory is not None:
                 parser = parser_factory(user, db)
+                parsed = parser.parse_emails([email]) or {}
             else:
-                from forward_in import _default_parser
-                parser = _default_parser(
-                    db, user, user.get('timezone') or 'America/New_York')
-            parsed = parser.parse_emails([email]) or {}
+                from submitted_extract import parse_submitted_email
+                parsed, diagnostics = parse_submitted_email(
+                    db, user, email, caller='sms_extraction_bench')
         except Exception as e:                        # noqa: BLE001
             results.append({'case': case['name'], 'passed': False,
                             'error': f'{type(e).__name__}: {e}'})
@@ -389,20 +387,21 @@ def run_bench(db, user, only=None, parser_factory=None,
         # "the model returned 4 and a guard dropped 2" look identical in
         # the final output (consultant, 2026-07-28). _parse_batch is the
         # model's own answer before the post-extraction guard stack runs.
-        raw_dates, raw_items, raw_model_response = None, None, None
-        try:
-            raw = parser._parse_batch([email]) or {}
-            raw_dates = sorted(set(_extracted_dates(raw)))
-            raw_items = _count_items(raw)
-            # On a hard zero, surface the model's actual raw text (bench
-            # 2026-08-03) -- a zero-item result is otherwise
-            # indistinguishable between "the model confidently said
-            # nothing applies" and "JSON parse failed silently."
-            if raw_items == 0:
-                raw_model_response = getattr(
-                    parser, '_last_user_submitted_raw', None)
-        except Exception as e:                        # noqa: BLE001
-            raw_dates = [f'raw-capture-failed: {type(e).__name__}']
+        raw_dates = sorted(set(_extracted_dates(parsed)))
+        raw_items = _count_items(parsed)
+        raw_model_response = None
+        if parser_factory is not None:
+            try:
+                raw = parser._parse_batch([email]) or {}
+                raw_dates = sorted(set(_extracted_dates(raw)))
+                raw_items = _count_items(raw)
+                if raw_items == 0:
+                    raw_model_response = getattr(
+                        parser, '_last_user_submitted_raw', None)
+            except Exception as e:                    # noqa: BLE001
+                raw_dates = [f'raw-capture-failed: {type(e).__name__}']
+        elif raw_items == 0:
+            raw_model_response = diagnostics
 
         got_dates = _extracted_dates(parsed)
         missing = [d for d in (case.get('expect_dates') or [])
@@ -440,7 +439,6 @@ def run_bench(db, user, only=None, parser_factory=None,
                                    raw_dates, got_dates),
         })
 
-    _restore_env('SMS_DEDICATED_EXTRACTION_PROMPT', _restore_flag)
     _restore_env('DEADLINE_VS_OCCURRENCE_RULE', _restore_rule)
 
     passed = sum(1 for r in results if r.get('passed'))
@@ -448,11 +446,12 @@ def run_bench(db, user, only=None, parser_factory=None,
         'ok': True,
         'dedicated_prompt_forced': force_dedicated_prompt,
         'event_vs_task_rule_forced': force_event_vs_task,
+        'oneshot_forced': force_oneshot,
         'passed': passed,
         'failed': len(results) - passed,
         'verdict': 'PASS' if passed == len(results) else 'FAIL',
         'results': results,
-        'note': ('Runs the REAL parser (user_submitted=True) over frozen '
+        'note': ('Runs the real Digest 2.0 extractor over frozen '
                  'founder screenshots. A missing date is the failure that '
                  'costs trust; extra items are acceptable.'),
     }

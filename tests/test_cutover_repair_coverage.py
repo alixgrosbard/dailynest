@@ -20,8 +20,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import oneshot_cutover
 import oneshot_digest
+import oneshot_store_repair as store_repair
 
 
 AS_OF = '2026-08-14'
@@ -59,7 +59,7 @@ def _oneshot_hidden():
 
 
 def _score(oneshot, pipeline=None, flags=None):
-    return oneshot_cutover.score_cutover(
+    return store_repair.score_cutover(
         pipeline or _pipeline_twins(), oneshot,
         children=CHILDREN, flags=flags, as_of=AS_OF)
 
@@ -77,34 +77,20 @@ def test_off_repair_skips_hidden_cover(monkeypatch):
     monkeypatch.delenv('CUTOVER_REPAIR_VISIBLE_COVERAGE', raising=False)
     oneshot = _oneshot_hidden()
     grade = _score(oneshot, flags=HIDE_FLAGS)
-    repaired, added = oneshot_cutover.repair_cutover_misses(
+    repaired, added = store_repair.repair_cutover_misses(
         oneshot, _pipeline_twins(), grade['missed'],
         children=CHILDREN, as_of=AS_OF,
         flags=oneshot.get('_check_flags'))
     assert added == []
-    assert oneshot_cutover.repair_visible_coverage_enabled() is False
+    assert store_repair.repair_visible_coverage_enabled() is False
 
 
-def test_off_grade_user_stays_fail(temp_db, monkeypatch):
-    monkeypatch.delenv('CUTOVER_REPAIR_VISIBLE_COVERAGE', raising=False)
-    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    uid = temp_db.create_user('joshgold@gmail.com', 'g-j', 'Josh Gold')
-    temp_db.add_child(uid, 'Jack')
-    user = temp_db.get_user(uid)
-    grade = oneshot_cutover.grade_user(
-        temp_db, user, persist_grade=False, as_of=AS_OF,
-        oneshot_result=_oneshot_hidden(),
-        pipeline_parsed=_pipeline_twins())
-    assert grade['verdict'] == 'fail'
-    assert not grade.get('repaired')
-
-
-def test_on_repair_copies_and_grade_user_passes(temp_db, monkeypatch):
+def test_on_repair_copies_the_visible_saved_row(monkeypatch):
     monkeypatch.setenv('CUTOVER_REPAIR_VISIBLE_COVERAGE', '1')
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     oneshot = _oneshot_hidden()
     grade = _score(oneshot, flags=HIDE_FLAGS)
-    repaired, added = oneshot_cutover.repair_cutover_misses(
+    repaired, added = store_repair.repair_cutover_misses(
         oneshot, _pipeline_twins(), grade['missed'],
         children=CHILDREN, as_of=AS_OF,
         flags=oneshot.get('_check_flags'))
@@ -113,24 +99,11 @@ def test_on_repair_copies_and_grade_user_passes(temp_db, monkeypatch):
               if oneshot_digest._titles_match(e.get('title') or '', TITLE)]
     assert copied and copied[0].get('_from_store') is True
 
-    uid = temp_db.create_user('joshgold@gmail.com', 'g-j', 'Josh Gold')
-    temp_db.add_child(uid, 'Jack')
-    user = temp_db.get_user(uid)
-    out = oneshot_cutover.grade_user(
-        temp_db, user, persist_grade=False, as_of=AS_OF,
-        oneshot_result=_oneshot_hidden(),
-        pipeline_parsed=_pipeline_twins())
-    assert out['verdict'] == 'pass'
-    assert out.get('repaired') == [TITLE]
-    assert any('copied' in r and 'kept them' in r
-               for r in (out.get('reasons') or []))
-
-
 def test_repaired_row_cannot_be_rehidden(monkeypatch):
     monkeypatch.setenv('CUTOVER_REPAIR_VISIBLE_COVERAGE', '1')
     oneshot = _oneshot_hidden()
     grade = _score(oneshot, flags=HIDE_FLAGS)
-    repaired, added = oneshot_cutover.repair_cutover_misses(
+    repaired, added = store_repair.repair_cutover_misses(
         oneshot, _pipeline_twins(), grade['missed'],
         children=CHILDREN, as_of=AS_OF,
         flags=oneshot.get('_check_flags'))
@@ -155,7 +128,7 @@ def test_visible_cover_does_not_duplicate(monkeypatch):
         'child': 'Jack',
         'date': DAY,
     }]
-    repaired, added = oneshot_cutover.repair_cutover_misses(
+    repaired, added = store_repair.repair_cutover_misses(
         oneshot, _pipeline_twins(), forced,
         children=CHILDREN, as_of=AS_OF)
     assert added == []
@@ -166,14 +139,14 @@ def test_visible_cover_does_not_duplicate(monkeypatch):
 def test_on_does_not_repair_a_crashed_letter(monkeypatch):
     monkeypatch.setenv('CUTOVER_REPAIR_VISIBLE_COVERAGE', '1')
     crashed = {'error': 'timeout', 'events': [], 'action_items': []}
-    repaired, added = oneshot_cutover.repair_cutover_misses(
+    repaired, added = store_repair.repair_cutover_misses(
         crashed, _pipeline_twins(), [{
             'kind': 'event', 'title': TITLE, 'child': 'Jack', 'date': DAY,
         }],
         children=CHILDREN, as_of=AS_OF)
     assert added == []
     assert repaired.get('error') == 'timeout'
-    grade = oneshot_cutover.score_cutover(
+    grade = store_repair.score_cutover(
         _pipeline_twins(), crashed, children=CHILDREN, as_of=AS_OF)
     assert grade['verdict'] == 'fail'
     assert grade.get('error')

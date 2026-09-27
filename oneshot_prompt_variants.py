@@ -191,7 +191,7 @@ def build_slim_prompt(user_profile, children, emails, today_iso,
     emails = list(emails or [])
     try:
         import calendar_alert as _cal_ann
-        emails = _cal_ann.annotate_emails(emails, today_iso)
+        emails = _cal_ann.annotate_emails(emails, today_iso, children=children)
     except Exception as e:
         print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
 
@@ -239,16 +239,18 @@ lists, not a shorter version of a longer inventory.
 
 Return STRICT JSON, nothing else, exactly this shape:
 {{
-  "summary": "2-3 warm, concrete sentences about what is in the lists. If any event or action is dated today, name it. Never say the day is quiet, light, or clear, that nothing is on her plate, or that she should relax or enjoy downtime when a today-dated row exists",
+  "summary": "2-3 warm, concrete sentences about what is in the lists. If any event or action is dated today, name it. Never say the day is quiet, light, or clear, that nothing is on her plate, or that she should relax or enjoy the quiet when any to-do or coming-up row is in the lists",
   "events": [
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1}}
+      "source_subject": str, "source_email_num": 1,
+      "source_quote": "5-12 words copied EXACTLY from that email"}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1,
+      "source_quote": "5-12 words copied EXACTLY from that email",
       "description": "one short context bullet or empty"}}
   ]{schema_extra}
 }}
@@ -287,7 +289,9 @@ Return STRICT JSON, nothing else, exactly this shape:
 7. Past events (before {today_iso}) are out unless there is still
    something to do.
 8. "source_email_num" is the EMAIL number (1, 2, 3...) that item came
-   from. "source_subject" is that email's subject line.
+   from. "source_subject" is that email's subject line. "source_quote"
+   is 5-12 words copied EXACTLY from that email's body -- it proves the
+   "See email" link, so copy, never paraphrase.
 9. Honor PREFERENCES exactly. Never re-include DISMISSED items. OPEN
    TO-DOS that are still true MUST appear in action_items. FUTURE STORED
    ITEMS are candidate facts — include one only if it is still true,

@@ -102,15 +102,21 @@ def _backfill(database, uid, status):
 
 
 class _DbWithBrokenDirectReads:
-    """Delegates everything to a real Database, except the raw `_connection`
-    a CALLER reaches for. The Database's own methods keep working, because
-    they resolve `_connection` on the real object."""
+    """Delegates everything to a real Database, except the quiet-start
+    guard's own backfill read. That read used to be a direct `_connection()`
+    reach from the caller, so breaking `_connection` was enough to simulate
+    a blown-up read. 2026-09-09 moved it onto `has_successful_initial_scan`
+    (a real Database method), so the read now happens INSIDE that method,
+    against the real object's own `_connection` -- a proxy that only
+    intercepts `_connection` no longer sees it. Break the method itself
+    too, matching how its docstring says it behaves on a real failure
+    ("Raises on error; the one caller already fails open around it")."""
 
     def __init__(self, real):
         self._real = real
 
     def __getattr__(self, name):
-        if name == '_connection':
+        if name in ('_connection', 'has_successful_initial_scan'):
             raise RuntimeError('digest_jobs read blew up')
         return getattr(self._real, name)
 
@@ -171,10 +177,10 @@ class TestGuardOn:
         uid = _user(db)
         _backfill(db, uid, 'success')
 
-        _sender_obj, result = _send(db, uid, mail)
+        sender_obj, result = _send(db, uid, mail)
 
         assert result is True
-        assert mail.subjects == [QUIET_SUBJECT]
+        _nothing_sent(sender_obj, mail)
 
     def test_declining_does_not_burn_the_once_ever_claim(self, db, mail,
                                                          monkeypatch):
@@ -229,26 +235,27 @@ class TestFlagOff:
     @pytest.mark.parametrize('backfill', [None, 'running', 'failed',
                                           'success'])
     def test_off_is_todays_behavior(self, db, mail, monkeypatch, backfill):
-        """OFF must be byte-identical: quiet-start fires on an empty first
-        digest regardless of what the backfill did, exactly as it does in
-        production today."""
+        """OFF: the takeover fires on an empty first digest regardless of
+        what the backfill did. Since 2026-09-06 the takeover SENDS NOTHING
+        (Alix: never tell a customer it is quiet, and never mail a blank
+        briefing either), so "fires" means no mail at all."""
         monkeypatch.delenv(FLAG, raising=False)
         uid = _user(db)
         if backfill:
             _backfill(db, uid, backfill)
 
-        _send(db, uid, mail)
+        sender_obj, _ = _send(db, uid, mail)
 
-        assert mail.subjects == [QUIET_SUBJECT]
+        _nothing_sent(sender_obj, mail)
 
     @pytest.mark.parametrize('raw', ['0', 'false', 'no', 'off', ''])
     def test_offish_values_are_off(self, db, mail, monkeypatch, raw):
         monkeypatch.setenv(FLAG, raw)
         uid = _user(db)
 
-        _send(db, uid, mail)
+        sender_obj, _ = _send(db, uid, mail)
 
-        assert mail.subjects == [QUIET_SUBJECT]
+        _nothing_sent(sender_obj, mail)
 
     def test_the_helper_reads_the_env_at_call_time(self, monkeypatch):
         from digest_sender import _quiet_start_requires_backfill_enabled as f
@@ -279,10 +286,10 @@ class TestOrphanedAiFindingsAreDiscarded:
         uid = _user(db)
         self._stash(uid)
 
-        _sender_obj, result = _send(db, uid, mail)
+        sender_obj, result = _send(db, uid, mail)
 
         assert result is True
-        assert mail.subjects == [QUIET_SUBJECT]
+        _nothing_sent(sender_obj, mail)
         assert digest_safety_gate.consume_first_digest_ai_findings(uid) \
             is None, (
             'the findings describe a render that never shipped; leaving them '
@@ -290,33 +297,38 @@ class TestOrphanedAiFindingsAreDiscarded:
 
     def test_the_findings_are_only_discarded_never_acted_on(self, db, mail,
                                                             monkeypatch):
-        """The quiet-start email is a static template. A stashed MAJOR finding
-        about the replaced digest must not hold it, alert on it, or change
-        one byte of it."""
+        """A stashed MAJOR finding about the replaced digest must not hold
+        the takeover, alert on it, or turn it back into a send. With or
+        without the stash the outcome is the same: nothing mails."""
         monkeypatch.delenv(FLAG, raising=False)
         uid = _user(db)
 
         self._stash(uid)
-        _send(db, uid, mail)
-        with_stash = mail.sent[0]
+        s1, r1 = _send(db, uid, mail)
+        _nothing_sent(s1, mail)
 
         db2 = Database(db_path=str(db.db_path) + '2')
         uid2 = _user(db2)
         mail.sent.clear()
-        _send(db2, uid2, mail)
-        without_stash = mail.sent[0]
-
-        assert with_stash['subject'] == without_stash['subject']
-        assert _norm(with_stash['text']) == _norm(without_stash['text'])
+        s2, r2 = _send(db2, uid2, mail)
+        _nothing_sent(s2, mail)
+        assert r1 is r2 is True
 
     def test_no_stash_is_not_an_error(self, db, mail, monkeypatch):
         monkeypatch.delenv(FLAG, raising=False)
         uid = _user(db)
 
-        _sender_obj, result = _send(db, uid, mail)
+        sender_obj, result = _send(db, uid, mail)
 
         assert result is True
-        assert mail.subjects == [QUIET_SUBJECT]
+        _nothing_sent(sender_obj, mail)
+
+
+def _nothing_sent(sender_obj, mail):
+    """The takeover since 2026-09-06: no quiet letter, no blank briefing,
+    and the sender says so, so the founder check-in tick stays away."""
+    assert mail.sent == [], mail.subjects
+    assert getattr(sender_obj, '_quiet_start_took_over', False) is True
 
 
 def _norm(text):

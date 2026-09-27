@@ -33,6 +33,14 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from database import Database, STALE_DIGEST_JOB_MINUTES
+import job_liveness
+
+
+@pytest.fixture(autouse=True)
+def _clean_liveness_registry():
+    job_liveness._reset_for_tests()
+    yield
+    job_liveness._reset_for_tests()
 
 
 @pytest.fixture
@@ -40,12 +48,23 @@ def db(tmp_path):
     return Database(db_path=str(tmp_path / 'wd.db'))
 
 
-def _user(db, email='lcfreeman@gmail.com'):
+def _new_family(db, email='lcfreeman@gmail.com'):
     uid = 'u-' + email.split('@')[0]
     with db._connection() as conn:
         conn.execute(
             "INSERT INTO users (id, google_id, email, is_active) "
             "VALUES (?, ?, ?, 1)", (uid, 'g-' + uid, email))
+    return uid
+
+
+def _user(db, email='lcfreeman@gmail.com'):
+    """An ESTABLISHED family (Lauren, Becky): two letters delivered weeks
+    ago, so the ordinary watchdog patience applies. A family inside their
+    first two letters gets FIRST_LETTERS_JOB_MINUTES instead (2026-09-02,
+    Kristin) — those tests use _new_family."""
+    uid = _new_family(db, email)
+    _log_send(db, uid, 60 * 24 * 30)
+    _log_send(db, uid, 60 * 24 * 15)
     return uid
 
 
@@ -187,11 +206,13 @@ def test_the_claim_is_conditional_in_both_backends():
         text = open(path, encoding='utf-8').read()
         body = text.split('def expire_stale_digest_jobs', 1)[1]
         body = body.split('\n    def ', 1)[0]
+        transitions = body.count('UPDATE digest_jobs SET status =')
         claims = (body.count("WHERE id = ? AND status = 'running'")
                   + body.count("WHERE id = %s AND status = 'running'"))
-        assert claims == 4, (
+        assert transitions > 0, f'{path}: watchdog has no state transitions'
+        assert claims == transitions, (
             f"{path}: every state transition in the watchdog must carry "
-            f"the atomic claim (found {claims})")
+            f"the atomic claim ({claims} claims for {transitions} transitions)")
         assert 'success_check_window_min' not in body, (
             f"{path}: the fixed success-check window is the defect")
         assert 'newer letter is already being written' in body, (
@@ -255,3 +276,116 @@ def test_watchdog_spawn_checks_for_a_live_job():
     body = text.split('def run_watchdog_sweep', 1)[1]
     body = body.split('\n    def ', 1)[0] if '\n    def ' in body else body.split('\n@app.route', 1)[0]
     assert 'has_running_digest_job' in body
+
+
+# ------------------------------------------ Kristin's first letter (2026-09-02)
+
+def test_a_first_letter_is_left_running_for_three_hours(db):
+    """A family inside their first two letters: a plain `scheduled` job
+    100 minutes in is NOT an orphan. Kristin's took 115."""
+    uid = _new_family(db, 'krissi85de@gmail.com')
+    job = db.create_digest_job(uid, trigger_source='scheduled')
+    _age_job(db, job, 100)
+    retries = db.expire_stale_digest_jobs()
+    assert retries == []
+    assert _status(db, job) == 'running'
+
+
+def test_a_first_letter_dead_for_four_hours_is_still_retried(db):
+    uid = _new_family(db, 'krissi85de@gmail.com')
+    job = db.create_digest_job(uid, trigger_source='scheduled')
+    _age_job(db, job, 200)
+    retries = db.expire_stale_digest_jobs()
+    assert [r['user_id'] for r in retries] == [uid]
+    assert _status(db, job) == 'failed'
+
+
+def test_an_established_family_keeps_the_ordinary_patience(db):
+    """Two letters already delivered (long before this job): the 40-minute
+    rule applies as before."""
+    uid = _user(db, 'lcfreeman@gmail.com')
+    job = db.create_digest_job(uid, trigger_source='scheduled')
+    _age_job(db, job, 100)
+    retries = db.expire_stale_digest_jobs()
+    assert [r['user_id'] for r in retries] == [uid]
+
+
+def test_first_letter_patience_is_in_both_backends():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for name in ('database.py', 'database_pg.py'):
+        src = open(os.path.join(root, name)).read()
+        assert '_inside_first_letters(cursor, user_id' in src, name
+        assert 'FIRST_LETTERS_JOB_MINUTES' in src, name
+
+
+def test_a_first_letter_that_already_sent_still_resolves(db):
+    """The success check runs BEFORE the first-letters patience, so a
+    new family's job that mailed at minute 50 is marked success, not
+    left running for three hours."""
+    uid = _new_family(db, 'krissi85de@gmail.com')
+    job = db.create_digest_job(uid, trigger_source='scheduled')
+    _age_job(db, job, 100)
+    _log_send(db, uid, 50)
+    retries = db.expire_stale_digest_jobs()
+    assert retries == []
+    assert _status(db, job) == 'success'
+
+
+# ---------------------------------- Maisie's freeze build (2026-09-13)
+
+def test_a_registered_live_build_is_left_running(db):
+    """Maisie's freeze build: 95 minutes in, still genuinely working on
+    this worker. The watchdog must not retry it."""
+    uid = _user(db)
+    job = db.create_digest_job(uid, trigger_source='freeze_build')
+    _age_job(db, job, 95)
+    job_liveness.mark_running(job, uid)
+
+    retries = db.expire_stale_digest_jobs()
+
+    assert retries == []
+    assert _status(db, job) == 'running'
+
+
+def test_an_unregistered_job_still_orphans_as_before(db):
+    """A restart empties the registry. The exact same age, with nothing
+    registered, must be retried exactly as it was before this change."""
+    uid = _user(db)
+    job = db.create_digest_job(uid, trigger_source='freeze_build')
+    _age_job(db, job, 95)
+    # Deliberately NOT registered -- simulates a worker restart.
+
+    retries = db.expire_stale_digest_jobs()
+
+    assert len(retries) == 1
+    assert retries[0]['original_job_id'] == job
+    assert _status(db, job) == 'failed'
+
+
+def test_a_registered_job_past_the_ceiling_is_treated_as_hung(db, monkeypatch):
+    """Registered does not mean immortal. Past liveness_max_minutes the
+    job is treated as hung and the normal age-based path runs."""
+    monkeypatch.setenv('JOB_LIVENESS_MAX_MINUTES', '60')
+    uid = _user(db)
+    job = db.create_digest_job(uid, trigger_source='freeze_build')
+    _age_job(db, job, 95)
+    job_liveness.mark_running(job, uid)
+    # Backdate the registration itself, so the ceiling check sees a
+    # thread that has genuinely been "running" 95 minutes, not one
+    # registered a moment ago.
+    job_liveness._running[job]['started_at'] -= timedelta(minutes=95)
+
+    retries = db.expire_stale_digest_jobs()
+
+    assert len(retries) == 1
+    assert retries[0]['original_job_id'] == job
+    assert _status(db, job) == 'failed'
+
+
+def test_job_liveness_check_is_in_both_backends():
+    """Measurement-parity: both backends must call the same predicate,
+    never re-implement it."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for name in ('database.py', 'database_pg.py'):
+        src = open(os.path.join(root, name)).read()
+        assert '_job_liveness.watchdog_leaves_running(job_id)' in src, name

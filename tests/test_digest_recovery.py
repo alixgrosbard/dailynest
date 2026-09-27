@@ -58,6 +58,21 @@ def _mk_user(db, email, digest_time='07:00', tz='America/New_York'):
     return uid, hh_id
 
 
+def _established(db, uid):
+    """Two letters delivered weeks ago: an established family, so the
+    ordinary watchdog patience applies (a family inside their first two
+    letters gets FIRST_LETTERS_JOB_MINUTES; 2026-09-02, Kristin)."""
+    conn = sqlite3.connect(str(db.db_path))
+    for days in (30, 15):
+        conn.execute(
+            "INSERT INTO digest_history (user_id, email_count, "
+            "items_extracted, digest_content, sent_at) "
+            f"VALUES (?, 1, 1, 'x', datetime('now', '-{days} days'))",
+            (uid,))
+    conn.commit()
+    conn.close()
+
+
 def _add_job(db, uid, status, when_local, trigger='scheduled'):
     jid = db.create_digest_job(uid, trigger_source=trigger)
     conn = sqlite3.connect(str(db.db_path))
@@ -77,6 +92,36 @@ def _add_history(db, uid, when_local):
         (uid, _utc_str(when_local), 'Briefing'))
     conn.commit()
     conn.close()
+
+
+def test_horizon_empty_success_stops_recovery_without_claiming_an_email(
+        temp_db):
+    uid, _ = _mk_user(temp_db, 'alix@example.com')
+    now = _utc(_local_today_at('America/New_York', 9))
+    temp_db.record_horizon_empty_proof(
+        uid, proof_key='today-seven',
+        intended_slot=dr.slot_identity_utc(temp_db.get_user(uid), now))
+
+    assert temp_db.get_user_digest_history(uid, limit=10) == []
+    assert dr.has_letter_today(temp_db, temp_db.get_user(uid), now) is True
+    assert dr.assess(temp_db, 'alix@example.com', now=now)['recover'] is False
+
+
+def test_horizon_empty_proof_only_serves_its_exact_multi_slot_identity(
+        temp_db):
+    uid, _ = _mk_user(
+        temp_db, 'two-slots@example.com', digest_time='07:00,11:00',
+        tz='UTC')
+    today = datetime.now(pytz.utc).date()
+    seven = pytz.utc.localize(datetime.combine(today, time(7, 0)))
+    temp_db.record_horizon_empty_proof(
+        uid, proof_key='seven', intended_slot=seven.isoformat())
+
+    assert dr.has_letter_today(
+        temp_db, temp_db.get_user(uid), seven + timedelta(minutes=30)) is True
+    assert dr.has_letter_today(
+        temp_db, temp_db.get_user(uid),
+        seven + timedelta(hours=4, minutes=30)) is False
 
 
 class _Dispatch:
@@ -378,7 +423,10 @@ class TestGaveUpAlert:
                               send_alert_fn=alert)
         assert out['exhausted'] == 1
         assert len(alert.calls) == 1
-        assert 'no briefing today' in alert.calls[0][0]
+        assert alert.calls[0][0] == (
+            'Action needed: 1 family still has no briefing today')
+        assert 'Automatic recovery is finished' in alert.calls[0][1]
+        assert 'What to do:' in alert.calls[0][1]
         # ...and not again on the next sweep.
         out2 = dr.run_recovery(temp_db, now=now, dispatch=_Dispatch(),
                                send_alert_fn=alert)
@@ -444,12 +492,14 @@ def _make_stale(db, uid, minutes, retry_count=0, status='running'):
 class TestLadderAgainstTheRealTable:
     def test_a_first_orphan_is_respawned_either_way(self, temp_db):
         uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _established(temp_db, uid)
         _make_stale(temp_db, uid, 40, retry_count=0)
         assert len(temp_db.expire_stale_digest_jobs(max_age_minutes=25)) == 1
 
     def test_an_interrupted_retry_is_abandoned_with_the_flag_off(self,
                                                                 temp_db):
         uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _established(temp_db, uid)
         jid = _make_stale(temp_db, uid, 40, retry_count=1)
         assert temp_db.expire_stale_digest_jobs(max_age_minutes=25) == []
         conn = sqlite3.connect(str(temp_db.db_path))
@@ -462,6 +512,7 @@ class TestLadderAgainstTheRealTable:
             self, temp_db, monkeypatch):
         monkeypatch.setenv('DIGEST_RETRY_LADDER', '1')
         uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _established(temp_db, uid)
         _make_stale(temp_db, uid, 40, retry_count=1)
         spawned = temp_db.expire_stale_digest_jobs(max_age_minutes=25)
         assert len(spawned) == 1
@@ -471,6 +522,7 @@ class TestLadderAgainstTheRealTable:
     def test_the_ladder_still_ends(self, temp_db, monkeypatch):
         monkeypatch.setenv('DIGEST_RETRY_LADDER', '1')
         uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _established(temp_db, uid)
         _make_stale(temp_db, uid, 40, retry_count=2)
         assert temp_db.expire_stale_digest_jobs(max_age_minutes=25) == []
 

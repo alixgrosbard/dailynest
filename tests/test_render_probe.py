@@ -289,10 +289,10 @@ class TestProcessor:
         runner = _runner(_gs_folded_html(), _pile_rows(17))
         sent = []
         s1 = ad.process_queued_render_probes(
-            db=temp_db, send=lambda s, b: sent.append((s, b)),
+            db=temp_db, send=lambda s, b: (sent.append((s, b)) or {'id': 'test-receipt'}),
             render_runner=runner)
         s2 = ad.process_queued_render_probes(
-            db=temp_db, send=lambda s, b: sent.append((s, b)),
+            db=temp_db, send=lambda s, b: (sent.append((s, b)) or {'id': 'test-receipt'}),
             render_runner=runner)
         assert s1['sent'] == 1 and s2['sent'] == 0 and s2['skipped'] == 1
         assert len(sent) == 1
@@ -315,7 +315,7 @@ class TestProcessor:
 
         sent = []
         s = ad.process_queued_render_probes(
-            db=temp_db, send=lambda s_, b: sent.append((s_, b)),
+            db=temp_db, send=lambda s_, b: (sent.append((s_, b)) or {'id': 'test-receipt'}),
             render_runner=boom)
         assert s['sent'] == 1
         assert 'PROBE FAILED: render raised: renderer exploded' in sent[0][1]
@@ -326,7 +326,7 @@ class TestProcessor:
                             (('rp-3', 'nobody@example.com'),))
         sent = []
         s = ad.process_queued_render_probes(
-            db=temp_db, send=lambda s_, b: sent.append(b))
+            db=temp_db, send=lambda s_, b: (sent.append(b) or {'id': 'test-receipt'}))
         assert s['sent'] == 1
         assert 'PROBE FAILED: user not found' in sent[0]
 
@@ -341,6 +341,7 @@ class TestProcessor:
             calls.append(1)
             if len(calls) == 1:
                 raise RuntimeError('resend down')
+            return {'id': 'test-receipt'}
 
         s = ad.process_queued_render_probes(db=temp_db, send=flaky,
                                             render_runner=runner)
@@ -392,7 +393,7 @@ class TestNoSendGuarantee:
         founder_reports = []
         s = ad.process_queued_render_probes(
             db=temp_db,
-            send=lambda subj, body: founder_reports.append((subj, body)))
+            send=lambda subj, body: (founder_reports.append((subj, body)) or {'id': 'test-receipt'}))
 
         assert s['sent'] == 1
         assert customer_sends == [], 'dry-run render must never send mail'
