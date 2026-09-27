@@ -157,3 +157,48 @@ def test_same_school_event_restatement_still_shadowed():
     today = _ev('Riverside Curriculum Night', 'Millie')
     past = {'title': 'Riverside Curriculum Night', 'child_name': 'Millie'}
     assert s._v2_today_event_is_stale(today, past) is True
+
+
+def test_two_schools_generic_events_do_not_shadow():
+    """Bugbot on PR 219: stripping school names before the distinctive
+    guard made two Family-tagged birthday parties at two schools look
+    identical ({birthday, party} vs {birthday, party}). School names
+    are not evidence of sameness for overlap, but they still keep
+    two events apart when they name different schools."""
+    s = _s()
+    s._render_children_cache = [
+        {'name': 'Millie', 'school': 'Riverside School'},
+        {'name': 'Jack', 'school': 'Dalton School'},
+    ]
+    today = _ev('Riverside School Birthday Party', 'Family')
+    past = {'title': 'Dalton School Birthday Party', 'child_name': 'Family'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_same_school_different_hosts_do_not_shadow():
+    """Bugbot on PR 220: putting school names back into distinctive
+    sets made a shared campus token look like shared identity, so
+    Celina's party at Riverside would fall to Russell's at Riverside."""
+    s = _s()
+    s._render_children_cache = [
+        {'name': 'Lucie', 'school': 'Riverside School'},
+    ]
+    today = _ev("Riverside Celina's Birthday Party", 'Lucie')
+    past = {'title': "Riverside Russell's Birthday Party",
+            'child_name': 'Lucie'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_school_plus_host_long_qualifier_still_kept():
+    """Bugbot on PR 220: subtracting the shared campus token from the
+    distinctive sets stole a slot from the long-qualifier guard, so
+    yesterday's Neuropsychological Adler Party could eat today's
+    Adler Party at the same school."""
+    s = _s()
+    s._render_children_cache = [
+        {'name': 'Eddie', 'school': 'Riverside School'},
+    ]
+    today = _ev('Riverside Adler Party', 'Eddie')
+    past = {'title': 'Riverside Neuropsychological Adler Party',
+            'child_name': 'Eddie'}
+    assert s._v2_today_event_is_stale(today, past) is False

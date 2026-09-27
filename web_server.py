@@ -28078,6 +28078,8 @@ def admin_qa_findings():
 
     fp = (request.args.get('repaired') or '').strip()
     if fp:
+        if fp.startswith('business:'):
+            return {'error': 'Business Report repairs require later delivered HTML and source proof'}, 400
         note = (request.args.get('note') or '').strip()
         ok = db.record_finding_repaired(fp, note=note or None)
         if not ok:
@@ -28085,6 +28087,18 @@ def admin_qa_findings():
         from digest_qa import build_repair_queue
         return {'repaired': fp, 'note': note,
                 'open_count': len(build_repair_queue(db))}, 200
+
+    class_key = (request.args.get('class_key') or '').strip()
+    if class_key:
+        try:
+            from business_report_repairs import class_findings
+            findings = class_findings(db, class_key)
+        except ValueError as exc:
+            return {'error': str(exc)}, 404
+        except Exception:
+            return {'error': 'repair evidence unavailable'}, 503
+        return {'class_key': class_key, 'count': len(findings),
+                'findings': findings}, 200
 
     date = (request.args.get('date') or '').strip()
     if date:
@@ -28106,6 +28120,56 @@ def admin_qa_findings():
         return {'error': f'{type(e).__name__}: {e}'}, 500
     return {'lookback_days': days, 'open_count': len(queue),
             'queue': queue}, 200
+
+
+@app.route('/admin/qa/repair', methods=['POST'])
+def admin_qa_repair():
+    """Manage a source-proven repair after a builder has diagnosed its cause."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get('action') or '').strip()
+    class_key = str(payload.get('class_key') or '').strip()
+    if not class_key:
+        return {'error': 'class_key is required'}, 400
+    import business_report_repairs as repairs
+    db = Database()
+    try:
+        if action == 'combine':
+            result = repairs.combine_classes(
+                db, str(payload.get('source_key') or ''), class_key)
+        elif action == 'propose':
+            result = repairs.propose_fix(
+                db, class_key, payload.get('cause'), payload.get('change'))
+        elif action == 'approve':
+            result = repairs.approve_fix(db, class_key, payload.get('approval_ref'))
+        elif action == 'correction_review':
+            result = repairs.record_correction_review(
+                db, class_key, payload.get('needed'), payload.get('reason'),
+                payload.get('draft'))
+        elif action == 'request_correction_approval':
+            result = repairs.request_correction_approval(db, class_key)
+        elif action == 'approve_correction_draft':
+            result = repairs.approve_correction_draft(
+                db, class_key, payload.get('approval_ref'))
+        elif action == 'advance':
+            result = repairs.advance_repair(
+                db, class_key, payload.get('stage'), payload.get('evidence'))
+        elif action == 'verify':
+            result = repairs.verify_repair(
+                db, class_key, payload.get('receipt_id'), payload.get('source_id'),
+                payload.get('delivered_quote'), payload.get('source_quote'),
+                payload.get('common_fact'), payload.get('proof_note'))
+        else:
+            return {'error': 'unknown repair action'}, 400
+    except ValueError as exc:
+        return {'error': str(exc)}, 400
+    except Exception as exc:
+        print(f'[admin/qa/repair] {action} failed: {type(exc).__name__}: {exc}')
+        return {'error': 'repair action unavailable'}, 503
+    return result, 200
 
 
 @app.route('/admin/qa/morning-report')
@@ -36667,23 +36731,101 @@ def admin_set_child_grade(email):
     }
 
 
+def _admin_school_normalized(raw):
+    """What update_child will actually store for this school string."""
+    s = (raw or '').strip()
+    if not s:
+        return ''
+    try:
+        from school_aliases import normalize_school_name
+        return normalize_school_name(s) or s
+    except Exception as e:
+        print(f"[set-child-school] normalize failed (non-fatal): {e}")
+        return s
+
+
+def _admin_school_calendar_state(db, key):
+    """Is there already a stored school calendar for this school key, and how
+    many upcoming closures does it hold?
+
+    A stored calendar is joined to a family by the school_key of the string on
+    children.school, so this is the answer the caller actually needs: did this
+    write just connect the family to dates we already have, or is the school
+    still uncovered? Non-fatal — a calendar read that fails must not stop the
+    roster write.
+    """
+    state = {
+        'school_key': key,
+        'calendar_exists': False,
+        'calendar_id': None,
+        'calendar_school_name': None,
+        'calendar_source': None,
+        'calendar_status': None,
+        'upcoming_closures': 0,
+    }
+    if not key:
+        return state
+    try:
+        import school_calendar as _sc
+        cal = db.get_school_calendar_by_key(key)
+        if not cal:
+            return state
+        state.update({
+            'calendar_exists': True,
+            'calendar_id': cal.get('id'),
+            'calendar_school_name': cal.get('school_name'),
+            'calendar_source': cal.get('source'),
+            'calendar_status': cal.get('status'),
+        })
+        today = datetime.now().strftime('%Y-%m-%d')
+        rows = db.get_school_calendar_events(
+            cal['id'], start=today, kinds=sorted(_sc.STRUCTURE_KINDS)) or []
+        state['upcoming_closures'] = len(rows)
+    except Exception as e:
+        print(f"[set-child-school] calendar lookup failed (non-fatal): {e}")
+        state['calendar_lookup_error'] = str(e)
+    return state
+
+
 @app.route('/admin/set-child-school/<email>')
 def admin_set_child_school(email):
     """Set an existing child's school on a customer's behalf. Mirrors
     /admin/set-child-grade — lets us populate a school for a customer who
-    can't/won't reach Settings. The school string routes a sender/email to
-    the right kid (attribution); update_child normalizes it via
-    school_aliases at write time. Matches the child by name (case-insensitive).
+    can't/won't reach Settings.
 
-    Query params: name (required), school (required, free text unless
-    clear=1), clear=1 (optional — blanks a junk value, e.g. a sender domain
-    like "Google Family Link" that got stored as a school by mistake; school
-    is not required when clearing).
+    Why this exists: we can read a family's own mail and work out which school
+    a kid goes to, and until this endpoint there was nowhere to put the answer.
+    A stored school calendar is joined to a family by the exact children.school
+    string (via school_calendar.school_key), so knowing the school is worth
+    nothing until it is on the roster. The string also routes a sender to the
+    right kid (attribution); update_child normalizes it via school_aliases at
+    write time.
+
+    Safety properties (all pinned by tests/test_admin_set_child_school.py):
+      - DRY BY DEFAULT. Nothing is written without &execute=1.
+      - ONE NAMED CHILD. A parent with three kids at three schools must not
+        have all three overwritten, so &name= is required unless the caller
+        explicitly asks for &all_children=1.
+      - REFUSES JUNK. school_items_gap.is_junk_school is the same test the
+        rest of the system uses to reject an unusable school ("PS",
+        "elementary", the kid's own first name); &force_junk=1 overrides it
+        for the rare case the test is wrong.
+      - NEVER BLANKS. An empty school is refused; removing a school is not
+        this endpoint's job.
+
+    Query params: name (required unless all_children=1), all_children=1
+    (apply to every child on the account — must be asked for),
+    school (required, free text), execute=1 (apply; otherwise dry run),
+    force_junk=1 (write a value is_junk_school rejects).
 
     Example:
-      /admin/set-child-school/jp@x.com?key=$ADMIN_KEY&name=Julian&school=Central%20Synagogue%20Nursery%20School
-      /admin/set-child-school/jp@x.com?key=$ADMIN_KEY&name=Grey&clear=1
+      /admin/set-child-school/jenna.p.wood@gmail.com?key=$ADMIN_KEY&name=Graham&school=Manhasset%20Public%20Schools
+      ...&execute=1                                  -> apply
+      ...&all_children=1&school=McKinney%20ISD&execute=1  -> all three kids
     """
+    import school_calendar as _sc
+    import school_items_gap as _gap
+
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
@@ -36695,38 +36837,118 @@ def admin_set_child_school(email):
         return {'error': f'User {email} not found'}, 404
 
     name = (request.args.get('name') or '').strip()
-    clearing = request.args.get('clear') in ('1', 'true', 'yes', 'on')
     school = (request.args.get('school') or '').strip()
-    if not name or (not school and not clearing):
-        return {'error': 'missing required param: name and school '
-                          '(or name + clear=1 to blank it)'}, 400
-    if clearing:
-        school = ''
+    all_children = request.args.get('all_children') in ('1', 'true', 'yes', 'on')
+    execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
+    force_junk = request.args.get('force_junk') in ('1', 'true', 'yes', 'on')
 
-    children = db.get_user_children(user['id'])
-    match = next(
-        (c for c in children
-         if (c.get('name') or '').strip().lower() == name.lower()),
-        None,
-    )
-    if not match:
+    # Never blank a school. The old clear=1 param is gone: blanking a roster
+    # field silently is how a family loses its calendar join, and it is not
+    # what this endpoint is for.
+    if not school:
+        return {'error': 'missing required param: school. This endpoint never '
+                         'blanks a school — removing one is not its job.'}, 400
+    if request.args.get('clear'):
+        return {'error': 'clear is not supported: this endpoint never blanks '
+                         'a school.'}, 400
+    if not name and not all_children:
+        return {'error': 'missing required param: name (or all_children=1 to '
+                         'apply to every child on the account)'}, 400
+    if name and all_children:
+        return {'error': 'pass name OR all_children=1, not both'}, 400
+
+    children = db.get_user_children(user['id']) or []
+    if not children:
+        return {'error': f'No children registered for {email}'}, 404
+
+    first_names = [(c.get('name') or '').strip() for c in children]
+    if all_children:
+        targets = list(children)
+    else:
+        match = next(
+            (c for c in children
+             if (c.get('name') or '').strip().lower() == name.lower()),
+            None,
+        )
+        if not match:
+            return {
+                'error': f'No child named {name!r} for {email}',
+                'registered_children': first_names,
+            }, 404
+        targets = [match]
+
+    # Check the value that will actually be STORED (update_child normalizes),
+    # because that is the string the rest of the system reads.
+    would_store = _admin_school_normalized(school)
+    junk = _gap.is_junk_school(would_store, child_first_names=first_names)
+    if junk and not force_junk:
         return {
-            'error': f'No child named {name!r} for {email}',
-            'registered_children': [c.get('name') for c in children],
-        }, 404
+            'error': f'{would_store!r} is not a usable school name',
+            'junk_school': True,
+            'input_school': school,
+            'would_store': would_store,
+            'note': 'the rest of the system rejects this value; add '
+                    '&force_junk=1 if the junk test is wrong here',
+        }, 400
 
-    before = match.get('school')
-    db.update_child(match['id'], school=school)
-    after = db.get_user_children(user['id'])
-    after_match = next((c for c in after if c.get('id') == match['id']), {})
+    key = _sc.school_key(would_store)
+    calendar = _admin_school_calendar_state(db, key)
+
+    rows = [{
+        'child_id': t.get('id'),
+        'name': t.get('name'),
+        'before_school': t.get('school'),
+        'would_store': would_store,
+        'changes': (t.get('school') or '') != would_store,
+    } for t in targets]
+
+    if not execute:
+        return {
+            'dry_run': True,
+            'user_email': email,
+            'user_id': user['id'],
+            'input_school': school,
+            'would_store': would_store,
+            'junk_school': junk,
+            'forced_junk': bool(junk and force_junk),
+            'children': rows,
+            'registered_children': first_names,
+            **calendar,
+            'note': 'add &execute=1 to apply',
+        }
+
+    for t in targets:
+        db.update_child(t['id'], school=would_store)
+        print(f"[set-child-school] {email} child={t.get('name')!r} "
+              f"({t.get('id')}) school {t.get('school')!r} -> "
+              f"{would_store!r} key={key}"
+              + (' FORCED_JUNK' if junk else ''))
+
+    after = {c.get('id'): c for c in (db.get_user_children(user['id']) or [])}
+    out_rows = []
+    for r in rows:
+        stored = (after.get(r['child_id']) or {}).get('school')
+        out_rows.append({
+            'child_id': r['child_id'],
+            'name': r['name'],
+            'before_school': r['before_school'],
+            'after_school': stored,
+        })
+    # Re-key off what is actually on the roster now, not off the input.
+    final_key = _sc.school_key(
+        (out_rows[0].get('after_school') if out_rows else '') or would_store)
     return {
         'status': 'ok',
+        'executed': True,
         'user_email': email,
-        'child_id': match['id'],
-        'name': match.get('name'),
+        'user_id': user['id'],
         'input_school': school,
-        'before_school': before,
-        'after_school': after_match.get('school'),
+        'stored_school': would_store,
+        'updated': len(out_rows),
+        'junk_school': junk,
+        'forced_junk': bool(junk and force_junk),
+        'children': out_rows,
+        **_admin_school_calendar_state(db, final_key),
     }
 
 

@@ -138,3 +138,86 @@ def test_unwritable_marker_refuses_rather_than_looping(db, monkeypatch):
     monkeypatch.setattr(drip_scheduler, '_expire_marker_dir',
                         lambda: '/proc/nonexistent-dir')
     assert drip_scheduler.expire_backlog_requested() is False
+
+
+# ------------------------------------------------------------------ #
+# HTTP door — dry-run by default (2026-09-07)                         #
+# ------------------------------------------------------------------ #
+
+ADMIN_KEY = 'test-admin-key'
+
+
+@pytest.fixture
+def client(monkeypatch):
+    import web_server
+    monkeypatch.setenv('ADMIN_KEY', ADMIN_KEY)
+    web_server.app.config['TESTING'] = True
+    with web_server.app.test_client() as c:
+        yield c
+
+
+def _wire(monkeypatch, db):
+    import web_server
+    monkeypatch.setattr(web_server, 'Database', lambda *a, **k: db)
+
+
+def test_skip_overdue_no_key_leaves_rows_pending(client, db, monkeypatch):
+    _wire(monkeypatch, db)
+    r = client.get('/admin/drips/skip-overdue')
+    assert r.status_code == 404
+    assert _statuses(db)[('u1', 1)] == 'pending'
+
+
+def test_skip_overdue_wrong_key_leaves_rows_pending(client, db, monkeypatch):
+    _wire(monkeypatch, db)
+    r = client.get('/admin/drips/skip-overdue?key=wrong')
+    assert r.status_code == 404
+    assert _statuses(db)[('u1', 1)] == 'pending'
+
+
+def test_skip_overdue_unset_admin_key_fails_closed(client, db, monkeypatch):
+    _wire(monkeypatch, db)
+    monkeypatch.delenv('ADMIN_KEY', raising=False)
+    r = client.get(f'/admin/drips/skip-overdue?key={ADMIN_KEY}')
+    assert r.status_code == 404
+    assert _statuses(db)[('u1', 1)] == 'pending'
+
+
+def test_skip_overdue_bare_get_is_dry_run(client, db, monkeypatch):
+    """A preview click must not skip every overdue drip."""
+    _wire(monkeypatch, db)
+    r = client.get(f'/admin/drips/skip-overdue?key={ADMIN_KEY}')
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body['dry_run'] is True
+    assert body['would_skip'] == 4
+    assert set(int(k) for k in body['by_drip']) == {1, 4, 5, 6}
+    assert 'execute=1' in body['note']
+    assert _statuses(db)[('u1', 1)] == 'pending'
+
+
+def test_skip_overdue_execute_skips_overdue_only(client, db, monkeypatch):
+    _wire(monkeypatch, db)
+    r = client.get(f'/admin/drips/skip-overdue?key={ADMIN_KEY}&execute=1')
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body['dry_run'] is False
+    assert body['skipped'] == 4
+    assert {int(k): v for k, v in body['by_drip'].items()} == {1: 1, 4: 1, 5: 1, 6: 1}
+    s = _statuses(db)
+    assert s[('u1', 1)] == 'skipped'
+    assert s[('u2', 6)] == 'skipped'
+    assert s[('u3', 7)] == 'pending', 'a letter not yet due must stay due'
+    assert s[('u4', 8)] == 'sent'
+    assert s[('u5', 9)] == 'skipped'
+
+
+def test_skip_overdue_execute_never_marks_sent(client, db, monkeypatch):
+    """'skipped' is terminal and silent. 'sent' would claim we mailed it."""
+    _wire(monkeypatch, db)
+    client.get(f'/admin/drips/skip-overdue?key={ADMIN_KEY}&execute=1')
+    with db._connection() as conn:
+        newly = conn.execute(
+            "SELECT count(*) FROM user_drips WHERE sent_at IS NOT NULL"
+        ).fetchone()[0]
+    assert newly == 0

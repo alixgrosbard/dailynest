@@ -577,6 +577,10 @@ def build_repair_queue(db, lookback_days=14):
                  'low': 3}
     groups = {}
     for r in rows or []:
+        # Business Report receipts have their own class key and approval
+        # lifecycle. Keep those rows in qa_findings, but show each class once.
+        if r.get('check_id') == 'business_report':
+            continue
         try:
             fp = _finding_fingerprint(r)
         except Exception:                            # noqa: BLE001
@@ -610,6 +614,30 @@ def build_repair_queue(db, lookback_days=14):
             continue                                 # repaired and stayed fixed
         g['nights'] = len(g['nights']) or 1
         out.append(g)
+    try:
+        from business_report_repairs import list_business_repair_classes
+        for repair in list_business_repair_classes(db):
+            if repair['status'] == 'verified':
+                continue
+            out.append({
+                'fingerprint': repair['class_key'],
+                'origin': 'business_report',
+                'user_email': None,
+                'message': repair['title'],
+                'severity': 'high' if repair['correction_recommended'] else 'medium',
+                'nights': repair['finding_count'],
+                'first_seen': repair['first_seen'],
+                'last_seen': repair['last_seen'],
+                'status': repair['status'],
+                'affected_count': repair['affected_count'],
+                'finding_count': repair['finding_count'],
+                'correction_recommended': repair['correction_recommended'],
+                'approval_requested': bool(repair['proposal_email_id']),
+                'approved': bool(repair['approval_ref']),
+                'task_url': repair['task_url'],
+            })
+    except Exception as exc:
+        print(f"[qa-repair] Business Report class read unavailable: {exc}")
     # Oldest unrepaired first: the longer it has sat, the more it owes.
     out.sort(key=lambda g: (g['first_seen'], g['user_email'] or ''))
     return out

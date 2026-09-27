@@ -1203,15 +1203,37 @@ class Database:
             self._init_db()
             Database._initialized_dbs.add(db_key)
 
+    # Per-connection pragmas (2026-09-06). The file is in WAL mode (set once in
+    # _init_db), and under WAL `synchronous=NORMAL` is durable against
+    # application crashes and only loses the last transactions on a power
+    # loss, while skipping the fsync SQLite's default (FULL) performs on EVERY
+    # commit -- on Render's network disk that fsync was the single largest
+    # write cost during the 7am wave, paid ~500 times per letter (one
+    # connection per query, one ledger row per model call). busy_timeout
+    # mirrors the connect timeout so a second writer waits instead of
+    # raising "database is locked" mid-wave.
+    _CONNECTION_PRAGMAS = (
+        "PRAGMA synchronous=NORMAL",
+        "PRAGMA busy_timeout=10000",
+    )
+
+    def _open(self):
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        try:
+            for stmt in self._CONNECTION_PRAGMAS:
+                conn.execute(stmt)
+        except Exception:                                   # noqa: BLE001
+            pass                                            # fail-open to defaults
+        return conn
+
     def _get_connection(self):
         """Get a database connection. Always use inside a `with` block to ensure it is closed."""
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        return conn
+        return self._open()
 
     @contextmanager
     def _connection(self):
         """Context manager that commits on success, rolls back on error, and always closes."""
-        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn = self._open()
         try:
             yield conn
             conn.commit()

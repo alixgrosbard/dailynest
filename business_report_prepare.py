@@ -166,6 +166,15 @@ def run_business_quality_tick(db, now=None):
         out = quality.review_delivered_digests(
             db, rows, now=local, max_reviews=30, budget_seconds=300)
         out["report_date"] = report_date
+        try:
+            from business_report_repairs import sync_quality_reviews
+            sync = sync_quality_reviews(db)
+            out["repair_queue_status"] = sync["status"]
+            if sync["status"] != "complete":
+                out["notes"].append("repair worklist could not be updated")
+        except Exception:
+            out["repair_queue_status"] = "unavailable"
+            out["notes"].append("repair worklist could not be updated")
         # A checked receipt with no material finding is useful even when the
         # overall result remains partial because source scope is incomplete.
         out["checked_no_issue"] = max(0, int(out.get("reviewed", 0)) - int(out.get("needs_attention", 0)))
