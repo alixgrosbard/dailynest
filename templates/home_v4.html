@@ -575,6 +575,17 @@
         <div class="b">When tomorrow needs a costume, a form, or an early pickup, we text you the night before. You can text back too: send &ldquo;remind me to return library books Friday&rdquo; and it lands in your digest. Texting is on or off per person.</div>
     </div>
     {% endif %}
+    {# WEATHER_CITY_DISPLAY (2026-09-27): which town the morning weather
+       line is guessing for, so she can see and change it. `weather_location`
+       is only ever set when the flag AND the weather line are both on for
+       this account and we could actually place her -- nothing renders
+       otherwise. #}
+    {% if weather_location %}
+    <p style="font-size: 12.5px; color: var(--text-mute, #8A8A94); margin: 10px 2px 0;">
+        Weather for {{ weather_location.place }}
+        <a href="{{ url_for('settings_schedule') }}#zip_code" style="color: var(--text-mute, #8A8A94); text-decoration: underline;">&middot; Change</a>
+    </p>
+    {% endif %}
 
     {# ===== 4. DAILYNEST & YOU ===== #}
     <div class="home4-eyebrow">DailyNest &amp; you</div>

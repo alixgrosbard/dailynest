@@ -5979,6 +5979,25 @@ def dashboard():
     recipients = db.get_user_recipients(state_owner_uid)
     children = db.get_user_children(state_owner_uid)
 
+    # WEATHER_CITY_DISPLAY (2026-09-27): what town the weather line is
+    # guessing for this family, so the dashboard can show one small
+    # "Weather for <town> · Change" line. allow_network=False -- a page
+    # render must never wait on a live geocode, and a cache miss here is
+    # simply no line, the same fail-open weather_line.py lives by
+    # everywhere else. None (no markup change) unless both this flag and
+    # the underlying weather line are on for the account.
+    weather_location_ctx = None
+    try:
+        import weather_location as _weather_location
+        import weather_line as _weather_line_for_dashboard
+        if (_weather_location.enabled()
+                and _weather_line_for_dashboard.enabled_for(user.get('email'))):
+            weather_location_ctx = _weather_location.weather_location_label(
+                user, children, allow_network=False)
+    except Exception as e:                                # noqa: BLE001
+        print(f'[weather] dashboard location line skipped (non-fatal): {e}')
+        weather_location_ctx = None
+
     # Build a possessive list of kid names for the hero headline:
     # one kid → "Jack's week.", two → "Jack and Lucie's week.",
     # three+ → "Jack, Lucie and Mia's week.". Falls back to the user's
@@ -6589,7 +6608,8 @@ def dashboard():
                               reauth_required=bool(user.get('reauth_required_at')),
                               grade_prompt_kids=grade_prompt_kids,
                               grade_pill_options=grade_pill_options,
-                              unsure_count=unsure_count)
+                              unsure_count=unsure_count,
+                              weather_location=weather_location_ctx)
 
     # SMS beta pill (open beta 2026-07-18): offer opt-in on the dashboard
     # when the channel is live and this user hasn't joined yet.
@@ -7296,7 +7316,33 @@ def settings_schedule():
     settings_digest (unchanged), which now redirects back to this page."""
     db = Database()
     user = db.get_user(session['user_id'])
-    return render_template('settings_schedule.html', user=user)
+
+    # WEATHER_CITY_DISPLAY (2026-09-27): the label line above the ZIP box
+    # -- which town we're using for the weather line and where that
+    # guess came from. A settings page can afford the live geocode a
+    # dashboard render can't (allow_network default True), so a brand
+    # new ZIP shows its town immediately rather than "ZIP 06830" until
+    # the next send caches it.
+    weather_location_ctx = None
+    weather_city_display_on = False
+    try:
+        import weather_location as _weather_location
+        import weather_line as _weather_line_for_settings
+        weather_city_display_on = (
+            _weather_location.enabled()
+            and _weather_line_for_settings.enabled_for(user.get('email')))
+        if weather_city_display_on:
+            children = db.get_user_children(user['id']) or []
+            weather_location_ctx = _weather_location.weather_location_label(
+                user, children)
+    except Exception as e:                                # noqa: BLE001
+        print(f'[weather] settings location line skipped (non-fatal): {e}')
+        weather_location_ctx = None
+        weather_city_display_on = False
+
+    return render_template('settings_schedule.html', user=user,
+                          weather_location=weather_location_ctx,
+                          weather_city_display_on=weather_city_display_on)
 
 
 @app.route('/settings/account')
@@ -7400,16 +7446,24 @@ def settings_digest():
     # An empty string IS a deliberate erase (she cleared the box) and a
     # value that is not five US digits keeps her stored one rather than
     # storing something that would forecast the wrong town.
+    # zip_code_source rides along (2026-09-27, WEATHER_CITY_DISPLAY): a
+    # family typing into this box is always HER OWN zip, whatever it said
+    # before (an admin's guess included) -- typing five real digits is
+    # the one action that unambiguously means "this is where I live."
+    # Clearing the box clears both, so a cleared field never keeps a
+    # stale source sitting on a null zip.
     zip_updates = {}
     if 'zip_code' in request.form:
         import weather_line
         posted_zip = (request.form.get('zip_code') or '').strip()
         if not posted_zip:
             zip_updates['zip_code'] = None
+            zip_updates['zip_code_source'] = None
         else:
             cleaned = weather_line.normalize_zip(posted_zip)
             if cleaned:
                 zip_updates['zip_code'] = cleaned
+                zip_updates['zip_code_source'] = 'typed'
             else:
                 flash('That ZIP code did not look like five digits, so we '
                       'kept the one you had.', 'error')
@@ -23300,9 +23354,65 @@ def admin_weather_set_zip():
         return {'dry_run': True, 'user': target_email,
                 'current_zip': user.get('zip_code'), 'would_set': zip_code,
                 'note': 'add &execute=1 to save'}
-    db.update_user(user['id'], zip_code=zip_code)
+    # An admin typing this FOR her is our GUESS, not her own typed ZIP
+    # (2026-09-27, WEATHER_CITY_DISPLAY) -- distinct from the family
+    # typing it herself on Digest Settings.
+    db.update_user(user['id'], zip_code=zip_code, zip_code_source='admin')
     return {'saved': True, 'user': target_email, 'zip_code': zip_code,
+            'zip_code_source': 'admin',
             'forecast_point': weather_line.point_for_zip(zip_code)}
+
+
+@app.route('/admin/weather/mark-guess')
+def admin_weather_mark_guess():
+    """Turn an existing ZIP into "our guess" (2026-09-27,
+    WEATHER_CITY_DISPLAY). Before `zip_code_source` existed, a ZIP the
+    founder set for a pilot family and a ZIP a parent typed herself
+    looked identical, so Digest Settings and the dashboard had no way to
+    say "that's our best guess, change it if it's wrong" about the
+    right ones. This is that retroactive correction, run by hand.
+
+    Usage: /admin/weather/mark-guess?key=$ADMIN_KEY&user=a@x.com,b@y.com
+           add &execute=1 to actually write; dry-run by default.
+
+    Skips (never fails) a listed address with no ZIP on file at all --
+    there is nothing to mark as a guess.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    raw = (request.args.get('user') or '').strip()
+    if not raw:
+        return {'error': "missing 'user' query parameter "
+                          "(comma-separated emails)"}, 400
+    emails = [e.strip() for e in raw.split(',') if e.strip()]
+    execute = (request.args.get('execute') or '').strip() == '1'
+    db = Database()
+    results = []
+    for target_email in emails:
+        user = db.get_user_by_email(target_email)
+        if not user:
+            results.append({'user': target_email,
+                            'status': 'no such account'})
+            continue
+        if not user.get('zip_code'):
+            results.append({'user': target_email,
+                            'status': 'skipped -- no ZIP on file'})
+            continue
+        row = {
+            'user': target_email,
+            'zip_code': user['zip_code'],
+            'old_source': user.get('zip_code_source') or 'typed',
+            'new_source': 'admin',
+        }
+        if execute:
+            db.update_user(user['id'], zip_code_source='admin')
+            row['status'] = 'updated'
+        else:
+            row['status'] = 'dry_run'
+        results.append(row)
+    return {'execute': execute, 'results': results}
 
 
 @app.route('/admin/week-view-preview')
@@ -44398,6 +44508,22 @@ _KNOWN_FLAGS = (
     #     wrong-day line, then widen to every family with a ZIP; delete
     #     the flag when it is the default. Keep the ZIP field forever.
     ('WEATHER_LINE_ENABLED', 'bool', None),
+    #   WEATHER_CITY_DISPLAY (2026-09-27, default OFF) — a family can see
+    #     which town the morning weather line is guessing, where the
+    #     guess came from (her own typed ZIP, our best guess, or a
+    #     registered school's town), and change it. Digest Settings gets
+    #     a label line above the ZIP box; the dashboard gets one small
+    #     "Weather for <town> · Change" line, both only when
+    #     weather_line.enabled_for the account too. New column
+    #     users.zip_code_source ('typed' / 'admin'; NULL = legacy,
+    #     treated as typed) tells the two apart; /admin/weather/set-zip
+    #     always writes 'admin', a parent's own save always writes
+    #     'typed', and /admin/weather/mark-guess retroactively flips an
+    #     existing founder-set ZIP to 'admin'. The dashboard line never
+    #     makes an outbound call (cache only); Settings may, with a 3s
+    #     timeout. OFF = byte-identical. SUNSET: make unconditional once
+    #     ON two clean weeks with no wrong-town complaint.
+    ('WEATHER_CITY_DISPLAY', 'bool', None),
     # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
     # hard-narrows to Alix, Becky, and Jordan and skips Sunday planning. SUNSET:
     # remove after two clean pilot weeks and an explicit rollout decision.

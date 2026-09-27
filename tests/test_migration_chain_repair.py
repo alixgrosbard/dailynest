@@ -29,7 +29,7 @@ def _alembic_config(url=None):
 
 # The newest revision.  Bump this when a migration is added; the chain test
 # below then proves it hangs off the repaired 0051 in a straight line.
-HEAD = "0055"
+HEAD = "0056"
 
 
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
@@ -55,6 +55,8 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     # rehearsal write-up, which still talked about 0054 as head.
     assert script.get_revision("0054").down_revision == "0053"
     assert script.get_revision("0055").down_revision == "0054"
+    # Was that ZIP typed or guessed (WEATHER_CITY_DISPLAY, 2026-09-27).
+    assert script.get_revision("0056").down_revision == "0055"
 
 
 def test_rehearsal_reset_paste_expects_the_real_head():

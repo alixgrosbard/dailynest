@@ -67,6 +67,16 @@ SCHOOL_ZIPS = {
     'breck school': '55422',                    # Golden Valley, Minnesota
 }
 
+# City/state for the curated list above, so a family can be told "Weather
+# for New York, NY" instead of a bare five digits (2026-09-27,
+# WEATHER_CITY_DISPLAY). Keyed the same way as SCHOOL_ZIPS.
+_SCHOOL_CITY_STATE = {
+    'ethical culture fieldston school': ('New York', 'NY'),
+    'avenues the world school': ('New York', 'NY'),
+    'riverdale country school': ('Bronx', 'NY'),
+    'breck school': ('Golden Valley', 'MN'),
+}
+
 # A name this short is a word, not an institution: it collides across
 # states and cannot place a family on its own.
 _GENERIC_WORD_LIMIT = 1
@@ -94,6 +104,13 @@ def _overlay_path():
 
 
 def _load_overlay():
+    """Every school an admin or a search has placed, keyed by folded name.
+
+    A value is either the LEGACY plain ZIP string this file always wrote,
+    or (2026-09-27, WEATHER_CITY_DISPLAY) a dict {"zip", "city", "state",
+    "source", "school"} that also carries a town name and who placed it.
+    `_entry_zip` / `_entry_source` read either shape; only the writers
+    below need to know the dict form exists."""
     with _OVERLAY_LOCK:
         if _OVERLAY_MEMO['loaded']:
             return _OVERLAY_MEMO['data']
@@ -102,8 +119,23 @@ def _load_overlay():
         with open(_overlay_path(), 'r') as fh:
             raw = json.load(fh)
         if isinstance(raw, dict):
-            data = {_fold(k): str(v) for k, v in raw.items()
-                    if _ZIP_RE.match(str(v or ''))}
+            for k, v in raw.items():
+                key = _fold(k)
+                if not key:
+                    continue
+                if isinstance(v, dict):
+                    zip_code = str(v.get('zip') or '').strip()
+                    if _ZIP_RE.match(zip_code):
+                        data[key] = {
+                            'zip': zip_code,
+                            'city': str(v.get('city') or '').strip(),
+                            'state': str(v.get('state') or '').strip(),
+                            'source': (str(v.get('source') or '').strip()
+                                       or 'admin'),
+                            'school': str(v.get('school') or k).strip(),
+                        }
+                elif _ZIP_RE.match(str(v or '')):
+                    data[key] = str(v).strip()
     except Exception:                                   # noqa: BLE001
         data = {}
     with _OVERLAY_LOCK:
@@ -112,14 +144,27 @@ def _load_overlay():
     return data
 
 
-def remember_school_zip(school_name, zip_code):
-    """Place a school by hand, no deploy. Returns the folded key or None."""
-    key = _fold(school_name)
-    zip_code = str(zip_code or '').strip()
-    if not key or not _ZIP_RE.match(zip_code):
-        return None
-    overlay = dict(_load_overlay())
-    overlay[key] = zip_code
+def _entry_zip(value):
+    """The ZIP out of an overlay value, whichever shape it is stored in."""
+    if isinstance(value, dict):
+        zip_code = str(value.get('zip') or '').strip()
+        return zip_code if _ZIP_RE.match(zip_code) else None
+    zip_code = str(value or '').strip()
+    return zip_code if _ZIP_RE.match(zip_code) else None
+
+
+def _entry_source(value):
+    """Who placed this overlay entry. A legacy plain string was only ever
+    written by the admin route (`remember_school_zip`), so it counts as
+    'admin' the same as the dict form -- there was no other writer before
+    this shipped."""
+    if isinstance(value, dict):
+        return str(value.get('source') or 'admin').strip() or 'admin'
+    return 'admin'
+
+
+def _write_overlay(overlay):
+    """Persist the overlay to disk and refresh the memo. True on success."""
     try:
         path = _overlay_path()
         tmp = path + '.tmp'
@@ -128,12 +173,69 @@ def remember_school_zip(school_name, zip_code):
         os.replace(tmp, path)
     except Exception as e:                              # noqa: BLE001
         print(f'[weather] school ZIP not saved (non-fatal): {e}')
-        return None
+        return False
     with _OVERLAY_LOCK:
         _OVERLAY_MEMO['loaded'] = True
         _OVERLAY_MEMO['data'] = overlay
+    return True
+
+
+def remember_school_zip(school_name, zip_code):
+    """Place a school by hand, no deploy. Returns the folded key or None.
+
+    Always an ADMIN placement (this is the only route that calls it), so
+    it always wins over anything a later search would offer for the same
+    school -- see `remember_school_location`."""
+    key = _fold(school_name)
+    zip_code = str(zip_code or '').strip()
+    if not key or not _ZIP_RE.match(zip_code):
+        return None
+    canonical = canonical_name(school_name)
+    overlay = dict(_load_overlay())
+    overlay[key] = {'zip': zip_code, 'city': '', 'state': '',
+                     'source': 'admin', 'school': canonical}
+    if not _write_overlay(overlay):
+        return None
     print(f'[weather] school placed: {key} -> {zip_code}')
     return key
+
+
+def remember_school_location(school_name, zip_code, city='', state='',
+                              source='search'):
+    """Place a school found by an automated lookup (2026-09-27), e.g. the
+    nightly school-calendar web search this module's own docs describe as
+    "built concurrently by someone else". Returns True on a save.
+
+    Same refusals as `zip_for_school`'s admission bar (a bare one-word
+    name is never trusted on its own), plus one more: an entry an ADMIN
+    placed always wins -- a search never overwrites a human's placement,
+    only a blank spot or an earlier search's own guess."""
+    key = _fold(school_name)
+    zip_code = str(zip_code or '').strip()
+    if not key or not _ZIP_RE.match(zip_code):
+        return False
+    canonical = canonical_name(school_name)
+    if not is_distinctive(canonical):
+        print(f'[weather] school "{canonical}" is too generic to place '
+              'from a search; refusing')
+        return False
+    overlay = dict(_load_overlay())
+    existing = overlay.get(key)
+    if existing is not None and _entry_source(existing) == 'admin':
+        print(f'[weather] school "{canonical}" was placed by an admin; '
+              'not overwriting it with a search result')
+        return False
+    overlay[key] = {
+        'zip': zip_code,
+        'city': str(city or '').strip(),
+        'state': str(state or '').strip(),
+        'source': (str(source or 'search').strip() or 'search'),
+        'school': canonical,
+    }
+    if not _write_overlay(overlay):
+        return False
+    print(f'[weather] school placed by {source}: {key} -> {zip_code}')
+    return True
 
 
 def canonical_name(school_name):
@@ -153,20 +255,41 @@ def is_distinctive(school_name):
     return len(_fold(canonical_name(school_name)).split()) > _GENERIC_WORD_LIMIT
 
 
-def zip_for_school(school_name, timezone=None):
-    """The ZIP of a registered school, or None.
+def school_location_for(school_name, timezone=None):
+    """{'zip','city','state','source','school'} for a registered school,
+    or None. Same admission bar as `zip_for_school` (which is now a thin
+    wrapper around this): a school not on the list, a one-word name with
+    no agreeing timezone, or a family whose timezone disagrees with the
+    school's own ZIP all return None. `timezone` is advisory -- it is
+    only used to refuse, never to admit.
 
-    None whenever we are not sure, which is most of the time: a school
-    not on the list, a one-word name, or a family whose timezone
-    disagrees with the school's own ZIP. `timezone` is advisory -- it is
-    only used to refuse, never to admit."""
+    Returns the PLACE, not just the ZIP, so a caller (the weather line's
+    location label) can say "near Riverside School, Chappaqua NY" instead
+    of a bare five digits."""
     canonical = canonical_name(school_name)
     key = _fold(canonical)
     if not key:
         return None
-    zip_code = _load_overlay().get(key) or SCHOOL_ZIPS.get(key)
+
+    overlay_entry = _load_overlay().get(key)
+    zip_code = _entry_zip(overlay_entry)
+    city, state, source = '', '', 'curated'
+    if zip_code and isinstance(overlay_entry, dict):
+        city = overlay_entry.get('city') or ''
+        state = overlay_entry.get('state') or ''
+        source = overlay_entry.get('source') or 'admin'
+    elif zip_code:
+        # A legacy plain-string overlay entry -- placed by hand, no town
+        # on file for it.
+        source = 'admin'
+    if not zip_code:
+        zip_code = SCHOOL_ZIPS.get(key)
+        if zip_code:
+            city, state = _SCHOOL_CITY_STATE.get(key, ('', ''))
+            source = 'curated'
     if not zip_code:
         return None
+
     if not is_distinctive(canonical):
         # A bare word can still place a family, but only when their own
         # timezone is KNOWN and agrees -- the same bargain
@@ -181,7 +304,15 @@ def zip_for_school(school_name, timezone=None):
         print(f'[weather] school "{canonical}" is not in {timezone}; '
               'not using it to place this family')
         return None
-    return zip_code
+    return {'zip': zip_code, 'city': city, 'state': state,
+            'source': source, 'school': canonical}
+
+
+def zip_for_school(school_name, timezone=None):
+    """The ZIP of a registered school, or None. See `school_location_for`
+    for the fuller answer (town + who placed it)."""
+    place = school_location_for(school_name, timezone=timezone)
+    return place['zip'] if place else None
 
 
 # The first digits of a US ZIP follow geography closely enough to catch
@@ -210,28 +341,59 @@ def _timezone_agrees(zip_code, timezone):
     return str(zip_code or '')[:1] in prefixes
 
 
-def resolve_zip(user, children=None):
-    """(zip, source) for one family. source is 'typed' / 'school' / ''.
+def _typed_zip_is_admin_guess(user):
+    """True when the family's own zip_code was set BY US (an admin, e.g.
+    /admin/weather/set-zip) rather than typed by the parent (2026-09-27,
+    WEATHER_CITY_DISPLAY). A NULL/missing source is legacy and reads as
+    typed, since every ZIP that predates this column was."""
+    return str((user or {}).get('zip_code_source') or '').strip().lower() \
+        == 'admin'
 
-    The typed ZIP always wins and short-circuits before any school is
-    read. Children are tried in order and the first school we can place
-    settles it -- two schools in one household are minutes apart for
-    weather purposes, and the eldest is not more correct than the
-    youngest."""
+
+def place_for_family(user, children=None):
+    """{'zip','source','city','state','school'} for one family, or None.
+
+    The fuller answer `resolve_zip`'s (zip, source) pair has always been
+    a slice of: which ZIP, where it came from, but never what TOWN that
+    ZIP names or which of a family's schools settled it. Built for the
+    weather line's location label; `resolve_zip` below is now a thin
+    wrapper over this that keeps its old two-value shape for every
+    existing caller.
+
+    The typed (or admin-guessed) ZIP always wins and short-circuits
+    before any school is read. Children are tried in order and the
+    first school we can place settles it -- two schools in one
+    household are minutes apart for weather purposes, and the eldest is
+    not more correct than the youngest."""
     try:
         import weather_line
         typed = weather_line.normalize_zip((user or {}).get('zip_code'))
     except Exception:                                   # noqa: BLE001
         typed = None
     if typed:
-        return typed, 'typed'
+        source = 'admin' if _typed_zip_is_admin_guess(user) else 'typed'
+        return {'zip': typed, 'source': source, 'city': '', 'state': '',
+                'school': ''}
     timezone = (user or {}).get('timezone')
     for child in (children or []):
         school = (child or {}).get('school')
         if not school:
             continue
-        found = zip_for_school(school, timezone=timezone)
-        if found:
-            print(f'[weather] placing this family at their school: {found}')
-            return found, 'school'
-    return None, ''
+        place = school_location_for(school, timezone=timezone)
+        if place:
+            print('[weather] placing this family at their school: '
+                  f'{place["zip"]}')
+            return {'zip': place['zip'], 'source': 'school',
+                    'city': place['city'], 'state': place['state'],
+                    'school': place['school']}
+    return None
+
+
+def resolve_zip(user, children=None):
+    """(zip, source) for one family. source is 'typed' / 'admin' /
+    'school' / ''. See `place_for_family` for the fuller answer (town,
+    which school placed them)."""
+    place = place_for_family(user, children)
+    if not place:
+        return None, ''
+    return place['zip'], place['source']

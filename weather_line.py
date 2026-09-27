@@ -198,14 +198,14 @@ def _save_disk_cache(cache):
 # HTTP
 # --------------------------------------------------------------------------
 
-def _http_json(url, http_get=None):
+def _http_json(url, http_get=None, timeout=None):
     """GET a JSON document, or None. Never raises."""
     try:
         if http_get is not None:
             return http_get(url)
         import requests
         response = requests.get(
-            url, timeout=HTTP_TIMEOUT,
+            url, timeout=(timeout if timeout is not None else HTTP_TIMEOUT),
             headers={'User-Agent': USER_AGENT, 'Accept': 'application/json'})
         if response.status_code != 200:
             print(f'[weather] {url} -> HTTP {response.status_code}')
@@ -214,6 +214,20 @@ def _http_json(url, http_get=None):
     except Exception as e:                              # noqa: BLE001
         print(f'[weather] fetch failed for {url}: {e}')
         return None
+
+
+def _capture_place_from_zippopotam(zip_code, place):
+    """Fold a zippopotam.us place row into the ZIP's disk cache entry,
+    so a caller that later asks `place_for_zip` for the same ZIP gets it
+    for free instead of paying for a second GET. Never raises; a bad
+    shape is simply not captured."""
+    try:
+        city = str(place['place name']).strip()
+        state = str(place['state abbreviation']).strip()
+        if city:
+            _store_place(zip_code, city, state)
+    except Exception:                                   # noqa: BLE001
+        pass
 
 
 def geocode_zip(zip_code, http_get=None):
@@ -243,10 +257,14 @@ def geocode_zip(zip_code, http_get=None):
                          http_get=http_get)
     try:
         place = (payload or {})['places'][0]
-        return {'lat': float(place['latitude']),
-                'lon': float(place['longitude'])}
+        lat, lon = float(place['latitude']), float(place['longitude'])
     except Exception:                                   # noqa: BLE001
         return None
+    # Census didn't answer, so we're already paying for this GET -- grab
+    # the town name it carries too, for free, so `place_for_zip` never
+    # has to ask zippopotam a second time for the same ZIP.
+    _capture_place_from_zippopotam(zip_code, place)
+    return {'lat': lat, 'lon': lon}
 
 
 def hourly_forecast_url(lat, lon, http_get=None):
@@ -270,14 +288,26 @@ def point_for_zip(zip_code, http_get=None):
     In-process memo first, then the JSON file on the persistent disk,
     then the two network calls. A ZIP that cannot be resolved is memoed
     as a miss for this process only -- never written to disk, so a
-    transient outage does not poison the cache for good."""
+    transient outage does not poison the cache for good.
+
+    A cache entry that carries only 'city'/'state' (2026-09-27,
+    WEATHER_CITY_DISPLAY: `place_for_zip` resolved the town before
+    anyone asked for a forecast point) is NOT yet a resolved point -- it
+    is missing 'hourly_url' -- so this still does the full two-call
+    resolution and folds the known city/state back in rather than
+    losing them."""
     zip_code = normalize_zip(zip_code)
     if not zip_code:
         return None
 
     with _MEMO_LOCK:
         if zip_code in _ZIP_MEMO:
-            return _ZIP_MEMO[zip_code]
+            cached = _ZIP_MEMO[zip_code]
+            if cached is None or (isinstance(cached, dict)
+                                   and cached.get('hourly_url')):
+                return cached
+            # else: a city/state-only stub. Fall through and resolve
+            # the point for real.
 
     disk = _load_disk_cache()
     entry = disk.get(zip_code)
@@ -285,6 +315,7 @@ def point_for_zip(zip_code, http_get=None):
         with _MEMO_LOCK:
             _ZIP_MEMO[zip_code] = entry
         return entry
+    known_place = entry if isinstance(entry, dict) else {}
 
     located = geocode_zip(zip_code, http_get=http_get)
     resolved = None
@@ -294,6 +325,10 @@ def point_for_zip(zip_code, http_get=None):
         if url:
             resolved = {'lat': located['lat'], 'lon': located['lon'],
                         'hourly_url': url}
+            if known_place.get('city'):
+                resolved['city'] = known_place['city']
+            if known_place.get('state'):
+                resolved['state'] = known_place['state']
 
     with _MEMO_LOCK:
         _ZIP_MEMO[zip_code] = resolved
@@ -304,6 +339,73 @@ def point_for_zip(zip_code, http_get=None):
     else:
         print(f'[weather] could not resolve ZIP {zip_code}')
     return resolved
+
+
+# The active town lookup deserves a shorter leash than the forecast --
+# it may run from inside a page render (the dashboard's location line),
+# and one gunicorn sync worker means a slow GET there is site-wide
+# downtime for everyone else, not just this one request.
+PLACE_HTTP_TIMEOUT = 3.0
+
+
+def _store_place(zip_code, city, state):
+    """Fold a resolved city/state into the ZIP's cache entry (memo and
+    disk) without disturbing a real forecast point already sitting
+    there, or losing city/state a forecast point resolution folds in
+    later (see `point_for_zip`)."""
+    with _MEMO_LOCK:
+        existing = _ZIP_MEMO.get(zip_code)
+        merged = dict(existing) if isinstance(existing, dict) else {}
+        merged['city'], merged['state'] = city, state
+        _ZIP_MEMO[zip_code] = merged
+    disk = _load_disk_cache()
+    disk_existing = disk.get(zip_code)
+    disk_merged = dict(disk_existing) if isinstance(disk_existing, dict) else {}
+    disk_merged['city'], disk_merged['state'] = city, state
+    disk[zip_code] = disk_merged
+    _save_disk_cache(disk)
+
+
+def place_for_zip(zip_code, http_get=None, allow_network=True):
+    """{'city','state'} for a ZIP, or None. Cache-first, network last.
+
+    Reads the same disk cache `point_for_zip` fills and adds to, so a
+    ZIP already resolved for the forecast never pays for this a second
+    time. `allow_network=False` for a caller that must never make an
+    outbound call from inside a page render (the dashboard's location
+    line): a cache miss there is simply no answer, the same fail-open
+    the rest of this module already lives by."""
+    zip_code = normalize_zip(zip_code)
+    if not zip_code:
+        return None
+
+    with _MEMO_LOCK:
+        cached = _ZIP_MEMO.get(zip_code)
+    if isinstance(cached, dict) and cached.get('city'):
+        return {'city': cached['city'], 'state': cached.get('state') or ''}
+
+    disk = _load_disk_cache()
+    entry = disk.get(zip_code)
+    if isinstance(entry, dict) and entry.get('city'):
+        with _MEMO_LOCK:
+            _ZIP_MEMO[zip_code] = entry
+        return {'city': entry['city'], 'state': entry.get('state') or ''}
+
+    if not allow_network:
+        return None
+
+    payload = _http_json(f'https://api.zippopotam.us/us/{zip_code}',
+                         http_get=http_get, timeout=PLACE_HTTP_TIMEOUT)
+    try:
+        place = (payload or {})['places'][0]
+        city = str(place['place name']).strip()
+        state = str(place['state abbreviation']).strip()
+    except Exception:                                   # noqa: BLE001
+        return None
+    if not city:
+        return None
+    _store_place(zip_code, city, state)
+    return {'city': city, 'state': state}
 
 
 def hourly_periods(zip_code, http_get=None, now=None):
