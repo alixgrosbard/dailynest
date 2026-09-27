@@ -14430,16 +14430,28 @@ def persist_one_brain_letter(db, user_id, parsed, base_url, *, strict=False):
             item.get('_stored_memory_identity') is True and
             item.get('source_kind') == 'memory' and
             isinstance(receipt, dict) and
+            bool(source_id) and
+            item_source_id == source_id and
+            bool(receipt.get('source_sender')) and
             str(item.get('_state_item_id') or '') ==
             str(stored.get('item_id') or stored.get('event_id') or '') and
             str(receipt.get('source_email_id') or '') == source_id and
             str(receipt.get('source_subject') or '') ==
-            str(stored.get('source_subject') or '') and
+            str(item.get('source_subject') or '') and
             str(receipt.get('source_mailbox_user_id') or '') ==
-            str(stored.get('source_mailbox_user_id') or '') and
-            str(item.get('source_sender') or '') ==
-            str(receipt.get('source_sender') or '')
+            str(item.get('source_mailbox_user_id') or '') and
+            (not stored.get('source_subject') or
+             str(stored['source_subject']) ==
+             str(receipt.get('source_subject') or '')) and
+            (not stored.get('source_mailbox_user_id') or
+             str(stored['source_mailbox_user_id']) ==
+             str(receipt.get('source_mailbox_user_id') or '')) and
+            (not item.get('source_sender') or
+             str(item['source_sender']) ==
+             str(receipt.get('source_sender') or ''))
         )
+        if memory_sender_proven and not item.get('source_sender'):
+            item['source_sender'] = receipt['source_sender']
         # The exact store is authoritative when it has a nonblank value, but
         # older rows can legitimately omit source fields (notably action rows
         # have no source_sender column). A server-verified source correction
@@ -17992,6 +18004,13 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if not emails and not memory_pages:
         return None
     n = max(1, int(chunk_size or DEEP_SCAN_CHUNK))
+    if (memory_snapshot is not None and 4 <= len(emails) <= 5 and
+            sum(len(str(email.get('body') or '')) for email in emails
+                if isinstance(email, dict)) > 20_000):
+        # The source words were reaching the writer, but one large request
+        # repeatedly omitted several source-backed facts. Give each small
+        # memory intake request at most two emails to inspect in full.
+        n = min(n, 2)
     supplement_before = sum(
         1 for email in emails if isinstance(email, dict)
         and email.get('_sunday_handled_supplement'))

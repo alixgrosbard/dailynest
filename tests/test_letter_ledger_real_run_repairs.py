@@ -283,6 +283,22 @@ def test_post_persist_state_receipts_round_trip_event_and_action(temp_db):
     assert _source_coverage(
         persisted, [source], _trusted_source_receipts(
             persisted, [source], memory_snapshot=snapshot))["status"] == "complete"
+    # A later control fold can clear an action sender because the action table
+    # has no sender column. Restore it only from the already bound receipt.
+    sender_cleared = {"events": day_two["events"], "action_items": [
+        dict(day_two["action_items"][0])]}
+    sender_cleared["action_items"][0]["source_sender"] = ""
+    restored = oneshot_digest.persist_one_brain_letter(
+        temp_db, user_id, sender_cleared, "https://dailynest.io")
+    assert restored["action_items"][0]["source_sender"] == source["sender"]
+    assert _source_coverage(restored, [source], _trusted_source_receipts(
+        restored, [source], memory_snapshot=snapshot))["status"] == "complete"
+    changed_subject = {"events": day_two["events"], "action_items": [
+        dict(sender_cleared["action_items"][0])]}
+    changed_subject["action_items"][0]["source_subject"] = "Different source"
+    mismatched = oneshot_digest.persist_one_brain_letter(
+        temp_db, user_id, changed_subject, "https://dailynest.io")
+    assert mismatched["action_items"][0]["source_sender"] == ""
     copied = copy.deepcopy(day_two)
     copied["action_items"][0]["_memory_receipt_proof"] = "claimed-proof"
     unproved = oneshot_digest.persist_one_brain_letter(
