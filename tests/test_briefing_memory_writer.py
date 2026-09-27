@@ -1621,6 +1621,83 @@ def test_new_context_proposal_requires_frozen_server_binding_and_exact_source():
     assert 'owner_id' not in mapped['validated'][0]
 
 
+def test_new_context_can_use_exact_field_quote_when_summary_quote_is_inexact():
+    from briefing_memory import validate_new_context_proposals
+
+    source = _context_source(body='Pickup policy: call Maya at the side door')
+    proposal = {
+        '_memory_response_scope': 'scope-a', 'response_ref': 'ctx1',
+        'reason': 'remember the pickup instruction',
+        'fields': {'instructions': 'Call Maya at the side door'},
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': 'Pickup policy says call Maya at the side door',
+        'field_quotes': {
+            'instructions': 'call Maya at the side door',
+        },
+    }
+    result = validate_new_context_proposals(
+        _snapshot(owner='u1'), [proposal], [source],
+        {'scope-a': {'ctx1': {'context_id': 'ctx-server',
+                              'decision_key': 'proposal-1'}}},
+        build_id='build-1', acceptance_time='2026-09-14 08:00:00')
+
+    assert result['rejected'] == []
+    assert result['validated'][0]['evidence_quote'] == (
+        'call Maya at the side door')
+
+
+def test_new_context_rejects_inexact_summary_and_foreign_field_quote():
+    from briefing_memory import validate_new_context_proposals
+
+    source = _context_source()
+    proposal = {
+        '_memory_response_scope': 'scope-a', 'response_ref': 'ctx1',
+        'reason': 'remember the pickup instruction',
+        'fields': {'instructions': 'Call Jordan'},
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_timestamp': source['source_timestamp'],
+        'evidence_quote': 'Pickup policy says call Jordan',
+        'field_quotes': {'instructions': 'Call Jordan'},
+    }
+    result = validate_new_context_proposals(
+        _snapshot(owner='u1'), [proposal], [source],
+        {'scope-a': {'ctx1': {'context_id': 'ctx-server',
+                              'decision_key': 'proposal-1'}}},
+        build_id='build-1', acceptance_time='2026-09-14 08:00:00')
+
+    assert result['validated'] == []
+    assert result['rejected'][0]['reason'] == 'source_quote_not_found'
+
+
+def test_memory_email_row_requires_exact_quote_from_its_own_body():
+    import oneshot_digest
+    from oneshot_source_binding import SourceBindingError
+
+    source = _context_source(body='Bring the blue folder to school tomorrow.')
+    row = {
+        'task': 'Bring the blue folder', 'source_kind': 'email',
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_quote': 'Bring the blue folder to school tomorrow.',
+    }
+    oneshot_digest._require_exact_memory_source_quotes(
+        {'action_items': [row]}, [source])
+
+    row['source_quote'] = 'Please bring the blue folder tomorrow.'
+    with pytest.raises(SourceBindingError, match='verbatim body source_quote'):
+        oneshot_digest._require_exact_memory_source_quotes(
+            {'action_items': [row]}, [source])
+
+    row['source_quote'] = 'Bring the blue folder to school tomorrow.'
+    wrong_source = dict(source, gmail_id='other-mail')
+    with pytest.raises(SourceBindingError, match='verbatim body source_quote'):
+        oneshot_digest._require_exact_memory_source_quotes(
+            {'action_items': [row]}, [wrong_source])
+
+
 def test_new_context_forbids_model_identity_and_conflicting_local_ref():
     from briefing_memory import validate_new_context_proposals
 

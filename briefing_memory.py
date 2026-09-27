@@ -545,7 +545,7 @@ def _fetchone_dict(cursor):
     return dict(zip(columns, row))
 
 
-def _context_source(decision, current_sources):
+def _context_source(decision, current_sources, *, allow_field_quote_fallback=False):
     source_id = str(decision.get("source_email_id") or
                     decision.get("source_id") or decision.get("email_id") or
                     decision.get("gmail_id") or "").strip()
@@ -572,6 +572,24 @@ def _context_source(decision, current_sources):
         return None, "source_timestamp_mismatch"
     quote = str(decision.get("evidence_quote") or
                 decision.get("source_quote") or "").strip()
+    if (allow_field_quote_fallback and
+            not _source_quote_is_present(source, quote)):
+        # A proposal can carry an inexact summary quote alongside exact
+        # field-specific quotes. Use only words present in this same frozen
+        # source; _context_evidence still checks every accepted field.
+        fields = decision.get("fields")
+        supplied = decision.get("evidence_records") or decision.get("field_quotes")
+        if isinstance(fields, dict) and isinstance(supplied, dict):
+            for field in fields:
+                if field == "context_type":
+                    continue
+                raw = supplied.get(field)
+                candidate = (raw.get("evidence_quote")
+                             if isinstance(raw, dict) else raw)
+                if (isinstance(candidate, str) and candidate.strip() and
+                        _source_quote_is_present(source, candidate)):
+                    quote = candidate.strip()
+                    break
     if not quote or not _source_quote_is_present(source, quote):
         return None, "source_quote_not_found"
     source_version = _context_source_version(source)
@@ -1982,7 +2000,8 @@ def validate_new_context_proposals(snapshot, proposals, current_sources,
         if fields_error:
             rejected.append(dict(base, reason=fields_error))
             continue
-        source, source_error = _context_source(raw, current_sources)
+        source, source_error = _context_source(
+            raw, current_sources, allow_field_quote_fallback=True)
         if source_error:
             rejected.append(dict(base, reason=source_error))
             continue

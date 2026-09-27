@@ -5521,6 +5521,30 @@ def _transfer_retry_sources(original, retry):
     return transferred
 
 
+def _require_exact_memory_source_quotes(parsed, emails):
+    """Require a body quote before an email row can become durable memory."""
+    from briefing_state import _source_quote_in_body
+    from oneshot_source_binding import SourceBindingError
+
+    for key in ('events', 'action_items'):
+        for row in parsed.get(key) or []:
+            if (not isinstance(row, dict) or
+                    str(row.get('source_kind') or '').casefold() != 'email'):
+                continue
+            source_id = str(row.get('source_email_id') or
+                            row.get('gmail_id') or '').strip()
+            mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+            matches = [source for source in emails or []
+                       if str(source.get('gmail_id') or '').strip() == source_id
+                       and str(source.get('source_mailbox_user_id') or '').strip()
+                       == mailbox]
+            quote = str(row.get('source_quote') or '').strip()
+            if (len(matches) != 1 or not quote or
+                    not _source_quote_in_body(matches[0].get('body'), quote)):
+                raise SourceBindingError(
+                    'current email row needs a verbatim body source_quote')
+
+
 def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 client, model, prompt, resp, caller,
                                 one_brain, remember_block='',
@@ -5672,6 +5696,8 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
     def _trusted(result, correction=False, record=True):
         bind_parsed_rows(result, registry, memory_sources=memory_sources,
                          require_groups=True)
+        if memory_snapshot is not None:
+            _require_exact_memory_source_quotes(result, emails)
         _resolve_state_updates(result)
         _stamp_bound_source_proof(result)
         # This is the source-binding boundary. Highlight validation runs in
@@ -5715,7 +5741,8 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         correction = (
             'Your JSON has invalid source citations: %s. Return the COMPLETE '
             'JSON again. Every current email row must cite an exact SOURCE ref '
-            'from the original prompt and exact identifying source_evidence. '
+            'from the original prompt, exact identifying source_evidence, '
+            'and a 5-12 word source_quote copied verbatim from that email body. '
             'MEMORY rows must copy their stored item_id and source id. Do not '
             'remove any row to fix a citation.' % str(error))
         kw = _oneshot_create_kwargs(model, prompt)

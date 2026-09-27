@@ -489,6 +489,7 @@ def test_trusted_source_receipt_rejects_post_proof_mutation(mutation):
     import oneshot_digest
 
     row = _bound_source_row(oneshot_digest._SOURCE_QUOTE_PROOF)
+    row['source_quote'] = 'Maya soccer practice is Tuesday at 4 PM.'
     sources = [_source("mail-1", "Maya soccer practice is Tuesday at 4 PM.")]
     receipts = _trusted_source_receipts(
         {"events": [row], "action_items": []}, sources)
@@ -505,6 +506,19 @@ def test_trusted_source_receipt_rejects_post_proof_mutation(mutation):
 
     assert coverage["status"] == "incomplete"
     assert coverage["missing"][0]["reason"] == "source_proof_changed"
+
+
+def test_trusted_source_receipt_requires_quote_in_original_email_body():
+    import oneshot_digest
+
+    row = _bound_source_row(oneshot_digest._SOURCE_QUOTE_PROOF)
+    row['source_quote'] = 'Practice is on a different day.'
+    sources = [_source('mail-1', 'Maya soccer practice is Tuesday at 4 PM.')]
+
+    receipts = _trusted_source_receipts(
+        {'events': [row], 'action_items': []}, sources)
+
+    assert receipts == []
 
 
 def test_memory_identity_does_not_fake_or_claim_changed_source_receipt():
@@ -524,6 +538,29 @@ def test_memory_identity_does_not_fake_or_claim_changed_source_receipt():
 
     assert coverage["status"] == "incomplete"
     assert coverage["missing"][0]["reason"] == "source_proof_changed"
+
+
+def test_other_item_receipt_does_not_make_missing_receipt_look_changed():
+    row = {
+        "task": "Stored task", "source_kind": "memory",
+        "source_email_id": "mail-1", "source_mailbox_user_id": "mailbox-a",
+        "_state_item_id": "item-without-receipt",
+        "_stored_memory_identity": True,
+    }
+    receipts = [{
+        "kind": "action", "source_id": "mail-1",
+        "item_id": "different-item",
+        "row_fingerprint": "different-fingerprint",
+        "source_body_digest": "old-body",
+    }]
+
+    coverage = _source_coverage(
+        {"events": [], "action_items": [row]},
+        [_source("mail-1", "Current source body")], receipts)
+
+    assert coverage["status"] == "unmeasured"
+    assert coverage["unmeasured"][0]["reason"] == (
+        "stored_memory_source_receipt_not_replayed")
 
 
 def test_rehearsal_records_blocked_attempts_even_when_inner_caller_swallows():

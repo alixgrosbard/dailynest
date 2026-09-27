@@ -445,6 +445,11 @@ def _source_row_fingerprint(kind, row):
     })
 
 
+def _source_row_item_id(kind, row):
+    return str(row.get("_state_item_id") or row.get(
+        "event_id" if kind == "event" else "_action_id") or "").strip()
+
+
 def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
     """Derive immutable source receipts before checkpoint serialization."""
     from oneshot_digest import verified_source_update
@@ -565,6 +570,7 @@ def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
                     continue
                 receipts.append({
                     "kind": kind,
+                    "item_id": _source_row_item_id(kind, row),
                     "row_fingerprint": _source_row_fingerprint(kind, row),
                     "source_id": source_id,
                     "source_body_digest": stored_receipt["source_body_digest"],
@@ -583,8 +589,13 @@ def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
             if (candidates[0].get('truncated') or
                     candidates[0].get('body_truncated')):
                 continue
+            quote = str(row.get('source_quote') or '').strip()
+            if (not quote or not _source_quote_in_body(
+                    str(candidates[0].get('body') or ''), quote)):
+                continue
             receipts.append({
                 "kind": kind,
+                "item_id": _source_row_item_id(kind, row),
                 "row_fingerprint": _source_row_fingerprint(kind, row),
                 "source_id": source_id,
                 "source_body_digest": hashlib.sha256(
@@ -800,7 +811,10 @@ def _source_coverage(parsed, sources, trusted_receipts=None):
         proof_ref = str(row.get("source_ref") or row.get("_source_binding_ref") or "").strip()
         receipt_candidates = [receipt for receipt in trusted_receipts
                               if receipt.get("kind") == kind and
-                              receipt.get("source_id") == source_id]
+                              receipt.get("source_id") == source_id and
+                              (not receipt.get("item_id") or
+                               receipt.get("item_id") ==
+                               _source_row_item_id(kind, row))]
         receipt_match = _source_receipt_matches(
             kind, row, sources, trusted_receipts)
         calendar_provenance = (kind == "event" and
