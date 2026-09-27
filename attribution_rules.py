@@ -78,6 +78,10 @@ _ALL_SCHOOL_PATTERNS = [
     # Field Day (school-wide tradition)
     re.compile(r'\bfield\s+day\b', re.IGNORECASE),
 
+    # Homecoming (Meg Vlasto, delivered 2026-09-22: "ECFS Homecoming"
+    # tagged Charlie off his class's weekly note; the whole school goes)
+    re.compile(r'\bhomecoming\b', re.IGNORECASE),
+
     # Memorial Day / Holiday school closures
     re.compile(r'\bmemorial\s+day\b', re.IGNORECASE),
 
@@ -4707,6 +4711,197 @@ def family_label_is_really_unsure(title, description='', n_children=None):
         return False
 
 
+# ---------------------------------------------------------------------------
+# UNSURE FAMILY → BLANK (founder, repeated 2026-08-31 and many times before:
+# "if the model isn't sure about which kid it is leave it BLANK. not family.
+# BLANK. as long as it names the school or organization in the event title,
+# its fine to leave the kid attribution out.")
+#
+# Family is a claim that this is for every registered kid. School-wide /
+# synagogue-wide / org-wide is not that claim. The 2.0 writer prompt used
+# to teach "school-wide = Family", so the model dumped unsure rows there
+# and the letter printed a Family pill. Unknown already renders with no
+# pill. This pass moves a Family label that has no explicit whole-household
+# evidence onto Unknown. A title that already names the school or camp is
+# enough "who".
+# ---------------------------------------------------------------------------
+
+_EXPLICIT_FAMILY_AUDIENCE_RE = re.compile(
+    r'\b(?:'
+    r'both (?:of )?(?:your |the )?(?:kids?|children)|'
+    r'all (?:of )?(?:your |the )?(?:kids?|children)|'
+    r'(?:the )?whole family|'
+    r'entire (?:family|household)|'
+    r'family (?:night|swim|dinner|picnic|weekend|day|camp|skate|fun)|'
+    r'families (?:are )?(?:invited|welcome)'
+    r')\b',
+    re.I,
+)
+
+_BLANK_UNSURE_FAMILY_BUCKETS = (
+    ('events', 'title'),
+    ('action_items', 'task'),
+    ('coming_up', 'title'),
+    ('items_to_bring', 'item'),
+    ('schedule_changes', 'change'),
+)
+
+
+def _child_match_tokens(child):
+    """Roster first name plus parent-entered nicknames.
+
+    A nickname is proof of that kid, not a second kid. Display stays the
+    roster first name."""
+    tokens = []
+    if not isinstance(child, dict):
+        return tokens
+    name = (child.get('name') or '').strip()
+    first = name.split()[0] if name else ''
+    if len(first) >= 2:
+        tokens.append(first)
+    nicks = child.get('nicknames') or []
+    if isinstance(nicks, str):
+        nicks = [n.strip() for n in nicks.split(',') if n.strip()]
+    seen = {first.lower()} if first else set()
+    for nick in nicks:
+        token = str(nick or '').strip()
+        key = token.lower()
+        if len(token) < 2 or key in seen:
+            continue
+        seen.add(key)
+        tokens.append(token)
+    return tokens
+
+
+def _roster_first_names_in_text(text, children):
+    """Registered first names that appear as whole words in `text`.
+
+    A parent-entered nickname counts as that kid (Jackie → Jack)."""
+    found = []
+    seen = set()
+    blob = text or ''
+    if not blob:
+        return found
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        name = (child.get('name') or '').strip()
+        first = name.split()[0] if name else ''
+        if len(first) < 2:
+            continue
+        key = first.lower()
+        if key in seen:
+            continue
+        if any(re.search(r'\b' + re.escape(token) + r'\b', blob, re.I)
+               for token in _child_match_tokens(child)):
+            seen.add(key)
+            found.append(first)
+    return found
+
+
+def _audience_extra(item):
+    """Non-title words that can prove Family or a named kid.
+
+    Title is passed separately. The email subject and a cited quote are
+    the same class of proof as the detail line — without them, a real
+    Family night whose title is just the school event goes blank."""
+    if not isinstance(item, dict):
+        return ''
+    return ' '.join(
+        str(item.get(k) or '') for k in (
+            'description', 'source_subject', 'quote', 'evidence'))
+
+
+def is_explicit_family_audience(title, description='', children=None):
+    """True when the words themselves say this is for the whole household.
+
+    'Dear Families' / 'all-school' / a school name in the title do NOT
+    count. Those are the unsure dump. Two registered kids named in the
+    row, or 'family night' / 'both kids', do count.
+    Pure; never raises."""
+    try:
+        text = '%s %s' % (title or '', description or '')
+        if _EXPLICIT_FAMILY_AUDIENCE_RE.search(text):
+            return True
+        return len(_roster_first_names_in_text(text, children)) >= 2
+    except Exception:
+        return False
+
+
+def attribution_ok_for_child(value, quote='', title='', description='',
+                             children=None) -> bool:
+    """True when this kid (or Family) claim is proved by the words we have.
+
+    Name a kid only when the quote/title names them, or a stated grade/age
+    fits exactly one registered kid. Family only for an explicit
+    whole-household claim. Blank / Unknown is always allowed. Fail-open
+    on error (do not block a real update because the helper crashed)."""
+    try:
+        kid = (value or '').strip()
+        if not kid or kid.lower() in ('unknown', 'none', '?'):
+            return True
+        blob = '%s %s %s' % (quote or '', title or '', description or '')
+        if kid.lower() in ('family', 'both'):
+            # Quote is the cited mail. A title-only check would drop a
+            # real Family tag whose proof lives only in that quote.
+            return is_explicit_family_audience(
+                title, '%s %s' % (quote or '', description or ''), children)
+        names = _roster_first_names_in_text(blob, children)
+        named = {n.lower() for n in names}
+        parts = [p.strip() for p in kid.split(',') if p.strip()]
+        firsts = [p.split()[0].lower() for p in parts if p.split()]
+        if firsts and all(f in named for f in firsts):
+            return True
+        if len(firsts) >= 2:
+            return is_explicit_family_audience(
+                title, '%s %s' % (quote or '', description or ''), children)
+        try:
+            from clue_attribution import unique_kid_from_grade_band
+            unique = unique_kid_from_grade_band(blob, children)
+            if unique and firsts and unique.lower().split()[0] == firsts[0]:
+                return True
+        except Exception:
+            pass
+        return False
+    except Exception:
+        return True
+
+
+def blank_unsure_family(parsed, children) -> int:
+    """Turn a catch-all Family/Both label into Unknown. Mutates `parsed`.
+
+    Leaves a named kid, and leaves Family when the row is explicitly for
+    the whole household. Fail-open; never raises. Returns how many rows
+    moved."""
+    moved = 0
+    try:
+        if not isinstance(parsed, dict):
+            return 0
+        for bucket, text_key in _BLANK_UNSURE_FAMILY_BUCKETS:
+            for item in (parsed.get(bucket) or []):
+                if not isinstance(item, dict):
+                    continue
+                key = 'child' if item.get('child') else (
+                    'child_name' if item.get('child_name') else 'child')
+                kid = (item.get(key) or '').strip()
+                if kid.lower() not in ('family', 'both'):
+                    continue
+                title = item.get(text_key) or item.get('title') or ''
+                if is_explicit_family_audience(
+                        title, _audience_extra(item), children):
+                    continue
+                item[key] = 'Unknown'
+                if key == 'child' and item.get('child_name'):
+                    item['child_name'] = 'Unknown'
+                elif key == 'child_name' and item.get('child'):
+                    item['child'] = 'Unknown'
+                moved += 1
+    except Exception as e:
+        print('[blank-unsure-family] skipped (non-fatal): %s' % e)
+        return moved
+    return moved
+
+
 # =================================================================
 # THE PROMOTION GATE — one shared abstention predicate
 # (PROMOTION_RESPECTS_ABSTENTION, default OFF, 2026-08-09)
@@ -4976,5 +5171,86 @@ def promotion_gate_shadow_line() -> str:
                 f"by_source={s['by_source']} "
                 f"by_model_value={s['by_model_value']} "
                 f"promoted_total={s['promoted_total']}")
+    except Exception:
+        return ''
+
+
+# =================================================================
+# ONE KID TAG RULE — the parent-typed program that belongs to one kid
+# (Meg Vlasto, delivered 2026-09-20; founder 2026-09-21)
+# =================================================================
+#
+# `attribution_ok_for_child` answers "do these words name this kid?".
+# A kid's own activity mail often does not: "Practice moved to 5pm" from
+# the dance studio names nobody. What it DOES name is the programme, and
+# the parent typed that programme onto exactly one child at signup. That
+# is the row's own evidence for that kid, so it is a keep — not a fill.
+# Nothing here ever chooses a kid; it only confirms one already claimed.
+
+# A term the parent typed must be distinctive enough to mean a kid.
+# 'art', 'gym', 'k' and friends appear in half the school's mail.
+_PROGRAM_TERM_STOPWORDS = frozenset({
+    'school', 'camp', 'class', 'club', 'team', 'lesson', 'lessons',
+    'practice', 'program', 'programme', 'after school', 'afterschool',
+    'daycare', 'childcare', 'preschool', 'nursery', 'kindergarten',
+    'elementary', 'middle school', 'high school', 'none', 'n/a', 'na',
+})
+
+_PROGRAM_FIELDS = ('activities', 'camp', 'programs', 'class_identifier',
+                   'keywords')
+
+
+# A class code is short and still unmistakable: "1T", "3B", "K2". A bare
+# letter or a bare number is not, so the code must carry both.
+_CLASS_CODE_RE = re.compile(r'^(?:\d{1,2}[A-Za-z]|[A-Za-z]\d{1,2})$')
+
+
+def _program_terms_for_child(child):
+    """Parent-typed programme names for one kid, split on commas / slashes."""
+    terms = []
+    if not isinstance(child, dict):
+        return terms
+    for field in _PROGRAM_FIELDS:
+        raw = child.get(field)
+        if isinstance(raw, (list, tuple)):
+            parts = [str(p or '') for p in raw]
+        else:
+            parts = re.split(r'[,;/|\n]+', str(raw or ''))
+        for part in parts:
+            term = ' '.join(str(part or '').split()).strip(' .-')
+            low = term.lower()
+            if low in _PROGRAM_TERM_STOPWORDS:
+                continue
+            if len(term) < 4 and not (field == 'class_identifier'
+                                      and _CLASS_CODE_RE.match(term)):
+                continue
+            terms.append(term)
+    return terms
+
+
+def unique_kid_from_registered_program(text, children):
+    """The registered first name whose parent-typed programme this row names.
+
+    Returns '' unless EXACTLY one registered kid's programme appears in the
+    row's own words. A programme two kids share proves nothing and returns
+    '' — that is the point. Pure; never raises."""
+    try:
+        blob = text or ''
+        if not blob:
+            return ''
+        hits = {}
+        for child in children or []:
+            if not isinstance(child, dict):
+                continue
+            name = str(child.get('name') or '').strip()
+            first = name.split()[0] if name else ''
+            if len(first) < 2:
+                continue
+            for term in _program_terms_for_child(child):
+                if re.search(r'\b' + re.escape(term) + r'\b', blob, re.I):
+                    hits.setdefault(first, set()).add(term.lower())
+        if len(hits) != 1:
+            return ''
+        return next(iter(hits))
     except Exception:
         return ''

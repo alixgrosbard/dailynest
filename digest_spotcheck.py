@@ -14,16 +14,15 @@ import json
 import re
 
 from digest_qa_checks import Finding, classify_finding
-# One shared Opus-rejects-temperature guard for every measurement instrument
-# (sim grader, class-audit passes, this review) so the rule can't drift.
-# sim_september is stdlib-only at module level, so this import is safe here.
-from sim_september import _model_accepts_temperature
+# Shared Opus-rejects-temperature guard for active model callers.
+from model_capabilities import model_accepts_temperature
+import llm_client
 
 REVIEW_MODEL = "claude-sonnet-4-6"
 
 # Determinism (2026-07-30): the nightly review is a MEASUREMENT instrument,
-# not the product, so its sampling is pinned to 0 — same reasoning as
-# sim_september's grader. Before this it ran at the model default (temp=1.0),
+# not the product, so its sampling is pinned to 0. Before this it ran at the
+# model default (temp=1.0),
 # so re-reviewing the same digest could produce different findings. Omitted
 # entirely for Opus-class models, which 400 on any temperature.
 REVIEW_TEMPERATURE = 0.0
@@ -36,7 +35,7 @@ def _create_dropping_rejected_temperature(client, create_kwargs):
     nightly spot-check dying every night on 'Messages.create() got an
     unexpected keyword argument temperature' — the same failure the 2.0
     engine already guards (oneshot_digest._messages_create). The model-side
-    guard (_model_accepts_temperature) cannot catch an SDK-side rejection."""
+    guard (model_accepts_temperature) cannot catch an SDK-side rejection."""
     try:
         return client.messages.create(**create_kwargs)
     except TypeError as e:
@@ -361,7 +360,7 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
         }
         # Measurement-style call: pinned for reproducible findings, same
         # rule as the nightly review. Opus-class models reject the kwarg.
-        if _model_accepts_temperature(model):
+        if model_accepts_temperature(model):
             create_kwargs["temperature"] = REVIEW_TEMPERATURE
         resp = _create_dropping_rejected_temperature(client, create_kwargs)
     except Exception as e:
@@ -397,7 +396,7 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
         return [], [], usage
 
     try:
-        text = resp.content[0].text
+        text = llm_client.response_text(resp)
         data = _extract_json(text)
     except Exception as e:
         print(f"[first-digest-review] could not parse for {user or '?'}: {e}")
@@ -556,7 +555,7 @@ def review_digest(client, digest_text, user="", model=REVIEW_MODEL, today=None):
         }
         # Measurement call: pinned for reproducible findings (see
         # REVIEW_TEMPERATURE). Opus-class models reject the kwarg — omit it.
-        if _model_accepts_temperature(model):
+        if model_accepts_temperature(model):
             create_kwargs["temperature"] = REVIEW_TEMPERATURE
         resp = _create_dropping_rejected_temperature(client, create_kwargs)
     except Exception as e:
@@ -569,7 +568,7 @@ def review_digest(client, digest_text, user="", model=REVIEW_MODEL, today=None):
     }
 
     try:
-        text = resp.content[0].text
+        text = llm_client.response_text(resp)
         data = _extract_json(text)
         raw = data.get("findings", []) if isinstance(data, dict) else []
     except Exception as e:

@@ -14,16 +14,15 @@ computed at render from (resolved date, render day, parent timezone).
 | Writer | File | Invent kid? | Blank kid? | Hide row? | Change date? | Change bucket? |
 |---|---|---|---|---|---|---|
 | `apply_school_routing` | `attribution_rules.py` | yes (unique school) | no | no | no | no |
-| `_enforce_school_routing` | `claude_parser.py` | yes | no | no | no | no |
-| `_enforce_title_name_routing` | `claude_parser.py` | yes (name in title) | no | no | no | no |
-| `_enforce_school_promotion` | `claude_parser.py` | yes (generic → kid) | no | no | no | no |
-| `_enforce_sender_history_routing` | `claude_parser.py` | yes (promoter) | no | no | no | no |
-| `_enforce_activity_routing` | `claude_parser.py` | yes | no | no | no | no |
 | `apply_shared_camp_fanout` | `attribution_rules.py` | yes (2+ campers) | no | no | no | no |
 | `family_label_is_really_unsure` | `attribution_rules.py` | no | yes (Family → unsure) | no | no | no |
 | `apply_title_kid_override` | `attribution_rules.py` | fill / replace from title | no | no | no | no |
 | `apply_to_parsed` / `apply_to_item` | `clue_attribution.py` | yes (unique clue only) | **yes** (no unique clue) | no | no | no |
-| `stamp_attribution_provenance` | `claude_parser.py` | no | no | no | no | no |
+| `blank_unsure_family` | `attribution_rules.py` | no | yes (catch-all Family → Unknown) | no | no | no |
+| `apply_unsure_family_blank` | `oneshot_digest.py` | unique grade / unique clue | **yes** (unsure → Unknown) | no | no | no |
+| `_child_proved` | `letter_ledger_engine.py` | no | yes (unproved add blanks / repair skipped) | no | no | no |
+| `seed_from_parsed` | `letter_ledger_engine.py` | no | yes (unproved → blank) | no | no | no |
+| `scrub_unsure_kids` | `letter_ledger_engine.py` | no | yes (stored unproved → blank) | no | no | no |
 | `stamp_attribution_evidence` | `attribution_rules.py` | no | no | no | no | no |
 | `add_pending_event` | `database.py` / `database_pg.py` | canonicalize name | no | no | no | no |
 | `add_action_item` | `database.py` / `database_pg.py` | canonicalize name | no | no | no | no |

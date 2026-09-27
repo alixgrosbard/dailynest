@@ -94,8 +94,8 @@
 
 <div class="upload-hero">
     <div class="upload-eyebrow">New</div>
-    <h1>Drop a calendar PDF. <em>We'll handle the dates.</em></h1>
-    <p>Upload a school year calendar, camp schedule, or activity flyer. We'll pull every dated event out and let you review them before they land in your timeline.</p>
+    <h1>Drop a flyer or a calendar. <em>We'll handle the dates.</em></h1>
+    <p>Upload a school year calendar, camp schedule, or a photo of a flyer. We'll pull every dated event out and let you review them before they land in your timeline.</p>
 </div>
 
 {% if error %}
@@ -104,8 +104,8 @@
 
 <form method="POST" enctype="multipart/form-data" action="{{ url_for('upload_calendar') }}">
     <div class="upload-card">
-        <label for="pdf-file">Choose a PDF</label>
-        <input type="file" name="pdf" id="pdf-file" accept="application/pdf,.pdf" required>
+        <label for="pdf-file">Choose a PDF or a photo</label>
+        <input type="file" name="file" id="pdf-file" accept="application/pdf,.pdf,image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif" required>
 
         {% if children and children|length > 0 %}
         <label for="child-select">Which kid is this for?</label>
@@ -118,8 +118,8 @@
         {% endif %}
 
         <div class="submit-row">
-            <button type="submit">Read the calendar &rarr;</button>
-            <span class="hint">PDFs only · 10MB max · Takes about 30 seconds</span>
+            <button type="submit">Read it &rarr;</button>
+            <span class="hint">PDF or photo · 10MB max · Takes about 30 seconds</span>
         </div>
     </div>
 </form>
@@ -127,11 +127,11 @@
 <div class="how-it-works">
     <h2>How it works</h2>
     <ol>
-        <li>Upload a calendar PDF (school year calendar, camp schedule, activity dates, etc.).</li>
-        <li>We use AI to read every dated event in the document.</li>
+        <li>Upload a calendar PDF or a photo of a flyer.</li>
+        <li>We use AI to read every dated event in it.</li>
         <li>Review the list — uncheck anything you don't want, edit titles if needed.</li>
         <li>Selected events land in your DailyNest timeline and surface in your daily digests.</li>
     </ol>
-    <p class="pricing-note">Free for all users. We don't keep the original file — only the events you choose to save.</p>
+    <p class="pricing-note">Free for all users. When you save events, we keep an encrypted copy of the file so you can open it later.</p>
 </div>
 {% endblock %}

@@ -68,6 +68,29 @@ def test_caregiver_hiring_is_flagged():
     assert len(oneshot_digest.adult_only_findings(parsed, KIDS)) == 3
 
 
+def test_himmel_salary_talk_and_nanny_agency_are_flagged():
+    """Jen Himmel's Saturday letter (2026-09-19 Resend HTML): a nanny
+    search's money and paperwork side shipped alongside the interview
+    rows. Neither had 'hire'/'interview'/'candidate' before this."""
+    parsed = {'action_items': [
+        {'task': 'Send Catherine the nanny salary range'},
+        {'task': 'Complete the Yaya Agency intake form'},
+    ], 'events': [
+        {'title': 'Zoom with Sara',
+         'description': 'Catherine confirmed a nanny interview with Sara '
+                         'and sent sample questions.'},
+    ]}
+    found = oneshot_digest.adult_only_findings(parsed, KIDS)
+    titles = {f['title'] for f in found}
+    assert titles == {
+        'Send Catherine the nanny salary range',
+        'Complete the Yaya Agency intake form',
+        'Zoom with Sara',
+    }
+    assert all(f['cls'] == 'adult_only' and f['action'] == 'hide'
+               for f in found)
+
+
 # ---- the half that matters: what must NEVER be flagged -------------------
 
 def test_a_caregiver_doing_normal_kid_logistics_stays():

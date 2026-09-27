@@ -15,6 +15,7 @@ import os
 import json
 import re
 from typing import List, Dict, Optional
+import llm_client
 
 # Reasoning task → the stronger Sonnet. Read at call time; cheap (~one call per
 # preview, a few dozen short lines).
@@ -27,12 +28,12 @@ def reason_about_todos(actions: List[Dict], model: str = _MODEL) -> Optional[Lis
     shows the raw list, losing nothing)."""
     if not actions:
         return []
-    api_key = os.environ.get('ANTHROPIC_API_KEY')
-    if not api_key:
+    # VENDOR FAILOVER (2026-08-30) — see llm_client.active_vendor_key_present.
+    import llm_client
+    if not llm_client.active_vendor_key_present():
         return None
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=api_key)
+        client = llm_client.make_client()
         lines = []
         for i, a in enumerate(actions):
             task = str(a.get('task') or '')[:130]
@@ -61,7 +62,7 @@ def reason_about_todos(actions: List[Dict], model: str = _MODEL) -> Optional[Lis
             model=model, max_tokens=3000, temperature=0,
             messages=[{"role": "user", "content": prompt}],
         )
-        text = ''.join(getattr(b, 'text', '') for b in resp.content)
+        text = llm_client.response_text(resp)
         m = re.search(r'\{.*\}', text, re.DOTALL)
         if not m:
             return None

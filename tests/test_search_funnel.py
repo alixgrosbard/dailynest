@@ -57,10 +57,30 @@ class TestHomepageCta:
         # Sign in stays on the login screen for returning customers.
         assert 'href="/auth/login"' in html
 
-    def test_chrome_hero_states_card_and_price_before_the_button(self, client):
+    def test_chrome_pricing_card_keeps_card_and_price_offer(self, client):
         html = _body(client.get('/', headers={'User-Agent': CHROME}))
+        hero_start = html.find('<section class="lp-hero')
+        hero_end = html.find('</section>', hero_start)
+        hero = html[hero_start:hero_end]
+        pricing_start = html.find('class="lp-pricing-card"')
         assert HERO_OFFER in html
-        assert html.index(HERO_OFFER) < html.index('class="lp-cta-pair"')
+        assert HERO_OFFER not in hero
+        assert pricing_start != -1
+        assert html.index(HERO_OFFER) > pricing_start
+
+    def test_chrome_hero_says_try_it_free(self, client):
+        """First button used to say start a trial. That reads like paying.
+        Hero is Try it free. Pricing card can still say the 30-day line."""
+        html = _body(client.get('/', headers={'User-Agent': CHROME}))
+        hero_start = html.find('<section class="lp-hero')
+        hero_end = html.find('</section>', hero_start)
+        hero = html[hero_start:hero_end]
+        assert hero_start != -1 and hero_end != -1
+        assert 'Try it free' in hero
+        assert 'Start my 30-day free trial' not in hero
+        assert 'Start before the first bell' not in hero
+        assert 'Read-only Gmail access.' in hero
+        assert 'Takes about a minute. No new app.' not in hero
 
     def test_instagram_get_started_goes_to_kids_not_email(self, client):
         html = _body(client.get('/', headers={'User-Agent': INSTAGRAM_IOS}))
@@ -111,6 +131,12 @@ class TestGoogleAuthFallback:
         resp = client.get('/auth/google', headers={'User-Agent': INSTAGRAM_IOS})
         assert resp.status_code == 302
         assert '/onboard/kids' in resp.headers['Location']
+
+    def test_chrome_auth_google_falls_back_to_kids(self, client):
+        resp = client.get('/auth/google', headers={'User-Agent': CHROME})
+        assert resp.status_code == 302
+        assert '/onboard/kids' in resp.headers['Location']
+        assert 'accounts.google.com' not in resp.headers['Location']
 
     def test_instagram_sign_in_still_opens_the_login_screen(self, client):
         """Sign in must not become the new-signup entrance. Returning
@@ -335,6 +361,8 @@ class TestAdLandings:
         assert 'href="/onboard/kids"' in html
         assert 'href="/pricing"' in html
         assert 'href="/start"' not in html
+        assert 'class="lp-cta-btn">Try it free</a>' in html
+        assert 'Start free trial' not in html
         assert 'https://dailynest.io/class-chat' in html
         assert 'https://dailynest.io/skylight' not in html
         assert 'https://dailynest.io/family-calendar' not in html

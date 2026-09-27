@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import List, Dict, Tuple
 
 import anthropic
+import llm_client
 
 
 CALENDAR_PARSER_MODEL = 'claude-sonnet-4-6'
@@ -29,6 +30,12 @@ CALENDAR_PARSER_MODEL = 'claude-sonnet-4-6'
 # Hard caps on how much text we send to Claude. School calendars are
 # rarely more than 4-6 pages of substantive text; 30k chars is generous.
 MAX_PDF_TEXT_CHARS = 30_000
+# A 40-page image PDF will OOM a 2GB box. Twenty pages is more than any
+# school-year calendar we actually need to read.
+MAX_PDF_PAGES = 20
+# If pypdf finds no text (a photographed flyer saved as PDF), OCR this
+# many embedded images and stop. Each image is a vision call.
+MAX_PDF_OCR_IMAGES = 3
 
 # Hard cap on the number of events Claude can return. Most school years
 # have 60-120 events (holidays, half-days, conferences, big dates).
@@ -46,7 +53,9 @@ def extract_pdf_text(pdf_bytes: bytes) -> str:
 
     reader = PdfReader(io.BytesIO(pdf_bytes))
     pages = []
-    for page in reader.pages:
+    for i, page in enumerate(reader.pages):
+        if i >= MAX_PDF_PAGES:
+            break
         try:
             t = page.extract_text() or ''
         except Exception:
@@ -147,7 +156,9 @@ EXTRACTION RULES:
 
 Return ONLY the JSON object. No other text."""
 
-    client = anthropic.Anthropic(timeout=120.0)
+    # VENDOR FAILOVER (2026-08-30) — OFF = stock Anthropic.
+    import llm_client
+    client = llm_client.make_client(timeout=120.0)
     response = client.messages.create(
         model=CALENDAR_PARSER_MODEL,
         max_tokens=8000,
@@ -158,7 +169,7 @@ Return ONLY the JSON object. No other text."""
         _log_claude(response, caller='calendar_pdf', model=CALENDAR_PARSER_MODEL)
     except Exception:
         pass
-    response_text = response.content[0].text.strip()
+    response_text = llm_client.response_text(response).strip()
 
     # Strip markdown code block if Claude wrapped the JSON
     if response_text.startswith('```'):
@@ -201,7 +212,59 @@ Return ONLY the JSON object. No other text."""
     return cleaned, calendar_label or school_year
 
 
-def parse_calendar_pdf(pdf_bytes: bytes, child_hint: str = None) -> Dict:
+def extract_pdf_via_ocr(pdf_bytes: bytes, ocr=None) -> str:
+    """Read embedded images out of an image-only PDF and OCR them.
+
+    Mock flyers and photographed calendars often have zero extractable
+    text. Walking page.images one at a time (and dropping each image
+    after OCR) keeps the extra RAM to one picture, not the whole file
+    rasterized.
+    """
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return ''
+    if ocr is None:
+        import functools
+        from sms_media import ocr_image
+        ocr = functools.partial(ocr_image, caller='calendar_pdf_ocr')
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+    except Exception:
+        return ''
+    texts = []
+    seen = 0
+    try:
+        pages = list(reader.pages)[:MAX_PDF_PAGES]
+    except Exception:
+        return ''
+    for page in pages:
+        if seen >= MAX_PDF_OCR_IMAGES:
+            break
+        try:
+            images = list(getattr(page, 'images', None) or [])
+        except Exception:
+            images = []
+        for img in images:
+            if seen >= MAX_PDF_OCR_IMAGES:
+                break
+            data = getattr(img, 'data', None)
+            if not data:
+                continue
+            name = (getattr(img, 'name', '') or '').lower()
+            ctype = 'image/png' if name.endswith('.png') else 'image/jpeg'
+            try:
+                t = ocr(data, ctype)
+            except Exception:  # noqa: BLE001
+                t = None
+            if t:
+                texts.append(t)
+            seen += 1
+    return '\n\n'.join(texts).strip()[:MAX_PDF_TEXT_CHARS]
+
+
+def parse_calendar_pdf(pdf_bytes: bytes, child_hint: str = None,
+                       ocr=None) -> Dict:
     """Top-level entry — accepts raw PDF bytes, returns:
       { events: [...], calendar_label: '...', error: None or string }
 
@@ -213,8 +276,16 @@ def parse_calendar_pdf(pdf_bytes: bytes, child_hint: str = None) -> Dict:
     except Exception as e:
         return {'events': [], 'calendar_label': '', 'error': f"Couldn't read this PDF: {e}"}
     if not text:
+        try:
+            text = extract_pdf_via_ocr(pdf_bytes, ocr=ocr)
+        except Exception as e:  # noqa: BLE001
+            return {'events': [], 'calendar_label': '',
+                    'error': f"Couldn't read this PDF: {e}"}
+    if not text:
         return {'events': [], 'calendar_label': '',
-                'error': "We couldn't extract any text from this PDF — it might be a scanned image. Try saving it as a text-based PDF."}
+                'error': ("I couldn't read any text in that PDF. If it's a "
+                          "photo of a flyer, upload the photo itself. "
+                          "Otherwise try a text-based PDF.")}
     try:
         events, label = extract_events_from_text(text, child_hint=child_hint)
     except Exception as e:

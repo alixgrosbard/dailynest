@@ -16,8 +16,9 @@ Locally: env vars unset → no-op. To test the real run:
 
 import os
 import sys
-import traceback
 from datetime import datetime
+
+from cron_secrets import redact_secrets, print_exc_redacted
 
 
 def _run_via_http(url: str, admin_key: str) -> int:
@@ -26,13 +27,13 @@ def _run_via_http(url: str, admin_key: str) -> int:
         r = requests.get(url, params={'key': admin_key}, timeout=60,
                          allow_redirects=False)
     except Exception as e:
-        print(f"[cron_digest_qa] HTTP request FAILED: {e}")
+        print(f"[cron_digest_qa] HTTP request FAILED: {redact_secrets(e)}")
         return 1
 
     # 202 = accepted/started (default async), 200 = sync completion.
     if r.status_code not in (200, 202):
         print(f"[cron_digest_qa] HTTP trigger FAILED "
-              f"(status {r.status_code}): {r.text[:500]}")
+              f"(status {r.status_code}): {redact_secrets(r.text[:500])}")
         return 1
 
     try:
@@ -81,8 +82,8 @@ def main() -> int:
     try:
         code = _run_via_http(url, admin_key)
     except Exception as e:
-        print(f"[cron_digest_qa] FAILED: {e}")
-        traceback.print_exc()
+        print(f"[cron_digest_qa] FAILED: {redact_secrets(e)}")
+        print_exc_redacted()
         return 1
 
     elapsed = (datetime.utcnow() - started).total_seconds()

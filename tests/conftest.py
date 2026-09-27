@@ -7,6 +7,7 @@ anthropic) so the test suite runs without installing those heavy packages.
 
 import os
 import sys
+import threading
 import types
 import tempfile
 import shutil
@@ -55,6 +56,17 @@ os.environ.setdefault('SCHEDULER_DISABLED', '1')
 # hook only; direct tests of process_queued_diagnostics are unaffected.
 # Production never sets it.
 os.environ.setdefault('ACCOUNT_DIAG_DISABLED', '1')
+
+# The published-school-calendar lookup (school_calendar.ensure_calendars_for_user,
+# unset = ON for every family since 2026-09-09) runs inside every live
+# letter build. Its default fetchers reach the real internet (school sites,
+# district PDFs, 15s timeout each, up to 14 fetches per school) and the
+# real model, so with it armed the admin/freeze/engine tests spent minutes
+# per family on CI and the suite ran past its 45-minute clock. Off here by
+# default; tests of the lookup itself delete this variable and hand in fake
+# fetchers (tests/test_school_calendar_always_looks.py). Production never
+# sets it.
+os.environ.setdefault('SCHOOL_CALENDAR_LOOKUP', '0')
 
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.
@@ -150,6 +162,22 @@ _creds_mod.Credentials = _FakeCredentials
 if "gmail_client" not in sys.modules:
     _gmail_mod = types.ModuleType("gmail_client")
     _gmail_mod.GmailClient = MagicMock
+    _gmail_mod.GMAIL_READ_RETRIES = 3
+
+    def _stub_execute_read(request):
+        """Mirrors the real gmail_client._execute_read so callers that do
+        `from gmail_client import _execute_read` (oneshot_digest,
+        roundup_corroboration) keep working against this lightweight
+        stub and against test fakes whose execute() takes no kwargs."""
+        try:
+            return request.execute(num_retries=_gmail_mod.GMAIL_READ_RETRIES)
+        except TypeError as e:
+            msg = str(e)
+            if 'num_retries' not in msg or 'unexpected keyword' not in msg:
+                raise
+            return request.execute()
+
+    _gmail_mod._execute_read = _stub_execute_read
     sys.modules["gmail_client"] = _gmail_mod
 
 # Provide HttpError on the googleapiclient.errors mock
@@ -173,9 +201,31 @@ def _deterministic_check_vendor(monkeypatch):
 
 @pytest.fixture
 def temp_dir():
-    """Create a temporary directory that is cleaned up after the test."""
+    """Create a temporary directory that is cleaned up after the test.
+
+    Route handlers all over web_server.py kick off real background daemon
+    threads (the Twilio SMS webhook, assorted /admin async triggers, ...)
+    that open their own `Database()` connection against whatever db_path
+    was live when they were spawned -- the same temp path this fixture
+    hands out via the `app`/`client` fixtures. Locally these threads finish
+    almost instantly and the race never shows. On a loaded CI runner
+    running the full ~15,800-test suite, a spawned thread can still be
+    mid-write when this fixture's teardown removes the directory out from
+    under it, and sqlite reports that as "disk I/O error" -- observed as
+    `[sms-inbound] unexpected error (swallowed): OperationalError: disk I/O
+    error` in the full-suite log, with the actual test-level fallout
+    landing on whichever unrelated, timing-sensitive test happens to be
+    running at that moment (a different pair each run). Give any thread
+    spawned during the test a bounded window to finish before the
+    directory goes away, so completion -- not survival past the test --
+    decides whether it can still touch the now-removed path.
+    """
     d = tempfile.mkdtemp()
+    before = set(threading.enumerate())
     yield d
+    for t in set(threading.enumerate()) - before:
+        if t.is_alive():
+            t.join(timeout=5)
     shutil.rmtree(d, ignore_errors=True)
 
 
@@ -206,12 +256,24 @@ def app(temp_dir, monkeypatch):
     monkeypatch.setattr(Database, "__init__", _patched_init)
 
     from web_server import app as flask_app
-    flask_app.config.update({
+    overrides = {
         "TESTING": True,
         "SECRET_KEY": "test-secret-key",
         "SERVER_NAME": "localhost",
-    })
-    yield flask_app
+    }
+    # Put the global app back afterwards. A leftover SERVER_NAME makes every
+    # later request for another host (dailynest.io, join.dailynest.io) a 404,
+    # which failed the /health tests whenever they shared a worker with a
+    # file that used this fixture.
+    saved = {key: flask_app.config.get(key) for key in overrides}
+    missing = [key for key in overrides if key not in flask_app.config]
+    flask_app.config.update(overrides)
+    try:
+        yield flask_app
+    finally:
+        flask_app.config.update(saved)
+        for key in missing:
+            flask_app.config.pop(key, None)
 
 
 @pytest.fixture

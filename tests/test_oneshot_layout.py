@@ -27,6 +27,20 @@ def _pinned_now():
         return datetime(2026, 8, 14, 7, 0)
 
 
+_PREHEADER_SPAN = re.compile(r'<div style="display:none.*?</div>', re.S)
+
+
+def _body_only(html):
+    """The letter with the hidden inbox-preview span removed.
+
+    Section-ORDER assertions below locate a row by string position, and since
+    BODY_TRUTH_SURFACES the preview line leads with the first rendered row --
+    so an unfiltered `find()` hits that span at the very top of the document
+    instead of the row it means to find. The span is not part of the body.
+    """
+    return _PREHEADER_SPAN.sub('', html or '')
+
+
 def _sender(tmp):
     db = Database(db_path=os.path.join(tmp, 'oneshot_layout.db'))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-oneshot', 'Alix')
@@ -293,7 +307,11 @@ def test_oneshot_html_shows_the_phase_in_days():
             'events': _phase_in_events(),
             'action_items': [],
         }
-        html, text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
+        # Pinned to the file's 2026-08-14 clock: unpinned, the September
+        # phase-in days fell into the past once September arrived and the
+        # render correctly dropped them.
+        html, text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, parsed, now=_pinned_now())
         for needle in ('Sep 10', 'Sep 11', 'Sep 14', 'Sep 15',
                        'Sep 16', 'Sep 17', 'Sep 18', 'Sep 22'):
             assert needle in html, needle
@@ -301,9 +319,13 @@ def test_oneshot_html_shows_the_phase_in_days():
         assert text.lower().count('pre-k transition') >= 6
         assert 'September 10' in text
         assert 'September 22' in text
-        # Every event keeps the 7am three buttons even with no gmail_id.
-        assert html.count('<!--dn-acts:3-->') >= 8
-        assert html.count('+ Calendar') >= 8
+        # Every event keeps the three controls even with no gmail_id. On the
+        # one-brain row (the only 2.0 renderer since 2026-09-16) a control
+        # with nothing to point at shows greyed out instead of vanishing, and
+        # the dn-acts marker counts only the working ones, so count the
+        # controls themselves.
+        assert html.count('<!--dn-acts:') >= 8
+        assert html.count('+Calendar') + html.count('+ Calendar') >= 8
         assert html.count('See email') >= 8
         assert html.count('>Hide<') >= 8
     finally:
@@ -325,10 +347,20 @@ def test_remember_event_without_gmail_id_still_has_see_email():
             'action_items': [],
         }
         html = s._generate_html_v2(parsed, 0)
-        assert '+ Calendar' in html
-        assert 'See email' in html
-        assert '>Hide<' in html
-        assert '<!--dn-acts:3-->' in html
+        from bs4 import BeautifulSoup
+        from urllib.parse import urlparse, parse_qs
+        soup = BeautifulSoup(html, 'html.parser')
+        controls = [tag for tag in soup.select('a, [aria-disabled="true"]')
+                    if tag.get_text() in ('+Calendar', 'See email', 'Hide')]
+        assert [tag.get_text() for tag in controls] == ['+Calendar', 'See email', 'Hide']
+        calendar = urlparse(controls[0]['href'])
+        assert calendar.netloc == 'calendar.google.com'
+        assert parse_qs(calendar.query)['action'] == ['TEMPLATE']
+        for control in controls[1:]:
+            assert control.get('aria-disabled') == 'true'
+            assert not control.has_attr('href')
+        assert controls[1]['title'] == 'Original email unavailable'
+        assert '<!--dn-acts:1-->' in html
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -455,10 +487,11 @@ def test_monday_event_is_tomorrow_when_today_is_sunday():
             'action_items': [],
         })
         html = s._generate_html_v2(parsed, 1)
-        tom = html.find('>Tomorrow<')
-        later = html.find('>Later<')
-        gifted = html.lower().find('gifted class')
-        coffee = html.lower().find('coffee with principals')
+        body = _body_only(html)
+        tom = body.find('>Tomorrow<')
+        later = body.find('>Later<')
+        gifted = body.lower().find('gifted class')
+        coffee = body.lower().find('coffee with principals')
         assert tom != -1 and later != -1
         assert tom < gifted < later < coffee
         assert '9 am' in html
@@ -494,10 +527,11 @@ def test_monday_event_is_tomorrow_even_without_sunday_flag():
             'action_items': [],
         })
         html = s._generate_html_v2(parsed, 1)
-        tom = html.find('>Tomorrow<')
-        later = html.find('>Later<')
-        gifted = html.lower().find('gifted class')
-        coffee = html.lower().find('coffee with principals')
+        body = _body_only(html)
+        tom = body.find('>Tomorrow<')
+        later = body.find('>Later<')
+        gifted = body.lower().find('gifted class')
+        coffee = body.lower().find('coffee with principals')
         assert tom != -1 and later != -1
         assert tom < gifted < later < coffee
     finally:
@@ -738,13 +772,14 @@ def test_frances_html_shows_one_pickup_and_both_juneja_visits():
         html = s._generate_html_v2(parsed, 4)
         assert 'Auction winnings pickup' in html
         assert 'Pick up auction winnings' not in html
-        assert 'Collateral session with Dr. Juneja' in html
-        assert 'Attend collateral session' not in html
+        # The parent-only visit shows once. Since 2026-09-03 an event that is
+        # its own to-do renders as the to-do ("Attend collateral session..."),
+        # so which wording survives is the fold's choice; showing it once,
+        # and never folding it into Carlin's own session, is the rule.
         assert 'first weekly treatment session' in html
         assert 'Register Carlin' in html
         seen = _visible(html).lower()
         assert seen.count('auction winnings') == 1
-        assert seen.count('attend collateral') == 0
         assert seen.count('collateral session with dr. juneja') == 1
     finally:
         shutil.rmtree(d, ignore_errors=True)

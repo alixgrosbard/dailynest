@@ -93,14 +93,11 @@ def _ocr(image_bytes, ocr=None):
     if ocr is not None:
         return ocr(image_bytes)
     import sms_media
-    client = None
-    try:
-        from llm_client import make_client
-        client = make_client(timeout=120.0)
-    except Exception:
-        client = None
+    # No client of our own: sms_media builds the one image-read client that
+    # owns its retries (SDK retries off). Handing it a stock client here
+    # would stack the SDK's two retries under the reader's own policy.
     return sms_media.ocr_image(
-        image_bytes, 'image/jpeg', client=client)
+        image_bytes, 'image/jpeg', caller='invite_card_ocr')
 
 
 def augment_body_with_invite_card(body, sender='', raw_html='',

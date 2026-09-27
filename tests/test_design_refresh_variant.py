@@ -18,6 +18,9 @@ Covered:
 import datetime as _dt
 import os
 import sys
+from urllib.parse import quote
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -181,6 +184,62 @@ def test_new_variant_dated_action_row_has_no_did_it_pill():
     assert '/done/' not in html
 
 
+@pytest.mark.parametrize('name,row,source_url,expected_label', [
+    ('email', {
+        **DATED_ACTION,
+        'source_email_id': 'abcdef0123456789',
+        'source_mailbox_user_id': 'u-test',
+    }, 'https://dailynest.io/email/abcdef0123456789', 'See email'),
+    ('sms', {
+        **DATED_ACTION,
+        'source_email_id': 'sms-123',
+        'source_kind': 'text',
+    }, '', ''),
+    ('upload', {
+        **DATED_ACTION,
+        'source_email_id': 'upload-123',
+    }, 'https://dailynest.io/source/upload-123', 'See source'),
+    ('calendar', {
+        **DATED_ACTION,
+        'source': 'school_calendar',
+        'source_subject': 'published school calendar',
+    }, 'https://school.example/calendar/2026-08-05', 'See source'),
+    ('missing', dict(DATED_ACTION), '', 'See email'),
+])
+def test_new_variant_dated_action_source_control_never_fakes_dashboard(
+        monkeypatch, name, row, source_url, expected_label):
+    sender = _sender('new')
+    monkeypatch.setattr(sender, '_v2_source_url', lambda *args, **kwargs: source_url)
+
+    html = sender._v2_render_action_row(dict(row))
+
+    assert 'https://dailynest.io/dashboard' not in html
+    if name == 'sms':
+        assert 'See email' not in html
+        assert 'See source' not in html
+    elif name == 'missing':
+        assert f'>{expected_label}</span>' in html
+        assert 'Original email unavailable' in html
+        assert 'href="https://dailynest.io/dashboard"' not in html
+    else:
+        assert f'>{expected_label}<' in html
+        assert (quote(source_url, safe='') if name == 'email'
+                else source_url) in html
+        if name in ('upload', 'calendar'):
+            assert 'see_email' not in html
+
+
+def test_new_variant_undated_contextual_button_keeps_dashboard_fallback(
+        monkeypatch):
+    sender = _sender('new')
+    monkeypatch.setattr(sender, '_v2_source_url', lambda *args, **kwargs: '')
+
+    html = sender._v2_render_action_row(dict(UNDATED))
+
+    assert '>RSVP<' in html
+    assert 'href="https://dailynest.io/dashboard"' in html
+
+
 def test_new_variant_uses_serif_todo_title():
     # Founder design (2026-07-12): On-your-list to-do titles are Fraunces serif
     # 18px weight 400 (her item__title), NOT the earlier Nunito ledger title.
@@ -212,9 +271,9 @@ def test_new_variant_event_row_uses_hide_and_serif_title():
 
 
 def test_new_variant_event_row_has_calendar_primary_link():
-    # + Calendar is the blue 14px/700 primary on the acts line (her item__acts).
+    # +Calendar is the blue 14px/700 primary on the acts line (her item__acts).
     html = _sender('new')._v2_render_event_row(dict(EVENT))
-    assert '+ Calendar' in html
+    assert '+Calendar' in html
     assert 'font-size:14px;font-weight:700;color:#4A7AE5' in html
 
 
@@ -494,13 +553,12 @@ def test_new_layout_fleet_ramp(monkeypatch):
 
 
 def test_auto_resolved_layout_has_no_subject_prefix():
-    """The scheduled-path auto-resolution must not leak the 'NEW version'
-    preview prefix into real 7am subjects. Source-contract check."""
+    """The only live engine stamps the production 2.0 format directly."""
     import inspect
     import main
-    src = inspect.getsource(main.run_digest_for_user)
-    assert '_auto_new_layout' in src
-    assert "'' if _auto_new_layout else" in src
+    src = inspect.getsource(main._run_oneshot_live_digest)
+    assert 'stamp_live_format(sender)' in src
+    assert '_subject_prefix' not in src
 
 
 # ===========================================================================
@@ -624,12 +682,12 @@ def test_density_first_five_rows_full_rows_six_plus_compressed():
 
 def test_density_compressed_rows_keep_full_affordances():
     # FOUNDER 2026-07-12 (flagged twice on real digests): affordances are
-    # function, not decoration. Compressed rows keep + Calendar / Hide /
+    # function, not decoration. Compressed rows keep +Calendar / Hide /
     # See email; compression touches only meta + padding. All 7 rows carry
     # the calendar link.
     s = _sender('new')
     html = s._v2_render_sorted_rows([], _dated_events(7), compress_after=5)
-    assert html.count('+ Calendar') == 7
+    assert html.count('+Calendar') == 7
     # ...while the visual compression still applies to rows 6-7.
     assert html.count('padding:14px 0') == 2
 
@@ -670,8 +728,9 @@ def test_title_cap_75_char_magnus_title_compresses_cleanly():
     title = ('Magnus needs to bring his signed permission slip and lunch '
              'money by Friday')
     # Founder directive 2026-07-19 (two cut-off reports in one spot check):
-    # cap raised 60 -> 120 so sentence-length tasks render WHOLE; anything
-    # still cut must end with an ellipsis. This title fits: byte-identical.
+    # cap raised 60 -> 120 so sentence-length tasks render WHOLE. Raised
+    # again 120 -> 280 on 2026-08-31 after Sunday letters still cut the
+    # half of the to-do that says what to do. This title fits: byte-identical.
     out = s._v2_new_title_cap(title)
     assert out == title
 
@@ -716,10 +775,10 @@ def test_title_cap_never_ends_on_dangling_word():
     s = _sender('new')
     t = ("Confirm school transfer to Riverside School is fully processed "
          "and review the enrollment paperwork in the portal")
-    # 2026-07-19: under the 120 cap this renders WHOLE — the strongest
-    # possible fix for the original mid-thought complaint. The dangling-word
-    # guard still applies to titles that exceed the cap (see the long-title
-    # ellipsis test in test_founder_spotcheck_20260719.py).
+    # 2026-07-19: under the 120 cap this rendered WHOLE; it still does
+    # under 280. The dangling-word guard still applies to titles that
+    # exceed the cap (see the long-title ellipsis test in
+    # test_founder_spotcheck_20260719.py).
     capped = s._v2_new_title_cap(t)
     assert capped == t
 
@@ -728,5 +787,5 @@ def test_title_cap_leaves_solid_endings_alone():
     s = _sender('new')
     t = 'Pay the Faubion Middle School band fee via Presto Assistant today ok'
     capped = s._v2_new_title_cap(t)
-    # Fits the 120 cap: unchanged.
+    # Fits the runaway cap: unchanged.
     assert capped == t

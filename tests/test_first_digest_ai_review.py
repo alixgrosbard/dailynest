@@ -154,7 +154,7 @@ def sent_emails(monkeypatch):
         sends.append({'to': to, 'subject': subject, 'html': html_body})
         return {'id': 'fake-resend-id'}
 
-    def fake_alert(subject, body, recipient=None):
+    def fake_alert(subject, body, recipient=None, **kwargs):
         alerts.append({'subject': subject, 'body': body})
 
     import email_service, notifications
@@ -169,7 +169,7 @@ def _inject_client(monkeypatch, client):
     return client
 
 
-def _ai_env(monkeypatch, strict=False, autofix=False):
+def _ai_env(monkeypatch, autofix=False):
     monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
     # AI flag INDEPENDENT of the deterministic coverage flag: leave it dark
     # in these tests so any finding provably came from the AI path.
@@ -178,10 +178,6 @@ def _ai_env(monkeypatch, strict=False, autofix=False):
         monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
     else:
         monkeypatch.delenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', raising=False)
-    if strict:
-        monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
-    else:
-        monkeypatch.delenv('DIGEST_GATE_STRICT', raising=False)
 
 
 def _clear_stash():
@@ -203,7 +199,6 @@ def test_flag_off_no_api_call_and_normal_send(tmp, monkeypatch, sent_emails):
     monkeypatch.delenv('FIRST_DIGEST_AI_REVIEW_ENABLED', raising=False)
     monkeypatch.delenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', raising=False)
     monkeypatch.delenv('FIRST_DIGEST_COVERAGE_GATE_ENABLED', raising=False)
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
 
     def boom():
         raise AssertionError('flag OFF: the client must never be built')
@@ -244,36 +239,10 @@ def test_flag_reader_truthy_values(monkeypatch, v):
 
 # ================== (2) flag ON + first digest + model findings -> majors
 
-def test_findings_land_as_majors_and_hold_under_strict(
+def test_findings_land_as_majors_and_are_recorded_before_send(
         tmp, monkeypatch, sent_emails):
     sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=True)
-    _inject_client(monkeypatch, _FakeClient(_ONE_FINDING))
-    s, db, uid = _sender_with_db(tmp)
-    db.add_child(uid, 'Emma', school='Johnson Elementary')
-    s._first_digest_gate_trigger_source = gate.FIRST_DIGEST_SENTINEL
-
-    result = s.generate_and_send(['parent@example.com'], _parsed(s),
-                                 email_count=1)
-
-    assert result is True, 'a held digest must not look like a pipeline failure'
-    assert sends == [], 'strict mode: an AI major must hold like any major'
-    holds = db.list_held_digests(status='held')
-    assert len(holds) == 1
-    assert 'Johnson Elementary' in (holds[0]['reasons'] or '')
-    # Rides the existing first-digest alert wording (check_id namespace).
-    assert len(alerts) == 1
-    assert "NEW CUSTOMER'S FIRST digest" in alerts[0]['subject']
-    assert 'new-signup quality check' in alerts[0]['body']
-    assert 'Johnson Elementary' in alerts[0]['body']
-
-
-def test_findings_send_plus_alert_in_winback_default(
-        tmp, monkeypatch, sent_emails):
-    """Non-strict (the win-back default): an AI major SENDS with a founder
-    alert — exactly the tier the deterministic coverage check uses."""
-    sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=False)
+    _ai_env(monkeypatch)
     _inject_client(monkeypatch, _FakeClient(_ONE_FINDING))
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', school='Johnson Elementary')
@@ -283,15 +252,21 @@ def test_findings_send_plus_alert_in_winback_default(
                                  email_count=1)
 
     assert result is True
-    assert len(sends) == 1, 'win-back default: major-tier finding sends'
+    assert len(sends) == 1
     assert db.list_held_digests(status='held') == []
-    assert len(alerts) == 1
-    assert 'Johnson Elementary' in alerts[0]['body']
+    assert alerts == []
+    with db._connection() as conn:
+        row = conn.execute(
+            "SELECT detail, severity FROM digest_quality_events "
+            "WHERE user_id=? AND kind='flagged' ORDER BY id DESC LIMIT 1",
+            (uid,),
+        ).fetchone()
+    assert row == ('first_digest_ai_review', 'major')
 
 
 def test_clean_model_verdict_sends_normally(tmp, monkeypatch, sent_emails):
     sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=True)
+    _ai_env(monkeypatch)
     _inject_client(monkeypatch, _FakeClient('{"findings": []}'))
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', school='Johnson Elementary')
@@ -310,7 +285,7 @@ def test_clean_model_verdict_sends_normally(tmp, monkeypatch, sent_emails):
 def test_regular_send_never_calls_the_model_even_with_flag_on(
         tmp, monkeypatch, sent_emails, source):
     sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=True, autofix=True)
+    _ai_env(monkeypatch, autofix=True)
 
     def boom():
         raise AssertionError('not a first digest: client must never be built')
@@ -341,7 +316,7 @@ def _run_first_digest(tmp, monkeypatch, sent_emails):
 
 
 def test_no_client_fails_open(tmp, monkeypatch, sent_emails):
-    _ai_env(monkeypatch, strict=True)
+    _ai_env(monkeypatch)
     monkeypatch.setattr(gate, '_build_first_digest_review_client',
                         lambda: None)   # no API key
     result, sends, alerts, db = _run_first_digest(tmp, monkeypatch, sent_emails)
@@ -352,7 +327,7 @@ def test_no_client_fails_open(tmp, monkeypatch, sent_emails):
 
 
 def test_api_exception_fails_open(tmp, monkeypatch, sent_emails):
-    _ai_env(monkeypatch, strict=True)
+    _ai_env(monkeypatch)
     _inject_client(monkeypatch,
                    _FakeClient(raise_exc=RuntimeError('API down')))
     result, sends, alerts, db = _run_first_digest(tmp, monkeypatch, sent_emails)
@@ -362,7 +337,7 @@ def test_api_exception_fails_open(tmp, monkeypatch, sent_emails):
 
 
 def test_garbage_json_fails_open(tmp, monkeypatch, sent_emails):
-    _ai_env(monkeypatch, strict=True)
+    _ai_env(monkeypatch)
     _inject_client(monkeypatch, _FakeClient("sorry, I can't do that"))
     result, sends, alerts, db = _run_first_digest(tmp, monkeypatch, sent_emails)
     assert result is True
@@ -371,7 +346,7 @@ def test_garbage_json_fails_open(tmp, monkeypatch, sent_emails):
 
 
 def test_empty_response_fails_open(tmp, monkeypatch, sent_emails):
-    _ai_env(monkeypatch, strict=True)
+    _ai_env(monkeypatch)
     _inject_client(monkeypatch, _FakeClient(''))
     result, sends, alerts, db = _run_first_digest(tmp, monkeypatch, sent_emails)
     assert result is True
@@ -380,7 +355,7 @@ def test_empty_response_fails_open(tmp, monkeypatch, sent_emails):
 
 
 def test_client_builder_itself_raising_fails_open(tmp, monkeypatch, sent_emails):
-    _ai_env(monkeypatch, strict=True)
+    _ai_env(monkeypatch)
 
     def boom():
         raise RuntimeError('SDK import exploded')
@@ -405,7 +380,7 @@ def test_autofix_runner_fails_open_on_dry_run_crash(tmp, monkeypatch,
     """A crash in the pre-render pass must leave parsed_data untouched and
     the real send unharmed (the gate then makes its own single call)."""
     sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=False, autofix=True)
+    _ai_env(monkeypatch, autofix=True)
     client = _inject_client(monkeypatch, _FakeClient('{"findings": []}'))
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', school='Johnson Elementary')
@@ -483,7 +458,7 @@ def test_gate_passes_rendered_text_and_children_through(
     """End-to-end: the prompt the gate sends carries the kid's profile and
     the RENDERED digest text (the text_body evaluate_and_act already has —
     never a re-render)."""
-    _ai_env(monkeypatch, strict=False)
+    _ai_env(monkeypatch)
     client = _inject_client(monkeypatch, _FakeClient('{"findings": []}'))
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', school='Johnson Elementary', camp='Camp Ramapo')
@@ -537,17 +512,15 @@ def test_check_level_clamp_belt_and_braces(monkeypatch):
 
 
 def test_finding_ids_ride_the_first_digest_namespace():
-    """check_id starts with 'first_digest_' so _is_first_digest_hold picks
-    the new-signup alert wording — same namespace as the coverage check."""
+    """AI and deterministic first-digest findings share one namespace."""
     findings, _, _ = review_first_digest(_FakeClient(_ONE_FINDING), 'd', [])
     assert findings and findings[0].check_id.startswith('first_digest_')
-    assert gate._is_first_digest_hold(findings) is True
 
 
 # ======================================= (7) exactly one call per evaluation
 
 def test_exactly_one_model_call_per_evaluation(tmp, monkeypatch, sent_emails):
-    _ai_env(monkeypatch, strict=False)
+    _ai_env(monkeypatch)
     client = _inject_client(monkeypatch, _FakeClient(_ONE_FINDING))
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', school='Johnson Elementary')
@@ -563,7 +536,7 @@ def test_one_call_total_across_prepass_and_gate(tmp, monkeypatch, sent_emails):
     stashes; the gate's evaluation consumes the stash and must NOT call the
     model again during the real send."""
     sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=False, autofix=True)
+    _ai_env(monkeypatch, autofix=True)
     client = _inject_client(monkeypatch, _FakeClient('{"findings": []}'))
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', school='Johnson Elementary')
@@ -647,7 +620,7 @@ def test_markdown_fenced_json_tolerated():
 
 
 def test_usage_recorded_to_claude_calls(tmp, monkeypatch, sent_emails):
-    _ai_env(monkeypatch, strict=False)
+    _ai_env(monkeypatch)
     _inject_client(monkeypatch, _FakeClient('{"findings": []}'))
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', school='Johnson Elementary')
@@ -698,7 +671,7 @@ def test_ai_flag_alone_never_runs_deterministic_coverage(
     zero-coverage kid (Emma has a camp, digest doesn't mention it) must NOT
     trip the deterministic coverage check — only the AI verdict counts."""
     sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=True)
+    _ai_env(monkeypatch)
     _inject_client(monkeypatch, _FakeClient('{"findings": []}'))
     s, db, uid = _sender_with_db(tmp)
     db.add_child(uid, 'Emma', camp='Camp Ramapo')   # digest never mentions it
@@ -874,7 +847,7 @@ def test_cash_case_end_to_end_with_autofix(tmp, monkeypatch, sent_emails):
     post-fix; the gate consumes the empty leftover stash (no alert, no
     hold, no second call)."""
     sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=True, autofix=True)
+    _ai_env(monkeypatch, autofix=True)
     s, db, uid = _cash_household(tmp)
     parsed = _parsed(s)
     parsed['events'] = []           # keep only the anchor item
@@ -921,7 +894,7 @@ def test_unverifiable_evidence_applies_family_not_the_kid(
         tmp, monkeypatch, sent_emails):
     """Evidence that fails mechanical verification (cited words not in the
     item) downgrades the APPLICATION to Family — never the proposed kid."""
-    _ai_env(monkeypatch, strict=False, autofix=True)
+    _ai_env(monkeypatch, autofix=True)
     s, db, uid = _cash_household(tmp)
     parsed = _parsed(s)
     parsed['events'] = []
@@ -949,7 +922,7 @@ def test_hide_is_recoverable_and_leaves_the_render(tmp, monkeypatch,
     surfaces in get_hidden_items_for_user_since — the Hidden footer read),
     and the rerendered digest no longer shows the item."""
     sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=True, autofix=True)
+    _ai_env(monkeypatch, autofix=True)
     s, db, uid = _cash_household(tmp)
     parsed = _parsed(s)
     parsed['events'] = []
@@ -984,10 +957,14 @@ def test_hide_is_recoverable_and_leaves_the_render(tmp, monkeypatch,
 
     result = s.generate_and_send(['parent@example.com'], parsed, email_count=1)
     assert result is True
-    assert len(sends) == 1
-    assert 'Sunglass Hut Back to School Sale' not in (
-        sends[0]['html'].split('Hidden')[0]), (
-        'the hidden promo must not render as a normal digest row')
+    # The hide left this first-ever briefing with zero rows, and since
+    # 2026-09-06 an empty first briefing mails nothing (no quiet letter,
+    # no blank digest). The hide is what this test is about, and it is
+    # proven above: the row is in the Hidden footer read, not deleted, and
+    # it did not survive into the render's row count.
+    assert sends == []
+    assert s._quiet_start_took_over is True
+    assert s._v2_rendered_op_row_count == 0
     assert len(client.calls) == 1
     assert db.list_held_digests(status='held') == []
 
@@ -996,7 +973,7 @@ def test_autofix_off_means_zero_mutations(tmp, monkeypatch, sent_emails):
     """Review ON + autofix OFF: findings flow as majors (send+alert in the
     win-back default) and NOTHING is mutated — no hide, no relabel."""
     sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=False, autofix=False)
+    _ai_env(monkeypatch, autofix=False)
     s, db, uid = _cash_household(tmp)
     parsed = _parsed(s)
     parsed['events'] = []
@@ -1022,7 +999,7 @@ def test_autofix_off_means_zero_mutations(tmp, monkeypatch, sent_emails):
     assert row[0] == 'Harrison', 'autofix OFF: the DB row must not move'
     assert row[1] is None
     assert item['child'] == 'Harrison', 'autofix OFF: parsed_data untouched'
-    assert len(alerts) == 1, 'the finding still reaches the founder'
+    assert alerts == []
     assert len(client.calls) == 1
 
 
@@ -1031,7 +1008,7 @@ def test_flag_only_leftovers_do_not_alert_with_autofix_on(
     """With autofix ON, a flag_only leftover is not a founder ping.
     Look-and-fix already ran; send without the leftover alert."""
     sends, alerts = sent_emails
-    _ai_env(monkeypatch, strict=False, autofix=True)
+    _ai_env(monkeypatch, autofix=True)
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     s, db, uid = _cash_household(tmp)
     parsed = _parsed(s)

@@ -17,6 +17,7 @@ for two days nothing read anything at all).
 
 from __future__ import annotations
 
+import json
 import os
 
 DEFAULT_GROK_MODEL = 'grok-4.6'
@@ -79,6 +80,176 @@ def is_grok_model(model):
     return (model or '').strip().lower().startswith('grok-')
 
 
+# Image-OCR reasoning-effort experiment (AI-cost plan, Step E). Grok's
+# native Chat Completions / Responses APIs take `reasoning_effort` in
+# low|medium|high|xhigh, default high, and it cannot be turned off. On the
+# Anthropic-shaped /v1/messages door this codebase actually calls, the
+# documented control is only `thinking: {type: enabled, budget_tokens: N}`
+# (third-party typings; xAI's own docs do not confirm), and whether a plain
+# body field `reasoning_effort` is even accepted there is UNKNOWN — that is
+# the whole reason `image_effort_bench.py` exists instead of just flipping
+# a flag. This env var only ever touches the OCR image-read call
+# (`sms_media.ocr_image_outcome`); the writer's own reasoning is untouched.
+IMAGE_REASONING_EFFORT_ENV = 'IMAGE_OCR_REASONING_EFFORT'
+_IMAGE_REASONING_LEVELS = ('low', 'medium', 'high')
+
+
+def image_reasoning_effort():
+    """Read-at-call-time env parse. Never raises.
+
+    Accepts `low` / `medium` / `high` (case-insensitive, whitespace
+    trimmed) or `budget:<int>` (an Anthropic-shaped thinking-token budget,
+    for probing the ONLY control xAI's own docs actually confirm on this
+    endpoint). Everything else — unset, blank, the literal `default`, or
+    garbage — returns None, which every caller reads as "ask the provider
+    for nothing; whatever effort it defaults to is what we get".
+    """
+    try:
+        raw = (os.environ.get(IMAGE_REASONING_EFFORT_ENV) or '').strip().lower()
+    except Exception:
+        return None
+    if not raw or raw == 'default':
+        return None
+    if raw in _IMAGE_REASONING_LEVELS:
+        return raw
+    if raw.startswith('budget:'):
+        tail = raw[len('budget:'):].strip()
+        try:
+            n = int(tail)
+        except (TypeError, ValueError):
+            return None
+        return f'budget:{n}'
+    return None
+
+
+def image_reasoning_scope():
+    """/admin/flags reporting helper. 'default' when nothing is asked for,
+    else the family of control in use. Never echoes the raw budget number
+    (that would leak an env value straight into a read-only status page)."""
+    effort = image_reasoning_effort()
+    if effort is None:
+        return 'default'
+    if effort.startswith('budget:'):
+        return 'budget'
+    return effort
+
+
+def reasoning_kwargs(effort, model):
+    """`messages.create` kwargs that ask the vendor for `effort`, or `{}`.
+
+    `{}` — a no-op merge, so a caller that always does
+    `request.update(reasoning_kwargs(...))` stays byte-identical to today
+    when nothing is asked for — for: `effort` unset/blank/'default';
+    `ONESHOT_XAI_ENABLED` off (this is a Grok-only experiment; the Claude
+    paths this codebase still uses for the writer, checker, scanner and
+    parser are never touched by it); or `model` resolving to a non-Grok
+    name (so a stray env value can never leak a `reasoning_effort` or
+    `thinking` field onto an Anthropic call, which would 400).
+
+    `low|medium|high` maps to `extra_body={'reasoning_effort': effort}` —
+    the field xAI's OWN docs document, but only on its native APIs, not on
+    this Anthropic-shaped one; this is the thing the bench exists to
+    verify actually lands. `budget:<N>` maps to the Anthropic-shaped
+    `thinking` control instead, clamped to a 1,024-token floor (the SDK's
+    own minimum) so a tiny requested budget cannot silently become an
+    invalid request.
+    """
+    if not effort or effort == 'default':
+        return {}
+    if not oneshot_xai_enabled():
+        return {}
+    if not is_grok_model(resolve_model(model)):
+        return {}
+    if effort in _IMAGE_REASONING_LEVELS:
+        return {'extra_body': {'reasoning_effort': effort}}
+    if effort.startswith('budget:'):
+        try:
+            n = int(effort.split(':', 1)[1])
+        except (TypeError, ValueError):
+            n = 1024
+        return {'thinking': {'type': 'enabled', 'budget_tokens': max(1024, n)}}
+    return {}
+
+
+def _usage_get(obj, name):
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def usage_summary(resp):
+    """One vendor-agnostic reading of `resp.usage`. Never raises.
+
+    `reasoning_tokens` is read from `usage.output_tokens_details
+    .reasoning_tokens` first, then `usage.reasoning_tokens`, else None —
+    None means "the provider did not report this field", never 0, so the
+    bench can tell "reported zero reasoning" apart from "reports nothing
+    at all here" (the answer to whether a lower effort was actually
+    applied depends on which of those two is true). `raw` is the whole
+    usage object, JSON-safe, for a report that wants to see everything a
+    caller did not think to ask for by name.
+    """
+    out = {'input_tokens': None, 'output_tokens': None,
+           'cache_read_input_tokens': None, 'reasoning_tokens': None,
+           'raw': None}
+    try:
+        usage = getattr(resp, 'usage', None)
+        if usage is None:
+            return out
+        out['input_tokens'] = _usage_get(usage, 'input_tokens')
+        out['output_tokens'] = _usage_get(usage, 'output_tokens')
+        out['cache_read_input_tokens'] = _usage_get(
+            usage, 'cache_read_input_tokens')
+        details = _usage_get(usage, 'output_tokens_details')
+        reasoning = (_usage_get(details, 'reasoning_tokens')
+                    if details is not None else None)
+        if reasoning is None:
+            reasoning = _usage_get(usage, 'reasoning_tokens')
+        out['reasoning_tokens'] = reasoning
+
+        raw = None
+        dump = getattr(usage, 'model_dump', None)
+        if callable(dump):
+            raw = dump()
+        elif isinstance(usage, dict):
+            raw = dict(usage)
+        else:
+            raw = {k: v for k, v in vars(usage).items()
+                  if not str(k).startswith('_')}
+        try:
+            raw = json.loads(json.dumps(raw, default=str))
+        except Exception:
+            raw = None
+        out['raw'] = raw
+    except Exception:
+        pass
+    return out
+
+
+def thinking_chars(resp) -> int:
+    """Total length of every `thinking`-block's `.thinking` text in
+    `resp.content`. 0 when there is none. Never raises — a malformed or
+    missing content list is the same as "no thinking shown"."""
+    total = 0
+    try:
+        for block in (getattr(resp, 'content', None) or []):
+            btype = getattr(block, 'type', None)
+            if btype is None and isinstance(block, dict):
+                btype = block.get('type')
+            if btype != 'thinking':
+                continue
+            text = getattr(block, 'thinking', None)
+            if text is None and isinstance(block, dict):
+                text = block.get('thinking')
+            if isinstance(text, str):
+                total += len(text)
+    except Exception:
+        return total
+    return total
+
+
 class _Messages:
     """Remap model + drop temperature Grok rejects, then pass through."""
 
@@ -111,6 +282,49 @@ class _RemapClient:
         return getattr(self._inner, name)
 
 
+# A vendor swap changes how long a call takes, and every timeout in this
+# codebase was tuned against Anthropic. On 2026-08-30 the parser moved onto
+# Grok keeping its 120s ceiling and started timing out on the big inbox
+# prompt: 8 batches and 53 emails dropped in one day, logged at level INFO
+# so nothing surfaced it. A slower vendor needs a longer rope.
+DEFAULT_XAI_TIMEOUT = 300.0
+
+
+def client_timeout(default=120.0):
+    """The timeout to use for the vendor that is actually active.
+
+    Anthropic (switch off) keeps whatever the caller tuned. Grok gets
+    XAI_TIMEOUT_SECONDS, default 300s. Read at call time; a junk value
+    falls back to the default rather than raising into a model call.
+    """
+    if not oneshot_xai_enabled():
+        return default
+    raw = (os.environ.get('XAI_TIMEOUT_SECONDS') or '').strip()
+    if raw:
+        try:
+            v = float(raw)
+            if v > 0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    return max(float(default or 0), DEFAULT_XAI_TIMEOUT)
+
+
+def is_timeout_error(exc) -> bool:
+    """Is this the SDK's request-timeout, whichever vendor raised it?
+
+    Matched by class NAME plus the message, not by importing
+    anthropic.APITimeoutError, so the OpenAI checker path and any future
+    vendor answer the same question through one predicate.
+    """
+    if exc is None:
+        return False
+    name = type(exc).__name__.lower()
+    if 'timeout' in name:
+        return True
+    return 'timed out' in str(exc).lower()
+
+
 def make_client(timeout=120.0, api_key=None, **kwargs):
     """Return an Anthropic-shaped client. OFF = stock Anthropic().
 
@@ -134,6 +348,50 @@ def make_client(timeout=120.0, api_key=None, **kwargs):
         kw['api_key'] = api_key
     kw.update(kwargs)
     return anthropic.Anthropic(**kw)
+
+
+def response_text(resp) -> str:
+    """Every text block of a model reply, thinking blocks skipped.
+
+    THE VENDOR OUTAGE OF 2026-08-30 ENDED TWICE. The first fix moved the
+    live path off the disabled Anthropic org onto Grok; the parser then
+    kept dropping every batch, now on
+    `AttributeError: 'ThinkingBlock' object has no attribute 'text'`,
+    because `content[0].text` assumes the first block is prose. Grok (and
+    Sonnet 5) lead with a thinking block, so a vendor swap silently turns
+    that idiom into a hard failure — the same hole that killed the first
+    Jordan 2.0 shadow and was then fixed twice by copy-paste
+    (`oneshot_digest._response_text`, an inline loop in `sms_media`)
+    instead of once, which is why the parser never got it.
+
+    One helper, imported by name, so a third vendor cannot reopen this per
+    call site. Returns '' rather than raising: a caller that gets no text
+    takes its own empty-response branch, which is a recoverable skip,
+    where an AttributeError is a dropped batch nobody re-reads."""
+    parts = []
+    for block in (getattr(resp, 'content', None) or []):
+        btype = getattr(block, 'type', None) or ''
+        if btype in ('thinking', 'redacted_thinking'):
+            continue
+        text = getattr(block, 'text', None)
+        if isinstance(text, str) and text:
+            parts.append(text)
+    return ''.join(parts)
+
+
+def active_vendor_key_present() -> bool:
+    """True when the vendor that make_client would actually use has a key.
+
+    Callers used to gate on `os.environ['ANTHROPIC_API_KEY']` and then
+    pass that key in explicitly. Under the xAI switch that is wrong in
+    both directions: it hands an Anthropic key to api.x.ai, and it
+    reports "no AI available" when only XAI_API_KEY is set. Every
+    live-path caller asks this instead, then calls make_client() with no
+    api_key and lets the switch decide. Same fail-open contract: no key
+    -> the caller skips its model call and its default answer stands."""
+    if oneshot_xai_enabled():
+        return bool((os.environ.get('XAI_API_KEY') or '').strip())
+    return bool((os.environ.get('ANTHROPIC_API_KEY') or '').strip())
 
 
 def writer_vendor():
@@ -251,9 +509,15 @@ class _TextBlock:
 
 
 class _Usage:
-    def __init__(self, input_tokens=0, output_tokens=0):
+    def __init__(self, input_tokens=0, output_tokens=0,
+                 cached_tokens=0, reasoning_tokens=0):
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
+        # Spelled the way claude_usage.usage_fields already reads them,
+        # so the spend ledger sees OpenAI's cache hits and reasoning
+        # spend instead of only the two headline counts.
+        self.cached_tokens = cached_tokens
+        self.reasoning_tokens = reasoning_tokens
 
 
 class _OpenAIReply:
@@ -272,9 +536,13 @@ class _OpenAIReply:
         self.content = [_TextBlock(text)]
         self.model = getattr(resp, 'model', None) or model
         usage = getattr(resp, 'usage', None)
+        details_in = getattr(usage, 'prompt_tokens_details', None)
+        details_out = getattr(usage, 'completion_tokens_details', None)
         self.usage = _Usage(
             getattr(usage, 'prompt_tokens', 0) or 0,
-            getattr(usage, 'completion_tokens', 0) or 0)
+            getattr(usage, 'completion_tokens', 0) or 0,
+            getattr(details_in, 'cached_tokens', 0) or 0,
+            getattr(details_out, 'reasoning_tokens', 0) or 0)
         self.stop_reason = None
         self._raw = resp
 

@@ -22,6 +22,8 @@ import traceback
 import uuid
 from datetime import datetime, timedelta
 
+from cron_secrets import redact_secrets
+
 
 # Match the server's clamping defaults (B.5 enforces 1-100 anyway).
 DEFAULT_BATCH_SIZE = 25
@@ -51,11 +53,12 @@ RESUME_WINDOW_HOURS = 22
 def _redact_secrets(text: str) -> str:
     """Strip ADMIN_KEY out of URLs before they hit stdout.
 
-    requests.HTTPError includes the full URL. Tonight's 502 printed
-    `...?key=<secret>` into Render logs. Query-string redaction only —
-    we still want the host and path.
+    Kept as a name because this module's tests and call sites use it,
+    but the implementation now lives in `cron_secrets` so all eleven
+    crons share ONE redactor rather than one cron having the fix and
+    ten repeating the bug.
     """
-    return _KEY_IN_URL.sub(r'\1REDACTED', text or '')
+    return redact_secrets(text)
 
 
 def _response_preview(response) -> str:

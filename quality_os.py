@@ -8,7 +8,7 @@ This module is the BRAIN. The hands live next to it:
   - one policy table (class → action). `systemic` does not hold on 2.0.
   - size emergency decision (drop leftovers if we can; else send oversized).
   - leftover DROP in DigestSender leftover-fit.
-  - 2.0 never-hold in digest_safety_gate.oneshot_never_holds.
+  - 2.0 fix-and-send in digest_safety_gate.evaluate_and_act.
   - /admin/left-out for recorded hides by reason.
   - ledger on existing digest_quality_events (no new table).
   - honest hide counts (admin_manual is not "the system hid junk").

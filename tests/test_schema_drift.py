@@ -51,6 +51,28 @@ _CONSTRAINT_KEYWORDS = {
 # that test_known_column_divergences_are_still_real enforces going forward.
 _KNOWN_COLUMN_DIVERGENCES = {}
 
+# KNOWN, DOCUMENTED tables whose Alembic migration outlives the SQLite
+# table it created — a table here is one that a migration creates but
+# database.py's live schema no longer does, AND that removal was a
+# deliberate product decision (a retired feature), not the drift
+# test_no_orphaned_migrations exists to catch. Keep this as small as
+# possible; test_known_retired_migration_tables_are_still_real enforces
+# that every entry is still actually gone from SQLite (never a place a
+# genuinely re-added table could hide).
+#
+# All three retired the same week (`a56c3f8b` "Delete retired Digest 1.0
+# infrastructure" + `1fd15ca9` "Delete the retired Digest 1.0 cutover
+# path", both 2026-09-16): Digest 1.0's cutover-grading board
+# (oneshot_cutover_grades, oneshot_cutover_state, migration 0036) and THE
+# WEEKLY NUMBER instrument (weekly_number_snapshots, migration 0023) were
+# both Digest-1.0-era infrastructure with no place in the Digest-2.0-only
+# product. The migrations stay as historical schema record (same
+# don't-delete-old-migrations convention as every other retired table in
+# this file's own git history) rather than being rewritten or deleted.
+_KNOWN_RETIRED_MIGRATION_TABLES = {
+    'oneshot_cutover_grades', 'oneshot_cutover_state', 'weekly_number_snapshots',
+}
+
 
 def _live_sqlite_tables():
     """Every table a fresh Database() actually creates, read straight from
@@ -230,13 +252,31 @@ def test_no_orphaned_migrations():
     just a lower-stakes one since it doesn't block a real backfill."""
     sqlite_tables = _live_sqlite_tables()
     migration_tables = _alembic_migration_tables()
-    orphaned = migration_tables - sqlite_tables
+    orphaned = migration_tables - sqlite_tables - _KNOWN_RETIRED_MIGRATION_TABLES
     assert not orphaned, (
         f"{len(orphaned)} table(s) have an Alembic migration but no longer "
         f"exist in database.py's live SQLite schema: {sorted(orphaned)}. "
         f"Either the SQLite table was removed and the migration should be "
         f"noted as historical (not necessarily wrong, but worth a deliberate "
-        f"look), or this is itself a drift signal worth investigating."
+        f"look and an entry in _KNOWN_RETIRED_MIGRATION_TABLES), or this is "
+        f"itself a drift signal worth investigating."
+    )
+
+
+def test_known_retired_migration_tables_are_still_real():
+    """Keep _KNOWN_RETIRED_MIGRATION_TABLES honest: an entry that is no
+    longer actually orphaned (the table came back to SQLite, or its
+    migration was removed) is stale and must be deleted, so this list can't
+    quietly grow into a place where real drift hides."""
+    sqlite_tables = _live_sqlite_tables()
+    migration_tables = _alembic_migration_tables()
+    stale = sorted(
+        t for t in _KNOWN_RETIRED_MIGRATION_TABLES
+        if not (t in migration_tables and t not in sqlite_tables)
+    )
+    assert not stale, (
+        f"_KNOWN_RETIRED_MIGRATION_TABLES has stale entries (no longer "
+        f"actually orphaned): {stale}. Remove them."
     )
 
 

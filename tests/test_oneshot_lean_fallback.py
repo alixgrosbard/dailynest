@@ -9,6 +9,7 @@ restores fail-closed immediately.
 """
 
 import types
+import json
 
 import pytest
 
@@ -113,6 +114,99 @@ def test_lean_emails_copies_and_caps():
     assert len(src[0]['body']) == 3000  # original untouched
 
 
+def test_brief_daily_resolves_classroom_opening_from_exact_writer_view(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    email = {'gmail_id': 'class-1', 'sender': 'teacher@example.org',
+             'mailbox': 'parent@example.org', 'subject': 'Room 4 News',
+             'date': 'Mon, 24 Aug 2026 09:00:00 -0400',
+             'body': 'Students built bridges and tested how much weight they held.'}
+    payload = {'summary': 'ok', 'events': [], 'action_items': [],
+               'classroom_openings': [{
+                   'paragraph': 'The class built bridges and tested their strength.',
+                   'child': 'Sam', 'source_subject': 'Room 4 News',
+                   'source_email_num': 1,
+                   'source_quote': 'built bridges and tested how much weight',
+                   'photo_urls': []}]}
+    parsed, *_ = _run(_FakeClient([json.dumps(payload)]), [email])
+    assert parsed['_classroom_openings'][0]['source_email_id'] == 'class-1'
+
+
+def test_lean_retry_rejects_quote_trimmed_out_of_writer_view(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    emails = _fat_emails(n=80, body_len=oneshot_digest.LEAN_BODY_CHARS + 500)
+    emails[0].update({'gmail_id': 'class-1', 'mailbox': 'parent@example.org',
+                      'subject': 'Room 4 News', 'date': '2026-08-24'})
+    hidden_quote = 'UNSEEN CLASSROOM DETAIL BEYOND THE LEAN CUT'
+    emails[0]['body'] = ('x' * (oneshot_digest.LEAN_BODY_CHARS + 50)
+                         + hidden_quote)
+    payload = {'summary': 'ok', 'events': [], 'action_items': [],
+               'classroom_openings': [{
+                   'paragraph': 'A detail the retry could not see.', 'child': 'Sam',
+                   'source_subject': 'Room 4 News', 'source_email_num': 1,
+                   'source_quote': hidden_quote, 'photo_urls': []}]}
+    parsed, *_ = _run(_FakeClient([json.dumps(payload)], fail_first=True), emails)
+    assert parsed['_classroom_openings'] == []
+
+
+def test_lean_emails_keeps_calendar_pdf_dates():
+    """Lean retry must not throw away a Year at a Glance PDF. That is
+    how Danielle's first day would vanish on the timeout path."""
+    prose = 'Log in to Packer+ to view the monthly calendar. ' * 40
+    pdf = (
+        oneshot_digest._PDF_MARKER
+        + '\nYear at a Glance\nFirst day of school Tuesday September 8 2026\n'
+    )
+    body = prose + '\n\n' + pdf
+    assert len(body) > oneshot_digest.LEAN_BODY_CHARS
+    src = [{'sender': 'noreply@packer.edu', 'subject': '26-27 Calendar',
+            'date': '2026-08-30', 'body': body}]
+    lean = oneshot_digest._lean_emails(src)
+    assert 'First day of school Tuesday September 8 2026' in lean[0]['body']
+    assert oneshot_digest._PDF_MARKER in lean[0]['body']
+    assert len(lean[0]['body']) <= oneshot_digest.LEAN_BODY_CHARS
+    assert 'Log in to Packer+' not in lean[0]['body']
+    assert len(src[0]['body']) == len(body)  # original untouched
+
+
 def test_kill_switch_default_is_on(monkeypatch):
     monkeypatch.delenv('ONESHOT_LEAN_FALLBACK', raising=False)
     assert oneshot_digest.lean_fallback_enabled()
+
+
+def test_classroom_opening_and_bound_item_survive_same_brief(monkeypatch):
+    """A newsletter opening must coexist with the item's exact mailbox citation."""
+    from oneshot_source_binding import build_registry
+
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    monkeypatch.setenv('DIGEST_CONTROLS_V2', '1')
+    email = {
+        'gmail_id': 'school-original', 'source_mailbox_user_id': 'mailbox-parent',
+        'mailbox': 'parent@x.com', 'sender': 'teacher@example.org',
+        'subject': 'Room 4 News', 'date': '2026-08-24',
+        'body': ('Students built bridges and tested how much weight they held. '
+                 'Picture Day is September 18, 2026.'),
+    }
+    ref = build_registry([email], 'parent@x.com', mailbox_user_id='u1').entries[0].source_ref
+    payload = {
+        'summary': 'ok', 'events': [], 'action_items': [],
+        'source_groups': [{
+            'source_ref': ref,
+            'events': [{'title': 'Picture Day', 'date': '2026-09-18', 'child': 'Sam',
+                        'source_evidence': {'identity': 'Picture Day',
+                                            'date': 'September 18, 2026'}}],
+            'action_items': [],
+        }],
+        'classroom_openings': [{
+            'paragraph': 'The class built bridges and tested their strength.',
+            'child': 'Sam', 'source_subject': 'Room 4 News', 'source_email_num': 1,
+            'source_quote': 'built bridges and tested how much weight',
+            'photo_urls': [],
+        }],
+    }
+    parsed, *_ = oneshot_digest._brief_daily(
+        {'email': 'parent@x.com', 'display_name': 'Pat'}, [{'name': 'Sam'}],
+        [email], '2026-08-24', _FakeClient([json.dumps(payload)]),
+        'grok-4.6', 'u1', '', 'test.brief', one_brain=True)
+    assert parsed['events'][0]['source_email_id'] == 'school-original'
+    assert parsed['events'][0]['source_mailbox_user_id'] == 'mailbox-parent'
+    assert parsed['_classroom_openings'][0]['source_email_id'] == 'school-original'

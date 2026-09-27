@@ -4,7 +4,8 @@ Handles scheduling, querying, and sending drip emails based on user signup dates
 """
 
 import os
-from datetime import datetime, timedelta
+import html as _html
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional
 
 from database import Database
@@ -55,6 +56,114 @@ def crm_emails_paused() -> bool:
         return True
 
 
+# ---------------------------------------------------------------------------
+# EXPIRING THE BACKLOG (founder, 2026-09-07: "yes expire the july backlog").
+#
+# The pause above skips a due letter WITHOUT marking it sent, so every row it
+# skipped is still due. Measured on the mirror 2026-09-06: 166 pending rows
+# across drips 1/4/5/6/7/8/9, the oldest due since May. Unpausing with those
+# in place does not resume a sequence, it fires 166 letters in one tick — the
+# Aug 31 shape again, an order of magnitude larger.
+#
+# So this expires them: status 'skipped', which is the terminal state the
+# processor already ignores. It cannot send anything; it can only stop a send.
+# Rows are left exactly where they are otherwise, so the history of who was
+# due what is still readable.
+#
+# It runs from the watchdog sweep on a one-shot token rather than an admin URL
+# because the endpoint needs the admin key pasted by hand, which is how the
+# July backlog survived two redesigns. DRIP_BACKLOG_EXPIRE_NOW is free text on
+# the DIGEST_RECOVERY_RUN_NOW idiom: set it to any new value and the next
+# sweep expires the backlog once. The honoured value is remembered on the
+# persistent disk, so the same value never fires twice and a restart cannot
+# spend a second run.
+#
+# NOT scoped to July. "Overdue and still pending" is the whole class, and a
+# row due last week is exactly as dangerous as one due in July.
+#
+# SUNSET: delete the token, this block and expire_backlog_tick once the
+# nurture sequence is either deleted or replaced by lifecycle.py for good —
+# a backlog can only build again while a paused sequence still holds rows.
+# ---------------------------------------------------------------------------
+def _expire_marker_dir():
+    folder = '/tmp'
+    try:
+        import oneshot_digest
+        folder = oneshot_digest.shadow_artifact_dir()
+    except Exception:
+        pass
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except Exception:
+        folder = '/tmp'
+    return folder
+
+
+def _expire_token_marker_path():
+    return os.path.join(_expire_marker_dir(), '.drip_backlog_expire_now')
+
+
+def expire_backlog_requested() -> bool:
+    """Did someone ask for the backlog to be expired, once?
+
+    Returns True at most once per distinct token value. Refuses when the
+    honoured value cannot be written down: firing on every sweep forever
+    is worse than not firing, and the operator can see the refusal.
+    """
+    token = (os.environ.get('DRIP_BACKLOG_EXPIRE_NOW') or '').strip()
+    if not token:
+        return False
+    path = _expire_token_marker_path()
+    try:
+        with open(path, encoding='utf-8') as f:
+            if f.read().strip() == token:
+                return False
+    except Exception:
+        pass
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(token)
+    except Exception:
+        return False
+    return True
+
+
+def expire_backlog(db: Database = None) -> dict:
+    """Mark every overdue pending drip row 'skipped'. Returns what it did,
+    broken down per drip number so the count is readable rather than a
+    single total nobody can check."""
+    db = db or Database()
+    with db._connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT drip_number, count(*) FROM user_drips
+               WHERE status = 'pending' AND scheduled_at <= datetime('now')
+               GROUP BY drip_number ORDER BY drip_number"""
+        )
+        by_drip = {int(r[0]): int(r[1]) for r in cursor.fetchall()}
+        cursor.execute(
+            """UPDATE user_drips SET status = 'skipped'
+               WHERE status = 'pending' AND scheduled_at <= datetime('now')"""
+        )
+        expired = cursor.rowcount
+        conn.commit()
+    print(f"[drip-backlog] expired={expired} by_drip={by_drip}")
+    return {'expired': expired, 'by_drip': by_drip}
+
+
+def expire_backlog_tick(db: Database = None) -> dict:
+    """Watchdog hook. Does nothing unless a fresh token is set."""
+    if not expire_backlog_requested():
+        return {'ran': False}
+    try:
+        out = expire_backlog(db)
+        out['ran'] = True
+        return out
+    except Exception as e:
+        print(f"[drip-backlog] expire failed: {e}")
+        return {'ran': True, 'error': str(e)}
+
+
 def schedule_drip_emails(user_id: str, signup_date: datetime = None, db: Database = None):
     """
     Schedule all drip emails for a new trial user.
@@ -65,6 +174,55 @@ def schedule_drip_emails(user_id: str, signup_date: datetime = None, db: Databas
         signup_date = datetime.now()
 
     db.schedule_user_drips(user_id, signup_date)
+
+
+def _send_user_with_timezone(db, user: dict) -> dict:
+    """Return the selector row with its authoritative timezone.
+
+    Legacy selectors are intentionally narrow and some fixtures/old database
+    adapters omit ``timezone``.  Read the full user row instead of widening
+    or mutating the selector schema, then let the shared clock helper apply
+    its documented New York fallback only when the account itself is blank.
+    """
+    user = dict(user or {})
+    if user.get('timezone'):
+        return user
+    try:
+        full = db.get_user(user.get('id')) if db is not None else None
+    except Exception as e:
+        print(f"[Drip] timezone lookup failed for {user.get('id')}: {e}")
+        full = None
+    if isinstance(full, dict):
+        merged = dict(user)
+        merged.update({k: v for k, v in full.items() if v is not None})
+        return merged
+    return user
+
+
+def _legacy_daytime_window(user: dict, now_utc: datetime = None) -> bool:
+    """Legacy customer mail may leave only during local 10:00-11:59."""
+    import pytz
+    if now_utc is None:
+        now_utc = datetime.now(pytz.utc)
+    elif now_utc.tzinfo is None:
+        now_utc = pytz.utc.localize(now_utc)
+    user = user or {}
+    tz_name = (user.get('timezone') or '').strip() or 'America/New_York'
+    try:
+        local = now_utc.astimezone(pytz.timezone(tz_name))
+    except Exception:
+        try:
+            local = now_utc.astimezone(pytz.timezone('America/New_York'))
+        except Exception:
+            return False
+    if local.hour not in (10, 11):
+        return False
+    # The stricter weekday-10am rule remains an additional safety floor when
+    # its existing switch is enabled.  A deferred row remains pending.
+    if _rescue_email_time_gate_enabled() and not _is_good_rescue_email_send_time(
+            user.get('timezone'), now_utc=now_utc):
+        return False
+    return True
 
 
 def get_pending_drips(current_time: datetime = None, db: Database = None) -> List[Dict]:
@@ -78,7 +236,8 @@ def get_pending_drips(current_time: datetime = None, db: Database = None) -> Lis
     return db.get_pending_drips(current_time)
 
 
-def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
+def send_drip(user_id: str, drip_number: int, db: Database = None,
+              now_utc: datetime = None) -> bool:
     """
     Generate and send a single drip email to a user.
     Pulls real stats from the database and sends via the user's Gmail API credentials.
@@ -97,6 +256,12 @@ def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
     user = db.get_user(user_id)
     if not user:
         print(f"[Drip] User {user_id} not found, skipping drip {drip_number}")
+        return False
+
+    user = _send_user_with_timezone(db, user)
+    if not _legacy_daytime_window(user, now_utc=now_utc):
+        print(f"[Drip] User {user_id} outside the local 10am-noon window; "
+              f"deferring drip {drip_number} without marking sent")
         return False
 
     if not user.get('is_active'):
@@ -203,7 +368,7 @@ def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
         return False
 
 
-def process_pending_drips(db: Database = None):
+def process_pending_drips(db: Database = None, now_utc: datetime = None):
     """
     Check for and send all pending drip emails. Called periodically by the scheduler.
     """
@@ -221,7 +386,8 @@ def process_pending_drips(db: Database = None):
 
     print(f"[Drip] Processing {len(pending)} pending drip(s)")
     for drip in pending:
-        send_drip(drip['user_id'], drip['drip_number'], db=db)
+        send_drip(drip['user_id'], drip['drip_number'], db=db,
+                  now_utc=now_utc)
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +528,7 @@ def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = No
     gate_on = _rescue_email_time_gate_enabled()
 
     for user in eligible_users:
+        user = _send_user_with_timezone(db, user)
         # trial_card_required experiment: a no_card-arm subject matches the
         # eligibility query by DESIGN (onboarding complete, no Stripe
         # customer) while her trial is actively running — she did not bail
@@ -372,6 +539,17 @@ def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = No
         # becomes true again and can still fire. Fail CLOSED on a read
         # error, same rule as the global card-free guard above — when we
         # cannot tell, don't send a card-demanding email.
+        try:
+            import complimentary
+            if complimentary.is_complimentary(user.get('email')):
+                print(f"[AbandonedBilling] Skipped {user['email']}: "
+                      "complimentary — no billing mail")
+                continue
+        except Exception as e:
+            print(f"[AbandonedBilling] complimentary check failed for "
+                  f"{user['email']}, skipping this run: {e}")
+            continue
+
         try:
             import trial_experiment
             if trial_experiment.user_skips_card(db.get_user(user['id'])):
@@ -411,7 +589,7 @@ def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = No
                     full = db.get_user(user['id']) or {}
                     if not full.get('connect_stall_alerted_at'):
                         _alert_founder_about_stuck_signup(
-                            user, kind='stalled_at_connect')
+                            user, kind='stalled_at_connect', db=db)
                         db.mark_connect_stall_alerted(user['id'])
                 except Exception as e:
                     print(f"[AbandonedBilling] connect-stall alert failed "
@@ -420,16 +598,23 @@ def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = No
         except Exception as e:
             print(f"[AbandonedBilling] token check failed for {user['email']}, "
                   f"proceeding with send: {e}")
+        # The 10:00-12:00 local daytime floor is a safety boundary for this
+        # legacy customer email, even when the older weekday gate is disabled.
+        # Leave sent_at untouched so the next daytime tick can deliver it.
+        if not _legacy_daytime_window(user, now_utc=now_utc):
+            continue
         if gate_on and not _is_good_rescue_email_send_time(user.get('timezone'), now_utc=now_utc):
             # Not a good local hour for this user yet — leave sent_at NULL so
             # they stay eligible and get picked up on a later hourly tick,
             # once their local clock reaches the next Mon-Fri 10am window.
             continue
+        customer_send_succeeded = False
         try:
             send_abandoned_billing_email(
                 to_email=user['email'],
                 user_name=user.get('display_name', '')
             )
+            customer_send_succeeded = True
             db.mark_abandoned_billing_email_sent(user['id'])
         except Exception as e:
             print(f"[AbandonedBilling] Failed to send to {user['email']}: {e}")
@@ -440,12 +625,14 @@ def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = No
         # Only reached once the time gate has passed and a send was attempted,
         # so this alert never fires for a user still waiting on their window.
         try:
-            _alert_founder_about_stuck_signup(user, kind='abandoned_billing')
+            _alert_founder_about_stuck_signup(
+                user, kind='abandoned_billing', db=db,
+                customer_send_succeeded=customer_send_succeeded)
         except Exception as e:
             print(f"[AbandonedBilling] Founder alert failed for {user['email']}: {e}")
 
 
-def process_reauth_rescue(db: Database = None):
+def process_reauth_rescue(db: Database = None, now_utc: datetime = None):
     """Hourly RE-AUTH RESCUE sweep (2026-07-06, jsedlis incident). Two phases,
     both fail-open:
 
@@ -463,6 +650,8 @@ def process_reauth_rescue(db: Database = None):
        path must not send alongside it.
     """
     db = db or Database()
+    if now_utc is None:
+        now_utc = datetime.now(timezone.utc)
 
     # Phase 1 — backfill detection + one-time founder alert.
     try:
@@ -476,15 +665,13 @@ def process_reauth_rescue(db: Database = None):
         try:
             if db.mark_reauth_required(u['id']):
                 try:
-                    from web_server import _send_admin_alert
-                    _send_admin_alert(
-                        f"Digest paused for re-auth: {u.get('email')}",
-                        f"User {u.get('email')} ({u['id']}) is in the dead-token "
-                        f"state (revoked or expired Google tokens). Paused via the "
-                        f"hourly sweep so the scheduler stops retrying + alerting. "
-                        f"A one-click reconnect email is queued (sends when "
-                        f"REAUTH_RESCUE_ENABLED or CRM_MONEY_PROTECTION_ENABLED "
-                        f"is on). One alert per episode.")
+                    from founder_notify import queue_gmail_status_alert
+                    fresh_user = db.get_user(u['id']) or u
+                    queue_gmail_status_alert(
+                        db, fresh_user,
+                        next_step='Review Admin if the customer needs a personal follow-up.',
+                        episode_id=fresh_user.get('reconnect_episode_id') or
+                                   fresh_user.get('reauth_required_at'))
                 except Exception as _ae:
                     print(f"[ReauthRescue] founder alert failed for "
                           f"{u.get('email')}: {_ae}")
@@ -507,6 +694,7 @@ def process_reauth_rescue(db: Database = None):
     # Phase 2 — reconnect email (flag-gated, once per episode).
     try:
         from email_service import (reauth_rescue_enabled,
+                                   reauth_rescue_allows,
                                    send_reauth_reconnect_email)
     except Exception as e:
         print(f"[ReauthRescue] email module import failed: {e}")
@@ -521,11 +709,62 @@ def process_reauth_rescue(db: Database = None):
     if eligible:
         print(f"[ReauthRescue] sending reconnect email to {len(eligible)} user(s)")
     for u in eligible:
+        # REAUTH_RESCUE_ACCOUNTS (2026-09-01): when set, only the named
+        # accounts get the auto email. Not stamped, so they are still
+        # eligible the day the list widens.
+        if not reauth_rescue_allows(u.get('email')):
+            print(f"[ReauthRescue] {u.get('email')} not in "
+                  f"REAUTH_RESCUE_ACCOUNTS; skipped")
+            continue
+        try:
+            from lifecycle import _non_gmail_waitlist_opt_out
+            if _non_gmail_waitlist_opt_out(db, u):
+                continue
+        except Exception as e:
+            print(f"[ReauthRescue] provider waitlist check failed for "
+                  f"{u.get('email')}: {e}")
+            continue
+        try:
+            from lifecycle import _is_morning_send_hour
+            if not _is_morning_send_hour(u.get('timezone'), now_utc):
+                continue
+        except Exception as e:
+            # Fail closed if the customer-local clock cannot be evaluated.
+            print(f"[ReauthRescue] send window check failed for {u.get('email')}: {e}")
+            continue
         try:
             send_reauth_reconnect_email(u['email'], u.get('display_name') or '')
             db.mark_reauth_email_sent(u['id'])
+            try:
+                from founder_notify import queue_recovery_alert
+                fresh_user = db.get_user(u['id']) or u
+                from lifecycle import build_reconnect_email
+                first_name = (u.get('display_name') or '').split()
+                built = build_reconnect_email(1, first_name[0] if first_name else '',
+                                              u['email'])
+                queue_recovery_alert(
+                    db, fresh_user, recovery_step='Gmail reconnect reminder',
+                    subject=built['subject'], result='sent',
+                    next_step='Automatic reminders have stopped. Follow up personally if needed.',
+                    event_step='legacy_reconnect_1')
+            except Exception as _ae:
+                print(f"[ReauthRescue] founder recovery receipt failed for {u.get('email')}: {_ae}")
         except Exception as e:
             print(f"[ReauthRescue] send failed for {u.get('email')}: {e}")
+            try:
+                from founder_notify import queue_recovery_alert
+                fresh_user = db.get_user(u['id']) or u
+                from lifecycle import build_reconnect_email
+                first_name = (u.get('display_name') or '').split()
+                built = build_reconnect_email(1, first_name[0] if first_name else '',
+                                              u['email'])
+                queue_recovery_alert(
+                    db, fresh_user, recovery_step='Gmail reconnect reminder',
+                    subject=built['subject'], result='failed',
+                    next_step='DailyNest will retry this reminder; check Admin if it keeps failing.',
+                    event_step='legacy_reconnect_1')
+            except Exception as _ae:
+                print(f"[ReauthRescue] founder failure receipt failed for {u.get('email')}: {_ae}")
 
 
 # Local hour (24h) at which the summer camp blast goes out in each user's
@@ -609,8 +848,9 @@ def process_incomplete_onboarding_emails(db: Database = None, now_utc: datetime 
     abandoned-billing follow-up doesn't catch them. Called periodically
     by the scheduler alongside drip processing.
 
-    Only actually SENDS during the user's own Mon-Fri 10am-local hour (see
-    RESCUE_EMAIL_TIME_GATE_ENABLED above); a user eligible outside that
+    Only actually sends during the user's own 10am-noon local window. When
+    RESCUE_EMAIL_TIME_GATE_ENABLED is on, the older weekday-10am rule still
+    applies as an additional restriction. A user eligible outside the active
     window is left untouched and picked up on a later hourly tick.
 
     now_utc is injectable for tests; production callers pass None and get
@@ -638,20 +878,34 @@ def process_incomplete_onboarding_emails(db: Database = None, now_utc: datetime 
     print(f"[IncompleteOnboarding] Found {len(eligible_users)} eligible user(s)")
 
     from email_service import send_incomplete_onboarding_email
-
-    gate_on = _rescue_email_time_gate_enabled()
+    from lifecycle import _is_morning_send_hour
 
     for user in eligible_users:
-        if gate_on and not _is_good_rescue_email_send_time(user.get('timezone'), now_utc=now_utc):
+        user = _send_user_with_timezone(db, user)
+        try:
+            in_window = _is_morning_send_hour(user.get('timezone'), now_utc)
+        except Exception as e:
+            print(f"[IncompleteOnboarding] send window check failed for {user.get('email')}: {e}")
+            in_window = False
+        if not in_window:
             # Not a good local hour for this user yet — leave sent_at NULL so
             # they stay eligible and get picked up on a later hourly tick,
-            # once their local clock reaches the next Mon-Fri 10am window.
+            # once their local clock reaches the next eligible 10am-noon
+            # window (and the legacy weekday rule, when enabled).
             continue
+        # Preserve the legacy weekday-10am gate when enabled, while the
+        # shared 10:00–11:59 local guard remains mandatory.
+        if (_rescue_email_time_gate_enabled()
+                and not _is_good_rescue_email_send_time(
+                    user.get('timezone'), now_utc=now_utc)):
+            continue
+        customer_send_succeeded = False
         try:
             send_incomplete_onboarding_email(
                 to_email=user['email'],
                 user_name=user.get('display_name', '')
             )
+            customer_send_succeeded = True
             db.mark_incomplete_onboarding_email_sent(user['id'])
         except Exception as e:
             print(f"[IncompleteOnboarding] Failed to send to {user['email']}: {e}")
@@ -660,7 +914,9 @@ def process_incomplete_onboarding_emails(db: Database = None, now_utc: datetime 
         # process_abandoned_billing_emails for why this must not fire while
         # a user is still waiting on their window.
         try:
-            _alert_founder_about_stuck_signup(user, kind='incomplete_onboarding')
+            _alert_founder_about_stuck_signup(
+                user, kind='incomplete_onboarding', db=db,
+                customer_send_succeeded=customer_send_succeeded)
         except Exception as e:
             print(f"[IncompleteOnboarding] Founder alert failed for {user['email']}: {e}")
 
@@ -809,6 +1065,7 @@ def _send_one_trial_ending(user_row: dict, db: Database, final: bool,
     # Re-read the row so every decision below reflects the customer's state
     # NOW, not when the batch was queried.
     user = db.get_user(user_row['id']) or user_row
+    user = _send_user_with_timezone(db, user)
 
     if not user.get('is_active'):
         return 'skip_inactive'
@@ -824,6 +1081,23 @@ def _send_one_trial_ending(user_row: dict, db: Database, final: bool,
     variant = _trial_ending_variant(user, final)
     if variant is None:
         return 'skip_variant_none'
+
+    # Trial notices are legacy customer mail too.  Keep the row eligible when
+    # the user's local clock is outside the daytime floor, so a retry can send
+    # during the next permitted window without a false sent stamp.
+    import pytz
+    if now is None:
+        _now_utc = datetime.now(pytz.utc)
+    elif now.tzinfo is None:
+        # The trial eligibility API historically uses a naive server-local
+        # clock.  Render runs in Eastern time, so interpret that value in the
+        # same zone before applying the customer-local gate.
+        _now_utc = pytz.timezone('America/New_York').localize(now).astimezone(
+            pytz.utc)
+    else:
+        _now_utc = now.astimezone(pytz.utc)
+    if not _legacy_daytime_window(user, now_utc=_now_utc):
+        return 'deferred_time_window'
 
     charge_label = None
     if variant == 'card_on_file':
@@ -927,7 +1201,9 @@ def process_trial_ending_emails(db: Database = None, now: datetime = None,
     return counts
 
 
-def _alert_founder_about_stuck_signup(user: dict, kind: str) -> None:
+def _alert_founder_about_stuck_signup(user: dict, kind: str, db=None,
+                                      sender=None,
+                                      customer_send_succeeded=True) -> None:
     """Send a one-time admin alert when a customer's signup has stalled.
 
     kind = 'abandoned_billing', 'incomplete_onboarding', or
@@ -939,64 +1215,101 @@ def _alert_founder_about_stuck_signup(user: dict, kind: str) -> None:
     customer send at its trigger point, so it dedups on its own column
     (users.connect_stall_alerted_at, stamped by the caller).
     """
-    try:
-        from email_service import send_email
-    except Exception as e:
-        print(f"[FounderAlert] email_service unavailable: {e}")
+    if kind == 'stalled_at_connect':
+        try:
+            from founder_notify import queue_gmail_status_alert
+            alert_db = db or Database()
+            full = (alert_db.get_user(user.get('id')) or user)
+            outcome = queue_gmail_status_alert(
+                alert_db, full,
+                next_step='Review Admin if the customer needs a personal follow-up.',
+                episode_id='pending_signup')
+            if outcome not in ('queued', 'sent', 'suppressed'):
+                raise RuntimeError(
+                    f'founder alert was not durably accepted: {outcome}')
+        except Exception as e:
+            print(f"[FounderAlert] durable Gmail setup alert failed: {e}")
+            raise
         return
-
     import os as _os
     admin_email = _os.environ.get('NOTIFY_EMAIL', 'alixgrosbard@gmail.com')
 
+    try:
+        import complimentary
+        if complimentary.is_complimentary((user or {}).get('email')):
+            print(f"[FounderAlert] skipped complimentary {user.get('email')}")
+            return
+    except Exception:                                  # noqa: BLE001
+        pass
+
     if kind == 'abandoned_billing':
-        subject = f"DailyNest: {user.get('email')} stalled at billing"
+        subject = f"DailyNest: {user.get('email')} stalled while finishing payment"
         body_intro = (
-            "A signup completed onboarding but never finished Stripe Checkout. "
-            "The rescue email just went out automatically. Want to follow up "
-            "personally?"
+            "The payment reminder was sent automatically. Want to follow up "
+            "personally?" if customer_send_succeeded else
+            "The payment reminder could not be sent. The customer may need a "
+            "personal follow-up."
         )
     elif kind == 'stalled_at_connect':
         subject = f"DailyNest: {user.get('email')} stalled at Gmail connect"
         body_intro = (
             "A signup saved their kids and schedule but never connected "
             "Gmail, so there is nothing to scan and no digest yet. The "
-            "connect reminders are going out automatically, and the "
-            "add-a-card email is held until they connect (it would be the "
-            "wrong ask right now). Want to follow up personally?"
+            "connect reminders are going out automatically. The payment "
+            "reminder stays paused until Gmail is connected. Want to follow "
+            "up personally?"
         )
     else:
-        subject = f"DailyNest: {user.get('email')} stalled at onboarding"
+        subject = f"DailyNest: {user.get('email')} stalled while finishing setup"
         body_intro = (
-            "A signup connected Gmail but never finished onboarding (no kids "
-            "or schedule set). The rescue email just went out automatically. "
-            "Want to nudge them?"
+            "The setup reminder was sent automatically. Want to nudge them?"
+            if customer_send_succeeded else
+            "The setup reminder could not be sent. The customer may need a "
+            "personal nudge."
         )
 
-    name = user.get('display_name') or user.get('email') or '(unknown)'
-    signed_up = user.get('created_at') or '(unknown)'
+    name = str(user.get('display_name') or user.get('email') or '(unknown)')
+    email = str(user.get('email') or '(unknown)')
+    signed_up = str(user.get('created_at') or '(unknown)')
+    safe_name = _html.escape(name)
+    safe_email = _html.escape(email)
+    safe_signed_up = _html.escape(signed_up)
+    safe_intro = _html.escape(body_intro)
     text = f"""{body_intro}
 
 Customer: {name}
-Email:    {user.get('email')}
+Email:    {email}
 Signed up: {signed_up}
 
-Admin: https://dailynest.io/admin?key=$ADMIN_KEY
+Work record: https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4
 
-— DailyNest watchdog
+DailyNest watchdog
 """
     html = (
-        f"<p>{body_intro}</p>"
-        f"<p><strong>Customer:</strong> {name}<br>"
-        f"<strong>Email:</strong> {user.get('email')}<br>"
-        f"<strong>Signed up:</strong> {signed_up}</p>"
-        f"<p><a href=\"https://dailynest.io/admin?key=$ADMIN_KEY\">Open admin</a></p>"
-        f"<p style=\"color:#7C7C8A;font-size:12px\">— DailyNest watchdog</p>"
+        f"<p>{safe_intro}</p>"
+        f"<p><strong>Customer:</strong> {safe_name}<br>"
+        f"<strong>Email:</strong> {safe_email}<br>"
+        f"<strong>Signed up:</strong> {safe_signed_up}</p>"
+        f"<p><a href=\"https://app.notion.com/p/3d94f2f99ec581a7a7e0c199a26c41e4\">Open work record</a></p>"
+        f"<p style=\"color:#7C7C8A;font-size:12px\">DailyNest watchdog</p>"
     )
     try:
-        send_email(to=admin_email, subject=subject, html_body=html, text_body=text)
-        print(f"[FounderAlert] Notified {admin_email} about {user.get('email')} ({kind})")
+        from founder_ops import send_founder_alert
+        alert_db = db or Database()
+        outcome = send_founder_alert(
+            subject, text, recipient=admin_email, db=alert_db,
+            html_body=html, kind='legacy_signup',
+            incident_key='legacy-signup:{}:{}'.format(
+                kind, user.get('id') or user.get('email') or 'unknown'),
+            sender=sender)
+        if (not isinstance(outcome, dict) or not outcome.get('durable')
+                or outcome.get('status') == 'failed'):
+            raise RuntimeError(
+                'founder alert was not durably accepted: {}'.format(outcome))
+        print(f"[FounderAlert] queued alert for {user.get('email')} ({kind}): {outcome}")
     except Exception as e:
-        print(f"[FounderAlert] send_email failed: {e}")
+        print(f"[FounderAlert] durable send failed: {e}")
+        raise
 
 
 def _get_user_stats(user_id: str, db: Database) -> dict:

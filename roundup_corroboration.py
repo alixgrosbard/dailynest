@@ -321,12 +321,13 @@ def search_everywhere(gmail, query, cap=MAX_HITS_PER_ROW):
     """
     if gmail is None or getattr(gmail, 'service', None) is None:
         raise RuntimeError('no gmail service')
-    resp = gmail.service.users().messages().list(
+    from gmail_client import _execute_read
+    resp = _execute_read(gmail.service.users().messages().list(
         userId='me',
         q=query,
         maxResults=min(int(cap), 100),
         includeSpamTrash=True,
-    ).execute()
+    ))
     return [m['id'] for m in (resp.get('messages') or []) if m.get('id')]
 
 

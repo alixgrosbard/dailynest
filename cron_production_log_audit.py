@@ -23,8 +23,9 @@ Locally: env vars unset -> no-op. To try it by hand:
 import os
 import sys
 import json
-import traceback
 from datetime import datetime
+
+from cron_secrets import redact_secrets, print_exc_redacted
 
 
 def _run_via_http(url: str, admin_key: str, days: str) -> int:
@@ -36,14 +37,14 @@ def _run_via_http(url: str, admin_key: str, days: str) -> int:
         r = requests.get(url, params=params, timeout=180,
                          allow_redirects=False)
     except Exception as e:
-        print(f"[cron_production_log_audit] HTTP request FAILED: {e}")
+        print(f"[cron_production_log_audit] HTTP request FAILED: {redact_secrets(e)}")
         return 1
 
     try:
         body = r.json()
     except Exception:
         print(f"[cron_production_log_audit] non-JSON response "
-              f"(status {r.status_code}): {r.text[:500]}")
+              f"(status {r.status_code}): {redact_secrets(r.text[:500])}")
         return 1
 
     if body.get('skipped'):
@@ -91,8 +92,8 @@ def main() -> int:
     try:
         code = _run_via_http(url, admin_key, days)
     except Exception as e:
-        print(f"[cron_production_log_audit] FAILED: {e}")
-        traceback.print_exc()
+        print(f"[cron_production_log_audit] FAILED: {redact_secrets(e)}")
+        print_exc_redacted()
         return 1
 
     elapsed = (datetime.utcnow() - started).total_seconds()

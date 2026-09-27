@@ -101,7 +101,9 @@ def main():
             _get(f"/admin/camp-format-dump/{email}", {'sender': g}, label, f'dump_{g}', outdir)
         # 5. (opt-in) the REAL digest -> PREVIEW_TO only; confirms first-day/theme-days ship
         if SEND:
-            _get(f"/admin/send-digest/{email}", {'to': PREVIEW_TO}, label, 'digest_preview', outdir)
+            _get(f"/admin/send-digest/{email}",
+                 {'to': PREVIEW_TO, 'repeat': 1},
+                 label, 'digest_preview', outdir)
             time.sleep(3)  # space sends — single worker
         print()
 

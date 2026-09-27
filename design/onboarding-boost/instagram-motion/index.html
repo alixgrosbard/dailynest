@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DailyNest | Do nothing. Miss nothing.</title>
+  <style>
+    @font-face {
+      font-family: "Fraunces";
+      src: url("fonts/Fraunces-Variable.ttf") format("truetype");
+      font-style: normal;
+      font-weight: 100 900;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Fraunces";
+      src: url("fonts/Fraunces-Italic-Variable.ttf") format("truetype");
+      font-style: italic;
+      font-weight: 100 900;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Nunito";
+      src: url("fonts/Nunito-Variable.ttf") format("truetype");
+      font-style: normal;
+      font-weight: 100 900;
+      font-display: swap;
+    }
+
+    :root {
+      --blue: #4A7AE5;
+      --blue-deep: #3565C7;
+      --blue-soft: #DCE7FB;
+      --coral: #E8726A;
+      --coral-deep: #D55A53;
+      --coral-soft: #FBE6E1;
+      --cream: #FDF8F3;
+      --cream-deep: #F8F0E6;
+      --paper: #FFFFFF;
+      --ink: #1A1A1F;
+      --text: #2A2A33;
+      --text-dim: #4A4A52;
+      --text-mute: #8A8A94;
+      --line: #E4DCD0;
+      --sage: #E8EFDF;
+      --sage-ink: #506342;
+      --rose: #F4E1E1;
+      --rose-ink: #8A4848;
+      --duration: 10s;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body {
+      margin: 0;
+      background: #efe9e2;
+      color: var(--ink);
+      font-family: "Nunito", Arial, sans-serif;
+      display: grid;
+      place-items: center;
+      overflow: auto;
+    }
+
+    .preview-shell {
+      width: min(100vw, calc(100vh * .8));
+      aspect-ratio: 4 / 5;
+      position: relative;
+      overflow: hidden;
+      background: var(--cream);
+      box-shadow: 0 20px 80px rgba(46, 38, 30, .16);
+    }
+
+    .artboard {
+      position: absolute;
+      inset: 0;
+      width: 1080px;
+      height: 1350px;
+      transform-origin: top left;
+      transform: scale(var(--artboard-scale, 1));
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 15% 35%, rgba(232, 114, 106, .10), transparent 32%),
+        radial-gradient(circle at 88% 65%, rgba(74, 122, 229, .11), transparent 34%),
+        var(--cream);
+    }
+
+    .grain {
+      position: absolute;
+      inset: 0;
+      opacity: .15;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.13'/%3E%3C/svg%3E");
+      mix-blend-mode: multiply;
+      pointer-events: none;
+    }
+
+    .sample-label {
+      position: absolute;
+      z-index: 10;
+      top: 353px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      color: var(--text-mute);
+      font-size: 11px;
+      line-height: 1;
+      font-weight: 800;
+      letter-spacing: 2.2px;
+      text-transform: uppercase;
+    }
+    .sample-label::before {
+      content: "";
+      width: 20px;
+      height: 2px;
+      border-radius: 2px;
+      background: var(--coral);
+    }
+
+    .headline {
+      position: absolute;
+      z-index: 10;
+      top: 102px;
+      left: 64px;
+      margin: 0;
+      width: 952px;
+      font-family: "Fraunces", Georgia, serif;
+      font-size: 108px;
+      font-weight: 470;
+      line-height: .9;
+      letter-spacing: -2px;
+      color: var(--coral);
+    }
+    .headline em {
+      display: block;
+      color: var(--blue);
+      font-style: italic;
+      font-weight: 430;
+    }
+    .dek {
+      position: absolute;
+      z-index: 10;
+      top: 305px;
+      left: 70px;
+      margin: 0;
+      color: var(--text-dim);
+      font-size: 22px;
+      font-weight: 650;
+      letter-spacing: .1px;
+    }
+
+    .chip {
+      position: absolute;
+      z-index: 8;
+      left: var(--x);
+      top: var(--y);
+      min-width: 270px;
+      padding: 19px 22px 18px;
+      border: 1px solid rgba(228, 220, 208, .9);
+      border-radius: 22px;
+      background: rgba(255, 255, 255, .96);
+      box-shadow: 0 12px 32px rgba(48, 39, 31, .12);
+      opacity: 0;
+      transform: translateY(26px) rotate(var(--r)) scale(.96);
+      animation: chip-flow var(--duration) cubic-bezier(.2,.74,.26,1) infinite;
+      animation-delay: var(--delay);
+      transform-origin: center;
+    }
+    .chip .type {
+      display: block;
+      margin-bottom: 6px;
+      color: var(--coral-deep);
+      font-size: 11px;
+      font-weight: 850;
+      letter-spacing: 2.1px;
+      text-transform: uppercase;
+    }
+    .chip .copy {
+      display: block;
+      color: var(--ink);
+      font-family: "Fraunces", Georgia, serif;
+      font-size: 24px;
+      line-height: 1.05;
+      white-space: nowrap;
+    }
+    .chip .tag {
+      display: inline-block;
+      margin-left: 8px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--sage);
+      color: var(--sage-ink);
+      font-family: "Nunito", Arial, sans-serif;
+      font-size: 12px;
+      font-weight: 800;
+      vertical-align: 3px;
+    }
+    .chip.lily .tag { background: var(--rose); color: var(--rose-ink); }
+    .chip.school .type { color: var(--blue-deep); }
+    .chip.sports .type { color: #2D6A4F; }
+    .chip.dance .type { color: #8A6914; }
+
+    @keyframes chip-flow {
+      0%, 4% { opacity: 0; transform: translateY(24px) rotate(var(--r)) scale(.96); }
+      10%, 28% { opacity: 1; transform: translateY(0) rotate(var(--r)) scale(1); }
+      39% { opacity: 0; transform: translate(var(--tx), var(--ty)) rotate(0deg) scale(.22); }
+      40%, 100% { opacity: 0; transform: translate(var(--tx), var(--ty)) rotate(0deg) scale(.2); }
+    }
+
+    .trail {
+      position: absolute;
+      z-index: 4;
+      height: 3px;
+      border-radius: 3px;
+      opacity: 0;
+      transform-origin: left center;
+      background-image: linear-gradient(90deg, var(--coral) 0 28%, transparent 28% 48%);
+      background-size: 22px 3px;
+      animation: trail-flow var(--duration) ease-in-out infinite;
+    }
+    .trail.one { left: 294px; top: 508px; width: 233px; transform: rotate(17deg); }
+    .trail.two { left: 646px; top: 582px; width: 195px; transform: rotate(153deg); animation-delay: .15s; }
+    .trail.three { left: 317px; top: 817px; width: 246px; transform: rotate(-25deg); animation-delay: .3s; }
+    .trail.four { left: 657px; top: 888px; width: 225px; transform: rotate(207deg); animation-delay: .45s; }
+    @keyframes trail-flow {
+      0%, 20% { opacity: 0; background-position: 0 0; }
+      26%, 33% { opacity: .58; }
+      40%, 100% { opacity: 0; background-position: 66px 0; }
+    }
+
+    .phone {
+      position: absolute;
+      z-index: 6;
+      left: 330px;
+      top: 382px;
+      width: 420px;
+      height: 828px;
+      padding: 16px;
+      border-radius: 64px;
+      background: linear-gradient(145deg, #222227 0%, #08080b 74%);
+      border: 2px solid rgba(0, 0, 0, .42);
+      box-shadow:
+        0 44px 70px rgba(48, 39, 31, .23),
+        inset 0 1px 2px rgba(255,255,255,.25);
+      opacity: 0;
+      transform: translateY(34px) scale(.88);
+      animation: phone-flow var(--duration) cubic-bezier(.2,.78,.22,1) infinite;
+    }
+    @keyframes phone-flow {
+      0%, 28% { opacity: 0; transform: translateY(34px) scale(.88); }
+      39%, 79% { opacity: 1; transform: translateY(0) scale(1); }
+      84%, 96% { opacity: 1; transform: translateY(-12px) scale(.96); }
+      100% { opacity: 0; transform: translateY(-4px) scale(.93); }
+    }
+    .side-button {
+      position: absolute;
+      left: -7px;
+      top: 176px;
+      width: 6px;
+      height: 91px;
+      border-radius: 4px 0 0 4px;
+      background: #202025;
+    }
+    .screen {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      border-radius: 50px;
+      background: var(--cream);
+      border: 1px solid #d7d0c7;
+    }
+    .statusbar {
+      position: relative;
+      z-index: 4;
+      height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 34px 0;
+      color: var(--ink);
+      font-size: 16px;
+      font-weight: 800;
+    }
+    .island {
+      position: absolute;
+      left: 50%;
+      top: 11px;
+      width: 132px;
+      height: 36px;
+      margin-left: -66px;
+      border-radius: 22px;
+      background: #111114;
+    }
+    .signals { display: flex; align-items: center; gap: 7px; }
+    .signal-bars { display: flex; align-items: end; gap: 2px; height: 12px; }
+    .signal-bars i { display:block; width:3px; border-radius:2px; background:#17171a; }
+    .signal-bars i:nth-child(1) { height: 4px; }
+    .signal-bars i:nth-child(2) { height: 7px; }
+    .signal-bars i:nth-child(3) { height: 10px; }
+    .wifi { width: 15px; height: 10px; border: 3px solid #17171a; border-left-color: transparent; border-right-color: transparent; border-bottom-color: transparent; border-radius: 50%; }
+    .battery { width: 22px; height: 11px; border: 2px solid #17171a; border-radius: 3px; position: relative; }
+    .battery::after { content:""; position:absolute; right:-4px; top:2px; width:2px; height:5px; background:#17171a; border-radius:0 2px 2px 0; }
+
+    .mailbar {
+      height: 48px;
+      display: flex;
+      align-items: center;
+      padding: 0 28px;
+      border-bottom: 1px solid var(--line);
+      color: var(--blue-deep);
+      font-size: 16px;
+      font-weight: 700;
+    }
+    .mailbar span { margin-right: 7px; font-size: 25px; font-weight: 400; line-height: 1; }
+
+    .digest {
+      position: absolute;
+      inset: 102px 0 0;
+      padding: 26px 27px 24px;
+      background: var(--cream);
+      opacity: 0;
+      clip-path: inset(0 0 100% 0 round 0 0 48px 48px);
+      transform: translateY(24px);
+      animation: digest-reveal var(--duration) cubic-bezier(.22,.76,.25,1) infinite;
+    }
+    @keyframes digest-reveal {
+      0%, 39% { opacity: 0; clip-path: inset(0 0 100% 0 round 0 0 48px 48px); transform: translateY(24px); }
+      45% { opacity: 1; }
+      58%, 96% { opacity: 1; clip-path: inset(0 0 0 0 round 0 0 48px 48px); transform: translateY(0); }
+      100% { opacity: 0; clip-path: inset(0 0 0 0 round 0 0 48px 48px); transform: translateY(0); }
+    }
+    .digest-logo { width: 144px; height: auto; display: block; margin-bottom: 10px; }
+    .digest h2 {
+      margin: 0;
+      color: var(--coral);
+      font-family: "Fraunces", Georgia, serif;
+      font-size: 27px;
+      font-weight: 430;
+      line-height: 1.05;
+      letter-spacing: -.6px;
+    }
+    .digest h2 em { color: var(--blue); font-style: italic; }
+    .dots { display: flex; gap: 7px; margin: 13px 0 17px; }
+    .dots i { width: 6px; height: 8px; border-radius: 50%; background: var(--line); }
+    .dots i:nth-child(2) { background: var(--coral); }
+    .section-title {
+      margin: 15px 0 2px;
+      color: var(--coral);
+      font-size: 11px;
+      font-weight: 900;
+      letter-spacing: 2.3px;
+      text-transform: uppercase;
+    }
+    .item { padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .item:last-of-type { border-bottom: 0; }
+    .item-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .item h3 {
+      margin: 0;
+      color: var(--ink);
+      font-family: "Fraunces", Georgia, serif;
+      font-size: 17px;
+      font-weight: 430;
+      line-height: 1.12;
+    }
+    .item h3 small { color: var(--text-mute); font-size: 12px; white-space: nowrap; }
+    .date {
+      display: block;
+      margin-bottom: 2px;
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 900;
+      letter-spacing: 1.4px;
+      text-transform: uppercase;
+    }
+    .kid {
+      flex: none;
+      padding: 3px 11px;
+      border-radius: 999px;
+      background: var(--sage);
+      color: var(--sage-ink);
+      font-size: 11px;
+      font-weight: 850;
+    }
+    .kid.lily { background: var(--rose); color: var(--rose-ink); }
+    .meta { margin: 3px 0 0; color: var(--text-mute); font-size: 12px; font-weight: 600; }
+    .actions { display: flex; justify-content: space-between; margin-top: 4px; color: var(--text-mute); font-size: 9px; font-weight: 650; }
+    .actions strong { color: var(--blue); font-size: 11px; }
+    .actions span span { margin-left: 8px; }
+    .digest-foot { margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--line); color: var(--text-mute); font-size: 11px; }
+
+    .shine {
+      position: absolute;
+      z-index: 5;
+      top: -120px;
+      left: -220px;
+      width: 150px;
+      height: 1100px;
+      transform: rotate(22deg);
+      background: linear-gradient(90deg, transparent, rgba(255,255,255,.42), transparent);
+      opacity: 0;
+      animation: shine-flow var(--duration) ease-in-out infinite;
+      pointer-events: none;
+    }
+    @keyframes shine-flow {
+      0%, 52% { left: -220px; opacity: 0; }
+      55% { opacity: .65; }
+      67% { left: 720px; opacity: 0; }
+      100% { left: 720px; opacity: 0; }
+    }
+
+    .final-lockup {
+      position: absolute;
+      z-index: 12;
+      left: 50%;
+      bottom: 49px;
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      width: max-content;
+      padding: 15px 28px 15px 21px;
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      background: rgba(255,255,255,.95);
+      box-shadow: 0 14px 38px rgba(48, 39, 31, .13);
+      opacity: 0;
+      transform: translate(-50%, 18px) scale(.96);
+      animation: lockup-flow var(--duration) cubic-bezier(.2,.78,.2,1) infinite;
+    }
+    .final-lockup img { display: block; width: 197px; height: auto; }
+    .final-lockup .rule { width: 1px; height: 34px; background: var(--line); }
+    .final-lockup .url { color: var(--ink); font-size: 19px; font-weight: 800; letter-spacing: .2px; }
+    @keyframes lockup-flow {
+      0%, 78% { opacity: 0; transform: translate(-50%, 18px) scale(.96); }
+      84%, 96% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -4px) scale(.98); }
+    }
+
+    .replay {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      z-index: 30;
+      border: 1px solid rgba(255,255,255,.65);
+      border-radius: 999px;
+      padding: 10px 16px;
+      background: rgba(26,26,31,.86);
+      color: white;
+      font: 750 13px "Nunito", Arial, sans-serif;
+      cursor: pointer;
+      backdrop-filter: blur(10px);
+    }
+    .replay:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .chip, .trail, .phone, .digest, .shine, .final-lockup { animation-play-state: paused; }
+      .chip, .trail { display: none; }
+      .phone { opacity: 1; transform: none; }
+      .digest { opacity: 1; transform: none; clip-path: none; }
+      .final-lockup { opacity: 1; transform: translate(-50%, 0); }
+    }
+  </style>
+</head>
+<body>
+  <main class="preview-shell" aria-label="DailyNest Instagram animation preview">
+    <section class="artboard">
+      <div class="sample-label">Fictional sample briefing</div>
+      <h1 class="headline">Do nothing.<em>Miss nothing.</em></h1>
+      <p class="dek">Your kid logistics, already sorted.</p>
+
+      <article class="chip school" style="--x:70px;--y:432px;--r:-3deg;--tx:333px;--ty:254px;--delay:0s">
+        <span class="type">School</span><span class="copy">Health forms due <span class="tag">Ethan</span></span>
+      </article>
+      <article class="chip lily dance" style="--x:677px;--y:507px;--r:3deg;--tx:-410px;--ty:190px;--delay:.15s">
+        <span class="type">Dance</span><span class="copy">Ballet starts <span class="tag">Lily</span></span>
+      </article>
+      <article class="chip lily school" style="--x:45px;--y:747px;--r:2deg;--tx:353px;--ty:-66px;--delay:.3s">
+        <span class="type">School</span><span class="copy">Pre-K pickup · 11:30 <span class="tag">Lily</span></span>
+      </article>
+      <article class="chip sports" style="--x:694px;--y:822px;--r:-3deg;--tx:-428px;--ty:-129px;--delay:.45s">
+        <span class="type">Sports</span><span class="copy">Practice changed · 11 <span class="tag">Ethan</span></span>
+      </article>
+
+      <div class="trail one"></div><div class="trail two"></div>
+      <div class="trail three"></div><div class="trail four"></div>
+
+      <article class="phone" aria-label="Phone showing a fictional DailyNest sample briefing">
+        <span class="side-button"></span>
+        <div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="signals"><span class="signal-bars"><i></i><i></i><i></i></span><span class="wifi"></span><span class="battery"></span></span></div>
+          <div class="mailbar"><span>‹</span>Inbox</div>
+          <div class="digest">
+            <img class="digest-logo" src="/static/brand/logo-horizontal.svg" alt="DailyNest">
+            <h2>This week ahead, Sarah.</h2>
+            <div class="dots"><i></i><i></i><i></i></div>
+
+            <p class="section-title">Today</p>
+            <section class="item">
+              <div class="item-top"><h3>School health forms due</h3><span class="kid">Ethan</span></div>
+              <div class="actions"><strong>+ Calendar</strong><span><span>Hide</span><span>See email</span></span></div>
+            </section>
+
+            <p class="section-title">Tomorrow</p>
+            <section class="item">
+              <div class="item-top"><h3>Fall ballet class starts <small>· 3:15 pm</small></h3><span class="kid lily">Lily</span></div>
+              <div class="actions"><strong>+ Calendar</strong><span><span>Hide</span><span>See email</span></span></div>
+            </section>
+
+            <p class="section-title">Next week</p>
+            <section class="item">
+              <div class="item-top"><span class="date">Thu, Sep 3</span><span class="kid lily">Lily</span></div>
+              <h3>Pre-K Phase Begins</h3><p class="meta">Pick up at 11:30 am</p>
+              <div class="actions"><strong>+ Calendar</strong><span><span>Hide</span><span>See email</span></span></div>
+            </section>
+            <section class="item">
+              <div class="item-top"><span class="date">Sat, Sep 5</span><span class="kid">Ethan</span></div>
+              <h3>Soccer practice <small>· 11:00 am</small></h3><p class="meta">Time changed, was 9:00 am</p>
+              <div class="actions"><strong>+ Calendar</strong><span><span>Hide</span><span>See email</span></span></div>
+            </section>
+            <p class="digest-foot">You're on top of it. Enjoy your day.</p>
+          </div>
+          <div class="shine"></div>
+        </div>
+      </article>
+
+      <div class="final-lockup">
+        <img src="/static/brand/logo-horizontal.svg" alt="DailyNest">
+        <span class="rule"></span>
+        <span class="url">dailynest.io</span>
+      </div>
+      <div class="grain"></div>
+    </section>
+  </main>
+  <button class="replay" type="button" aria-label="Replay animation">Replay</button>
+  <script src="preview.js"></script>
+</body>
+</html>

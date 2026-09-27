@@ -220,6 +220,83 @@ class TestLandingV3Flag:
         assert '{{ charge_day }}' in src
 
 
+class TestApprovedHomepageIntegration:
+    """The approved September homepage renders through the real `/` route."""
+
+    @pytest.mark.parametrize('signup_v2', ('0', '1'))
+    def test_default_home_uses_approved_hero_and_real_routes(
+            self, client, monkeypatch, signup_v2):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        monkeypatch.delenv('HOMEPAGE_R2', raising=False)
+        monkeypatch.setenv('SIGNUP_V2', signup_v2)
+        monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
+        response = client.get('/')
+        body = response.get_data(as_text=True)
+
+        assert response.status_code == 200
+        assert '<span>All the kid chaos.</span>' in body
+        assert '<em>One daily summary.</em>' in body
+        assert ('DailyNest turns school, camp, and activity emails into one '
+                'daily briefing with the dates, deadlines, and to-dos you need.') in body
+        assert 'Delivered by email. No new app.' in body
+        assert 'Stop being the only one who remembers' not in body
+        assert '<p class="lp-hero-offer">' not in body
+        assert 'href="/onboard/kids" class="lp-cta-btn"' in body
+        assert 'href="/sample-digest" class="lp-cta-secondary"' in body
+        assert 'index.html#family' not in body
+        assert 'current-home.html' not in body
+        assert 'id="lp-price-amount">$20<' in body
+        assert "if (cadence === 'monthly') return {amt: '$24'" in body
+
+    def test_default_home_has_single_phone_direct_inbox_to_digest_demo(
+            self, client, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        monkeypatch.delenv('HOMEPAGE_R2', raising=False)
+        body = client.get('/').get_data(as_text=True)
+
+        assert body.count('class="lp-phone current-phone') == 1
+        assert 'class="current-mobile-gmail"' in body
+        assert 'class="dnd-screen current-digest-stage"' in body
+        assert 'Practice email' not in body
+        assert 'practice spotlight' not in body.lower()
+        assert 'Pause animation' in body
+        assert '>Replay</button>' in body
+        css_response = client.get('/static/homepage-hero-demo.css')
+        css = css_response.get_data(as_text=True)
+        assert css_response.status_code == 200
+        assert '@keyframes cmg-inbox-stage' in css
+        assert '10s infinite' in css
+        assert '@media (prefers-reduced-motion: reduce)' in css
+        assert '.current-mobile-gmail { display: none;' in css
+        assert '.current-animation-controls { display: none;' in css
+
+    def test_default_home_has_approved_sections_and_copy(
+            self, client, monkeypatch):
+        monkeypatch.delenv('LANDING_V3_ENABLED', raising=False)
+        monkeypatch.delenv('HOMEPAGE_R2', raising=False)
+        body = client.get('/').get_data(as_text=True)
+
+        assert 'What makes the cut' in body
+        assert 'Events &amp; schedule changes' in body
+        assert 'Forms, fees &amp; deadlines' in body
+        assert 'What to bring &amp; know' in body
+        assert 'Capture from anywhere' in body
+        assert ('Text DailyNest the details from a group chat, a flyer, or '
+                'another parent. They&rsquo;ll be included in your next briefing.') in body
+        assert ('Add your partner to the briefing so you both get the same '
+                'updates. No separate account needed.') in body
+        assert ('Other parenting apps needed me to type everything in. This is '
+                'the first tool where I literally do nothing, and it still knows '
+                'everything.') in body
+        assert 'lp-testi-single current-homepage-testimonial' in body
+        assert 'lp-closer current-homepage-closer' in body
+        css = client.get('/static/homepage-hero-demo.css').get_data(as_text=True)
+        assert ('.lp-testi-single.current-homepage-testimonial p' in css
+                and 'font-style: normal' in css and 'font-weight: 800' in css)
+        assert ('.lp-closer.current-homepage-closer {' in css
+                and 'background: var(--ink)' in css)
+
+
 class TestTrialDaysForCohort:
     """billing.trial_days_for_cohort is the single source of truth shared by
     the Stripe grant (billing.create_checkout_session), the trial_ends_at
@@ -508,7 +585,7 @@ class TestLandingCompanyLine:
         on desktop (same class of bug as the 2026-07-29 unclosed hero)."""
         with open('templates/landing.html', encoding='utf-8') as fh:
             html = fh.read()
-        hero = html.index('<section class="lp-hero">')
+        hero = html.index('<section class="lp-hero')
         close = html.index('</section>', hero)
         include = html.index('{% include "_trusted_companies.html" %}')
         assert include > close

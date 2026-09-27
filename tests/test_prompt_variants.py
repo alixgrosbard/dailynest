@@ -84,6 +84,27 @@ def test_slim_ignores_non_allowlisted(slim_on):
     assert 'Read every email below and produce' in p
 
 
+def test_kid_week_inserts_job_and_two_rules(monkeypatch):
+    monkeypatch.setenv('ONESHOT_PROMPT_VARIANT', 'kid_week')
+    monkeypatch.delenv('ONESHOT_PROMPT_VARIANT_ACCOUNTS', raising=False)
+    p = _build()
+    assert 'YOUR JOB:' in p
+    assert 'THE TWO RULES ABOVE ALL OTHERS' in p
+    assert p.index('YOUR JOB:') < p.index('THE TWO RULES ABOVE ALL OTHERS')
+    assert p.index('THE TWO RULES ABOVE ALL OTHERS') < p.index(
+        'Read every email below and produce')
+    assert p.count('YOUR JOB:') == 1
+    assert opv._insert_kid_week(p) == p
+
+
+def test_kid_week_override_any_account(variants_off):
+    p = od.build_oneshot_prompt(
+        {'display_name': 'Someone', 'email': OTHER}, KIDS, EMAILS, TODAY,
+        remember_block='', extra_rules='', variant_override='kid_week')
+    assert 'YOUR JOB:' in p
+    assert 'THE TWO RULES ABOVE ALL OTHERS' in p
+
+
 def test_rules_first_inserts_exactly_once(monkeypatch):
     monkeypatch.setenv('ONESHOT_PROMPT_VARIANT', 'rules_first')
     monkeypatch.delenv('ONESHOT_PROMPT_VARIANT_ACCOUNTS', raising=False)
@@ -130,6 +151,24 @@ def test_slim_prompt_is_meaningfully_shorter(slim_on, variants_off_later=None):
     os.environ.pop('ONESHOT_PROMPT_VARIANT', None)
     current = _build()
     assert len(slim) < len(current)
+
+
+def test_slim_prompt_carries_calendar_facts():
+    """Slim rebuilds the rulebook; calendar facts still have to ride."""
+    import calendar_alert as ca
+    em = {
+        'sender': 'Google Calendar <calendar-notification@google.com>',
+        'subject': 'Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+        'date': '2026-08-31',
+        'body': 'portal chrome\n' * 400,
+    }
+    p = od.build_oneshot_prompt(
+        {'display_name': 'Someone', 'email': OTHER}, KIDS, [em],
+        '2026-08-31', remember_block='', extra_rules='',
+        variant_override='slim')
+    assert ca.WRITER_RULE in p
+    assert '2026-09-01' in p
+    assert 'THE TWO RULES ABOVE ALL OTHERS' in p
 
 
 # ------------------------------------------------- admin bench override

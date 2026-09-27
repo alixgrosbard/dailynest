@@ -331,6 +331,16 @@ def sweep_user(db, user_id, user_email, client=None, model=None,
         if _skipped_us:
             summary['skipped_user_submitted'] = _skipped_us
             print(f"[judge-sweep] skipped {_skipped_us} user-submitted row(s)")
+        _before_curated = len(rows)
+        try:
+            from curated_events import is_curated_row
+            rows = [(k, r) for k, r in rows if not is_curated_row(r)]
+        except Exception:
+            pass
+        _skipped_curated = _before_curated - len(rows)
+        if _skipped_curated:
+            summary['skipped_curated'] = _skipped_curated
+            print(f"[judge-sweep] skipped {_skipped_curated} curated row(s)")
         if not rows:
             print(f"[judge-sweep] user={user_email or user_id} nothing to review")
             return summary

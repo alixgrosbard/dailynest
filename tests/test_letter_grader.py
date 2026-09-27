@@ -421,6 +421,16 @@ def test_the_kid_pill_is_read_from_the_right_of_the_title():
     assert len(got) == 1
 
 
+def test_kid_separator_class_is_not_mistaken_for_a_kid_pill():
+    html = _letter(
+        '<div class="dn-row-title">Picture retake day</div>'
+        '<span class="dn-kid-sep">|</span>')
+
+    parsed = parse_letter(html)
+
+    assert parsed['rows'][0]['pills'] == []
+
+
 def test_a_row_naming_both_kids_and_pilled_one_is_not_a_mislabel():
     """'Basketball Camp (Charles) & Multi Sports Camp (Luca) ends'
     pilled Charles is a row about both, not a wrong kid. Blanking that

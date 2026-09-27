@@ -42,8 +42,10 @@ FINDINGS = [
 
 @pytest.fixture
 def grok_mode(monkeypatch):
-    """Acting check off, the Grok situation."""
+    """Acting check off, the Grok situation. Pin the kid-week editor
+    off so these tests stay about report-only, not the default editor."""
     monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
+    monkeypatch.setenv('ONESHOT_KID_WEEK_EDITOR', '0')
 
 
 def test_flag_default_off(monkeypatch):
@@ -75,7 +77,7 @@ def test_report_only_records_but_never_hides(grok_mode, monkeypatch):
     assert 'wrong_kid' in kw['detail']
     # The flagged row is still in the letter.
     titles = [e.get('title') for e in out.get('events') or []]
-    assert any('Picture day' in (t or '') for t in titles)
+    assert any('picture day' in (t or '').lower() for t in titles)
 
 
 def test_report_only_off_skips_the_call(grok_mode, monkeypatch):

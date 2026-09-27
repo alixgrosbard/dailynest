@@ -32,7 +32,8 @@ class TestBackToSchoolFlagOn:
         assert "The first week of school." in body
         assert "Already handled." in body
         # CTA button text
-        assert "Start before the first bell" in body
+        assert "Try it free" in body
+        assert "Start before the first bell" not in body
 
     def test_true_string_also_enables(self, client, app, monkeypatch):
         monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "true")
@@ -60,12 +61,13 @@ class TestBackToSchoolR2Layout:
     homepage design system for the shared middle sections: capture cards,
     security block, texting demo, share-the-load, and their new order."""
 
-    def test_hero_and_cta_unchanged(self, client, app, monkeypatch):
+    def test_hero_keeps_campaign_copy_and_try_it_free(self, client, app, monkeypatch):
         monkeypatch.setenv("BACK_TO_SCHOOL_ENABLED", "1")
         body = client.get("/back-to-school").get_data(as_text=True)
         assert "The first week of school." in body
         assert "Already handled." in body
-        assert "Start before the first bell" in body
+        assert "Try it free" in body
+        assert "Start before the first bell" not in body
 
     def test_does_not_use_homepage_kid_inbox_copy(self, client, app, monkeypatch):
         # BTS's own hero_variant branch is checked before preview_r2 in every
@@ -81,7 +83,7 @@ class TestBackToSchoolR2Layout:
         assert "Reminder: early pick up tomorrow for Ethan" in body
         # Texting cut to one mockup 2026-07-29 (founder), so no reply
         # bubble renders on any page sharing the R2 template.
-        assert "Claude, built by Anthropic" in body
+        assert "on API terms that keep it out of their training by default" in body
         assert "Read-only by design" in body
         assert "<h3>Text it to us" not in body  # old third capture card dropped
         assert "timeline of their year" not in body  # replaced by texting demo
