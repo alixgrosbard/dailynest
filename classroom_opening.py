@@ -128,7 +128,11 @@ _FILLER_WORDS = {
     'please', 'send', 'book', 'confirm', 'ask', 'asked', 'anyone',
 }
 
-_MIN_CONTENT_WORDS = 4
+# Two, not four: every known-empty shape leaves zero content words, while a
+# short real recap wrapped in one excited word ("We had a great day at the
+# pumpkin patch") leaves two or three. Four dropped those.
+_MIN_CONTENT_WORDS = 2
+_MIN_CONTENT_WORDS_AFTER_NO_RECAP = 4
 _CONTENT_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z'-]*")
 
 
@@ -146,7 +150,12 @@ def _has_substantive_remainder(text):
         word = token.strip("'-’").lower()
         if len(word) >= 3 and word not in _FILLER_WORDS:
             content += 1
-    return content >= _MIN_CONTENT_WORDS
+    # A paragraph that says outright there was no recap is meta by
+    # definition; its leftover words ("share", "learned") describe the
+    # missing recap, not a fact, so it needs the stricter bar.
+    needed = (_MIN_CONTENT_WORDS_AFTER_NO_RECAP if _NO_RECAP_RE.search(text)
+              else _MIN_CONTENT_WORDS)
+    return content >= needed
 
 
 def paragraph_is_useful(paragraph, quote='', source_body=''):

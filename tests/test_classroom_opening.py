@@ -649,6 +649,20 @@ def test_blocker_fix_keeps_real_learning_paragraphs(paragraph):
 
 
 @pytest.mark.parametrize('paragraph', [
+    # One excited word around a short real fact must not sink the fact.
+    "The class had an amazing time building volcanoes.",
+    "What a fantastic week! We planted bean seeds.",
+    "Maya did a wonderful job reading her poem aloud.",
+    "Excited to share that we started our apple unit.",
+    "We had a great day at the pumpkin patch.",
+    "Great start! Kids painted self-portraits.",
+    "Have a wonderful weekend! We learned the letter B.",
+])
+def test_an_excited_word_does_not_drop_a_short_real_recap(paragraph):
+    assert co.paragraph_is_useful(paragraph)
+
+
+@pytest.mark.parametrize('paragraph', [
     # Empty/meta.
     "No learning recap this week.",
     # Pointer-only.
