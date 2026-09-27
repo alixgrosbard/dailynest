@@ -225,8 +225,9 @@ def extract_pdf_via_ocr(pdf_bytes: bytes, ocr=None) -> str:
     except ImportError:
         return ''
     if ocr is None:
+        import functools
         from sms_media import ocr_image
-        ocr = ocr_image
+        ocr = functools.partial(ocr_image, caller='calendar_pdf_ocr')
     try:
         reader = PdfReader(io.BytesIO(pdf_bytes))
     except Exception:

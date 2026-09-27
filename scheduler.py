@@ -121,13 +121,6 @@ class MultiUserScheduler:
 
         print(f"[Scheduler] Scheduled digests for {scheduled_count} households")
 
-        # Schedule per-user Week Ahead jobs (still per-user — household
-        # refactor for the Sunday recap is a future task).
-        try:
-            self._load_week_ahead_jobs()
-        except Exception as e:
-            print(f"[Scheduler] Week Ahead loader failed: {e}")
-
         # Stamp the successful-reload timestamp BEFORE catch-up so the
         # admin health badge can distinguish "scheduler is alive" from
         # "catch-up loop hung." Catch-up failures don't invalidate the
@@ -149,14 +142,6 @@ class MultiUserScheduler:
         call sites; use _load_household_jobs directly.
         """
         return self._load_household_jobs()
-
-    def _load_week_ahead_jobs(self):
-        """No-op placeholder. Week Ahead was retired in favor of Sunday
-        Lookahead (which auto-replaces the Sunday daily digest at the user's
-        chosen digest_time). Kept as a hook so a future per-household Sunday
-        recap refactor has an obvious home.
-        """
-        return
 
     def _cleanup_legacy_per_user_jobs(self):
         """Remove any in-memory `digest_<user_id>` jobs left over from before
@@ -372,12 +357,10 @@ class MultiUserScheduler:
                 # Fail-open — an unreadable created_at behaves exactly as
                 # before rather than silently withholding a real digest.
                 try:
-                    with self.db._connection() as _hh_conn:
-                        _born = _hh_conn.execute(
-                            "SELECT MIN(created_at) FROM users "
-                            "WHERE household_id = ? AND is_active = 1",
-                            (hh_id,)).fetchone()
-                    _born = _born[0] if _born else None
+                    # 2026-09-09: was a raw SELECT against a raw SQLite handle
+                    # (SQLite-only placeholders); now a real method on both
+                    # backends.
+                    _born = self.db.household_earliest_active_member_created_at(hh_id)
                     if _born:
                         if isinstance(_born, str):
                             _born = datetime.fromisoformat(_born)
@@ -409,14 +392,22 @@ class MultiUserScheduler:
                 delivered_job = last_job
                 try:
                     import digest_safety_gate as _dsg_fd
-                    if (last_job and _dsg_fd.first_digest_on_schedule_enabled()
-                            and (last_job.get('trigger_source') == 'initial_scan'
-                                 or last_job.get('status') == 'skipped')):
+                    _exact_no_send = bool(
+                        last_job and last_job.get('trigger_source')
+                        == 'horizon_empty')
+                    _first_digest_non_send = bool(
+                        last_job
+                        and _dsg_fd.first_digest_on_schedule_enabled()
+                        and (last_job.get('trigger_source') == 'initial_scan'
+                             or last_job.get('status') == 'skipped'))
+                    if _exact_no_send or _first_digest_non_send:
                         delivered_job = self._latest_sending_digest_job(primary_uid)
                 except Exception as fd_err:
                     print(f"[Scheduler] first-digest delivered-check filter "
                           f"failed open: {fd_err}")
-                    delivered_job = last_job
+                    delivered_job = (
+                        None if last_job and last_job.get('trigger_source')
+                        == 'horizon_empty' else last_job)
 
                 if delivered_job:
                     last_time = delivered_job.get('created_at')
@@ -429,7 +420,9 @@ class MultiUserScheduler:
                     # the customer has the email. Without this, the 409-FYI
                     # reclassification would make catch-up re-render (new idem
                     # key) and send a REAL duplicate digest.
-                    if (delivered_job.get('status') in ('success', 'duplicate_blocked')
+                    if (delivered_job.get('trigger_source') != 'horizon_empty'
+                            and delivered_job.get('status')
+                            in ('success', 'duplicate_blocked')
                             and last_time >= expected_last):
                         continue  # They're up to date
 
@@ -478,21 +471,16 @@ class MultiUserScheduler:
         sends a digest) and status='skipped' (the first-send readiness gate's
         marker, main.run_digest_for_household). Used only by the catch-up
         delivered-check when FIRST_DIGEST_ON_SCHEDULE_ENABLED is on and the
-        unfiltered latest job is one of those non-sending shapes. Kept here
-        (inline SQL) rather than in database.py because it has exactly one
-        caller and deliberately skips get_latest_digest_job's
-        expire_stale_digest_jobs side effect — that sweep already ran when
-        the caller fetched the unfiltered latest job. Returns a dict or None;
-        raises to the caller, which fails open."""
-        import sqlite3 as _sqlite3
-        with self.db._connection() as conn:
-            conn.row_factory = _sqlite3.Row
-            row = conn.execute(
-                "SELECT * FROM digest_jobs WHERE user_id = ? "
-                "AND trigger_source != 'initial_scan' AND status != 'skipped' "
-                "ORDER BY created_at DESC LIMIT 1",
-                (user_id,)).fetchone()
-            return dict(row) if row else None
+        unfiltered latest job is one of those non-sending shapes.
+
+        2026-09-09: was inline SQL against a raw SQLite handle (a
+        SQLite-only row_factory); now database.py/database_pg.py's
+        get_latest_sending_digest_job, which deliberately skips
+        get_latest_digest_job's expire_stale_digest_jobs side effect --
+        that sweep already ran when the caller fetched the unfiltered
+        latest job. Returns a dict or None; raises to the caller, which
+        fails open."""
+        return self.db.get_latest_sending_digest_job(user_id)
 
     # ----------------------------------------------------------------- #
     # ENTITLEMENT GATE                                                   #
@@ -809,22 +797,6 @@ class MultiUserScheduler:
                 _job_trigger_source='scheduled')
         except Exception as e:
             print(f"[Scheduler] Legacy _run_user_digest error for {user_id}: {e}")
-            import traceback
-            traceback.print_exc()
-
-    def _run_week_ahead(self, user_id: str):
-        """Run the Week Ahead email for a specific user. (Retired path,
-        kept for any in-flight legacy job objects.)
-        """
-        try:
-            from billing import get_subscription_status
-            billing = get_subscription_status(user_id)
-            if billing.get('status', '') == 'canceled':
-                return
-            from main import run_week_ahead_for_user
-            run_week_ahead_for_user(user_id)
-        except Exception as e:
-            print(f"[Scheduler] Error running Week Ahead for user {user_id}: {e}")
             import traceback
             traceback.print_exc()
 

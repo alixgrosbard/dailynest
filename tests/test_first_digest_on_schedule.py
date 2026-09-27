@@ -23,7 +23,7 @@ import os
 import sqlite3
 import sys
 import threading as _threading_mod
-from datetime import datetime, time as dtime, timedelta
+from datetime import datetime, time as dtime, timedelta, timezone
 
 import pytest
 import pytz
@@ -196,7 +196,8 @@ class TestFireFirstDigest:
         onboarding_job = next(j for j in jobs
                               if j['trigger_source'] == 'onboarding')
         assert calls['digest'][0]['job_id'] == onboarding_job['id']
-        assert calls['notify'] == [uid]
+        assert calls['notify'] == [], \
+            'signup alerts belong to account creation, not briefing work'
 
     def test_flag_on_creates_only_the_initial_scan_job_and_never_sends(
             self, app, temp_db, monkeypatch):
@@ -218,7 +219,8 @@ class TestFireFirstDigest:
         assert len(calls['initial_scan']) == 1
         assert calls['initial_scan'][0]['job_id'] is None, \
             'the scan must own its job identity'
-        assert calls['notify'] == [uid], 'founder alert unchanged'
+        assert calls['notify'] == [], \
+            'a first briefing must not impersonate a new signup'
 
     def test_flag_on_claim_still_single_fire(self, app, temp_db, monkeypatch):
         monkeypatch.setenv(FLAG, '1')
@@ -337,10 +339,10 @@ class TestFirstSendReadinessGate:
             lambda user_id, **kw: called.append({'uid': user_id, **kw}))
         return called
 
-    def test_flag_on_backfill_running_skips_with_reason(self, temp_db,
-                                                        monkeypatch):
-        """Spec test 3a: scheduled send skips while the backfill is running.
-        The skip is recorded on the job row — never silent."""
+    def test_20_does_not_wait_for_the_retired_backfill(self, temp_db,
+                                                       monkeypatch):
+        """The 2.0 writer owns its source gather, so an old 1.0 backfill job
+        cannot hold a customer letter."""
         monkeypatch.setenv(FLAG, '1')
         import main
         uid, hh_id = self._household(temp_db)
@@ -348,15 +350,8 @@ class TestFirstSendReadinessGate:
         _add_job(temp_db, uid, 'initial_scan', 'running')
         jid = temp_db.create_digest_job(uid, trigger_source='scheduled')
 
-        assert main.run_digest_for_household(hh_id, job_id=jid) is None
-
-        assert called == []
-        with temp_db._connection() as conn:
-            row = conn.execute(
-                "SELECT status, error FROM digest_jobs WHERE id = ?",
-                (jid,)).fetchone()
-        assert row[0] == 'skipped'
-        assert row[1] == 'first_digest_backfill_pending'
+        main.run_digest_for_household(hh_id, job_id=jid)
+        assert [c['uid'] for c in called] == [uid]
 
     def test_flag_on_backfill_done_sends_normally(self, temp_db, monkeypatch):
         """Spec test 3b: after the backfill succeeds, the scheduled send
@@ -431,16 +426,12 @@ class TestFirstSendReadinessGate:
         main.run_digest_for_household(hh_id)
         assert [c['uid'] for c in called] == [uid], 'an error must SEND'
 
-    def test_direct_run_digest_for_user_bypasses_the_gate(self, temp_db,
-                                                          monkeypatch):
-        """Admin manual sends call run_digest_for_user directly and must
-        stay the manual override: the gate lives only on the household
-        seam. Pinned at the source level (driving the full per-user
-        pipeline needs Gmail)."""
+    def test_retired_backfill_gate_is_absent_from_both_entry_points(
+            self, temp_db, monkeypatch):
         import inspect, main
         src = inspect.getsource(main.run_digest_for_user)
         assert 'first_digest_backfill_pending' not in src
-        assert 'first_digest_backfill_pending' in inspect.getsource(
+        assert 'first_digest_backfill_pending' not in inspect.getsource(
             main.run_digest_for_household)
 
 
@@ -496,6 +487,40 @@ class TestCatchUpDeliveredCheck:
         _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=1)
 
         assert self._run(temp_db, monkeypatch, hh) == []
+
+    def test_horizon_empty_success_stops_catch_up_without_history(
+            self, temp_db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid, hh = self._household(
+            temp_db, monkeypatch,
+            email='future-only@example.com', gid='g-future-only')
+        import digest_recovery
+        temp_db.record_horizon_empty_proof(
+            uid, proof_key='catch-up-slot',
+            intended_slot=digest_recovery.slot_identity_utc(
+                temp_db.get_user(uid), datetime.now(timezone.utc)))
+
+        assert temp_db.get_user_digest_history(uid, limit=10) == []
+        assert self._run(temp_db, monkeypatch, hh) == []
+
+    def test_late_prior_slot_horizon_proof_does_not_block_today_catch_up(
+            self, temp_db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid, hh = self._household(
+            temp_db, monkeypatch,
+            email='late-old-proof@example.com', gid='g-late-old-proof')
+        import digest_recovery
+        now = datetime.now(timezone.utc)
+        current_slot = datetime.fromisoformat(
+            digest_recovery.slot_identity_utc(temp_db.get_user(uid), now))
+        temp_db.record_horizon_empty_proof(
+            uid, proof_key='yesterday-released-late',
+            intended_slot=(current_slot - timedelta(days=1)).isoformat())
+
+        assert digest_recovery.has_letter_today(
+            temp_db, temp_db.get_user(uid), now) is False
+        assert temp_db.get_latest_sending_digest_job(uid) is None
+        assert len(self._run(temp_db, monkeypatch, hh)) == 1
 
     def test_flag_on_initial_scan_success_does_not_eat_the_catch_up(
             self, temp_db, monkeypatch):

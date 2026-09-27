@@ -6,9 +6,9 @@ worker SIGKILL'd, and the parent saw Bad Gateway. Same class as the
 Twilio inbound wedge: say we got it, parse off-thread, let /health
 still answer.
 
-Jobs live in this process only. One web worker, so that is the whole
-fleet. Gone on restart, which is correct — we do not keep the original
-file.
+Pending review jobs live in this process only and are gone on restart. Once
+you confirm events, the original upload is retained separately as an
+encrypted owner-bound source so you can open it later.
 """
 
 from __future__ import annotations
@@ -23,6 +23,10 @@ MAX_JOBS = 40
 # already a lot on a 2GB box.
 MAX_INFLIGHT = 2
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+# Parsed jobs retain the original upload until the review is confirmed. Keep
+# the process-wide cap below the worker's memory danger zone and refuse new
+# uploads deterministically when it is reached.
+MAX_RETAINED_BYTES = 40 * 1024 * 1024
 
 PDF_EXTENSIONS = ('.pdf',)
 IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.gif', '.webp')
@@ -30,13 +34,19 @@ IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.gif', '.webp')
 _JOBS = {}
 _JOBS_LOCK = threading.Lock()
 _INFLIGHT = 0
+_RETAINED_BYTES = 0
 
 
 def _sweep(now):
     """Caller holds _JOBS_LOCK."""
+    global _RETAINED_BYTES
     for k in [k for k, j in _JOBS.items()
-              if now - j['created'] > JOB_TTL_SECONDS]:
-        _JOBS.pop(k, None)
+              if j.get('status') != 'pending'
+              and now - j['created'] > JOB_TTL_SECONDS]:
+        job = _JOBS.pop(k, None)
+        if job is not None:
+            _RETAINED_BYTES = max(
+                0, _RETAINED_BYTES - len(job.get('file_bytes') or b''))
 
 
 def classify_upload(filename, content_type='', data=b''):
@@ -76,8 +86,9 @@ def parse_upload(file_bytes, filename, content_type='', child_hint=None,
         }
     ocr = image_ocr
     if ocr is None:
+        import functools
         from sms_media import ocr_image
-        ocr = ocr_image
+        ocr = functools.partial(ocr_image, caller='upload_ocr')
     ctype = (content_type or '').split(';')[0].strip().lower()
     if not ctype.startswith('image/'):
         ext = (filename or '').rsplit('.', 1)[-1].lower()
@@ -126,11 +137,14 @@ def start_job(user_id, filename, file_bytes, content_type='', child_hint=None,
     error is 'busy' when too many parses are already in flight — an
     immediate refusal, never a wait on the request thread.
     """
-    global _INFLIGHT
+    global _INFLIGHT, _RETAINED_BYTES
     now = time.time()
     with _JOBS_LOCK:
         _sweep(now)
-        if _INFLIGHT >= MAX_INFLIGHT or len(_JOBS) >= MAX_JOBS:
+        retained = len(file_bytes or b'')
+        if (retained > MAX_UPLOAD_BYTES
+                or _INFLIGHT >= MAX_INFLIGHT or len(_JOBS) >= MAX_JOBS
+                or _RETAINED_BYTES + retained > MAX_RETAINED_BYTES):
             return '', 'busy'
         job_id = secrets.token_urlsafe(16)
         _JOBS[job_id] = {
@@ -142,7 +156,10 @@ def start_job(user_id, filename, file_bytes, content_type='', child_hint=None,
             'events': [],
             'calendar_label': '',
             'error': None,
+            'file_bytes': bytes(file_bytes),
+            'content_type': content_type or '',
         }
+        _RETAINED_BYTES += retained
         _INFLIGHT += 1
 
     def _work():
@@ -172,7 +189,7 @@ def start_job(user_id, filename, file_bytes, content_type='', child_hint=None,
     return job_id, ''
 
 
-def get_job(job_id, user_id):
+def get_job(job_id, user_id, include_bytes=False):
     """Snapshot of one job. None if missing, expired, or not this user."""
     now = time.time()
     with _JOBS_LOCK:
@@ -180,15 +197,19 @@ def get_job(job_id, user_id):
         job = _JOBS.get((job_id or '').strip())
         if job is None or job.get('user_id') != user_id:
             return None
-        return dict(job)
+        snapshot = dict(job)
+        if not include_bytes:
+            snapshot.pop('file_bytes', None)
+        return snapshot
 
 
 def reset_jobs():
     """TEST SEAM. Production never calls this."""
-    global _INFLIGHT
+    global _INFLIGHT, _RETAINED_BYTES
     with _JOBS_LOCK:
         _JOBS.clear()
         _INFLIGHT = 0
+        _RETAINED_BYTES = 0
 
 
 def inflight_count():

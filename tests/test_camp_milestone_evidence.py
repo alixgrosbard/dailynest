@@ -305,7 +305,13 @@ def test_rendered_html_loses_the_friday_and_the_calendar_button(guard_on):
                         'action_items': [], 'coming_up': []})
         assert 'Ramapo Country Day Camp: last day' in before
         assert 'Sep 4' in before
-        assert '+ Calendar' in before, 'this is the button she could tap'
+        from bs4 import BeautifulSoup
+        from urllib.parse import urlparse, parse_qs
+        calendar = next(anchor for anchor in BeautifulSoup(before, 'html.parser').find_all('a')
+                        if anchor.get_text() == '+Calendar')
+        target = urlparse(calendar['href'])
+        assert target.netloc == 'calendar.google.com'
+        assert parse_qs(target.query)['action'] == ['TEMPLATE']
 
         parsed = {'summary': '', 'events': [_shipped_row()],
                   'action_items': [], 'coming_up': []}

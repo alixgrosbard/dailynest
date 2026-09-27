@@ -13,10 +13,14 @@ run loop that pulls data and sends mail is the thin glue.
 
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as _timezone
+from html.parser import HTMLParser
+from zoneinfo import ZoneInfo
 
 from digest_qa_checks import (
     check_clip_size,
+    check_orphaned_context_rows,
+    check_repeated_rows,
     check_uneven_distribution,
     check_camp_coverage,
     count_kids_without_camp,
@@ -154,10 +158,8 @@ def _quiet_window_guard_enabled():
 #   10:00 UTC   2 users
 #   00:00, 01:00, 09:00, 13:00, 16:00, 21:00 UTC — 1 user each
 #
-# The genuinely empty band is 02:00-08:00 UTC. weekly_number.py:1133-1135
-# asserts 01:00-10:00 in a COMMENT; that comment is wrong at both ends —
-# 01:00 UTC carries one send and 09:00 UTC carries one send. A window is not
-# quiet because a comment says so, so this is the counted band, not that one.
+# The genuinely empty band is 02:00-08:00 UTC. The measured boundary matters:
+# 01:00 UTC carries one send and 09:00 UTC carries one send.
 QUIET_WINDOW_START_HOUR_UTC = 2
 QUIET_WINDOW_END_HOUR_UTC = 8           # exclusive
 
@@ -396,6 +398,51 @@ def _parse_sent_at(sent_at):
     return None
 
 
+_REPORT_DEFAULT_TIMEZONE = "America/New_York"
+
+
+def _effective_report_timezone(user):
+    """Return the recipient timezone used by the digest renderer."""
+    return str((user or {}).get("timezone") or _REPORT_DEFAULT_TIMEZONE).strip()
+
+
+def _sent_local_date(sent_at, timezone_name):
+    """Parse a sent stamp and return its recipient-local date.
+
+    Date-only stamps are already dates and are never shifted. Naive
+    date-times are the stored UTC convention. An invalid recipient zone uses
+    the same Eastern fallback as digest rendering.
+    """
+    value = str(sent_at or "").strip()
+    if not value:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            return datetime.strptime(value, "%Y-%m-%d").date()
+        except ValueError:
+            return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        # Preserve the accepted legacy shapes while allowing their UTC stamp
+        # to cross a local midnight when a profile timezone is supplied.
+        parsed = _parse_sent_at(value)
+        if parsed is None:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_timezone.utc)
+    try:
+        zone = ZoneInfo((timezone_name or _REPORT_DEFAULT_TIMEZONE).strip())
+    except Exception:                            # noqa: BLE001 -- fail-soft
+        zone = ZoneInfo(_REPORT_DEFAULT_TIMEZONE)
+    return parsed.astimezone(zone).date()
+
+
+def _sent_local_iso_date(sent_at, timezone_name):
+    local_date = _sent_local_date(sent_at, timezone_name)
+    return local_date.isoformat() if local_date else None
+
+
 def is_recent_digest(sent_at, now, max_age_hours=MAX_DIGEST_AGE_HOURS):
     """True when sent_at falls within max_age_hours of `now` (both UTC —
     digest_history.sent_at is CURRENT_TIMESTAMP). Unparseable/missing
@@ -407,10 +454,17 @@ def is_recent_digest(sent_at, now, max_age_hours=MAX_DIGEST_AGE_HOURS):
     return (now - dt) <= timedelta(hours=max_age_hours)
 
 
-def digest_date_label(sent_at):
-    """Human date for the report ('Jun 10'). Falls back rather than raises."""
-    dt = _parse_sent_at(sent_at)
-    return dt.strftime("%b %-d") if dt else "unknown date"
+def digest_date_label(sent_at, timezone_name=None):
+    """Human date for the report ('Jun 10'). Falls back rather than raises.
+
+    With no timezone, retain the old UTC-shaped label for standalone callers.
+    The run loop passes the recipient's effective profile timezone.
+    """
+    if timezone_name is None:
+        dt = _parse_sent_at(sent_at)
+        return dt.strftime("%b %-d") if dt else "unknown date"
+    local_date = _sent_local_date(sent_at, timezone_name)
+    return local_date.strftime("%b %-d") if local_date else "unknown date"
 
 
 def _finding_line(f, date_by_user=None):
@@ -483,15 +537,12 @@ def _estimate_cost(token_usage):
 
 
 def quality_topline(gate_stats):
-    """The measurable certification line for the founder's "100% sure of
-    the quality" bar (strict gate mode, 2026-06-12):
+    """Report pre-send alert metrics without presenting them as content quality.
 
-        Quality pass rate: X of Y digests sent clean yesterday;
-        H held (strict), R released.
-
-    X = sent - flagged (gate 'alerted' markers), clamped at 0. When this
-    reads 100% (X == Y, 0 held) for a stretch, quality is proven — by
-    numbers, not vibes. Returns None when no stats are available."""
+    X is sent minus flagged (gate ``alerted`` markers), clamped at 0. These
+    are automated gate metrics for the prior day. Returns None when no stats
+    are available.
+    """
     if not gate_stats:
         return None
     sent = int(gate_stats.get("sent", 0) or 0)
@@ -499,8 +550,8 @@ def quality_topline(gate_stats):
     held = int(gate_stats.get("held", 0) or 0)
     released = int(gate_stats.get("released", 0) or 0)
     clean = max(sent - flagged, 0)
-    return (f"Quality pass rate: {clean} of {sent} digests sent clean "
-            f"yesterday; {held} held (strict), {released} released.")
+    return (f"Pre-send checks: {clean} of {sent} sent digests had no "
+            f"automated alert yesterday; {held} held, {released} released.")
 
 
 def build_repair_queue(db, lookback_days=14):
@@ -620,36 +671,36 @@ def repair_queue_line(db, lookback_days=14):
 
 
 def _plain_repair_sentence(stats):
-    """One ELI5 sentence for the headline: how many repairs are waiting and,
-    if any are old, how long the oldest has waited. None input -> None (the
-    headline omits repair status entirely rather than guessing).
+    """One factual sentence for the headline about open findings.
+
+    None input -> None (the headline omits repair status entirely rather than
+    guessing). Counts and ages do not prove repair progress.
 
     REPEAT CONTEXT (2026-07-31, founder: the nightly email "flags problems
     with no solution, causing me anxiety"): a bare open_count answers "how
-    big is the pile" but not "is this pile growing, or is it the same known
-    backlog sitting still" -- two very different situations that read
-    identically as a raw number. stats['repeat_count'] (items seen 3+ nights
-    running) already existed but was only ever shown in the technical detail
-    line further down, never in the plain-English sentence a worried reader
-    actually reads first. Surfacing it here splits "waiting" into "still
-    working through the backlog" vs "actually stuck," which is closer to an
-    answer than a count alone. Appended only when repeat_count > 0, so a
-    fresh/all-new queue (the common case) renders exactly as before."""
+    big is the pile" but not how much of it is recurring. stats['repeat_count']
+    (items seen on 3 or more nights) already existed but was only ever shown in
+    the technical detail line further down, never in the plain-English sentence
+    a worried reader actually reads first. Surfacing it here adds that factual
+    context without claiming that any item is progressing. Appended only when
+    repeat_count > 0, so a fresh/all-new queue omits the recurrence clause."""
     if not stats:
         return None
     if not stats.get('open_count'):
-        return "No repairs waiting."
+        return "No open findings recorded."
     oc = stats['open_count']
-    verb = "is" if oc == 1 else "are"
-    sentence = f"{oc} repair{'s' if oc != 1 else ''} {verb} still waiting."
+    noun = "finding" if oc == 1 else "findings"
+    verb = "remains" if oc == 1 else "remain"
+    sentence = f"{oc} {noun} {verb} open."
     if stats.get('oldest_days') is not None:
         d = stats['oldest_days']
-        sentence += f" The oldest has waited {d} day{'s' if d != 1 else ''}."
+        sentence += (f" The oldest was first recorded {d} day"
+                     f"{'s' if d != 1 else ''} ago.")
     rc = stats.get('repeat_count') or 0
     if rc:
-        sentence += (f" {rc} of those have been open 3 or more nights "
-                     "running. The rest are newer and still moving "
-                     "through the normal queue.")
+        recorded_verb = "was" if rc == 1 else "were"
+        sentence += (f" {rc} {recorded_verb} recorded on 3 or more nights. These "
+                     "counts do not show repair progress.")
     return sentence
 
 
@@ -727,8 +778,8 @@ def _selfcheck_section_lines(regression_summary, reg_failing, reg_error):
         itself is dead, e.g. a schema rename left it on 'no such column: x'.
         This is the MORE urgent of the two failure states because a dead
         check is invisible — it reports nothing forever.
-      - failing (a healthy query that returned a non-zero count): N genuinely
-        bad rows.
+      - failing (a healthy query that returned a non-zero count): the check
+        flagged possible issues for review.
 
     Returns a list of body lines (no trailing blank; the caller adds it).
     With QA_SELFCHECK_REPORTING_FIX off, this returns exactly the lines the
@@ -763,7 +814,7 @@ def _selfcheck_section_lines(regression_summary, reg_failing, reg_error):
             if err:
                 lines.append(f"  - BROKEN, cannot run: {title} - {err}")
             else:
-                lines.append(f"  - failing ({(r or {}).get('count')}): {title}")
+                lines.append(f"  - flagged possible issues ({(r or {}).get('count')}): {title}")
         extra = len(rows) - _SECTION_CAP
         if extra > 0:
             lines.append(f"  ...and {extra} more")
@@ -784,7 +835,7 @@ def _selfcheck_section_lines(regression_summary, reg_failing, reg_error):
 
 
 def _founder_action_items(reg_failing, novel, known, cov, stale_users,
-                          repair_stats, reg_error=None):
+                          repair_stats, reg_error=None, regression_summary=None):
     """The narrow set of things that need ALIX'S OWN judgment tonight, as
     opposed to the routine findings/coverage/staleness/repairs an engineering
     session reads this email and triages without her.
@@ -796,8 +847,9 @@ def _founder_action_items(reg_failing, novel, known, cov, stale_users,
     the email, not by Alix clicking anything. This function is the one place
     that draws the line. A founder action item is ONLY:
 
-      (a) reg_failing > 0 -- a system self-check (Recurrence check) is
-          itself broken, i.e. something is actually down.
+      (a) reg_failing > 0 -- a system self-check needs investigation. A
+          non-zero count may mean the check returned matches or could not run;
+          it is not proof that a product defect is present.
       (a2) reg_error -- the self-check system COULD NOT RUN AT ALL, so
           (a) is unknowable tonight. Only populated when
           QA_SELFCHECK_REPORTING_FIX is on; before that fix a total outage
@@ -809,10 +861,10 @@ def _founder_action_items(reg_failing, novel, known, cov, stale_users,
       (c) a stale user whose last_sent is None -- never received a single
           digest (broken onboarding), as distinct from a normal account that
           used to get digests and stopped (that stays routine, Details-only).
-      (d) the repair queue's oldest open item has sat OVERDUE_REPAIR_DAYS * 3
-          days or more -- the fix habit itself has stalled for weeks, not
-          just "some repairs are older than others" (repeat_count alone is
-          NOT enough on its own to count here).
+      (d) the repair queue's oldest open item was first recorded
+          OVERDUE_REPAIR_DAYS * 3 days or more ago. This age threshold needs
+          attention; repeat_count alone is NOT enough on its own to count
+          here.
 
     Everything else -- ordinary novel/known findings at any severity below
     catastrophic, camp coverage gaps, recall-missed counts, digest health
@@ -828,10 +880,31 @@ def _founder_action_items(reg_failing, novel, known, cov, stale_users,
     try:
         if int(reg_failing or 0) > 0:
             n = int(reg_failing)
+            has_check_details = (isinstance(regression_summary, dict)
+                                 and "failing_checks" in regression_summary)
+            raw_checks = ((regression_summary or {}).get("failing_checks")
+                          if has_check_details else None)
+            checks = (list(raw_checks)
+                      if isinstance(raw_checks, (list, tuple)) else None)
+            text = (f"{n} system check{'s' if n != 1 else ''} "
+                    f"{'need' if n != 1 else 'needs'} investigation")
+            if checks and all(isinstance(row, dict) for row in checks):
+                unable = sum(1 for row in checks if row.get("error"))
+                matched = sum(1 for row in checks if not row.get("error"))
+                details = []
+                if unable:
+                    details.append(f"{unable} could not run")
+                if matched:
+                    details.append(f"{matched} flagged possible issues")
+                if details:
+                    text += ": " + " and ".join(details)
+            elif has_check_details:
+                text += "; the failing checks are unclassified"
+            else:
+                text += "; the result details are unclassified"
             items.append({
                 'kind': 'reg_failing',
-                'text': (f"{n} system check{'s are' if n != 1 else ' is'} "
-                         "actually broken. Something's down."),
+                'text': text + ".",
             })
     except Exception:                                    # noqa: BLE001
         pass
@@ -852,8 +925,8 @@ def _founder_action_items(reg_failing, novel, known, cov, stale_users,
             if getattr(f, 'severity', None) == 'catastrophic':
                 items.append({
                     'kind': 'catastrophic',
-                    'text': (f"{_short_user(getattr(f, 'user', ''))}'s "
-                             "digest had a serious problem: "
+                    'text': (f"Priority finding to verify for "
+                             f"{_short_user(getattr(f, 'user', ''))}: "
                              f"{getattr(f, 'message', '')}"),
                 })
     except Exception:                                    # noqa: BLE001
@@ -869,8 +942,9 @@ def _founder_action_items(reg_failing, novel, known, cov, stale_users,
             if not s.get('last_sent') and not s.get('quiet_start'):
                 items.append({
                     'kind': 'never_onboarded',
-                    'text': (f"{_short_user(s.get('user'))} has never "
-                             "gotten a digest. Worth checking why."),
+                    'text': (f"No digest is recorded for "
+                             f"{_short_user(s.get('user'))}. "
+                             "Check delivery history."),
                 })
     except Exception:                                    # noqa: BLE001
         pass
@@ -879,12 +953,13 @@ def _founder_action_items(reg_failing, novel, known, cov, stale_users,
         if (repair_stats and repair_stats.get('open_count')
                 and repair_stats.get('oldest_days') is not None):
             if repair_stats['oldest_days'] >= OVERDUE_REPAIR_DAYS * 3:
-                weeks = (OVERDUE_REPAIR_DAYS * 3) // 7
                 items.append({
                     'kind': 'repair_stalled',
-                    'text': (f"The repair queue hasn't moved in {weeks}+ "
-                             "weeks. The overnight fix habit may have "
-                             "stopped."),
+                    'text': (f"The repair queue has "
+                             f"{repair_stats['open_count']} open findings; "
+                             f"the oldest has been open "
+                             f"{repair_stats['oldest_days']} days. "
+                             "It needs investigation."),
                 })
     except Exception:                                    # noqa: BLE001
         pass
@@ -919,27 +994,12 @@ def build_qa_report(date_str, reviewed, coverage_findings,
                  _founder_action_items) the founder-action escalation once
                  the oldest open item hits OVERDUE_REPAIR_DAYS * 3 days.
 
-    NEEDS-YOU REWRITE (2026-07-31): a prior pass (2026-07-29) made the body
-    OPEN with plain English instead of engineer vocabulary, but the founder's
-    complaint kept recurring: "the spot check email still flags problems with
-    no solution, causing me anxiety" / "me getting an email of problems is
-    not helpful." The plain-English paragraph still just restated the same
-    raw problem counts in nicer prose — it never distinguished "you
-    personally need to look at this" from "this is routine, already being
-    worked through automatically." Nearly everything this report tracks gets
-    triaged and fixed by an engineering session reading the email, not by
-    Alix clicking anything herself.
-
-    The email now leads with a VERDICT: either "Nothing needs you today"
-    (plus one reassurance sentence with real numbers) or a short numbered
-    list of the few things that genuinely need her own judgment (see
-    _founder_action_items — system checks actually down, a catastrophic
-    finding, an account that NEVER got a digest, or a repair queue stalled
-    for 3+ weeks). Everything else — every finding, every coverage gap, every
-    repair-queue count, the digest health section, the stale-accounts list —
-    still renders in full, unchanged in substance and order, under a
-    "DETAILS (nothing below needs a reply)" header. Nothing is deleted; it's
-    just no longer presented as her problem to solve.
+    The email now leads with a short sample summary, an explicit statement
+    that flags are possible problems to check, and any priority or technical
+    review items (see _founder_action_items). Every finding, coverage gap,
+    repair-queue count, health section, and stale-account list still renders
+    in full under DETAILS. The summary does not claim that a finding is
+    confirmed or that a repair is underway or live.
     """
     n_read = len(reviewed or [])
     stale = list(stale_users or [])
@@ -971,23 +1031,22 @@ def build_qa_report(date_str, reviewed, coverage_findings,
 
     # PROACTIVE RECALL one-liner: fleet-wide count of likely-missed emails
     # (classifier false negatives caught in our own capture_log) + camps with
-    # no mail on file. Rides along whenever an email goes out; a non-zero count
-    # is itself a reason to send so a recall gap never stays silent.
+    # no mail on file. It rides along when a founder-action email goes out and
+    # otherwise remains available in the returned QA summary.
     rs = recall_summary or {}
     recall_missed = int(rs.get("likely_missed", 0) or 0)
     recall_camps = int(rs.get("camps_no_mail", 0) or 0)
     recall_alert = bool(recall_missed or recall_camps)
 
-    # INBOX-DETECTED camps: a gap (detected camp whose mail is being dropped) is
-    # a reason to surface — it means a camp we KNOW the family is enrolled in is
-    # leaking. The detected COUNT alone is informational (rides along).
+    # INBOX-DETECTED camps: gaps remain tracked in the returned QA summary and
+    # ride along when a founder-action email goes out. The detected count is
+    # informational.
     dcs = detected_camps_summary or {}
     detected_count = int(dcs.get("detected", 0) or 0)
     detected_gaps = int(dcs.get("gaps", 0) or 0)
     # FIX 5 (2026-07-08): dated camp logistics hidden as marketing is a
-    # drop-layer alert on its own — those are packing lists / bus times the
-    # family needs. Surface the camp section (and un-suppress the 'all clear'
-    # short-circuit) whenever any were hidden in the window.
+    # tracked separately because those are packing lists / bus times the family
+    # needs. Surface the camp section whenever an actionable email goes out.
     dated_hidden_marketing = int(dcs.get("dated_hidden_marketing", 0) or 0)
     detected_alert = bool(detected_gaps) or dated_hidden_marketing > 0
 
@@ -996,20 +1055,22 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     # so the two never disagree about whether tonight needs her. ---
     founder_items = _founder_action_items(reg_failing, novel, known, cov,
                                           stale, repair_stats,
-                                          reg_error=reg_error)
+                                          reg_error=reg_error,
+                                          regression_summary=regression_summary)
     n_action = len(founder_items)
 
     # --- Subject ---
-    # Supersedes every prior subject variant ("N new to look at", "N to
-    # review", "recall flagged...", the OVERDUE_REPAIR_DAYS bracket prefix) —
-    # the founder needs one plain signal: does tonight need her, or not.
-    if n_action:
-        verb = "needs" if n_action == 1 else "need"
-        subject = (f"Digest spot-check: {n_action} thing"
-                   f"{'s' if n_action != 1 else ''} {verb} you "
-                   f"({n_read} read)")
+    # Subjects identify the kind of review without turning an automated flag
+    # count into an alarm. Priority kinds remain clearly urgent.
+    priority_kinds = {"catastrophic", "never_onboarded"}
+    technical_kinds = {"reg_failing", "reg_unavailable", "repair_stalled"}
+    action_kinds = {item.get("kind") for item in founder_items}
+    if action_kinds & priority_kinds:
+        subject = "Digest check: priority review needed"
+    elif n_action and action_kinds <= technical_kinds:
+        subject = "Digest check: technical review needed"
     else:
-        subject = f"Digest spot-check: nothing needs you ({n_read} read)"
+        subject = "Digest check: review summary"
 
     # --- Body ---
     cost = _estimate_cost(token_usage)
@@ -1018,32 +1079,39 @@ def build_qa_report(date_str, reviewed, coverage_findings,
     topline = quality_topline(gate_stats)
     repair_line = _format_repair_technical_line(repair_stats)
 
-    # --- Verdict: the ONLY part of this email a busy founder needs to read.
-    lines = [f"Digest spot-check - {date_str}", ""]
-    if founder_items:
-        verb = "needs" if n_action == 1 else "need"
-        lines.append(f"{n_action} thing{'s' if n_action != 1 else ''} "
-                     f"{verb} you:")
-        for item in founder_items:
-            lines.append(f"  - {item['text']}")
+    # --- Summary: concise context before the full supporting details.
+    lines = [f"Digest spot-check: {date_str}", ""]
+    if action_kinds & priority_kinds:
+        lines.append("For you: Review the priority finding below.")
     else:
-        lines.append("Nothing needs you today.")
-        total_findings = len(novel) + len(known) + len(cov)
-        if total_findings:
-            it_or_them = ("it is" if total_findings == 1 else "they're")
-            lines.append(
-                f"We checked {n_read} digest{'s' if n_read != 1 else ''} "
-                f"and found {total_findings} small thing"
-                f"{'s' if total_findings != 1 else ''} last night - "
-                f"{it_or_them} already queued to get fixed, no action "
-                "needed from you.")
-        else:
-            lines.append(
-                f"We checked {n_read} digest{'s' if n_read != 1 else ''} "
-                "last night. Everything looked right. No action needed "
-                "from you.")
+        lines.append("For you: No decision is requested in this report.")
     lines.append("")
-    lines.append("DETAILS (nothing below needs a reply)")
+    if not n_read:
+        lines.append("No digests were reviewed in this sample.")
+    else:
+        lines.append(
+            f"Checked: {n_read} recent digest"
+            f"{'s' if n_read != 1 else ''}.")
+    if n_with:
+        lines.append(
+            f"{n_with} sample{'s' if n_with != 1 else ''} had flags to check.")
+    elif n_read:
+        lines.append("No content flags in the sampled digests.")
+    lines.append("Flags are possible problems to check, not confirmed errors.")
+    lines.append("This checks a sample, not every family's email.")
+    lines.append("Fix status: This report does not verify whether fixes are "
+                 "underway or live.")
+    lines.append("")
+    if founder_items:
+        lines.append("Needs review")
+        priority_items = []
+        for index, item in enumerate(founder_items):
+            priority = 0 if item.get("kind") in priority_kinds else 1
+            priority_items.append((priority, index, item))
+        for _, _, item in sorted(priority_items):
+            lines.append(f"  - {item['text']}")
+    lines.append("")
+    lines.append("DETAILS")
     lines.append("")
 
     if (not has_findings and not reg_failing and not reg_error and not stale
@@ -1056,23 +1124,24 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         if repair_line:
             lines += [repair_line, ""]
         repair_sentence = _plain_repair_sentence(repair_stats)
-        if repair_sentence and repair_sentence != "No repairs waiting.":
+        if repair_sentence and repair_sentence != "No open findings recorded.":
             lines += [repair_sentence, ""]
         if health_section:
             lines += [health_section, ""]
         lines.append(footer)
         return subject, "\n".join(lines)
 
-    # Build the recall line once; rendered near the top so a busy reader sees it.
+    # Build the recall line once; retain candidate counts without calling them
+    # confirmed misses.
     recall_line = None
     if recall_alert:
         bits = []
         if recall_missed:
-            bits.append(f"{recall_missed} likely-missed "
-                        f"email{'s' if recall_missed != 1 else ''}")
+            bits.append(f"{recall_missed} potential email gap"
+                        f"{'s' if recall_missed != 1 else ''}")
         if recall_camps:
             bits.append(f"{recall_camps} camp{'s' if recall_camps != 1 else ''} "
-                        "with no mail")
+                        "with no mail on file")
         recall_line = "Recall: " + ", ".join(bits) + "."
 
     if topline:
@@ -1084,18 +1153,23 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         lines += [repair_sentence, ""]
     if health_section:
         lines += [health_section, ""]
-    lines.append(f"Read {n_read} digest{'s' if n_read != 1 else ''} - all sent "
+    sampled_result = (f"{n_with} sampled digest had content flags to check."
+                      if n_with == 1 else
+                      f"{n_with} sampled digests had content flags to check.")
+    if not n_with:
+        sampled_result = "No content flags were found in the sampled digests."
+    lines.append(f"Read {n_read} digest{'s' if n_read != 1 else ''}; all sent "
                  f"within the last {MAX_DIGEST_AGE_HOURS} hours. "
-                 f"{n_with} had something worth a look.")
+                 f"{sampled_result}")
     if stale:
         lines.append(f"Skipped {len(stale)} account{'s' if len(stale) != 1 else ''} "
                      "with no digest in that window - listed at the bottom.")
-    lines.append("We check a different handful of digests each day, so everyone's "
-                 "covered over about a week.")
+    lines.append("Sampling rotates across active recipients; this report is a "
+                 "bounded sample.")
     if recall_line:
         lines.append(recall_line)
-        lines.append("(Proactive recall: emails we dropped that look kid-related, "
-                     "plus camps on file with no mail. See /admin/recall/audit.)")
+        lines.append("(Proactive recall candidates need verification; see "
+                     "/admin/recall/audit.)")
     lines.append("")
 
     # Lead with the single most important thing so a busy reader sees it first.
@@ -1104,23 +1178,23 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         top = spotlight[0]
         top_label = date_by_user.get((getattr(top, "user", "") or "").lower())
         top_stamp = f" (digest of {top_label})" if top_label else ""
-        lines.append(f"Most important today - {_short_user(top.user)}: "
+        lines.append(f"Top flag to check: {_short_user(top.user)}: "
                      f"{top.message}{top_stamp}")
         lines.append("")
 
     if novel:
-        lines.append("New - worth a closer look (not something we've seen before):")
+        lines.append("New flags to verify (not seen before):")
         lines += _render_section(novel, date_by_user)
         lines.append("")
 
     if known:
-        lines.append("Things we've seen before:")
+        lines.append("Previously seen flags to verify:")
         lines += _render_section(known, date_by_user)
         lines.append("")
 
     if (cov or kids_without_camp_count or detected_count or detected_gaps
             or dated_hidden_marketing):
-        lines.append("Camp / summer coverage:")
+        lines.append("Camp / summer coverage flags:")
         if cov:
             lines += _render_section(cov)
         # INBOX-DETECTED camps — coverage monitored on REAL detection (the 99%
@@ -1236,22 +1310,110 @@ def select_sample(modified, new, tenured, n=8, quota=(3, 3, 2)):
     return picked[:n]
 
 
-_TAG_RE = re.compile(r"<[^>]+>")
-_WS_RE = re.compile(r"[ \t]*\n\s*\n\s*")
+class _VisibleHtmlText(HTMLParser):
+    """Small, conservative HTML-to-text parser for the review prompt."""
+
+    _SKIP_TAGS = {"head", "style", "script", "title"}
+    _BLOCK_TAGS = {
+        "address", "article", "aside", "blockquote", "dd", "div", "dl",
+        "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1",
+        "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main",
+        "nav", "ol", "p", "pre", "section", "table", "tbody", "td", "tfoot",
+        "th", "thead", "tr", "ul",
+    }
+    _VOID_TAGS = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+        "meta", "param", "source", "track", "wbr",
+    }
+
+    def __init__(self):
+        # convert_charrefs=True decodes entities exactly once. In particular,
+        # &amp;#x27; becomes the useful diagnostic literal &#x27;.
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self._stack = []
+        self._pending_anchor_space = False
+
+    @staticmethod
+    def _is_hidden(attrs):
+        attrs = dict(attrs)
+        if "hidden" in attrs:
+            return True
+        style = attrs.get("style") or ""
+        return bool(re.search(
+            r"(?:^|;)\s*(?:display\s*:\s*none\b|"
+            r"visibility\s*:\s*(?:hidden|collapse)\b)",
+            style, re.IGNORECASE))
+
+    def _ignored(self):
+        return bool(self._stack and self._stack[-1][1])
+
+    def handle_starttag(self, tag, attrs):
+        tag = (tag or "").lower()
+        if tag == "body":
+            # HTML permits the head end tag to be omitted. A body start is
+            # the browser's implied head close, so don't let a missing close
+            # swallow the visible message that follows it.
+            for index in range(len(self._stack) - 1, -1, -1):
+                if self._stack[index][0] == "head":
+                    del self._stack[index:]
+                    break
+        ignored = self._ignored() or tag in self._SKIP_TAGS or self._is_hidden(attrs)
+        if not ignored and tag in self._BLOCK_TAGS:
+            self.parts.append("\n")
+            self._pending_anchor_space = False
+        if tag not in self._VOID_TAGS:
+            self._stack.append((tag, ignored))
+        elif tag == "br" and not ignored:
+            self.parts.append("\n")
+            self._pending_anchor_space = False
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if (tag or "").lower() not in self._VOID_TAGS:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        tag = (tag or "").lower()
+        for index in range(len(self._stack) - 1, -1, -1):
+            if self._stack[index][0] != tag:
+                continue
+            entry = self._stack[index]
+            del self._stack[index:]
+            if not entry[1] and tag in self._BLOCK_TAGS:
+                self.parts.append("\n")
+                self._pending_anchor_space = False
+            elif not entry[1] and tag == "a":
+                # Separate adjacent links such as the digest's Calendar and
+                # See email controls. Other inline tags may split a word.
+                self._pending_anchor_space = True
+            return
+
+    def handle_data(self, data):
+        if not self._ignored():
+            if self._pending_anchor_space:
+                # Separate adjacent controls, while keeping possessives and
+                # punctuation attached to the preceding inline text.
+                if data and not data[0].isspace() and data[0] not in ".,;:!?)]}%\u2019'":
+                    self.parts.append(" ")
+                self._pending_anchor_space = False
+            self.parts.append(data)
 
 
 def _html_to_text(html):
-    """Strip tags/styles to the readable text the reviewer should see — keeps
-    the API call small (and cheap) vs sending raw HTML."""
-    h = html or ""
-    h = re.sub(r"(?is)<(script|style).*?</\1>", " ", h)
-    h = _TAG_RE.sub(" ", h)
-    h = (h.replace("&nbsp;", " ").replace("&amp;", "&")
-         .replace("&middot;", "-").replace("&mdash;", "-")
-         .replace("&lt;", "<").replace("&gt;", ">"))
-    h = re.sub(r"[ \t]+", " ", h)
-    h = _WS_RE.sub("\n", h)
-    return h.strip()
+    """Return visible digest text with useful line boundaries and one decode."""
+    parser = _VisibleHtmlText()
+    try:
+        parser.feed(html or "")
+        parser.close()
+    except Exception:                               # noqa: BLE001 -- fail-soft
+        # HTMLParser is deliberately forgiving, but malformed input should
+        # never prevent a QA report from being produced.
+        pass
+    text = "".join(parser.parts).replace("\xa0", " ")
+    lines = [re.sub(r"[ \t]+", " ", line).strip()
+             for line in text.splitlines()]
+    return "\n".join(line for line in lines if line).strip()
 
 
 def _is_new_signup(user, today_iso):
@@ -1353,7 +1515,9 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             hh = u.get("household_id")
             role = (u.get("role") or "").strip().lower()
             if hh and role == "primary":
-                primary_recent_by_hh[hh] = (email, digest_date_label(sent_at))
+                primary_recent_by_hh[hh] = (
+                    email, digest_date_label(
+                        sent_at, _effective_report_timezone(u)))
         elif _known_silence_reason(u, row, today_str, db=db):
             # Expected silence (paused / previewing / still onboarding /
             # withheld by the entitlement gate) -- never lands in the report
@@ -1372,9 +1536,12 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             if row is None:
                 qs_at = (u.get('quiet_start_email_sent_at') or '')
                 if str(qs_at).strip():
-                    qs_label = digest_date_label(qs_at)
+                    qs_label = digest_date_label(
+                        qs_at, _effective_report_timezone(u))
             stale_candidates.append(
-                (u, digest_date_label(sent_at) if row else None, qs_label))
+                (u, digest_date_label(
+                    sent_at, _effective_report_timezone(u)) if row else None,
+                 qs_label))
 
     # --- Household-aware staleness resolution (Fix 2, 2026-07-07) ---
     # A partner in a paired household doesn't have their OWN digest_history
@@ -1439,6 +1606,15 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         children = _safe(lambda: db.get_user_children(uid), [])
         events = _safe(lambda: db.get_week_ahead_events(uid), [])
         actions = _safe(lambda: db.get_open_action_items(uid), [])
+        # Read back the letter this family actually got and ask the two
+        # questions the renderer was supposed to have answered: does it
+        # say anything twice, and is a to-do standing beside the event it
+        # belongs to. Both fail open.
+        findings += _safe(
+            lambda: check_repeated_rows(html, user=email, children=children), [])
+        findings += _safe(
+            lambda: check_orphaned_context_rows(
+                html, user=email, children=children), [])
         findings += check_uneven_distribution(
             _kid_item_counts(events, actions),
             [c.get("name") for c in children], user=email)
@@ -1451,7 +1627,9 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             # 'balance due by August 1, 2026' — 24 days out — read as 'nearly a
             # year away').
             _review_today = (
-                (row.get("sent_at") or "")[:10] or today_iso)
+                _sent_local_iso_date(
+                    row.get("sent_at"), _effective_report_timezone(u))
+                or today_iso)
             rf, usage = review_digest(
                 client, _html_to_text(html), user=email, today=_review_today)
             findings += rf
@@ -1461,7 +1639,9 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         reviewed.append({"user": email, "item_count": len(events) + len(actions),
                          "findings": findings,
                          "sent_at": row.get("sent_at"),
-                         "sent_label": digest_date_label(row.get("sent_at"))})
+                         "sent_label": digest_date_label(
+                             row.get("sent_at"),
+                             _effective_report_timezone(u))})
 
     # --- Fleet-wide camp coverage (once per HOUSEHOLD, not per parent) ---
     coverage = []
@@ -1631,24 +1811,28 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         except Exception as e:
             print(f"[digest_qa] persist findings skipped (fail-open): {e}")
 
-    # Stay silent on clean days — a daily "nothing wrong" email gets ignored.
-    # Send only when there's something real: a digest finding, a coverage gap,
-    # a failing system self-check, or an account that stopped getting digests
-    # (the stale list IS a finding — "heather hasn't gotten one since May 29").
-    # (kids-without-camp alone is not a problem.)
+    # Email only for confirmed priority customer problems. Technical findings
+    # remain in the durable QA worklist and returned summary, where an
+    # engineering session can act on them without sending the founder a report
+    # that explicitly says no decision is requested.
     reg_failing = int((regression_summary or {}).get("failing", 0) or 0)
-    # A self-check system that could not run AT ALL is itself a reason to
-    # send. Without this, the outage stayed silent on an otherwise clean
-    # night — the exact "no email, so everything must be fine" failure.
+    # A self-check system that could not run AT ALL remains a technical item in
+    # the durable report. It no longer generates founder email by itself.
     reg_error = None
     if _selfcheck_reporting_fix_enabled():
         reg_error = str((regression_summary or {}).get("error") or "").strip() or None
-    has_digest_findings = any(r["findings"] for r in reviewed)
-    recall_missed = int((recall_summary or {}).get("likely_missed", 0) or 0)
-    detected_gaps = int((detected_camps_summary or {}).get("gaps", 0) or 0)
-    should_send = bool(has_digest_findings or coverage or reg_failing
-                       or reg_error
-                       or stale_users or recall_missed or detected_gaps)
+    novel = []
+    known = []
+    for row in reviewed:
+        for finding in row.get("findings") or []:
+            bucket = novel if getattr(finding, "bucket", "known") == "novel" else known
+            bucket.append(finding)
+    founder_items = _founder_action_items(
+        reg_failing, novel, known, coverage, stale_users, repair_stats,
+        reg_error=reg_error, regression_summary=regression_summary)
+    priority_kinds = {'catastrophic', 'never_onboarded'}
+    should_send = any(item.get('kind') in priority_kinds
+                      for item in founder_items)
     sent = False
     if should_send:
         try:

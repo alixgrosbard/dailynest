@@ -9,6 +9,7 @@ and the promise that a default run changes nothing.
 import os
 import sys
 import time
+import datetime
 
 import pytest
 
@@ -49,6 +50,16 @@ def _isolate(tmp_path, monkeypatch):
                  'SOURCE_LINK_CLEANUP_MAX_SECONDS',
                  'SOURCE_LINK_CLEANUP_MAX_IDS_PER_USER'):
         monkeypatch.delenv(name, raising=False)
+    # Direct ``run_cleanup`` tests exercise selection and repair decisions,
+    # not the scheduler clock. Freeze its default budget inside the quiet
+    # overnight band; tests that assert the hard stop inject ``clock``
+    # explicitly and therefore keep the real boundary coverage.
+    real_budget = slc.Budget
+    class QuietBudget(real_budget):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault('clock', lambda: datetime.datetime(2026, 9, 5, 3))
+            super().__init__(*args, **kwargs)
+    monkeypatch.setattr(slc, 'Budget', QuietBudget)
     yield
 
 
@@ -205,6 +216,28 @@ def test_a_family_cut_off_by_its_own_cap_stays_in_the_queue(monkeypatch):
     assert fam['left_for_next_time'] == 1
     assert fam['complete'] is False
     assert cursor['done'] == []
+
+
+def test_a_large_family_advances_to_the_next_source_on_the_next_run(monkeypatch):
+    monkeypatch.setenv('SOURCE_LINK_CLEANUP_MAX_IDS_PER_USER', '1')
+    db = FakeDB([{'id': 'u1', 'email': 'a@x.com'}],
+                {'u1': [_row(1, 'Alpha headline words', 'g1'),
+                        _row(2, 'Beta headline words', 'g2')]})
+    mailbox = {'g1': _mail('Alpha headline words', 'Alpha headline words here'),
+               'g2': _mail('Beta headline words', 'Beta headline words here')}
+    cursor = {'done': [], 'completed_at': '', 'seen': {}}
+    log = []
+
+    first = slc.run_cleanup(db, _reader(mailbox, log), cursor=cursor,
+                            save_cursor=False)
+    assert first['fleet_complete'] is False
+    assert log == [('u1', 'g1')]
+
+    second = slc.run_cleanup(db, _reader(mailbox, log), cursor=cursor,
+                             save_cursor=False)
+    assert second['fleet_complete'] is True
+    assert log == [('u1', 'g1'), ('u1', 'g2')]
+    assert cursor['done'] == ['u1']
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +419,45 @@ def test_the_report_is_plain_english_with_no_flag_names():
     assert 'Every family has now been read' in text
 
 
+def test_interim_cleanup_receipt_does_not_email(monkeypatch):
+    result = {'executed': False, 'families_left': 12, 'stopped_by': '',
+              'fleet_complete': False,
+              'families': [{'email': 'a@x.com', 'checked': 30, 'cleared': 4,
+                            'examples': []}]}
+    monkeypatch.setattr(slc, 'run_cleanup', lambda *a, **kw: result)
+    sent = []
+
+    out = slc.send_cleanup_report(
+        object(), lambda uid: None,
+        send_fn=lambda subject, body: sent.append(subject))
+
+    assert out['sent'] is False
+    assert sent == []
+
+
+def test_completed_cleanup_still_emails_once(monkeypatch):
+    result = {'executed': True, 'families_left': 0, 'stopped_by': '',
+              'fleet_complete': True,
+              'families': [{'email': 'a@x.com', 'checked': 9, 'cleared': 1,
+                            'examples': []}]}
+    monkeypatch.setattr(slc, 'run_cleanup', lambda *a, **kw: result)
+    sent = []
+    def fake_founder(subject, body, **kwargs):
+        sender = kwargs.get('sender')
+        if sender:
+            sender(subject=subject, text_body=body)
+        return {'status': 'submitted', 'durable': True}
+    monkeypatch.setattr('founder_ops.send_founder_alert', fake_founder)
+
+    out = slc.send_cleanup_report(
+        object(), lambda uid: None,
+        send_fn=lambda subject, body: sent.append(subject))
+
+    assert out['sent'] is True
+    assert out['status'] == 'submitted'
+    assert len(sent) == 1
+
+
 # ---------------------------------------------------------------------------
 # it cannot run itself by accident
 # ---------------------------------------------------------------------------
@@ -419,15 +491,19 @@ def test_a_report_only_pass_does_not_count_as_done_for_a_real_one(tmp_path):
     skips everyone the report already covered and their wrong links
     survive forever."""
     slc.write_cursor({'done': ['u1', 'u2'], 'completed_at': '',
-                      'executed': False})
+                      'executed': False, 'seen': {'u3': ['source-hash']}})
     assert slc.read_cursor(executing=False)['done'] == ['u1', 'u2']
-    assert slc.read_cursor(executing=True)['done'] == []
+    assert slc.read_cursor(executing=False)['seen'] == {'u3': ['source-hash']}
+    assert slc.read_cursor(executing=True) == {
+        'done': [], 'completed_at': '', 'executed': False, 'seen': {}}
 
 
 def test_an_executed_pass_stays_done(tmp_path):
-    slc.write_cursor({'done': ['u1'], 'completed_at': '', 'executed': True})
+    slc.write_cursor({'done': ['u1'], 'completed_at': '', 'executed': True,
+                      'seen': {'u2': ['source-hash']}})
     assert slc.read_cursor(executing=True)['done'] == ['u1']
     assert slc.read_cursor(executing=False)['done'] == ['u1']
+    assert slc.read_cursor(executing=True)['seen'] == {'u2': ['source-hash']}
 
 
 def test_a_run_that_acts_stamps_the_cursor(monkeypatch):

@@ -69,6 +69,28 @@ def test_kill_switch_off_value_reports_off(client, monkeypatch):
     assert d['flags']['SUBJECT_VOICE_ENABLED']['effective'] is False
 
 
+def test_sunday_planning_registry_matches_default_on_rollback_gate(
+        client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.delenv('SUNDAY_PLANNING', raising=False)
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['SUNDAY_PLANNING'] == {
+        'set': False, 'on': True, 'effective': True, 'default': 'on'}
+
+    monkeypatch.setenv('SUNDAY_PLANNING', '')
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['SUNDAY_PLANNING']['set'] is True
+    assert flags['SUNDAY_PLANNING']['effective'] is True
+
+    monkeypatch.setenv('SUNDAY_PLANNING', '0')
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['SUNDAY_PLANNING']['set'] is True
+    assert flags['SUNDAY_PLANNING']['effective'] is False
+
+
 def test_int_flag_reports_value(client, monkeypatch):
     monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
     monkeypatch.setenv('JUDGE_MAX_PER_LIST', '50')
@@ -82,6 +104,36 @@ def test_no_raw_values_echoed(client, monkeypatch):
     monkeypatch.setenv('HOSTNOTE_DESC_GUARD', 'some-secret-looking-string')
     resp = client.get('/admin/flags?key=test-admin-key-only')
     assert 'some-secret-looking-string' not in resp.get_data(as_text=True)
+
+
+def test_briefing_upgrade_pilot_flags_report_exact_scope_without_email_leak(
+        client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv(
+        'BRIEFING_UPGRADES_ALLOWLIST',
+        ' AlixGrosbard@gmail.com, second@example.com ')
+    response = client.get('/admin/flags?key=test-admin-key-only')
+    body = response.get_data(as_text=True)
+    flags = response.get_json()['flags']
+
+    assert flags['BRIEFING_UPGRADES_ENABLED']['effective'] is True
+    assert flags['BRIEFING_UPGRADES_ALLOWLIST'] == {
+        'set': True, 'count': 2, 'effective': True,
+        'chained_to': 'BRIEFING_UPGRADES_ENABLED',
+    }
+    assert 'AlixGrosbard@gmail.com' not in body
+
+
+def test_briefing_upgrade_allowlist_is_ineffective_when_switch_is_off(
+        client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '0')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'alix@example.com')
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['BRIEFING_UPGRADES_ALLOWLIST']['count'] == 1
+    assert flags['BRIEFING_UPGRADES_ALLOWLIST']['effective'] is False
 
 
 # ------------------------- /admin/add-event (manual event insert, 2026-07-18)

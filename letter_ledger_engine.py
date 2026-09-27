@@ -144,13 +144,16 @@ HIGH, LOW = 'high', 'low'
 
 # The letter shows what is DUE; memory holds everything else. A published
 # school calendar is read through the end of the academic year so the
-# ledger knows June's last day in September, but the letter only prints
-# rows inside this window -- the same 60 days Digest 2.0's Coming Up uses.
-# Rows beyond it are CARRIED (open, on the ledger, not rendered) and become
-# due as the window reaches them. Undated rows are always due. Measured
+# ledger knows June's last day in September. Durable due-state decisions and
+# render floors retain their original 60-day scope. Letter supply reaches the
+# renderer's maximum adaptive 90-day window; the renderer chooses 30, 60, or
+# 90 from that candidate set. Rows beyond it are CARRIED (open, on the ledger,
+# not rendered) and become due as the window reaches them.
+# Undated rows are always due. Measured
 # 2026-09-02 (founder shadow, graded D): 14 school-calendar rows through
 # June 2027 rendered in one morning letter because "due" meant "open".
 DUE_HORIZON_DAYS = 60
+RENDER_SUPPLY_HORIZON_DAYS = 90
 
 # A deterministic floor for parent-life admin that the writer let in with a
 # verified quote: a delivery estimate, an order, a rental, onboarding swag.
@@ -1121,7 +1124,9 @@ def apply_render_floors(state, day, children=None, findings=None):
     judgment and always leaves a survivor).
     """
     state = _copy_state(state)
-    parsed = to_parsed(state, day=day)
+    # Floors mutate durable state, so keep their historical 60-day scope even
+    # though the customer renderer receives candidates through day 90.
+    parsed = to_parsed(state, day=day, horizon_days=DUE_HORIZON_DAYS)
     if findings is None:
         try:
             import oneshot_digest as od
@@ -2738,7 +2743,27 @@ def due_entries(state, day, horizon_days=DUE_HORIZON_DAYS):
             if row_is_due(r, day, horizon_days)]
 
 
-def to_parsed(state, email_count=0, day=None):
+def render_entries(state, day):
+    """Rows selected by the same adaptive 30/60/90 output projection."""
+    day = _day(day or datetime.now().strftime('%Y-%m-%d'))
+    parsed = to_parsed(
+        state, day=day, horizon_days=RENDER_SUPPLY_HORIZON_DAYS)
+    from digest_sender import one_brain_render_projection
+    projected = one_brain_render_projection(
+        parsed, datetime.strptime(day, '%Y-%m-%d').date())
+    rendered_ids = {
+        str(item.get('_ledger_id') or '').strip()
+        for key in ('events', 'action_items')
+        for item in projected.get(key) or []
+        if isinstance(item, dict)
+        if str(item.get('_ledger_id') or '').strip()
+    }
+    return [row for row in open_entries(state)
+            if str(row.get('id') or '').strip() in rendered_ids]
+
+
+def to_parsed(state, email_count=0, day=None,
+              horizon_days=RENDER_SUPPLY_HORIZON_DAYS):
     """The ledger as the parsed dict the 2.0 renderer already eats.
 
     Rows are carried word-for-word out of the ledger. Nothing here
@@ -2755,20 +2780,21 @@ def to_parsed(state, email_count=0, day=None):
     for row in (state.get('rows') or {}).values():
         if not isinstance(row, dict) or row.get('status') != 'floor_hidden':
             continue
-        if not row_is_due(row, day):
+        if not row_is_due(row, day, horizon_days):
             # A hidden row beyond the window would name a survivor the
             # letter does not print; it joins the footer when it is due.
             continue
         floor_hidden.append({
             'id': row.get('id') or '',
             'title': row.get('title') or '',
+            'date': row.get('date') or '',
             'floor_name': row.get('floor_name') or '',
             'floor_reason': row.get('floor_reason') or '',
         })
     due_ids = []
     carried_ids = []
     for row in open_entries(state):
-        if not row_is_due(row, day):
+        if not row_is_due(row, day, horizon_days):
             carried_ids.append(row.get('id'))
             continue
         due_ids.append(row.get('id'))
@@ -3009,10 +3035,11 @@ def compare_to_shipped(state, shipped_html, day=None):
         from the other end.
     """
     day = _day(day or datetime.now().strftime('%Y-%m-%d'))
-    # Only DUE rows are compared: a row the window has not reached yet
-    # was never supposed to be in the letter, so counting it as "only in
-    # the ledger" would grade the design choice as a loss.
-    ledger_rows = due_entries(state, day)
+    # Compare the exact adaptive candidate set the output renderer receives.
+    # Durable floors and twin mutation remain scoped to 60 days, but a sparse
+    # letter expands to 90; comparison must not call a rendered day-75 row
+    # absent from the ledger.
+    ledger_rows = render_entries(state, day)
     carried = len(open_entries(state)) - len(ledger_rows)
     shipped_raw = rows_from_shipped(shipped_html)
     shipped = dedupe_shipped(shipped_raw, ledger_rows)
@@ -3163,7 +3190,12 @@ def _settled_match(settled, row):
 # same day (a re-run after a crash) must not land on one filename and
 # silently overwrite each other's evidence.
 _ARTIFACT_RE = re.compile(
-    r'^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[a-z0-9._-]+\.(html|json)$')
+    r'^(?:'
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[a-z0-9._-]+\.(?:html|json)'
+    r'|'
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{12}_[a-z0-9._-]+'
+    r'_[0-9a-f]{10}_[0-9a-f]{12}\.plain\.(?:html|json|txt)'
+    r')$')
 
 
 def artifact_dir():
@@ -3247,15 +3279,15 @@ def shipped_letter_html(db, user_id, day, lookback_days=3):
     comes back with the HTML so the report can say which morning it read.
     """
     try:
-        import resend_grader as rg
+        import delivered_letter_history as history
         for back in range(int(lookback_days) + 1):
-            probe = rg._shift_days(_day(day), -back)
-            rows = rg._digest_rows_in_window(
-                db, user_id, probe, rg._shift_days(probe, 1))
+            probe = history.shift_days(_day(day), -back)
+            rows = history.digest_rows_in_window(
+                db, user_id, probe, history.shift_days(probe, 1))
             if not rows:
                 continue
             row = rows[-1]
-            html, source = rg._fetch_delivered_html(
+            html, source = history.fetch_delivered_html(
                 row.get('resend_message_id'), row.get('digest_content'))
             if html:
                 return html, f'{source} ({probe})'
@@ -3326,6 +3358,73 @@ def release_day(email, day, plain=False):
         return False
 
 
+def shadow_skip_reason(db, user):
+    """Why a shadow should NOT be attempted for this family today, or ''.
+
+    Two reads, both fail-open to '' (an unreadable answer runs the shadow
+    as before). First the fleet's own "this family is supposed to be
+    quiet" predicate -- `digest_recovery._intentionally_quiet`, imported
+    by name so the shadow and the recovery pass cannot drift on what
+    quiet means (account off, digests paused, vacation, stopped, marked
+    for reconnect). Then a direct look for a Gmail token row, because a
+    family whose tokens were DELETED rather than flagged carries no
+    reauth mark and still cannot be read.
+
+    Nora, 2026-09-14 and again 2026-09-15 (Render logs): her shadow was
+    claimed, failed on "No OAuth tokens found", handed the day back, and
+    was claimed again by the next 5-minute tick -- about 70 attempts a
+    night for the whole quiet window. It spent no model call (the fetch
+    failed first) but it is a broken loop, and the same release path
+    would also re-pay a Gmail fetch all night for an account whose token
+    refresh fails. The AI-cost plan's Step F: fix ownership defects where
+    the logs show them.
+    """
+    if not user:
+        return ''
+    try:
+        import digest_recovery
+        quiet = digest_recovery._intentionally_quiet(db, user)
+        if quiet:
+            return quiet
+    except Exception:
+        pass
+    try:
+        if user.get('id') and not db.get_user_tokens(user['id']):
+            return 'no Gmail tokens'
+    except Exception:
+        pass
+    return ''
+
+
+def shadow_failure_keeps_claim(error_text):
+    """True when a failed shadow run should KEEP its day claim rather than
+    hand it back for the next tick to retry.
+
+    The release-on-failure in `spawn_shadow_day` exists so one transient
+    Gmail hiccup does not cost a night of the proof. A missing, revoked or
+    unrefreshable token is not transient -- nothing about the next tick
+    changes it -- so retrying it every five minutes until the quiet window
+    closes buys nothing. The classification is `main._is_reauth_error`,
+    imported by name (measurement-parity rule); if that import is not
+    available the answer is False and the old release behaviour stands.
+    """
+    if not error_text:
+        return False
+    try:
+        from main import _is_reauth_error
+    except Exception:
+        return False
+    try:
+        return bool(_is_reauth_error(str(error_text)))
+    except Exception:
+        return False
+
+
+# (email, day) pairs whose quiet skip has already been logged this process,
+# so a 5-minute tick does not print the same sentence 70 times a night.
+_quiet_skip_logged = set()
+
+
 def daily_tick(db, now_utc=None):
     """One shadow day per family per day, in the quiet band. Never raises.
 
@@ -3340,7 +3439,7 @@ def daily_tick(db, now_utc=None):
     during the 7am ET wave. `digest_qa.quiet_window_state` is reused rather
     than reimplemented so there is one clock, not two.
     """
-    out = {'ran': [], 'skipped': ''}
+    out = {'ran': [], 'skipped': '', 'quiet': []}
     try:
         if not shadow_enabled():
             out['skipped'] = 'flag off'
@@ -3364,6 +3463,18 @@ def daily_tick(db, now_utc=None):
                     continue
                 user = db.get_user_by_email(email)
                 if not user:
+                    continue
+                # A family that cannot be read tonight is skipped BEFORE
+                # the claim, not claimed-failed-released every tick. No
+                # claim is taken, so a reconnect later in the window still
+                # gets its shadow. Logged once per (family, day).
+                quiet = shadow_skip_reason(db, user)
+                if quiet:
+                    out['quiet'].append((email, quiet))
+                    if (email, day) not in _quiet_skip_logged:
+                        _quiet_skip_logged.add((email, day))
+                        print(f'[letter-ledger] {day} shadow skipped for '
+                              f'{email}: {quiet}')
                     continue
                 # The claim lives inside spawn_shadow_day so every path
                 # to a run goes through it -- the tick AND the admin
@@ -3584,6 +3695,14 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
     day = _day(day or datetime.now().strftime('%Y-%m-%d'))
     report = {'day': day, 'email': _norm_email(user_email), 'ok': False,
               'flavor': 'plain' if plain else 'gated'}
+    if plain:
+        import letter_ledger_shadow as _journal_shadow
+        if _journal_shadow.journal_shadow_enabled_for(user_email):
+            # The replacement plain path opens customer state itself through
+            # ShadowCustomerReader(mode=ro, query_only). Do not hand it this
+            # mutable Database instance.
+            return _journal_shadow.run_application_shadow(
+                user_id, user_email, day=day, rebuild=rebuild)
     if plain:
         report['plain_skipped'] = [
             'store_seed', 'calendar_injection', 'published_injection',
@@ -3835,7 +3954,7 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
 
         report['new_mail'] = len(fresh)
         report['rows'] = len(open_entries(state))
-        report['due'] = len(due_entries(state, day))
+        report['due'] = len(render_entries(state, day))
         report['carried_beyond_window'] = report['rows'] - report['due']
         report['high'] = sum(
             1 for row in open_entries(state)
@@ -3995,20 +4114,34 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False,
                         'skipped': 'advance build in flight on this worker',
                     }
                 else:
-                    from database import Database
-                    report = run_shadow_day(
-                        Database(), user_id, user_email, day=day,
-                        rebuild=rebuild, plain=plain)
+                    import letter_ledger_shadow as _journal_shadow
+                    if (plain and
+                            _journal_shadow.journal_shadow_enabled_for(user_email)):
+                        report = _journal_shadow.run_application_shadow(
+                            user_id, user_email, day=day, rebuild=rebuild)
+                    else:
+                        from database import Database
+                        report = run_shadow_day(
+                            Database(), user_id, user_email, day=day,
+                            rebuild=rebuild, plain=plain)
         except Exception as e:
             print(f'[letter-ledger] thread failed for {user_email}: {e}')
         # Died before it chose a mode -> nothing was asked and nothing was
         # written, so hand the day back rather than burning a morning of
         # the proof on one transient Gmail error. Only ever hand back a
         # claim THIS call took: a forced run releasing one it never took
-        # is how a second run gets in.
-        if (claimed and day and not (report or {}).get('mode')
-                and not (report or {}).get('state_corrupt')):
-            release_day(user_email, day, plain=plain)
+        # is how a second run gets in. A reauth-class failure (no tokens,
+        # revoked, unrefreshable) KEEPS the claim: the next tick cannot
+        # fix it, and releasing is what made Nora's shadow retry every
+        # five minutes all night (2026-09-14/15).
+        report = report or {}
+        if (claimed and day and not report.get('mode')
+                and not report.get('state_corrupt')):
+            if shadow_failure_keeps_claim(report.get('error')):
+                print(f'[letter-ledger] {day} claim kept for {user_email}: '
+                      'Gmail needs reconnecting; no retry until tomorrow')
+            else:
+                release_day(user_email, day, plain=plain)
 
     name = f'letter-ledger-{user_email}{"-plain" if plain else ""}'
     t = threading.Thread(target=_run, name=name, daemon=True)

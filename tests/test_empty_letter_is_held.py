@@ -9,6 +9,7 @@ mailed blank.
 """
 import os
 import sys
+from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -83,15 +84,75 @@ def test_still_empty_letter_is_held_not_mailed():
     assert 'never mailed' in parsed['error']
 
 
-def test_live_path_hold_is_wired_before_persist():
-    """The hold sits after the school-day stamp and returns before the
-    finalizer and persist, so an empty letter never spends the May-1
-    claim or writes rows."""
-    src = open(os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), 'oneshot_digest.py')).read()
-    i_stamp = src.index('parsed = stamp_stored_school_days(\n            db, user_id, user_email, parsed, today_iso)')
-    i_fill = src.index('parsed = fill_empty_letter_from_store(\n                parsed, open_actions, open_events', i_stamp)
-    i_hold = src.index('parsed = hold_if_still_empty(parsed, user_email=user_email)', i_fill)
-    i_persist = src.index('parsed = persist_one_brain_letter(', i_hold)
-    assert i_stamp < i_fill < i_hold < i_persist
-    assert "if parsed.get('error'):\n                parsed['_email_count']" in src[i_hold:i_persist]
+def _graded_db(open_actions=None, open_events=None):
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': 'parent@example.com', 'display_name': 'Pat Parent'}
+    db.get_user_children.return_value = KIDS
+    db.get_open_action_items.return_value = list(open_actions or [])
+    db.get_week_ahead_events.return_value = list(open_events or [])
+    return db
+
+
+def test_an_empty_graded_first_letter_still_uses_the_store(monkeypatch):
+    """The dual trial ships through parsed=, which must not bypass rescue."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    db = _graded_db(open_events=[{
+        'title': 'Soccer practice', 'start_time': '2026-09-08 16:00',
+        'child_name': 'Maya', 'location': 'Field 2',
+    }])
+    import json
+    from types import SimpleNamespace
+    prompts = []
+    def respond(_client, **kwargs):
+        prompts.append(kwargs['messages'][0]['content'])
+        return SimpleNamespace(content=[SimpleNamespace(type='text', text=json.dumps({
+            'events': [{'title': 'Soccer practice', 'date': '2026-09-08',
+                        'time': '16:00', 'child': 'Maya'}],
+            'action_items': []}))], usage=None)
+    monkeypatch.setattr(od, '_messages_create', respond)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
+
+    out = od.run_oneshot_digest(
+        db, 'u1', parsed=_empty(), persist=False, as_of=TODAY,
+        school_retry_may1_emails=[])
+
+    assert [row['title'] for row in out['events']] == ['Soccer practice']
+    assert out['_stored_recovery'] == 'reviewed'
+    assert 'Soccer practice' in prompts[0]
+    assert '_empty_fill' not in out
+    assert 'error' not in out
+
+
+def test_an_empty_graded_first_letter_with_no_real_row_fails_closed(
+        monkeypatch):
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+
+    out = od.run_oneshot_digest(
+        _graded_db(), 'u1', parsed=_empty(), persist=False, as_of=TODAY,
+        school_retry_may1_emails=[])
+
+    assert out['_empty_hold'] is True
+    assert out['error'] == od.EMPTY_LETTER_HOLD_ERROR
+
+
+def test_live_path_hold_returns_before_finalize_or_persist(monkeypatch):
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    monkeypatch.setattr(
+        od, 'finalize_one_brain_letter',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('empty letter reached finalization')))
+    monkeypatch.setattr(
+        od, 'persist_one_brain_letter',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('empty letter reached persistence')))
+
+    out = od.run_oneshot_digest(
+        _graded_db(), 'u1', parsed=_empty(), persist=True, as_of=TODAY,
+        school_retry_may1_emails=[])
+
+    assert out['_empty_hold'] is True
+    assert out['error'] == od.EMPTY_LETTER_HOLD_ERROR

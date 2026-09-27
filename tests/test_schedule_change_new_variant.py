@@ -26,6 +26,12 @@ class _StubDB:
     def get_user(self, *a, **k):
         return {'email': 'someone@example.com'}
 
+    def get_pending_event(self, item_id):
+        if item_id == 'ev-sc-1':
+            return {'id': item_id, 'user_id': 'u-test',
+                    'source_email_id': 'g-sc-1'}
+        return None
+
     def get_item_assignment(self, *a, **k):
         return None  # unassigned -> prod emits the "Who's got it?" link
 
@@ -120,3 +126,19 @@ def test_new_schedule_change_row_uses_event_row_affordance_table():
 def test_new_schedule_change_still_renders_the_change_text():
     html = _sender('new')._v2_render_schedule_changes_block(_sc())
     assert 'Dismissal moved to 1pm' in html
+
+
+def test_schedule_change_does_not_sign_an_unsaved_source_identity():
+    html = _sender('new')._v2_render_schedule_changes_block(_sc('not-saved'))
+    assert '>See email</a>' not in html
+    assert '/email/' not in html
+
+
+def test_schedule_change_does_not_sign_a_conflicting_saved_source():
+    rows = _sc()
+    rows[0]['gmail_id'] = 'unrelated-email'
+    rows[0]['source_subject'] = 'Dismissal moved to 1pm'
+    html = _sender('new')._v2_render_schedule_changes_block(rows)
+    assert '>See email</a>' not in html
+    assert '/email/' not in html
+    assert 'mail.google.com' not in html

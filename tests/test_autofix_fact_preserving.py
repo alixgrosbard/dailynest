@@ -63,10 +63,12 @@ def test_flag_on_preserves_trailing_date(monkeypatch):
 
 def test_flag_on_still_trims_genuine_truncation(monkeypatch):
     monkeypatch.setenv('FACT_PRESERVING_TRUNCATION', '1')
-    # A real mid-thought cut (dangling function word, no fact) is still repaired.
-    out = af._trim_truncated_text('Send your child to school with a water bottle and')
+    # A real mid-thought cut (hard evidence: unresolved '-- frag' tail) is
+    # still repaired.
+    out = af._trim_truncated_text(
+        'Send your child to school with a water bottle -- just la')
     assert out.endswith('…')
-    assert not out.rstrip('…').rstrip().endswith('and')
+    assert not out.rstrip('…').rstrip().endswith('la')
 
 
 def test_short_title_byte_identical_both_states(monkeypatch):

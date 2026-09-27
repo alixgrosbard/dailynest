@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>What goes out this week</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..700&family=Nunito:wght@400;600;700;800&display=swap">
+<style>
+  :root{--cream:#FDF8F3;--cream-deep:#F7F0E6;--paper:#fff;--ink:#1A1A1F;
+        --text:#33313A;--text-dim:#6B6570;--text-mute:#8F8892;--line:#E4DCD0;
+        --blue:#4A7AE5;--coral:#E8726A;--good:#2E7D5B;--good-bg:#E4F1EA;
+        --warn:#8A6212;--warn-bg:#FBF0D8;}
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{background:var(--cream);color:var(--text);font-family:Nunito,-apple-system,
+       BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:15px;line-height:1.6;
+       padding:40px 20px 80px;}
+  .wrap{max-width:900px;margin:0 auto;}
+  .eyebrow{font-size:12px;font-weight:800;text-transform:uppercase;
+           letter-spacing:2.4px;color:var(--coral);}
+  h1{font-family:Fraunces,Georgia,serif;font-weight:600;font-size:36px;
+     line-height:1.15;color:var(--coral);margin:8px 0 0;}
+  h1 em{color:var(--blue);font-style:italic;}
+  .lede{color:var(--text-dim);margin-top:12px;max-width:62ch;}
+  .totals{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 8px;}
+  .stat{background:var(--paper);border:1px solid var(--line);border-radius:12px;
+        padding:14px 18px;min-width:150px;flex:1 1 150px;}
+  .stat b{display:block;font-family:Fraunces,Georgia,serif;font-size:28px;
+          color:var(--ink);line-height:1.1;}
+  .stat span{font-size:12.5px;color:var(--text-mute);}
+  .letter{background:var(--paper);border:1px solid var(--line);border-radius:14px;
+          padding:22px 24px;margin-top:20px;}
+  .head{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:baseline;
+        border-bottom:2px solid var(--coral);padding-bottom:10px;margin-bottom:14px;}
+  .when{font-family:Fraunces,Georgia,serif;font-size:22px;color:var(--ink);}
+  .what{font-size:12px;font-weight:800;letter-spacing:1.4px;text-transform:uppercase;
+        color:var(--text-mute);}
+  .pill{margin-left:auto;font-size:12px;font-weight:800;padding:4px 12px;
+        border-radius:100px;letter-spacing:.4px;}
+  .on{background:var(--good-bg);color:var(--good);}
+  .off{background:var(--warn-bg);color:var(--warn);}
+  .subj{font-family:Fraunces,Georgia,serif;font-size:17px;color:var(--ink);
+        margin-bottom:12px;}
+  .n{font-weight:800;color:var(--blue);}
+  details{margin-top:10px;border-top:1px solid var(--line);padding-top:10px;}
+  summary{cursor:pointer;font-weight:700;color:var(--text-dim);font-size:14px;}
+  ul{margin:8px 0 0 20px;color:var(--text-dim);font-size:14px;}
+  .reason{margin-top:10px;}
+  .reason b{color:var(--ink);font-weight:700;}
+  .empty{background:var(--cream-deep);border:1px solid var(--line);
+         border-radius:14px;padding:28px;margin-top:24px;color:var(--text-dim);}
+  footer{margin-top:36px;border-top:1px solid var(--line);padding-top:18px;
+         color:var(--text-mute);font-size:13px;}
+  code{font-size:12.5px;background:var(--cream-deep);padding:2px 6px;border-radius:5px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="eyebrow">Customer mail &middot; {{ q.today }} through {{ q.through }}</p>
+  <h1>What goes out <em>this week.</em></h1>
+  <p class="lede">Every letter due in the window and exactly who gets it, worked
+     out by the same code that does the sending. A letter with a switch off is
+     listed but will not send.</p>
+
+  <div class="totals">
+    <div class="stat"><b>{{ q.people_who_will_actually_get_mail }}</b>
+      <span>people will get mail</span></div>
+    <div class="stat"><b>{{ q.letters_due }}</b><span>letters due</span></div>
+    <div class="stat"><b>{{ q.customers_considered }}</b><span>customers looked at</span></div>
+  </div>
+
+  {% if not q.letters %}
+    <div class="empty">Nothing is due to go out between {{ q.today }} and
+      {{ q.through }}. That is the expected state most weeks.</div>
+  {% endif %}
+
+  {% for l in q.letters %}
+  <div class="letter">
+    <div class="head">
+      <span class="when">{{ l.date }}</span>
+      <span class="what">{{ l.what }}</span>
+      {% if l.will_actually_send %}
+        <span class="pill on">will send</span>
+      {% else %}
+        <span class="pill off">switched off</span>
+      {% endif %}
+    </div>
+
+    {% if l.subject %}<p class="subj">&ldquo;{{ l.subject }}&rdquo;</p>{% endif %}
+    {% if l.blocked_by %}
+      <p style="color:var(--warn);font-weight:700;">Will not send: {{ l.blocked_by }}.</p>
+    {% endif %}
+
+    <p>Goes to <span class="n">{{ l.count }}</span>
+       {{ 'person' if l.count == 1 else 'people' }},
+       {{ l.sends_in_their_morning }}.</p>
+
+    {% if l.going_to %}
+    <details>
+      <summary>Show the {{ l.count }} {{ 'address' if l.count == 1 else 'addresses' }}</summary>
+      <ul>
+        {% for p in l.going_to %}
+          <li>{{ p.email }} &mdash; greeted &ldquo;Hi {{ p.name }}&rdquo;{% if p.date %} &middot; {{ p.date }}{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+
+    {% if l.not_going_to %}
+    <details>
+      <summary>Who is left out, and why</summary>
+      {% for reason, info in l.not_going_to.items() %}
+        <div class="reason"><b>{{ info.count }}</b> &mdash; {{ reason }}
+          <ul>{% for e in info.who %}<li>{{ e }}</li>{% endfor %}</ul>
+        </div>
+      {% endfor %}
+    </details>
+    {% endif %}
+  </div>
+  {% endfor %}
+
+  <footer>
+    <p>Switches right now:
+      {% for k, v in q.switches.items() %}
+        <code>{{ k }} = {{ 'on' if v else 'off' }}</code>{% if not loop.last %} &middot; {% endif %}
+      {% endfor %}
+    </p>
+    <p style="margin-top:8px;">Read-only. Opening this page cannot send anything.
+       Add <code>&amp;days=14</code> to look further out, <code>&amp;json=1</code> for the raw data.</p>
+  </footer>
+</div>
+</body>
+</html>

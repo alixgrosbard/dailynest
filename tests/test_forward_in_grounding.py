@@ -22,6 +22,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import forward_in
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _forward_source_encryption(monkeypatch):
+    monkeypatch.setenv('ENCRYPTION_KEY', 'MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=')
+
 
 # ---------------------------------------------------------------------------
 # helpers

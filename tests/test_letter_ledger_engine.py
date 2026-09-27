@@ -598,6 +598,56 @@ def test_the_ledger_selects_the_complete_chronological_renderer():
     assert parsed['action_items'][0]['gmail_id'] == 'mail-2'
 
 
+def test_the_ledger_supplies_the_renderer_through_day_ninety():
+    """The adaptive renderer cannot choose 90 days if intake stops at 60."""
+    state = seeded([
+        {'kind': 'event', 'title': 'Day 61', 'date': '2026-11-02'},
+        {'kind': 'action', 'title': 'Day 90', 'date': '2026-12-01'},
+        {'kind': 'event', 'title': 'Day 91', 'date': '2026-12-02'},
+    ])
+
+    parsed = e.to_parsed(state, day='2026-09-02')
+
+    assert [row['title'] for row in parsed['events']] == ['Day 61']
+    assert [row['task'] for row in parsed['action_items']] == ['Day 90']
+    assert parsed['_letter_ledger_due_ids'] == ['r1', 'r2']
+    assert parsed['_letter_ledger_carried_ids'] == ['r3']
+
+
+def test_floor_hidden_metadata_is_supplied_through_day_ninety_with_its_date():
+    state = seeded([
+        {'kind': 'event', 'title': 'Hidden day 61', 'date': '2026-11-02'},
+        {'kind': 'event', 'title': 'Hidden day 91', 'date': '2026-12-02'},
+    ])
+    for row in state['rows'].values():
+        row['status'] = 'floor_hidden'
+        row['floor_name'] = 'test_floor'
+
+    parsed = e.to_parsed(state, day='2026-09-02')
+
+    assert parsed['_letter_ledger_floor_hidden'] == [{
+        'id': 'r1', 'title': 'Hidden day 61', 'date': '2026-11-02',
+        'floor_name': 'test_floor', 'floor_reason': '',
+    }]
+
+
+def test_day_seventy_five_twins_do_not_mutate_durable_floor_state():
+    state = seeded([
+        {'kind': 'event', 'title': 'Winter concert', 'date': '2026-11-16'},
+        {'kind': 'event', 'title': 'Winter concert', 'date': '2026-11-16'},
+    ])
+    for row in state['rows'].values():
+        row['gmail_id'] = 'same-source'
+        row['child'] = 'Lucie'
+
+    updated, log = e.apply_render_floors(
+        state, '2026-09-02', children=[], findings=[])
+
+    assert log == []
+    assert [row['status'] for row in updated['rows'].values()] == [
+        'open', 'open']
+
+
 # ---------------------------------------------------------------------------
 # State on disk
 # ---------------------------------------------------------------------------
@@ -705,6 +755,23 @@ def test_every_difference_against_the_shipped_letter_is_explained(monkeypatch):
     assert 'checker hid it' in diff['only_in_ledger'][0]['why']
     assert diff['only_in_shipped'][0]['title'] == 'Bus route change'
     assert diff['only_in_shipped'][0]['why']
+
+
+def test_day_seventy_five_row_uses_same_adaptive_projection_as_output(
+        monkeypatch):
+    state = seeded([{
+        'kind': 'event', 'title': 'Winter concert', 'child': 'Jack',
+        'date': '2026-11-15',
+    }])
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda _html: [
+        {'title': 'Winter concert', 'child': 'Jack'}])
+
+    diff = e.compare_to_shipped(state, '<html/>', day='2026-09-01')
+
+    assert diff['ledger_rows'] == 1
+    assert diff['both'] == 1
+    assert diff['only_in_ledger'] == []
+    assert diff['only_in_shipped'] == []
 
 
 def test_a_letter_we_could_not_read_is_not_graded_as_empty(tmp_path):
@@ -1890,22 +1957,23 @@ def test_a_missing_letter_walks_back_a_few_days_rather_than_reporting_none():
     class DB:
         pass
 
-    import resend_grader as rg
+    import delivered_letter_history as history
 
     def rows(db, uid, start, end):
         seen.append(start)
         return ([{'resend_message_id': 'm1', 'digest_content': '<html/>'}]
                 if start == '2026-09-02' else [])
 
-    orig_rows = rg._digest_rows_in_window
-    orig_fetch = rg._fetch_delivered_html
-    rg._digest_rows_in_window = rows
-    rg._fetch_delivered_html = lambda mid, stored, **kw: ('<html/>', 'resend')
+    orig_rows = history.digest_rows_in_window
+    orig_fetch = history.fetch_delivered_html
+    history.digest_rows_in_window = rows
+    history.fetch_delivered_html = (
+        lambda mid, stored, **kw: ('<html/>', 'resend'))
     try:
         html, source = e.shipped_letter_html(DB(), 'u1', '2026-09-03')
     finally:
-        rg._digest_rows_in_window = orig_rows
-        rg._fetch_delivered_html = orig_fetch
+        history.digest_rows_in_window = orig_rows
+        history.fetch_delivered_html = orig_fetch
     assert html == '<html/>'
     assert source == 'resend (2026-09-02)'      # says which morning it read
     assert seen == ['2026-09-03', '2026-09-02']
@@ -2109,6 +2177,165 @@ def test_a_run_that_died_before_asking_anything_hands_the_day_back(
 def test_releasing_a_day_nobody_claimed_is_harmless(monkeypatch, tmp_path):
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
     assert not e.release_day('alixgrosbard@gmail.com', DAY)
+
+
+# ---------------------------------------------------------------------------
+# A family that cannot be read tonight is skipped, not retried every tick.
+# Nora, 2026-09-14/15: no Gmail tokens, ~70 claim-fail-release loops a night.
+# ---------------------------------------------------------------------------
+
+class _TokenlessDB(_FakeDB):
+    """A family whose token row was deleted outright (no reauth mark)."""
+    def get_user_tokens(self, user_id):
+        return None
+
+    def is_paused(self, user_id, today_iso=None):
+        return False
+
+    def digests_stopped(self, user_id):
+        return False
+
+    def is_reauth_required(self, user_id):
+        return False
+
+
+class _ReadableDB(_TokenlessDB):
+    def get_user_tokens(self, user_id):
+        return {'access_token': 'a', 'refresh_token': 'r'}
+
+
+class _ReconnectDB(_ReadableDB):
+    def is_reauth_required(self, user_id):
+        return True
+
+
+def test_no_gmail_tokens_is_a_reason_not_to_run_the_shadow():
+    user = {'id': 'u1', 'email': 'nora@example.com', 'is_active': 1}
+    assert e.shadow_skip_reason(_TokenlessDB(), user) == 'no Gmail tokens'
+
+
+def test_a_reconnect_mark_is_a_reason_not_to_run_the_shadow():
+    user = {'id': 'u1', 'email': 'nora@example.com', 'is_active': 1}
+    assert e.shadow_skip_reason(_ReconnectDB(), user) == \
+        'needs to reconnect Gmail'
+
+
+def test_a_readable_family_has_no_skip_reason():
+    user = {'id': 'u1', 'email': 'alixgrosbard@gmail.com', 'is_active': 1}
+    assert e.shadow_skip_reason(_ReadableDB(), user) == ''
+
+
+def test_an_unreadable_answer_runs_the_shadow_as_before():
+    """Both reads fail open: a DB that cannot answer is not evidence that
+    the family is quiet."""
+    class Broken(_FakeDB):
+        def get_user_tokens(self, user_id):
+            raise RuntimeError('db locked')
+    user = {'id': 'u1', 'email': 'x@example.com', 'is_active': 1}
+    assert e.shadow_skip_reason(Broken(), user) == ''
+    assert e.shadow_skip_reason(_FakeDB(), user) == ''
+
+
+def test_the_tick_skips_a_tokenless_family_without_claiming_the_day(
+        monkeypatch, tmp_path, capsys):
+    """No claim is taken, so if she reconnects later in the window the
+    next tick still gets her shadow; and the skip is logged once, not
+    once per five-minute tick."""
+    monkeypatch.setenv('LETTER_LEDGER_SHADOW_ACCOUNTS', 'alixgrosbard@gmail.com')
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    e._quiet_skip_logged.clear()
+    spawned = []
+    monkeypatch.setattr(e, 'spawn_shadow_day', _spawn_stub(spawned))
+
+    first = e.daily_tick(_TokenlessDB(), now_utc=datetime(2026, 9, 15, 2, 30))
+    second = e.daily_tick(_TokenlessDB(), now_utc=datetime(2026, 9, 15, 2, 35))
+
+    assert spawned == []
+    assert first['ran'] == [] and second['ran'] == []
+    assert first['quiet'] == [('alixgrosbard@gmail.com', 'no Gmail tokens')]
+    assert second['quiet'] == [('alixgrosbard@gmail.com', 'no Gmail tokens')]
+    assert e.claim_day('alixgrosbard@gmail.com', '2026-09-15')  # never claimed
+    out = capsys.readouterr().out
+    assert out.count('shadow skipped for alixgrosbard@gmail.com') == 1
+
+
+def test_a_family_that_reconnects_mid_window_still_gets_her_shadow(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv('LETTER_LEDGER_SHADOW_ACCOUNTS', 'alixgrosbard@gmail.com')
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    e._quiet_skip_logged.clear()
+    spawned = []
+    monkeypatch.setattr(e, 'spawn_shadow_day', _spawn_stub(spawned))
+
+    e.daily_tick(_TokenlessDB(), now_utc=datetime(2026, 9, 15, 2, 30))
+    assert spawned == []
+    out = e.daily_tick(_ReadableDB(), now_utc=datetime(2026, 9, 15, 3, 30))
+    assert out['ran'] == ['alixgrosbard@gmail.com']
+    assert spawned == [('alixgrosbard@gmail.com', '2026-09-15')]
+
+
+def test_a_readable_family_ticks_exactly_as_before(monkeypatch, tmp_path):
+    monkeypatch.setenv('LETTER_LEDGER_SHADOW_ACCOUNTS',
+                       'alixgrosbard@gmail.com')
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    spawned = []
+    monkeypatch.setattr(e, 'spawn_shadow_day', _spawn_stub(spawned))
+    out = e.daily_tick(_ReadableDB(), now_utc=datetime(2026, 9, 15, 2, 30))
+    assert out['ran'] == ['alixgrosbard@gmail.com'] and out['quiet'] == []
+
+
+@pytest.mark.parametrize('error', [
+    'No OAuth tokens found for user u1',
+    'Token expired or revoked. Please re-authenticate.',
+    'invalid_grant: Token has been expired or revoked.',
+    'The credentials do not contain the necessary fields need to refresh',
+])
+def test_a_reauth_class_failure_keeps_the_day_claim(error):
+    assert e.shadow_failure_keeps_claim(error)
+
+
+@pytest.mark.parametrize('error', [
+    '', None, 'HttpError 503 backend error', 'timed out reading Gmail',
+    'RuntimeError: db locked',
+])
+def test_a_transient_failure_still_hands_the_day_back(error):
+    assert not e.shadow_failure_keeps_claim(error)
+
+
+def test_a_run_that_fails_on_missing_tokens_does_not_hand_the_day_back(
+        monkeypatch, tmp_path):
+    """The old release-on-failure made the next 5-minute tick claim, fail
+    and release again all night. Nothing about the next tick fixes a
+    missing token, so the claim stays until tomorrow."""
+    import database
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(database, 'Database', lambda: object())
+    monkeypatch.setattr(
+        e, 'run_shadow_day',
+        lambda *a, **kw: {'ok': False,
+                          'error': 'No OAuth tokens found for user u1'})
+
+    thread = e.spawn_shadow_day('u1', 'nora@example.com', day=DAY)
+    assert thread is not None
+    thread.join(2)
+
+    assert not e.claim_day('nora@example.com', DAY)
+
+
+def test_a_run_that_fails_on_a_gmail_hiccup_still_hands_the_day_back(
+        monkeypatch, tmp_path):
+    import database
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(database, 'Database', lambda: object())
+    monkeypatch.setattr(
+        e, 'run_shadow_day',
+        lambda *a, **kw: {'ok': False, 'error': 'HttpError 503 backend'})
+
+    thread = e.spawn_shadow_day('u1', 'alixgrosbard@gmail.com', day=DAY)
+    assert thread is not None
+    thread.join(2)
+
+    assert e.claim_day('alixgrosbard@gmail.com', DAY)
 
 
 # ---------------------------------------------------------------------------
