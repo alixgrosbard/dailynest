@@ -31,6 +31,12 @@ def live(monkeypatch):
     """Both gates open: CRM pause off, trial-ending flag on."""
     monkeypatch.setenv('CRM_EMAILS_PAUSED', '0')
     monkeypatch.setenv('TRIAL_ENDING_EMAIL_ENABLED', '1')
+    # The extra Monday-Friday floor made every send here defer whenever the
+    # suite ran late in the week or on a weekend (DAYTIME_NOW is "today" and
+    # the three-days-later leg lands on a weekend). The 10:00-11:59 local
+    # window these tests are about still applies; the weekday floor has its
+    # own tests in test_rescue_email_timing.py.
+    monkeypatch.setenv('RESCUE_EMAIL_TIME_GATE_ENABLED', '0')
 
 
 class Recorder:

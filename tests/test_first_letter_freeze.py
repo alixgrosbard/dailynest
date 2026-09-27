@@ -1474,8 +1474,10 @@ class TestPrebuild:
         import digest_recovery
         now = datetime.now(timezone.utc)
         slot = digest_recovery.scheduled_send_local(user, now)
-        if slot > now.astimezone(slot.tzinfo):
-            now = (slot + timedelta(hours=2)).astimezone(timezone.utc)
+        # Always two hours past today's slot. Only moving the clock when the
+        # slot was still ahead left an evening run nine hours from tomorrow's
+        # 7am, under the 12-hour bar, so this failed every night.
+        now = (slot + timedelta(hours=2)).astimezone(timezone.utc)
         release = datetime.fromisoformat(flf.release_at_for(user, now))
         assert (release - now).total_seconds() > 12 * 3600
 
