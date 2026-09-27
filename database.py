@@ -1951,6 +1951,11 @@ class Database:
                 WHERE created_at < '2026-04-28' AND grandfathered = 0
             """)
             complimentary.stamp_sqlite(cursor)
+            try:
+                import weather_zip_seed
+                weather_zip_seed.stamp_sqlite(cursor)
+            except Exception as e:                      # noqa: BLE001
+                print(f'[weather] ZIP seed skipped: {e}')
 
             # Fix any users with bad digest_days values.
             # Valid values: 'everyday', 'weekdays', or a single day for weekly users
