@@ -733,3 +733,19 @@ evidence above is left as that day's measurement.
 
 Rechecked the same day: the seven letter-send files named in the Sept 20
 evidence still have no raw SQLite calls.
+
+## 2026-09-26, attempt 6 on Render: one table stopped it
+The practice database was reset to `0055` with zero users, the dry run was
+clean, and the real copy ran end to end (after a Shell drop and a deploy at
+11:31pm ET restarted it once; resume worked both times). It finished NOT
+CLEAN on exactly one table, `family_ledger`: rows written before 2026-08-11
+hold a raw email Date header (`... -0400 (EDT)`) in `evidence_date`, which
+SQLite keeps as text and Postgres rejects. The Aug 11 fix only changed new
+writes. The backfill now converts that one shape to UTC before inserting,
+and the checker reads the source the same way. Re-running the same command
+fills only the missing rows; nothing needs resetting.
+The same run also flagged `digest_history.subject_lead_type` and
+`subject_lead_consequence` as missing in Postgres. Those came from a subject
+experiment reverted on 2026-06-13 after its ALTER TABLE had already run in
+production; no code reads them. The backfill now leaves exactly those two
+behind and lists them as retired. Any other missing column still fails.

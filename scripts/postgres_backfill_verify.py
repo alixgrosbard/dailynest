@@ -169,6 +169,10 @@ def _normalize_for_hash(value):
         if isinstance(value, _dt.datetime) and value.tzinfo is not None:
             value = value.astimezone(_dt.timezone.utc).replace(tzinfo=None)
         return value.isoformat()
+    if isinstance(value, str):
+        from_header = pb.rfc2822_to_iso(value)
+        if from_header is not None:
+            return from_header
     if isinstance(value, str) and _ISO_TS_RE.match(value.strip()):
         s = value.strip()
         try:

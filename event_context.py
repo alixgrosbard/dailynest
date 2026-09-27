@@ -121,6 +121,29 @@ NAMED_MIN_COVERAGE = 0.5
 # its opening verb ("RSVP for ECFS Homecoming 2026", Neha Ruch 2026-09-22).
 # A short word is too common to carry that alone.
 NAMED_ONE_WORD_MIN_LEN = 5
+# Words that only say WHO a row is for (a grade, a class, the parents),
+# never WHAT it is about. Two rows sharing just these are two things for
+# the same class: "Send Pre-K weekly update to class by Sunday" is not
+# about the "Pre-K Class Parent Meeting" on Oct 19, and nesting it pulled
+# that meeting up to the top of Today (Alix, 2026-09-27). A shared word
+# outside this list is still needed before a to-do nests by its words.
+_AUDIENCE_WORDS = frozenset({
+    'pre', 'k', 'prek', 'tk', 'kindergarten', 'kinder', 'nursery',
+    'preschool', 'grade', 'grader', 'class', 'classroom', 'homeroom',
+    'parent', 'family', 'families', 'student', 'teacher', 'school',
+    'lower', 'middle', 'upper', 'division', 'all',
+    '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th',
+    'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh',
+    'eighth',
+})
+
+
+try:
+    import row_hygiene as _row_hygiene
+    _AUDIENCE_STEMS = _AUDIENCE_WORDS | frozenset(
+        _row_hygiene._stem(word) for word in _AUDIENCE_WORDS)
+except Exception:
+    _AUDIENCE_STEMS = _AUDIENCE_WORDS
 
 
 def _one_word_event_named_whole(event_tokens, action_tokens, task):
@@ -207,6 +230,8 @@ def _named_event_target(action, events, kid_names=(), org_names=()):
                 continue
             shared = event_tokens & action_tokens
             if len(shared) < NAMED_MIN_SHARED:
+                continue
+            if shared <= _AUDIENCE_STEMS:
                 continue
             best = max(best, len(shared) / float(len(event_tokens)))
         if best >= NAMED_MIN_COVERAGE:
