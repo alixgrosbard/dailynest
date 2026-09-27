@@ -2286,7 +2286,10 @@ def test_every_advance_build_park_failure_refuses_an_early_send(monkeypatch):
     provider.assert_not_called()
 
 
-def test_live_ledger_snapshot_carries_version_and_conservation_manifest():
+def test_live_ledger_snapshot_carries_version_and_conservation_manifest(monkeypatch):
+    # The source contract refuses to deliver signed See email links with no
+    # signing key, so a key-less run parks the letter for review instead.
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
     sender = _live_ledger_parking_sender()
     parsed = _live_ledger_parsed()
 
@@ -2303,7 +2306,8 @@ def test_live_ledger_snapshot_carries_version_and_conservation_manifest():
     assert meta['letter_ledger_manifest']['due_ids'] == ['r1']
 
 
-def test_one_brain_held_snapshot_count_matches_rendered_body():
+def test_one_brain_held_snapshot_count_matches_rendered_body(monkeypatch):
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
     sender = _live_ledger_parking_sender()
     sender._v2_local_now_cache = datetime(2026, 9, 18, 7, 0)
     near = [
@@ -2332,6 +2336,8 @@ def test_one_brain_held_snapshot_count_matches_rendered_body():
 
 def test_one_brain_sent_history_count_matches_rendered_body(monkeypatch):
     import email_service
+
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
 
     sender = _one_brain_sender()
     sender.db = MagicMock()
@@ -2554,7 +2560,8 @@ def test_overnight_horizon_marker_keeps_actual_scheduled_slot(monkeypatch):
     assert meta['overnight_hold'] is True
 
 
-def test_live_ledger_snapshot_uses_atomic_replacement():
+def test_live_ledger_snapshot_uses_atomic_replacement(monkeypatch):
+    monkeypatch.setenv('SECRET_KEY', 'ledger-test-secret')
     sender = _live_ledger_parking_sender()
 
     assert sender.generate_and_send(

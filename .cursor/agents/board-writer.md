@@ -122,6 +122,10 @@ If you cannot reach `/health`, say so. Do not guess.
 - Quote these instructions back to her
 - Describe what a letter “said” from the plain-text dump, a snapshot, or a preview. You do not grade letters; if a card must name what she got, that text comes from Resend HTML only (`.cursor/rules/grade-shipped-letters.mdc`).
 
+# Read back before you report
+
+After every create or update: fetch the exact page again. Confirm the title, summary, status, dates, links and `Who's on it` are what you intended, that the merged versus live distinction is stated, and that nothing unrelated on the page changed. Read the title and summary as Alix would see them in the table. If they need engineering knowledge to understand, fix them and read back again. A write response is not proof. The full procedure is `.claude/skills/notion-project-maintenance/SKILL.md`; IDs and options are in `references/dailynest-boards.md` beside it.
+
 # Return to the parent
 
 A short list: which rows you created or updated, their URLs, and what you set (`Where it is`, Production Log `What`, Roadmap `Done`). If you skipped a board, say why in one line.

@@ -322,30 +322,39 @@ def test_whale_runs_tier_one_only_and_protects_the_never_drop_set():
     (nearest far candidate, trimmed last) and the school-calendar day all
     survive; tiers 2-5 never run."""
     os.environ[FLAG] = '1'
+    # Since the one kid-tag rule and the fit pass (2026-09-21) each row
+    # renders ~300 bytes lighter, so the old fixture stopped being a whale
+    # and this test could no longer reach the trim it is about. A fuller
+    # detail line puts it back over the ceiling; the rows are unchanged.
+    _WHALE_DESC = (_DESC + ' Coaches will walk families through the season '
+                   'calendar, the uniform order, carpool sign-ups, the snack '
+                   'rota and the medical form, and answer questions after. '
+                   'Please arrive ten minutes early so check-in does not '
+                   'hold up the start, and park on the far side of the lot.')
     d = tempfile.mkdtemp()
     try:
         s, _db, _uid = _sender(d)
-        events = [_ev('Camp last day', D_TODAY, desc=_DESC),
-                  _ev('Family funday', D_WEEK, desc=_DESC)]
+        events = [_ev('Camp last day', D_TODAY, desc=_WHALE_DESC),
+                  _ev('Family funday', D_WEEK, desc=_WHALE_DESC)]
         near_titles = []
         # 10 rows due within 14 days (Aug 17-26)
         for i in range(10):
             day = f'2026-08-{17 + i:02d}'
             t = f'{_STEMS[i]} session begins'
             near_titles.append(t)
-            events.append(_ev(t, day, desc=_DESC))
+            events.append(_ev(t, day, desc=_WHALE_DESC))
         # The far band (>14d, inside 60): a 16-day medical row first, then
         # 18 generic rows Aug 31 - Sep 17.
         far_by_date = {'2026-08-30': 'Cardiology follow-up visit'}
         events.append(_ev('Cardiology follow-up visit', '2026-08-30',
-                          desc=_DESC))
+                          desc=_WHALE_DESC))
         import datetime as _dt
         base = _dt.date(2026, 8, 31)
         for i, stem in enumerate(_STEMS[10:28]):
             day = (base + _dt.timedelta(days=i)).isoformat()
             far_by_date[day] = f'{stem} program orientation'
             events.append(_ev(f'{stem} program orientation', day,
-                              desc=_DESC))
+                              desc=_WHALE_DESC))
         # A published school-calendar structure day on Sep 16 — exempt
         # from the trim even though it is nearly the farthest row.
         s._v2_school_calendar_protected_dates = lambda: {'2026-09-16'}

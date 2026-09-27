@@ -155,6 +155,12 @@ class TestZeroDollarEmphasis:
 
     def test_on_onboarding_it_sits_above_the_cadence_choice(self):
         src = _read('templates/onboard/plan.html')
+        # The legacy screen. The SIGNUP_V2 last step (2026-09-02) states the
+        # free month in its plan header ("Free for 30 days, then") instead.
+        if '{% if signup_v2_on %}' in src:
+            v2 = src[:src.index('\n{% else %}\n')]
+            assert v2.index('Free for 30 days') < v2.index('name="billing_cadence"')
+            src = src[src.index('\n{% else %}\n'):]
         zero = src.index('Pay nothing for 30 days')
         first_option = src.index('name="billing_cadence"')
         assert zero < first_option

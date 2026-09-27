@@ -428,7 +428,15 @@ PROTECTED_DAY = '2026-09-16'
 def _whale_events():
     """The test_coming_up_adaptive whale fixture: a pile big enough to trip
     the hard-fit ceiling, with one row parked on a published closure day."""
-    desc = ('Bring water and a snack for the first meeting of the season.')
+    # Fuller detail line: since the one kid-tag rule and the fit pass
+    # (2026-09-21) rows render lighter, and the shorter fixture stopped
+    # tripping the ceiling, so the trim under test never ran.
+    desc = ('Bring water and a snack for the first meeting of the season. '
+            'Coaches will walk families through the season calendar, the '
+            'uniform order, carpool sign-ups, the snack rota and the medical '
+            'form, and answer questions after. Please arrive ten minutes '
+            'early so check-in does not hold up the start, and park on the '
+            'far side of the lot.')
     events = [_ev('Camp last day', WHALE_TODAY, desc=desc),
               _ev('Family funday', '2026-08-15', desc=desc)]
     for i in range(10):

@@ -78,17 +78,23 @@ def _source_backed_row(title, *, kind='event', date='2026-09-18',
     return row
 
 
-def test_gate_requires_flag_and_pilot_account_on_sunday_too(monkeypatch):
-    """Sunday keeps the same narrow account and flag gate."""
+def test_gate_is_fleet_wide_and_only_narrows_on_sunday_too(monkeypatch):
+    """Founder 2026-09-26: every family, Sunday included. The account list
+    may only narrow it."""
     monkeypatch.delenv('DAY_HIGHLIGHTS_ENABLED', raising=False)
+    monkeypatch.delenv('DAY_HIGHLIGHTS_ACCOUNTS', raising=False)
     assert dh.enabled_for(FOUNDER, FRIDAY) is False
 
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
     assert dh.enabled_for(FOUNDER, FRIDAY) is True
-    assert dh.enabled_for(f'  {BECKY.upper()}  ', FRIDAY) is False
-    assert dh.enabled_for(JORDAN.upper(), FRIDAY) is False
-    assert dh.enabled_for('other@example.com', FRIDAY) is False
+    assert dh.enabled_for(f'  {BECKY.upper()}  ', FRIDAY) is True
+    assert dh.enabled_for(JORDAN.upper(), FRIDAY) is True
+    assert dh.enabled_for('other@example.com', FRIDAY) is True
     assert dh.enabled_for(FOUNDER, SUNDAY) is True
+
+    monkeypatch.setenv('DAY_HIGHLIGHTS_ACCOUNTS', f' {FOUNDER.upper()} ')
+    assert dh.enabled_for(FOUNDER, FRIDAY) is True
+    assert dh.enabled_for('other@example.com', FRIDAY) is False
 
 
 def _restored_memory_highlight_row(**changes):
@@ -467,7 +473,7 @@ def test_fallback_requires_source_identity_and_control_and_caps_at_three(monkeyp
     assert 'Daily shoes' not in opening
 
 
-def test_fallback_stays_off_for_other_accounts_but_runs_on_sunday(monkeypatch):
+def test_fallback_shows_only_delivery_day_rows_including_sunday(monkeypatch):
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
     parsed = {'events': [_source_backed_row('Sunday Play Club', date='2026-09-20')],
               'action_items': []}
@@ -482,33 +488,19 @@ def test_fallback_stays_off_for_other_accounts_but_runs_on_sunday(monkeypatch):
     assert 'Sunday Play Club' in sunday._one_brain_day_highlights_html(parsed)
 
 
-def test_pilot_gate_suppresses_founder_classroom_opening_even_on_sunday(monkeypatch):
-    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
-    assert dh.pilot_enabled_for(FOUNDER) is True
-    assert dh.pilot_enabled_for('other@example.com') is False
-
-
-def test_classroom_opening_is_suppressed_only_for_enabled_founder(monkeypatch):
+def test_classroom_opening_shows_alongside_the_day_opening(monkeypatch):
+    """Founder 2026-09-26: the class paragraph is no longer hidden by the
+    day-highlights opening, flag on or off."""
     import classroom_opening
-    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
-    calls = []
     monkeypatch.setattr(classroom_opening, 'freeze_for_send',
-                        lambda *_args, **_kwargs: calls.append(1) or {
-                            'html': 'OLD CLASSROOM', 'text': 'OLD CLASSROOM'})
-    founder = DigestSender(None, 'https://dailynest.io', None, 'u1')
-    founder._cached_user_email, founder._v2_local_now_cache = FOUNDER, SUNDAY
-    founder._classroom_opening_frozen = {'html': 'OLD CACHED CLASSROOM',
-                                         'text': 'OLD CACHED CLASSROOM'}
-    assert founder._classroom_opening_parts({'_one_brain_two_layer': True}) == {
-        'html': '', 'text': ''}
-    assert not calls
-    other = DigestSender(None, 'https://dailynest.io', None, 'u2')
-    other._cached_user_email, other._v2_local_now_cache = 'other@example.com', SUNDAY
-    assert other._classroom_opening_parts({'_one_brain_two_layer': True})['html'] == 'OLD CLASSROOM'
-    monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '0')
-    off = DigestSender(None, 'https://dailynest.io', None, 'u3')
-    off._cached_user_email, off._v2_local_now_cache = FOUNDER, SUNDAY
-    assert off._classroom_opening_parts({'_one_brain_two_layer': True})['text'] == 'OLD CLASSROOM'
+                        lambda *_args, **_kwargs: {
+                            'html': 'CLASSROOM', 'text': 'CLASSROOM'})
+    for flag in ('1', '0'):
+        monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', flag)
+        sender = DigestSender(None, 'https://dailynest.io', None, 'u1')
+        sender._cached_user_email, sender._v2_local_now_cache = FOUNDER, SUNDAY
+        assert sender._classroom_opening_parts(
+            {'_one_brain_two_layer': True})['html'] == 'CLASSROOM'
 
 
 def test_validator_keeps_only_same_day_high_confidence_source_proven_rows():
