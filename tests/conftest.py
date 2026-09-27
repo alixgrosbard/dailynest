@@ -256,12 +256,24 @@ def app(temp_dir, monkeypatch):
     monkeypatch.setattr(Database, "__init__", _patched_init)
 
     from web_server import app as flask_app
-    flask_app.config.update({
+    overrides = {
         "TESTING": True,
         "SECRET_KEY": "test-secret-key",
         "SERVER_NAME": "localhost",
-    })
-    yield flask_app
+    }
+    # Put the global app back afterwards. A leftover SERVER_NAME makes every
+    # later request for another host (dailynest.io, join.dailynest.io) a 404,
+    # which failed the /health tests whenever they shared a worker with a
+    # file that used this fixture.
+    saved = {key: flask_app.config.get(key) for key in overrides}
+    missing = [key for key in overrides if key not in flask_app.config]
+    flask_app.config.update(overrides)
+    try:
+        yield flask_app
+    finally:
+        flask_app.config.update(saved)
+        for key in missing:
+            flask_app.config.pop(key, None)
 
 
 @pytest.fixture

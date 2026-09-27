@@ -5701,6 +5701,16 @@ class PostgresDatabase:
             cursor.execute(
                 "UPDATE held_digests SET digest_history_id = %s "
                 "WHERE id = %s", (history_id, hold_id))
+            if user_id:
+                # A parked letter carries the same classroom markers as a
+                # live send; without this the paragraph replayed next day.
+                from classroom_opening import receipt_keys
+                cursor.executemany(
+                    """INSERT INTO classroom_opening_receipts
+                       (user_id, source_key) VALUES (%s, %s)
+                       ON CONFLICT (user_id, source_key) DO NOTHING""",
+                    [(user_id, key) for key in receipt_keys(content)],
+                )
             return history_id
 
     def requeue_stale_held_digest_releases(self, minutes: int = 40) -> int:

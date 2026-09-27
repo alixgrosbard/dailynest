@@ -33,7 +33,7 @@ condition, dedup behavior.
 
 | Subject | Module.function | Fires when | Dedup |
 |---|---|---|---|
-| `DailyNest watchdog: N household(s) missed today's digest` | `missed_digest_watchdog.check_missed_digests` → `_send_alert` | An active household is >30min past its own expected send with no success job today | Once per household per local day (`digest_missed_alert` quality event). **Fixed this session** — see below |
+| `Action needed: N household(s) missed today's briefing` | `missed_digest_watchdog.check_missed_digests` → `_send_alert` | An active household is more than the late-letter grace past its own expected send with no success job today. **2026-09-26 (`late_letter_guard.py`)**: grace is 15 minutes by default (`LATE_LETTER_GUARD` unset=ON), was 30 (`LATE_LETTER_GUARD=0` restores 30 byte-for-byte). Also: a family whose letter is PARKED (first-letter-freeze) no longer exempts forever — it stays exempt only while its own `release_at` is still in the future, plus 15 minutes of releaser slack; past that it alerts like any other missed digest. Commit 288e0dd9 had made "parked" mean "fine" with no upper bound, which is how ypearse went 27 hours with no letter and no alert (2026-09-21/22) | Once per household per local day (`digest_missed_alert` quality event) |
 | `Digest failed for {email}` | `main.py` (~line 5299) | `run_digest_for_user` raises | None — fires every failure |
 | `Week Ahead failed for {email}` | `main.py` (~line 5982) | Week-ahead job raises | None |
 | `Digest paused for re-auth: {email}` | `main.py` / `drip_scheduler.py` | A user's Gmail token is confirmed dead and the account is auto-paused | Implicitly once — only fires the moment `mark_reauth_required` transitions the account |
@@ -61,6 +61,7 @@ condition, dedup behavior.
 | Digest 2.0 scoreboard | `oneshot_qa.send_oneshot_qa_report` | Daily 12:15 UTC | Gated on `ONESHOT_QA_REPORT_ENABLED` |
 | Parked-letter review drawer | `parked_letter_review.send_report` | Twice daily, 09:30/21:30 UTC | Gated on `PARKED_LETTER_REVIEW_ENABLED` |
 | Coverage sweep report | `coverage_sweep.send_coverage_sweep` | On demand / daily tick | Gated on `COVERAGE_SWEEP_ENABLED` |
+| `[DailyNest] Board tidy: fixed N, M for you` | `board_tidy.run_scheduled` | Nightly 08:10 UTC (4:10am ET) | Only when it moved a card, a board was unreadable, or the list of judgement calls changed since the last email; same list two nights running is silent. Kill switch `BOARD_TIDY_ENABLED` |
 | Blog/content pipeline notices | `notifications.py` (draft ready, publish reminder, this-week's-post, post-live) | Various cron | Per-event, own flags |
 
 ## Billing / account (billing.py, deletion_flow.py)

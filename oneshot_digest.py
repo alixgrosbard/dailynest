@@ -1891,35 +1891,56 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     except Exception:
         _classroom_on = False
     classroom_schema = '''\n  ,"classroom_openings": [
-    {"paragraph": "optional source-backed classroom insight: 1-3 warm, concrete sentences about a concrete classroom experience: what this class learned, made, read, practiced, or reached a social milestone in",
+    {"paragraph": "optional source-backed classroom insight: 1-3 warm, concrete teacher-voice sentences about a concrete classroom experience: what this class learned, made, read, practiced, or reached a social milestone in; omit a thin welcome, gallery-posted notice, or housekeeping with no class life",
       "child": "one registered child or Unknown", "source_subject": str,
       "source_email_num": 1, "source_quote": "exact source words supporting the paragraph",
       "photo_urls": ["exact https URL printed in that same email"]}
   ]''' if _classroom_on else ''
-    classroom_rule = '''\n0. CLASSROOM OPENING: optional, and only for a concrete source-backed classroom
-   experience the children learned, made, read, practiced, or reached as a social
-   milestone. Preserve specific teacher language such as “we,” “our,” and “our
-   mathematicians”. Do not flatten vivid source language into generic school prose.
-   Do not present a paraphrase as a verbatim teacher quote. Omit a pure thank-you
-   or weekend wishes, meal plan or newsletter-posted notice, class-parent introduction,
-   link-only ping, welcome, or gallery-posted announcement. A photo or gallery link
-   may accompany a substantive classroom narrative but cannot create an opening by
-   itself. Never write meta-commentary such as "no learning recap," "logistics-only,"
-   or "email does not contain." Every distinct real request stays in normal rows:
-   conditional forms and photo requests; teacher, office, attendance, bus, and medical
-   contact routing; recurring pickup and checkout instructions; daily gear and every
-   intake option. Preserve standing follow-up and contingency instructions separately
-   from an initial one-time form. Use a concise natural task title. Put conditions and
-   detailed routing in its description. Never leave a dangling clause. Preserve every
-   source fact. Do not invent a deadline.
-   A photo request is an action; a photo gallery is only a link. Keep important logistics
-   as normal event or action rows. For an inaccessible portal's required form, test result,
-   or urgent notice, keep a specific follow-up action and state the uncertainty. Do not
-   turn ads or optional generic program offers into errands. Preserve enrolled activities,
-   real requests, deadlines, baby care, school closures, and learning-only insights. Do
-   not infer a child, activity, URL, or detail. Copy one supporting quote and only photo
-   or gallery URLs printed in that exact email. Do not emit school-wide bulletins,
-   activity-program mail, remembered state, or an update with no exact source.\n''' if _classroom_on else ''
+    classroom_rule = '''\n0. CLASSROOM OPENING: classroom_openings are optional. Emit one only for
+   class life: a concrete classroom experience, something the children
+   concretely learned, made, read, practiced, or reached as a social
+   milestone, written in concrete teacher-voice. At most ONE
+   classroom_openings entry per child: when several classroom emails qualify
+   for the same child, write it from the most recent (usually the end-of-week
+   recap). Preserve specific teacher
+   language such as “we,” “our,” and “our mathematicians”. Do not flatten
+   vivid source language into generic school prose. Do not present a
+   paraphrase as a verbatim teacher quote. Skip housekeeping. Omit a thin
+   welcome, settling-in small talk, photos-were-posted-to-the-gallery notice,
+   a great-start or wonderful-job line, summer catch-up plus classroom
+   routines with no class life, pure thank-you or weekend wishes, meal plan
+   or newsletter-posted notice, class-parent introduction, or link-only ping.
+   A photo or gallery link may accompany a substantive classroom narrative
+   but cannot create an opening by itself. A gallery link belongs only on a
+   real recap, never as the recap itself. Never write meta-commentary such as
+   "no learning recap," "logistics-only," or "email does not contain."
+   Keep important logistics as normal event or action rows with every
+   condition, date, and source fact intact; they do not require an opening.
+   Every distinct classroom ask is its own action_item, including a
+   conditional photo request (if you have not already sent two photos),
+   contact-routing details (who to email or call), dismissal confirmation,
+   intake booking, and clothing or PE items. Do not fold two asks into one
+   row or skip an ask because the opening mentioned other logistics.
+   Every distinct real request stays in normal rows: conditional forms and
+   photo requests; teacher, office, attendance, bus, and medical contact
+   routing; recurring pickup and checkout instructions; daily gear and every
+   intake option. Preserve standing follow-up and contingency instructions
+   separately from an initial one-time form. Use a concise natural task
+   title. Put conditions and detailed routing in its description. Never
+   leave a dangling clause. Preserve every source fact. Do not invent a
+   deadline. A photo request is an action; a photo gallery is only a link.
+   If an inaccessible but important portal message says a required form,
+   test result, or urgent notice awaits, keep a specific follow-up action
+   and state the uncertainty rather than dropping every "open" task.
+   Do not turn ads or optional generic program offers into commitments or
+   errands merely because they name a school or child. Preserve enrolled
+   activities, real requests, deadlines, baby care, school closures, and
+   learning-only insights. Do not infer a child, activity, URL, or detail.
+   Copy one supporting quote and only photo or gallery URLs printed in that
+   exact email. Do not emit school-wide bulletins, activity-program mail,
+   remembered state, or an update with no exact source. A learning-only
+   classroom update is legitimate even with no event or ask. A request to
+   send, bring, or upload photos remains a normal action.\n''' if _classroom_on else ''
 
     head = (
         "You are a sharp family chief-of-staff reviewing this parent's inbox. "
@@ -2857,13 +2878,8 @@ def _strip_title_markup(text):
     Do not cut on '">' — a real headline in front of the leak
     would be thrown away and only the button label would remain.
     """
-    import html as _html
-    t = _html.unescape(text or '')
-    t = re.sub(r'(?is)<script.*?</script>', ' ', t)
-    t = re.sub(r'(?is)<style.*?</style>', ' ', t)
-    t = re.sub(r'<[^>]+>', ' ', t)
-    t = re.sub(r'<[^>]*$', ' ', t)
-    t = re.sub(r'\s+', ' ', t).strip()
+    from title_utils import strip_title_html
+    t = strip_title_html(text)
     if re.search(r'(?i)font-family:|font-size:|\d+px;', t):
         t = re.sub(
             r'(?i)(?:[\d.]+px\s*;\s*)?(?:font-family|font-size|'
@@ -3702,6 +3718,7 @@ def _normalize_parsed(data, children, one_brain=False):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
     coming_up) so the existing renderer can render it unchanged."""
+    from title_utils import strip_title_html
     from digest_controls_config import enabled as _digest_controls_v2
     controls_v2 = _digest_controls_v2()
     events = []
@@ -3712,7 +3729,7 @@ def _normalize_parsed(data, children, one_brain=False):
         if not title:
             continue
         row = {
-            'title': (title if one_brain
+            'title': (strip_title_html(title) if one_brain
                       else _shorten_oneshot_line(title)),
             'date': _day_and_clock(e.get('date'), e.get('time')),
             'time': (str(e.get('time') or '')).strip(),
@@ -7562,8 +7579,10 @@ def creator_pitch_findings(parsed, children=None):
     is not kid-shaped, so the exemption still wins.
 
     A registered kid in the row's own words, a school-shaped row, or
-    kid vocabulary exempts, and so does a kid pill the writer put on a
-    row it wrote this morning. Off = no findings.
+    kid vocabulary exempts. The kid pill alone never does: the writer
+    re-emits Remember-block rows with no store marker, so trusting a
+    pill on a "writer" row is a hole the size of that block. Off = no
+    findings.
     """
     if not creator_pitch_floor_enabled():
         return []
@@ -10310,9 +10329,11 @@ def _gate_source_links(parsed, emails=None):
         unchecked = {
             'events': [row for row in (parsed or {}).get('events') or []
                        if not (row.get('_source_binding_ref')
+                               or row.get('_stored_original_unavailable')
                                or row.get('_stored_memory_identity'))],
             'action_items': [row for row in (parsed or {}).get('action_items') or []
                              if not (row.get('_source_binding_ref')
+                                     or row.get('_stored_original_unavailable')
                                      or row.get('_stored_memory_identity'))],
         }
         enforce_link_support(unchecked, emails, act=content_gate_enabled())
@@ -10971,6 +10992,7 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
             continue
         if (_is_synthetic_school_calendar_row(item)
                 or item.get('_source_binding_ref')
+                or item.get('_stored_original_unavailable')
                 or item.get('_stored_memory_identity')):
             continue
         if proof:
@@ -13565,9 +13587,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         db.get_week_ahead_events(user_id, as_of=today_iso) or [])
                 except Exception:
                     open_events = []
-                parsed, _ = ensure_one_brain_letter_has_row(
-                    db, user_id, user_email, parsed, [], children, today_iso,
-                    client, model, user=user, emails_injected=False,
+                parsed, emails = ensure_one_brain_letter_has_row(
+                    db, user_id, user_email, parsed, emails or [], children, today_iso,
+                    client, model, user=user, emails_injected=emails is not None,
                     rescue_emails=school_retry_may1_emails,
                     open_actions=open_actions, open_events=open_events,
                     school_ctx=school_ctx,
@@ -15211,7 +15233,8 @@ def select_lookback_emails(emails, as_of=None,
     return recent + older
 
 
-def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
+def _union_parsed(chunks, one_brain=False, children=None, today_iso=None,
+                  finalize=True):
     """Greedy union by kind + fuzzy title + date. First chunk wins."""
     events, actions = [], []
     summaries = []
@@ -15287,8 +15310,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             combined['_ignored_source_ids'] = ignored_source_ids
         if handled_coverage is not None:
             combined['_already_handled_coverage'] = handled_coverage
-        return finalize_one_brain_letter(
-            combined, children or [], today_iso=today_iso)
+        return (finalize_one_brain_letter(
+            combined, children or [], today_iso=today_iso) if finalize else combined)
 
     classroom_openings = []
     for parsed in chunks or []:
@@ -15851,7 +15874,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                     user_id, remember_block=None,
                     caller='oneshot_digest.may1', one_brain=None,
                     chunk_size=None, require_all=False,
-                    checkpoint_context=None):
+                    checkpoint_context=None, defer_finalization=False):
     """Chunk-and-union a long gather so the first letter can see May 1
     mail without blowing the one-call cap."""
     if not emails:
@@ -15876,7 +15899,8 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, emails, today_iso, model, remember_block, one_brain,
         extra={'caller': caller, 'kind': 'gathered', 'chunk_size': n,
-               'require_all': bool(require_all)})
+               'require_all': bool(require_all),
+               **({'defer_finalization': True} if defer_finalization else {})})
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
@@ -15942,7 +15966,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         chunks,
         one_brain=one_brain,
         children=children,
-        today_iso=today_iso)
+        today_iso=today_iso, finalize=not defer_finalization)
     if checkpoint_context is not None:
         checkpoint_context.save(
             'writer-gathered', checkpoint_inputs, {'parsed': parsed})
@@ -16151,9 +16175,13 @@ def ensure_one_brain_letter_has_row(
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx,
             db=db, user_id=user_id, user_email=user_email)
-        parsed = fill_empty_letter_from_store(
-            parsed, open_actions, open_events, children=children,
-            today_iso=today_iso)
+        from stored_letter_recovery import review_stored_candidates
+        parsed, emails = review_stored_candidates(
+            db, user_id, parsed, emails, open_actions, open_events,
+            children, today_iso, client, model, user=user,
+            injected=emails_injected, checkpoint_context=checkpoint_context)
+        if parsed.get('error'):
+            return parsed, emails
         parsed = hold_if_still_empty(parsed, user_email=user_email)
     return parsed, emails
 

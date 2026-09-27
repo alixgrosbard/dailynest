@@ -5001,12 +5001,8 @@ class DigestSender:
         if not ((parsed_data or {}).get('_one_brain_two_layer')
                 or self._is_oneshot_render()):
             return {'html': '', 'text': ''}
-        try:
-            from day_highlights import pilot_enabled_for
-            if pilot_enabled_for(self._one_brain_account_email()):
-                return {'html': '', 'text': ''}
-        except Exception:
-            pass
+        # The class paragraph shows alongside the day-highlights opening
+        # (founder 2026-09-26: Jack's 2S newsletter was hidden by it).
         frozen = getattr(self, '_classroom_opening_frozen', None)
         if frozen is not None:
             return frozen
@@ -7502,6 +7498,7 @@ class DigestSender:
 
     def _generate_text_one_brain(self, parsed_data: Dict) -> str:
         """Plain-text twin of the complete chronological HTML letter."""
+        from title_utils import strip_title_html
         parsed_data = self._one_brain_render_projection(parsed_data)
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         heading = ('YOUR WEEK AHEAD.'
@@ -7530,8 +7527,8 @@ class DigestSender:
             lines.append(label)
             for kind, item in rows:
                 _item_n += 1
-                title = str(item.get(
-                    'title' if kind == 'event' else 'task') or '').strip()
+                title = strip_title_html(item.get(
+                    'title' if kind == 'event' else 'task'))
                 lines.append(title)
                 meta = [str(item.get('date' if kind == 'event'
                                      else 'deadline') or '').strip(),
@@ -12183,6 +12180,8 @@ class DigestSender:
     def _v2_source_url(self, gmail_id: str, source_subject: str = '',
                        item: dict = None) -> str:
         """Open an exact source; saved items follow their current provenance."""
+        if isinstance(item, dict) and item.get('_stored_original_unavailable'):
+            return ''
         from source_email_links import (
             authorized_mailbox, native_gmail_id, owned_source_row, rendered_item_identity,
             signed_item_email_url, signed_item_upload_url,
@@ -26166,7 +26165,8 @@ class DigestSender:
         upgrades_enabled = self._briefing_upgrades_enabled()
         schedule_changes_enabled = self._briefing_schedule_changes_enabled()
         schedule_display = upgrades_enabled or schedule_changes_enabled
-        title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
+        from title_utils import strip_title_html
+        title = strip_title_html(item.get('title' if kind == 'event' else 'task'))
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
         time_value = str(item.get('time') or '').strip()
         display_date, display_time = date_value, time_value

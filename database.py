@@ -21842,6 +21842,15 @@ class Database:
             cursor.execute(
                 "UPDATE held_digests SET digest_history_id = ? WHERE id = ?",
                 (history_id, hold_id))
+            if user_id:
+                # A parked letter carries the same classroom markers as a
+                # live send; without this the paragraph replayed next day.
+                from classroom_opening import receipt_keys
+                cursor.executemany(
+                    """INSERT OR IGNORE INTO classroom_opening_receipts
+                       (user_id, source_key) VALUES (?, ?)""",
+                    [(user_id, key) for key in receipt_keys(content)],
+                )
             return history_id
 
     def requeue_stale_held_digest_releases(self, minutes: int = 40) -> int:

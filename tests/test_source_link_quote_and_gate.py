@@ -256,10 +256,19 @@ def test_actual_oneshot_legacy_and_one_brain_inputs_exclude_generated_mail(
             _oneshot_db(), 'u1', client=client,
             emails=[generated, external], persist=False, check=False,
             as_of='2026-08-18')
-    assert result.get('error') is None
-    prompt = str(client.messages.create.call_args)
-    assert 'Generated briefing body.' not in prompt
-    assert 'School notice for Casey.' in prompt
+    # This writer keeps nothing, so on the one-brain path the saved rows go
+    # back through the same writer (#401), it keeps nothing again, and the
+    # letter is held for a retry instead of padded from the store. That is
+    # the designed outcome; what this test pins is that generated mail
+    # never reaches ANY writer call.
+    if one_brain:
+        assert result.get('error') is None or result.get('_empty_hold')
+    else:
+        assert result.get('error') is None
+    prompts = [str(call) for call in client.messages.create.call_args_list]
+    assert prompts
+    assert all('Generated briefing body.' not in p for p in prompts)
+    assert 'School notice for Casey.' in prompts[0]
 
 
 def test_actual_oneshot_live_loader_excludes_generated_mail():

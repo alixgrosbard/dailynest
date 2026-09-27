@@ -102,13 +102,26 @@ def test_an_empty_graded_first_letter_still_uses_the_store(monkeypatch):
         'title': 'Soccer practice', 'start_time': '2026-09-08 16:00',
         'child_name': 'Maya', 'location': 'Field 2',
     }])
+    import json
+    from types import SimpleNamespace
+    prompts = []
+    def respond(_client, **kwargs):
+        prompts.append(kwargs['messages'][0]['content'])
+        return SimpleNamespace(content=[SimpleNamespace(type='text', text=json.dumps({
+            'events': [{'title': 'Soccer practice', 'date': '2026-09-08',
+                        'time': '16:00', 'child': 'Maya'}],
+            'action_items': []}))], usage=None)
+    monkeypatch.setattr(od, '_messages_create', respond)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
 
     out = od.run_oneshot_digest(
         db, 'u1', parsed=_empty(), persist=False, as_of=TODAY,
         school_retry_may1_emails=[])
 
     assert [row['title'] for row in out['events']] == ['Soccer practice']
-    assert out['_empty_fill'] == {'actions': 0, 'events': 1}
+    assert out['_stored_recovery'] == 'reviewed'
+    assert 'Soccer practice' in prompts[0]
+    assert '_empty_fill' not in out
     assert 'error' not in out
 
 

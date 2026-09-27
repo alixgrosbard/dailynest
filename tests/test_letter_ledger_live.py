@@ -1190,6 +1190,10 @@ def test_horizon_empty_normal_build_closes_as_skipped(monkeypatch):
     monkeypatch.setattr('first_letter_freeze.arm_sender_for_job',
                         lambda *_a, **_k: False)
     monkeypatch.setattr('oneshot_format.stamp_live_format', lambda _s: None)
+    # The served slot is today's 7am; pin it so the assertion below does not
+    # depend on the day the suite runs (it was hard-coded to Sept 18).
+    monkeypatch.setattr(main, '_served_slot_iso',
+                        lambda _user: '2026-09-18T11:00:00+00:00')
 
     out = main._run_oneshot_live_digest(
         db, user, 'u1', FOUNDER, 'job-future', [FOUNDER],

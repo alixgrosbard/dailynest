@@ -210,6 +210,12 @@ def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
             same_context = (source and candidate.get('source_email_id') == source
                             and any(identity[1:] == form[1:]
                                     for form in wanted_forms))
+            source_free_identity = (
+                trusted_id and candidate[id_col] == trusted_id
+                and not source and not candidate.get('source_email_id')
+                and any(identity[1:] == form[1:] for form in wanted_forms))
+            if source_free_identity:
+                trusted_matches.append(candidate)
             if same_context:
                 if trusted_id and candidate[id_col] == trusted_id:
                     trusted_matches.append(candidate)
