@@ -11770,17 +11770,64 @@ def _one_brain_same_fact_key(row, kind):
             _norm_twin_field(row.get('time')), _one_brain_calendar_scope(row))
 
 
+# Tiny glue words only. "week", "day" and "today" stay, so a detail that
+# is only those words is not thrown away as filler.
+_DESCRIPTION_FILLER = frozenset({
+    'a', 'an', 'the', 'and', 'or', 'to', 'of', 'for', 'in', 'on', 'at',
+    'by', 'with', 'from',
+})
+
+
+def _description_detail_words(text):
+    """Meaningful words in a detail line, punctuation and glue aside."""
+    import row_hygiene as _rh
+    return {word for word in _rh._WORD_RE.findall(str(text or '').casefold())
+            if word not in _DESCRIPTION_FILLER}
+
+
+def _combine_distinct_descriptions(old, new):
+    """Keep both detail lines when they say different things.
+
+    A line whose words are already in the other is not added again.
+    The longer line wins when one only restates the other.
+    """
+    old = str(old or '').strip()
+    new = str(new or '').strip()
+    if not new:
+        return old
+    if not old:
+        return new
+    old_key = ' '.join(old.casefold().split())
+    new_key = ' '.join(new.casefold().split())
+    if new_key in old_key:
+        return old
+    if old_key in new_key:
+        return new
+    old_words = _description_detail_words(old)
+    new_words = _description_detail_words(new)
+    if old_words and new_words:
+        if new_words <= old_words and not old_words <= new_words:
+            return old
+        if old_words <= new_words and not new_words <= old_words:
+            return new
+        if old_words == new_words:
+            return old if len(old) >= len(new) else new
+    return old + '\n' + new
+
+
 def _merge_one_brain_provable_twins(existing, duplicate):
-    """Keep the fullest deterministic representation of one source fact."""
+    """Keep the fullest deterministic representation of one source fact.
+
+    Two descriptions that are not the same words both stay on the
+    survivor. A shorter line that only repeats the longer one does not.
+    """
     existing_kind = str(existing.get('source_kind') or '').casefold()
     duplicate_kind = str(duplicate.get('source_kind') or '').casefold()
     for key, value in duplicate.items():
         if not existing.get(key) and value not in (None, ''):
             existing[key] = value
-    old_description = str(existing.get('description') or '').strip()
-    new_description = str(duplicate.get('description') or '').strip()
-    if len(new_description) > len(old_description):
-        existing['description'] = duplicate.get('description')
+    existing['description'] = _combine_distinct_descriptions(
+        existing.get('description'), duplicate.get('description'))
     if duplicate.get('_editorial_layer') == 'must_know':
         existing['_editorial_layer'] = 'must_know'
     if existing_kind == 'memory' and duplicate_kind == 'email':
@@ -11835,8 +11882,8 @@ def _preserve_one_brain_highlight_snapshot(survivor, duplicate, kind):
 
 
 def _one_brain_merge_twin(survivor, twin):
-    """Fold ``twin`` into ``survivor``: the fuller description, the higher
-    layer, any field the survivor left empty — and the named kid, because
+    """Fold ``twin`` into ``survivor``: both detail lines when they differ,
+    the higher layer, any field the survivor left empty, and the named kid, because
     the more specific title is often the one the writer left unlabelled
     (Kristin: "Marching Band Football Game at North Paulding High School"
     tagged Charlie next to "Harrison Bands: away game at North Paulding"
@@ -11875,14 +11922,6 @@ def _one_brain_merge_twin(survivor, twin):
         or len(old_ends | new_ends) > 1
         or len(old_end_dates | new_end_dates) > 1
         or old_unknown or new_unknown)
-    old_description = str(survivor.get('description') or '').strip()
-    new_description = str(twin.get('description') or '').strip()
-    old_prefix = _rh.org_prefix(survivor.get('title') or survivor.get('task') or '')
-    new_prefix = _rh.org_prefix(twin.get('title') or twin.get('task') or '')
-    old_school, _ = _rh._school_prefix(old_prefix)
-    new_school, _ = _rh._school_prefix(new_prefix)
-    school_alias_twin = bool(old_school and old_school == new_school
-                             and old_prefix != new_prefix)
     incoming = twin
     if conflicting_hours:
         # Filling a missing end field can still contradict the survivor's
@@ -11893,17 +11932,6 @@ def _one_brain_merge_twin(survivor, twin):
     if (not conflicting_hours and old_start and old_start == new_start
             and new_range and not old_range):
         survivor['time'] = twin['time']
-    if school_alias_twin and old_description and new_description:
-        # A newly recognized school alias must not discard a shorter
-        # childcare or dismissal detail. Keep original words, once each.
-        old_key = ' '.join(old_description.casefold().split())
-        new_key = ' '.join(new_description.casefold().split())
-        if new_key in old_key:
-            survivor['description'] = old_description
-        elif old_key in new_key:
-            survivor['description'] = new_description
-        else:
-            survivor['description'] = old_description + '\n' + new_description
     if (_one_brain_twin_audience(survivor.get('child')) == 'family'
             and _one_brain_twin_audience(twin.get('child')) != 'family'):
         survivor['child'] = twin.get('child')

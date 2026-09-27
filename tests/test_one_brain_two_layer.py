@@ -668,8 +668,8 @@ def test_a_named_kid_never_folds_into_a_generic_row():
 def test_one_brain_does_not_merge_placeholder_source_ids():
     """EMAIL 1 is a writer placeholder, never proof of one source message.
     The rows still fold, because the same words on the same day for the
-    same kid are one fact (founder 2026-09-02); the fold keeps the fuller
-    description."""
+    same kid are one fact (founder 2026-09-02). Details that are not the
+    same words both stay."""
     first = {
         'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
         'time': '', 'child': 'Jack', 'location': '',
@@ -684,7 +684,9 @@ def test_one_brain_does_not_merge_placeholder_source_ids():
     }, CHILDREN, '2026-08-29')
 
     assert len(out['action_items']) == 1
-    assert out['action_items'][0]['description'] == second['description']
+    description = out['action_items'][0]['description']
+    assert 'Return the forms.' in description
+    assert 'Sign both forms and include the medical page.' in description
 
 
 def _patch_augmenters(monkeypatch, calls, delay=0.0):

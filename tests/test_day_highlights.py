@@ -723,8 +723,8 @@ def test_exact_action_fold_keeps_original_source_for_opening():
         {'events': [], 'action_items': [other, tagged]},
         [{'name': 'Alex'}], '2026-09-25')
     assert len(out['action_items']) == 1
-    assert out['action_items'][0]['description'] == (
-        'A longer unvalidated detail.')
+    assert 'A longer unvalidated detail.' in out['action_items'][0]['description']
+    assert 'old' in out['action_items'][0]['description']
     selected = dh.collect_highlights(
         out, lambda _row: True, '2026-09-25')
     assert selected[0][1]['description'] == 'old'

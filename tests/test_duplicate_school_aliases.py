@@ -159,10 +159,58 @@ def test_merge_does_not_overwrite_conflicting_known_hours(
     assert survivor['end_time'] == survivor_end
 
 
-def test_ordinary_twin_description_behavior_is_unchanged():
+def test_ordinary_twin_keeps_both_details_when_they_differ():
     import oneshot_digest as od
 
     survivor = event('Family open house', description='Short original detail.')
-    twin = event('Family open house', description='The existing longer description wins.')
+    twin = event('Family open house',
+                 description='The existing longer description wins.')
     od._one_brain_merge_twin(survivor, twin)
-    assert survivor['description'] == twin['description']
+    assert 'Short original detail.' in survivor['description']
+    assert 'The existing longer description wins.' in survivor['description']
+
+
+def test_packer_begin_and_start_fold_and_keep_both_details():
+    """Same email, begin/start wording: one row, both detail lines."""
+    import oneshot_digest as od
+
+    begin = event(
+        'Packer+: Enrichment Courses begin',
+        description='The program begins this week.',
+        source_email_id='packer-mail', gmail_id='packer-mail', time='')
+    start = event(
+        'Packer+: Enrichment Courses start',
+        description='The first session starts Monday.',
+        source_email_id='packer-mail', gmail_id='packer-mail', time='')
+    parsed = {'events': [begin, start], 'action_items': []}
+    od._one_brain_fold_paraphrase_twins(parsed, [{'name': 'Alex'}])
+    assert len(parsed['events']) == 1
+    description = parsed['events'][0]['description']
+    assert 'The program begins this week.' in description
+    assert 'The first session starts Monday.' in description
+    assert description.count('The program begins this week.') == 1
+    assert description.count('The first session starts Monday.') == 1
+    from digest_sender import DigestSender
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=None, user_id='u1')
+    html = sender._v2_one_brain_row(parsed['events'][0], 'event')
+    assert 'The program begins this week.' in html
+    assert 'The first session starts Monday.' in html
+
+
+def test_dance_workshop_opening_and_first_day_different_places_stay_two():
+    """Same email, different places: still two rows. Do not fold them."""
+    import oneshot_digest as od
+
+    opening = event(
+        'Dance Workshop: opening day', date='2026-09-15', time='',
+        location='Dance Workshop', description='Welcome families back.',
+        source_email_id='dance-mail', gmail_id='dance-mail')
+    first = event(
+        'Dance Workshop: first day', date='2026-09-15', time='',
+        location='30 East 60th Street',
+        description='Drop-off is at 30 East 60th Street.',
+        source_email_id='dance-mail', gmail_id='dance-mail')
+    parsed = {'events': [opening, first], 'action_items': []}
+    od.finalize_one_brain_letter(parsed, [{'name': 'Alex'}], '2026-09-14')
+    assert len(parsed['events']) == 2
