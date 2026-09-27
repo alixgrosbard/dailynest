@@ -350,13 +350,13 @@ def test_actual_relay_loop_preserves_selected_six_hundred_second_timeout(monkeyp
 
 def test_provider_limits_allow_bounded_production_profile_and_reject_overages():
     limits = GrokProviderLimits(
-        request_timeout_seconds=600, overall_deadline_seconds=1800)
+        request_timeout_seconds=600, overall_deadline_seconds=3600)
     assert limits.request_timeout_seconds == 600
-    assert limits.overall_deadline_seconds == 1800
+    assert limits.overall_deadline_seconds == 3600
     with pytest.raises(ValueError, match="request timeout"):
         GrokProviderLimits(request_timeout_seconds=600.1)
     with pytest.raises(ValueError, match="overall deadline"):
-        GrokProviderLimits(overall_deadline_seconds=1800.1)
+        GrokProviderLimits(overall_deadline_seconds=3600.1)
     with pytest.raises(RelayHTTPError, match="bounded ceiling"):
         real_provider._relay_timeout(600.1)
 

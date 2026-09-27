@@ -2739,7 +2739,10 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    with a matching quote; do not paraphrase conditions and expect the receipt
    checker to prove them. A promise or pending form is not
    completion; retain it as unresolved unless the source explicitly confirms
-   completion.\n''' if memory_snapshot is not None else ''
+   completion. A standing weekday pickup or drop-off instruction is context,
+   not proof of a pickup or drop-off on a particular date. Never turn it into
+   a dated event when another source says school is closed that day. Keep the
+   standing instruction in memory and the closure on the calendar.\n''' if memory_snapshot is not None else ''
 
     head = (
         "You are a sharp family chief-of-staff reviewing this parent's inbox. "
@@ -17983,6 +17986,50 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     return parsed
 
 
+def _reject_standing_pickup_on_closed_day(parsed):
+    """Do not send a dated school pickup inferred from a weekday policy.
+
+    This only applies when a separately sourced closure is in the same
+    letter and both messages came from the same domain. A weekday by itself
+    cannot prove that school is open on a particular occurrence.
+    """
+    import re
+
+    def _domain(row):
+        sender = str(row.get('source_sender') or '')
+        match = re.search(r'@([a-z0-9.-]+)', sender, re.I)
+        return match.group(1).lower() if match else ''
+
+    events = [row for row in (parsed or {}).get('events') or []
+              if isinstance(row, dict)]
+    closures = set()
+    for row in events:
+        words = ' '.join(str(row.get(key) or '') for key in
+                         ('title', 'description')).lower()
+        if re.search(r'\b(no school|school closed|school closure|closed for)\b',
+                     words):
+            day = str(row.get('date') or '')[:10]
+            domain = _domain(row)
+            if day and domain:
+                closures.add((day, domain))
+    for row in events:
+        day = str(row.get('date') or '')[:10]
+        if not day or (day, _domain(row)) not in closures:
+            continue
+        words = ' '.join(str(row.get(key) or '') for key in
+                         ('title', 'description')).lower()
+        if not re.search(r'\b(pick[ -]?up|drop[ -]?off)\b', words):
+            continue
+        date_quote = (row.get('source_evidence') or {}).get('date')
+        if isinstance(date_quote, dict):
+            date_quote = date_quote.get('quote')
+        date_quote = str(date_quote or '')
+        if (re.search(r'\b(mon|tue|wed|thu|fri|sat|sun)\w*\b',
+                      date_quote, re.I)
+                and not re.search(r'\d', date_quote)):
+            raise ValueError('standing pickup conflicts with school closure')
+
+
 def _brief_gathered(user, children, emails, today_iso, client, model,
                     user_id, remember_block=None,
                     caller='oneshot_digest.may1', one_brain=None,
@@ -18128,6 +18175,38 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         except (TypeError, ValueError):
             source_count = n
         source_chunk = emails[source_start:source_start + max(0, source_count)]
+        if one_brain and source_start and source_chunk:
+            # Root SOURCE refs include the source's position. A later chunk
+            # numbered its first email zero in the prompt, while the final
+            # proof check numbers that same email in the full window. Rebase
+            # only refs derived from these exact server-selected sources.
+            from oneshot_source_binding import build_registry
+            scope = ((user or {}).get('email') or
+                     (user or {}).get('id') or user_id or '')
+            local = build_registry(source_chunk, scope,
+                                   mailbox_user_id=user_id)
+            shifted = build_registry(
+                [None] * source_start + source_chunk, scope,
+                mailbox_user_id=user_id)
+            ref_map = {
+                old.source_ref: new.source_ref
+                for old, new in zip(local.entries, shifted.entries)
+                if old.source_ref != new.source_ref}
+
+            def rebase_refs(value):
+                if isinstance(value, dict):
+                    for field, part in value.items():
+                        value[field] = rebase_refs(part)
+                elif isinstance(value, list):
+                    for part_index, part in enumerate(value):
+                        value[part_index] = rebase_refs(part)
+                elif isinstance(value, tuple):
+                    return tuple(rebase_refs(part) for part in value)
+                elif isinstance(value, str):
+                    return ref_map.get(value, value)
+                return value
+
+            rebase_refs(chunk)
         ignored_ids = list(chunk.get('_ignored_email_ids') or [])
         global_ignored_nums = []
         for value in chunk.get('_ignored_email_nums') or []:
@@ -18188,6 +18267,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         # Validate only after the union and all partial-input markers exist.
         # The coordinator calls _brief_gathered directly, so this is the
         # fail-closed boundary before a checkpoint can be frozen.
+        _reject_standing_pickup_on_closed_day(parsed)
         parsed = _validate_memory_accounting(
             parsed, memory_snapshot, emails)
     if checkpoint_context is not None:

@@ -38,7 +38,7 @@ XAI_ENDPOINT = "https://api.x.ai/v1/messages"
 DEFAULT_MODEL = "grok-4.6"
 MAX_RELAY_OUTPUT_TOKENS = 16000
 MAX_RELAY_REQUEST_TIMEOUT_SECONDS = 600.0
-MAX_OVERALL_DEADLINE_SECONDS = 1800.0
+MAX_OVERALL_DEADLINE_SECONDS = 3600.0
 MAX_PIPE_BYTES = 8 * 1024 * 1024
 _ALLOWED_PROVIDER_KEYS = frozenset({
     "model", "max_tokens", "messages", "system", "thinking", "metadata",

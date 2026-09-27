@@ -48,6 +48,35 @@ def test_memory_prompt_requires_complete_source_obligation_accounting():
     assert "completed confirmations" in prompt
     assert "useful background" in prompt
     assert "concise source-bound event, action, or context proposal" in prompt
+    assert "standing weekday pickup or drop-off instruction is context" in prompt
+    assert "school is closed that day" in prompt
+
+
+def test_standing_weekday_pickup_cannot_override_same_school_closure():
+    import pytest
+    from oneshot_digest import _reject_standing_pickup_on_closed_day
+
+    pickup = {
+        "title": "School pickup", "date": "2026-09-21 15:10",
+        "source_sender": "Teacher <teacher@example.edu>",
+        "source_evidence": {"date": "Mondays"},
+    }
+    closure = {
+        "title": "School closed", "date": "2026-09-21",
+        "source_sender": "Office <office@example.edu>",
+    }
+    with pytest.raises(ValueError, match="standing pickup conflicts"):
+        _reject_standing_pickup_on_closed_day(
+            {"events": [pickup, closure]})
+
+    # A different school or a date explicitly supported by the source
+    # cannot be rejected by this narrow weekday-only guard.
+    _reject_standing_pickup_on_closed_day({
+        "events": [pickup, {**closure,
+                            "source_sender": "office@other.edu"}]})
+    _reject_standing_pickup_on_closed_day({
+        "events": [{**pickup, "source_evidence":
+                    {"date": "September 21, 2026"}}, closure]})
 
 
 def test_new_context_keeps_only_fields_with_strict_source_evidence():
@@ -310,6 +339,64 @@ def test_post_persist_state_receipts_round_trip_event_and_action(temp_db):
     unproved = oneshot_digest.persist_one_brain_letter(
         temp_db, user_id, copied, "https://dailynest.io")
     assert unproved["action_items"][0]["source_sender"] == ""
+
+
+def test_dense_memory_chunks_keep_full_window_source_refs(monkeypatch):
+    from current_engine_memory_replay import (
+        _ProviderDouble, _source_coverage, _trusted_source_receipts)
+    from oneshot_digest import _brief_gathered
+    from oneshot_source_binding import build_registry
+
+    monkeypatch.setenv("BRIEF_CHUNK_WORKERS", "1")
+    user = {"email": "synthetic-proof@example.com",
+            "timezone": "America/New_York"}
+    phrases = (
+        "Bring the form tomorrow.", "Pay the class deposit.",
+        "Sign the permission slip.", "Buy new running shoes.",
+        "Email the volunteer coordinator.")
+    sources = [{
+        "gmail_id": f"mail-{index}", "source_mailbox_user_id": "test-mailbox",
+        "subject": f"Notice {index}", "sender": "synthetic@example.com",
+        "source_timestamp": "2026-09-16 09:00:00",
+        "body": phrase + " Other school details." * 300,
+    } for index, phrase in enumerate(phrases)]
+
+    def payload(attempt, _call):
+        chunk = sources[(attempt - 1) * 2:attempt * 2]
+        registry = build_registry(chunk, user["email"],
+                                  mailbox_user_id="test-user")
+        groups = []
+        for entry in registry.entries:
+            index = int(entry.root_gmail_id.rsplit("-", 1)[1])
+            groups.append({
+                "source_ref": entry.source_ref, "events": [],
+                "action_items": [{
+                    "task": phrases[index], "description": phrases[index],
+                    "deadline": None, "child": "Sam", "urgency": "medium",
+                    "source_evidence": {"identity": phrases[index],
+                                        "date": "", "time": ""},
+                }],
+            })
+        return {
+            "summary": "Synthetic", "events": [], "action_items": [],
+            "source_groups": groups, "schedule_changes": [],
+            "items_to_bring": [], "coming_up": [], "ignored_email_nums": [],
+            "memory_decisions": {"reviewed_refs": [], "mutations": []},
+            "new_context_proposals": [],
+        }
+
+    client = _ProviderDouble(payload)
+    snapshot = {"facts": []}
+    parsed = _brief_gathered(
+        user, [{"name": "Sam"}], sources, "2026-09-16", client,
+        "grok-4.6", "test-user", remember_block="",
+        caller="synthetic-source-rebase", one_brain=True,
+        require_all=True, memory_snapshot=snapshot)
+    receipts = _trusted_source_receipts(
+        parsed, sources, memory_snapshot=snapshot)
+    assert len(client.calls) == 3
+    assert len(parsed["action_items"]) == len(receipts) == 5
+    assert _source_coverage(parsed, sources, receipts)["status"] == "complete"
 
 
 def test_receipt_registration_stays_off_for_ordinary_calls(temp_db):
