@@ -31,6 +31,9 @@ _REQUEST_FIELDS = frozenset({
     "section", "memory_ref", "revision", "response_ref", "response_scope",
     "title", "child", "fields",
 })
+_SOURCE_DAY_WORDS = re.compile(
+    r"\b(?:today|tomorrow|yesterday|tonight|this morning|this afternoon|"
+    r"this evening)\b", re.IGNORECASE)
 
 
 def _identity(value: Any) -> str | None:
@@ -139,6 +142,22 @@ def _words(request: dict) -> tuple[dict, str | None]:
             bool(set(output.get("fields", {})) & _CONTENT_FIELDS)):
         return {}, "display_words_required"
     return output, None
+
+
+def _stale_source_day_words(words: dict, fact: dict, display_day: Any) -> bool:
+    if not isinstance(display_day, str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}", display_day):
+        return False
+    source = fact.get("source")
+    if not isinstance(source, dict):
+        return False
+    source_day = str(source.get("source_timestamp") or "")[:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", source_day) or source_day == display_day:
+        return False
+    fields = words.get("fields") or {}
+    text = " ".join([str(words.get("title") or ""), *[
+        value for value in fields.values() if isinstance(value, str)]])
+    return bool(_SOURCE_DAY_WORDS.search(text))
 
 
 def memory_context_binding_digest(marker: dict, rows: list[dict]) -> str:
@@ -301,6 +320,7 @@ def bind_memory_context_display(
     transport_errors: Any = None,
     transport_conflicts: Any = None,
     snapshot_digest: Any = None,
+    display_day: Any = None,
 ) -> dict:
     """Return only explicitly requested, currently valid context display rows."""
     del untrusted_rows  # deliberately never accepted as an input authority
@@ -431,6 +451,9 @@ def bind_memory_context_display(
             continue
         if _revision(fact.get("revision")) != expected_revision:
             errors.append(_error("stale_revision", index, request))
+            continue
+        if _stale_source_day_words(safe_words, fact, display_day):
+            errors.append(_error("stale_source_day_wording", index, request))
             continue
         identity_key = (owner_id, context_id)
         if identity_key in ambiguous_identity:

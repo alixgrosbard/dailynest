@@ -1824,7 +1824,14 @@ def _typed_memory_block(snapshot):
         'must happen before the event, explain that relationship in words '
         'without inventing a calendar deadline. Replace source-day words '
         'such as today or tomorrow with the date they meant, so a carried '
-        'note does not become false on a later day.')
+        'note does not become false on a later day. For each carried event or '
+        'action, carry its full verified time, location, child, description, '
+        'conditions, and confirmation status; keep its end time or deadline '
+        'when one was stored. Do not reduce it to a vague title and date. '
+        'In context_display_requests, never repeat source-day words such as '
+        'today or tomorrow when the source date differs from this briefing '
+        'day. Use a proven absolute date, or omit that display request when '
+        'it cannot be rephrased safely.')
     schema = ('\nMEMORY DECISIONS JSON: {"reviewed_refs": ["exact memory_ref"], '
               '"mutations": [{"memory_ref": "exact memory_ref", '
               '"revision": int, "action": "keep|update", '
@@ -2763,8 +2770,12 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    completion; retain it as unresolved unless the source explicitly confirms
    completion. A standing weekday pickup or drop-off instruction is context,
    not proof of a pickup or drop-off on a particular date. Never turn it into
-   a dated event when another source says school is closed that day. Keep the
-   standing instruction in memory and the closure on the calendar.\n''' if memory_snapshot is not None else ''
+   a dated event when another source says school is closed that day. Check each
+   current EMAIL for every distinct event dated today before finalizing JSON.
+   Keep each such event as its own source-backed event row, even when its email
+   also yields an action or context; a context proposal does not replace a
+   same-day event row. Keep the standing instruction in memory and the closure
+   on the calendar.\n''' if memory_snapshot is not None else ''
 
     head = (
         "You are a sharp family chief-of-staff reviewing this parent's inbox. "

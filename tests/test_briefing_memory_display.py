@@ -146,6 +146,22 @@ def test_existing_request_binds_exact_frozen_identity_and_writer_words():
     }]
 
 
+def test_old_source_day_word_is_not_displayed_as_current_instruction():
+    fact = _fact()
+    request = _request(fields={"description": "Aunt Maya picks up Jack today."})
+
+    fresh = bind_memory_context_display(
+        [request], _snap(fact), _app(), _memory(), _snap(fact), "owner-a",
+        display_day="2026-09-15")
+    stale = bind_memory_context_display(
+        [request], _snap(fact), _app(), _memory(), _snap(fact), "owner-a",
+        display_day="2026-09-17")
+
+    assert len(fresh["rows"]) == 1
+    assert stale["rows"] == []
+    assert stale["errors"][0]["reason"] == "stale_source_day_wording"
+
+
 @pytest.mark.parametrize("change", [
     lambda rows, marker: rows[0].update({"title": "Changed wording"}),
     lambda rows, marker: rows[0]["source"].update({"source_id": "other-source"}),

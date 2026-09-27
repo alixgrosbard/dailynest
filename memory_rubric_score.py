@@ -47,6 +47,8 @@ import json
 import re
 from pathlib import Path
 
+from briefing_memory_display import memory_context_binding_digest
+
 STAGES = ("writer_input", "writer", "render")
 GATE_GRADE = "B+"
 _GRADE_ORDER = ["F", "D-", "D", "D+", "C-", "C", "C+", "B-", "B", "B+",
@@ -110,12 +112,52 @@ def _load_json(path):
         return None
 
 
-def _writer_rows(parsed):
+def _bound_context_rows(parsed, memory):
+    """Only grade context rows that match the server's saved binding."""
+    if not isinstance(parsed, dict) or not isinstance(memory, dict):
+        return []
+    rows = parsed.get("_memory_context_rows")
+    marker = parsed.get("_memory_context_binding")
+    display = memory.get("display")
+    if (not isinstance(rows, list) or not isinstance(marker, dict)
+            or not isinstance(display, dict) or rows != display.get("rows")
+            or marker != display.get("binding")):
+        return []
+    try:
+        if marker.get("binding_digest") != memory_context_binding_digest(
+                marker, rows):
+            return []
+    except (KeyError, TypeError, ValueError):
+        return []
+    bound = []
+    for identity in marker.get("rows") or []:
+        if not isinstance(identity, dict):
+            continue
+        index = identity.get("row_index")
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(rows):
+            continue
+        row = rows[index]
+        if not isinstance(row, dict) or any((
+                row.get("section") != identity.get("section"),
+                row.get("item_id") != identity.get("item_id"),
+                row.get("memory_ref") != identity.get("memory_ref"),
+                row.get("revision") != identity.get("expected_revision"))):
+            continue
+        bound.append({**row, "_rubric_bound_context": True})
+    return bound
+
+
+def _writer_rows(parsed, memory=None):
     rows = []
     if isinstance(parsed, dict):
-        for value in parsed.values():
+        for key, value in parsed.items():
+            # Private transports and accounting are not letter rows. The
+            # server-bound display rows are added separately below.
+            if key.startswith("_"):
+                continue
             if isinstance(value, list):
                 rows.extend(row for row in value if isinstance(row, dict))
+        rows.extend(_bound_context_rows(parsed, memory))
     return rows
 
 
@@ -125,7 +167,11 @@ _ROW_DATE_KEYS = ("date", "deadline", "start_time", "end_date", "due")
 
 
 def _row_text(row):
-    return _norm(" ".join(str(row.get(key) or "") for key in _ROW_TEXT_KEYS))
+    words = [str(row.get(key) or "") for key in _ROW_TEXT_KEYS]
+    if row.get("_rubric_bound_context") and isinstance(row.get("fields"), dict):
+        words.extend(str(value) for value in row["fields"].values()
+                     if isinstance(value, str))
+    return _norm(" ".join(words))
 
 
 def _row_has_date(row, iso):
@@ -134,6 +180,16 @@ def _row_has_date(row, iso):
 
 
 def _row_source_ok(row, source_id):
+    if row.get("_rubric_bound_context"):
+        source = row.get("source")
+        if not isinstance(source, dict):
+            return False
+        row_source = str(source.get("source_id") or source.get("source_email_id") or "")
+        mailbox = str(source.get("source_mailbox_user_id") or
+                      source.get("mailbox_user_id") or "")
+        return bool(row_source and mailbox and row.get("memory_ref")
+                    and source.get("evidence_status") == "verified"
+                    and (not source_id or row_source == str(source_id)))
     row_source = str(row.get("source_email_id") or row.get("gmail_id") or "")
     receipt = row.get("_memory_source_receipt")
     if isinstance(receipt, dict) and not row_source:
@@ -142,6 +198,24 @@ def _row_source_ok(row, source_id):
         return False
     return bool(row.get("source_quote") or row.get("_source_binding_ref") or
                 isinstance(receipt, dict))
+
+
+_SOURCE_DAY_WORDS = re.compile(
+    r"\b(?:today|tomorrow|yesterday|tonight|this morning|this afternoon|"
+    r"this evening)\b", re.IGNORECASE)
+
+
+def _stale_source_day_words(row, day):
+    if not row.get("_rubric_bound_context"):
+        return False
+    source = row.get("source") or {}
+    source_day = str(source.get("source_timestamp") or "")[:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", source_day) or source_day == day:
+        return False
+    fields = row.get("fields") or {}
+    words = " ".join([str(row.get("title") or ""), *[
+        value for value in fields.values() if isinstance(value, str)]])
+    return bool(_SOURCE_DAY_WORDS.search(words))
 
 
 def _score_item_day(item, day, files):
@@ -158,7 +232,7 @@ def _score_item_day(item, day, files):
         result["stages"]["writer_input"] = (
             "yes" if _has_all(request_text, keywords) else "no")
 
-    rows = [row for row in _writer_rows(files.get("parsed"))
+    rows = [row for row in _writer_rows(files.get("parsed"), files.get("memory"))
             if _has_all(_row_text(row), keywords)]
     result["stages"]["writer"] = "yes" if rows else "no"
 
@@ -193,15 +267,21 @@ def _score_item_day(item, day, files):
             result["notes"].append(f"date {expected_date} lost")
     source_ok = True
     if source_id or rows:
-        source_ok = any(_row_source_ok(row, source_id) for row in rows)
+        operational_rows = [row for row in rows
+                            if not row.get("_rubric_bound_context")]
+        proof_rows = operational_rows or rows
+        source_ok = any(_row_source_ok(row, source_id) for row in proof_rows)
         if not source_ok:
             result["notes"].append("source proof missing or wrong")
+    temporal_ok = not any(_stale_source_day_words(row, day) for row in rows)
+    if not temporal_ok:
+        result["notes"].append("stale source-day wording")
 
     if letter is None:
         result["verdict"] = "unknown"
     elif result["stages"]["render"] != "yes":
         result["verdict"] = "miss"
-    elif date_ok and source_ok:
+    elif date_ok and source_ok and temporal_ok:
         result["verdict"] = "pass"
     else:
         result["verdict"] = "partial"
@@ -213,7 +293,8 @@ def _score_item_day(item, day, files):
     else:
         if result["verdict"] == "partial":
             result["first_lost_stage"] = (
-                "date" if not date_ok else "source_proof")
+                "date" if not date_ok else
+                "source_proof" if not source_ok else "temporal")
     return result
 
 

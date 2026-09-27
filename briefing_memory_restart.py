@@ -1463,6 +1463,7 @@ def run_memory_stage(db, checkpoint_context, user_id, as_of, current_sources,
         transport_conflicts=response_payload["parsed"].get(
             "_memory_context_display_conflicts"),
         snapshot_digest=response_payload.get("snapshot_manifest_digest"),
+        display_day=local_day,
     )
     memory["display"] = display
     memory["incomplete"] = bool(memory["incomplete"] or display["incomplete"])

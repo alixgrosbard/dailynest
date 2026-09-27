@@ -1013,6 +1013,20 @@ def test_private_memory_prompt_accounts_for_every_current_source_without_flags()
     assert 'standing instructions' in prompt.lower()
 
 
+def test_private_memory_prompt_checks_same_day_events_and_carries_full_details():
+    import oneshot_digest
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'email': 'p@example.com'}, [{'name': 'Jack'}], [], '2026-09-15',
+        memory_snapshot=_snapshot(owner='u1'), one_brain_override=True)
+    normalized = ' '.join(prompt.split())
+
+    assert 'Check each current EMAIL for every distinct event dated today' in normalized
+    assert 'a context proposal does not replace a same-day event row' in normalized
+    assert 'carry its full verified time, location, child, description' in normalized
+    assert 'never repeat source-day words such as today or tomorrow' in normalized
+
+
 def test_private_memory_source_accounting_rejects_unaccounted_current_source():
     import oneshot_digest
 
