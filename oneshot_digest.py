@@ -5733,6 +5733,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 "source_kind", "source_ref", "source_evidence",
                                 "source_subject", "source_email_num",
                                 "source_email_id", "gmail_id", "source_quote",
+                                "source_sender",
                                 "source_mailbox_user_id",
                                 )})
             for key in ("events", "action_items")
@@ -5795,6 +5796,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 "source_kind", "source_ref", "source_evidence",
                                 "source_subject", "source_email_num",
                                 "source_email_id", "gmail_id", "source_quote",
+                                "source_sender",
                                 "source_mailbox_user_id",
                                 )})
             for key in ("events", "action_items")

@@ -1007,6 +1007,54 @@ def test_normal_source_binding_keeps_verified_proof_without_correction(
     }
 
 
+def test_memory_writer_retries_inexact_email_quote_without_changing_item(
+        monkeypatch):
+    emails = [{
+        'gmail_id': 'picnic-memory', 'subject': 'School notice',
+        'sender': 'School', 'source_mailbox_user_id': 'mailbox-user-1',
+        'body': 'Moonlight Picnic is Friday, October 16, 2026.',
+    }]
+    source = sb.build_registry(
+        emails, 'parent@example.com', mailbox_user_id='mailbox-user-1').entries[0]
+    event = {
+        'title': 'Moonlight Picnic', 'date': '2026-10-16',
+        'source_evidence': {
+            'identity': 'Moonlight Picnic is Friday',
+            'date': 'October 16, 2026',
+        },
+    }
+    bad = {'events': [], 'action_items': [], 'source_groups': [{
+        'source_ref': source.source_ref,
+        'events': [dict(event, source_quote='Moonlight Picnic happens Friday')],
+        'action_items': [],
+    }]}
+    good = {'events': [], 'action_items': [], 'source_groups': [{
+        'source_ref': source.source_ref,
+        'events': [dict(event, source_quote=(
+            'Moonlight Picnic is Friday, October 16, 2026.'))],
+        'action_items': [],
+    }]}
+    retry = SimpleNamespace(content=[SimpleNamespace(text=json.dumps(good))])
+    calls = []
+    monkeypatch.setattr(od, '_messages_create',
+                        lambda _client, **kwargs: calls.append(kwargs) or retry)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *_args, **_kwargs: None)
+
+    parsed, used, _ = od._normalize_and_bind_sources(
+        bad, [], emails, {'email': 'parent@example.com'}, 'mailbox-user-1',
+        object(), 'model', 'original prompt',
+        SimpleNamespace(content=[SimpleNamespace(text=json.dumps(bad))]),
+        'test', True, memory_snapshot={
+            'owner_id': 'mailbox-user-1', 'facts': [],
+            'manifest': {'supplied_refs': []},
+        })
+
+    assert len(calls) == 1
+    assert used is retry
+    assert parsed['events'][0]['source_quote'] == (
+        'Moonlight Picnic is Friday, October 16, 2026.')
+
+
 def test_grouped_rsvp_binding_keeps_deadline_but_rejects_true_mismatch(
         monkeypatch):
     emails = [{
