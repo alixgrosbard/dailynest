@@ -12,6 +12,7 @@ import oneshot_digest
 from current_engine_memory_rehearsal import isolated_rehearsal
 from current_engine_memory_replay import (
     _arm_initial_parity_view,
+    _missing_operational_rows,
     _restore_replay_source_proofs,
     _semantic_initial_state,
     _source_coverage,
@@ -371,6 +372,34 @@ def test_persisted_writer_verifier_preserves_same_id_adapter_compatibility():
         store, "same-id", "same-id", writer, "event") == {}
     assert _persisted_writer_row_if_exact(
         store, "stored-id", "new-id", writer, "event") is None
+
+
+def test_safe_kid_pill_downgrade_does_not_hide_persisted_memory_event():
+    event = {
+        "event_id": "stored-event", "title": "School meeting",
+        "date": "2026-09-20", "time": "09:00", "child": "Unknown",
+        "_kid_tag_was": "Maya", "_stored_memory_identity": True,
+        "source_email_id": "mail-1",
+    }
+    after = {"rows": {
+        "pending_events": [{
+            "event_id": "stored-event", "title": "School meeting",
+            "start_time": "2026-09-20 09:00", "child_name": "Maya",
+            "source_email_id": "mail-1",
+        }],
+        "action_items": [],
+    }}
+    assert _missing_operational_rows(
+        {"events": [event], "action_items": []}, after) == []
+
+    # A model-controlled kid label cannot excuse a mismatch on an ordinary
+    # row or with any other stored child.
+    ordinary = dict(event, _stored_memory_identity=False)
+    wrong_child = dict(event, _kid_tag_was="Other child")
+    assert len(_missing_operational_rows(
+        {"events": [ordinary], "action_items": []}, after)) == 1
+    assert len(_missing_operational_rows(
+        {"events": [wrong_child], "action_items": []}, after)) == 1
 
 
 def test_authoritative_bound_source_proof_counts_without_quote_text():

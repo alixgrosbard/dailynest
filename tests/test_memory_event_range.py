@@ -78,6 +78,7 @@ def test_grouped_memory_event_range_survives_binding_persistence_and_render(
     artifact = od.render_oneshot_artifact(temp_db, user_id, persisted)
     visible = BeautifulSoup(artifact['html'], 'html.parser').get_text(' ', strip=True)
     assert '6:00 PM to 8:00 PM' in visible
+    assert persisted['events'][0]['event_id'] == stored['event_id']
 
 
 def test_grouped_memory_event_without_end_time_does_not_invent_one(temp_db):

@@ -50,6 +50,9 @@ def test_memory_prompt_requires_complete_source_obligation_accounting():
     assert "concise source-bound event, action, or context proposal" in prompt
     assert "standing weekday pickup or drop-off instruction is context" in prompt
     assert "school is closed that day" in prompt
+    assert "Surface practical standing instructions" in prompt
+    assert "same response_ref as a new_context_proposals entry" in prompt
+    assert "optional services explicitly optional" in prompt
 
 
 def test_standing_weekday_pickup_cannot_override_same_school_closure():

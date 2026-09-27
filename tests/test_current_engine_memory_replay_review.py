@@ -772,6 +772,29 @@ def test_trusted_memory_receipt_uses_frozen_snapshot_and_source_body():
     assert len(receipts) == 1
 
 
+def test_trusted_memory_receipt_allows_only_safe_kid_display_downgrade():
+    from current_engine_memory_replay import _trusted_source_receipts
+
+    source, snapshot, row = _trusted_memory_receipt_fixture()
+    snapshot['facts'][0]['source']['stored_receipt']['child'] = 'Maya'
+    row['_memory_source_receipt']['child'] = 'Maya'
+    row['child'] = 'Unknown'
+    row['_kid_tag_was'] = 'Maya'
+    assert len(_trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [source],
+        memory_snapshot=snapshot)) == 1
+
+    row['_kid_tag_was'] = 'Other child'
+    assert _trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [source],
+        memory_snapshot=snapshot) == []
+    row['_kid_tag_was'] = 'Maya'
+    row['child'] = 'Other child'
+    assert _trusted_source_receipts(
+        {'events': [], 'action_items': [row]}, [source],
+        memory_snapshot=snapshot) == []
+
+
 def test_trusted_memory_receipt_rejects_unstored_description():
     from current_engine_memory_replay import _trusted_source_receipts
 

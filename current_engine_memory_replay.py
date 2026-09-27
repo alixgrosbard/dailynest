@@ -348,6 +348,8 @@ def _requested_operational_rows(parsed):
                 "date": str(row.get("date") or row.get("deadline") or "").strip(),
                 "time": str(row.get("time") or "").strip(),
                 "child": str(row.get("child") or "").strip(),
+                "kid_tag_was": str(row.get("_kid_tag_was") or "").strip(),
+                "stored_memory_identity": row.get("_stored_memory_identity") is True,
                 "source_email_id": str(
                     row.get("source_email_id") or row.get("gmail_id") or "").strip(),
                 "state": (row.get("confirmed") if kind == "event"
@@ -384,8 +386,17 @@ def _missing_operational_rows(parsed, after):
             elif (actual_date != expected["date"] and
                   actual_date[:10] != expected["date"]):
                 return False
-            if expected["child"] and str(row.get("child_name") or "").strip() != expected["child"]:
-                return False
+            actual_child = str(row.get("child_name") or "").strip()
+            if expected["child"] and actual_child != expected["child"]:
+                # The letter can safely hide an unproven kid pill after a
+                # typed memory row was bound. That display-only downgrade
+                # must not make the already stored item look absent.
+                safe_display_downgrade = (
+                    expected["stored_memory_identity"] and
+                    expected["child"].casefold() == "unknown" and
+                    expected["kid_tag_was"] == actual_child)
+                if not safe_display_downgrade:
+                    return False
             if (expected["source_email_id"] and
                     str(row.get("source_email_id") or "").strip() != expected["source_email_id"]):
                 return False
@@ -544,7 +555,11 @@ def _trusted_source_receipts(parsed, sources, *, memory_snapshot=None):
                 if any(
                         not (row_values.get(field) in (None, "") and
                              value in (None, "")) and
-                        row_values.get(field) != value
+                        row_values.get(field) != value and
+                        not (field == "child" and
+                             str(row_values.get("child") or "").casefold() == "unknown" and
+                             row_values.get("_kid_tag_was") == value and
+                             fact.get("child") == value)
                         for field, value in expected.items()
                         if field not in representation_only):
                     continue
@@ -1272,7 +1287,7 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                 except Exception as exc:
                     render_error = f"{type(exc).__name__}: {exc}"
                     errors.append(f"render {render_error}")
-                if (writer_phase == "completed" and persistence.get("completed")
+                if (writer_phase == "completed" and artifact is not None
                         and any(isinstance(row, dict) and
                                 row.get("_stored_memory_identity") is True
                                 for key in ("events", "action_items")

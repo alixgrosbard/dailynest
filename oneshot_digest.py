@@ -1807,7 +1807,17 @@ def _typed_memory_block(snapshot):
         'exclusions do not remove source-backed background context. Retain '
         'scope, conditions, exceptions, access instructions, and completed '
         'background when the source supports them. Such context need not '
-        'become an event, action, or display row.')
+        'become an event or action. Surface practical standing instructions, '
+        'contacts, procedures, school-day equipment, and useful completed '
+        'confirmations in context_display_requests, with the exact '
+        'memory_ref and revision for stored context or the same response_ref '
+        'as a new_context_proposals entry for new context. This gives the '
+        'family a readable note without inventing a dated event or required '
+        'task. Keep tentative plans explicitly tentative and optional '
+        'services explicitly optional; never turn either into an obligation. '
+        'On a no-new-email day, request display again for useful active '
+        'context that helps the family understand or act on the carried '
+        'schedule.')
     schema = ('\nMEMORY DECISIONS JSON: {"reviewed_refs": ["exact memory_ref"], '
               '"mutations": [{"memory_ref": "exact memory_ref", '
               '"revision": int, "action": "keep|update", '
@@ -16349,7 +16359,14 @@ def _render_oneshot_artifact_internal(db, user_id, parsed, base_url='https://dai
     """
     from digest_sender import DigestSender
     from oneshot_format import stamp_live_format
-    parsed = _stamp_parsed_clocks(_stub_render_urls(dict(parsed)))
+    # The preview URL stub removes live IDs from each row. Keep those IDs in
+    # the caller's parsed evidence; this renderer is a read-only artifact.
+    render_input = dict(parsed)
+    for key in ('events', 'action_items', 'items_to_bring'):
+        if key in render_input:
+            render_input[key] = [dict(row) if isinstance(row, dict) else row
+                                 for row in render_input[key] or []]
+    parsed = _stamp_parsed_clocks(_stub_render_urls(render_input))
     sender = DigestSender(None, base_url, db, user_id=user_id)
     sender._v2_skip_survey_card = True
     # Format bar is Alix's 7am digest. stamp_live_format is the one
