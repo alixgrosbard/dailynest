@@ -1807,7 +1807,7 @@ def _typed_memory_block(snapshot):
         'exclusions do not remove source-backed background context. Retain '
         'scope, conditions, exceptions, access instructions, and completed '
         'background when the source supports them. Such context need not '
-        'become an event or action. Surface practical standing instructions, '
+        'become an event, action, or display row. Surface practical standing instructions, '
         'contacts, procedures, school-day equipment, and useful completed '
         'confirmations in context_display_requests, with the exact '
         'memory_ref and revision for stored context or the same response_ref '
