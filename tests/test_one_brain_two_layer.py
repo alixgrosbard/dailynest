@@ -2652,8 +2652,11 @@ def test_one_brain_text_part_matches_complete_chronological_letter():
         assert text.count(value) == 1
 
 
-def test_one_brain_subject_leads_from_writer_must_know_layer():
+def test_one_brain_subject_leads_from_writer_must_know_layer(monkeypatch):
     """Catches subject policy selecting a Worth knowing row over the writer."""
+    # Pinned off: on a Sunday (family clock) the Sunday subject
+    # "The week ahead" replaces the one being tested.
+    monkeypatch.setenv("SUNDAY_PLANNING", "0")
     parsed = {
         '_one_brain_two_layer': True,
         'summary': 'The writer decided what leads.',
@@ -2671,7 +2674,10 @@ def test_one_brain_subject_leads_from_writer_must_know_layer():
     assert 'Sooner but long-tail' not in subject
 
 
-def test_one_brain_subject_does_not_expose_removed_layer_labels():
+def test_one_brain_subject_does_not_expose_removed_layer_labels(monkeypatch):
+    # Pinned off: on a Sunday (family clock) the Sunday subject
+    # "The week ahead" replaces the one being tested.
+    monkeypatch.setenv("SUNDAY_PLANNING", "0")
     parsed = {
         '_one_brain_two_layer': True,
         'events': [{
@@ -2685,8 +2691,11 @@ def test_one_brain_subject_does_not_expose_removed_layer_labels():
     assert 'Worth knowing' not in subject
 
 
-def test_one_brain_subject_uses_the_same_visible_rows_as_body():
+def test_one_brain_subject_uses_the_same_visible_rows_as_body(monkeypatch):
     """Catches a parent-hidden row surviving only in the subject line."""
+    # Pinned off: on a Sunday (family clock) the Sunday subject
+    # "The week ahead" replaces the one being tested.
+    monkeypatch.setenv("SUNDAY_PLANNING", "0")
     parsed = {
         '_one_brain_two_layer': True,
         'events': [{

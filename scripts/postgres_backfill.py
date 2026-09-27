@@ -134,6 +134,7 @@ import sys
 import tempfile
 from collections import defaultdict, deque
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import psycopg2
 import psycopg2.extras
@@ -151,6 +152,16 @@ SKIP_TABLES = {
     # debug buffer (sms_inbound.py) with no durable value to migrate.
     'judge_restore_log',
     'sms_debug_capture',
+}
+
+# Columns production SQLite still carries from a feature that was reverted,
+# so no code reads or writes them and Postgres deliberately never got them.
+# They are left behind and listed in the report, not flagged as schema drift.
+# Anything NOT named here that is missing in Postgres still fails the run.
+RETIRED_SQLITE_COLUMNS = {
+    # Consequence-aware subject lead (b097b039), reverted the same day,
+    # 2026-06-13 (9cab94e5). The ALTER TABLE had already run in prod.
+    'digest_history': {'subject_lead_type', 'subject_lead_consequence'},
 }
 
 CONNECTION_FATAL_ERRORS = (psycopg2.OperationalError, psycopg2.InterfaceError)
@@ -575,6 +586,46 @@ def _pg_identity_columns(cur) -> dict:
     return {r[0]: r[1] for r in cur.fetchall()}
 
 
+_RFC2822_RE = re.compile(
+    r'^\s*(?:[A-Za-z]{3},\s*)?\d{1,2}\s+[A-Za-z]{3}\s+\d{2,4}\s+\d{1,2}:\d{2}')
+
+
+def rfc2822_to_iso(value, aware: bool = False):
+    """An email Date header ('Sun, 02 Aug 2026 18:37:48 -0400 (EDT)') as an
+    ISO string Postgres accepts, or None if `value` is not one.
+
+    SQLite stores whatever text it is handed in a TIMESTAMP column; Postgres
+    rejects this shape outright on the trailing zone name. family_ledger rows
+    written before 2026-08-11 hold raw headers, and the 2026-09-26 rehearsal
+    stopped on exactly them. The moment is converted to UTC, naive for a
+    `timestamp without time zone` column so the stored wall time is not the
+    sender's local time with the offset silently dropped. ISO text and
+    anything else is left for Postgres to judge as before."""
+    if not isinstance(value, str) or not _RFC2822_RE.match(value):
+        return None
+    try:
+        dt = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    dt = dt.astimezone(timezone.utc)
+    return dt.isoformat() if aware else dt.replace(tzinfo=None).isoformat()
+
+
+def _pg_timestamp_columns(cur, table: str) -> dict:
+    """{column: True if timezone-aware} for every timestamp column."""
+    cur.execute(
+        "SELECT column_name, data_type FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = %s "
+        "AND data_type IN ('timestamp without time zone', 'timestamp with time zone')",
+        (table,),
+    )
+    return {r[0]: r[1] == 'timestamp with time zone' for r in cur.fetchall()}
+
+
 def _pg_foreign_keys(cur) -> list:
     """[(table, column, foreign_table, foreign_column), ...] for every FK
     constraint currently in the schema."""
@@ -751,7 +802,11 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
         cols = _sqlite_columns(sconn, table)
         pg_cols = set(_pg_columns(pcur, table))
         use_cols = [c for c in cols if c in pg_cols]
-        dropped_cols = [c for c in cols if c not in pg_cols]
+        retired = RETIRED_SQLITE_COLUMNS.get(table, set())
+        retired_cols = [c for c in cols if c not in pg_cols and c in retired]
+        dropped_cols = [c for c in cols if c not in pg_cols and c not in retired]
+        if retired_cols:
+            report.setdefault('retired_columns_not_copied', {})[table] = retired_cols
 
         source_count = sconn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
         identity_col = identity_cols.get(table)
@@ -801,6 +856,10 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
 
         table_fks = fks_by_table.get(table, [])
         col_index = {c: i for i, c in enumerate(use_cols)}
+        ts_cols = [(col_index[c], aware)
+                   for c, aware in _pg_timestamp_columns(pcur, table).items()
+                   if c in col_index]
+        coerced_dates = 0
 
         inserted = 0
         skipped = 0
@@ -833,6 +892,14 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
 
         for row in rows:
             row = tuple(row)
+            if ts_cols:
+                fixed = list(row)
+                for idx, aware in ts_cols:
+                    iso = rfc2822_to_iso(fixed[idx], aware=aware)
+                    if iso is not None:
+                        fixed[idx] = iso
+                        coerced_dates += 1
+                row = tuple(fixed)
             bad_fk = None
             for (col, foreign_table, foreign_col) in table_fks:
                 if col not in col_index:
@@ -953,6 +1020,7 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
             'unexpected_error_count': unexpected_errors,
             'dropped_columns_not_in_postgres': dropped_cols,
             'skip_reasons': dict(skip_reasons),
+            'email_dates_converted': coerced_dates,
         }
 
     # Independent verification pass (execute mode only): re-query the ACTUAL

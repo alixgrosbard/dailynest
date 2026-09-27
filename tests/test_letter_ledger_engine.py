@@ -2399,12 +2399,15 @@ def test_a_day_whose_letter_would_not_draw_says_so(tmp_path):
     assert state['history'][-1]['rendered'] is False
 
 
-def test_the_subject_names_a_row_the_letter_actually_shows(temp_db):
+def test_the_subject_names_a_row_the_letter_actually_shows(temp_db, monkeypatch):
     """Spec invariant: nothing in the subject or the preheader that is not
     a rendered row. The preheader defect it was written for -- the model's
     leftover summary, composed before hides and folds -- cannot happen
     here, because the ledger renders with an empty summary and the
     preheader falls back to a greeting."""
+    # Pinned off: on a Sunday (family clock) the Sunday subject
+    # "The week ahead" replaces the one being tested.
+    monkeypatch.setenv("SUNDAY_PLANNING", "0")
     import oneshot_digest as od
     from letter_grader import check_subject_matches_body, parse_letter
     uid = temp_db.create_user('alixgrosbard@gmail.com', 'Alix')

@@ -22667,10 +22667,17 @@ class DigestSender:
         # literal that used to sit inside STOP.
         _kid_stop = self._kid_stop_tokens()
         _school_stop = self._school_stop_tokens()
-        today_words = (set(self._v2_normalize_text(today_ev.get('title') or '').split())
-                       - STOP - _kid_stop - _school_stop)
-        past_words = (set(self._v2_normalize_text(past_anchor.get('title') or '').split())
-                      - STOP - _kid_stop - _school_stop)
+        # Overlap ignores school names (they are not evidence of sameness).
+        # Distinctive tokens still see them, except a campus name BOTH
+        # titles share — that token is neither "same event" nor "different
+        # host." Subtracting it keeps Celina vs Russell at Riverside apart,
+        # while Riverside vs Dalton still disjoints two generic birthdays.
+        today_all = (set(self._v2_normalize_text(today_ev.get('title') or '').split())
+                     - STOP - _kid_stop)
+        past_all = (set(self._v2_normalize_text(past_anchor.get('title') or '').split())
+                    - STOP - _kid_stop)
+        today_words = today_all - _school_stop
+        past_words = past_all - _school_stop
         if not today_words or not past_words:
             return False
         shared = today_words & past_words
@@ -22695,8 +22702,17 @@ class DigestSender:
         def _distinct(words):
             return {w for w in words
                     if len(w) > 1 and w not in _GENERIC and not _ord.match(w)}
-        t_distinct, p_distinct = _distinct(today_words), _distinct(past_words)
-        if t_distinct and p_distinct and not (t_distinct & p_distinct):
+        t_distinct, p_distinct = _distinct(today_all), _distinct(past_all)
+        # Shared campus token is not identity for the HOST check (Celina vs
+        # Russell at Riverside) and is identity for TWO-SCHOOL checks
+        # (Riverside vs Dalton). It must not feed the long-qualifier or
+        # series-opener guards — those count how many distinctive words
+        # the two titles share, and the school name would steal a slot.
+        t_host, p_host = set(t_distinct), set(p_distinct)
+        _shared_school = (t_host & p_host) & _school_stop
+        t_host -= _shared_school
+        p_host -= _shared_school
+        if t_host and p_host and not (t_host & p_host):
             return False
         # Yesterday's "first day" / "week begins" is not today's session
         # of the same camp. Alix 2026-08-25: Future Stars Basketball Camp
