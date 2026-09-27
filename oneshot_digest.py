@@ -1828,7 +1828,26 @@ def _typed_memory_block(snapshot):
               'program|child": str}, "source_email_id": str, '
               '"source_mailbox_user_id": str, "source_timestamp": str, '
               '"evidence_quote": str, "field_quotes": {}}]}\n')
-    payload = json.dumps(snapshot, sort_keys=True, default=str, separators=(',', ':'))
+    # Snapshot facts keep overlapping proof in several server-facing fields.
+    # The writer only needs one identical copy of each proof record. Keep the
+    # trusted snapshot intact for binding and validation after the response.
+    from copy import deepcopy
+    prompt_snapshot = deepcopy(snapshot)
+    for fact in prompt_snapshot.get('facts') or []:
+        if not isinstance(fact, dict):
+            continue
+        source = fact.get('source')
+        if (isinstance(source, dict) and 'evidence_records' in fact and
+                source.get('evidence_records') == fact['evidence_records']):
+            source.pop('evidence_records', None)
+        fields = fact.get('fields')
+        state = fact.get('state')
+        if (isinstance(fields, dict) and isinstance(state, dict) and
+                'provenance_json' in fields and
+                state.get('provenance_json') == fields['provenance_json']):
+            state.pop('provenance_json', None)
+    payload = json.dumps(prompt_snapshot, sort_keys=True, default=str,
+                         separators=(',', ':'))
     return '\n' + contract + schema + payload + '\n'
 
 

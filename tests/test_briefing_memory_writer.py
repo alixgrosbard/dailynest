@@ -953,6 +953,30 @@ def test_private_memory_schema_includes_source_clock_for_mutations():
     assert '"source_timestamp": str' in mutation_schema
 
 
+def test_private_memory_prompt_sends_duplicate_proof_once_without_changing_snapshot():
+    import oneshot_digest
+
+    fact = _fact()
+    fact['evidence_records'] = [{'quote': 'School trip at nine'}]
+    fact['source']['evidence_records'] = list(fact['evidence_records'])
+    fact['fields']['provenance_json'] = '{"source":"mail-1"}'
+    fact['state'] = {'provenance_json': fact['fields']['provenance_json']}
+    snapshot = _snapshot(fact)
+
+    block = oneshot_digest._typed_memory_block(snapshot)
+
+    assert block.count('School trip at nine') == 1
+    assert block.count('\\"source\\":\\"mail-1\\"') == 1
+    assert fact['source']['evidence_records'] == fact['evidence_records']
+    assert fact['state']['provenance_json'] == fact['fields']['provenance_json']
+
+    fact['source']['evidence_records'] = [{'quote': 'Separate source proof'}]
+    fact['state']['provenance_json'] = '{"source":"separate"}'
+    block = oneshot_digest._typed_memory_block(snapshot)
+    assert 'Separate source proof' in block
+    assert 'separate' in block
+
+
 def test_private_memory_schema_embeds_memory_contract_in_root_json_shape():
     import oneshot_digest
 
