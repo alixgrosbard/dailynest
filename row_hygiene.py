@@ -727,6 +727,13 @@ def canceled_twin(live, canceled, kid_names: Iterable[str] = (),
         return False
     if is_curated(live):
         return False
+    # A day the school's own published calendar states is the school's
+    # record, not an event somebody can call off in passing: a "Veterans
+    # Day holiday postponed" email does not remove the published holiday.
+    if (live.get('_school_calendar') or live.get('school_calendar_key')
+            or live.get('_school_calendar_key')
+            or live.get('source') == 'school_calendar'):
+        return False
     day = row_date(live, 'event')
     if not day or day != row_date(canceled, 'event'):
         return False
