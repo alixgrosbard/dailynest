@@ -806,13 +806,35 @@ def _is_bare_calendar_copy(row) -> bool:
             in ('', 'published school calendar'))
 
 
+def _schools_disagree(a, b) -> bool:
+    """Both rows name a school, and they are not the same one.
+
+    A holiday title is shared across schools ("Indigenous Peoples' Day -
+    school closed"). Dropping a bare calendar copy is only safe when the
+    row that stays is that same school. A different location or a
+    different calendar key means the other school's day stays.
+    """
+    def key(row):
+        return str(row.get('_school_calendar_key')
+                   or row.get('school_calendar_key') or '').strip().casefold()
+
+    def place(row):
+        return ' '.join(str(row.get('location') or '').split()).casefold()
+
+    ka, kb = key(a), key(b)
+    if ka and kb and ka != kb:
+        return True
+    pa, pb = place(a), place(b)
+    return bool(pa and pb and pa != pb)
+
+
 def drop_calendar_copies(events: List[dict], kid_names: Iterable[str] = ()):
     """Return ``(kept, dropped)``: a bare published-calendar copy leaves
     when another row in the letter already says the same day with the same
-    title for kids that agree. The last line of "one fact, one row" at
-    render time (Alix, Resend HTML 2026-09-26: "Indigenous Peoples' Day -
-    school closed" twice on Oct 12, once from her own store and once
-    straight from the school's calendar)."""
+    title for kids that agree, at the same school. The last line of "one
+    fact, one row" at render time (Alix, Resend HTML 2026-09-26:
+    "Indigenous Peoples' Day - school closed" twice on Oct 12, once from
+    her own store and once straight from the school's calendar)."""
     rows = [r for r in (events or []) if isinstance(r, dict)]
     dropped_ids, dropped = set(), []
     for copy_row in rows:
@@ -827,6 +849,8 @@ def drop_calendar_copies(events: List[dict], kid_names: Iterable[str] = ()):
                 continue
             if (same_fact_title(row_title(other, 'event')),
                     row_date(other, 'event')) != key:
+                continue
+            if _schools_disagree(copy_row, other):
                 continue
             if not _kids_compatible(effective_kid(copy_row, 'event', kid_names),
                                     effective_kid(other, 'event', kid_names)):

@@ -127,6 +127,16 @@ class TestSchoolHolidayOnce:
         kept, dropped = rh.drop_calendar_copies(two_stored, KIDS)
         assert len(kept) == 2 and not dropped
 
+    def test_another_schools_holiday_stays(self):
+        """Same holiday title, same day, different school. The other
+        school's day is not a copy of this one."""
+        other = dict(copy.deepcopy(CALENDAR_COPY),
+                     location='Riverside Elementary',
+                     _school_calendar_key='riverside')
+        kept, dropped = rh.drop_calendar_copies(
+            [copy.deepcopy(STORED), other], KIDS)
+        assert len(kept) == 2 and not dropped
+
 
 class TestTheMorningCheckSeesBoth:
     def test_live_event_beside_its_cancellation_is_flagged(self):
