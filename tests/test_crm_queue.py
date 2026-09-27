@@ -183,3 +183,88 @@ def test_someone_who_got_the_welcome_never_gets_the_tour(sep7):
     assert letter['going_to'] == []
     assert 'welcomed@x.com' in letter['not_going_to'][
         'already got the same thing as a new customer']['who']
+
+
+# ------------------------------------------------------------------ #
+# HTTP door — read-only but still key-gated                           #
+# ------------------------------------------------------------------ #
+
+KEY = 'test-admin-key'
+
+
+@pytest.fixture
+def http_client(monkeypatch):
+    import web_server
+    monkeypatch.setenv('ADMIN_KEY', KEY)
+    web_server.app.config['TESTING'] = True
+    with web_server.app.test_client() as c:
+        yield c
+
+
+def _wire_queue(monkeypatch, captured):
+    import web_server
+
+    def fake_queue(db, now=None, horizon_days=7):
+        captured['horizon'] = horizon_days
+        return {
+            'letters': [],
+            'people_who_will_actually_get_mail': 0,
+            'switches': {},
+        }
+
+    monkeypatch.setattr(lifecycle, 'queue_next_7_days', fake_queue)
+    monkeypatch.setattr(web_server, 'Database', lambda *a, **k: object())
+
+
+def test_crm_queue_no_key_is_404(http_client):
+    r = http_client.get('/admin/crm-queue?json=1')
+    assert r.status_code == 404
+
+
+def test_crm_queue_wrong_key_is_404(http_client):
+    r = http_client.get('/admin/crm-queue?key=wrong&json=1')
+    assert r.status_code == 404
+
+
+def test_crm_queue_unset_admin_key_fails_closed(http_client, monkeypatch):
+    monkeypatch.delenv('ADMIN_KEY', raising=False)
+    r = http_client.get(f'/admin/crm-queue?key={KEY}&json=1')
+    assert r.status_code == 404
+
+
+def test_crm_queue_json_matches_queue_shape(http_client, monkeypatch):
+    captured = {}
+    _wire_queue(monkeypatch, captured)
+    r = http_client.get(f'/admin/crm-queue?key={KEY}&json=1')
+    assert r.status_code == 200
+    body = r.get_json()
+    assert 'letters' in body
+    assert captured['horizon'] == 7
+
+
+def test_crm_queue_days_passed_through(http_client, monkeypatch):
+    captured = {}
+    _wire_queue(monkeypatch, captured)
+    http_client.get(f'/admin/crm-queue?key={KEY}&json=1&days=14')
+    assert captured['horizon'] == 14
+
+
+def test_crm_queue_days_clamped_to_sixty(http_client, monkeypatch):
+    captured = {}
+    _wire_queue(monkeypatch, captured)
+    http_client.get(f'/admin/crm-queue?key={KEY}&json=1&days=999')
+    assert captured['horizon'] == 60
+
+
+def test_crm_queue_days_zero_clamps_to_one(http_client, monkeypatch):
+    captured = {}
+    _wire_queue(monkeypatch, captured)
+    http_client.get(f'/admin/crm-queue?key={KEY}&json=1&days=0')
+    assert captured['horizon'] == 1
+
+
+def test_crm_queue_junk_days_falls_back_to_seven(http_client, monkeypatch):
+    captured = {}
+    _wire_queue(monkeypatch, captured)
+    http_client.get(f'/admin/crm-queue?key={KEY}&json=1&days=nope')
+    assert captured['horizon'] == 7
