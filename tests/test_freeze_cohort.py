@@ -260,6 +260,26 @@ class TestGuardsStillApply:
         assert ok is False
         assert 'outside the lead window' in why
 
+    def test_outside_the_lead_window_beats_a_letter_from_the_last_slot(
+            self, db, monkeypatch):
+        """A late letter from last night is still recent, but it is not
+        why we refuse to pre-build at 1am. The lead window is the real
+        reason — check it first so the log names the right guard."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv(COHORT, '7')
+        monkeypatch.setenv('FREEZE_LEAD_HOURS', '3')
+        uid = _mk_user(db, 'meg@x.com', 'g1', letters=9)
+        now = _now_local(1)
+        sent_at = (now - timedelta(hours=2)).strftime('%Y-%m-%d %H:%M:%S')
+        with db._connection() as conn:
+            conn.execute("INSERT INTO digest_history (user_id, sent_at, "
+                         "subject) VALUES (?, ?, ?)",
+                         (uid, sent_at, 'last night'))
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert ok is False
+        assert 'outside the lead window' in why
+        assert 'already has a letter' not in why
+
 
 # --------------------------------------- the third gate: does it PARK? (live bug)
 

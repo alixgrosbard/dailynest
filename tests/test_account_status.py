@@ -144,3 +144,101 @@ def test_no_writes(client, monkeypatch):
     assert r.status_code == 200
     db.delete_user.assert_not_called()
     db.update_user.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The lookup itself. The tests above mock this method, so a broken JOIN
+# would still paint the right verdict. Karina's case is why the method
+# exists: she has no kids on her own row and is a recipient elsewhere.
+# ---------------------------------------------------------------------------
+
+class TestLookupFacts:
+    def test_a_recipient_on_someone_elses_account_is_found(self, temp_db):
+        owner = temp_db.create_user('zrousou@example.com', 'g-z', 'Z')
+        temp_db.add_child(owner, 'Sam')
+        temp_db.add_recipient(owner, 'karina.rousou@gmail.com',
+                              'Karina', 'co-parent')
+
+        rows = temp_db.get_account_status_for_emails(
+            ['KARINA.ROUSOU@gmail.com'])
+        assert len(rows) == 1
+        row = rows[0]
+        assert row['email'] == 'karina.rousou@gmail.com'
+        assert row['own_user'] is None
+        assert row['own_children_count'] == 0
+        assert row['recipient_of']
+        assert row['recipient_of'][0]['owner_email'] == 'zrousou@example.com'
+        assert row['recipient_of'][0]['owner_user_id'] == owner
+
+    def test_own_row_without_kids_does_not_hide_the_recipient_link(
+            self, temp_db):
+        """She signed up, then became a recipient. The own row is empty
+        of kids; the recipient join is the fact that stops a stall flag."""
+        owner = temp_db.create_user('zrousou@example.com', 'g-z', 'Z')
+        temp_db.add_child(owner, 'Sam')
+        temp_db.add_recipient(owner, 'karina.rousou@gmail.com',
+                              'Karina', 'co-parent')
+        temp_db.create_user('karina.rousou@gmail.com', 'g-k', 'Karina')
+
+        row = temp_db.get_account_status_for_emails(
+            ['karina.rousou@gmail.com'])[0]
+        assert row['own_user'] is not None
+        assert row['own_children_count'] == 0
+        assert row['recipient_of'][0]['owner_email'] == 'zrousou@example.com'
+
+    def test_a_paired_partner_sees_the_other_household_member(self, temp_db):
+        primary = temp_db.create_user('primary@example.com', 'g-p', 'P')
+        partner = temp_db.create_user('partner@example.com', 'g-k', 'K')
+        hh = temp_db.get_user(primary)['household_id']
+        with temp_db._connection() as conn:
+            conn.execute(
+                "UPDATE users SET household_id = ?, role = 'partner' "
+                "WHERE id = ?", (hh, partner))
+
+        row = temp_db.get_account_status_for_emails(
+            ['partner@example.com'])[0]
+        others = row['own_household_other_members']
+        assert [m['email'] for m in others] == ['primary@example.com']
+        assert row['own_children_count'] == 0
+        assert row['recipient_of'] == []
+
+    def test_a_real_stalled_signup_has_no_other_relationship(self, temp_db):
+        temp_db.create_user('stalled@example.com', 'g-s', 'S')
+        row = temp_db.get_account_status_for_emails(
+            ['stalled@example.com'])[0]
+        assert row['own_user'] is not None
+        assert row['own_children_count'] == 0
+        assert row['own_has_token'] is False
+        assert row['own_total_digests_sent'] == 0
+        assert row['own_household_other_members'] == []
+        assert row['recipient_of'] == []
+
+    def test_token_and_sent_letters_are_counted(self, temp_db):
+        uid = temp_db.create_user('heather@example.com', 'g-h', 'H')
+        with temp_db._connection() as conn:
+            conn.execute(
+                "INSERT INTO user_tokens (user_id, access_token, "
+                "refresh_token) VALUES (?, ?, ?)", (uid, 'a', 'r'))
+            conn.execute(
+                "INSERT INTO digest_history (user_id, sent_at, subject) "
+                "VALUES (?, ?, ?)",
+                (uid, '2026-09-01 11:00:00', 'briefing'))
+
+        row = temp_db.get_account_status_for_emails(
+            ['heather@example.com'])[0]
+        assert row['own_has_token'] is True
+        assert row['own_total_digests_sent'] == 1
+        assert row['own_children_count'] == 0
+
+    def test_blank_addresses_are_skipped_not_a_crash(self, temp_db):
+        temp_db.create_user('real@example.com', 'g-r', 'R')
+        rows = temp_db.get_account_status_for_emails(
+            ['', '  ', None, 'real@example.com'])
+        assert [r['email'] for r in rows] == ['real@example.com']
+
+    def test_unknown_email_is_an_empty_facts_row(self, temp_db):
+        row = temp_db.get_account_status_for_emails(
+            ['ghost@example.com'])[0]
+        assert row['own_user'] is None
+        assert row['recipient_of'] == []
+        assert row['own_household_other_members'] == []
