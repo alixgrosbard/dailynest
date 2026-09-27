@@ -34,7 +34,7 @@ BLOG_POSTS = [
 
 <h2>When you're past that</h2>
 
-<p>DailyNest is for the part after that. It reads the school emails, sorts them by kid, and sends one briefing in the morning. Not another app to check. An email. The same place the problem started, except now it's six lines instead of forty-seven. $20 a month. Thirty days to decide. If the filter and the Sunday fifteen are still holding, keep them. They're free and they work. When they stop, we're here.</p>
+<p>DailyNest is for the part after that. It reads the school emails, sorts them by kid, and sends one briefing in the morning. Not another app to check. An email. The same place the problem started, except now it's six lines instead of forty-seven. $20 a month, billed annually. Thirty days to decide. If the filter and the Sunday fifteen are still holding, keep them. They're free and they work. When they stop, we're here.</p>
 """,
     },
     {

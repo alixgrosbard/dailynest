@@ -181,6 +181,42 @@ def pr_landed_sha(number):
     return landed
 
 
+def pr_state(number):
+    """What happened to pull request N -> (state, date, why).
+
+    `state` is 'merged', 'open', 'closed' (closed without merging) or None
+    when we could not ask; `date` is the merge or close day (YYYY-MM-DD).
+    None is "unknown", never "not merged" -- the board tidy only acts on
+    an answer GitHub actually gave. Open is not cached (it changes);
+    merged and closed are.
+    """
+    try:
+        number = int(number)
+    except (TypeError, ValueError):
+        return None, '', 'not a PR number'
+    key = ('pr_state', number)
+    if key in _CACHE:
+        return _CACHE[key]
+    data, why = _get(f'/repos/{GITHUB_REPO}/pulls/{number}')
+    if not isinstance(data, dict):
+        return None, '', why or 'unreadable'
+    if data.get('merged_at'):
+        answer = ('merged', str(data['merged_at'])[:10], None)
+    elif (data.get('state') or '') == 'closed':
+        answer = ('closed', str(data.get('closed_at') or '')[:10], None)
+    elif (data.get('state') or '') == 'open':
+        return 'open', '', None
+    else:
+        return None, '', 'unexpected state'
+    _CACHE[key] = answer
+    # A merged PR's landing commit is the same answer `pr_landed_sha`
+    # would fetch again; remember it so the liveness check costs nothing.
+    landed = str(data.get('merge_commit_sha') or '').lower()
+    if answer[0] == 'merged' and landed:
+        _CACHE[('pr', number)] = landed
+    return answer
+
+
 # The revert guard reads commit BODIES. On a one-commit checkout `git log`
 # has none to read, so the guard silently never fires -- and a guard that
 # cannot fire while the fallback above makes flips happen would be a quiet

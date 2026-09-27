@@ -7583,8 +7583,10 @@ def creator_pitch_findings(parsed, children=None):
     is not kid-shaped, so the exemption still wins.
 
     A registered kid in the row's own words, a school-shaped row, or
-    kid vocabulary exempts, and so does a kid pill the writer put on a
-    row it wrote this morning. Off = no findings.
+    kid vocabulary exempts. The kid pill alone never does: the writer
+    re-emits Remember-block rows with no store marker, so trusting a
+    pill on a "writer" row is a hole the size of that block. Off = no
+    findings.
     """
     if not creator_pitch_floor_enabled():
         return []

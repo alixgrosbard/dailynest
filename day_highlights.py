@@ -3,7 +3,12 @@
 The writer may classify an existing row. This module only validates that
 metadata and selects already-rendered rows; it never writes new parent copy.
 
-SUNSET: remove the three-account pilot gate after a deliberate fleet rollout decision.
+Every family gets it when DAY_HIGHLIGHTS_ENABLED is on (founder 2026-09-26,
+"ship fleet wide"). DAY_HIGHLIGHTS_ACCOUNTS, if set, may only narrow it to the
+named addresses, for a fast rollback without a deploy.
+
+SUNSET: keep DAY_HIGHLIGHTS_ENABLED as the never-open kill switch; delete
+DAY_HIGHLIGHTS_ACCOUNTS after two clean fleet weeks graded off delivered HTML.
 """
 import os
 import re
@@ -12,9 +17,6 @@ from contextvars import ContextVar
 from datetime import datetime
 
 
-DAY_HIGHLIGHTS_ALLOWLIST = frozenset({
-    'alixgrosbard@gmail.com',
-})
 _CATEGORIES = frozenset({'one_time_event', 'temporary_change', 'deadline'})
 _MAX_QUOTE_CHARS = 500
 
@@ -199,14 +201,21 @@ def _norm_email(value):
     return str(value or '').strip().lower()
 
 
+def _narrowed_accounts():
+    raw = os.environ.get('DAY_HIGHLIGHTS_ACCOUNTS') or ''
+    return {_norm_email(part) for part in raw.split(',') if _norm_email(part)}
+
+
 def pilot_enabled_for(email):
-    """Three-account pilot gate shared by pilot-only presentation changes."""
-    return bool(_truthy(os.environ.get('DAY_HIGHLIGHTS_ENABLED'))
-                and _norm_email(email) in DAY_HIGHLIGHTS_ALLOWLIST)
+    """Fleet gate: the switch is on and the optional narrow list allows it."""
+    if not _truthy(os.environ.get('DAY_HIGHLIGHTS_ENABLED')):
+        return False
+    narrowed = _narrowed_accounts()
+    return not narrowed or _norm_email(email) in narrowed
 
 
 def enabled_for(email, local_dt):
-    """Hard-narrowed three-account pilot for every delivery day."""
+    """Same gate on every delivery day, Sunday included."""
     return bool(pilot_enabled_for(email))
 
 
