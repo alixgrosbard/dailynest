@@ -125,9 +125,12 @@ def _words(request: dict) -> tuple[dict, str | None]:
     for key in ("title", "child"):
         if key in request:
             value = request[key]
-            if not isinstance(value, str) or not value.strip() or len(value) > 512:
+            if not isinstance(value, str) or len(value) > 512:
                 return {}, "invalid_display_words"
-            output[key] = value.strip()
+            # These are optional labels. A blank title cannot invalidate a
+            # source-backed policy or contact field in the same request.
+            if value.strip():
+                output[key] = value.strip()
     fields = request.get("fields", {})
     if fields is None or not isinstance(fields, dict):
         return {}, "invalid_display_fields"

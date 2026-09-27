@@ -1664,6 +1664,33 @@ def test_stored_event_survives_clock_stamping_before_horizon_projection():
     assert sender._render_horizon_days == 30
 
 
+def test_carried_source_dayword_uses_its_proven_original_day():
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 17, 7, 0)
+    action = {
+        'task': 'Return the form', 'deadline': '2026-09-15',
+        'description': 'Return it tomorrow.', 'source_kind': 'memory',
+        '_stored_memory_identity': True,
+        '_memory_source_receipt': {
+            'description': 'Return it tomorrow.',
+            'source_timestamp': '2026-09-14T20:00:00Z'},
+    }
+    parsed = {'_one_brain_two_layer': True, 'events': [],
+              'action_items': [action]}
+
+    html = sender._generate_html_v2(parsed, 1)
+    text = sender._generate_text(parsed, 1)
+
+    assert 'Return it on Sep 15.' in html
+    assert 'Return it on Sep 15.' in text
+    assert action['description'] == 'Return it tomorrow.'
+
+    wrong_day = dict(action, deadline='2026-09-16')
+    assert sender._one_brain_proven_memory_dayword(
+        wrong_day['description'], wrong_day, 'description',
+        wrong_day['deadline']) == 'Return it tomorrow.'
+
+
 def test_proven_email_event_with_related_preparation_survives_busy_render():
     sender = _one_brain_sender()
     sender._v2_local_now_cache = datetime(2026, 9, 16, 7, 0)

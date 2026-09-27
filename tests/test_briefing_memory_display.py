@@ -338,6 +338,18 @@ def test_existing_request_allows_coordinator_scope_stamp_and_child_is_not_conten
     assert child_only["errors"][0]["reason"] == "display_words_required"
 
 
+def test_blank_optional_title_keeps_verified_context_fields():
+    request = _request(title="  ")
+    result = bind_memory_context_display(
+        [request], _snap(), _app(), _memory(), _snap(), "owner-a")
+
+    assert result["errors"] == []
+    assert len(result["rows"]) == 1
+    assert "title" not in result["rows"][0]
+    assert result["rows"][0]["fields"] == request["fields"]
+    assert result["rows"][0]["memory_ref"] == "mem-pickup"
+
+
 def test_conflicting_repeat_identity_is_explicit_and_not_selected():
     fact = _fact()
     first = _request(title="First wording")

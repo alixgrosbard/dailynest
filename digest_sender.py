@@ -7670,6 +7670,11 @@ class DigestSender:
                 _item_n += 1
                 title = str(item.get(
                     'title' if kind == 'event' else 'task') or '').strip()
+                row_date = str(item.get(
+                    'date' if kind == 'event' else 'deadline') or '').strip()
+                title = self._one_brain_proven_memory_dayword(
+                    title, item, 'title' if kind == 'event' else 'task',
+                    row_date)
                 lines.append(title)
                 meta = [str(item.get('date' if kind == 'event'
                                      else 'deadline') or '').strip(),
@@ -7686,6 +7691,8 @@ class DigestSender:
                     lines.append('')
                     continue
                 description = str(item.get('description') or '').strip()
+                description = self._one_brain_proven_memory_dayword(
+                    description, item, 'description', row_date)
                 if self._briefing_upgrades_enabled():
                     state_status = str(
                         item.get('_state_status') or '').strip().lower()
@@ -26330,6 +26337,8 @@ class DigestSender:
         schedule_display = upgrades_enabled or schedule_changes_enabled
         title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
+        title = self._one_brain_proven_memory_dayword(
+            title, item, 'title' if kind == 'event' else 'task', date_value)
         time_value = str(item.get('time') or '').strip()
         display_date, display_time = date_value, time_value
         if kind == 'event' and schedule_display:
@@ -26342,6 +26351,8 @@ class DigestSender:
         child = str(item.get('child') or '').strip()
         location = str(item.get('location') or '').strip()
         description = str(item.get('description') or '').strip()
+        description = self._one_brain_proven_memory_dayword(
+            description, item, 'description', date_value)
         state_status = str(item.get('_state_status') or '').strip().lower()
         if state_status == 'cancelled':
             state_status = 'canceled'
@@ -27137,6 +27148,37 @@ class DigestSender:
         except Exception:
             return False
 
+    def _one_brain_proven_memory_dayword(self, text: str, item: Dict,
+                                         field: str, row_date: str) -> str:
+        """Resolve a carried source's day word only when its date is proven.
+
+        A source's "tomorrow" becomes stale in a later letter. The stored
+        receipt supplies the original source day and exact wording. If that
+        word does not resolve to the row's own date, leave it untouched.
+        """
+        if (not text or item.get('source_kind') != 'memory' or
+                item.get('_stored_memory_identity') is not True):
+            return text
+        receipt = item.get('_memory_source_receipt')
+        if (not isinstance(receipt, dict) or
+                str(receipt.get(field) or '').strip() != text):
+            return text
+        words = list(self._RELATIVE_DAYWORD_RE.finditer(text))
+        if len(words) != 1:
+            return text
+        try:
+            source_day = datetime.strptime(
+                str(receipt.get('source_timestamp') or '')[:10],
+                '%Y-%m-%d').date()
+            dated_row = datetime.strptime(
+                str(row_date or '')[:10], '%Y-%m-%d').date()
+        except ValueError:
+            return text
+        offset = 1 if words[0].group(0).lower() == 'tomorrow' else 0
+        if source_day + timedelta(days=offset) != dated_row:
+            return text
+        return self._v2_resolve_relative_daywords(text, row_date)
+
     def _one_brain_deferred_line_html(self) -> str:
         count = int(getattr(self, '_one_brain_fit_deferred', 0) or 0)
         line = _letter_fit.deferred_line(count)
@@ -27155,6 +27197,8 @@ class DigestSender:
         the same ledgers as full rows so counts and the text twin agree."""
         title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
+        title = self._one_brain_proven_memory_dayword(
+            title, item, 'title' if kind == 'event' else 'task', date_value)
         time_value = str(item.get('time') or '').strip()
         end_value = str(item.get('end_time') or '').strip()
         if kind == 'event':
