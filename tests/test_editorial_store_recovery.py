@@ -626,3 +626,115 @@ def test_deferred_gathered_checkpoint_cannot_reuse_finalized_result(monkeypatch)
                                   defer_finalization=True)
     assert len(finalized['action_items']) == 1
     assert len(deferred['action_items']) == 2
+
+
+def test_generated_original_does_not_loop_the_empty_error(monkeypatch):
+    """A saved to-do whose ONLY stored original is our own generated mail
+    (e.g. digest@dailynest.io) must be reviewed like a source-free
+    obligation, not get stuck forever on the retryable empty-letter error.
+    Before the fix, `_brief_gathered` silently returned None once
+    `_writer_source_emails` filtered its only email away, and that None
+    was read as writer failure on every retry."""
+    prompts = []
+    writer(monkeypatch, {'events': [], 'action_items': [{
+        'task': 'Bring the form', 'child': 'Maya'}]}, prompts)
+    generated = original(sender='digest@dailynest.io',
+                         body='Your DailyNest briefing for today.')
+    out, _ = run([saved(task='Bring the form', child_name='Maya')], [generated])
+    assert out.get('error') != od.EMPTY_LETTER_RESCUE_ERROR
+    assert out['_stored_recovery'] == 'reviewed'
+    assert out['action_items'][0]['task'] == 'Bring the form'
+    assert prompts
+    assert all('digest@dailynest.io' not in prompt for prompt in prompts)
+
+
+def test_generated_original_in_batch_marks_only_that_candidate_unavailable(monkeypatch):
+    """A batch with one usable original and one DailyNest-generated original
+    must keep reviewing the usable one in a single `_brief_gathered` call
+    -- only the candidate whose sole original was filtered is marked
+    unavailable, matching the existing 'original unavailable' contract."""
+    from stored_letter_recovery import review_stored_candidates
+    from oneshot_source_binding import build_registry
+    email = original(body='Return the green form for Maya.')
+    generated = original(gmail_id='generated-1', sender='digest@dailynest.io',
+                         body='Your DailyNest briefing for today.')
+    ref = build_registry([email], 'parent@example.test', mailbox_user_id='owner').entries[0].source_ref
+    prompts = []
+    writer(monkeypatch, {'source_groups': [{'source_ref': ref, 'action_items': [{
+        'task': 'Return the green form', 'child': 'Maya',
+        'source_evidence': {'identity': 'Return the green form for Maya'}}]}],
+        'action_items': [{'task': 'Bring the blue form', 'child': 'Maya',
+                          'source_kind': 'memory', 'item_id': 'blue-form',
+                          'source_email_id': 'generated-1'}]}, prompts)
+    rows = [saved(task='Green form', child_name='Maya'),
+            saved(id='blue-form', task='Blue form', child_name='Maya',
+                  source_email_id='generated-1')]
+    out, _ = review_stored_candidates(
+        Store(), 'owner', empty(), [email, generated], rows, [], [{'name': 'Maya'}],
+        '2026-09-13', object(), 'test-model', user={'email': 'parent@example.test'},
+        injected=True)
+    assert len(prompts) == 1
+    assert 'digest@dailynest.io' not in prompts[0]
+    by_title = {row['task']: row for row in out['action_items']}
+    assert not by_title['Return the green form'].get('_stored_original_unavailable')
+    assert by_title['Return the green form']['source_email_id'] == 'original-1'
+    assert by_title['Bring the blue form']['_stored_original_unavailable'] is True
+    assert by_title['Bring the blue form']['_stored_control_id'] == 'blue-form'
+
+
+def test_many_open_candidates_cap_writer_calls_and_log_drop(monkeypatch, capsys):
+    """300 source-free candidates must never spend more than the house
+    ceiling of writer calls, and the overflow must be logged, not
+    silently dropped."""
+    from stored_letter_recovery import review_stored_candidates
+    prompts = []
+    writer(monkeypatch, {'events': [], 'action_items': []}, prompts)
+    rows = [saved(id=f'item-{n}', task=f'Obligation {n:03d}', child_name='Maya',
+                  source_email_id='', source_mailbox_user_id=None) for n in range(300)]
+    out, _ = review_stored_candidates(
+        Store(), 'owner', empty(), [], rows, [], [{'name': 'Maya'}],
+        '2026-09-13', object(), 'test-model', user={'email': 'parent@example.test'},
+        injected=True)
+    assert out['_stored_recovery'] == 'reviewed'
+    assert len(prompts) <= od.MAX_BRIEF_CHUNKS
+    captured = capsys.readouterr()
+    assert '[stored-recovery] capped' in captured.out
+    assert 'dropped=44' in captured.out
+
+
+def test_gmail_fetch_cap_limits_live_reads_per_review(monkeypatch):
+    """Live Gmail reads for stored originals within one review are capped
+    at a named ceiling; candidates past it are treated as original-
+    unavailable rather than fetched with no limit."""
+    import auth
+    import gmail_client
+    from stored_letter_recovery import review_stored_candidates, MAX_ORIGINAL_FETCHES
+    fetch_ids = []
+    class Gmail:
+        service = SimpleNamespace(_http=SimpleNamespace(timeout=None))
+        def __init__(self, credentials):
+            pass
+        def _get_email_details(self, mid, include_source_parts=False):
+            fetch_ids.append(mid)
+            return dict(original(), id=mid, gmail_id=mid,
+                       body=f'Original body for {mid}',
+                       attachment_extraction_status='complete')
+    monkeypatch.setattr(auth, 'get_user_credentials', lambda *a: object())
+    monkeypatch.setattr(gmail_client, 'GmailClient', Gmail)
+    prompts = []
+    # A non-empty writer result on every chunk keeps this test isolated to
+    # the fetch cap: an empty letter combined with any unavailable original
+    # trips the separate "cannot verify a blank briefing" safety net below.
+    writer(monkeypatch, {'events': [], 'action_items': [
+        {'task': 'Bring a form', 'child': 'Maya'}]}, prompts)
+    total = MAX_ORIGINAL_FETCHES + 6
+    rows = [saved(id=f'item-{n}', task=f'Obligation {n:03d}', child_name='Maya',
+                  source_email_id=f'orig-{n}') for n in range(total)]
+    out, _ = review_stored_candidates(
+        Store(), 'owner', empty(), [], rows, [], [{'name': 'Maya'}],
+        '2026-09-13', object(), 'test-model', user={'email': 'parent@example.test'},
+        injected=False)
+    assert out['_stored_recovery'] == 'reviewed'
+    assert len(fetch_ids) == MAX_ORIGINAL_FETCHES
+    assert len(set(fetch_ids)) == MAX_ORIGINAL_FETCHES
+    assert out['_stored_recovery_coverage']['originals_unavailable'] == 6
