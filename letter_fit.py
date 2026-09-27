@@ -192,6 +192,10 @@ def render_mode(kind: str, item: Dict, day: Optional[date], today: date,
     if day is None or day <= today + timedelta(days=1):
         return 'full'
     far = is_far(day, today)
+    # Compact rendering skips nested children in the chronological section,
+    # so retain events that carry them even during pressure fallback.
+    if item.get('_context_actions'):
+        return 'full'
     if level >= LEVEL_WEEK_COMPACT and not far:
         if str(item.get('_editorial_layer') or '') == 'must_know':
             return 'full'
