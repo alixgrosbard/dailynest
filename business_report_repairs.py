@@ -65,6 +65,22 @@ def _finding_key(receipt_id, category, evidence):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _class_counts(conn, class_key):
+    return conn.execute(
+        "SELECT COUNT(*),COUNT(DISTINCT COALESCE(user_id,user_email)) "
+        "FROM qa_findings WHERE class_key=?", (class_key,),
+    ).fetchone()
+
+
+def _proposal_hash(class_key, cause, change, finding_count, affected_count, recipient):
+    payload = {
+        "class_key": class_key, "cause": cause, "change": change,
+        "finding_count": finding_count, "affected_count": affected_count,
+        "recipient": recipient,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
 def _source_hash(review, evidence):
     hashes = _load_json(review.get("source_hashes_json"), {})
     source_id = str(evidence.get("source_id") or "")
@@ -427,9 +443,16 @@ def request_correction_approval(db, class_key, sender=None):
     if not email_id:
         raise RuntimeError("parent correction approval email has no provider receipt")
     with db._connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute(
+            "SELECT correction_status,correction_draft FROM business_repair_classes "
+            "WHERE class_key=?", (class_key,),
+        ).fetchone()
+        if current != ("draft_ready", draft):
+            raise ValueError("parent correction scope changed during email; review it again")
         conn.execute("""UPDATE business_repair_classes SET
             correction_status='awaiting_approval',correction_email_id=?
-            WHERE class_key=?""", (email_id, class_key))
+            WHERE class_key=? AND correction_status='draft_ready'""", (email_id, class_key))
     return {"status": "awaiting_approval", "email_id": email_id}
 
 
@@ -459,13 +482,10 @@ def propose_fix(db, class_key, cause, change, sender=None):
     counts = next(g for g in list_business_repair_classes(db)
                   if g["class_key"] == class_key)
     recipient = (os.environ.get("NOTIFY_EMAIL") or "alixgrosbard@gmail.com").strip()
-    payload = {
-        "class_key": class_key, "cause": cause, "change": change,
-        "finding_count": counts["finding_count"],
-        "affected_count": counts["affected_count"],
-        "recipient": recipient,
-    }
-    proposal_hash = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    proposal_hash = _proposal_hash(
+        class_key, cause, change, counts["finding_count"],
+        counts["affected_count"], recipient,
+    )
     if repair["proposal_hash"] == proposal_hash and repair["proposal_email_id"]:
         return {"status": "awaiting_approval", "email_id": repair["proposal_email_id"]}
     correction = ("A parent correction may be needed. It will need separate approval."
@@ -494,6 +514,10 @@ def propose_fix(db, class_key, cause, change, sender=None):
     if not email_id:
         raise RuntimeError("founder proposal email has no provider receipt")
     with db._connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _class_counts(conn, class_key) != (
+                counts["finding_count"], counts["affected_count"]):
+            raise ValueError("repair scope changed during email; send a fresh proposal")
         conn.execute("""UPDATE business_repair_classes SET
             cause=?,proposed_fix=?,proposal_hash=?,proposal_email_id=?,
             approval_ref=NULL,approved_at=NULL,status='awaiting_approval',provisional=0
@@ -512,8 +536,17 @@ def approve_fix(db, class_key, approval_ref):
     if not repair["proposal_email_id"] or repair["status"] != "awaiting_approval":
         raise ValueError("proposal email must be sent before approval")
     with db._connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        counts = _class_counts(conn, class_key)
+        expected_hash = _proposal_hash(
+            class_key, repair["cause"], repair["proposed_fix"],
+            *counts, (os.environ.get("NOTIFY_EMAIL") or "alixgrosbard@gmail.com").strip(),
+        )
+        if expected_hash != repair["proposal_hash"]:
+            raise ValueError("repair scope changed after email; send a fresh proposal")
         conn.execute("""UPDATE business_repair_classes SET
-            approval_ref=?,approved_at=?,status='approved' WHERE class_key=?""",
+            approval_ref=?,approved_at=?,status='approved'
+            WHERE class_key=? AND status='awaiting_approval'""",
             (approval_ref, _now(), class_key),
         )
     return {"status": "approved", "class_key": class_key}

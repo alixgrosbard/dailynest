@@ -206,6 +206,38 @@ def test_proposal_email_must_send_before_approval_and_is_idempotent(db):
     assert approve_fix(db, key, "reply-1")["status"] == "approved"
 
 
+def test_new_family_during_proposal_email_requires_fresh_proposal(db):
+    from business_report_repairs import (approve_fix, list_business_repair_classes,
+                                         propose_fix)
+
+    _review(db, "receipt-proposal-first", "parent1")
+    key = list_business_repair_classes(db)[0]["class_key"]
+
+    def sender(**kwargs):
+        _review(db, "receipt-proposal-new-family", "parent2")
+        return {"id": "stale-founder-email"}
+
+    with pytest.raises(ValueError, match="scope changed"):
+        propose_fix(db, key, "Writer changed a time", "Keep source time", sender=sender)
+    with pytest.raises(ValueError, match="email"):
+        approve_fix(db, key, "reply-to-stale-email")
+    assert list_business_repair_classes(db)[0]["status"] == "new"
+
+
+def test_new_family_before_approval_requires_fresh_proposal(db):
+    from business_report_repairs import (approve_fix, list_business_repair_classes,
+                                         propose_fix)
+
+    _review(db, "receipt-proposal-approval-first", "parent1")
+    key = list_business_repair_classes(db)[0]["class_key"]
+    propose_fix(db, key, "Writer changed a time", "Keep source time",
+                sender=lambda **kwargs: {"id": "proposal-before-new-family"})
+    _review(db, "receipt-proposal-approval-new", "parent2")
+    with pytest.raises(ValueError, match="scope changed"):
+        approve_fix(db, key, "reply-to-old-scope")
+    assert list_business_repair_classes(db)[0]["status"] == "awaiting_approval"
+
+
 def test_repair_cannot_start_before_explicit_ok(db):
     from business_report_repairs import (advance_repair, approve_fix,
                                          list_business_repair_classes, propose_fix)
@@ -578,3 +610,22 @@ def test_parent_correction_draft_gets_separate_founder_approval_email(db):
     assert "The field trip ends at 9 AM." in sent[0]["text_body"]
     assert "reply OK" in sent[0]["text_body"]
     assert approve_correction_draft(db, key, "reply-correction-1")["status"] == "approved"
+
+
+def test_new_family_during_correction_email_requires_fresh_review(db):
+    from business_report_repairs import (list_business_repair_classes,
+                                         record_correction_review,
+                                         request_correction_approval)
+
+    _review(db, "receipt-correction-send-first", "parent1")
+    key = list_business_repair_classes(db)[0]["class_key"]
+    record_correction_review(db, key, needed=True,
+                             reason="The event is ahead", draft="Correct time is 9 AM.")
+
+    def sender(**kwargs):
+        _review(db, "receipt-correction-send-new", "parent2")
+        return {"id": "stale-correction-email"}
+
+    with pytest.raises(ValueError, match="scope changed"):
+        request_correction_approval(db, key, sender=sender)
+    assert list_business_repair_classes(db)[0]["correction_status"] == "needs_review"
