@@ -154,6 +154,16 @@ SKIP_TABLES = {
     'sms_debug_capture',
 }
 
+# Columns production SQLite still carries from a feature that was reverted,
+# so no code reads or writes them and Postgres deliberately never got them.
+# They are left behind and listed in the report, not flagged as schema drift.
+# Anything NOT named here that is missing in Postgres still fails the run.
+RETIRED_SQLITE_COLUMNS = {
+    # Consequence-aware subject lead (b097b039), reverted the same day,
+    # 2026-06-13 (9cab94e5). The ALTER TABLE had already run in prod.
+    'digest_history': {'subject_lead_type', 'subject_lead_consequence'},
+}
+
 CONNECTION_FATAL_ERRORS = (psycopg2.OperationalError, psycopg2.InterfaceError)
 
 
@@ -792,7 +802,11 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
         cols = _sqlite_columns(sconn, table)
         pg_cols = set(_pg_columns(pcur, table))
         use_cols = [c for c in cols if c in pg_cols]
-        dropped_cols = [c for c in cols if c not in pg_cols]
+        retired = RETIRED_SQLITE_COLUMNS.get(table, set())
+        retired_cols = [c for c in cols if c not in pg_cols and c in retired]
+        dropped_cols = [c for c in cols if c not in pg_cols and c not in retired]
+        if retired_cols:
+            report.setdefault('retired_columns_not_copied', {})[table] = retired_cols
 
         source_count = sconn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
         identity_col = identity_cols.get(table)

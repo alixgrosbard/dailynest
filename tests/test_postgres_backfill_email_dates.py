@@ -138,3 +138,50 @@ class TestFamilyLedgerCopies:
         result = verify.run_verify(sqlite_path, PG_TEST_URL, _db_name(),
                                    self._write_report(report, tmp_path))
         assert result['clean'] is True, result
+
+
+@pytest.mark.skipif(not _pg_reachable(),
+                    reason="no local Postgres reachable at POSTGRES_BACKFILL_TEST_URL")
+class TestRetiredColumns:
+    """The same night also flagged digest_history.subject_lead_type /
+    subject_lead_consequence: columns a reverted June 13 experiment left in
+    production SQLite. They are left behind on purpose; any other missing
+    column still fails the run."""
+
+    @pytest.fixture
+    def pg_conn(self):
+        conn = psycopg2.connect(PG_TEST_URL)
+        conn.autocommit = True
+        cur = conn.cursor()
+        for t in ('family_ledger', 'digest_history', 'children', 'users', 'claude_calls'):
+            cur.execute(f"DROP TABLE IF EXISTS {t} CASCADE")
+        cur.execute("CREATE TABLE digest_history (id TEXT PRIMARY KEY, subject TEXT)")
+        yield conn
+        cur.execute("DROP TABLE IF EXISTS digest_history CASCADE")
+        cur.close()
+        conn.close()
+
+    def _sqlite(self, tmp_path, extra_col):
+        path = str(tmp_path / "source.db")
+        conn = sqlite3.connect(path)
+        conn.execute(f"CREATE TABLE digest_history (id TEXT PRIMARY KEY, subject TEXT, "
+                     f"subject_lead_type TEXT, subject_lead_consequence TEXT{extra_col})")
+        conn.execute("INSERT INTO digest_history (id, subject) VALUES ('d1', 'Hi')")
+        conn.commit()
+        conn.close()
+        return path
+
+    def test_retired_columns_do_not_fail_the_run(self, pg_conn, tmp_path):
+        report = pb.run_backfill(self._sqlite(tmp_path, ''), PG_TEST_URL,
+                                 execute=True, expect_db_name=_db_name())
+        table = report['per_table']['digest_history']
+        assert table['dropped_columns_not_in_postgres'] == []
+        assert table['inserted_count'] == 1
+        assert report['retired_columns_not_copied'] == {
+            'digest_history': ['subject_lead_type', 'subject_lead_consequence']}
+
+    def test_any_other_missing_column_still_counts(self, pg_conn, tmp_path):
+        report = pb.run_backfill(self._sqlite(tmp_path, ', new_thing TEXT'), PG_TEST_URL,
+                                 execute=True, expect_db_name=_db_name())
+        assert report['per_table']['digest_history']['dropped_columns_not_in_postgres'] == [
+            'new_thing']

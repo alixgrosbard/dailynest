@@ -744,3 +744,8 @@ SQLite keeps as text and Postgres rejects. The Aug 11 fix only changed new
 writes. The backfill now converts that one shape to UTC before inserting,
 and the checker reads the source the same way. Re-running the same command
 fills only the missing rows; nothing needs resetting.
+The same run also flagged `digest_history.subject_lead_type` and
+`subject_lead_consequence` as missing in Postgres. Those came from a subject
+experiment reverted on 2026-06-13 after its ALTER TABLE had already run in
+production; no code reads them. The backfill now leaves exactly those two
+behind and lists them as retired. Any other missing column still fails.
