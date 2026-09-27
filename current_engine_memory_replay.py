@@ -1211,7 +1211,8 @@ def _run_arm(arm, arm_root, fixture, days, model, source_spec, base_url,
                                 strict_shadow=True, check=False,
                                 as_of=day,
                                 caller_prefix="offline-replay.memory.normal",
-                                parsed=parsed, school_retry_may1_emails=[])
+                                parsed=parsed, school_retry_may1_emails=[],
+                                memory_snapshot=provider_snapshot["value"])
                             normal_route = {
                                 "status": "failed" if parsed.get("error")
                                 else "completed",

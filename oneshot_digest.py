@@ -15168,6 +15168,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             import copy
             parsed = _restore_source_quote_proof_identity(
                 copy.deepcopy(parsed))
+            if memory_snapshot is not None:
+                # The pregraded letter crosses a copy boundary here. Rebind
+                # its typed rows to the trusted snapshot so the process-local
+                # receipt marker cannot be replaced by a copied lookalike.
+                parsed = _bind_typed_memory_rows(parsed, memory_snapshot)
             parsed = _derive_verified_pre_event_deadlines(parsed, emails)
             if calendar_live:
                 parsed = recover_published_school_days(

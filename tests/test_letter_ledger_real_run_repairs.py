@@ -273,6 +273,12 @@ def test_post_persist_state_receipts_round_trip_event_and_action(temp_db):
     assert coverage["status"] == "complete"
     assert len(receipts) == 2
     assert day_two["action_items"][0]["description"] == "Bring the signed form."
+    copied_pregraded = copy.deepcopy(day_two)
+    assert (copied_pregraded["action_items"][0]["_memory_receipt_proof"] is not
+            oneshot_digest._STORED_MEMORY_RECEIPT_PROOF)
+    oneshot_digest._bind_typed_memory_rows(copied_pregraded, snapshot)
+    assert (copied_pregraded["action_items"][0]["_memory_receipt_proof"] is
+            oneshot_digest._STORED_MEMORY_RECEIPT_PROOF)
 
     # Action controls do not store a sender column. Reusing the exact action
     # must keep the sender proved by the immutable memory receipt.
