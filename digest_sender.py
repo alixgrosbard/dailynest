@@ -7075,6 +7075,40 @@ class DigestSender:
                     continue
             return 24 * 60
 
+        # ONE FACT, ONE ROW, checked on exactly the rows about to print
+        # (Alix, Resend HTML 2026-09-26): a cancellation replaces the event
+        # it cancels, and a bare published-calendar copy of a day the
+        # letter already shows leaves. Rows reach this renderer by more
+        # paths than the finalizer's fold sees, so the renderer is the one
+        # place every printed row passes. Fail-open.
+        try:
+            import row_hygiene as _rh_render
+            try:
+                _family = ((self.db.get_user_children(self.user_id) or [])
+                           if self.db and self.user_id else [])
+            except Exception:
+                _family = []
+            _kid_names = [str(c.get('name') or '').strip() for c in _family
+                          if str(c.get('name') or '').strip()]
+            _org_names = sorted({str(c.get('school') or '').strip() for c in _family
+                                 if str(c.get('school') or '').strip()})
+            _events = [item for item in (parsed_data.get('events') or [])
+                       if self._one_brain_row_is_visible(item)]
+            _events, _superseded = _rh_render.drop_canceled_originals(
+                _events, _kid_names, _org_names)
+            _events, _copies = _rh_render.drop_calendar_copies(
+                _events, _kid_names)
+            if _superseded or _copies:
+                # Before the context pass, so a to-do that belonged to the
+                # dropped row still finds the row that replaced it.
+                parsed_data = dict(parsed_data, events=_events)
+            for _gone, _kept in list(_superseded) + list(_copies):
+                print(f"[one-brain] render: one fact, one row: dropped "
+                      f"{str(_gone.get('title') or '')[:80]!r} beside "
+                      f"{str(_kept.get('title') or '')[:80]!r}")
+        except Exception as _one_fact_error:
+            print(f'[one-brain] render one-fact pass skipped (non-fatal): {_one_fact_error}')
+
         dated = []
         sequence = 0
         try:
