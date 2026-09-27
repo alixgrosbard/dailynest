@@ -40,15 +40,29 @@ import attachment_text
 import stored_clock
 
 # Keep the most recent N emails when the window is bigger than one call can
-# reasonably carry. ~120 emails x ~2500 chars of body is ~75k tokens of
-# input — comfortably inside the model's context, generous enough that a
-# normal week is never truncated.
+# reasonably carry. Bodies are cleaned in full. The whole request is refused
+# before the model call if it would pass MAX_WRITER_INPUT_TOKENS, so a long
+# email is never silently cut in the middle.
 MAX_EMAILS = 120
 SUNDAY_HANDLED_SOURCE_CAP = 30
 SUNDAY_HANDLED_SOURCE_QUERY = (
     '{RSVP registration "form submitted" "submission received" confirmed '
     'confirmation pending waitlist waitlisted declined canceled cancelled revoked}')
 MAX_BODY_CHARS = 2500
+# The writer receives complete cleaned sources by default. This legacy cap
+# remains available only to callers that deliberately request a smaller view.
+#
+# Anthropic's normal API context and the current Grok writer both accept at
+# least 200k tokens. Keep the established 200k standard-context boundary,
+# rather than opt into a provider-specific long-context tier, and reserve the
+# largest completion request this module sends (16k for thinking-capable
+# writers). A request is bounded as one unit because its rules, roster,
+# memory, and every source share the model context. An over-budget request
+# fails before a partial source is sent to the writer.
+WRITER_CONTEXT_WINDOW_TOKENS = 200000
+WRITER_OUTPUT_TOKEN_RESERVE = 16000
+MAX_WRITER_INPUT_TOKENS = (
+    WRITER_CONTEXT_WINDOW_TOKENS - WRITER_OUTPUT_TOKEN_RESERVE)
 # 1.0 already keeps attached PDF/DOCX/XLSX whole up to 30k (no middle
 # cut). 2.0 was taking the first 2500 chars — the login prose — so a
 # Year at a Glance calendar PDF never reached the writer (Danielle /
@@ -1370,22 +1384,23 @@ def _scrub_noise(text: str) -> str:
         return (text or '').strip()
 
 
-def _cap(text: str, limit: int) -> str:
-    if len(text) > limit:
+def _cap(text: str, limit=None) -> str:
+    if limit is not None and len(text) > limit:
         return text[:limit] + ' [truncated]'
     return text
 
 
-def trim_body(body: str, max_chars: int = MAX_BODY_CHARS,
-              attach_chars: int = ATTACHMENT_BODY_CHARS) -> str:
+def trim_body(body: str, max_chars=None, attach_chars=None) -> str:
     """Trim one email body for the one-shot prompt: strip the quoted-reply
-    tail, drop base64/tracking-URL noise, collapse whitespace, cap length.
+    tail, drop base64/tracking-URL noise, and collapse whitespace.
 
-    An attached calendar that gmail_client already read is held out of BOTH
-    the quoted-reply strip and the prose cap, and gets its own 30k budget.
+    An attached calendar that gmail_client already read is held out of the
+    quoted-reply strip and remains alongside its email prose.
     Everything that made Danielle's Packer letter ship empty lived in that
     one sentence: 2500 characters of portal boilerplate survived and the
-    Year at a Glance below it did not."""
+    Year at a Glance below it did not. A caller that explicitly passes a
+    cap gets the old bounded behavior; the normal writer path gets the full
+    cleaned body and is bounded at the complete-request boundary."""
     prose, attachment = attachment_text.split_attachment(body or '')
     if not attachment:
         return _cap(_scrub_noise(_strip_quoted_tail(prose)), max_chars)
@@ -1394,6 +1409,69 @@ def trim_body(body: str, max_chars: int = MAX_BODY_CHARS,
     if not kept.strip():
         return block
     return (kept.rstrip() + '\n\n' + block).strip()
+
+
+class WriterSourceOverBudget(ValueError):
+    """No complete writer request fits the local input budget."""
+
+    def __init__(self, source_ids, source_char_counts, estimated_tokens,
+                 max_tokens):
+        self.source_ids = tuple(source_ids)
+        self.source_char_counts = tuple(source_char_counts)
+        self.estimated_tokens = int(estimated_tokens)
+        self.max_tokens = int(max_tokens)
+        super().__init__(
+            'writer_source_over_budget '
+            f'estimated_tokens={self.estimated_tokens} '
+            f'max_tokens={self.max_tokens} '
+            f'source_ids={",".join(self.source_ids)} '
+            'source_char_counts=' + ','.join(
+                f'{source_id}:{count}'
+                for source_id, count in self.source_char_counts))
+
+
+def _writer_source_id(email, index):
+    return str(
+        email.get('gmail_id') or email.get('id') or
+        email.get('source_ref') or f'email-{index}').strip() or f'email-{index}'
+
+
+def _writer_source_ids(emails):
+    """Stable identifiers for an explicit no-partial-source outcome."""
+    return [_writer_source_id(email, index)
+            for index, email in enumerate(emails or [], 1)
+            if isinstance(email, dict)]
+
+
+def _writer_source_char_counts(emails):
+    """Cleaned root-source lengths recorded with an over-budget outcome."""
+    counts = []
+    for index, email in enumerate(emails or [], 1):
+        if not isinstance(email, dict):
+            continue
+        counts.append((_writer_source_id(email, index),
+                       len(trim_body(email.get('body') or ''))))
+    return counts
+
+
+def _estimate_writer_input_tokens(prompt):
+    """Approximate local preflight sizing; provider token usage is authoritative."""
+    return (len(prompt or '') + 3) // 4
+
+
+def _enforce_writer_input_budget(prompt, emails):
+    """Reject a whole oversized request instead of clipping any source."""
+    estimated_tokens = _estimate_writer_input_tokens(prompt)
+    print('[oneshot] writer-input '
+          f'estimated_tokens={estimated_tokens} '
+          f'sources={len(_writer_source_ids(emails))} '
+          f'chars={len(prompt or "")}')
+    if estimated_tokens > MAX_WRITER_INPUT_TOKENS:
+        raise WriterSourceOverBudget(
+            _writer_source_ids(emails), _writer_source_char_counts(emails),
+            estimated_tokens,
+            MAX_WRITER_INPUT_TOKENS)
+    return prompt
 
 
 # --------------------------------------------------------------------------
@@ -1964,13 +2042,13 @@ Return STRICT JSON, nothing else, exactly this shape:
   "events": [
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''"{event_schedule_fields},
       "child": str, "location": str,
-      "description": "one short bullet or empty",
+      "description": "concise operational detail or empty",
       "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields}, "source_quote": str{series_fields}}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1{source_identity_fields}{current_source_fields}{sunday_planning_fields}{day_highlight_fields},
-      "source_quote": str, "description": "one short context bullet or empty", "related_event_title": "exact event title or ''", "related_event_date": "YYYY-MM-DD or null"{series_fields}{sunday_planning_fields}}}
+      "source_quote": str, "description": "concise operational detail or empty", "related_event_title": "exact event title or ''", "related_event_date": "YYYY-MM-DD or null"{series_fields}{sunday_planning_fields}}}
   ]{classroom_schema}{schema_extra_text}
 }}
 
@@ -2036,9 +2114,11 @@ Rules:{classroom_rule}
    bat mitzvah the child must RSVP to). When a row is adult programming
    and a kid hook at once, keep it and name the kid hook in the detail.
 5. Event titles are short headers. Name the school, camp, or program
-   ("Camp Birchwood: last day", not "Last day"). One short context bullet
-   in description that never restates the date or time (the header
-   already shows them). Dated actions get the same header + bullet. Action
+   ("Camp Birchwood: last day", not "Last day"). Use a short context bullet
+   when it is complete; otherwise preserve every source-backed end time,
+   deadline, location, requirement, condition, and consequence. Never collapse
+   a timed instruction into a vague relative phrase. A description never restates the date or time already in its event header, but keeps a distinct secondary operational time. Dated actions get the same header
+   + detail. Action
    titles are one short line, one action ("Reply to Shana about a
    playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
    dates in titles.
@@ -2257,8 +2337,8 @@ success cannot survive.'''
         # One string still, so every caller that stores, hashes or bench-
         # prints the prompt keeps working; _oneshot_create_kwargs splits it
         # into system + user at the marker.
-        return out + PROMPT_SPLIT_MARKER + briefing
-    return out
+        out = out + PROMPT_SPLIT_MARKER + briefing
+    return _enforce_writer_input_budget(out, emails)
 
 
 # --------------------------------------------------------------------------
@@ -4116,6 +4196,231 @@ def _transfer_retry_sources(original, retry):
     return transferred
 
 
+_VISIBLE_EXPLICIT_CLOCK_TOKEN = (
+    r'(?:\d{1,2}(?::\d{2})?\s*(?:a\.?\s*m\.?|p\.?\s*m\.?)'
+    r'|noon|midnight)')
+_VISIBLE_RANGE_CLOCK_TOKEN = (
+    rf'(?:{_VISIBLE_EXPLICIT_CLOCK_TOKEN}|\d{{1,2}}:\d{{2}})')
+_VISIBLE_CLOCK_RANGE_RE = re.compile(
+    rf'({_VISIBLE_RANGE_CLOCK_TOKEN})\s*(?:-|–|—|\bto\b)\s*'
+    rf'({_VISIBLE_RANGE_CLOCK_TOKEN})', re.I)
+_VISIBLE_CLOCK_RE = re.compile(_VISIBLE_EXPLICIT_CLOCK_TOKEN, re.I)
+_DEADLINE_CUE_RE = re.compile(
+    r'\b(?:due|deadline|by|before|no\s+later\s+than)\b', re.I)
+
+
+def _visible_clock_value(value, inherited_meridiem=''):
+    """Return a comparable clock without inventing a source clock."""
+    raw = str(value or '').strip().casefold().replace('.', '')
+    raw = re.sub(r'(?<=\d)(am|pm)\b', r' \1', raw)
+    if raw == 'noon':
+        return '12:00'
+    if raw == 'midnight':
+        return '00:00'
+    if not re.search(r'\b[ap]m\b', raw) and inherited_meridiem:
+        raw = f'{raw} {inherited_meridiem}'
+    return _parse_clock_to_hhmm(raw)
+
+
+def _bound_clock_evidence(row, registry):
+    """Exact time evidence only after source binding resolved its source.
+
+    The writer's evidence fields are claims until ``bind_parsed_rows`` has
+    checked them against a server-known source. This helper deliberately runs
+    only after that boundary and returns no text for a missing or mismatched
+    resolved source.
+    """
+    if not isinstance(row, dict) or not row.get('_source_binding_ref'):
+        return []
+    evidence = row.get('source_evidence')
+    if not isinstance(evidence, dict):
+        return []
+    refs = row.get('_source_field_refs') or {}
+    results = []
+    for field in ('time', 'date'):
+        value = evidence.get(field)
+        quote = value.get('quote') if isinstance(value, dict) else value
+        quote = str(quote or '').strip()
+        # Saved JSON can preserve a literal unicode escape while the source
+        # has the character itself (for example an en dash in a clock range).
+        quote = re.sub(r'\\u([0-9a-fA-F]{4})',
+                       lambda m: chr(int(m.group(1), 16)), quote)
+        ref = (str(refs.get(field) or '').strip()
+               if isinstance(value, dict) else
+               str(row.get('_source_binding_ref') or '').strip())
+        entry = getattr(registry, 'by_ref', {}).get(ref)
+        if not quote or entry is None:
+            continue
+        # Repeat the source-text containment check here. Binding already made
+        # this true, but conservation must stay inert if a future caller hands
+        # it an incomplete binding object.
+        try:
+            from oneshot_source_binding import _norm
+            source_text = re.sub(r'\\u([0-9a-fA-F]{4})',
+                                 lambda m: chr(int(m.group(1), 16)),
+                                 '\n'.join((entry.subject, entry.body)))
+            if _norm(quote) not in _norm(source_text):
+                continue
+        except Exception:
+            continue
+        if _VISIBLE_CLOCK_RE.search(quote):
+            results.append(quote)
+    return results
+
+
+def _bound_action_cutoff_clause(action, registry):
+    """Return one exact source clause that proves this action's cutoff.
+
+    A source-bound clock can still belong to a different event in the same
+    email. The clause therefore needs both deadline language before the clock
+    and at least two meaningful words shared with this action or its identity.
+    Ambiguous evidence stays out rather than being relabeled as a deadline.
+    """
+    if not isinstance(action, dict) or not action.get('_source_binding_ref'):
+        return ''
+    entry = getattr(registry, 'by_ref', {}).get(
+        str(action.get('_source_binding_ref') or '').strip())
+    evidence = action.get('source_evidence') or {}
+    if entry is None or not isinstance(evidence, dict):
+        return ''
+    bound_quotes = _bound_clock_evidence(action, registry)
+    if not bound_quotes:
+        return ''
+    action_words = (_significant_tokens(action.get('task')) |
+                    _significant_tokens(evidence.get('identity')))
+    if len(action_words) < 2:
+        return ''
+    candidates = []
+    for clause in re.split(r'(?<=[.!?])\s+', entry.body or ''):
+        clause = ' '.join(str(clause or '').split())
+        clock = _VISIBLE_CLOCK_RE.search(clause)
+        if not clock:
+            continue
+        try:
+            from oneshot_source_binding import _norm
+            clause_norm = _norm(clause)
+            matches_bound_quote = any(
+                _norm(quote) in clause_norm for quote in bound_quotes)
+        except Exception:
+            matches_bound_quote = any(quote in clause for quote in bound_quotes)
+        if not matches_bound_quote:
+            continue
+        cue = _DEADLINE_CUE_RE.search(clause)
+        if not cue or cue.start() > clock.start():
+            continue
+        if len(action_words & _significant_tokens(clause)) < 2:
+            continue
+        candidates.append(clause)
+    return candidates[0] if len(candidates) == 1 else ''
+
+
+def _description_has_bound_action_cutoff(description, source_clause):
+    """Whether a visible description already carries this bound cutoff.
+
+    The source clause was already uniquely matched to the action. This only
+    recognizes its clock when deadline language precedes that same clock in a
+    visible clause, so an unrelated event time cannot suppress the cutoff.
+    """
+    source_clocks = {
+        _visible_clock_value(token)
+        for token in _VISIBLE_CLOCK_RE.findall(source_clause or '')
+    }
+    source_clocks.discard('')
+    if not source_clocks:
+        return False
+    for visible_clause in re.split(r'(?<=[.!?])\s+|\n+', description or ''):
+        for clock in _VISIBLE_CLOCK_RE.finditer(visible_clause):
+            if _visible_clock_value(clock.group(0)) not in source_clocks:
+                continue
+            cue = _DEADLINE_CUE_RE.search(visible_clause[:clock.start()])
+            if cue:
+                return True
+    return False
+
+
+def _event_rendered_end_clock(event):
+    """Clock already carried in a structured end field, if any."""
+    value = str(event.get('end_time') or event.get('end_date') or '').strip()
+    clock = _visible_clock_value(value)
+    if clock:
+        return clock
+    iso_clock = re.search(r'(?:T|\s)(\d{2}:\d{2})(?::\d{2})?$', value)
+    return _parse_clock_to_hhmm(iso_clock.group(1)) if iso_clock else ''
+
+
+def _conserve_bound_visible_clocks(parsed, registry):
+    """Keep a bound range or action cutoff on the reader-visible row.
+
+    This never mines summaries or descriptions, never changes a populated
+    event start, and never adds a clock unless binding already proved the
+    exact evidence against the resolved source.
+    """
+    for event in (parsed.get('events') or []):
+        if not isinstance(event, dict):
+            continue
+        for quote in _bound_clock_evidence(event, registry):
+            match = _VISIBLE_CLOCK_RANGE_RE.search(quote)
+            if not match:
+                continue
+            source_start, source_end = match.groups()
+            end_meridiem = re.search(r'\b([ap])\.?m\.?\b', source_end, re.I)
+            inherited = (end_meridiem.group(1) + 'm' if end_meridiem else '')
+            source_start_clock = _visible_clock_value(source_start, inherited)
+            source_end_clock = _visible_clock_value(source_end)
+            if not source_start_clock or not source_end_clock:
+                continue
+            visible_time = str(event.get('time') or '').strip()
+            visible_start = _visible_clock_value(visible_time)
+            if not visible_time:
+                # A raw range cannot be normalized into the renderer's one
+                # start-clock field. Put its exact source words in the visible
+                # description instead of making a date-only row hide both ends.
+                description = str(event.get('description') or '').strip()
+                visible_clocks = {
+                    _visible_clock_value(token)
+                    for token in _VISIBLE_CLOCK_RE.findall(description)}
+                if (source_start_clock not in visible_clocks
+                        or source_end_clock not in visible_clocks):
+                    event['description'] = (
+                        description + ' ' if description else '') + (
+                            f'Hours: {match.group(0).strip()}.')
+                break
+            if visible_start != source_start_clock:
+                # A secondary noon picnic must never replace a morning event.
+                continue
+            if _event_rendered_end_clock(event) == source_end_clock:
+                break
+            description = str(event.get('description') or '').strip()
+            if _visible_clock_value(description) == source_end_clock:
+                break
+            if source_end_clock in {
+                    _visible_clock_value(token)
+                    for token in _VISIBLE_CLOCK_RE.findall(description)}:
+                break
+            event['description'] = (description + ' ' if description else '') + (
+                f'Hours: {match.group(0).strip()}.')
+            break
+
+    for action in (parsed.get('action_items') or []):
+        if not isinstance(action, dict):
+            continue
+        description = str(action.get('description') or '').strip()
+        clause = _bound_action_cutoff_clause(action, registry)
+        if clause:
+            try:
+                from oneshot_source_binding import _norm
+                already_visible = _norm(clause) in _norm(description)
+            except Exception:
+                already_visible = clause in description
+            already_visible = (already_visible or
+                               _description_has_bound_action_cutoff(
+                                   description, clause))
+            if not already_visible:
+                action['description'] = (
+                    description + ' ' if description else '') + clause
+    return parsed
+
+
 def _normalize_and_bind_sources(data, children, emails, user, user_id,
                                 client, model, prompt, resp, caller,
                                 one_brain, remember_block=''):
@@ -4251,6 +4556,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
     def _trusted(result, correction=False, record=True):
         bind_parsed_rows(result, registry, memory_sources=memory_sources,
                          require_groups=True)
+        _conserve_bound_visible_clocks(result, registry)
         _resolve_state_updates(result)
         _stamp_bound_source_proof(result)
         # This is the source-binding boundary. Highlight validation runs in

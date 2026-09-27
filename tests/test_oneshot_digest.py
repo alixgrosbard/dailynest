@@ -15,6 +15,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import attachment_text
 import oneshot_digest
 
 
@@ -102,16 +103,64 @@ def test_prompt_includes_kids_date_and_rules():
     assert 'EMAIL number' in prompt
 
 
-def test_prompt_trims_long_bodies():
-    long_email = {'sender': 'a@b.c', 'subject': 'Long one', 'date': '',
-                  'body': 'word ' * 3000}          # ~15,000 chars
+def test_prompt_keeps_late_logistics_in_cleaned_long_body():
+    long_email = {
+        'sender': 'a@b.c', 'subject': 'Long one', 'date': '',
+        'body': (
+            ('School news and classroom highlights. ' * 120)
+            + 'Buy the school-store supplies by September 18. '
+            + 'Transportation forms are due September 20. '
+            + 'Closing assembly is Friday September 25 at 2:30 PM. '
+            + 'Book advance childcare by September 21.'),
+    }
     prompt = oneshot_digest.build_oneshot_prompt({}, [], [long_email],
                                                  '2026-08-14')
-    # The body segment is capped near MAX_BODY_CHARS, not carried whole.
-    body_start = prompt.index('Body:\n') + len('Body:\n')
-    body_seg = prompt[body_start:]
-    assert len(body_seg) < oneshot_digest.MAX_BODY_CHARS + 500
-    assert '[truncated]' in prompt
+    assert 'Buy the school-store supplies by September 18.' in prompt
+    assert 'Transportation forms are due September 20.' in prompt
+    assert 'Closing assembly is Friday September 25 at 2:30 PM.' in prompt
+    assert 'Book advance childcare by September 21.' in prompt
+
+
+def test_prompt_over_budget_fails_without_partial_source(monkeypatch):
+    monkeypatch.setattr(oneshot_digest, 'MAX_WRITER_INPUT_TOKENS', 1)
+    email = {'gmail_id': 'source-1', 'sender': 'a@b.c',
+             'subject': 'Complete source', 'date': '',
+             'body': 'Later logistics must never be silently cut.'}
+    client = _mock_client(CANNED_JSON)
+    result = oneshot_digest.run_oneshot_digest(
+        _mock_db(children=[]), 'u1', emails=[email], client=client,
+        check=False, remember_override='', as_of='2026-08-14')
+    assert result['error'].startswith('writer_source_over_budget ')
+    assert 'source_ids=source-1' in result['error']
+    assert f'source_char_counts=source-1:{len(email["body"])}' in result['error']
+    client.messages.create.assert_not_called()
+
+
+def test_writer_input_budget_reserves_the_largest_configured_output():
+    assert oneshot_digest.MAX_WRITER_INPUT_TOKENS == (
+        oneshot_digest.WRITER_CONTEXT_WINDOW_TOKENS
+        - oneshot_digest.WRITER_OUTPUT_TOKEN_RESERVE)
+    assert oneshot_digest.WRITER_OUTPUT_TOKEN_RESERVE == 16000
+
+
+def test_standard_max_email_window_fits_with_complete_cleaned_bodies():
+    emails = [
+        {'gmail_id': f'source-{index}', 'sender': 'school@example.com',
+         'subject': f'Update {index}', 'date': '',
+         'body': ('School update for families. ' * 100)
+                 + f'Late logistics source fact {index}.'}
+        for index in range(oneshot_digest.MAX_EMAILS)
+    ]
+    prompt = oneshot_digest.build_oneshot_prompt({}, [], emails, '2026-08-14')
+    assert 'Late logistics source fact 119.' in prompt
+    assert oneshot_digest._estimate_writer_input_tokens(prompt) < (
+        oneshot_digest.MAX_WRITER_INPUT_TOKENS)
+
+
+def test_writer_source_counts_ignore_non_source_entries():
+    source = {'gmail_id': 'source-1', 'body': 'complete cleaned body'}
+    assert oneshot_digest._writer_source_char_counts([None, source]) == [
+        ('source-1', len(source['body']))]
 
 
 def test_trim_keeps_calendar_pdf_dates_past_the_prose_cap():
@@ -151,6 +200,41 @@ def test_reply_marker_does_not_cut_the_attachment():
     trimmed = oneshot_digest.trim_body(body)
     assert 'First day of school Tuesday September 8 2026' in trimmed
     assert 'see attached' not in trimmed
+
+
+def test_default_writer_view_keeps_complete_cleaned_prose():
+    prose = 'School news and classroom highlights. ' * 400
+    out = oneshot_digest.trim_body(prose)
+    assert out == prose.strip()
+    assert '[truncated]' not in out
+
+
+def test_default_writer_view_keeps_complete_cleaned_attachment():
+    attachment = 'March 3 event. ' * 8000
+    body = ('Short note.\n\n' + oneshot_digest._PDF_MARKER + '\n' + attachment)
+    out = oneshot_digest.trim_body(body)
+    _prose, preserved_attachment = attachment_text.split_attachment(out)
+    assert attachment.strip() in preserved_attachment
+    assert '[truncated]' not in preserved_attachment
+
+
+def test_default_writer_view_keeps_a_complete_plain_body():
+    plain = 'Hello families. ' * 400
+    assert oneshot_digest.trim_body(plain) == plain.strip()
+    assert oneshot_digest.trim_body('one line') == 'one line'
+
+
+def test_explicit_recovery_cap_still_bounds_prose_and_attachment():
+    prose = 'Portal boilerplate. ' * 400
+    attachment = 'March 3 event. ' * 8000
+    body = prose + '\n\n' + oneshot_digest._PDF_MARKER + '\n' + attachment
+    out = oneshot_digest.trim_body(
+        body, max_chars=oneshot_digest.MAX_BODY_CHARS,
+        attach_chars=oneshot_digest.ATTACHMENT_BODY_CHARS)
+    capped_prose, capped_attachment = attachment_text.split_attachment(out)
+    assert len(capped_prose) <= oneshot_digest.MAX_BODY_CHARS + 32
+    assert len(capped_attachment) <= oneshot_digest.ATTACHMENT_BODY_CHARS + 64
+    assert '[truncated]' in capped_prose and '[truncated]' in capped_attachment
 
 
 def test_prompt_strips_quoted_reply_tail():
