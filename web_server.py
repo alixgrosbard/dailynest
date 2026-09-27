@@ -1753,6 +1753,30 @@ def _start_scheduler():
         print("[Scheduler] Digest 2.0 scoreboard started "
               "(daily 12:15 UTC; send gated on ONESHOT_QA_REPORT_ENABLED)")
 
+        # THE LETTER STANDARD, nightly (docs/LETTER_STANDARD.md): grade
+        # yesterday's DELIVERED letters (Resend HTML) against the standard.
+        # 06:05 UTC = 2:05am ET: inside the quiet window, after every
+        # evening wave, before the 6:45am ET business report reads it.
+        def _letter_standard_tick():
+            try:
+                import letter_standard_nightly as _lsn
+                if not _lsn.enabled():
+                    print("[Scheduler] letter standard skipped (LETTER_STANDARD_NIGHTLY=0)")
+                    return
+                summary = _lsn.run(Database())
+                print(f"[Scheduler] letter standard: {summary.get('passing')} of "
+                      f"{summary.get('graded')} passed for {summary.get('report_day')}")
+            except Exception as _e:
+                print(f"[Scheduler] letter standard failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_letter_standard_tick, 'letter_standard_nightly'),
+            trigger=CronTrigger(hour=6, minute=5, timezone=pytz.utc),
+            id='letter_standard_nightly',
+            name='Letter standard: grade yesterday\'s delivered letters',
+            replace_existing=True,
+        )
+
         # Dress rehearsal — an hour before each family's OWN send time,
         # write their letter early, grade it, and repair the stored rows
         # the findings point at, so the real send reads a fixed store
@@ -28287,6 +28311,45 @@ def admin_digest_policy_gate():
     return jsonify(payload)
 
 
+@app.route('/admin/letter-standard')
+def admin_letter_standard():
+    """The Letter Standard's fleet number (docs/LETTER_STANDARD.md).
+
+    Usage: /admin/letter-standard?key=...                 (yesterday, stored grades)
+           /admin/letter-standard?key=...&day=2026-09-27  (one Eastern day)
+           /admin/letter-standard?key=...&day=...&run=1   (grade that day now;
+               reads Resend, sends nothing, writes one quality event per letter)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import letter_standard_nightly as _lsn
+    from datetime import date as _date, datetime as _dt, timedelta as _td
+    try:
+        raw_day = (request.args.get('day') or '').strip()
+        day = (_date.fromisoformat(raw_day) if raw_day else
+               _dt.now(_lsn.ET).date() - _td(days=1))
+    except ValueError:
+        return {'error': 'day must be YYYY-MM-DD'}, 400
+    db = Database()
+    if request.args.get('run') == '1':
+        summary = _lsn.run(db, report_day=day)
+    else:
+        summary = _lsn.summary_for_day(db, day)
+    records = _lsn.records_for_day(db, day)
+    return {
+        'summary': summary,
+        'report_lines': _lsn.report_lines(summary),
+        'letters': sorted(({
+            'email': r.get('email'), 'sent_at': r.get('sent_at'),
+            'score': r.get('score'), 'passes': r.get('passes'),
+            'html_source': r.get('html_source'),
+            'findings': r.get('findings'),
+        } for r in records), key=lambda r: (r['score'] or 0)),
+    }
+
+
 @app.route('/admin/oneshot-qa')
 def admin_oneshot_qa():
     """Digest 2.0 daily scoreboard (see oneshot_qa.py).
@@ -44384,6 +44447,21 @@ _KNOWN_FLAGS = (
     #   SUNSET: permanent product rule ("late means late"), not a
     #   rollout -- retire the switch after two clean weeks.
     ('LATE_LETTER_GUARD', 'killsw', None),
+    #   LETTER_STANDARD_ENFORCE — docs/LETTER_STANDARD.md (2026-09-27).
+    #     Every one-brain letter is graded against the one-page standard
+    #     before it parks or sends; a hard-rule break is repaired where
+    #     the rule knows how (drop a past row or a second copy, drop the
+    #     live original beside its cancellation, blank a wrong kid tag,
+    #     point the subject at a real row) and graded again. Set 0 to
+    #     keep grading and recording every letter but change none.
+    #     SUNSET: permanent product rule; retire the switch after two
+    #     clean weeks of the morning number.
+    ('LETTER_STANDARD_ENFORCE', 'killsw', None),
+    #   LETTER_STANDARD_NIGHTLY — grade yesterday's delivered letters
+    #     (Resend HTML) against the standard in the quiet window and put
+    #     the fleet number in the morning business report. Set 0 to stop.
+    #     SUNSET: permanent; this is the product's quality number.
+    ('LETTER_STANDARD_NIGHTLY', 'killsw', None),
     #   FIRST_LETTERS_SEND_NOW — ON = a family's first two letters skip the
     #     overnight hold and release the moment they are built (the
     #     2026-09-02 Kristin rule). OFF (default since 2026-09-03, founder:

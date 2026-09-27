@@ -147,7 +147,16 @@ def _decision_lines(decisions):
     return lines or [f"Your decision list needs review: {BOARD_URL}"]
 
 
-def _render(data, quality, decisions, repair=None):
+def _letter_standard_lines(report_date, db):
+    """The one fleet number from docs/LETTER_STANDARD.md, read from what
+    the nightly grader stored. Never grades or fetches anything here."""
+    from datetime import date as _date
+    import letter_standard_nightly as _lsn
+    day = _date.fromisoformat(str(report_date)[:10])
+    return _lsn.report_lines(_lsn.summary_for_day(db, day))
+
+
+def _render(data, quality, decisions, repair=None, db=None):
     report_date = _text(data.get("report_date"))
     delivery = data.get("delivery") or {}
     engagement = data.get("engagement") or {}
@@ -185,6 +194,11 @@ def _render(data, quality, decisions, repair=None):
             delivery_lines.append("Repair tracking is incomplete for some confirmed findings.")
     else:
         delivery_lines.append("Repair tracking could not be checked.")
+    if db is not None:
+        try:
+            delivery_lines.extend(_letter_standard_lines(data.get("report_date"), db))
+        except Exception:
+            delivery_lines.append("Letter standard: not graded.")
     sections.append(("Yesterday's Digests", delivery_lines))
     text_sections.append(("Yesterday's Digests", delivery_lines))
 
@@ -329,7 +343,7 @@ def build_business_report(db, notion_client=None, now=None, data=None, quality=N
         repair = repair_snapshot(db, quality)
     except Exception:
         repair = {"status": "unavailable"}
-    return _render(data, quality, decisions, repair)
+    return _render(data, quality, decisions, repair, db=db)
 
 
 def _payload_hash(subject, html_body, text_body, report_date, recipient="", from_email=""):

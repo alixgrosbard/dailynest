@@ -1534,7 +1534,9 @@ def test_one_brain_horizon_keeps_undated_invalid_and_overdue_rows():
         '_one_brain_two_layer': True,
         'events': [{'title': 'invalid date event', 'date': 'not-a-date'}],
         'action_items': [
-            {'task': 'overdue task', 'deadline': '2026-09-01'},
+            # Overdue inside the standard's 3-day grace (a to-do 17 days
+            # overdue leaves: docs/LETTER_STANDARD.md nothing_past).
+            {'task': 'overdue task', 'deadline': '2026-09-16'},
             {'task': 'undated task', 'deadline': None},
         ],
     })
