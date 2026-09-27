@@ -519,7 +519,7 @@ def approve_fix(db, class_key, approval_ref):
     return {"status": "approved", "class_key": class_key}
 
 
-def advance_repair(db, class_key, stage, evidence=None):
+def advance_repair(db, class_key, stage, evidence=None, ancestry_checker=None):
     """Record an approved repair's work, merge, and release milestones."""
     repair = _class(db, class_key)
     evidence = evidence or {}
@@ -561,7 +561,11 @@ def advance_repair(db, class_key, stage, evidence=None):
         if (os.environ.get("RENDER_GIT_COMMIT") or "").lower().strip() != sha:
             raise ValueError("live commit does not match this running release")
         if sha != repair["merged_sha"]:
-            raise ValueError("live commit must equal the merged repair commit")
+            if ancestry_checker is None:
+                from board_sweep import is_ancestor_anywhere
+                ancestry_checker = is_ancestor_anywhere
+            if ancestry_checker(repair["merged_sha"], sha) is not True:
+                raise ValueError("live commit must contain the merged repair commit")
         with db._connection() as conn:
             conn.execute("""UPDATE business_repair_classes SET
                 status='awaiting_proof',live_sha=?,live_at=? WHERE class_key=?""",

@@ -252,6 +252,37 @@ def test_merge_and_live_need_ordered_evidence(db, monkeypatch):
     assert advance_repair(db, key, "live", {"sha": "a" * 40})["status"] == "awaiting_proof"
 
 
+def test_batched_release_needs_verified_ancestry(db, monkeypatch):
+    from business_report_repairs import (advance_repair, approve_fix,
+                                         list_business_repair_classes, propose_fix)
+
+    _review(db, "receipt-batched-release", "parent1")
+    key = list_business_repair_classes(db)[0]["class_key"]
+    propose_fix(db, key, "Writing changed the time", "Preserve source time",
+                sender=lambda **kwargs: {"id": "founder-email-batch"})
+    approve_fix(db, key, "reply-batch")
+    advance_repair(db, key, "building", {
+        "task_url": "https://app.notion.com/p/0123456789abcdef0123456789abcdef"})
+    advance_repair(db, key, "tested", {"tests": "source-time regression passed"})
+    advance_repair(db, key, "merged", {"sha": "a" * 40})
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "b" * 40)
+    with pytest.raises(ValueError, match="merged repair commit"):
+        advance_repair(db, key, "live", {"sha": "b" * 40},
+                       ancestry_checker=lambda base, head: False)
+    with pytest.raises(ValueError, match="merged repair commit"):
+        advance_repair(db, key, "live", {"sha": "b" * 40},
+                       ancestry_checker=lambda base, head: None)
+    checks = []
+
+    def checked_ancestor(base, head):
+        checks.append((base, head))
+        return True
+
+    assert advance_repair(db, key, "live", {"sha": "b" * 40},
+                          ancestry_checker=checked_ancestor)["status"] == "awaiting_proof"
+    assert checks == [("a" * 40, "b" * 40)]
+
+
 def _live_class(db, monkeypatch):
     from business_report_repairs import (advance_repair, approve_fix,
                                          list_business_repair_classes, propose_fix)
