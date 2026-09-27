@@ -2,6 +2,8 @@ import os
 from datetime import datetime
 from unittest.mock import MagicMock
 
+import pytest
+
 import classroom_opening as co
 import oneshot_digest
 
@@ -580,7 +582,12 @@ def test_resolve_drops_empty_meta_and_newsletter_pointers(monkeypatch):
     assert co.resolve_candidates([pointer], emails, ['Leo']) == []
 
 
-def test_resolve_keeps_learning_recap_and_useful_logistics(monkeypatch):
+def test_resolve_keeps_learning_recap_and_drops_logistics_only(monkeypatch):
+    """A pure ask-list (dismissal time + send photos + book an intake, and
+    nothing else about the child's day) is logistics-only and is now
+    dropped: the prompt already turns each of those asks into its own
+    to-do row, so repeating them as the opening paragraph is redundant.
+    Only the real recap survives."""
     monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
     recap = dict(_candidate(subject='Pre-K Friday News', num=1, child='Maya'))
     logistics = dict(
@@ -595,7 +602,7 @@ def test_resolve_keeps_learning_recap_and_useful_logistics(monkeypatch):
         _email('m2', '2S Weekly News', 'Dismissal is 3:10 p.m.; send two photos.'),
     ]
     got = co.resolve_candidates([recap, logistics], emails, ['Maya', 'Leo'])
-    assert [row['source_email_id'] for row in got] == ['m1', 'm2']
+    assert [row['source_email_id'] for row in got] == ['m1']
 
 
 def test_flag_on_prompt_omits_empty_classroom_openings(monkeypatch):
@@ -620,3 +627,160 @@ def test_resolve_drops_thin_welcome_and_gallery_notice(monkeypatch):
                      'We welcomed families after the first two days and '
                      'shared a class photo gallery.')]
     assert co.resolve_candidates([welcome], emails, ['Leo']) == []
+
+
+@pytest.mark.parametrize('paragraph', [
+    # Founder review, PR #395 blocker: real class life that hit no
+    # allowlisted verb/phrase under the old code and was wrongly dropped.
+    "We learned about the life cycle of butterflies this week.",
+    "Our mathematicians are learning to compare numbers using ten frames.",
+    "The class went on a nature walk and collected leaves for our science "
+    "table.",
+    "Leo lost his first tooth and the class celebrated with a song!",
+    "Maya was student of the week and shared her favorite book with the "
+    "class.",
+    "We observed caterpillars turning into chrysalises.",
+    "Students began learning Spanish greetings.",
+    "We welcomed a new class pet, a hamster named Pickles.",
+    "Our readers are reading independently for 10 minutes a day.",
+])
+def test_blocker_fix_keeps_real_learning_paragraphs(paragraph):
+    assert co.paragraph_is_useful(paragraph)
+
+
+@pytest.mark.parametrize('paragraph', [
+    # Empty/meta.
+    "No learning recap this week.",
+    # Pointer-only.
+    "Photos are posted in the gallery.",
+    # Pure fluff.
+    "What a great start to the year! Have a wonderful weekend!",
+    # Thin welcome.
+    "Welcome back! We cannot wait to see everyone return Monday.",
+    # Logistics-only: every ask here already becomes its own to-do row.
+    "Dismissal is 3:10 p.m.; please send two photos and book a 10-minute "
+    "intake.",
+])
+def test_blocker_fix_still_drops_the_five_empty_shapes(paragraph):
+    assert not co.paragraph_is_useful(paragraph)
+
+
+def test_blocklist_fix_fails_on_prior_allowlist_code():
+    """Proves the parametrized cases above actually exercise the fix: the
+    pre-fix allowlist implementation (return _has_learning(text) or
+    _has_useful_logistics(text), with no 'learn'/'welcomed a ... pet'/etc.
+    verbs registered) drops every one of the required-True paragraphs."""
+    import re as _re
+
+    _old_learning_verb_re = _re.compile(
+        r'\b(made|make|making|explored|explore|exploring|practiced|practice|'
+        r'practicing|planted|plant|planting|painted|paint|painting|drew|drawn|'
+        r'draws?|wrote|written|writes?|writing|sang|sing|sings|singing|'
+        r'counted|count|counting|measured|measure|measuring|discussed|discuss|'
+        r'discussing|studied|study|studies|studying|built|build|builds|'
+        r'building|created|create|creates|creating|finished|finish|finishes|'
+        r'finishing|presented|present|presents|presenting|found|talked|talk|'
+        r'talking|played|play|plays|playing)\b', _re.IGNORECASE)
+    _old_learning_phrase_re = _re.compile(
+        r"wash(?:ed|ing)?\s+(?:their |his |her |)?hands|art table|"
+        r'placemats?|paint sticks?|sun prints?|circle time|story time|'
+        r'morning circle|outdoor play', _re.IGNORECASE)
+    _old_class_life_noun_re = _re.compile(
+        r'\binvestigation\b|\b(?:focus|essential) question\b|'
+        r'\bcurriculum\b|\bunit\b|\b9/?11\b|\bseptember 11\b|\banniversary\b|'
+        r'\b(?:class|community) talks\b', _re.IGNORECASE)
+    _old_read_learning_re = _re.compile(
+        r'\bread\s+(?!the\s+(?:newsletter|email|update|app|message)\b)\S+',
+        _re.IGNORECASE)
+    _old_logistics_phrase_re = _re.compile(
+        r'picture day|no school|early dismissal|dismissal|field trip|'
+        r'\blibrary\b|permission (?:slip|form)|\bform\b|\bsnack\b|'
+        r'water bottle|\bshoes\b|\bsweater\b|\blocker\b|\bintake\b|'
+        r'\bconfirm\b|\bwear\b|\bbring\b|\bpack\b|\breturn(?:ed|ing)?\b|'
+        r'\bdue\b|\bcancell?ed\b|\bdelayed\b|\bschedule\b|'
+        r'send (?:two )?photos|upload (?:two )?photos|two photos|'
+        r'\bcontact\b|email the (?:teacher|class|room|parents?)|'
+        r'classroom (?:email|phone)|reply to the (?:teacher|class)',
+        _re.IGNORECASE)
+    _old_time_pattern_re = _re.compile(
+        r'\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\b|\b\d+-minute\b', _re.IGNORECASE)
+
+    def _old_has_learning(text):
+        scored = co._HOUSEKEEPING_RE.sub(' ', text)
+        return bool(_old_read_learning_re.search(scored)
+                    or _old_learning_verb_re.search(scored)
+                    or _old_learning_phrase_re.search(scored)
+                    or _old_class_life_noun_re.search(scored))
+
+    def _old_has_useful_logistics(text):
+        return bool(_old_logistics_phrase_re.search(text)
+                    or _old_time_pattern_re.search(text))
+
+    def _old_paragraph_is_useful(text):
+        return _old_has_learning(text) or _old_has_useful_logistics(text)
+
+    required_true = [
+        "We learned about the life cycle of butterflies this week.",
+        "Our mathematicians are learning to compare numbers using ten "
+        "frames.",
+        "The class went on a nature walk and collected leaves for our "
+        "science table.",
+        "Leo lost his first tooth and the class celebrated with a song!",
+        "Maya was student of the week and shared her favorite book with "
+        "the class.",
+        "We observed caterpillars turning into chrysalises.",
+        "Students began learning Spanish greetings.",
+        "We welcomed a new class pet, a hamster named Pickles.",
+        "Our readers are reading independently for 10 minutes a day.",
+    ]
+    old_results = [_old_paragraph_is_useful(p) for p in required_true]
+    assert any(not result for result in old_results), (
+        "expected the pre-fix allowlist logic to drop at least one real "
+        "learning paragraph; if this fails the regression cases above no "
+        "longer prove the fix")
+
+
+def test_filtering_happens_before_choosing_newest_per_kid(monkeypatch):
+    """A newer classroom email whose paragraph is fluff-only never becomes
+    a candidate at all (filtered in resolve_candidates), so an older,
+    useful paragraph for the same kid is the one shown -- filtering runs
+    before, not after, freeze_for_send's newest-per-kid choice. The shown
+    (older) row still gets its receipt recorded so it never replays."""
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    older_useful = dict(
+        _candidate(subject='Room 2 Monday News', num=1, child='Maya'),
+        source_received_at='2026-09-08T14:00:00+00:00')
+    newer_fluff = dict(
+        _candidate(subject='Room 2 Friday News', num=1, child='Maya'),
+        paragraph='What a great start to the year! Have a wonderful '
+                  'weekend!',
+        source_quote='wonderful weekend',
+        source_received_at='2026-09-11T14:00:00+00:00')
+    emails_mon = [_email('m-mon', 'Room 2 Monday News',
+                         'We explored shadows and made sun prints. '
+                         'https://photos.example.org/room-2')]
+    emails_fri = [_email('m-fri', 'Room 2 Friday News',
+                         'What a great start to the year! Have a '
+                         'wonderful weekend!')]
+
+    resolved_mon = co.resolve_candidates(
+        [older_useful], emails_mon, ['Maya'])
+    resolved_fri = co.resolve_candidates(
+        [newer_fluff], emails_fri, ['Maya'])
+
+    # The fluff paragraph never became a candidate in the first place.
+    assert resolved_fri == []
+    assert [row['source_email_id'] for row in resolved_mon] == ['m-mon']
+
+    merged = resolved_mon + resolved_fri
+    frozen = co.freeze_for_send(
+        {'_classroom_openings': merged}, _Receipts(), 'u1',
+        'https://dailynest.io', now='2026-09-11T15:00:00+00:00')
+
+    assert 'Maya’s class explored shadows' in frozen['html']
+    assert 'wonderful weekend' not in frozen['html']
+    shown_key = co.source_key('u1', resolved_mon[0])
+    assert co.receipt_marker(shown_key) in frozen['html']
+    # No marker exists for the filtered-out row -- it was never a
+    # candidate, so there is nothing to replay tomorrow either.
+    assert co.receipt_keys(frozen['html']) == {shown_key}

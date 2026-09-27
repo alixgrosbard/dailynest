@@ -33,33 +33,39 @@ _NO_RECAP_RE = re.compile(
 # Fluff-only phrasing: a good/wonderful day, meeting-the-teachers small talk,
 # with nothing a parent could act on or remember.
 _FLUFF_ONLY_RE = re.compile(
-    r'\b(wonderful|great job|excited|settling in|classmates|'
+    r'\b(wonderful|fantastic|amazing|awesome|terrific|lovely|'
+    r'great (?:job|start|day|week)|excited|settling in|classmates|'
     r'introduce(?:d)? (?:themselves|himself|herself)|'
     r'start[- ]of[- ]year reminders?|start(?:ed|ing)? the year together|'
-    r'sent an? (?:friday )?update)\b',
+    r'sent an? (?:friday )?update|'
+    r'have an? (?:wonderful|great|fantastic|lovely) \w+)\b',
     re.IGNORECASE)
 
 # Thin welcome / gallery pointer: not class life and not an ask.
 # "Send two photos" is a request and is not matched here.
 _THIN_CONTEXT_RE = re.compile(
     r'\b(welcomed families|welcome(?:d)? (?:the )?(?:families|parents)|'
+    r'welcome back|'
+    r'(?:cannot|can[\'’]t) wait to see everyone|'
     r'posted (?:photos?|pictures?) (?:to|in|on) (?:the )?(?:class(?:room)? )?(?:gallery|album)|'
     r'shared (?:a )?(?:class )?photo gallery|'
     r'photos? (?:are|were) posted|'
     r'gallery[- ]posted)\b',
     re.IGNORECASE)
 
-_KID_NAME_WORD_RE = re.compile(r"\b[A-Z][a-z]+(?:['’]s)?\b")
-
-# "Read the newsletter" is a pointer. "Read Pete the Cat" / "read a story"
-# is a recap. The pointer gate below already refuses newsletter/email/app
-# targets when nothing else useful is present.
-_READ_LEARNING_RE = re.compile(
-    r'\bread\s+(?!the\s+(?:newsletter|email|update|app|message)\b)\S+',
+# Logistics-only: an ask-list (dismissal-plan confirmation, intake booking)
+# with no fact about the child's day. Real logistics ("Picture Day is
+# Thursday. Wear a blue shirt.", "Library books are due Monday.") are left
+# alone here — those are informational facts, not a bare intake/dismissal
+# admin ask, and clear the block below on their own content.
+_LOGISTICS_ONLY_RE = re.compile(
+    r'\bintake\b|\bdismissal plan\b|\bpermanent dismissal\b',
     re.IGNORECASE)
 
-# Housekeeping that can contain a learning verb ("practicing routines",
-# "talking about support") without being class life. Strip before scoring.
+_KID_NAME_WORD_RE = re.compile(r"\b[A-Z][a-z]+(?:['’]s)?\b")
+
+# Housekeeping that reads as boilerplate small talk even when it contains a
+# learning-shaped verb ("practicing routines", "talking about support").
 _HOUSEKEEPING_RE = re.compile(
     r'\b(?:off to a )?(?:great|wonderful) start\b|'
     r'\b(?:wonderful|great) job\b|'
@@ -72,85 +78,101 @@ _HOUSEKEEPING_RE = re.compile(
     r'\bsettling in\b',
     re.IGNORECASE)
 
-_LEARNING_VERB_RE = re.compile(
-    r'\b(made|make|making|explored|explore|exploring|practiced|practice|'
-    r'practicing|planted|plant|planting|painted|paint|painting|drew|drawn|'
-    r'draws?|wrote|written|writes?|writing|sang|sing|sings|singing|'
-    r'counted|count|counting|measured|measure|measuring|discussed|discuss|'
-    r'discussing|studied|study|studies|studying|built|build|builds|'
-    r'building|created|create|creates|creating|finished|finish|finishes|'
-    r'finishing|presented|present|presents|presenting|found|talked|talk|'
-    r'talking|played|play|plays|playing)\b',
-    re.IGNORECASE)
 
-_LEARNING_PHRASE_RE = re.compile(
-    r"wash(?:ed|ing)?\s+(?:their |his |her |)?hands|art table|"
-    r'placemats?|paint sticks?|sun prints?|circle time|story time|'
-    r'morning circle|outdoor play',
-    re.IGNORECASE)
+# The five drop shapes. A paragraph that matches none of these is kept
+# outright — real class life ("We learned about the life cycle of
+# butterflies this week.") does not have to hit an allowlisted verb or
+# phrase any more. A paragraph that DOES match one of these only drops when
+# there is nothing substantive left over (see `_has_substantive_remainder`).
+_DROP_SHAPE_RES = (
+    _NO_RECAP_RE, _FLUFF_ONLY_RE, _HOUSEKEEPING_RE, _THIN_CONTEXT_RE,
+    _LOGISTICS_ONLY_RE,
+)
 
-# Named class-life work: an investigation, a focus question, a dated
-# commemoration. These keep a recap even when the sentence uses no
-# learning verb and also mentions classmates.
-_CLASS_LIFE_NOUN_RE = re.compile(
-    r'\binvestigation\b|'
-    r'\b(?:focus|essential) question\b|'
-    r'\bcurriculum\b|\bunit\b|'
-    r'\b9/?11\b|\bseptember 11\b|\banniversary\b|'
-    r'\b(?:class|community) talks\b',
-    re.IGNORECASE)
+# Generic connective/boilerplate/fluff words that say nothing on their own
+# about a specific child's day — stripped before counting content words.
+# Deliberately broad: this only ever runs on a paragraph that already
+# matched one of the drop shapes above, so being generous here just means
+# a real fact ("southwest side of 63rd Street", "a hamster named Pickles")
+# still has to survive on its own remaining words.
+_FILLER_WORDS = {
+    'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'is', 'are', 'was',
+    'were', 'be', 'been', 'being', 'and', 'or', 'but', 'so', 'for', 'with',
+    'without', 'as', 'by', 'from', 'that', 'this', 'these', 'those', 'it',
+    'its', 'they', 'their', 'them', 'we', 'our', 'us', 'you', 'your', 'he',
+    'she', 'his', 'her', 'him', 'not', 'no', 'have', 'has', 'had', 'will',
+    'would', 'can', 'could', 'should', 'may', 'might', 'do', 'does', 'did',
+    'what', 'who', 'whom', 'which', 'when', 'where', 'why', 'how', 'all',
+    'any', 'some', 'more', 'most', 'much', 'many', 'if', 'then', 'than',
+    'too', 'very', 'just', 'also', 'still', 'yet', 'each', 'other', 'used',
+    'about', 'after', 'before',
+    # classroom boilerplate that names no specific fact by itself
+    'class', 'classroom', 'classes', 'school', 'teacher', 'teachers',
+    'student', 'students', 'room', 'grade', 'kid', 'kids', 'child',
+    'children', 'family', 'families', 'parent', 'parents', 'kindergarten',
+    'prek', 'gallery', 'photo', 'photos', 'pictures', 'album', 'plan',
+    'said', 'wrote', 'shared',
+    # time words that carry no fact by themselves
+    'week', 'weeks', 'weekend', 'day', 'days', 'year', 'years', 'month',
+    'months', 'today', 'tomorrow', 'monday', 'tuesday', 'wednesday',
+    'thursday', 'friday', 'saturday', 'sunday', 'minute', 'minutes',
+    # thin-welcome / fluff connective tissue
+    'welcome', 'welcomed', 'back', 'start', 'started', 'starting',
+    'together', 'first', 'second', 'cannot', "can't", 'wait', 'everyone',
+    'return', 'returning', 'already', 'thanks', 'thank', 'here', 'great',
+    'wonderful', 'fantastic', 'amazing', 'awesome', 'terrific', 'lovely',
+    'fun', 'nice', 'good', 'excited', 'job', 'settling', 'absolutely',
+    'really', 'totally', 'completely', 'support', 'routines', 'work',
+    'two', 'one', 'three', 'few',
+    # generic ask verbs that only point at a to-do row, not a fact
+    'please', 'send', 'book', 'confirm', 'ask', 'asked', 'anyone',
+}
 
-_LOGISTICS_PHRASE_RE = re.compile(
-    r'picture day|no school|early dismissal|dismissal|field trip|'
-    r'\blibrary\b|permission (?:slip|form)|\bform\b|\bsnack\b|'
-    r'water bottle|\bshoes\b|\bsweater\b|\blocker\b|\bintake\b|'
-    r'\bconfirm\b|\bwear\b|\bbring\b|\bpack\b|\breturn(?:ed|ing)?\b|'
-    r'\bdue\b|\bcancell?ed\b|\bdelayed\b|\bschedule\b|'
-    r'send (?:two )?photos|upload (?:two )?photos|two photos|'
-    r'\bcontact\b|email the (?:teacher|class|room|parents?)|'
-    r'classroom (?:email|phone)|reply to the (?:teacher|class)',
-    re.IGNORECASE)
-
-_TIME_PATTERN_RE = re.compile(
-    r'\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\b|\b\d+-minute\b', re.IGNORECASE)
+_MIN_CONTENT_WORDS = 4
+_CONTENT_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z'-]*")
 
 
-def _has_learning(text):
-    scored = _HOUSEKEEPING_RE.sub(' ', text)
-    return bool(_READ_LEARNING_RE.search(scored) or _LEARNING_VERB_RE.search(scored)
-                or _LEARNING_PHRASE_RE.search(scored)
-                or _CLASS_LIFE_NOUN_RE.search(scored))
-
-
-def _has_useful_logistics(text):
-    return bool(_LOGISTICS_PHRASE_RE.search(text) or _TIME_PATTERN_RE.search(text))
+def _has_substantive_remainder(text):
+    """After stripping every drop-shape match, kid/proper names, and filler
+    words, is there enough left to call this a real fact?"""
+    stripped = text
+    for pattern in (_NO_RECAP_RE, _FLUFF_ONLY_RE, _HOUSEKEEPING_RE,
+                    _THIN_CONTEXT_RE, _LOGISTICS_ONLY_RE,
+                    _POINTER_VERB_RE, _POINTER_TARGET_RE):
+        stripped = pattern.sub(' ', stripped)
+    stripped = _KID_NAME_WORD_RE.sub(' ', stripped)
+    content = 0
+    for token in _CONTENT_TOKEN_RE.findall(stripped):
+        word = token.strip("'-’").lower()
+        if len(word) >= 3 and word not in _FILLER_WORDS:
+            content += 1
+    return content >= _MIN_CONTENT_WORDS
 
 
 def paragraph_is_useful(paragraph, quote='', source_body=''):
-    """True when the opening is a real recap or useful logistics, not empty meta.
+    """True unless the opening is one of the five known-empty shapes with
+    nothing else in it: empty/meta commentary about a missing recap,
+    pointer-only phrasing, fluff/housekeeping-only small talk, a thin
+    welcome or gallery-posted notice, or a logistics-only ask list.
 
     Conservative on purpose: when in doubt this keeps the row rather than
-    dropping a real fact. `quote`/`source_body` are accepted for future use
+    dropping a real fact. A paragraph is dropped only when it matches one
+    of those shapes AND has no other substantive content once the matched
+    fluff/pointer/logistics/kid-name/filler words are removed. Anything
+    else — including a plain recap sentence that hits none of these shapes
+    — is kept outright. `quote`/`source_body` are accepted for future use
     but the decision never requires token overlap with the quote — a
     paraphrase of a proven quote is still a fact.
     """
     text = str(paragraph or '').strip()
     if not text:
         return False
-    if _NO_RECAP_RE.search(text):
-        return False
-    if (_POINTER_VERB_RE.search(text) and _POINTER_TARGET_RE.search(text)
-            and not (_has_learning(text) or _has_useful_logistics(text))):
-        return False
-    stripped = _KID_NAME_WORD_RE.sub('', text)
-    if (_FLUFF_ONLY_RE.search(stripped)
-            and not (_has_learning(text) or _has_useful_logistics(text))):
-        return False
-    remainder = _THIN_CONTEXT_RE.sub(' ', text)
-    if (_THIN_CONTEXT_RE.search(text)
-            and not (_has_learning(remainder) or _has_useful_logistics(remainder))):
-        return False
-    return _has_learning(text) or _has_useful_logistics(text)
+    looks_thin = (
+        any(pattern.search(text) for pattern in _DROP_SHAPE_RES)
+        or (_POINTER_VERB_RE.search(text) and _POINTER_TARGET_RE.search(text)))
+    if not looks_thin:
+        return True
+    return _has_substantive_remainder(text)
 
 
 def enabled():
