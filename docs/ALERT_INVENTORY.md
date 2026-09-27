@@ -33,7 +33,7 @@ condition, dedup behavior.
 
 | Subject | Module.function | Fires when | Dedup |
 |---|---|---|---|
-| `DailyNest watchdog: N household(s) missed today's digest` | `missed_digest_watchdog.check_missed_digests` → `_send_alert` | An active household is >30min past its own expected send with no success job today | Once per household per local day (`digest_missed_alert` quality event). **Fixed this session** — see below |
+| `Action needed: N household(s) missed today's briefing` | `missed_digest_watchdog.check_missed_digests` → `_send_alert` | An active household is more than the late-letter grace past its own expected send with no success job today. **2026-09-26 (`late_letter_guard.py`)**: grace is 15 minutes by default (`LATE_LETTER_GUARD` unset=ON), was 30 (`LATE_LETTER_GUARD=0` restores 30 byte-for-byte). Also: a family whose letter is PARKED (first-letter-freeze) no longer exempts forever — it stays exempt only while its own `release_at` is still in the future, plus 15 minutes of releaser slack; past that it alerts like any other missed digest. Commit 288e0dd9 had made "parked" mean "fine" with no upper bound, which is how ypearse went 27 hours with no letter and no alert (2026-09-21/22) | Once per household per local day (`digest_missed_alert` quality event) |
 | `Digest failed for {email}` | `main.py` (~line 5299) | `run_digest_for_user` raises | None — fires every failure |
 | `Week Ahead failed for {email}` | `main.py` (~line 5982) | Week-ahead job raises | None |
 | `Digest paused for re-auth: {email}` | `main.py` / `drip_scheduler.py` | A user's Gmail token is confirmed dead and the account is auto-paused | Implicitly once — only fires the moment `mark_reauth_required` transitions the account |

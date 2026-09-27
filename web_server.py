@@ -44142,6 +44142,26 @@ _KNOWN_FLAGS = (
     #   whenever the build finishes. SUNSET: permanent product rule;
     #   retire the switch after two clean weeks.
     ('OVERNIGHT_HOLD_ENABLED', 'killsw', None),
+    #   LATE_LETTER_GUARD -- KILL SWITCH, unset = ON (2026-09-26). Founder:
+    #   "Every letter has a promised send time. If it has not actually
+    #   sent 15 minutes after that time, it is late, whatever the cause."
+    #   Three changes, one switch: (1) the missed-digest watchdog founder
+    #   alert fires 15 minutes late instead of the old 30; (2) a parked
+    #   (first-letter-freeze) letter is exempt from that alert only while
+    #   its own release_at is still in the future, plus 15 minutes of
+    #   releaser slack -- past that it alerts like any other missed
+    #   digest, closing the hole where commit 288e0dd9 taught the
+    #   watchdog "parked" always means "fine" (ypearse, 27 hours with no
+    #   letter and no alert, 2026-09-21/22); (3) the scheduler's catch-up
+    #   loop stops deferring to a parked letter once it is more than 60
+    #   minutes past its own release_at, and discards that stale hold
+    #   (same atomic supersede the reviewer's reject lever already uses)
+    #   so it cannot double-send behind a fresh catch-up letter. Set 0 to
+    #   restore the exact pre-2026-09-26 behavior: 30-minute grace, a
+    #   parked hold exempt with no upper bound, catch-up defers forever.
+    #   SUNSET: permanent product rule ("late means late"), not a
+    #   rollout -- retire the switch after two clean weeks.
+    ('LATE_LETTER_GUARD', 'killsw', None),
     #   FIRST_LETTERS_SEND_NOW — ON = a family's first two letters skip the
     #     overnight hold and release the moment they are built (the
     #     2026-09-02 Kristin rule). OFF (default since 2026-09-03, founder:
