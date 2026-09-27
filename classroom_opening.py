@@ -15,6 +15,174 @@ from urllib.parse import urlparse
 _MARKER_RE = re.compile(r'<!--dn-classroom-opening:([a-f0-9]{64})-->')
 _URL_RE = re.compile(r'https://[^\s<>"\']+')
 
+# Pointer-only phrasing: a verb telling the parent to go read something,
+# aimed at the newsletter/app/inbox itself rather than at a fact.
+_POINTER_VERB_RE = re.compile(
+    r'\b(read|see|check|open|click|view|look)\b', re.IGNORECASE)
+_POINTER_TARGET_RE = re.compile(
+    r'\b(newsletter|update|email|message|app|link|here)\b', re.IGNORECASE)
+
+# Explicit meta-commentary about a missing recap. The writer prompt now
+# forbids this phrasing outright; this is a backstop for whatever slips
+# through anyway.
+_NO_RECAP_RE = re.compile(
+    r'rather than a learning recap|there was no recap|'
+    r'no recap of what the children learned|no learning recap',
+    re.IGNORECASE)
+
+# Fluff-only phrasing: a good/wonderful day, meeting-the-teachers small talk,
+# with nothing a parent could act on or remember.
+_FLUFF_ONLY_RE = re.compile(
+    r'\b(wonderful|fantastic|amazing|awesome|terrific|lovely|'
+    r'great (?:job|start|day|week)|excited|settling in|classmates|'
+    r'introduce(?:d)? (?:themselves|himself|herself)|'
+    r'start[- ]of[- ]year reminders?|start(?:ed|ing)? the year together|'
+    r'sent an? (?:friday )?update|'
+    r'have an? (?:wonderful|great|fantastic|lovely) \w+)\b',
+    re.IGNORECASE)
+
+# Thin welcome / gallery pointer: not class life and not an ask.
+# "Send two photos" is a request and is not matched here.
+_THIN_CONTEXT_RE = re.compile(
+    r'\b(welcomed families|welcome(?:d)? (?:the )?(?:families|parents)|'
+    r'welcome back|'
+    r'(?:cannot|can[\'’]t) wait to see everyone|'
+    r'posted (?:photos?|pictures?) (?:to|in|on) (?:the )?(?:class(?:room)? )?(?:gallery|album)|'
+    r'shared (?:a )?(?:class )?photo gallery|'
+    r'photos? (?:are|were) posted|'
+    r'gallery[- ]posted)\b',
+    re.IGNORECASE)
+
+# Logistics-only: an ask-list (dismissal-plan confirmation, intake booking)
+# with no fact about the child's day. Real logistics ("Picture Day is
+# Thursday. Wear a blue shirt.", "Library books are due Monday.") are left
+# alone here — those are informational facts, not a bare intake/dismissal
+# admin ask, and clear the block below on their own content.
+_LOGISTICS_ONLY_RE = re.compile(
+    r'\bintake\b|\bdismissal plan\b|\bpermanent dismissal\b',
+    re.IGNORECASE)
+
+_KID_NAME_WORD_RE = re.compile(r"\b[A-Z][a-z]+(?:['’]s)?\b")
+
+# Housekeeping that reads as boilerplate small talk even when it contains a
+# learning-shaped verb ("practicing routines", "talking about support").
+_HOUSEKEEPING_RE = re.compile(
+    r'\b(?:off to a )?(?:great|wonderful) start\b|'
+    r'\b(?:wonderful|great) job\b|'
+    r'\b(?:learning|practicing|practice) (?:the )?(?:classroom )?routines\b|'
+    r'\bsummer catch[- ]up\b|'
+    r'\bcatch(?:ing)? up (?:from|after) (?:the )?summer\b|'
+    r'\btalk(?:ed|ing)? about (?:how to )?(?:encourage|support)\b|'
+    r'\bencourage (?:and|&) support\b|'
+    r'\bgrow in (?:math|reading|writing)\b|'
+    r'\bsettling in\b',
+    re.IGNORECASE)
+
+
+# The five drop shapes. A paragraph that matches none of these is kept
+# outright — real class life ("We learned about the life cycle of
+# butterflies this week.") does not have to hit an allowlisted verb or
+# phrase any more. A paragraph that DOES match one of these only drops when
+# there is nothing substantive left over (see `_has_substantive_remainder`).
+_DROP_SHAPE_RES = (
+    _NO_RECAP_RE, _FLUFF_ONLY_RE, _HOUSEKEEPING_RE, _THIN_CONTEXT_RE,
+    _LOGISTICS_ONLY_RE,
+)
+
+# Generic connective/boilerplate/fluff words that say nothing on their own
+# about a specific child's day — stripped before counting content words.
+# Deliberately broad: this only ever runs on a paragraph that already
+# matched one of the drop shapes above, so being generous here just means
+# a real fact ("southwest side of 63rd Street", "a hamster named Pickles")
+# still has to survive on its own remaining words.
+_FILLER_WORDS = {
+    'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'is', 'are', 'was',
+    'were', 'be', 'been', 'being', 'and', 'or', 'but', 'so', 'for', 'with',
+    'without', 'as', 'by', 'from', 'that', 'this', 'these', 'those', 'it',
+    'its', 'they', 'their', 'them', 'we', 'our', 'us', 'you', 'your', 'he',
+    'she', 'his', 'her', 'him', 'not', 'no', 'have', 'has', 'had', 'will',
+    'would', 'can', 'could', 'should', 'may', 'might', 'do', 'does', 'did',
+    'what', 'who', 'whom', 'which', 'when', 'where', 'why', 'how', 'all',
+    'any', 'some', 'more', 'most', 'much', 'many', 'if', 'then', 'than',
+    'too', 'very', 'just', 'also', 'still', 'yet', 'each', 'other', 'used',
+    'about', 'after', 'before',
+    # classroom boilerplate that names no specific fact by itself
+    'class', 'classroom', 'classes', 'school', 'teacher', 'teachers',
+    'student', 'students', 'room', 'grade', 'kid', 'kids', 'child',
+    'children', 'family', 'families', 'parent', 'parents', 'kindergarten',
+    'prek', 'gallery', 'photo', 'photos', 'pictures', 'album', 'plan',
+    'said', 'wrote', 'shared',
+    # time words that carry no fact by themselves
+    'week', 'weeks', 'weekend', 'day', 'days', 'year', 'years', 'month',
+    'months', 'today', 'tomorrow', 'monday', 'tuesday', 'wednesday',
+    'thursday', 'friday', 'saturday', 'sunday', 'minute', 'minutes',
+    # thin-welcome / fluff connective tissue
+    'welcome', 'welcomed', 'back', 'start', 'started', 'starting',
+    'together', 'first', 'second', 'cannot', "can't", 'wait', 'everyone',
+    'return', 'returning', 'already', 'thanks', 'thank', 'here', 'great',
+    'wonderful', 'fantastic', 'amazing', 'awesome', 'terrific', 'lovely',
+    'fun', 'nice', 'good', 'excited', 'job', 'settling', 'absolutely',
+    'really', 'totally', 'completely', 'support', 'routines', 'work',
+    'two', 'one', 'three', 'few',
+    # generic ask verbs that only point at a to-do row, not a fact
+    'please', 'send', 'book', 'confirm', 'ask', 'asked', 'anyone',
+}
+
+# Two, not four: every known-empty shape leaves zero content words, while a
+# short real recap wrapped in one excited word ("We had a great day at the
+# pumpkin patch") leaves two or three. Four dropped those.
+_MIN_CONTENT_WORDS = 2
+_MIN_CONTENT_WORDS_AFTER_NO_RECAP = 4
+_CONTENT_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z'-]*")
+
+
+def _has_substantive_remainder(text):
+    """After stripping every drop-shape match, kid/proper names, and filler
+    words, is there enough left to call this a real fact?"""
+    stripped = text
+    for pattern in (_NO_RECAP_RE, _FLUFF_ONLY_RE, _HOUSEKEEPING_RE,
+                    _THIN_CONTEXT_RE, _LOGISTICS_ONLY_RE,
+                    _POINTER_VERB_RE, _POINTER_TARGET_RE):
+        stripped = pattern.sub(' ', stripped)
+    stripped = _KID_NAME_WORD_RE.sub(' ', stripped)
+    content = 0
+    for token in _CONTENT_TOKEN_RE.findall(stripped):
+        word = token.strip("'-’").lower()
+        if len(word) >= 3 and word not in _FILLER_WORDS:
+            content += 1
+    # A paragraph that says outright there was no recap is meta by
+    # definition; its leftover words ("share", "learned") describe the
+    # missing recap, not a fact, so it needs the stricter bar.
+    needed = (_MIN_CONTENT_WORDS_AFTER_NO_RECAP if _NO_RECAP_RE.search(text)
+              else _MIN_CONTENT_WORDS)
+    return content >= needed
+
+
+def paragraph_is_useful(paragraph, quote='', source_body=''):
+    """True unless the opening is one of the five known-empty shapes with
+    nothing else in it: empty/meta commentary about a missing recap,
+    pointer-only phrasing, fluff/housekeeping-only small talk, a thin
+    welcome or gallery-posted notice, or a logistics-only ask list.
+
+    Conservative on purpose: when in doubt this keeps the row rather than
+    dropping a real fact. A paragraph is dropped only when it matches one
+    of those shapes AND has no other substantive content once the matched
+    fluff/pointer/logistics/kid-name/filler words are removed. Anything
+    else — including a plain recap sentence that hits none of these shapes
+    — is kept outright. `quote`/`source_body` are accepted for future use
+    but the decision never requires token overlap with the quote — a
+    paraphrase of a proven quote is still a fact.
+    """
+    text = str(paragraph or '').strip()
+    if not text:
+        return False
+    looks_thin = (
+        any(pattern.search(text) for pattern in _DROP_SHAPE_RES)
+        or (_POINTER_VERB_RE.search(text) and _POINTER_TARGET_RE.search(text)))
+    if not looks_thin:
+        return True
+    return _has_substantive_remainder(text)
+
 
 def enabled():
     return os.getenv('CLASSROOM_OPENINGS_ENABLED', '0').strip().lower() in {
@@ -53,6 +221,8 @@ def resolve_candidates(candidates, emails, child_names):
         quote = str(raw.get('source_quote') or '').strip()
         subject = str(raw.get('source_subject') or '').strip()
         if not paragraph or len(quote) < 12 or not subject:
+            continue
+        if not paragraph_is_useful(paragraph, quote=quote):
             continue
         quote_norm = _norm(quote)
         try:
