@@ -1627,6 +1627,43 @@ def test_verified_stored_event_just_past_day_thirty_survives_busy_render():
     assert sender._render_horizon_days == 30
 
 
+def test_stored_event_survives_clock_stamping_before_horizon_projection():
+    """The read-only artifact joins time to date after receipt verification."""
+    from oneshot_digest import _stamp_parsed_clocks
+
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 9, 17, 7, 0)
+    event = {
+        'title': 'Stored October meeting', 'date': '2026-10-19',
+        'time': '8:45 AM', 'source_kind': 'memory',
+        '_stored_memory_identity': True, '_state_item_id': 'stored-event-1',
+        '_memory_source_receipt': {
+            'kind': 'event', 'item_id': 'stored-event-1',
+            'title': 'Stored October meeting', 'date': '2026-10-19',
+            'time': '8:45 AM'},
+    }
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [
+            *[{'title': f'near {index}', 'date': '2026-09-18'}
+              for index in range(10)],
+            event,
+        ],
+        'action_items': [],
+    }
+    stamped = _stamp_parsed_clocks(parsed)
+
+    assert stamped['events'][-1]['date'] == '2026-10-19 08:45'
+    assert 'Stored October meeting' in sender._generate_html_v2(stamped, 11)
+    assert sender._render_horizon_days == 60
+
+    changed_clock = copy.deepcopy(stamped)
+    changed_clock['events'][-1]['date'] = '2026-10-19 09:45'
+    assert 'Stored October meeting' not in sender._generate_html_v2(
+        changed_clock, 11)
+    assert sender._render_horizon_days == 30
+
+
 def test_proven_email_event_with_related_preparation_survives_busy_render():
     sender = _one_brain_sender()
     sender._v2_local_now_cache = datetime(2026, 9, 16, 7, 0)

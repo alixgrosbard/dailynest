@@ -4255,6 +4255,36 @@ def one_brain_render_projection(parsed_data: Dict, today: date) -> Dict:
             proof[0] == row.get('source_email_id') and
             proof[3] == row.get('source_mailbox_user_id'))
 
+    def _stored_event_date_matches(item, receipt):
+        """Accept only the renderer's clock stamp on an otherwise exact receipt.
+
+        The writer stores date and time separately. The read-only renderer
+        joins them before this projection, but the stored receipt retains the
+        original day. A different day or clock is not the same saved event.
+        """
+        item_date = str(item.get('date') or '').strip()
+        receipt_date = str(receipt.get('date') or '').strip()
+        if item_date == receipt_date:
+            return True
+        if (len(receipt_date) != 10 or
+                not item_date.startswith(receipt_date + ' ')):
+            return False
+        clock = str(receipt.get('time') or '').strip()
+        if not clock or clock != str(item.get('time') or '').strip():
+            return False
+        try:
+            stamped = datetime.fromisoformat(item_date)
+            for clock_format in ('%I:%M %p', '%I %p', '%H:%M'):
+                try:
+                    expected = datetime.strptime(clock.upper(), clock_format)
+                    return (stamped.hour, stamped.minute) == (
+                        expected.hour, expected.minute)
+                except ValueError:
+                    continue
+        except ValueError:
+            pass
+        return False
+
     memory_floor = 30
     for kind, item, day in candidates:
         if kind != 'event' or day is None or not (
@@ -4271,8 +4301,7 @@ def one_brain_render_projection(parsed_data: Dict, today: date) -> Dict:
                 str(receipt.get('item_id') or '') and
                 str(receipt.get('title') or '') ==
                 str(item.get('title') or '') and
-                str(receipt.get('date') or '') ==
-                str(item.get('date') or '')):
+                _stored_event_date_matches(item, receipt)):
             memory_floor = 60
             break
         # An email can announce an important plan a little beyond the busy
