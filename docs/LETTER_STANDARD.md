@@ -92,6 +92,20 @@ most 3 counted per rule). The fleet number each morning is **the share of
 last night's letters that broke no hard rule**, with the average score
 beside it and the five worst letters named. One email, not a pile.
 
+## Where the fleet stands (first measurement)
+
+306 delivered letters, Sept 20-27, graded off the Resend HTML Gmail got
+(127 smaller letters that week could not be pulled into this first read;
+the nightly grader reads every one):
+
+- **62%** met every hard rule. Average score 71.
+- Broken most: an evening letter listing something from earlier that day
+  (63 letters), the same fact twice (37), too big for Gmail (17), something
+  past (16), a cancellation with no day or beside its live original (10).
+- The same letters through the new send-time check: **95%**, average 85.
+  What's left is mostly size (10 letters), which the check can't fix; that
+  needs the letter to be shorter at the source.
+
 ## Same rules for everyone
 
 A rule on this page applies to every family. A setting that changes what
