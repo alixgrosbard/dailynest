@@ -71,7 +71,7 @@ class TestCancellationReplacesTheEvent:
                    '_school_calendar': True, 'school_calendar_key': 'placerita'}
         assert not rh.canceled_twin(
             holiday, {'title': 'Placerita Junior High: Veterans Day holiday '
-                               'postponed', 'date': '2026-11-11'})
+                               'canceled', 'date': '2026-11-11'})
 
     def test_moved_or_rescheduled_is_not_a_cancellation(self):
         assert not rh.canceled_twin(
