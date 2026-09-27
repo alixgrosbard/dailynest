@@ -61,6 +61,7 @@ condition, dedup behavior.
 | Digest 2.0 scoreboard | `oneshot_qa.send_oneshot_qa_report` | Daily 12:15 UTC | Gated on `ONESHOT_QA_REPORT_ENABLED` |
 | Parked-letter review drawer | `parked_letter_review.send_report` | Twice daily, 09:30/21:30 UTC | Gated on `PARKED_LETTER_REVIEW_ENABLED` |
 | Coverage sweep report | `coverage_sweep.send_coverage_sweep` | On demand / daily tick | Gated on `COVERAGE_SWEEP_ENABLED` |
+| `[DailyNest] Board tidy: fixed N, M for you` | `board_tidy.run_scheduled` | Nightly 08:10 UTC (4:10am ET) | Only when it moved a card, a board was unreadable, or the list of judgement calls changed since the last email; same list two nights running is silent. Kill switch `BOARD_TIDY_ENABLED` |
 | Blog/content pipeline notices | `notifications.py` (draft ready, publish reminder, this-week's-post, post-live) | Various cron | Per-event, own flags |
 
 ## Billing / account (billing.py, deletion_flow.py)

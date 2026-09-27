@@ -45,8 +45,10 @@ Fail-open everywhere, and loudly in the log, never in the letter: a
 timeout, a 500, an unparseable payload or a missing ZIP all mean the
 line is simply absent. Nothing here may delay, hold or block a send.
 
-Scope: flag `WEATHER_LINE_ENABLED` (default OFF) AND the founder
-allowlist. `WEATHER_LINE_ACCOUNTS` may only narrow it, never widen.
+Scope: flag `WEATHER_LINE_ENABLED` (default OFF) for every account with a
+typed ZIP or safely placed school. `WEATHER_LINE_ACCOUNTS` may narrow the
+accounts, never widen them. The original pilot cohort remains listed for
+the admin pilot report, not as an eligibility gate.
 OFF = byte-identical letter (pinned by test).
 
 SUNSET: retire once ON two clean founder weeks graded off delivered
@@ -66,9 +68,9 @@ FLAG = 'WEATHER_LINE_ENABLED'
 ACCOUNTS_ENV = 'WEATHER_LINE_ACCOUNTS'
 
 # Founder 2026-09-20, then 2026-09-21: "let's add to mine, jkafenbaym and
-# beckykatzdavis starting tomorrow." Same three accounts the day-highlights
-# pilot uses. The env list above may only narrow this, never widen it.
-WEATHER_ALLOWLIST = frozenset({
+# beckykatzdavis starting tomorrow." Kept as the original cohort for the
+# admin pilot report; this list no longer gates eligibility.
+WEATHER_PILOT_ACCOUNTS = frozenset({
     'alixgrosbard@gmail.com',
     'beckykatzdavis@gmail.com',
     'jpkafenbaum@gmail.com',
@@ -125,11 +127,11 @@ def enabled() -> bool:
 
 
 def enabled_for(email) -> bool:
-    """Flag ON and on the founder list; the env list can only narrow."""
+    """Flag ON for any account; the optional env list can only narrow."""
     if not enabled():
         return False
     addr = _norm_email(email)
-    if not addr or addr not in WEATHER_ALLOWLIST:
+    if not addr:
         return False
     raw = (os.environ.get(ACCOUNTS_ENV) or '').strip()
     if raw:
