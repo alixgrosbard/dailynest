@@ -27153,8 +27153,9 @@ class DigestSender:
         """Resolve a carried source's day word only when its date is proven.
 
         A source's "tomorrow" becomes stale in a later letter. The stored
-        receipt supplies the original source day and exact wording. If that
-        word does not resolve to the row's own date, leave it untouched.
+        receipt supplies the original source day and exact wording. A dated
+        row must agree with that day. An undated carried task may use the
+        source day itself to resolve the word without inventing a deadline.
         """
         if (not text or item.get('source_kind') != 'memory' or
                 item.get('_stored_memory_identity') is not True):
@@ -27170,14 +27171,14 @@ class DigestSender:
             source_day = datetime.strptime(
                 str(receipt.get('source_timestamp') or '')[:10],
                 '%Y-%m-%d').date()
-            dated_row = datetime.strptime(
-                str(row_date or '')[:10], '%Y-%m-%d').date()
         except ValueError:
             return text
         offset = 1 if words[0].group(0).lower() == 'tomorrow' else 0
-        if source_day + timedelta(days=offset) != dated_row:
+        proven_day = source_day + timedelta(days=offset)
+        if row_date and str(row_date)[:10] != proven_day.isoformat():
             return text
-        return self._v2_resolve_relative_daywords(text, row_date)
+        return self._v2_resolve_relative_daywords(
+            text, str(row_date or proven_day.isoformat()))
 
     def _one_brain_deferred_line_html(self) -> str:
         count = int(getattr(self, '_one_brain_fit_deferred', 0) or 0)

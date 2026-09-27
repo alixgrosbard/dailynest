@@ -4862,9 +4862,13 @@ def _normalize_context_display_request(raw, request_index):
     child = raw.get('child')
     for key, value in (('title', title), ('child', child)):
         if value is not None and (not isinstance(value, str) or
-                                  not value.strip() or len(value) > 512):
+                                  len(value) > 512):
             return None, _context_display_error(
                 raw, 'invalid_display_words', request_index)
+    # Optional labels may be blank while verified policy or contact words
+    # still make the request useful. The binder applies the same rule.
+    has_title = isinstance(title, str) and bool(title.strip())
+    has_child = isinstance(child, str) and bool(child.strip())
     fields = raw.get('fields', {})
     if not isinstance(fields, dict):
         return None, _context_display_error(
@@ -4883,15 +4887,15 @@ def _normalize_context_display_request(raw, request_index):
             return None, _context_display_error(
                 raw, 'display_words_too_long', request_index)
         safe_fields[key] = value.strip()
-    if not title and not (set(safe_fields) &
+    if not has_title and not (set(safe_fields) &
                           {'name', 'description', 'instructions', 'policy',
                            'contact', 'title'}):
         return None, _context_display_error(
             raw, 'display_words_required', request_index)
     normalized = {'section': section}
-    if title:
+    if has_title:
         normalized['title'] = title.strip()
-    if child:
+    if has_child:
         normalized['child'] = child.strip()
     if safe_fields:
         normalized['fields'] = safe_fields

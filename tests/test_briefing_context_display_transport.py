@@ -334,6 +334,25 @@ def test_fields_title_is_preserved_as_readable_transport_wording():
     }
 
 
+def test_blank_optional_labels_keep_a_verified_context_field():
+    payload = {
+        "summary": "ok", "events": [], "action_items": [],
+        "context_display_requests": [{
+            "section": "Today", "memory_ref": "mem-1", "revision": 4,
+            "title": "  ", "child": "", "fields": {"policy": "Use the east gate"},
+        }],
+    }
+    parsed, *_ = _run_daily(_Client([payload]), snapshot=_snapshot())
+
+    assert parsed["_memory_context_display_errors"] == []
+    request, = parsed["_memory_context_display_requests"]
+    assert request["section"] == "Today"
+    assert request["memory_ref"] == "mem-1"
+    assert request["revision"] == 4
+    assert request["fields"] == {"policy": "Use the east gate"}
+    assert "title" not in request and "child" not in request
+
+
 def test_explicit_null_display_container_is_not_treated_as_omission():
     payload = {"summary": "ok", "events": [], "action_items": [],
                "context_display_requests": None}
