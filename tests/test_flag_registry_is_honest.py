@@ -44,14 +44,7 @@ _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 # Flags that are deliberately inert, each with the reason and the place the
 # reason is written down. A name may only sit here when the code itself says
 # it is not wired -- never to silence a flag someone simply forgot to wire.
-KNOWN_INERT = {
-    # weekly_number.configured_runs() returns 1 unconditionally and its
-    # docstring explains why: the median-of-N path is not wired, and
-    # returning the raw env value would let the report footer claim "N runs
-    # per account" for a run that only happened once. Registered so an
-    # operator's intent stays visible on /admin/flags.
-    'WEEKLY_NUMBER_RUNS',
-}
+KNOWN_INERT = set()
 
 
 def _registry_block():

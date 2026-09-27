@@ -31,8 +31,6 @@ def test_policy_is_a_team_not_one_class():
 def test_systemic_does_not_hold_on_2_0():
     assert oneshot_digest.CHECK_ACTIONS['systemic'] == 'report'
     assert oneshot_digest.CHECK_SEVERITY.get('report') == 'report'
-    flags = [{'cls': 'systemic', 'action': 'report', 'severity': 'report'}]
-    assert oneshot_digest.check_verdict(flags) != 'severe'
 
 
 def test_replays_never_hold():

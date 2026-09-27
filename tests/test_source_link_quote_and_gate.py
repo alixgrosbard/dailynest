@@ -14,6 +14,8 @@
 """
 import os
 import sys
+import json
+from unittest.mock import patch
 
 import pytest
 
@@ -100,6 +102,204 @@ def test_a_normalized_row_resolves_by_quote_when_the_subject_is_missing():
     assert parsed['action_items'][0]['gmail_id'] == PARTY
 
 
+@pytest.mark.parametrize('one_brain', [False, True])
+def test_generated_dailynest_mail_is_removed_before_both_writer_paths(one_brain):
+    generated = {
+        'gmail_id': 'd' * 32,
+        'sender': 'DailyNest <BRIEFING@DAILYNEST.IO>',
+        'subject': 'DailyNest digest: Return form',
+        'body': 'Return form for Casey.',
+    }
+    external = {
+        'gmail_id': 'e' * 32,
+        'sender': 'School <office@example.org>',
+        'subject': 'Return form details',
+        'body': 'Return form for Casey by Friday September 18.',
+    }
+    assert od._writer_source_emails(
+        [generated, external], 'parent@example.com', one_brain) == [external]
+
+
+def test_generated_message_cannot_win_source_index_or_subject_proof():
+    generated = {
+        'gmail_id': 'd' * 32,
+        'sender': 'DailyNest <digest@dailynest.io>',
+        'subject': 'Return form details',
+        'body': 'Return form for Casey.',
+        'source_mailbox_user_id': 'owner',
+    }
+    external = {
+        'gmail_id': 'e' * 32,
+        'sender': 'School <office@example.org>',
+        'subject': 'Return form details',
+        'body': 'Return form for Casey by Friday September 18.',
+        'source_mailbox_user_id': 'owner',
+    }
+    parsed = {'events': [{
+        'title': 'Return form for Casey by Friday September 18',
+        'date': '2026-09-18',
+        'source_subject': external['subject'], 'source_email_num': 2,
+    }]}
+    od.attach_source_from_emails(
+        parsed, [generated, external], require_subject_proof=True)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == external['gmail_id']
+    assert row['source_sender'] == external['sender']
+    legacy = {'events': [{
+        'title': 'Return form', 'date': '2026-09-18',
+        'source_subject': external['subject'], 'source_email_num': 2,
+    }]}
+    od.attach_source_from_emails(legacy, [generated, external])
+    assert legacy['events'][0]['gmail_id'] == external['gmail_id']
+
+    self_only = {'events': [{
+        'title': 'Return form', 'date': '2026-09-18',
+        'source_subject': generated['subject'], 'source_email_num': 1,
+    }]}
+    od.attach_source_from_emails(
+        self_only, [generated], require_subject_proof=True)
+    assert self_only['events'][0].get('gmail_id', '') == ''
+    model_self = {'events': [{
+        'title': 'Return form', 'date': '2026-09-18',
+        'gmail_id': generated['gmail_id'],
+        'source_email_id': generated['gmail_id'],
+        'source_sender': generated['sender'],
+        'source_subject': generated['subject'],
+        'source_mailbox_user_id': 'owner',
+        'source_quote': 'Generated briefing body.',
+        '_source_binding_ref': 'osrc_self',
+    }]}
+    od.attach_source_from_emails(
+        model_self, [generated, external], require_subject_proof=True)
+    assert not any(model_self['events'][0].get(key)
+                   for key in ('gmail_id', 'source_email_id',
+                               'source_subject', 'source_sender',
+                               'source_mailbox_user_id'))
+    assert od._window_email_from_details('self-id', generated) is None
+    external_with_brand = dict(external, subject='DailyNest school pickup reminder')
+    assert od._window_email_from_details(
+        'external-id', external_with_brand)['gmail_id'] == 'external-id'
+
+    idless_generated = {
+        'sender': 'DailyNest <digest@dailynest.io>',
+        'subject': 'DailyNest digest', 'body': 'Generated.',
+    }
+    idless_external = {
+        'sender': 'School <office@example.org>',
+        'subject': 'School notice', 'body': 'School notice for Casey.',
+    }
+    idless_row = {'events': [{
+        'title': 'School notice', 'date': '2026-09-18',
+        'source_subject': idless_external['subject'],
+    }]}
+    od.attach_source_from_emails(
+        idless_row, [idless_generated, idless_external],
+        require_subject_proof=True)
+    assert idless_row['events'][0]['source_sender'] == idless_external['sender']
+
+    quoted_external = {'events': [{
+        'title': 'Return form for Casey by Friday September 18',
+        'date': '2026-09-18',
+        'source_subject': generated['subject'], 'source_email_num': 1,
+        'child': 'Casey',
+        'source_quote': 'Return form for Casey by Friday September 18',
+    }]}
+    od.attach_source_from_emails(
+        quoted_external, [generated, external], require_subject_proof=True)
+    assert quoted_external['events'][0]['gmail_id'] == external['gmail_id']
+
+    quoted_self_only = {'events': [{
+        'title': 'Return form', 'date': '2026-09-18',
+        'source_subject': generated['subject'], 'source_email_num': 1,
+        'source_quote': 'Generated briefing body',
+    }]}
+    od.attach_source_from_emails(
+        quoted_self_only, [generated], require_subject_proof=True)
+    assert not quoted_self_only['events'][0].get('gmail_id')
+
+    external_twin = dict(external, gmail_id='f' * 32)
+    ambiguous_quote = {'events': [{
+        'title': 'Return form', 'date': '2026-09-18',
+        'source_subject': external['subject'],
+        'source_quote': 'Return form for Casey by Friday',
+    }]}
+    od.attach_source_from_emails(
+        ambiguous_quote, [external, external_twin],
+        require_subject_proof=True)
+    assert not ambiguous_quote['events'][0].get('gmail_id')
+
+
+@pytest.mark.parametrize('one_brain', [False, True])
+def test_actual_oneshot_legacy_and_one_brain_inputs_exclude_generated_mail(
+        one_brain):
+    from tests.test_oneshot_digest import _mock_client
+    from tests.test_oneshot_engine import _oneshot_db
+
+    generated = {
+        'gmail_id': 'd' * 32,
+        'sender': 'DailyNest <digest@dailynest.io>',
+        'subject': 'DailyNest digest: school notice',
+        'body': 'Generated briefing body.',
+    }
+    external = {
+        'gmail_id': 'e' * 32,
+        'sender': 'School <office@example.org>',
+        'subject': 'School notice',
+        'body': 'School notice for Casey.',
+    }
+    client = _mock_client(json.dumps({
+        'summary': 'ok', 'events': [], 'action_items': [],
+    }))
+    with patch.object(od, 'one_brain_two_layer_enabled_for',
+                      return_value=one_brain):
+        result = od.run_oneshot_digest(
+            _oneshot_db(), 'u1', client=client,
+            emails=[generated, external], persist=False, check=False,
+            as_of='2026-08-18')
+    # This writer keeps nothing, so on the one-brain path the saved rows go
+    # back through the same writer (#401), it keeps nothing again, and the
+    # letter is held for a retry instead of padded from the store. That is
+    # the designed outcome; what this test pins is that generated mail
+    # never reaches ANY writer call.
+    if one_brain:
+        assert result.get('error') is None or result.get('_empty_hold')
+    else:
+        assert result.get('error') is None
+    prompts = [str(call) for call in client.messages.create.call_args_list]
+    assert prompts
+    assert all('Generated briefing body.' not in p for p in prompts)
+    assert 'School notice for Casey.' in prompts[0]
+
+
+def test_actual_oneshot_live_loader_excludes_generated_mail():
+    from tests.test_oneshot_digest import _mock_client
+    from tests.test_oneshot_engine import _oneshot_db
+
+    generated = {
+        'gmail_id': 'd' * 32,
+        'sender': 'DailyNest <digest@dailynest.io>',
+        'subject': 'DailyNest digest', 'body': 'Generated briefing body.',
+    }
+    external = {
+        'gmail_id': 'e' * 32,
+        'sender': 'School <office@example.org>',
+        'subject': 'School notice', 'body': 'School notice for Casey.',
+    }
+    client = _mock_client(json.dumps({
+        'summary': 'ok', 'events': [], 'action_items': [],
+    }))
+    with patch.object(od, 'one_brain_two_layer_enabled_for',
+                      return_value=False):
+        result = od.run_oneshot_digest(
+            _oneshot_db(), 'u1', client=client, persist=False, check=False,
+            as_of='2026-08-18',
+            live_source_loader=lambda *_args, **_kwargs: [generated, external])
+    assert result.get('error') is None
+    prompt = str(client.messages.create.call_args)
+    assert 'Generated briefing body.' not in prompt
+    assert 'School notice for Casey.' in prompt
+
+
 # ------------------------------------- 2. a failed check clears the stamp
 
 def test_an_unsupported_row_loses_subject_and_sender_with_the_link(capsys):
@@ -117,6 +317,31 @@ def test_an_unsupported_row_loses_subject_and_sender_with_the_link(capsys):
     assert ('[source-link] cleared subject+sender for '
             "Maddie's Squishy Dumpling Birthday Party"
             in capsys.readouterr().out)
+
+
+def test_gate_rejection_revokes_a_quote_proved_durable_update():
+    old = {'event_id': 'mystery-event',
+           'title': 'Junior Mystery Adventures Thursdays',
+           'start_time': '2026-09-11', 'child_name': 'Isabelle',
+           'source_email_id': 'old-mystery', 'source_subject': 'Old details'}
+    row = {'title': 'Junior Mystery Adventures Thursdays',
+           'date': '2026-09-11', 'child': 'Isabelle',
+           '_state_item_id': 'mystery-event',
+           'source_quote': 'Junior Mystery Adventures on Thursdays',
+           'gmail_id': '', 'source_email_id': ''}
+    parsed = {'events': [row], 'action_items': []}
+    od.attach_source_from_store(
+        parsed, [old], [], require_exact=True)
+    od.attach_source_from_emails(
+        parsed, [ENRICHMENT], require_subject_proof=True)
+    assert od.verified_source_update(row) is not None
+
+    row['title'] = "Maddie's Squishy Dumpling Birthday Party"
+    slr.enforce_link_support(parsed, [ENRICHMENT], act=True)
+
+    assert row['gmail_id'] == ''
+    assert row['source_email_id'] == ''
+    assert od.verified_source_update(row) is None
 
 
 def test_an_insufficient_row_keeps_everything():

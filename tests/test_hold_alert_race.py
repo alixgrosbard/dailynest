@@ -23,8 +23,14 @@ def db(tmp_path):
 @pytest.fixture(autouse=True)
 def _capture_alerts(monkeypatch):
     sent = []
-    monkeypatch.setattr(gate, '_send_founder_alert',
-                        lambda subject, body: sent.append((subject, body)))
+    def capture_alert(subject, body, **kwargs):
+        sent.append((subject, body))
+        # The gate only consumes a durable queued/submitted result. Returning
+        # True here models that provider-backed outbox acknowledgement while
+        # keeping the test focused on the race guard.
+        return True
+
+    monkeypatch.setattr(gate, '_send_founder_alert', capture_alert)
     monkeypatch.setattr(gate, 'running_commit', lambda: 'commitA')
     return sent
 

@@ -12,6 +12,7 @@ import sqlite3
 
 import pytest
 
+import signup_link
 import signup_v2
 
 
@@ -19,6 +20,20 @@ CHROME = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 )
+
+
+@pytest.fixture(autouse=True)
+def _clean_signup_rate_limits():
+    # TestInApp posts to /start, which shares signup_link's in-memory,
+    # process-lifetime rate limiter with every other test file that hits
+    # that route. Without a reset here those hits accumulate across the
+    # whole test run and this file's own /start posts start coming back
+    # 429 depending on what ran earlier in the same process (harmless
+    # alone; flaky in the full suite). Same pattern as
+    # test_email_first_signup.py / test_connect_choice_fork.py.
+    signup_link.reset_signup_rate_limits()
+    yield
+    signup_link.reset_signup_rate_limits()
 
 
 @pytest.fixture(autouse=True)
@@ -138,9 +153,18 @@ class TestConnectGmail:
         html = self._to_connect(client)
         assert 'sv2a-card' in html
         assert 'Read-only' in html and 'Google verified' in html and 'Revoke anytime' in html
-        assert '>Connect Gmail' in html or 'Connect Gmail\n' in html
-        assert 'Continue with Google' not in html
-        assert "Now let's find" in html
+        assert 'Continue with Google' in html
+        assert 'href="/auth/google"' in html
+        assert 'signin=1' not in html
+        assert "Let's find the" in html
+        assert 'school emails' in html
+        assert 'Permission slips, practice changes, pack lists' in html
+        assert 'Google will ask for read-only access' in html
+        assert "we can read messages, but we can't send, delete, or move anything" in html
+        assert "We only use school, camp, and activity mail. Everything else is ignored." in html
+        assert "Your personal email stays unopened" not in html
+        assert html.count("Everything else is ignored.") == 1
+        assert 'When you continue' not in html
         # the example is labeled as invented, never her own inbox
         assert 'Lincoln Elementary' in html
         assert '/start' in html  # start without Gmail door
@@ -357,14 +381,16 @@ class TestWelcome:
 # ---------------------------------------------------------------- homepage
 
 class TestHomepage:
-    def test_off_static_phone(self, client):
+    def test_off_uses_approved_homepage_phone(self, client):
         html = _body(client.get('/'))
         assert 'sv2g-screen' not in html
+        assert 'current-mobile-gmail' in html
         assert 'This week ahead, Sarah.' in html
 
-    def test_on_animated_phone_ends_on_the_real_digest(self, client, on):
+    def test_on_uses_same_approved_phone_and_real_digest(self, client, on):
         html = _body(client.get('/'))
-        assert 'sv2g-screen' in html
+        assert 'sv2g-screen' not in html
+        assert 'current-mobile-gmail' in html
         assert 'This week ahead, Sarah.' in html
         assert 'School health forms due' in html
-        assert 'sv2g-digest' in html
+        assert 'current-digest-stage' in html

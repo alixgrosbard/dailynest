@@ -34,6 +34,7 @@ import hmac
 import json
 import os
 import re
+import tempfile
 from datetime import datetime, timezone
 
 BASE_URL = 'https://dailynest.io'
@@ -372,6 +373,160 @@ def editable(db, hold_id):
         return hold, None, ('this letter was parked before row editing existed; '
                             'discard it to rebuild, or hand-edit the HTML')
     return hold, saved, ''
+
+
+def _refold_inventory(saved):
+    """Compact row facts for an authenticated operator, without recipients."""
+    out = []
+    for row in list_rows(saved):
+        _kind, _idx, fact = find_row(saved, row['key'])
+        item = {k: row[k] for k in ('kind', 'title', 'date')}
+        item['time'] = str(fact.get('time') or '')
+        item['fact_sha256'] = hashlib.sha256(json.dumps(
+            fact, sort_keys=True, default=str).encode('utf-8')).hexdigest()
+        out.append(item)
+    return out
+
+
+def _clear_game_fold_guards(parsed):
+    """Drop the one-brain duplicate-pass marker before rows are persisted."""
+    for row in (parsed or {}).get('events') or []:
+        if isinstance(row, dict):
+            row.pop('_one_brain_game_fold_guard', None)
+
+
+def _refold_has_context(parsed):
+    """Whether a renderer-visible event/task relationship is provable.
+
+    Context is display-only.  The helper returns copies, so this check cannot
+    change saved facts or move an action out of ``action_items``.
+    """
+    try:
+        from digest_sender import DigestSender
+        from event_context import build_context_rows
+        events, _standalone_actions = build_context_rows(
+            (parsed or {}).get('events') or [],
+            (parsed or {}).get('action_items') or [],
+            DigestSender._one_brain_row_is_visible)
+        return any(event.get('_context_actions') for event in events)
+    except Exception:  # noqa: BLE001
+        # A parked-letter repair must remain conservative if the renderer's
+        # display helper is unavailable or cannot prove the relationship.
+        return False
+
+
+def refold(db, hold_id, execute=False, expected_html_sha256=None,
+           base_url=BASE_URL):
+    """Preview or replace a held letter using only its saved duplicate rows.
+
+    No inbox, model, send, or persistent hide. Execute requires a reviewed
+    HTML hash; a conditional update prevents overwriting a release or edit.
+    """
+    if not edit_enabled():
+        raise RuntimeError('row editing is switched off')
+    hold, saved, why = editable(db, hold_id)
+    if not saved:
+        raise RuntimeError(why)
+    if saved.get('hold_id') != int(hold_id) or _pinned_clock(saved) is None:
+        raise RuntimeError('saved rows lack the matching hold or pinned build time')
+    if not visible_count(saved):
+        raise RuntimeError('the saved snapshot has no editable rows')
+    original_html = hold.get('html') or ''
+    original_hash = hashlib.sha256(original_html.encode('utf-8')).hexdigest()
+    if execute:
+        if not re.fullmatch(r'[0-9a-f]{64}', str(expected_html_sha256 or '')):
+            raise ValueError('execute requires the preview original_html_sha256 hash')
+        if not hmac.compare_digest(original_hash, expected_html_sha256):
+            raise RuntimeError('the parked HTML changed; preview it again')
+    with open(_path(hold_id), 'rb') as fh:
+        original_rows_bytes = fh.read()
+    if json.loads(original_rows_bytes) != saved:
+        raise RuntimeError('the saved rows changed; preview it again')
+    candidate = copy.deepcopy(saved)
+    from oneshot_digest import (_one_brain_fold_paraphrase_twins,
+                                _one_brain_group_game_occurrences)
+    _one_brain_group_game_occurrences(candidate['parsed'])
+    _one_brain_fold_paraphrase_twins(
+        candidate['parsed'], db.get_user_children(hold['user_id']) or [])
+    _clear_game_fold_guards(candidate['parsed'])
+    before, after = visible_count(saved), visible_count(candidate)
+    has_context = _refold_has_context(candidate['parsed'])
+    result = {'ok': True, 'hold_id': int(hold_id), 'dry_run': not execute,
+              'changed': False, 'original_html_sha256': original_hash,
+              'before_rows': _refold_inventory(saved),
+              'after_rows': _refold_inventory(candidate)}
+    if after >= before and not has_context:
+        return result
+    if after < 1:
+        raise RuntimeError('refold would leave no rows; nothing was changed')
+    html, text, _subject = rerender(db, hold, candidate, base_url=base_url)
+    rendered_count = html.count('<!--dn-row-->')
+    if rendered_count != after or not text.strip():
+        raise RuntimeError('the rendered rows do not match the saved rows; nothing was changed')
+    changed = html != original_html or text != (hold.get('text_body') or '')
+    result['changed'] = changed
+    if not changed:
+        return result
+    result.update(html=html, text=text, rendered_row_count=rendered_count,
+                  updated_html_sha256=hashlib.sha256(html.encode('utf-8')).hexdigest())
+    if not execute:
+        return result
+
+    candidate.setdefault('edits', []).append({
+        'at': datetime.now(timezone.utc).isoformat(), 'action': 'refold',
+        'before': before, 'after': after, 'original_html_sha256': original_hash})
+    candidate['saved_at'] = datetime.now(timezone.utc).isoformat()
+    path = _path(hold_id)
+    backup_dir = os.path.join(rows_dir(), 'refold_backups')
+    os.makedirs(backup_dir, mode=0o700, exist_ok=True)
+    # The backup contains the original bytes and snapshot and stays private on
+    # the persistent disk, so both storage surfaces can be recovered together.
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
+            prefix=f'{int(hold_id)}-', suffix='.json', dir=backup_dir,
+            delete=False) as backup:
+        json.dump({'hold': hold, 'saved': saved}, backup, default=str)
+        backup_path = backup.name
+    staged_path = None
+    replaced = False
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
+                prefix=f'.{int(hold_id)}-refold-', suffix='.json', dir=rows_dir(),
+                delete=False) as staged:
+            json.dump(candidate, staged, default=str)
+            staged_path = staged.name
+        with db._connection() as conn:
+            cur = conn.execute(
+                "UPDATE held_digests SET html=?, text_body=? WHERE id=? "
+                "AND status='held' AND html=? "
+                "AND COALESCE(subject,'')=? AND COALESCE(reasons,'')=? "
+                "AND COALESCE(recipients,'')=? AND COALESCE(text_body,'')=?",
+                (html, text, int(hold_id), original_html,
+                 hold.get('subject') or '', hold.get('reasons') or '',
+                 hold.get('recipients') or '', hold.get('text_body') or ''))
+            if cur.rowcount != 1:
+                raise RuntimeError('the letter changed or is no longer parked; preview it again')
+            with open(path, 'rb') as fh:
+                if fh.read() != original_rows_bytes:
+                    raise RuntimeError('the saved rows changed; preview it again')
+            os.replace(staged_path, path)
+            replaced = True
+            staged_path = None
+    except Exception:
+        # An ordinary disk or commit failure must not leave mismatched rows.
+        # The durable backup also covers an interruption between disk and DB.
+        if replaced:
+            with tempfile.NamedTemporaryFile(mode='wb', dir=rows_dir(),
+                    prefix=f'.{int(hold_id)}-restore-', delete=False) as restore:
+                restore.write(original_rows_bytes)
+                restore_path = restore.name
+            os.replace(restore_path, path)
+        raise
+    finally:
+        if staged_path and os.path.exists(staged_path):
+            os.unlink(staged_path)
+    result['backup_path'] = backup_path
+    print(f'[parked-refold] hold_id={int(hold_id)} rows={before}->{after}')
+    return result
 
 
 def apply_edit(db, hold_id, action, key, title=None, base_url=BASE_URL) -> dict:

@@ -80,5 +80,5 @@ def test_clean_day_with_no_hidden_camp_items_stays_short():
         "2026-07-08", reviewed=[_rev("a@e.com", 4, [])],
         coverage_findings=[], kids_without_camp_count=0, token_usage=USAGE,
         detected_camps_summary=dcs)
-    assert "nothing needs you" in subject.lower()
+    assert subject == "Digest check: review summary"
     assert "reached a digest" not in body

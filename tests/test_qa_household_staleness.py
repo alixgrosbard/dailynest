@@ -114,7 +114,8 @@ class TestGenuineSilencesStillFlagged:
                              "sent_at": "2026-05-20 12:00:00"}]})
         summary, body = _run(db)
         assert summary["skipped_stale"] == 1
-        assert "solo" in body.lower()
+        assert summary["sent"] is False
+        assert body == ""
 
     def test_solo_never_sent_still_flagged(self):
         db = _FakeDB(
@@ -144,7 +145,8 @@ class TestPrimaryNotCoveredBySibling:
         summary, body = _run(db)
         # partner is recent (not stale); the primary is silent and flags.
         assert summary["skipped_stale"] == 1
-        assert "primary" in body.lower()
+        assert summary["sent"] is False
+        assert body == ""
 
 
 class TestSoloUsersUnchanged:

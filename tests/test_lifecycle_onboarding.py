@@ -262,21 +262,43 @@ def test_catchup_skips_new_welcome_recipients(db, flag_on, monkeypatch):
 def test_email_10_after_two_hours_without_gmail(db, flag_on):
     rec = Recorder()
     now = datetime(2026, 8, 13, 15, 0, 0)
-    _age(db, _user(db), created=now - timedelta(hours=3))
+    uid = db.create_user('mom@example.com', 'pending:mom@example.com', 'Sarah Klein')
+    user = db.get_user(uid)
+    _age(db, db.get_user(user['id']), created=now - timedelta(hours=3))
     lifecycle.process_incomplete_signup(db, now=now, sender=rec)
     assert rec.subjects == ['Finish setting up DailyNest']
 
 
 def test_email_11_after_twelve_hours(db, flag_on):
     rec = Recorder()
-    now = datetime(2026, 8, 13, 15, 0, 0)
-    user = _age(db, _user(db), created=now - timedelta(hours=20))
-    lifecycle.process_incomplete_signup(db, now=now - timedelta(hours=14), sender=rec)
-    assert rec.subjects == ['Finish setting up DailyNest']
+    now = datetime(2026, 8, 13, 14, 0, 0)  # 10:00 America/New_York
+    uid = db.create_user('mom@example.com', 'pending:mom@example.com', 'Sarah Klein')
+    user = db.get_user(uid)
+    user = _age(db, db.get_user(user['id']), created=now - timedelta(hours=20))
     lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+    assert rec.subjects == ['Finish setting up DailyNest']
+    lifecycle.process_incomplete_signup(
+        db, now=now + timedelta(days=1), sender=rec)
     assert rec.subjects[-1] == 'Still want to try DailyNest?'
-    lifecycle.process_incomplete_signup(db, now=now + timedelta(days=2), sender=rec)
+    lifecycle.process_incomplete_signup(
+        db, now=now + timedelta(days=2), sender=rec)
     assert rec.subjects.count('Still want to try DailyNest?') == 1
+
+
+def test_non_gmail_waitlist_never_gets_signup_reminders(db, flag_on):
+    rec = Recorder()
+    now = datetime(2026, 9, 23, 14, 0, 0)
+    email = 'outlook-parent@example.com'
+    uid = db.create_user(email, f'pending:{email}', 'Jess')
+    _age(db, db.get_user(uid), created=now - timedelta(days=7))
+    db.add_to_waitlist(email, source='provider_notify')
+
+    result = lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert result == {}
+    assert rec.calls == []
+    assert db.get_lifecycle_send(
+        uid, 'signup', 'signup_10', lifecycle.SIGNUP_EPISODE) is None
 
 
 def test_email_12_needs_gmail_and_unfinished_onboarding(db, flag_on):
@@ -294,6 +316,70 @@ def test_email_12_does_not_fire_without_gmail(db, flag_on):
     _age(db, _user(db), created=now - timedelta(hours=3))
     lifecycle.process_incomplete_signup(db, now=now, sender=rec)
     assert "You're almost done setting up DailyNest" not in rec.subjects
+
+
+@pytest.mark.parametrize('state', [
+    {'reauth_required_at': '2026-09-13 19:00:00'},
+    {'onboarding_complete': 1,
+     'onboarding_completed_at': '2026-08-31 12:00:00'},
+])
+def test_missing_tokens_do_not_restart_setup_for_prior_customers(
+        db, flag_on, state):
+    """Deleting or healing a prior connection must not turn it into signup."""
+    rec = Recorder()
+    now = datetime(2026, 9, 14, 14, 0, 0)  # 10:00 America/New_York
+    user = _age(db, _user(db, email='prior@example.com'),
+                created=now - timedelta(days=14))
+    db.update_user(user['id'], **state)
+
+    lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert rec.calls == []
+
+
+def test_prior_digest_is_positive_evidence_against_never_connected(
+        db, flag_on):
+    rec = Recorder()
+    now = datetime(2026, 9, 14, 14, 0, 0)
+    uid = db.create_user('served@example.com', 'pending:served@example.com',
+                         'Served')
+    user = _age(db, db.get_user(uid), created=now - timedelta(days=14))
+    db.log_digest(0, 0, 'served', user_id=user['id'])
+
+    lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert rec.calls == []
+
+
+def test_history_read_failure_does_not_guess_never_connected(
+        db, flag_on, monkeypatch):
+    rec = Recorder()
+    now = datetime(2026, 9, 14, 14, 0, 0)
+    uid = db.create_user('unknown@example.com', 'pending:unknown@example.com',
+                         'Unknown')
+    user = _age(db, db.get_user(uid), created=now - timedelta(days=14))
+    monkeypatch.setattr(db, 'get_user_digest_history',
+                        lambda *args, **kwargs: (_ for _ in ()).throw(
+                            RuntimeError('history unavailable')))
+
+    lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert rec.calls == []
+
+
+def test_email_first_signup_can_finish_setup_before_connecting_gmail(
+        db, flag_on):
+    rec = Recorder()
+    now = datetime(2026, 9, 14, 14, 0, 0)
+    uid = db.create_user('pending@example.com', 'pending:pending@example.com',
+                         'Pat')
+    db.update_user(uid, onboarding_complete=1,
+                   onboarding_completed_at='2026-09-14 07:00:00')
+    user = _age(db, db.get_user(uid), created=now - timedelta(hours=3))
+
+    lifecycle.process_incomplete_signup(db, now=now, sender=rec)
+
+    assert rec.subjects == ['Finish setting up DailyNest']
 
 
 def test_old_incomplete_rescue_skipped_when_flag_on(db, flag_on):
@@ -316,6 +402,35 @@ def test_old_incomplete_rescue_still_runs_when_flag_off(db, flag_off, monkeypatc
     user = db.get_user(user['id'])
     rec = mock.Mock()
     with mock.patch('email_service.send_incomplete_onboarding_email', rec):
-        drip_scheduler.process_incomplete_onboarding_emails(db)
+        drip_scheduler.process_incomplete_onboarding_emails(
+            db, now_utc=datetime(2026, 8, 13, 14, 0, 0))
     rec.assert_called_once()
     assert rec.call_args.kwargs['to_email'] == user['email']
+
+
+# ---------------------------------------------------------------------------
+# Emails 3 and 4 wait for 10-11:59 in HER timezone (Alix, 2026-09-06).
+# The gate existed and was never called; Patricia Ryfa got "Share the
+# load" at 9:26pm ET on 2026-09-08. Never again.
+# ---------------------------------------------------------------------------
+
+def test_tips_never_fire_at_9pm_local(db, flag_on):
+    rec = Recorder()
+    # 01:26 UTC = 9:26pm ET, the exact minute it happened.
+    now = datetime(2026, 9, 9, 1, 26, 0)
+    user = _age(db, _user(db, timezone='America/New_York'),
+                onboarded=now - timedelta(days=10))
+    lifecycle.process_onboarding_tips(db, now=now, sender=rec)
+    assert rec.calls == [], rec.subjects
+
+
+def test_tips_fire_in_her_morning_and_only_then(db, flag_on):
+    rec = Recorder()
+    user = _age(db, _user(db, timezone='America/Los_Angeles'),
+                onboarded=datetime(2026, 8, 29, 12, 0, 0))
+    # 15:00 UTC = 8am Pacific: too early for her, even though it is 11am ET.
+    lifecycle.process_onboarding_tips(db, now=datetime(2026, 9, 9, 15, 0, 0), sender=rec)
+    assert rec.calls == []
+    # 17:30 UTC = 10:30am Pacific: now.
+    lifecycle.process_onboarding_tips(db, now=datetime(2026, 9, 9, 17, 30, 0), sender=rec)
+    assert 'Share the load' in rec.subjects

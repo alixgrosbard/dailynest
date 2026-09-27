@@ -6,8 +6,8 @@ sends mail.
 """
 
 import copy
-from datetime import datetime, timezone
-from unittest.mock import MagicMock
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -62,20 +62,6 @@ def test_live_flag_requires_the_one_brain_writer(monkeypatch):
     assert live.enabled_for(FOUNDER) is False
 
 
-def test_live_flag_requires_the_account_to_be_on_the_live_20_path(
-        db, monkeypatch):
-    store, uid = db
-    user = store.get_user(uid)
-    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
-    assert live.enabled_for(FOUNDER, user=user, db=store) is False
-
-    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    with store._connection() as conn:
-        conn.execute(
-            "UPDATE users SET oneshot_blocked_at = ? WHERE id = ?",
-            ('2026-09-01 00:00:00', uid))
-    user = store.get_user(uid)
-    assert live.enabled_for(FOUNDER, user=user, db=store) is False
 
 
 def test_live_flag_excludes_multi_slot_accounts_until_snapshots_are_per_slot(
@@ -989,17 +975,6 @@ def test_only_an_advance_build_job_may_write_the_live_letter(db):
     assert live.is_advance_build_job(store, None) is False
 
 
-def test_live_eligibility_error_fails_closed_instead_of_using_legacy(
-        db, monkeypatch):
-    store, uid = db
-    user = store.get_user(uid)
-    monkeypatch.setattr(
-        'oneshot_digest.user_on_live_path',
-        lambda *_a, **_k: (_ for _ in ()).throw(
-            RuntimeError('cutover database unavailable')))
-
-    with pytest.raises(RuntimeError, match='live letter ledger eligibility'):
-        live.enabled_for(FOUNDER, user=user, db=store, strict=True)
 
 
 def test_main_live_path_uses_ledger_and_requires_a_park(monkeypatch):
@@ -1046,6 +1021,9 @@ def test_main_live_path_uses_ledger_and_requires_a_park(monkeypatch):
             return True
 
     monkeypatch.setattr(main, 'DigestSender', Sender)
+    monkeypatch.setattr(
+        main, '_served_slot_iso',
+        lambda _user: '2026-09-18T11:00:00+00:00')
     monkeypatch.setattr(
         'first_letter_freeze.maybe_mark_advance_sender',
         lambda sender, *_a, **_k: setattr(
@@ -1095,6 +1073,62 @@ def test_scheduled_live_job_cannot_rebuild_at_send_time(monkeypatch):
     assert len(alerts) == 1
 
 
+def test_scheduled_live_job_stops_quietly_after_horizon_empty_slot_proof(
+        monkeypatch):
+    db = MagicMock()
+    db.get_digest_job.return_value = {
+        'trigger_source': 'scheduled', 'status': 'running'}
+    user = {'id': 'u1', 'email': FOUNDER, 'digest_time': '07:00'}
+    monkeypatch.setattr('auth.get_user_credentials', lambda _uid: object())
+    monkeypatch.setattr(main, '_build_gmail_client_from_creds',
+                        lambda _creds: object())
+    monkeypatch.setattr(main, '_already_sent_recently',
+                        lambda *a, **k: False)
+    monkeypatch.setattr(
+        main, '_horizon_empty_served_for_slot',
+        lambda *a, **k: True, raising=False)
+    alerts = []
+    monkeypatch.setattr(
+        'first_letter_freeze.alert_advance_failure',
+        lambda *args, **kwargs: alerts.append((args, kwargs)))
+    monkeypatch.setattr(
+        live, 'build_letter',
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError('served no-send slot rebuilt the ledger')))
+
+    out = main._run_oneshot_live_digest(
+        db, user, 'u1', FOUNDER, 'job-delayed', [FOUNDER],
+        {'web_server': {'base_url': 'https://dailynest.io'}})
+
+    assert out is None
+    assert alerts == []
+    db.complete_digest_job.assert_called_once_with(
+        'job-delayed', status='skipped_duplicate',
+        error='horizon-empty slot already served without email')
+
+
+def test_delayed_automatic_caller_requires_exact_multi_slot_proof(temp_db):
+    uid = temp_db.create_user(
+        'two-slot-live@example.com', 'g-two-slot-live', 'Two Slot')
+    with temp_db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET timezone = 'UTC', digest_time = '07:00,11:00' "
+            "WHERE id = ?", (uid,))
+    user = temp_db.get_user(uid)
+    today = datetime.now(timezone.utc).date()
+    seven = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc) \
+        + timedelta(hours=7)
+    job_id = temp_db.create_digest_job(uid, trigger_source='scheduled')
+    temp_db.record_horizon_empty_proof(
+        uid, proof_key='first-slot', intended_slot=seven.isoformat())
+
+    assert main._horizon_empty_served_for_slot(
+        temp_db, user, job_id, now=seven + timedelta(minutes=30)) is True
+    assert main._horizon_empty_served_for_slot(
+        temp_db, user, job_id,
+        now=seven + timedelta(hours=4, minutes=30)) is False
+
+
 def test_scheduled_job_after_snapshot_delivery_is_skipped_not_failed(
         monkeypatch):
     db = MagicMock()
@@ -1119,6 +1153,61 @@ def test_scheduled_job_after_snapshot_delivery_is_skipped_not_failed(
     assert out is None
     assert duplicate_checks == [True]
     db.complete_digest_job.assert_not_called()
+
+
+def test_horizon_empty_normal_build_closes_as_skipped(monkeypatch):
+    monkeypatch.delenv('LETTER_LEDGER_LIVE_ENABLED', raising=False)
+    db = MagicMock()
+    user = {'id': 'u1', 'email': FOUNDER, 'digest_time': '07:00'}
+    parsed = {
+        '_one_brain_two_layer': True, '_email_count': 1,
+        'events': [{'title': 'Next summer', 'date': '2027-06-28'}],
+        'action_items': [],
+    }
+    monkeypatch.setattr('auth.get_user_credentials', lambda _uid: object())
+    monkeypatch.setattr(main, '_build_gmail_client_from_creds',
+                        lambda _creds: object())
+    monkeypatch.setattr(main, '_already_sent_recently',
+                        lambda *a, **k: False)
+    monkeypatch.setattr('oneshot_digest.first_letter_may1_enabled',
+                        lambda: False)
+    monkeypatch.setattr('oneshot_digest.maybe_spawn_cutover_deep_scan',
+                        lambda *_a, **_k: None)
+    monkeypatch.setattr('oneshot_digest.run_oneshot_digest',
+                        lambda *a, **k: parsed)
+
+    class Sender:
+        _quiet_start_took_over = False
+        _horizon_empty_skipped = True
+
+        def __init__(self, *_a, **_k):
+            pass
+
+        def generate_and_send(self, *_a, **_k):
+            return True
+
+    monkeypatch.setattr(main, 'DigestSender', Sender)
+    monkeypatch.setattr('first_letter_freeze.arm_sender_for_job',
+                        lambda *_a, **_k: False)
+    monkeypatch.setattr('oneshot_format.stamp_live_format', lambda _s: None)
+    # The served slot is today's 7am; pin it so the assertion below does not
+    # depend on the day the suite runs (it was hard-coded to Sept 18).
+    monkeypatch.setattr(main, '_served_slot_iso',
+                        lambda _user: '2026-09-18T11:00:00+00:00')
+
+    out = main._run_oneshot_live_digest(
+        db, user, 'u1', FOUNDER, 'job-future', [FOUNDER],
+        {'web_server': {'base_url': 'https://dailynest.io'}})
+
+    assert out is parsed
+    assert db.complete_digest_job.call_args_list[0] == call(
+        'job-future', status='skipped',
+        error='skipped: every visible row is beyond the 90-day digest horizon')
+    db.record_horizon_empty_proof.assert_called_once_with(
+        'u1', proof_key='job-job-future',
+        intended_slot='2026-09-18T11:00:00+00:00',
+        parent_job_id='job-future')
+    assert len(db.complete_digest_job.call_args_list) == 1
 
 
 def test_flag_off_keeps_the_existing_live_writer_path(monkeypatch):

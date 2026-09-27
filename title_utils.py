@@ -20,6 +20,20 @@ from typing import Iterable, Optional, Tuple
 GENERIC_LABELS = ('family', 'unknown', 'both')
 
 
+def strip_title_html(text):
+    """Remove markup bytes, including a clipped opening tag, without editing prose."""
+    import html
+    text = html.unescape(str(text or ''))
+    text = re.sub(r'(?is)<(script|style)\b[^>]*>.*?</\1>', ' ', text)
+    text = re.sub(r'</?[A-Za-z][A-Za-z0-9:-]*(?:\s+[^<>]*)?/?>', ' ', text)
+    # Require an attribute assignment AND the tag terminator. Ordinary quoted
+    # words or comparisons such as "6 > 8 pm" are not markup.
+    text = re.sub(
+        r'''(?ix)(?<!\S)(?:(?:target|href|class|style|rel|id|title)\s*=\s*
+            (?:"[^"]*"|'[^']*')\s*)+>''', ' ', text)
+    return ' '.join(text.split())
+
+
 def _build_name_pattern(name: str) -> re.Pattern:
     """Build the leading-prefix regex for a single candidate name.
 

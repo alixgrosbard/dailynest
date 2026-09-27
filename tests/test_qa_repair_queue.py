@@ -110,7 +110,7 @@ def test_report_renders_repair_line_in_both_branches():
                               {'input_tokens': 0, 'output_tokens': 0},
                               repair_stats=stats)
     assert 'Repair queue: 2 open (oldest first seen 2026-07-20)' in body
-    assert '2 repairs are still waiting' in body
+    assert '2 findings remain open' in body
     # Default (repair_stats=None) stays byte-compatible: no queue text at all.
     _, body2 = build_qa_report('2026-07-29', [], [], 0,
                                {'input_tokens': 0, 'output_tokens': 0})

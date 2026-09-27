@@ -94,6 +94,36 @@ def _add_history(db, uid, when_local):
     conn.close()
 
 
+def test_horizon_empty_success_stops_recovery_without_claiming_an_email(
+        temp_db):
+    uid, _ = _mk_user(temp_db, 'alix@example.com')
+    now = _utc(_local_today_at('America/New_York', 9))
+    temp_db.record_horizon_empty_proof(
+        uid, proof_key='today-seven',
+        intended_slot=dr.slot_identity_utc(temp_db.get_user(uid), now))
+
+    assert temp_db.get_user_digest_history(uid, limit=10) == []
+    assert dr.has_letter_today(temp_db, temp_db.get_user(uid), now) is True
+    assert dr.assess(temp_db, 'alix@example.com', now=now)['recover'] is False
+
+
+def test_horizon_empty_proof_only_serves_its_exact_multi_slot_identity(
+        temp_db):
+    uid, _ = _mk_user(
+        temp_db, 'two-slots@example.com', digest_time='07:00,11:00',
+        tz='UTC')
+    today = datetime.now(pytz.utc).date()
+    seven = pytz.utc.localize(datetime.combine(today, time(7, 0)))
+    temp_db.record_horizon_empty_proof(
+        uid, proof_key='seven', intended_slot=seven.isoformat())
+
+    assert dr.has_letter_today(
+        temp_db, temp_db.get_user(uid), seven + timedelta(minutes=30)) is True
+    assert dr.has_letter_today(
+        temp_db, temp_db.get_user(uid),
+        seven + timedelta(hours=4, minutes=30)) is False
+
+
 class _Dispatch:
     """Stands in for the real pipeline. Records, never sends."""
 
@@ -393,7 +423,10 @@ class TestGaveUpAlert:
                               send_alert_fn=alert)
         assert out['exhausted'] == 1
         assert len(alert.calls) == 1
-        assert 'no briefing today' in alert.calls[0][0]
+        assert alert.calls[0][0] == (
+            'Action needed: 1 family still has no briefing today')
+        assert 'Automatic recovery is finished' in alert.calls[0][1]
+        assert 'What to do:' in alert.calls[0][1]
         # ...and not again on the next sweep.
         out2 = dr.run_recovery(temp_db, now=now, dispatch=_Dispatch(),
                                send_alert_fn=alert)

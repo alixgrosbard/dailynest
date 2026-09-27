@@ -74,4 +74,7 @@ boto3==1.34.69
 
 # Testing
 pytest==8.1.1
+# CI runs the suite across every runner core (-n auto --dist loadfile);
+# the ~19k-test suite outgrew the 45-minute wall on one core (2026-09-15).
+pytest-xdist==3.8.0
 gunicorn==23.0.0

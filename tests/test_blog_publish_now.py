@@ -183,12 +183,41 @@ def test_missing_token_does_not_call_github(monkeypatch):
             row("16. Milo", "Approved", id="milo", column="Publish this"),
         ]),
         db=FakeDB(),
-        alerter=lambda s, b: alerts.append((s, b)),
+        alerter=lambda s, b: (alerts.append((s, b)) or {'durable': True}),
         publisher=lambda *a, **k: {"status": "published"},
     )
     assert out["github_token_set"] is False
     assert "GITHUB_TOKEN" in out["error"]
     assert alerts
+
+
+def test_missing_token_with_empty_board_does_not_invent_pending_post(monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("BLOG_PUBLISH_NOW_ENABLED", "1")
+    monkeypatch.setattr(bp, '_last_token_alert_at', 0)
+    alerts = []
+    published = []
+    out = bp.publish_waiting_board_cards(
+        notion=FakeNotion(blog=[]), db=FakeDB(),
+        alerter=lambda s, b: (alerts.append((s, b)) or {'durable': True}),
+        publisher=lambda *a, **k: published.append((a, k)))
+    assert out == {'status': 'idle'}
+    assert alerts == []
+    assert published == []
+
+
+def test_missing_token_with_only_scheduled_post_does_not_alert(monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("BLOG_PUBLISH_NOW_ENABLED", "1")
+    monkeypatch.setattr(bp, '_last_token_alert_at', 0)
+    alerts = []
+    out = bp.publish_waiting_board_cards(
+        notion=FakeNotion(blog=[
+            row("Scheduled", "Approved", id="scheduled",
+                column="Publish on schedule")]), db=FakeDB(),
+        alerter=lambda s, b: (alerts.append((s, b)) or {'durable': True}))
+    assert out == {'status': 'idle'}
+    assert alerts == []
 
 
 def test_schedule_column_is_not_publish_now():

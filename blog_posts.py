@@ -9,6 +9,74 @@ import re
 
 BLOG_POSTS = [
     {
+        "slug": "you-dont-need-another-app-you-need-the-three-things-you-already-have-t",
+        "title": "You don't need another app. You need the three things you already have to actually work.",
+        "date": "2026-09-21",
+        "meta_description": "You've already tried the apps. The shared calendar that nobody updated. The family organizer with the cheerful onboarding. The one with the bear. They...",
+        "content": """
+<p>You've already tried the apps. The shared calendar that nobody updated. The family organizer with the cheerful onboarding. The one with the bear. They lived on your phone for eleven days and then you deleted them, because the only thing worse than forgetting picture day is forgetting picture day inside a $9.99 monthly subscription. So this isn't going to tell you to download something. There are three things that work for a while, using tools you already have. Then there's the part where they stop working. We'll get to that.</p>
+
+<h2>1. One Gmail filter, written ugly</h2>
+
+<p>Not a system. One filter. Open Gmail. Search for the school's domain. Pick the senders that send the actual logistics: the front office, the room parent list, the principal's weekly. Create a filter that labels them "school" and stars them. That's it. No nested folders. No color-coding. The ugliness is the point. Pretty systems collapse. Ugly ones survive. Now when you open Gmail at 9:47 p.m., you scan starred. Forty-seven emails become six. This works until the second school. Or the second kid at the same school with a different teacher and a different room parent and a different Sign-Up Genius.</p>
+
+<h2>2. A standing fifteen minutes on Sunday</h2>
+
+<p>Not a "weekly review." A standing fifteen minutes on Sunday, on the couch, with the laptop, before the Sunday dread sets in fully. You open the starred label. You read top to bottom. You put the three things that matter on the family calendar with the kid's name in the title. "Ethan: picture day, Tuesday, wear the blue one." "Lily: nut-free snack, Wednesday." You delete the rest. You close the laptop. Fifteen minutes buys you a week of not being ambushed by a Tuesday morning permission slip. This works until the week you miss Sunday. Which, eventually, you will. And then the next Sunday there are eighty-three emails and the fifteen minutes is forty, and forty on a Sunday night is the thing you swore you wouldn't do anymore.</p>
+
+<h2>3. Tell the room parent to text you</h2>
+
+<p>This is the one nobody writes down because it sounds rude. It isn't. The room parent is sending sixteen emails a week because email is what the school gave her. If the thing is genuinely urgent, the snack signup that closes Friday, the chaperone ask, she can text. Say it plainly: "Email gets buried for me. Text me if it's time-sensitive." Most room parents are relieved. They didn't want to send sixteen emails either. This works for one classroom. It does not scale to soccer, swim, the pediatrician's portal, the speech therapist who moved Tuesday to Thursday, and the third-grade teacher who CCs both parents but only sometimes.</p>
+
+<h2>Where this stops working</h2>
+
+<p>Around the second kid. Around the third inbox. Around the season your daughter starts club soccer and the coach communicates exclusively through a group email chain with twenty-two reply-alls. The ugly filter holds for one school. The Sunday fifteen minutes holds until life makes Sunday impossible. The text-me-instead works for the one room parent who likes you. What stops working is not your discipline. It's the volume.</p>
+
+<h2>When you're past that</h2>
+
+<p>DailyNest is for the part after that. It reads the school emails, sorts them by kid, and sends one briefing in the morning. Not another app to check. An email. The same place the problem started, except now it's six lines instead of forty-seven. $20 a month, billed annually. Thirty days to decide. If the filter and the Sunday fifteen are still holding, keep them. They're free and they work. When they stop, we're here.</p>
+""",
+    },
+    {
+        "slug": "one-parent-three-kids-one-week-142-emails",
+        "title": "One parent. Three kids. One week. 142 emails.",
+        "date": "2026-09-15",
+        "meta_description": "Sarah is a composite. She works in finance. She has three children: Ethan, 9. Lily, 7. A toddler who isn't in school yet and is therefore not the subject...",
+        "content": """
+<p>Sarah is a composite. She works in finance. She has three children: Ethan, 9. Lily, 7. A toddler who isn't in school yet and is therefore not the subject of this piece. Her husband is also on most of the school distribution lists, in theory. Between Monday and Friday of a normal week in October, her inbox received 142 emails. Of those, 63 came from school-adjacent senders. Of those 63, 11 contained an action item that required her, specifically, to do something by a specific date. The other 52 were informational, congratulatory, or sent by someone who needed a newsletter platform and didn't have one.</p>
+
+<h2>The senders</h2>
+
+<p>The 63 school emails came from 19 distinct senders. Among them:</p>
+
+<ul>
+<li>Ethan's homeroom teacher</li><li>Ethan's math enrichment teacher</li><li>Lily's homeroom teacher</li><li>The lower school principal</li><li>The upper school principal (Ethan is technically in lower school, but he gets the upper school newsletter anyway, because someone added him to a list in 2023 and nobody has removed him)</li><li>The PTA</li><li>The PTA fundraising subcommittee</li><li>The PTA auction subcommittee</li><li>The PTA, sending the same email twice because the first one had a broken link</li><li>The soccer coach</li><li>The soccer team parent</li><li>The speech therapy office</li><li>The pediatrician's patient portal</li><li>The aftercare program</li><li>The bus company</li><li>The school photographer</li><li>A man named Greg who runs the chess club</li>
+</ul>
+
+<p>The average length of these emails was 312 words. The longest was 1,847 words, from the PTA auction subcommittee, about a silent auction in March.</p>
+
+<h2>The most important email of the week</h2>
+
+<p>Tuesday, 2:14 p.m. From Lily's homeroom teacher. Subject: "Quick note about Friday." Buried in paragraph four: picture day had been moved from the following Wednesday to this Friday, and Lily needed to wear something other than the uniform polo, which she had worn in every school picture since kindergarten and which Sarah had been counting on. Sarah read this email Thursday night at 9:50 p.m.</p>
+
+<h2>The most useless email of the week</h2>
+
+<p>Monday, 11:06 a.m. From the upper school principal. Subject: "A reflection on community." Word count: 1,204. Action items: zero. Mentions of Ethan, who does not attend the upper school: zero. Reason Sarah received it: unclear.</p>
+
+<h2>The action items, in case you're curious</h2>
+
+<p>1. Sign permission slip for Ethan's field trip to the science museum (due Wednesday). 1. Send nut-free snack for Lily's class on Wednesday. 1. Confirm Ethan's speech therapy moved to Tuesday at 3:15. 1. Pay $40 to the soccer team parent for end-of-season coach gift. 1. RSVP to Lily's classmate's birthday party. 1. Reply to the pediatrician's portal about Ethan's flu shot. 1. Order picture day retakes for Lily (see above). 1. Submit the form for aftercare schedule changes for November. 1. Volunteer slot for the book fair, or don't, but reply either way. 1. Confirm bus stop for the field trip. 1. Read and sign the updated technology use policy. Eleven things. Spread across nineteen senders. Hidden inside 312-word emails about community.</p>
+
+<h2>The math</h2>
+
+<p>Time required to triage 63 emails manually, assuming Sarah opens each one, reads enough to determine whether there's an action item, flags the action items, and adds them to a list: roughly 84 minutes per week. Most of it happens in two-minute increments between meetings, in the pickup line, on the toilet. Time required with DailyNest: 4 minutes. One briefing, Monday through Friday, in the morning, with coffee. Eleven action items, sorted by kid, with dates. That's 80 minutes a week. Roughly five and a half hours a month. Roughly the length of one parent-teacher conference cycle, returned to her, every month, forever.</p>
+
+<h2>The part that isn't in the numbers</h2>
+
+<p>Sarah didn't miss picture day. She missed it for years before this. She missed the field trip permission slip in September and had to email the teacher at 7:48 a.m. from the car. She missed the speech therapy reschedule and showed up on the wrong day in August. The 80 minutes is the headline. The picture of Lily in the uniform polo she wasn't supposed to wear is the reason.</p>
+""",
+    },
+    {
         "slug": "what-dailynest-asks-google-for",
         "title": "What DailyNest asks Google for",
         "date": "2026-08-27",

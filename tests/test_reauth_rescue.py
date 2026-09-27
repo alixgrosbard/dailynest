@@ -10,6 +10,7 @@ import sys
 import types
 import uuid
 import contextlib
+from datetime import datetime
 
 import pytest
 
@@ -17,6 +18,13 @@ from database import Database
 import main
 import drip_scheduler
 import email_service
+import lifecycle
+import founder_notify
+
+
+# 10:00 America/New_York on a daylight-time date. Reauth reminders are now
+# held until this customer-local window.
+MORNING_UTC = datetime(2026, 8, 13, 14, 0, 0)
 
 
 @pytest.fixture
@@ -45,11 +53,16 @@ def _stub_admin_alert(sink):
     """Stub web_server so the lazy `from web_server import _send_admin_alert`
     resolves to a counter without importing the real Flask app."""
     prev = sys.modules.get('web_server')
+    prev_sender = founder_notify._default_sender
     sys.modules['web_server'] = types.SimpleNamespace(
         _send_admin_alert=lambda subj, body: sink.append((subj, body)))
+    founder_notify._default_sender = (
+        lambda **kw: sink.append((kw.get('subject'), kw.get('text_body'))) or
+        {'id': 'founder-test'})
     try:
         yield
     finally:
+        founder_notify._default_sender = prev_sender
         if prev is None:
             sys.modules.pop('web_server', None)
         else:
@@ -166,12 +179,13 @@ def test_pause_flag_on_sends_email_once(db, monkeypatch):
     user = db.get_user(uid)
     alerts = []
     with _stub_admin_alert(alerts), _flag('1'):
+        monkeypatch.setattr(lifecycle, '_now', lambda: MORNING_UTC)
         jid = db.create_digest_job(uid)
         main._handle_reauth_pause(db, uid, user, jid, ValueError('re-authenticate'))
         # a second detection in the same episode must NOT re-send
         main._maybe_send_reauth_email(db, uid)
     assert len(sends) == 1
-    assert sends[0]['subject'] == 'Your DailyNest digest is paused. One click brings it back.'
+    assert sends[0]['subject'] == 'DailyNest needs your Gmail reconnected'
 
 
 # --------------------------------------------------------- drip sweep
@@ -183,10 +197,16 @@ def test_process_reauth_rescue_backfills_and_alerts(db, monkeypatch):
     dead = _user(db, 'jsedlis@x.com')       # no tokens -> dead
     alerts = []
     with _stub_admin_alert(alerts), _flag('1'):
-        drip_scheduler.process_reauth_rescue(db)
+        drip_scheduler.process_reauth_rescue(db, now_utc=MORNING_UTC)
     assert db.is_reauth_required(dead) is True   # backfilled + paused
-    assert len(alerts) == 1                       # one founder alert
-    assert len(sends) == 1                        # reconnect email sent (flag on)
+    assert len(alerts) == 2                       # status + submission receipt
+    assert len(sends) == 1                        # one customer send attempt (flag on)
+    assert alerts[0][0] == 'Gmail disconnected: jsedlis@x.com'
+    assert alerts[1][0].startswith('DailyNest: Gmail reconnect reminder submitted')
+    assert 'delivery is unconfirmed' in alerts[1][1].lower()
+    assert 'What happened:' in alerts[0][1]
+    assert 'What DailyNest did:' in alerts[0][1]
+    assert 'What you need to do: Review Admin' in alerts[0][1]
 
 
 def test_process_reauth_rescue_flag_off_no_email(db, monkeypatch):
@@ -206,8 +226,8 @@ def test_process_reauth_rescue_flag_off_no_email(db, monkeypatch):
 def test_reconnect_email_copy_and_no_emdash():
     html = email_service._build_reauth_rescue_html('Jamie')
     text = email_service._build_reauth_rescue_text('Jamie')
-    assert 'Your Gmail connection expired.' in html
-    assert 'Your digest is waiting.' in html
+    assert 'until you reconnect Gmail' in html
+    assert 'school and activity email' in html
     assert 'Reconnect Gmail' in html
     assert email_service.REAUTH_RECONNECT_URL in html
     assert email_service.REAUTH_RECONNECT_URL in text
@@ -219,6 +239,28 @@ def test_reconnect_email_copy_and_no_emdash():
     for ch in ('—', '&mdash;'):
         assert ch not in html
         assert ch not in text
+    for unsupported in ('password change', 'security review', 'today',
+                        'tomorrow morning', 'picks up right where'):
+        assert unsupported not in html
+        assert unsupported not in text
+
+
+def test_legacy_reconnect_sender_uses_canonical_lifecycle_copy(monkeypatch):
+    sends = []
+    monkeypatch.setattr(email_service, 'send_email',
+                        lambda **kwargs: sends.append(kwargs))
+
+    email_service.send_reauth_reconnect_email('parent@example.com', 'Jamie')
+
+    expected = lifecycle.build_reconnect_email(
+        1, 'Jamie', 'parent@example.com')
+    assert sends[0]['subject'] == expected['subject']
+    assert "DailyNest can’t read new school and activity email" in sends[0]['html_body']
+    assert expected['text_body'] in sends[0]['text_body']
+    assert 'Manage preferences' in sends[0]['html_body']
+    assert 'Unsubscribe' in sends[0]['html_body']
+    assert 'Manage preferences' in sends[0]['text_body']
+    assert 'Unsubscribe' in sends[0]['text_body']
 
 
 def test_reauth_rescue_enabled_reads_env():
@@ -255,8 +297,9 @@ def _tm_with_refresh_error(db, monkeypatch, err):
                         lambda uid: {'access_token': 'a', 'refresh_token': 'r',
                                      'token_expiry': None})
     deleted = []
-    monkeypatch.setattr(db, 'delete_user_tokens', lambda uid: deleted.append(uid))
-    monkeypatch.setattr(tmgr, '_notify_broken_tokens', lambda uid: None)
+    monkeypatch.setattr(
+        db, 'delete_user_tokens_if_matches',
+        lambda uid, expected: deleted.append(uid) or True)
     return tmgr, deleted
 
 

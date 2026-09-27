@@ -75,6 +75,7 @@ FLAGS
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import time
 from datetime import datetime
@@ -220,7 +221,7 @@ def claim_today(now_utc=None) -> bool:
 
 
 def read_cursor(executing=False):
-    """{'done': [user_id, ...], 'completed_at': iso, 'executed': bool}
+    """Read fleet progress, including sources already checked in large families.
 
     `executing` is what THIS run is allowed to do. A family read by a
     report-only pass has had nothing fixed, so it must not count as done
@@ -234,17 +235,24 @@ def read_cursor(executing=False):
             data = json.load(f)
         if isinstance(data, dict):
             done = data.get('done')
+            seen = data.get('seen')
             was_executed = bool(data.get('executed'))
             if executing and not was_executed:
-                return {'done': [], 'completed_at': '', 'executed': False}
+                return {'done': [], 'completed_at': '', 'executed': False,
+                        'seen': {}}
             return {
                 'done': [str(u) for u in done] if isinstance(done, list) else [],
                 'completed_at': str(data.get('completed_at') or ''),
                 'executed': was_executed,
+                'seen': {
+                    str(user_id): [str(marker) for marker in markers]
+                    for user_id, markers in seen.items()
+                    if isinstance(markers, list)
+                } if isinstance(seen, dict) else {},
             }
     except Exception:
         pass
-    return {'done': [], 'completed_at': '', 'executed': False}
+    return {'done': [], 'completed_at': '', 'executed': False, 'seen': {}}
 
 
 def write_cursor(cursor) -> bool:
@@ -258,7 +266,8 @@ def write_cursor(cursor) -> bool:
 
 def reset_cursor() -> bool:
     """Start a fresh pass over the fleet."""
-    return write_cursor({'done': [], 'completed_at': '', 'executed': False})
+    return write_cursor({'done': [], 'completed_at': '', 'executed': False,
+                         'seen': {}})
 
 
 # ---------------------------------------------------------------------------
@@ -389,8 +398,13 @@ def linked_rows(db, user_id, days=LOOKBACK_DAYS):
 # one family
 # ---------------------------------------------------------------------------
 
+def _source_marker(source_id):
+    """Persist progress without writing Gmail message IDs to the cursor."""
+    return hashlib.sha256(str(source_id or '').encode('utf-8')).hexdigest()[:24]
+
+
 def clean_user(db, user, body_reader, budget, execute=False,
-               max_ids=None, days=LOOKBACK_DAYS):
+               max_ids=None, days=LOOKBACK_DAYS, seen=None):
     """Read one family's linked emails and clear what they do not support.
 
     `body_reader(user_id)` returns a `body_for(gmail_id) -> (subject,
@@ -408,10 +422,14 @@ def clean_user(db, user, body_reader, budget, execute=False,
         'rows': 0, 'checked': 0, 'supported': 0, 'unsupported': 0,
         'insufficient': 0, 'unreadable': 0, 'left_for_next_time': 0,
         'cleared': 0, 'examples': [], 'skipped': '', 'complete': False,
+        'seen': list(seen or []),
     }
 
-    rows = linked_rows(db, user['user_id'], days=days)
-    out['rows'] = len(rows)
+    all_rows = linked_rows(db, user['user_id'], days=days)
+    out['rows'] = len(all_rows)
+    seen_markers = set(str(marker) for marker in (seen or []))
+    rows = [row for row in all_rows
+            if _source_marker(row.get('source_email_id')) not in seen_markers]
     if not rows:
         out['complete'] = True
         return out
@@ -433,6 +451,7 @@ def clean_user(db, user, body_reader, budget, execute=False,
         return out
 
     starved = []
+    attempted = []
 
     def _budgeted(gid):
         # plan_content_repairs catches everything its reader raises and
@@ -443,6 +462,7 @@ def clean_user(db, user, body_reader, budget, execute=False,
             starved.append(gid)
             return None
         budget.spend()
+        attempted.append(gid)
         return reader(gid)
 
     cap = max_ids or _env_int('SOURCE_LINK_CLEANUP_MAX_IDS_PER_USER',
@@ -455,6 +475,8 @@ def clean_user(db, user, body_reader, budget, execute=False,
     out['insufficient'] = stats.get('insufficient', 0)
     out['unreadable'] = stats.get('unreadable', 0)
     out['left_for_next_time'] = stats.get('out_of_scope', 0)
+    seen_markers.update(_source_marker(gid) for gid in attempted)
+    out['seen'] = sorted(seen_markers)
 
     acting = [a for a in actions if a.get('verdict') in slr.ACTING_VERDICTS]
     out['cleared'] = len(acting)
@@ -521,18 +543,24 @@ def run_cleanup(db, body_reader, execute=None, accounts=None,
         return result
 
     done = list(cursor.get('done') or [])
+    seen_by_user = dict(cursor.get('seen') or {})
     for user in targets:
         if not budget.can_spend():
             break
         row = clean_user(db, user, body_reader, budget, execute=execute,
-                         max_ids=max_ids, days=days)
+                         max_ids=max_ids, days=days,
+                         seen=seen_by_user.get(user['user_id']))
         result['families'].append(row)
         if row.get('complete'):
             done.append(user['user_id'])
+            seen_by_user.pop(user['user_id'], None)
+        else:
+            seen_by_user[user['user_id']] = list(row.get('seen') or [])
         if budget.exhausted():
             break
 
     cursor['done'] = done
+    cursor['seen'] = seen_by_user
     if save_cursor:
         write_cursor(cursor)
 
@@ -621,8 +649,15 @@ def _render_html(text):
             'white-space:pre-wrap;line-height:1.5">%s</div>' % body)
 
 
-def send_cleanup_report(db, body_reader, send_fn=None, **kwargs):
-    """Run tonight's pass and email the founder one report."""
+def send_cleanup_report(db, body_reader, send_fn=None, *, explicit=False,
+                        **kwargs):
+    """Run the pass and send only an explicit or material report.
+
+    Intermediate progress and a successful automatic completion are recorded
+    in the run result.  A failed or incomplete family remains an operational
+    problem and still alerts the founder.  The manual caller can request the
+    full report with ``explicit=True``.
+    """
     result = run_cleanup(db, body_reader, **kwargs)
     if not result.get('families'):
         # Nothing was read -- either the fleet is done or the budget was
@@ -630,19 +665,75 @@ def send_cleanup_report(db, body_reader, send_fn=None, **kwargs):
         result['sent'] = False
         return result
 
+    # Intermediate dry-run receipts created most of the founder's alert
+    # volume while asking for no decision. Keep progress in the job result;
+    # email only the one completion receipt or a run that stopped in error.
+    has_failure = bool(
+        result.get('stopped_by')
+        or any(f.get('skipped') for f in result.get('families') or []))
+    if not result.get('fleet_complete') and not has_failure:
+        subject, text = build_report(result)
+        result['subject'] = subject
+        result['text'] = text
+        result['sent'] = False
+        return result
+
     subject, text = build_report(result)
     result['subject'] = subject
     result['text'] = text
 
-    if send_fn is None:
-        def send_fn(subj, body):
-            from email_service import send_email
-            to = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com')
-            send_email(to, subj, _render_html(body), body)
+    # Passing a sender is itself an explicit/manual request in the legacy
+    # test and admin seams.  The scheduled watchdog leaves it unset.
+    explicit = bool(explicit or send_fn is not None)
+    if not explicit and not has_failure:
+        result['sent'] = False
+        result['reason'] = 'routine cleanup result recorded'
+        return result
 
+    to = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').strip() \
+        or 'alixgrosbard@gmail.com'
     try:
-        send_fn(subject, text)
-        result['sent'] = True
+        from founder_ops import send_founder_alert
+
+        # Keep the old two-argument callback contract for focused/manual
+        # callers while routing the actual production path through the
+        # durable founder queue.
+        sender = None
+        if send_fn is not None:
+            def sender(**payload):
+                return send_fn(payload.get('subject') or subject,
+                               payload.get('text_body') or text)
+        issue_parts = []
+        for family in result.get('families') or []:
+            if family.get('skipped') or family.get('left_for_next_time'):
+                issue_parts.append('{}:{}:{}'.format(
+                    family.get('user_id') or family.get('email') or '?',
+                    family.get('skipped') or '',
+                    family.get('left_for_next_time') or 0))
+        if result.get('stopped_by'):
+            issue_parts.append('run:' + str(result['stopped_by']))
+        fingerprint = hashlib.sha256(
+            '|'.join(sorted(issue_parts)).encode('utf-8')).hexdigest()[:16]
+        key_prefix = 'manual' if explicit else 'automatic'
+        stamp = (datetime.utcnow().isoformat(timespec='microseconds')
+                 if explicit else datetime.utcnow().strftime('%Y-%m-%d'))
+        incident_key = 'source-link-cleanup:{}:{}:{}'.format(
+            key_prefix, stamp, fingerprint)
+        queued = send_founder_alert(
+            subject, text, recipient=to, db=db, html_body=_render_html(text),
+            kind='source_link_cleanup',
+            incident_key=incident_key,
+            sender=sender)
+        if isinstance(queued, dict):
+            result.update({k: v for k, v in queued.items()
+                           if k not in ('subject', 'text')})
+        status = queued.get('status') if isinstance(queued, dict) else None
+        result['sent'] = status == 'submitted'
+        if status != 'submitted':
+            result['reason'] = 'founder alert ' + str(status or 'failed')
+            if status == 'failed':
+                result['send_error'] = str(queued.get('error') or
+                                           'founder alert queue failed')
     except Exception as e:                                # noqa: BLE001
         print(f'[source-link-cleanup] report send failed: {e}')
         result['sent'] = False

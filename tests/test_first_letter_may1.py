@@ -8,6 +8,7 @@ and that first letter still has no school item, look back again (Sept 1,
 then May 1). Do not flip everyone. Do not turn daily auto-move back on.
 """
 import json
+import inspect
 import os
 import sys
 from datetime import date
@@ -19,7 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import main
 import oneshot_digest
-from tests.test_oneshot_cutover import _cutover_db
+import oneshot_source_binding
+from tests.test_oneshot_engine import _oneshot_db
 from tests.test_oneshot_deep_scan import AS_OF, OLD_NEWS, OLD_REG, RECENT
 from tests.test_oneshot_digest import CANNED_JSON, CHILDREN, _mock_client
 
@@ -119,12 +121,12 @@ def live_path(monkeypatch):
     return calls
 
 
-def _run(graded=None):
+def _run():
     db = MagicMock()
     user = {'id': 'u1', 'email': 'x@y.com'}
     return main._run_oneshot_live_digest(
         db, user, 'u1', 'x@y.com', 'job1', ['x@y.com'],
-        {'web_server': {}}, graded=graded)
+        {'web_server': {}})
 
 
 def _brief_kwargs(calls):
@@ -153,17 +155,9 @@ def test_flag_off_keeps_two_day_and_background_spawn(live_path, monkeypatch):
     assert kw.get('may1_first') is False
 
 
-def test_graded_new_user_letter_never_rebuilds(live_path, monkeypatch):
-    """The dual-trial letter is already built. Do not run May 1 again
-    on the send path — that would be a second inbox slice."""
-    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    graded = dict(PARSED)
-    out = _run(graded=graded)
-    assert out is not None
-    assert 'spawn' in live_path
-    kw = _brief_kwargs(live_path)
-    assert kw.get('may1_first') is False
-    assert kw.get('parsed') is graded
+def test_live_20_entry_cannot_accept_a_prebuilt_legacy_letter():
+    signature = inspect.signature(main._run_oneshot_live_digest)
+    assert 'graded' not in signature.parameters
 
 
 def test_flag_default_off():
@@ -349,7 +343,7 @@ def test_packer_calendar_mail_counts_as_school_mail():
 
 
 def test_may1_first_does_not_fetch_two_day_window():
-    db = _cutover_db()
+    db = _oneshot_db()
     with patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
          patch.object(oneshot_digest, 'gather_may1_emails',
                       return_value=[RECENT, OLD_REG]) as gather:
@@ -367,7 +361,7 @@ def test_may1_first_does_not_fetch_two_day_window():
 
 
 def test_already_claimed_stays_two_day():
-    db = _cutover_db()
+    db = _oneshot_db()
     db.has_code_test_send.return_value = True
     with patch.object(oneshot_digest, '_fetch_window_emails',
                       return_value=[RECENT]) as fetch, \
@@ -382,7 +376,7 @@ def test_already_claimed_stays_two_day():
 
 
 def test_injected_emails_skip_gmail_on_first_letter():
-    db = _cutover_db()
+    db = _oneshot_db()
     with patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
          patch.object(oneshot_digest, 'gather_may1_emails') as gather:
         parsed = oneshot_digest.run_oneshot_digest(
@@ -395,7 +389,7 @@ def test_injected_emails_skip_gmail_on_first_letter():
 
 
 def test_school_lookback_sept1_when_listed_school_and_no_item():
-    db = _cutover_db()
+    db = _oneshot_db()
     parsed = oneshot_digest.run_oneshot_digest(
         db, 'u1', client=_client_sequence(CAMP_ONLY_JSON, SCHOOL_JSON),
         emails=[OLD_REG], persist=False, as_of=AS_OF,
@@ -412,30 +406,34 @@ def test_one_brain_school_lookback_runs_without_fuzzy_deletion(monkeypatch):
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
     monkeypatch.delenv(
         'ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    old_ref = oneshot_source_binding.build_registry(
+        [OLD_REG], 'alixgrosbard@gmail.com').entries[0].source_ref
+    school_ref = oneshot_source_binding.build_registry(
+        [FIRST_DAY], 'alixgrosbard@gmail.com').entries[0].source_ref
     first = json.dumps({
         'summary': 'Gymnastics starts in September.',
-        'events': [{
+        'events': [], 'action_items': [],
+        'source_groups': [{'source_ref': old_ref, 'events': [{
             'title': 'Gymnastics start', 'date': '2026-09-02',
             'child': 'Lucie', 'description': 'Registration confirmed.',
             'layer': 'worth_knowing',
-        }],
-        'action_items': [],
+            'source_evidence': {'identity': 'Gymnastics registration confirmed',
+                                'date': 'September 2'},
+        }], 'action_items': []}],
     })
     retry = json.dumps({
         'summary': 'The older school email has the missing first day.',
-        'events': [{
-            'title': 'Gymnastics start', 'date': '2026-09-02',
-            'child': 'Lucie', 'description': 'Bring a leotard.',
-            'layer': 'worth_knowing',
-        }, {
+        'events': [], 'action_items': [],
+        'source_groups': [{'source_ref': school_ref, 'events': [{
             'title': 'First day of school', 'date': '2026-09-08',
             'child': 'Jack', 'layer': 'must_know',
-        }],
-        'action_items': [],
+            'source_evidence': {'identity': 'First day of school',
+                                'date': 'September 8'},
+        }], 'action_items': []}],
     })
 
     parsed = oneshot_digest.run_oneshot_digest(
-        _cutover_db(), 'u1', client=_client_sequence(first, retry),
+        _oneshot_db(), 'u1', client=_client_sequence(first, retry),
         emails=[OLD_REG], persist=False, as_of=AS_OF,
         may1_first=True, check=False, school_retry_emails=[FIRST_DAY])
 
@@ -451,7 +449,7 @@ def test_one_brain_school_lookback_runs_without_fuzzy_deletion(monkeypatch):
 
 
 def test_school_lookback_may1_if_sept1_empty():
-    db = _cutover_db()
+    db = _oneshot_db()
     parsed = oneshot_digest.run_oneshot_digest(
         db, 'u1', client=_client_sequence(CAMP_ONLY_JSON, SCHOOL_JSON),
         emails=[OLD_REG], persist=False, as_of=AS_OF,
@@ -464,7 +462,7 @@ def test_school_lookback_may1_if_sept1_empty():
 
 
 def test_school_lookback_skips_when_letter_already_has_item():
-    db = _cutover_db()
+    db = _oneshot_db()
     client = _client_sequence(SCHOOL_JSON, CAMP_ONLY_JSON)
     parsed = oneshot_digest.run_oneshot_digest(
         db, 'u1', client=client, emails=[RECENT], persist=False,
@@ -475,7 +473,7 @@ def test_school_lookback_skips_when_letter_already_has_item():
 
 
 def test_school_lookback_skips_when_no_school_listed():
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = [
         {'name': 'Jack', 'school': ''}, {'name': 'Lucie', 'school': ''}]
     client = _client_sequence(CAMP_ONLY_JSON, SCHOOL_JSON)
@@ -489,7 +487,7 @@ def test_school_lookback_skips_when_no_school_listed():
 
 def test_school_lookback_runs_when_only_chess_at_known_school():
     """Chess leftover used to skip the hunt. Hunt first day instead."""
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = PACKER_KIDS
     parsed = oneshot_digest.run_oneshot_digest(
         db, 'u1', client=_client_sequence(CHESS_JSON, SCHOOL_JSON),
@@ -502,7 +500,7 @@ def test_school_lookback_runs_when_only_chess_at_known_school():
 
 
 def test_school_lookback_infers_packer_when_school_field_empty():
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = [{'name': 'Mila', 'school': ''}]
     parsed = oneshot_digest.run_oneshot_digest(
         db, 'u1', client=_client_sequence(CHESS_JSON, SCHOOL_JSON),
@@ -517,7 +515,7 @@ def test_school_lookback_infers_packer_when_school_field_empty():
 def test_daily_school_start_lookback_in_season(monkeypatch):
     """Later morning, we know Packer from chess, letter has no first day."""
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = PACKER_KIDS
     parsed = oneshot_digest.run_oneshot_digest(
         db, 'u1', client=_client_sequence(CHESS_JSON, SCHOOL_JSON),
@@ -531,7 +529,7 @@ def test_daily_school_start_lookback_in_season(monkeypatch):
 
 def test_daily_lookback_off_when_flag_off(monkeypatch):
     monkeypatch.delenv('ONESHOT_FIRST_LETTER_MAY1', raising=False)
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = PACKER_KIDS
     client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
     parsed = oneshot_digest.run_oneshot_digest(
@@ -546,7 +544,7 @@ def test_daily_lookback_off_when_flag_off(monkeypatch):
 
 def test_daily_lookback_skips_off_season(monkeypatch):
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = PACKER_KIDS
     client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
     parsed = oneshot_digest.run_oneshot_digest(
@@ -561,7 +559,7 @@ def test_daily_lookback_skips_when_store_already_has_first_day(monkeypatch):
     """Remember already has first day — do not hunt old school mail
     every morning."""
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = PACKER_KIDS
     db.get_week_ahead_events.return_value = [
         {'title': 'First day of school', 'start_time': '2026-09-08',
@@ -583,7 +581,7 @@ def test_daily_lookback_runs_once_per_season_on_live_send(monkeypatch):
     was cut before send. A live send spends a once-per-season claim; a
     retry that lost it skips the hunt and ships the letter it has."""
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = PACKER_KIDS
     db.claim_code_test_send.return_value = False
     client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
@@ -601,7 +599,7 @@ def test_daily_lookback_runs_once_per_season_on_live_send(monkeypatch):
 
 def test_daily_lookback_first_live_attempt_wins_claim(monkeypatch):
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = PACKER_KIDS
     db.claim_code_test_send.return_value = True
     parsed = oneshot_digest.run_oneshot_digest(
@@ -613,7 +611,7 @@ def test_daily_lookback_first_live_attempt_wins_claim(monkeypatch):
 
 def test_daily_lookback_shadow_peeks_never_spends(monkeypatch):
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = PACKER_KIDS
     db.has_code_test_send.return_value = True
     client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
@@ -630,7 +628,7 @@ def test_first_letter_lookback_ignores_season_claim(monkeypatch):
     """A family's true first letter (May-1 gather) keeps its hunt; the
     season claim gates only the later-morning path."""
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = PACKER_KIDS
     season_key = oneshot_digest.school_lookback_claim_key('u1', '2026-08-30')
     db.has_code_test_send.side_effect = lambda key: key == season_key
@@ -649,37 +647,8 @@ def test_daily_window_default_stays_two_days():
         oneshot_digest.run_oneshot_digest).parameters['may1_first'].default is False
 
 
-def test_does_not_enable_fleet_or_waves():
-    """Tonight: do not flip everyone; do not turn daily auto-move on."""
-    import oneshot_cutover
-    os.environ.pop('ONESHOT_FLEET_ENABLED', None)
-    os.environ.pop('ONESHOT_CUTOVER_WAVES_ENABLED', None)
-    assert oneshot_cutover.oneshot_fleet_enabled() is False
-    # Waves default ON as a kill switch (unset = on) once live is on —
-    # this change must not flip the live engine or the fleet switch.
-    assert oneshot_digest.oneshot_digest_enabled() is False
 
 
-def test_dual_trial_uses_may1_when_flag_on(monkeypatch):
-    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    import oneshot_cutover
-    captured = {}
-
-    def _digest(*a, **k):
-        captured.update(k)
-        return {'events': [], 'action_items': [], '_email_count': 4}
-
-    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest', _digest)
-    db = MagicMock()
-    user = {'id': 'u1', 'email': 'x@y.com', 'display_name': 'X'}
-    oneshot_cutover.run_new_user_dual_trial(
-        db, user, emails=[{'subject': 'two-day'}], children=CHILDREN,
-        pipeline_parsed={'events': [], 'action_items': []},
-        persist_grade=False, notify=False, spawn_scan=False,
-        as_of=AS_OF)
-    assert captured.get('may1_first') is True
-    assert captured.get('emails') is None
-    assert captured.get('persist') is False
 
 
 def test_lookback_peek_true_false_and_error():
@@ -713,7 +682,7 @@ def test_one_brain_uses_a_fresh_may1_claim_after_legacy_cutover():
 
 def test_failed_one_brain_may1_brief_releases_one_brain_claim(monkeypatch):
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
-    db = _cutover_db()
+    db = _oneshot_db()
     with patch.object(oneshot_digest, 'gather_may1_emails',
                       return_value=[RECENT]), \
          patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
@@ -733,12 +702,18 @@ def test_failed_one_brain_may1_brief_releases_one_brain_claim(monkeypatch):
 
 def test_graded_one_brain_may1_letter_claims_one_brain_key(monkeypatch):
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
-    db = _cutover_db()
+    db = _oneshot_db()
     graded = dict(PARSED)
     graded['_may1_first'] = True
 
+    # The graded letter is empty, so the saved rows go back through the
+    # writer before they can fill it (#401). Give that writer a real reply;
+    # with no client it read an unconfigured SDK's garbage and correctly
+    # refused, which is not what this test is about (the claim key).
     parsed = oneshot_digest.run_oneshot_digest(
-        db, 'u1', persist=True, parsed=graded, check=False)
+        db, 'u1', client=_mock_client(CAMP_ONLY_JSON), persist=True,
+        parsed=graded, check=False, as_of=AS_OF,
+        school_retry_may1_emails=[])
 
     assert parsed.get('error') is None
     key = oneshot_digest.deep_scan_claim_key('u1', one_brain=True)
@@ -747,7 +722,7 @@ def test_graded_one_brain_may1_letter_claims_one_brain_key(monkeypatch):
 
 
 def test_failed_may1_brief_releases_lock():
-    db = _cutover_db()
+    db = _oneshot_db()
     with patch.object(oneshot_digest, 'gather_may1_emails',
                       return_value=[RECENT]), \
          patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
@@ -765,7 +740,7 @@ def test_failed_may1_brief_releases_lock():
 
 
 def test_persist_false_does_not_claim_even_on_success():
-    db = _cutover_db()
+    db = _oneshot_db()
     with patch.object(oneshot_digest, 'gather_may1_emails',
                       return_value=[RECENT, OLD_REG]), \
          patch.object(oneshot_digest, '_fetch_window_emails'):
@@ -780,7 +755,7 @@ def test_persist_false_does_not_claim_even_on_success():
 
 
 def test_persist_true_claims_before_gather_and_keeps_lock():
-    db = _cutover_db()
+    db = _oneshot_db()
     with patch.object(oneshot_digest, 'gather_may1_emails',
                       return_value=[RECENT, OLD_REG]) as gather, \
          patch.object(oneshot_digest, '_fetch_window_emails') as fetch:
@@ -800,7 +775,7 @@ def test_persist_true_claims_before_gather_and_keeps_lock():
 
 
 def test_lost_may1_lock_stays_two_day():
-    db = _cutover_db()
+    db = _oneshot_db()
     db.has_code_test_send.side_effect = [False, True]
     db.claim_code_test_send.return_value = False
     with patch.object(oneshot_digest, 'gather_may1_emails') as gather, \
@@ -816,7 +791,7 @@ def test_lost_may1_lock_stays_two_day():
 
 
 def test_graded_may1_persist_false_does_not_claim():
-    db = _cutover_db()
+    db = _oneshot_db()
     graded = dict(PARSED)
     graded['_may1_first'] = True
     parsed = oneshot_digest.run_oneshot_digest(
@@ -826,7 +801,7 @@ def test_graded_may1_persist_false_does_not_claim():
 
 
 def test_graded_may1_letter_claims_after_persist():
-    db = _cutover_db()
+    db = _oneshot_db()
     graded = dict(PARSED)
     graded['_may1_first'] = True
     parsed = oneshot_digest.run_oneshot_digest(
@@ -867,7 +842,7 @@ def test_daily_lookback_is_narrowed_and_zero_matches_skip_the_model(
     """A daily gather with nothing school-start-shaped makes no model
     call at all; the first-day mail alone reaches the model when it is."""
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-    db = _cutover_db()
+    db = _oneshot_db()
     db.get_user_children.return_value = PACKER_KIDS
     db.claim_code_test_send.return_value = True
     noise = [{'gmail_id': f'n{i}', 'subject': f'Lunch menu {i}',
@@ -939,7 +914,7 @@ def test_run_brief_chunks_keeps_order_and_honours_require_all():
 def test_first_letter_school_retry_is_narrowed_too():
     """A family's first letter used to hand the model the whole Sept-1
     gather (193 emails for Meg). Only school-start candidates go now."""
-    db = _cutover_db()
+    db = _oneshot_db()
     noise = [{'gmail_id': f'n{i}', 'subject': f'Lunch menu {i}',
               'body': 'Pizza.', 'sender': 'x@unrelated.com',
               'date': '2026-08-20'} for i in range(45)]

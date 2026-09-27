@@ -1,6 +1,11 @@
 """First-letter freeze — build the letter early, let a person check it,
 send those exact bytes at their time. FIRST_LETTER_FREEZE, default OFF.
 
+DIGEST_PREBUILD_ENABLED (default OFF, chained to FIRST_LETTER_FREEZE)
+widens the same park-and-send path to every active onboarded family,
+every day, morning and evening. The 7:00 / 7:00pm job must not write a
+new letter. See docs/plans/2026-08-30-no-send-time-rebuild.md.
+
 WHY (founder, 2026-08-30, the night both new signups got an empty "Quiet
 so far"): "no more render-time surprises — build the digest, review it,
 and send THAT ONE." The checkers are probabilistic; what a person
@@ -42,7 +47,9 @@ WHAT IT DOES:
    run_digest_for_household. Sunday 2026-08-30 Felicia and Rachel's
    7am jobs went through run_digest_for_user (watchdog retry / 2.0
    live path) and never hit the household skip, so 7am rebuilt and
-   mailed a different letter than the parked one.
+   mailed a different letter than the parked one. DIGEST_PREBUILD_ENABLED
+   also skips scheduled/catch_up even with no hold — freeze_build (or a
+   parked recovery) is the only writer.
 
 WASTED MAY-1 LOOKBACK (the 2026-08-26..30 Anthropic outage): a new
 family's one-per-life May 1 deep look ran while the classifier was dead,
@@ -55,8 +62,15 @@ with an empty store — an account with real rows never re-spends it.
 FAILURE DIRECTIONS, chosen deliberately:
 - Sweep/eligibility errors -> no freeze build -> the slot builds
   normally (today's behavior). A missed freeze is never a missed letter.
-- Park marker lost mid-build -> the letter SENDS at build time (early,
-  unreviewed) rather than parking wrong — delivery outranks review.
+  DIGEST_PREBUILD_ENABLED changes this: scheduled/catch_up never write,
+  so a missed freeze is recovered by one freeze-shaped recovery write
+  that parks, then the releaser. Never a third scheduled render.
+- Park marker lost mid-build, FIRST_LETTER_FREEZE only -> the letter
+  SENDS at build time (early, unreviewed) rather than parking wrong —
+  delivery outranks review.
+- Park marker lost mid-build, DIGEST_PREBUILD_ENABLED on -> the job
+  FAILS and does not send. Next tick retries. Hours-early is also a
+  surprise.
 - Releaser cannot parse release_at -> due immediately. A frozen letter
   must never strand past its morning.
 - A letter already delivered today (manual send) -> the frozen row is
@@ -151,6 +165,14 @@ def freeze_enabled() -> bool:
     return _truthy(os.environ.get('FIRST_LETTER_FREEZE'))
 
 
+def prebuild_enabled() -> bool:
+    """Every-family early write. Chained to FIRST_LETTER_FREEZE in
+    code and on /admin/flags — flipping this alone with freeze off
+    is a no-op, same as the dashboard's effective:false."""
+    return freeze_enabled() and _truthy(
+        os.environ.get('DIGEST_PREBUILD_ENABLED'))
+
+
 def automatic_advance_enabled_for(user, db=None) -> bool:
     """The live-ledger build clock, independent of the review experiment."""
     if not _truthy(os.environ.get('LETTER_LEDGER_LIVE_ENABLED')):
@@ -169,9 +191,6 @@ def automatic_advance_scope() -> set:
         return set()
     try:
         import letter_ledger_live
-        import oneshot_digest
-        if not oneshot_digest.oneshot_digest_enabled():
-            return set()
         if not _truthy(os.environ.get('ONESHOT_ONE_BRAIN_TWO_LAYER')):
             return set()
         return set(letter_ledger_live.scope())
@@ -195,11 +214,64 @@ def lead_hours() -> int:
     return max(1, min(n, 12))
 
 
+def morning_lead_hours() -> int:
+    """Quiet-night lead for a morning slot when prebuild is on.
+    Default 6 so 7am ET letters start inside 02:00-08:00 UTC."""
+    try:
+        n = int(os.environ.get('PREBUILD_MORNING_LEAD_HOURS') or 6)
+    except (TypeError, ValueError):
+        n = 6
+    return max(1, min(n, 12))
+
+
+def _digest_hour(user) -> int:
+    raw = ((user or {}).get('digest_time') or '07:00').split(',')[0].strip()
+    try:
+        return int(raw.split(':')[0])
+    except (TypeError, ValueError):
+        return 7
+
+
+def lead_hours_for(user) -> int:
+    """Evening letters (hour >= 17) stay ~3h so that day's school mail
+    is in them. Morning letters may look 6h back into the quiet night.
+    First-letter-only mode always uses FREEZE_LEAD_HOURS."""
+    if prebuild_enabled() and user_on_prebuild(user) and _digest_hour(user) < 17:
+        return morning_lead_hours()
+    return lead_hours()
+
+
 def freeze_accounts() -> list:
     """Optional comma list. Set = only these addresses freeze (narrow
-    rollout). Unset = every family in their first-letters window."""
+    rollout). Unset = every family in their first-letters window.
+    Prebuild uses DIGEST_PREBUILD_ACCOUNTS, never this list — a leftover
+    first-two list must not block the fleet."""
     raw = (os.environ.get('FIRST_LETTER_FREEZE_ACCOUNTS') or '').strip()
     return [e.strip().lower() for e in raw.split(',') if e.strip()]
+
+
+def prebuild_accounts() -> list:
+    """Optional comma list. Set = only these addresses prebuild (narrow
+    only). Unset = every active onboarded family. An address outside the
+    list is ignored, never admitted."""
+    raw = (os.environ.get('DIGEST_PREBUILD_ACCOUNTS') or '').strip()
+    return [e.strip().lower() for e in raw.split(',') if e.strip()]
+
+
+def user_on_prebuild(user) -> bool:
+    if not prebuild_enabled():
+        return False
+    email = (user.get('email') or '').strip().lower() if user else ''
+    accounts = prebuild_accounts()
+    if accounts and email not in accounts:
+        return False
+    return True
+
+
+# Set True only when listing households itself failed. skip_scheduled_write
+# then fails open so 7:00 still writes. A legacy-row blip must never
+# flip this — those families are extra, not the fleet.
+_household_list_failed = False
 
 
 def cohort_hours() -> set:
@@ -308,6 +380,36 @@ def freeze_due(reason, now=None) -> bool:
     return now >= release_at
 
 
+def freeze_overdue_by(reason, minutes, now=None) -> bool:
+    """True when a freeze/advance-snapshot hold's OWN release_at is more
+    than `minutes` in the past. Unlike `freeze_due` (which only asks
+    "has release started"), this measures HOW overdue a still-unsent
+    hold is, for the late-letter guard (LATE_LETTER_GUARD, 2026-09-26):
+    the missed-digest watchdog stops exempting a parked family once it
+    is this overdue, and the scheduler's catch-up loop stops deferring
+    to a hold this stale.
+
+    An unreadable/missing release_at is treated as overdue (matching
+    `freeze_due`'s own "unreadable is DUE" rule) rather than exempt
+    forever — a hold with no readable release_at is already being
+    treated as immediately sendable everywhere else, so there is no
+    stamp here to be lenient about.
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    stamp = freeze_meta(reason).get('release_at')
+    if not stamp:
+        return True
+    try:
+        release_at = datetime.fromisoformat(str(stamp))
+        if release_at.tzinfo is None:
+            release_at = release_at.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return True
+    return now > release_at + timedelta(minutes=minutes)
+
+
 def first_letters_hold_due_now(db, user_id, reason) -> bool:
     """An OVERNIGHT-HELD row (overnight_hold.maybe_park) for a family inside
     their first two letters is due the moment the releaser sees it. The
@@ -351,17 +453,135 @@ def automatic_snapshot_expired(reason, now=None) -> bool:
         hours=ADVANCE_SNAPSHOT_MAX_LAG_HOURS)
 
 
-def release_at_for(user, now=None) -> str:
-    """The customer's next send slot (today's if still ahead, else
-    tomorrow's), plus the small post-slot delay, as an aware-UTC ISO
-    string."""
+def automatic_snapshot_has_rendered_rows(reason, html) -> bool:
+    """A live-ledger snapshot may release only if its saved body has a row.
+
+    The one-brain renderer stamps every operational row with this marker.
+    Reading the final stored HTML also protects snapshots built before the
+    build-time zero-row interlock existed; metadata can overcount rows that
+    the renderer later removed.
+    """
+    if not str(reason or '').startswith(ADVANCE_SNAPSHOT_PREFIX):
+        return True
+    body = str(html or '')
+    return ('data-dn-one-brain-row="1"' in body
+            or 'data-dn-classroom-opening="1"' in body)
+
+
+def automatic_snapshot_is_no_send(reason) -> bool:
+    """A timed marker reserves a slot whose known rows all begin after 90d."""
+    return (str(reason or '').startswith(ADVANCE_SNAPSHOT_PREFIX)
+            and freeze_meta(reason).get('no_send') == 'horizon_empty')
+
+
+def horizon_empty_marker_state(reason, user, now=None):
+    """Return (pending|due|stale|invalid, intended slot ISO).
+
+    A service proof belongs to one scheduled slot. The marker must carry two
+    valid aware instants, preserve the one-minute release offset, and, once
+    due, name the user's current scheduled slot. Malformed or prior-slot
+    markers never become today's proof.
+    """
+    if not automatic_snapshot_is_no_send(reason):
+        return 'invalid', None
+    if not isinstance(user, dict) or not user.get('id'):
+        return 'invalid', None
+    meta = freeze_meta(reason)
+    try:
+        slot_at = datetime.fromisoformat(
+            str(meta.get('slot_at') or '').replace('Z', '+00:00'))
+        release_at = datetime.fromisoformat(
+            str(meta.get('release_at') or '').replace('Z', '+00:00'))
+        if slot_at.tzinfo is None or release_at.tzinfo is None:
+            return 'invalid', None
+    except (TypeError, ValueError):
+        return 'invalid', None
+    slot_utc = slot_at.astimezone(timezone.utc)
+    release_utc = release_at.astimezone(timezone.utc)
+    overnight = bool(meta.get('overnight_hold'))
+    if overnight:
+        try:
+            import overnight_hold
+            release_local = release_utc.astimezone(overnight_hold._tz(user))
+            morning_release = release_local.replace(
+                hour=overnight_hold.MORNING_HOUR,
+                minute=0,
+                second=0,
+                microsecond=0,
+            ) + timedelta(seconds=overnight_hold.RELEASE_DELAY_SECONDS)
+            valid_morning = release_local == morning_release
+        except Exception:
+            valid_morning = False
+        if (not valid_morning
+                or not (timedelta(0) < release_utc - slot_utc
+                        <= timedelta(hours=24))):
+            return 'invalid', None
+        stale_after = release_utc + timedelta(
+            hours=ADVANCE_SNAPSHOT_MAX_LAG_HOURS)
+    else:
+        earliest_release = slot_utc + timedelta(
+            seconds=RELEASE_DELAY_SECONDS)
+        stale_after = slot_utc + timedelta(
+            hours=ADVANCE_SNAPSHOT_MAX_LAG_HOURS)
+        if not (earliest_release <= release_utc <= stale_after):
+            return 'invalid', None
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now_utc = now.astimezone(timezone.utc)
+    slot_iso = slot_utc.isoformat()
+    if now_utc < release_utc:
+        return 'pending', slot_iso
+    if now_utc > stale_after:
+        return 'stale', slot_iso
+    try:
+        import digest_recovery
+        local_slot = slot_utc.astimezone(digest_recovery._tz(user))
+        configured = set(digest_recovery.slot_times(user))
+        valid_slot = (
+            (local_slot.hour, local_slot.minute) in configured
+            and local_slot.second == 0
+            and local_slot.microsecond == 0)
+    except Exception:
+        return 'invalid', slot_iso
+    if not valid_slot:
+        return 'stale', slot_iso
+    return 'due', slot_iso
+
+
+def slot_and_release_at_for(user, now=None):
+    """Return one intended slot and its release time from the same decision."""
     import digest_recovery
     now = now or datetime.now(timezone.utc)
     slot = digest_recovery.scheduled_send_local(user, now)
-    if slot <= now.astimezone(slot.tzinfo):
-        slot = slot + timedelta(days=1)
-    release = slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
-    return release.astimezone(timezone.utc).isoformat()
+    local_now = now.astimezone(slot.tzinfo)
+    intended_slot = slot
+    if slot <= local_now:
+        if prebuild_enabled() and user_on_prebuild(user):
+            release = now + timedelta(seconds=RELEASE_DELAY_SECONDS)
+        else:
+            intended_slot = slot + timedelta(days=1)
+            release = intended_slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
+    else:
+        release = intended_slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
+    return (intended_slot.astimezone(timezone.utc).isoformat(),
+            release.astimezone(timezone.utc).isoformat())
+
+
+def release_at_for(user, now=None) -> str:
+    """The customer's next send slot, plus the small post-slot delay,
+    as an aware-UTC ISO string.
+
+    Today's slot if still ahead. If today's slot already passed:
+    FIRST_LETTER_FREEZE only waits until tomorrow (byte-identical);
+    DIGEST_PREBUILD_ENABLED releases in RELEASE_DELAY_SECONDS so a
+    late recovery is not parked until tomorrow morning."""
+    return slot_and_release_at_for(user, now)[1]
+
+
+def slot_at_for(user, now=None) -> str:
+    """The scheduled slot today's normal/recovery run is serving."""
+    return slot_and_release_at_for(user, now)[0]
 
 
 def _utc_stamp(value):
@@ -429,15 +649,10 @@ def letters_sent(db, user_id):
     caller treats unknown as NOT a first-letters family (fail toward
     today's behavior; the deep read fails the other way on purpose,
     because its harm direction is the opposite)."""
-    try:
-        with db._connection() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM digest_history WHERE user_id = ?",
-                (user_id,)).fetchone()
-        return int(row[0]) if row else 0
-    except Exception as e:  # noqa: BLE001
-        print(f"[freeze] letters_sent read failed for {user_id}: {e}")
-        return None
+    # 2026-09-09: was a raw SELECT against a raw SQLite handle (SQLite-only
+    # placeholders); now database.py/database_pg.py's count_digest_history,
+    # which already returns None on a read error the same way this did.
+    return db.count_digest_history(user_id)
 
 
 def within_first_letters(db, user_id) -> bool:
@@ -505,18 +720,19 @@ def _freeze_jobs_today(db, user, now):
     import digest_recovery
     try:
         day_start = digest_recovery.local_day_start_utc(user, now)
-        with db._connection() as conn:
-            # A pre-build the duplicate guard SKIPPED never built anything
-            # and must not spend one of the two attempts — on 2026-09-02
-            # ten 7am families burned both attempts on skips inside an
-            # hour and lost their early build for the day.
-            row = conn.execute(
-                "SELECT COUNT(*) FROM digest_jobs WHERE user_id = ? "
-                "AND trigger_source = 'freeze_build' "
-                "AND created_at >= ? "
-                "AND COALESCE(status, '') != 'skipped_duplicate'",
-                (user.get('id'), day_start)).fetchone()
-        return int(row[0]) if row else 0
+        # A pre-build the duplicate guard SKIPPED never built anything and
+        # must not spend one of the two attempts — on 2026-09-02 ten 7am
+        # families burned both attempts on skips inside an hour and lost
+        # their early build for the day. 2026-09-09: was a raw SELECT
+        # against a raw SQLite handle (SQLite-only placeholders); now
+        # count_digest_jobs_since's exclude_status parameter.
+        count = db.count_digest_jobs_since(
+            user.get('id'), 'freeze_build', day_start,
+            exclude_status='skipped_duplicate')
+        if count is None:
+            print(f"[freeze] jobs-today unreadable for {user.get('email')}")
+            return 99
+        return count
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] jobs-today read failed for "
               f"{user.get('email')}: {e}")
@@ -525,28 +741,41 @@ def _freeze_jobs_today(db, user, now):
 
 def eligible(db, user, now=None):
     """(True, '') when this family should get a freeze build now, else
-    (False, why). Every guard fails toward NOT freezing — the slot then
-    builds normally, which is today's behavior."""
+    (False, why). Every guard fails toward NOT freezing — without
+    prebuild the slot then builds normally, which is today's behavior.
+    With prebuild on, scheduled will not write, so too-close / past-slot
+    still freeze (cap 2 per local day)."""
     import digest_recovery
     now = now or datetime.now(timezone.utc)
     email = (user.get('email') or '').lower()
+    on_prebuild = user_on_prebuild(user)
 
     automatic = automatic_advance_enabled_for(user, db=db)
     legacy = freeze_enabled()
     if not automatic and not legacy:
         return False, 'legacy freeze flag off'
-    accounts = freeze_accounts()
-    if not automatic and accounts and email not in accounts:
-        return False, 'not in FIRST_LETTER_FREEZE_ACCOUNTS'
-    if (not automatic and not within_first_letters(db, user.get('id'))
-            and not in_cohort(user, now)):
-        return False, 'past the first-letters window'
+
+    if on_prebuild:
+        accounts = prebuild_accounts()
+        if accounts and email not in accounts:
+            return False, 'not in DIGEST_PREBUILD_ACCOUNTS'
+        if not _is_digest_owner(db, user):
+            return False, 'paired partner (primary owns the letter)'
+    else:
+        accounts = freeze_accounts()
+        if not automatic and accounts and email not in accounts:
+            return False, 'not in FIRST_LETTER_FREEZE_ACCOUNTS'
+        if (not automatic and not within_first_letters(db, user.get('id'))
+                and not in_cohort(user, now)):
+            return False, 'past the first-letters window'
+
     quiet = digest_recovery._intentionally_quiet(db, user)
     if quiet:
         return False, f'intentionally quiet ({quiet})'
-    # The pre-builder asks hours AHEAD of the slot: has the letter it is
-    # about to build already gone out (upcoming slot), not last slot's.
-    if digest_recovery.has_letter_today(db, user, now, upcoming=True):
+    if on_prebuild:
+        if digest_recovery.has_letter_today(db, user, now):
+            return False, 'already has a letter today'
+    elif digest_recovery.has_letter_today(db, user, now, upcoming=True):
         return False, 'already has a letter today'
     if open_freeze_hold(db, user.get('id')):
         return False, 'frozen letter already waiting'
@@ -557,19 +786,105 @@ def eligible(db, user, now=None):
 
     slot = digest_recovery.scheduled_send_local(user, now)
     local_now = now.astimezone(slot.tzinfo)
-    if local_now >= slot - timedelta(minutes=MIN_LEAD_MINUTES):
+    too_close = local_now >= slot - timedelta(minutes=MIN_LEAD_MINUTES)
+    if too_close and not on_prebuild:
         return False, 'too close to (or past) the slot'
-    if local_now < slot - timedelta(hours=lead_hours()):
+    if not too_close and local_now < slot - timedelta(hours=lead_hours_for(user)):
         return False, 'slot still outside the lead window'
-    # A letter that went out in the last few hours (a late retry, a hand
-    # release) means nobody needs another one built right now, whichever
-    # slot it belonged to. The slot-time send still runs if it is owed.
-    if _letter_within_hours(db, user, now, RECENT_LETTER_HOURS):
+    if not on_prebuild and _letter_within_hours(db, user, now, RECENT_LETTER_HOURS):
         return False, 'already has a letter today'
     return True, ''
 
 
 # ------------------------------------------------------------------ sweep
+
+def _is_digest_owner(db, user) -> bool:
+    """True when this user is the one the scheduler would run a digest
+    for. A paired partner shares the primary's letter — dispatching
+    them too would send a second copy. No household = they are the
+    only writer (legacy per-user cron). Fail toward True so a
+    unreadable household row does not drop a solo family."""
+    try:
+        hh_id = (user or {}).get('household_id')
+        if not hh_id:
+            return True
+        hh = db.fetch_household(hh_id) or {}
+        primary = hh.get('primary_user_id')
+        if not primary:
+            return True
+        return primary == (user or {}).get('id')
+    except Exception:
+        return True
+
+
+def prebuild_covers(db, user) -> bool:
+    """True when prebuild will actually write this family's letter.
+    skip_scheduled_write must match this, or a family we skip at 7:00
+    and never freeze gets nothing. Same onboarded test as the
+    scheduler (flag OR a prior send), primary only."""
+    if not user or not user_on_prebuild(user):
+        return False
+    if not _is_digest_owner(db, user):
+        return False
+    hh_id = user.get('household_id')
+    if hh_id:
+        try:
+            return bool(db.household_is_onboarded(hh_id))
+        except Exception:
+            return False
+    if user.get('onboarding_complete'):
+        return True
+    n = letters_sent(db, user.get('id'))
+    return bool(n)
+
+
+def _prebuild_candidates(db):
+    """Primaries of every household the scheduler would load.
+
+    A blip on a leftover NULL-household row must not throw away the
+    household primaries already collected, and must not leave skip
+    blocking 7:00 for a fleet freeze never saw."""
+    global _household_list_failed
+    ids = []
+    seen = set()
+    try:
+        households = db.get_active_households() or []
+        _household_list_failed = False
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] household candidate list failed: {e}")
+        _household_list_failed = True
+        return ids
+    for hh in households:
+        uid = hh.get('primary_user_id')
+        hh_id = hh.get('id')
+        if not uid or uid in seen:
+            continue
+        try:
+            if not db.household_is_onboarded(hh_id):
+                continue
+        except Exception:
+            continue
+        ids.append(uid)
+        seen.add(uid)
+    try:
+        # 2026-09-11: was a raw SELECT against a raw SQLite handle; now a
+        # real method on both backends (plain equality filter, no dialect
+        # gotchas).
+        legacy_ids = db.legacy_active_user_ids_without_household()
+        for uid in legacy_ids:
+            try:
+                if uid in seen:
+                    continue
+                user = db.get_user(uid)
+                if prebuild_covers(db, user):
+                    ids.append(uid)
+                    seen.add(uid)
+            except Exception as e:  # noqa: BLE001
+                print(f"[freeze] legacy candidate skipped (non-fatal): {e}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] legacy candidate scan skipped (non-fatal): {e}")
+    return ids
+
 
 def _candidates(db):
     """Users who could be in their first-letters window. One indexed
@@ -582,43 +897,36 @@ def _candidates(db):
     preserved with first-letters families FIRST, because
     MAX_DISPATCH_PER_TICK is small and a brand-new customer's first
     letter must never queue behind the wave."""
+    if prebuild_enabled():
+        return _prebuild_candidates(db)
     ids = []
     seen = set()
     try:
-        with db._connection() as conn:
-            if freeze_enabled():
-                rows = conn.execute(
-                    "SELECT u.id FROM users u "
-                    "WHERE u.is_active = 1 AND u.onboarding_complete = 1 "
-                    "AND u.created_at >= datetime('now', '-30 days') "
-                    "AND (SELECT COUNT(*) FROM digest_history h "
-                    "     WHERE h.user_id = u.id) < ?",
-                    (freeze_count(),)).fetchall()
-                for r in rows:
-                    if r[0] not in seen:
-                        seen.add(r[0])
-                        ids.append(r[0])
-                if cohort_hours():
-                    extra = conn.execute(
-                        "SELECT u.id FROM users u "
-                        "WHERE u.is_active = 1 "
-                        "AND u.onboarding_complete = 1"
-                    ).fetchall()
-                    for r in extra:
-                        if r[0] not in seen:
-                            seen.add(r[0])
-                            ids.append(r[0])
-            for email in automatic_advance_scope():
-                try:
-                    user = db.get_user_by_email_ci(email) or {}
-                except Exception:
-                    user = {}
-                user_id = user.get('id')
-                if (user_id and user_id not in seen
-                        and user.get('is_active', 1)
-                        and automatic_advance_enabled_for(user, db=db)):
-                    seen.add(user_id)
-                    ids.append(user_id)
+        # 2026-09-09: was two raw SELECTs against a raw SQLite handle (one
+        # using SQLite's datetime('now', ...), which has no Postgres
+        # equivalent by that name); now real methods on both backends.
+        if freeze_enabled():
+            for uid in db.first_letters_candidate_user_ids(
+                    freeze_count(), recent_days=30):
+                if uid not in seen:
+                    seen.add(uid)
+                    ids.append(uid)
+            if cohort_hours():
+                for uid in db.active_onboarded_user_ids():
+                    if uid not in seen:
+                        seen.add(uid)
+                        ids.append(uid)
+        for email in automatic_advance_scope():
+            try:
+                user = db.get_user_by_email_ci(email) or {}
+            except Exception:
+                user = {}
+            user_id = user.get('id')
+            if (user_id and user_id not in seen
+                    and user.get('is_active', 1)
+                    and automatic_advance_enabled_for(user, db=db)):
+                seen.add(user_id)
+                ids.append(user_id)
         return ids
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] candidate query failed: {e}")
@@ -757,52 +1065,75 @@ def is_founder_test_hold(reason) -> bool:
 
 
 def maybe_mark_sender(sender, db, user, job_id, trigger_source=None):
-    """Called where main builds the DigestSender. When this run was
-    dispatched as a freeze build (job trigger_source='freeze_build') and
-    the family is still in its first-letters window OR its configured
-    advance-build cohort, stamp the sender so digest_sender parks the final
-    bytes instead of sending. Fail-open = no stamp = the build sends
-    immediately (early but delivered)."""
+    """Called where main builds the DigestSender.
+
+    freeze_build: park when the family is in the first-letters window,
+    its configured advance-build cohort, or on prebuild (every family).
+    recovery: park when they are on prebuild — a miss must not send
+    live at recovery time; the releaser owns the send.
+
+    Fail-open without prebuild = no stamp = the build sends immediately
+    (early but delivered). With prebuild, stamp `_freeze_must_park` so
+    digest_sender refuses to send if the park itself fails."""
+    on_prebuild = False
     try:
         if not freeze_enabled() or not job_id:
             return False
+        on_prebuild = user_on_prebuild(user)
         if trigger_source is None:
             job = db.get_digest_job(job_id) if hasattr(
                 db, 'get_digest_job') else None
             trigger = ((job or {}).get('trigger_source') or '').strip()
         else:
             trigger = str(trigger_source or '').strip()
-        if trigger != 'freeze_build':
-            return False
-        if _take_founder_test(user):
+        if trigger == 'freeze_build':
+            if _take_founder_test(user):
+                _slot_at, _release_at = slot_and_release_at_for(user)
+                sender._freeze_park = {
+                    'slot_at': _slot_at,
+                    'release_at': _release_at,
+                    'user_email': user.get('email') or '',
+                    'founder_test': True,
+                }
+                print(f"[freeze] founder TEST park armed for job {job_id}: "
+                      "parks for review, never mails")
+                return True
+            if on_prebuild:
+                if not _is_digest_owner(db, user):
+                    return False
+            elif (not within_first_letters(db, user.get('id'))
+                  and not in_cohort(user)):
+                return False
+            _slot_at, _release_at = slot_and_release_at_for(user)
             sender._freeze_park = {
-                'release_at': release_at_for(user),
+                'slot_at': _slot_at,
+                'release_at': _release_at,
                 'user_email': user.get('email') or '',
-                'founder_test': True,
             }
-            print(f"[freeze] founder TEST park armed for job {job_id}: "
-                  "parks for review, never mails")
+            if on_prebuild:
+                sender._freeze_must_park = True
             return True
-        if (not within_first_letters(db, user.get('id'))
-                and not in_cohort(user)):
-            # Raced past the window (e.g. a manual send landed between
-            # dispatch and here): send normally rather than park letter 3.
-            #
-            # 2026-09-01: this is the THIRD gate, and widening the other
-            # two without it is what mailed skreismann's 5pm letter at
-            # 12:12pm. eligible() decides whether to BUILD early;
-            # _candidates() decides who to consider; this decides whether
-            # the built letter PARKS. A cohort family that passes the
-            # first two and fails this one gets the worst of both: an
-            # early build AND an early send. All three must agree.
-            return False
-        sender._freeze_park = {
-            'release_at': release_at_for(user),
-            'user_email': user.get('email') or '',
-        }
-        return True
+        if trigger == 'recovery' and on_prebuild:
+            if not prebuild_covers(db, user):
+                return False
+            _slot_at, _release_at = slot_and_release_at_for(user)
+            sender._freeze_must_park = True
+            sender._freeze_park = {
+                'slot_at': _slot_at,
+                'release_at': _release_at,
+                'user_email': user.get('email') or '',
+            }
+            return True
+        return False
     except Exception as e:  # noqa: BLE001
-        print(f"[freeze] sender mark failed open (sends now): {e}")
+        if on_prebuild:
+            try:
+                sender._freeze_must_park = True
+            except Exception:
+                pass
+            print(f"[freeze] sender mark failed closed (must not send): {e}")
+        else:
+            print(f"[freeze] sender mark failed open (sends now): {e}")
         return False
 
 
@@ -820,6 +1151,7 @@ def maybe_mark_advance_sender(sender, db, user, job_id,
     if datetime.now(timezone.utc) >= _utc_stamp(context.get('slot_at')):
         raise RuntimeError('advance build finished after its scheduled slot')
     sender._freeze_park = {
+        'slot_at': context['slot_at'],
         'release_at': context['release_at'],
         'user_email': user.get('email') or '',
         'automatic_advance_snapshot': True,
@@ -835,6 +1167,15 @@ def is_advance_build_job(db, job_id) -> bool:
     return str(job.get('trigger_source') or '').strip() == 'freeze_build'
 
 
+def _job_trigger_source(db, job_id, trigger_source=None) -> str:
+    if trigger_source is not None:
+        return str(trigger_source or '').strip()
+    if not db or not job_id or not hasattr(db, 'get_digest_job'):
+        return ''
+    job = db.get_digest_job(job_id) or {}
+    return str(job.get('trigger_source') or '').strip()
+
+
 def arm_sender_for_job(sender, db, user, job_id, automatic=False,
                        advance_context=None, trigger_source=None):
     """Arm a pre-build snapshot or refuse the early-send path entirely.
@@ -844,8 +1185,22 @@ def arm_sender_for_job(sender, db, user, job_id, automatic=False,
     build into an early customer send. Ordinary jobs remain untouched.
     """
     try:
+        trigger = _job_trigger_source(
+            db, job_id, trigger_source=trigger_source)
+    except Exception:
+        if not automatic and not freeze_enabled():
+            return False
+        raise
+    if trigger == 'recovery':
+        try:
+            return maybe_mark_sender(
+                sender, db, user, job_id, trigger_source=trigger)
+        except Exception as e:  # noqa: BLE001
+            print(f"[freeze] recovery park mark skipped (non-fatal): {e}")
+            return False
+    try:
         advance_job = (
-            str(trigger_source or '').strip() == 'freeze_build'
+            trigger == 'freeze_build'
             if trigger_source is not None
             else is_advance_build_job(db, job_id))
     except Exception:
@@ -891,22 +1246,111 @@ def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
         if not hold:
             return False
         reason = hold.get('reasons') or ''
-        if str(reason).startswith(ADVANCE_SNAPSHOT_PREFIX):
-            return True
         if is_founder_test_hold(reason):
             # A test park never mails, so it must never stop the real
-            # letter from being built.
+            # letter from being built (and, same reason, must never be
+            # treated as a stale park to discard below -- it already
+            # retires itself at its own slot, never mailed).
             return False
+        # STALE PARK, DISCARD (LATE_LETTER_GUARD, 2026-09-26): the
+        # catch-up loop used to defer to an open freeze/advance hold
+        # forever, however long past its own release_at it sat. Past
+        # STALE_PARK_MINUTES, stop waiting on it -- it is stuck, not
+        # "about to send any minute" -- and discard it with the same
+        # atomic supersede CAS the reviewer's reject lever
+        # (FREEZE_DISCARD_HOLDS / /freeze/discard) already uses, so it
+        # cannot release later, behind a fresh catch-up letter, and
+        # double-send. Flag off = the exact old behavior (defer
+        # forever). Fail-open to deferring on any error.
+        #
+        # Only a hold that is still just WAITING ('held') with a readable
+        # release_at is ever discarded. The lookup above also returns rows
+        # that are 'releasing' or partly sent ('released_partial',
+        # 'releasing_partial'); superseding one of those and building a
+        # fresh letter would mail some recipients twice, so those keep
+        # the old deferral. The CAS is always from 'held', so a releaser
+        # that claims the row a moment earlier wins and nothing is lost.
+        try:
+            import late_letter_guard as _llg
+            if (_llg.enabled()
+                    and (hold.get('status') or '') == 'held'
+                    and freeze_meta(reason).get('release_at')
+                    and freeze_overdue_by(reason, _llg.STALE_PARK_MINUTES)):
+                if db.transition_held_digest_status(
+                        hold.get('id'), 'held', 'superseded'):
+                    print(f"[freeze] hold_id={hold.get('id')} discarded: "
+                          f"stale parked letter more than "
+                          f"{_llg.STALE_PARK_MINUTES}m past its own "
+                          "release time; catch-up will build fresh")
+                return False
+        except Exception as _stale_err:  # noqa: BLE001
+            print(f"[freeze] stale-park discard check failed open "
+                  f"(deferring as before): {_stale_err}")
+        if str(reason).startswith(ADVANCE_SNAPSHOT_PREFIX):
+            return True
         return freeze_enabled() and is_reviewable_freeze_hold(reason)
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] open-hold check failed open: {e}")
         return False
 
 
-def abandon_rebuild(db, user_id, job_id=None, where=''):
-    """If a frozen letter is parked, mark this job skipped and return
-    True so the caller returns without building. Fail-open to False
-    (build as today) on any error.
+def _freeze_build_running(db, user_id) -> bool:
+    """True when a freeze write for this family is still in the air.
+    Unreadable -> True so 7:00 does not race it into a second letter."""
+    if user_id in _in_flight:
+        return True
+    try:
+        # 2026-09-11: was a raw SELECT against a raw SQLite handle; now a
+        # real method on both backends.
+        return db.has_running_freeze_build_job(user_id)
+    except Exception:
+        return True
+
+
+def skip_scheduled_write(db, user_id, job_id=None, user=None) -> bool:
+    """True when scheduled/catch_up must not call the writer.
+
+    Flag off, or prebuild off: same as skip_for_open_freeze
+    (byte-identical). Prebuild on for this family: scheduled and
+    catch_up never write, even with no hold. freeze_build, recovery,
+    admin, and direct still write. Fail-open to False."""
+    if skip_for_open_freeze(db, user_id, job_id):
+        return True
+    try:
+        if not prebuild_enabled():
+            return False
+        if user is None:
+            user = db.get_user(user_id)
+        if not user_on_prebuild(user):
+            return False
+        if _household_list_failed:
+            if _freeze_build_running(db, user_id):
+                print("[freeze] scheduled skip — freeze write still in flight")
+                return True
+            print("[freeze] scheduled skip failed open — "
+                  "household candidate list failed")
+            return False
+        if not job_id:
+            return False
+        job = db.get_digest_job(job_id) if hasattr(db, 'get_digest_job') \
+            else None
+        trigger = ((job or {}).get('trigger_source') or '').strip()
+        if trigger not in ('scheduled', 'catch_up'):
+            return False
+        if not _is_digest_owner(db, user):
+            return True
+        if not prebuild_covers(db, user):
+            return False
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] scheduled-write skip failed open: {e}")
+        return False
+
+
+def abandon_rebuild(db, user_id, job_id=None, where='', user=None):
+    """If a frozen letter is parked, or prebuild owns the slot, mark
+    this job skipped and return True so the caller returns without
+    building. Fail-open to False (build as today) on any error.
 
     This is the one skip seam. Both run_digest_for_household and
     run_digest_for_user must call it — and the user-path call must sit
@@ -914,17 +1358,22 @@ def abandon_rebuild(db, user_id, job_id=None, where=''):
     the household skip.
     """
     try:
-        if not skip_for_open_freeze(db, user_id, job_id):
+        if user is None:
+            try:
+                user = db.get_user(user_id)
+            except Exception:
+                user = None
+        if not skip_scheduled_write(db, user_id, job_id, user=user):
             return False
         if not job_id:
             job_id = db.create_digest_job(user_id, trigger_source='direct')
         loc = where or f'user {user_id}'
         print(f"[freeze] skipping {loc} digest build (job {job_id}) "
-              f"— a frozen letter is parked and releases at their slot")
+              f"— freeze/prebuild owns this letter")
         try:
             db.complete_digest_job(
                 job_id, status='skipped',
-                error='skipped: frozen first letter awaiting release')
+                error='skipped: freeze/prebuild owns this letter')
         except Exception as mark_err:  # noqa: BLE001
             print(f"[freeze] job mark failed (non-fatal): {mark_err}")
         return True
