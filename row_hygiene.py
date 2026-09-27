@@ -698,11 +698,12 @@ def status_conflict(title_a: str, title_b: str) -> bool:
 # describe the same event on the same day the live one is simply out of
 # date: Alix's Saturday letter (Resend HTML 2026-09-26) led with "ECFS
 # Homecoming · 11:30 AM" directly above "Ethical Culture Fieldston
-# School: Homecoming canceled". Only cancel / postpone words: a MOVED or
-# RESCHEDULED event names a new date and is a different row.
+# School: Homecoming canceled". Only cancel words. Postponed, moved, and
+# rescheduled name a new date, so the original day stays
+# (tests/test_calendar_duplicate_keys.py: "Veterans Day holiday postponed"
+# stays beside the published holiday).
 CANCEL_WORDS = frozenset({
-    'cancel', 'canceled', 'cancelled', 'cancellation', 'postpone',
-    'postponed',
+    'cancel', 'canceled', 'cancelled', 'cancellation',
 })
 _CANCEL_STEMS = frozenset(_stem(w) for w in CANCEL_WORDS) | CANCEL_WORDS
 # A single remaining word must be this long to prove the pair is one
@@ -717,7 +718,7 @@ def _cancel_words(title: str) -> set:
 def canceled_twin(live, canceled, kid_names: Iterable[str] = (),
                   org_names: Iterable[str] = ()) -> bool:
     """True when ``canceled`` is the cancellation of ``live``: both events,
-    the same day, the canceled title says cancel / postpone and the live
+    the same day, the canceled title says cancel and the live
     one carries no status word at all, the kids do not disagree, the
     organisations before the colon do not conflict, and once the status
     words are set aside the two titles say the same thing (identical

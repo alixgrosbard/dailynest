@@ -70,6 +70,10 @@ class TestCancellationReplacesTheEvent:
         assert not rh.canceled_twin(
             {'title': 'Homecoming', 'date': '2026-09-26'},
             {'title': 'Homecoming rescheduled', 'date': '2026-09-26'})
+        assert not rh.canceled_twin(
+            {'title': 'Veterans Day - holiday', 'date': '2026-11-11'},
+            {'title': 'Placerita Junior High: Veterans Day holiday postponed',
+             'date': '2026-11-11'})
 
     def test_the_finalizer_keeps_only_the_cancellation(self):
         import oneshot_digest as od
