@@ -1817,7 +1817,14 @@ def _typed_memory_block(snapshot):
         'services explicitly optional; never turn either into an obligation. '
         'On a no-new-email day, request display again for useful active '
         'context that helps the family understand or act on the carried '
-        'schedule.')
+        'schedule. On that day, include each still-future dated stored event '
+        'as a MEMORY event row unless an exact stored or current fact says '
+        'it was cancelled, completed, or hidden. Keep a related preparation '
+        'task visible with its stored deadline; if the source only says it '
+        'must happen before the event, explain that relationship in words '
+        'without inventing a calendar deadline. Replace source-day words '
+        'such as today or tomorrow with the date they meant, so a carried '
+        'note does not become false on a later day.')
     schema = ('\nMEMORY DECISIONS JSON: {"reviewed_refs": ["exact memory_ref"], '
               '"mutations": [{"memory_ref": "exact memory_ref", '
               '"revision": int, "action": "keep|update", '
@@ -5478,13 +5485,16 @@ def _editorial_fingerprint(row, kind):
         return None
 
 
-def _copy_retry_source_metadata(original, retry):
+def _copy_retry_source_metadata(original, retry, *, exact_quote_sources=None):
     """Copy only a freshly validated email proof onto an original row."""
     if (not isinstance(original, dict) or not isinstance(retry, dict)
             or str(original.get('source_kind') or '').casefold() != 'email'
             or str(retry.get('source_kind') or '').casefold() != 'email'
             or not retry.get('_source_binding_ref')
             or retry.get('_source_quote_proof') is not _SOURCE_QUOTE_PROOF):
+        return False
+    if (exact_quote_sources is not None and
+            not _memory_row_has_exact_source_quote(retry, exact_quote_sources)):
         return False
     for field in _SOURCE_TRANSFER_FIELDS:
         original.pop(field, None)
@@ -5494,7 +5504,7 @@ def _copy_retry_source_metadata(original, retry):
     return True
 
 
-def _transfer_retry_sources(original, retry):
+def _transfer_retry_sources(original, retry, *, exact_quote_sources=None):
     """Transfer retry source metadata only under a unique row bijection."""
     original_rows = {}
     retry_rows = {}
@@ -5517,13 +5527,29 @@ def _transfer_retry_sources(original, retry):
     for key in ('events', 'action_items'):
         for fingerprint, original_row in original_rows[key].items():
             transferred |= _copy_retry_source_metadata(
-                original_row, retry_rows[key][fingerprint])
+                original_row, retry_rows[key][fingerprint],
+                exact_quote_sources=exact_quote_sources)
     return transferred
+
+
+def _memory_row_has_exact_source_quote(row, emails):
+    """Check an email row against the one original body it names."""
+    from briefing_state import _source_quote_in_body
+
+    source_id = str(row.get('source_email_id') or
+                    row.get('gmail_id') or '').strip()
+    mailbox = str(row.get('source_mailbox_user_id') or '').strip()
+    matches = [source for source in emails or []
+               if str(source.get('gmail_id') or '').strip() == source_id
+               and str(source.get('source_mailbox_user_id') or '').strip()
+               == mailbox]
+    quote = str(row.get('source_quote') or '').strip()
+    return (len(matches) == 1 and bool(quote) and
+            _source_quote_in_body(matches[0].get('body'), quote))
 
 
 def _require_exact_memory_source_quotes(parsed, emails):
     """Require a body quote before an email row can become durable memory."""
-    from briefing_state import _source_quote_in_body
     from oneshot_source_binding import SourceBindingError
 
     for key in ('events', 'action_items'):
@@ -5531,16 +5557,7 @@ def _require_exact_memory_source_quotes(parsed, emails):
             if (not isinstance(row, dict) or
                     str(row.get('source_kind') or '').casefold() != 'email'):
                 continue
-            source_id = str(row.get('source_email_id') or
-                            row.get('gmail_id') or '').strip()
-            mailbox = str(row.get('source_mailbox_user_id') or '').strip()
-            matches = [source for source in emails or []
-                       if str(source.get('gmail_id') or '').strip() == source_id
-                       and str(source.get('source_mailbox_user_id') or '').strip()
-                       == mailbox]
-            quote = str(row.get('source_quote') or '').strip()
-            if (len(matches) != 1 or not quote or
-                    not _source_quote_in_body(matches[0].get('body'), quote)):
+            if not _memory_row_has_exact_source_quote(row, emails):
                 raise SourceBindingError(
                     'current email row needs a verbatim body source_quote')
 
@@ -5588,6 +5605,12 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         for row in ((result.get('events') or []) +
                     (result.get('action_items') or [])):
             if not isinstance(row, dict) or not row.get('_source_binding_ref'):
+                continue
+            if (memory_snapshot is not None and
+                    str(row.get('source_kind') or '').casefold() == 'email' and
+                    not _memory_row_has_exact_source_quote(row, emails)):
+                row.pop('_source_quote_proof', None)
+                row.pop('_source_quote_proof_source', None)
                 continue
             row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
             row['_source_quote_proof_source'] = (
@@ -5835,7 +5858,10 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         except SourceBindingError as state_error:
             return (_fallback(original_parsed, state_error, correction=True),
                     resp, data)
-        if not _transfer_retry_sources(original_parsed, retry_bound):
+        if not _transfer_retry_sources(
+                original_parsed, retry_bound,
+                exact_quote_sources=emails if memory_snapshot is not None
+                else None):
             return (_fallback(
                         original_parsed,
                         SourceBindingError(
@@ -5849,7 +5875,8 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         return original_parsed, retry, data
 
 
-def _restore_source_binding_proofs(parsed, emails, user_id, account_scope=None):
+def _restore_source_binding_proofs(parsed, emails, user_id, account_scope=None,
+                                   require_exact_body_quote=False):
     """Re-prove checkpoint citations using this account's fetched sources.
 
     JSON preserves citation strings but cannot preserve process-local proof or
@@ -5943,6 +5970,9 @@ def _restore_source_binding_proofs(parsed, emails, user_id, account_scope=None):
             bind_parsed_rows({key: [trial]}, registry, require_groups=True)
         except Exception:
             continue
+        if (require_exact_body_quote and
+                not _memory_row_has_exact_source_quote(trial, emails)):
+            continue
         for field in (*source_fields, 'source_ref', 'source_evidence'):
             if field in trial:
                 row[field] = trial[field]
@@ -5989,7 +6019,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
             restored = _restore_source_binding_proofs(
                 saved['parsed'], writer_source, user_id,
-                account_scope=(user or {}).get('email') or user_id)
+                account_scope=(user or {}).get('email') or user_id,
+                require_exact_body_quote=memory_snapshot is not None)
             return (restored, None, saved.get('data') or {},
                     bool(saved.get('used_lean')))
     prompt = build_oneshot_prompt(
@@ -17929,7 +17960,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
             return _restore_source_binding_proofs(
                 saved['parsed'], writer_source, user_id,
-                account_scope=(user or {}).get('email') or user_id)
+                account_scope=(user or {}).get('email') or user_id,
+                require_exact_body_quote=memory_snapshot is not None)
     prompt = build_oneshot_prompt(
         user, children, writer_source, today_iso,
         remember_block=remember_block if remember_block is not None
@@ -18131,7 +18163,8 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
             return _restore_source_binding_proofs(
                 saved['parsed'], emails, user_id,
-                account_scope=(user or {}).get('email') or user_id)
+                account_scope=(user or {}).get('email') or user_id,
+                require_exact_body_quote=memory_snapshot is not None)
 
     def _one(i):
         # REMEMBER ONCE (Alix, delivered 2026-09-02 07:01 ET): rule 11

@@ -1698,6 +1698,28 @@ def test_memory_email_row_requires_exact_quote_from_its_own_body():
             {'action_items': [row]}, [wrong_source])
 
 
+def test_memory_quote_retry_does_not_transfer_inexact_proof():
+    import oneshot_digest
+
+    source = _context_source(body='Bring the blue folder to school tomorrow.')
+    original = {
+        'task': 'Bring the blue folder', 'source_kind': 'email',
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        'source_quote': 'Please bring the blue folder tomorrow.',
+    }
+    retry = dict(original, _source_binding_ref='bound-source',
+                 _source_quote_proof=oneshot_digest._SOURCE_QUOTE_PROOF)
+    assert not oneshot_digest._copy_retry_source_metadata(
+        original, retry, exact_quote_sources=[source])
+    assert '_source_binding_ref' not in original
+
+    retry['source_quote'] = 'Bring the blue folder to school tomorrow.'
+    assert oneshot_digest._copy_retry_source_metadata(
+        original, retry, exact_quote_sources=[source])
+    assert original['source_quote'] == retry['source_quote']
+
+
 def test_new_context_forbids_model_identity_and_conflicting_local_ref():
     from briefing_memory import validate_new_context_proposals
 
