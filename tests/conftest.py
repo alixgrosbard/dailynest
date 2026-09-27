@@ -57,6 +57,17 @@ os.environ.setdefault('SCHEDULER_DISABLED', '1')
 # Production never sets it.
 os.environ.setdefault('ACCOUNT_DIAG_DISABLED', '1')
 
+# The published-school-calendar lookup (school_calendar.ensure_calendars_for_user,
+# unset = ON for every family since 2026-09-09) runs inside every live
+# letter build. Its default fetchers reach the real internet (school sites,
+# district PDFs, 15s timeout each, up to 14 fetches per school) and the
+# real model, so with it armed the admin/freeze/engine tests spent minutes
+# per family on CI and the suite ran past its 45-minute clock. Off here by
+# default; tests of the lookup itself delete this variable and hand in fake
+# fetchers (tests/test_school_calendar_always_looks.py). Production never
+# sets it.
+os.environ.setdefault('SCHOOL_CALENDAR_LOOKUP', '0')
+
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.
 
@@ -151,6 +162,22 @@ _creds_mod.Credentials = _FakeCredentials
 if "gmail_client" not in sys.modules:
     _gmail_mod = types.ModuleType("gmail_client")
     _gmail_mod.GmailClient = MagicMock
+    _gmail_mod.GMAIL_READ_RETRIES = 3
+
+    def _stub_execute_read(request):
+        """Mirrors the real gmail_client._execute_read so callers that do
+        `from gmail_client import _execute_read` (oneshot_digest,
+        roundup_corroboration) keep working against this lightweight
+        stub and against test fakes whose execute() takes no kwargs."""
+        try:
+            return request.execute(num_retries=_gmail_mod.GMAIL_READ_RETRIES)
+        except TypeError as e:
+            msg = str(e)
+            if 'num_retries' not in msg or 'unexpected keyword' not in msg:
+                raise
+            return request.execute()
+
+    _gmail_mod._execute_read = _stub_execute_read
     sys.modules["gmail_client"] = _gmail_mod
 
 # Provide HttpError on the googleapiclient.errors mock
@@ -229,12 +256,24 @@ def app(temp_dir, monkeypatch):
     monkeypatch.setattr(Database, "__init__", _patched_init)
 
     from web_server import app as flask_app
-    flask_app.config.update({
+    overrides = {
         "TESTING": True,
         "SECRET_KEY": "test-secret-key",
         "SERVER_NAME": "localhost",
-    })
-    yield flask_app
+    }
+    # Put the global app back afterwards. A leftover SERVER_NAME makes every
+    # later request for another host (dailynest.io, join.dailynest.io) a 404,
+    # which failed the /health tests whenever they shared a worker with a
+    # file that used this fixture.
+    saved = {key: flask_app.config.get(key) for key in overrides}
+    missing = [key for key in overrides if key not in flask_app.config]
+    flask_app.config.update(overrides)
+    try:
+        yield flask_app
+    finally:
+        flask_app.config.update(saved)
+        for key in missing:
+            flask_app.config.pop(key, None)
 
 
 @pytest.fixture

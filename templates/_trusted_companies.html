@@ -9,10 +9,10 @@
   ('uber.svg', 'Uber', ''),
   ('google.svg', 'Google', ''),
   ('sothebys.svg', "Sotheby's", 'lp-co-sothebys'),
-  ('stubhub.svg', 'StubHub', ''),
+  ('stubhub.svg', 'StubHub', 'lp-co-stubhub'),
   ('ralph-lauren.svg', 'Ralph Lauren', 'lp-co-wide'),
   ('barclays.svg', 'Barclays', 'lp-co-barclays'),
-  ('unitedhealthcare.svg', 'UnitedHealthcare', ''),
+  ('unitedhealthcare.svg', 'UnitedHealthcare', 'lp-co-unitedhealthcare'),
 ] %}
 <style>
     .lp-companies {
@@ -109,8 +109,75 @@
         .lp-companies-logos img.lp-co-sothebys { height: 20.16px; max-width: 108px; }
         .lp-companies-logos img.lp-co-barclays { height: 21.12px; max-width: 123.2px; }
     }
+    @media (max-width: 600px) {
+        .lp-companies-marquee {
+            overflow: visible;
+            -webkit-mask-image: none;
+            mask-image: none;
+        }
+        .lp-companies-track {
+            display: block;
+            width: 100%;
+            transform: none;
+            animation: none;
+            will-change: auto;
+        }
+        .lp-companies-logos {
+            box-sizing: border-box;
+            width: 100%;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 20px 18px;
+            padding: 0 18px;
+        }
+        .lp-companies-logos[aria-hidden="true"],
+        .lp-companies-logos li.lp-co-repeat {
+            display: none;
+        }
+        .lp-companies-logos li {
+            min-width: 0;
+            min-height: 28px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .lp-companies-logos li:nth-child(7) {
+            grid-column: 1 / -1;
+        }
+        .lp-companies-logos img {
+            height: 22px;
+            max-width: 126px;
+        }
+        .lp-companies-logos img.lp-co-wide {
+            height: 13px;
+            max-width: 142px;
+        }
+        .lp-companies-logos img.lp-co-sothebys {
+            height: 23px;
+            max-width: 126px;
+        }
+        .lp-companies-logos img.lp-co-stubhub {
+            height: 26px;
+            max-width: 136px;
+        }
+        .lp-companies-logos img.lp-co-barclays {
+            width: 96px;
+            height: auto;
+            max-width: 96px;
+            max-height: 64px;
+        }
+        .lp-companies-logos img.lp-co-unitedhealthcare {
+            height: 26px;
+            max-width: 146px;
+        }
+    }
     @media (prefers-reduced-motion: reduce) {
-        .lp-companies-track { animation: none; }
+        .lp-companies-track {
+            width: 100%;
+            transform: none;
+            animation: none;
+            will-change: auto;
+        }
         .lp-companies-marquee {
             overflow: visible;
             -webkit-mask-image: none;
@@ -119,6 +186,8 @@
         .lp-companies-logos[aria-hidden="true"] { display: none; }
         .lp-companies-logos li.lp-co-repeat { display: none; }
         .lp-companies-logos {
+            width: 100%;
+            flex: 1 1 100%;
             flex-wrap: wrap;
             justify-content: center;
             padding: 0 20px;

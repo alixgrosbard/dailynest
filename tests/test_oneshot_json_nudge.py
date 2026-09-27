@@ -107,6 +107,18 @@ def test_kill_switch_default_is_on(monkeypatch):
     assert oneshot_digest._json_nudge_retry_enabled()
 
 
+def test_almost_json_reply_never_nudges(monkeypatch):
+    # Meg Sawyer, 2026-09-18: a reply starting `{ "summary": ...` is
+    # malformed JSON, not prose. It must go back to the caller (the
+    # existing chunk split in _brief_gathered) instead of spending a
+    # full writer retry on a nudge that was never going to help.
+    almost_json = '{ not-json-at-all'
+    client = _FakeClient([GOOD_JSON])
+    with pytest.raises(Exception):
+        _run(client, almost_json)
+    assert client.calls == []
+
+
 def _capture_make_client(monkeypatch):
     captured = {}
 

@@ -76,8 +76,9 @@ def _now():
 
 # ------------------------------------------------------------- the list itself
 
-def test_the_two_non_sending_triggers_are_named():
-    assert set(dr.NON_SENDING_TRIGGERS) == {'initial_scan', 'freeze_build'}
+def test_the_non_sending_triggers_are_named():
+    assert set(dr.NON_SENDING_TRIGGERS) == {
+        'initial_scan', 'freeze_build', 'horizon_empty'}
 
 
 def test_sending_triggers_are_not_in_the_list():
@@ -116,7 +117,8 @@ def test_the_watchdog_question_is_left_alone():
 
     import missed_digest_watchdog as mdw
     src = inspect.getsource(mdw)
-    assert 'exclude_triggers' not in src
+    assert "exclude_triggers=('horizon_empty',)" in src
+    assert "exclude_triggers=('initial_scan'" not in src
 
 
 # --------------------------------------------------- Patricia's exact morning
@@ -157,6 +159,17 @@ def test_the_freeze_release_that_sends_parked_bytes_counts(db, uid):
 def test_a_failed_send_is_not_a_letter(db, uid):
     _finished(db, uid, 'scheduled', status='failed')
     assert dr.has_letter_today(db, uid_user(db, uid), _now()) is False
+
+
+def test_a_success_job_without_history_is_not_a_mailed_letter(db, uid):
+    """Hold / quiet-start / parked freeze: job success, inbox empty.
+    Recovery still treats the job as sent (fail-closed). The send
+    path must not — history_has_letter_today is False."""
+    _finished(db, uid, 'scheduled', status='success')
+    user = uid_user(db, uid)
+    now = _now()
+    assert dr.has_letter_today(db, user, now) is True
+    assert dr.history_has_letter_today(db, user, now) is False
 
 
 def test_duplicate_blocked_still_counts_as_sent(db, uid):

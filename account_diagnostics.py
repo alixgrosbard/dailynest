@@ -10,9 +10,9 @@ plain-language verdict line at the top.
 Safety:
 - Read-only against the DB (SELECTs only). NEVER reads token values — only
   whether a user_tokens row exists and its updated_at.
-- Exactly-once via the same durable claim table as code test sends
-  (code_test_sends, INSERT OR IGNORE on the primary key), namespaced with a
-  'diag:' key prefix so the two lanes can't collide.
+- Founder reports use the durable founder-only outbox. Historical
+  ``diag:`` code-test claims are still honored so a deploy cannot replay an
+  old diagnostic, but those claims are not treated as provider delivery.
 - If the queued email isn't a user, common variants are tried (swapped
   first/last around the dot, dots removed); when nothing matches the email
   reports "user not found" with the variants tried, rather than guessing.
@@ -23,6 +23,7 @@ Safety:
 from __future__ import annotations
 
 import sqlite3
+import uuid
 
 # Queue entries: (diag_key, email). diag_key must be globally unique forever
 # (date + sequence letter by convention); it's stored claimed as
@@ -237,6 +238,57 @@ def compose_diagnostic_email(diag: dict):
     lines.append("")
     lines.append(f"PROCESSED EMAILS (last 30d): {diag['processed_30d']}")
     return subject, "\n".join(lines)
+
+
+def _founder_report_sender(send):
+    """Adapt the historical ``send(subject, body)`` test seam."""
+    if send is None:
+        return None
+
+    def _send(**kwargs):
+        result = send(kwargs.get('subject'), kwargs.get('text_body') or '')
+        return result
+    return _send
+
+
+def _queue_founder_report(db, subject, body, *, kind, incident_key, send):
+    from founder_ops import send_founder_alert
+    return send_founder_alert(
+        subject, body, db=db, kind=kind, incident_key=incident_key,
+        sender=_founder_report_sender(send))
+
+
+def _retry_founder_report(db, *, kind, incident_key, send):
+    from founder_ops import retry_founder_alert
+    return retry_founder_alert(
+        db, incident_key, kind=kind, sender=_founder_report_sender(send))
+
+
+def _claim_collection(db, key):
+    owner = 'collection:' + uuid.uuid4().hex
+    claimed = db.claim_code_test_send_ttl(
+        f'diag-collect:{key}', owner, ttl_seconds=600)
+    return owner if claimed else None
+
+
+def _release_collection(db, key, owner):
+    if owner:
+        db.release_code_test_send_if_owner(f'diag-collect:{key}', owner)
+
+
+def _has_historical_claim(db, key):
+    """Honor the pre-outbox durable claim without treating it as delivery.
+
+    Older boots recorded ``diag:<key>`` in ``code_test_sends`` before this
+    module gained a retryable founder outbox.  Re-running those rows after a
+    deploy could repeat the diagnostic.  The legacy marker is only a claim,
+    so it suppresses recollection and sending while remaining distinct from
+    a provider-backed ``founder_ops`` receipt.
+    """
+    try:
+        return bool(db.has_code_test_send(f'diag:{key}'))
+    except Exception:
+        return False
 
 
 # --- preview probe ------------------------------------------------------------
@@ -654,7 +706,7 @@ def process_queued_render_probes(db=None, send=None, render_runner=None):
     email this lane ever produces is the founder report via `send`
     (production: notifications.send_alert_email) — the customer gets
     nothing. Fail-open per entry and wholesale."""
-    summary = {'sent': 0, 'skipped': 0, 'errors': 0}
+    summary = {'sent': 0, 'queued': 0, 'skipped': 0, 'errors': 0}
     try:
         if db is None:
             from database import Database
@@ -662,18 +714,53 @@ def process_queued_render_probes(db=None, send=None, render_runner=None):
         for probe_key, email in RENDER_PROBE_QUEUE:
             try:
                 norm = (email or '').lower().strip()
-                if not db.claim_code_test_send(f'diag:{probe_key}', norm):
+                incident_key = f'render-probe:{probe_key}'
+                from founder_ops import get_founder_alert
+                existing = get_founder_alert(
+                    db, incident_key, kind='render_probe')
+                if existing and existing.get('send_status') == 'sent':
+                    summary['skipped'] += 1
+                    continue
+                if not existing and _has_historical_claim(db, probe_key):
+                    summary['skipped'] += 1
+                    continue
+                if existing:
+                    result = _retry_founder_report(
+                        db, kind='render_probe', incident_key=incident_key,
+                        send=send)
+                    if result.get('status') == 'submitted':
+                        summary['sent'] += 1
+                    elif result.get('status') in ('queued', 'needs_attention'):
+                        if result.get('error'):
+                            summary['errors'] += 1
+                        else:
+                            summary['queued'] += 1
+                    else:
+                        summary['errors'] += 1
+                    continue
+                owner = _claim_collection(db, probe_key)
+                if not owner:
                     summary['skipped'] += 1
                     continue
                 print(f"[render-probe] {probe_key}: probing {norm}")
-                probe = gather_render_probe(db, norm,
-                                            render_runner=render_runner)
-                subject, body = compose_render_probe_email(probe)
-                if send is None:
-                    from notifications import send_alert_email
-                    send = send_alert_email
-                send(subject, body)
-                summary['sent'] += 1
+                try:
+                    probe = gather_render_probe(db, norm,
+                                                render_runner=render_runner)
+                    subject, body = compose_render_probe_email(probe)
+                    result = _queue_founder_report(
+                        db, subject, body, kind='render_probe',
+                        incident_key=incident_key, send=send)
+                    if result.get('status') == 'submitted':
+                        summary['sent'] += 1
+                    elif result.get('status') in ('queued', 'needs_attention'):
+                        if result.get('error'):
+                            summary['errors'] += 1
+                        else:
+                            summary['queued'] += 1
+                    else:
+                        summary['errors'] += 1
+                finally:
+                    _release_collection(db, probe_key, owner)
             except Exception as e:    # noqa: BLE001 — fail-open per entry
                 import traceback as _tb
                 print(f"[render-probe] {probe_key} failed (non-fatal): "
@@ -689,7 +776,7 @@ def process_queued_diagnostics(db=None, send=None):
     """Run every unclaimed queue entry exactly once. Returns a summary dict.
     `db` and `send` are injectable for tests; production uses Database() and
     notifications.send_alert_email."""
-    summary = {'sent': 0, 'skipped': 0, 'errors': 0}
+    summary = {'sent': 0, 'queued': 0, 'skipped': 0, 'errors': 0}
     try:
         if db is None:
             from database import Database
@@ -697,18 +784,53 @@ def process_queued_diagnostics(db=None, send=None):
         for diag_key, email in DIAGNOSTIC_QUEUE:
             try:
                 norm = (email or '').lower().strip()
-                if not db.claim_code_test_send(f'diag:{diag_key}', norm):
+                incident_key = f'diagnostic:{diag_key}'
+                from founder_ops import get_founder_alert
+                existing = get_founder_alert(
+                    db, incident_key, kind='diagnostic')
+                if existing and existing.get('send_status') == 'sent':
+                    summary['skipped'] += 1
+                    continue
+                if not existing and _has_historical_claim(db, diag_key):
+                    summary['skipped'] += 1
+                    continue
+                if existing:
+                    result = _retry_founder_report(
+                        db, kind='diagnostic', incident_key=incident_key,
+                        send=send)
+                    if result.get('status') == 'submitted':
+                        summary['sent'] += 1
+                    elif result.get('status') in ('queued', 'needs_attention'):
+                        if result.get('error'):
+                            summary['errors'] += 1
+                        else:
+                            summary['queued'] += 1
+                    else:
+                        summary['errors'] += 1
+                    continue
+                owner = _claim_collection(db, diag_key)
+                if not owner:
                     summary['skipped'] += 1
                     continue
                 print(f"[account-diag] {diag_key}: gathering diagnostic "
                       f"for {norm}")
-                diag = gather_account_diagnostic(db, norm)
-                subject, body = compose_diagnostic_email(diag)
-                if send is None:
-                    from notifications import send_alert_email
-                    send = send_alert_email
-                send(subject, body)
-                summary['sent'] += 1
+                try:
+                    diag = gather_account_diagnostic(db, norm)
+                    subject, body = compose_diagnostic_email(diag)
+                    result = _queue_founder_report(
+                        db, subject, body, kind='diagnostic',
+                        incident_key=incident_key, send=send)
+                    if result.get('status') == 'submitted':
+                        summary['sent'] += 1
+                    elif result.get('status') in ('queued', 'needs_attention'):
+                        if result.get('error'):
+                            summary['errors'] += 1
+                        else:
+                            summary['queued'] += 1
+                    else:
+                        summary['errors'] += 1
+                finally:
+                    _release_collection(db, diag_key, owner)
             except Exception as e:    # noqa: BLE001 — fail-open per entry
                 print(f"[account-diag] {diag_key} failed (non-fatal): {e}")
                 summary['errors'] += 1

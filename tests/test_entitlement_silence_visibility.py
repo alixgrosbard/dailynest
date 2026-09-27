@@ -483,7 +483,9 @@ class TestSuppressionRequiresTheRollUpToActuallySend:
         monkeypatch.delenv('MORNING_REPORT_ENABLED', raising=False)
         summary, body = _qa_run(self._db())
         assert summary['skipped_stale'] == 1
+        assert summary['sent'] is True
         assert 'cutoff' in body.lower()
+        assert 'never' in body.lower()
 
     def test_morning_email_on_but_visibility_off_keeps_reporting(
             self, monkeypatch):
@@ -520,15 +522,16 @@ class TestSuppressionRequiresTheRollUpToActuallySend:
 
 
 class TestDigestQaKnowsAboutTheGate:
-    def test_a_gated_account_is_an_unexplained_mystery_with_the_flag_off(self):
-        """The incident as it reads today: one policy, eleven anomalies."""
+    def test_a_gated_stale_account_is_tracked_without_email_with_flag_off(self):
+        """Ordinary staleness stays tracked without a founder action email."""
         db = _QaDB(users=[_gated_user()],
                    digests={'g1': [{'digest_content': '<html>x</html>',
                                     'sent_at': '2026-07-29 11:00:00'}]},
                    skipped={'g1'})
         summary, body = _qa_run(db)
         assert summary['skipped_stale'] == 1
-        assert 'cutoff' in body.lower()
+        assert summary['sent'] is False
+        assert body == ''
 
     def test_the_same_account_is_explained_with_the_flag_on(self, monkeypatch):
         _on(monkeypatch)
@@ -557,9 +560,8 @@ class TestDigestQaKnowsAboutTheGate:
         assert _known_silence_reason(_gated_user(), None, TODAY, db=db2) == \
             'withheld_trial_expired_not_warned'
 
-    def test_an_ungated_silence_is_still_a_mystery(self, monkeypatch):
-        """The whole point of the report. A silent account with NO recorded
-        gate skip must keep surfacing."""
+    def test_an_ungated_stale_account_is_tracked_without_email(self, monkeypatch):
+        """An unexplained ordinary silence stays in the QA summary."""
         _on(monkeypatch)
         db = _QaDB(users=[_gated_user('s1', 'silent@example.com')],
                    digests={'s1': [{'digest_content': '<html>x</html>',
@@ -567,7 +569,8 @@ class TestDigestQaKnowsAboutTheGate:
                    skipped=set())
         summary, body = _qa_run(db)
         assert summary['skipped_stale'] == 1
-        assert 'silent' in body.lower()
+        assert summary['sent'] is False
+        assert body == ''
 
     def test_a_stale_gate_skip_stops_explaining_a_new_silence(self,
                                                               monkeypatch):

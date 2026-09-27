@@ -34,25 +34,21 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 # Deliberately inert, and the CODE says so. Same list as PR 214's honesty
 # test. A name may only sit here when the owning module explains why it is
 # not wired — never to silence a switch someone forgot to wire.
-KNOWN_INERT = {
-    'WEEKLY_NUMBER_RUNS': (
-        'weekly_number.configured_runs() returns 1 unconditionally; '
-        'the median-of-N path is not wired.'
-    ),
-}
+KNOWN_INERT = {}
 
 # Files whose reads can change what a parent sees (the letter, a CRM email,
 # an SMS). Used to split "a parent could notice" from "admin/ops only".
 _LETTER = {
-    'digest_sender.py', 'oneshot_digest.py', 'oneshot_cutover.py',
-    'oneshot_prompt_variants.py', 'claude_parser.py', 'smart_scanner.py',
+    'digest_sender.py', 'oneshot_digest.py',
+    'oneshot_prompt_variants.py',
     'main.py', 'digest_worth.py', 'digest_safety_gate.py',
     'clue_attribution.py', 'context_bullets.py', 'missing_dates.py',
     'roundup_source.py', 'judge_sweep.py', 'judgment_layer.py',
     'judge_consumer.py', 'family_filters.py', 'membership_org_filter.py',
     'civic_content.py', 'grade_utils.py', 'attribution_rules.py',
     'invite_card.py', 'camp_week_authority.py', 'letter_ledger.py',
-    'letter_ledger_engine.py', 'todo_promotion.py', 'todo_hygiene.py',
+    'letter_ledger_engine.py', 'letter_ledger_live.py',
+    'todo_promotion.py', 'todo_hygiene.py',
     'date_sanity.py', 'date_provenance.py', 'date_span_admission.py',
     'event_consolidation.py', 'description_hygiene.py',
     'conflict_heads_up.py', 'school_calendar.py', 'digest_recovery.py',
@@ -189,16 +185,8 @@ def attach_docs(flags, root=None):
     claude_path = os.path.join(root, 'CLAUDE.md')
     if os.path.isfile(claude_path):
         claude = open(claude_path, errors='ignore').read()
-    rollout = set()
-    rollout_path = os.path.join(root, 'flag_rollout.py')
-    if os.path.isfile(rollout_path):
-        txt = open(rollout_path, errors='ignore').read()
-        rollout = set(re.findall(r"'([A-Z][A-Z0-9_]{3,})'", txt))
-        # flag_rollout mentions flag names in prose; keep only those that
-        # are actually registered, attached below.
     for f in flags:
         name = f['name']
-        f['in_flip_plan'] = name in rollout
         f['sunset_in_claude'] = ''
         if name in claude:
             idx = claude.find(name)
@@ -263,9 +251,6 @@ def wave_for(f):
     if not f['product_reads'] and f['any_read']:
         return 0, 'tests_only'
     bucket = f.get('prod_bucket') or 'unmeasured'
-    if f.get('in_flip_plan') and bucket in (
-            'bool_dark', 'missing_from_dump', 'unmeasured'):
-        return 8, 'waiting_in_flip_plan'
     if bucket == 'bool_dark':
         return 1, 'dark_never_on'
     if bucket == 'bool_set_off':
@@ -402,8 +387,6 @@ def render_markdown(flags, extra_note=''):
          'Only a one-shot script reads it (backfills). Keep — that is the job switch.'),
         (7, 'prod_unmeasured',
          'Could not see production. Do not guess.'),
-        (8, 'waiting_in_flip_plan',
-         'Dark, but it is on the ordered flip list. Do not delete — it is next to turn on.'),
         (9, 'inert_on_purpose',
          'Registered so the admin page shows the intent; the code itself says it is not wired.'),
     ]
@@ -517,14 +500,13 @@ def _table(a, rows):
     if not rows:
         a('_None in this measurement._')
         return
-    a('| Switch | Kind | Production | Sunset? | Parent could notice | Flip plan |')
-    a('|---|---|---|---|---|---|')
+    a('| Switch | Kind | Production | Sunset? | Parent could notice |')
+    a('|---|---|---|---|---|')
     for f in rows:
         sunset = 'yes' if f.get('has_sunset') else 'no'
         notice = 'yes' if f.get('parent_could_notice') else 'no'
-        plan = 'yes' if f.get('in_flip_plan') else ''
         prod = f.get('prod_bucket') or 'unmeasured'
-        a(f"| `{f['name']}` | {f['kind']} | {prod} | {sunset} | {notice} | {plan} |")
+        a(f"| `{f['name']}` | {f['kind']} | {prod} | {sunset} | {notice} |")
 
 
 def build(root=None, prod=None):
@@ -580,7 +562,6 @@ def main(argv=None):
                 'prod_bucket': f.get('prod_bucket'),
                 'has_sunset': f['has_sunset'],
                 'parent_could_notice': f['parent_could_notice'],
-                'in_flip_plan': f['in_flip_plan'],
                 'any_read': f['any_read'],
                 'product_reads': f['product_reads'],
                 'sunset_in_registry': f.get('sunset_in_registry') or '',

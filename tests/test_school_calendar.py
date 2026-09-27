@@ -5,6 +5,8 @@ import sys
 from datetime import datetime
 from unittest.mock import MagicMock
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import school_calendar as sc
@@ -56,7 +58,11 @@ def test_school_key_aliases_collapse():
     assert a == sc.school_key('ECFS')
     assert a == sc.school_key('Ethical Culture Fieldston School')
     assert a == sc.school_key('www.ecfs.org')
-    assert a == 'ethical-culture-fieldston-school'
+    assert a == 'ethical-culture-fieldston'
+    assert sc.school_key('ECFS', fold=False) == 'ethical-culture-fieldston-school'
+    keys = sc.roster_calendar_keys('ECFS')
+    assert 'ethical-culture-fieldston' in keys
+    assert 'ethical-culture-fieldston-school' in keys
 
 
 def test_parse_ics_value_date_and_classify():
@@ -101,6 +107,23 @@ def test_refresh_idempotent(tmp_path):
     assert titles.count('Yom Kippur - school closed') == 1
 
 
+def test_family_calendar_rows_carry_the_published_source_url(tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-parent', 'Parent')
+    db.add_child(uid, 'Maya', school='Walnut Acres Elementary')
+    source_url = 'https://www.walnutacrespfc.net/key-dates'
+    sc.apply_dates(
+        db, 'walnut-acres', 'Walnut Acres Elementary',
+        [{'date': '2026-09-08', 'title': 'First day of school',
+          'kind': 'first_last_day'}],
+        source='web', feed_url=source_url)
+
+    rows = db.get_school_calendar_events_for_user(uid)
+
+    assert len(rows) == 1
+    assert rows[0]['source_url'] == source_url
+
+
 def test_preset_has_sept10_and_sept21():
     dates = sc.PRESETS['ecfs-2026-27']['dates']
     by_date = {d['date']: d for d in dates}
@@ -115,6 +138,105 @@ def test_preset_for_school_aliases():
     assert sc.preset_for_school('ecfs.org') is p
     assert sc.preset_for_school('PS 87') is None
     assert sc.preset_for_school('') is None
+
+
+def test_avenues_preset_matches_grace_roster():
+    p = sc.preset_for_school('Avenues The World School')
+    assert p is sc.PRESETS['avenues-ny-2026-27']
+    assert sc.preset_for_school('Avenues') is None
+    by_date = {d['date']: d for d in p['dates']}
+    assert by_date['2026-09-09']['kind'] == 'first_last_day'
+    assert by_date['2026-09-07']['kind'] == 'no_school'
+    assert by_date['2026-12-21']['end_date'] == '2027-01-03'
+    assert by_date['2027-06-18']['kind'] == 'first_last_day'
+    # Classes-resume days are the end of the break, not their own rows.
+    assert '2027-01-04' not in by_date
+    assert '2027-03-29' not in by_date
+
+
+def test_waverly_park_and_eisenhower_presets_match_roster():
+    # Generic names: the family's inbox has to carry the school's mail.
+    w = sc.preset_for_school(
+        'Waverly Park', user_ctx={'sender_domains': {'fwisd.org'}})
+    assert w is sc.PRESETS['fwisd-waverly-park-2026-27']
+    assert w['dates'][0]['date'] == '2026-08-10'
+    last = [d for d in w['dates'] if d['kind'] == 'first_last_day'][-1]
+    assert last['date'] == '2027-05-21'
+    e = sc.preset_for_school(
+        'Eisenhower', user_ctx={'sender_domains': {'hopkinsschools.org'}})
+    assert e is sc.PRESETS['hopkins-eisenhower-2026-27']
+    by_date = {d['date']: d for d in e['dates']}
+    assert by_date['2026-08-31']['kind'] == 'first_last_day'
+    assert by_date['2026-09-01']['kind'] == 'first_last_day'
+    assert by_date['2027-06-09']['kind'] == 'first_last_day'
+
+
+def test_cobb_county_presets_match_kristins_roster():
+    """Kristin Pinnell 2026-09-03: Harrison High (generic word, needs
+    proof) and Lost Mountain Middle (distinctive) share the district
+    year; only the middle school carries conference week."""
+    h = sc.preset_for_school(
+        'Harrison High School',
+        user_ctx={'email': 'krissi85de@gmail.com'})
+    assert h is sc.PRESETS['cobb-harrison-high-2026-27']
+    assert sc.preset_for_school('Harrison High School', user_ctx={}) is None
+    h2 = sc.preset_for_school(
+        'Harrison High School', user_ctx={'sender_domains': {'cobbk12.org'}})
+    assert h2 is h
+    m = sc.preset_for_school('Lost Mountain Middle School')
+    assert m is sc.PRESETS['cobb-lost-mountain-middle-2026-27']
+    by_date = {d['date']: d for d in m['dates']}
+    assert by_date['2026-09-21']['end_date'] == '2026-09-25'
+    assert by_date['2026-10-13']['kind'] == 'conference'
+    assert '2026-10-13' not in {d['date'] for d in h['dates']}
+    assert by_date['2027-05-19']['kind'] == 'first_last_day' or any(
+        d['date'] == '2027-05-19' and d['kind'] == 'first_last_day'
+        for d in m['dates'])
+
+
+def test_seed_merges_rest_of_year_onto_a_thin_avenues_calendar(tmp_path):
+    """Grace already had first day + two conference windows. The rest of
+    the year from her screenshot still has to land."""
+    db = _db(str(tmp_path))
+    uid = db.create_user('grace.b.ormond@gmail.com', 'g-grace', 'Grace')
+    db.add_child(uid, 'Riley', school='Avenues The World School')
+    thin = [
+        {'date': '2026-09-09',
+         'title': 'First day for LD & UD, phase-in begins for ELC',
+         'kind': 'first_last_day'},
+        {'date': '2026-11-23', 'end_date': '2026-11-24',
+         'title': 'ELC, LD, & UD virtual conferences, no classes for students',
+         'kind': 'conference'},
+        {'date': '2027-02-11', 'end_date': '2027-02-12',
+         'title': 'ELC virtual conferences, no classes for ELC students only',
+         'kind': 'conference'},
+    ]
+    sc.apply_dates(db, 'avenues-the-world', 'Avenues The World School',
+                   thin, source='web')
+    n = sc.seed_presets_for_user(db, uid, [
+        {'name': 'Riley', 'school': 'Avenues The World School'}])
+    assert n == 1
+    cal = db.get_school_calendar_by_key(sc.school_key('Avenues The World School'))
+    rows = db.get_school_calendar_events(cal['id'])
+    dates = {(r.get('date') or '')[:10] for r in rows}
+    assert '2026-09-09' in dates
+    assert '2026-09-07' in dates
+    assert '2026-12-21' in dates
+    assert '2027-06-18' in dates
+    # Second seed is a no-op once the year is full.
+    assert sc.seed_presets_for_user(db, uid, [
+        {'name': 'Riley', 'school': 'Avenues The World School'}]) == 0
+
+
+def test_seed_all_presets_writes_avenues_without_a_user(tmp_path):
+    db = _db(str(tmp_path))
+    n = sc.seed_all_presets(db)
+    assert n >= 1
+    cal = db.get_school_calendar_by_key(sc.school_key('Avenues The World School'))
+    assert cal is not None
+    rows = db.get_school_calendar_events(cal['id'])
+    assert any((r.get('date') or '')[:10] == '2026-09-09' for r in rows)
+    assert sc.seed_all_presets(db) == 0
 
 
 def _ecfs_kids():
@@ -150,6 +272,106 @@ def test_merge_adds_yom_kippur_skips_first_day():
     assert len(firsts) == 1
     assert firsts[0].get('_school_calendar') is True
     assert firsts[0].get('_school_calendar_kind') == 'first_last_day'
+
+
+def test_named_kid_covers_schoolwide_day_when_siblings_also_attend():
+    """Saturday 2026-09-12 luckie/ECFS: Jack's Yom Kippur is the day."""
+    writer = {
+        'title': 'Ethical Culture Fieldston School: Yom Kippur — school closed',
+        'date': '2026-09-21',
+        'child': 'Jack',
+        'location': 'Ethical Culture Fieldston School',
+    }
+    key = sc.school_key('ECFS')
+    assert sc._existing_covers_published_day(
+        [writer], '2026-09-21', 'Yom Kippur - school closed',
+        calendar_key=key, eligible_names=['Jack', 'Lucie'],
+        family_names=['Jack', 'Lucie']) is writer
+    parsed = {'events': [dict(writer)], 'action_items': []}
+    out = sc.merge_published_school_days(parsed, _ecfs_kids(), '2026-09-12')
+    yom = [e for e in out['events'] if 'Yom Kippur' in (e.get('title') or '')]
+    assert len(yom) == 1
+    assert yom[0]['title'] == writer['title']
+    assert yom[0].get('_school_calendar') is True
+
+
+def test_unknown_row_covers_published_fall_break():
+    """Saturday 2026-09-12 Felicia: unlabeled Fall Break is still the day."""
+    writer = {
+        'title': 'Now 30 days out: Edgemont Elementary Fall Break',
+        'date': '2026-10-12',
+        'child': 'Unknown',
+        'location': 'Edgemont Elementary School',
+    }
+    key = sc.school_key('Edgemont Elementary School')
+    assert sc._existing_covers_published_day(
+        [writer], '2026-10-12', 'Fall Break',
+        calendar_key=key, eligible_names=['Paisley', 'Riott'],
+        family_names=['Paisley', 'Riott']) is writer
+
+
+def test_dance_studio_closure_is_not_the_schools_holiday():
+    """Saturday 2026-09-12 Taryn: Dance Workshop ≠ PS 267."""
+    dance = {
+        'title': 'Dance Workshop: closed for Yom Kippur',
+        'date': '2026-09-21',
+        'child': 'Scarlett',
+        'location': 'Dance Workshop',
+    }
+    key = sc.school_key('PS 267')
+    assert sc._existing_covers_published_day(
+        [dance], '2026-09-21', 'no school (Yom Kippur)',
+        calendar_key=key, eligible_names=['Scarlett'],
+        family_names=['Scarlett']) is None
+
+
+@pytest.mark.parametrize(('title', 'audience', 'eligible', 'family'), [
+    ('Dance Workshop closed for Yom Kippur', 'Unknown',
+     ['Jack', 'Lucie'], ['Jack', 'Lucie']),
+    ('Horace Mann School closed for Yom Kippur', 'Family',
+     ['Jack', 'Lucie'], ['Jack', 'Lucie']),
+    ('Dance Workshop closed for Yom Kippur', 'Jack', ['Jack'], ['Jack']),
+])
+def test_foreign_institution_without_punctuation_does_not_cover_ecfs(
+        title, audience, eligible, family):
+    foreign = {
+        'title': title,
+        'date': '2026-09-21',
+        'child': audience,
+    }
+    assert sc._existing_covers_published_day(
+        [foreign], '2026-09-21', 'Yom Kippur - school closed',
+        calendar_key=sc.school_key('ECFS'),
+        eligible_names=eligible, family_names=family) is None
+
+
+@pytest.mark.parametrize('identity', [
+    {'location': 'Horace Mann School'},
+    {'_school_calendar_key': sc.school_key('Horace Mann School')},
+])
+def test_explicit_different_school_identity_does_not_cover_ecfs(identity):
+    foreign = {
+        'title': 'Yom Kippur - school closed',
+        'date': '2026-09-21',
+        'child': 'Jack',
+        **identity,
+    }
+    assert sc._existing_covers_published_day(
+        [foreign], '2026-09-21', 'Yom Kippur - school closed',
+        calendar_key=sc.school_key('ECFS'),
+        eligible_names=['Jack'], family_names=['Jack']) is None
+
+
+def test_named_only_child_generic_closure_still_covers_their_school_day():
+    writer = {
+        'title': 'Yom Kippur - school closed',
+        'date': '2026-09-21',
+        'child': 'Jack',
+    }
+    assert sc._existing_covers_published_day(
+        [writer], '2026-09-21', 'Yom Kippur - school closed',
+        calendar_key=sc.school_key('ECFS'),
+        eligible_names=['Jack'], family_names=['Jack']) is writer
 
 
 def test_merge_stamps_surviving_newsletter_closed_day():
@@ -260,7 +482,8 @@ def test_remember_golden_flag_on(tmp_path, monkeypatch):
 
 
 def test_remember_flag_off_byte_identical(tmp_path, monkeypatch):
-    monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
+    # A kill switch since 2026-09-09: unset is ON, so off is said as 0.
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '0')
     db = _db(str(tmp_path))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-cal2', 'Alix')
     db.add_child(uid, 'Jack', school='ECFS')
@@ -275,14 +498,17 @@ def test_remember_flag_off_byte_identical(tmp_path, monkeypatch):
 
 def test_flag_off_prompt_has_no_calendar_rule(monkeypatch):
     monkeypatch.delenv('CONFLICT_HEADSUP_ENABLED', raising=False)
-    monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '0')
     profile = {'display_name': 'Alix', 'email': 'alixgrosbard@gmail.com'}
     a = oneshot_digest.build_oneshot_prompt(
-        profile, CHILDREN, EMAILS, '2026-08-15', extra_rules='')
+        profile, CHILDREN, EMAILS, '2026-08-15')
     b = oneshot_digest.build_oneshot_prompt(
         profile, CHILDREN, EMAILS, '2026-08-15')
     assert a == b
     assert 'SCHOOL CALENDAR rows' not in a
+    # Kid Google Calendar alerts are a standing rule, not school-spine.
+    import calendar_alert as _cal
+    assert _cal.WRITER_RULE in a
 
 
 def test_events_feed_does_not_count_as_covered(tmp_path):
@@ -345,12 +571,78 @@ def test_click_here_without_calendar_is_ignored():
     assert urls == []
 
 
-def test_env_may_only_narrow(monkeypatch):
+def test_unset_is_on_for_everyone(monkeypatch):
+    # 2026-09-09: both switches are kill switches. Nothing set = every
+    # family reads their school's stored year.
+    monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
+    monkeypatch.delenv('SCHOOL_CALENDAR_FLEET', raising=False)
+    monkeypatch.delenv('SCHOOL_CALENDAR_ACCOUNTS', raising=False)
+    monkeypatch.delenv('SCHOOL_CALENDAR_LOOKUP', raising=False)
+    assert sc.school_calendar_spine_enabled() is True
+    assert sc.school_calendar_fleet_enabled() is True
+    assert sc.school_calendar_lookup_enabled() is True
+    assert sc.enabled_for('alixgrosbard@gmail.com') is True
+    assert sc.enabled_for('beckykatzdavis@gmail.com') is True
+    assert sc.enabled_for('') is False
+
+
+def test_zero_kills_the_spine_for_everyone(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '0')
+    assert sc.school_calendar_spine_enabled() is False
+    assert sc.school_calendar_fleet_enabled() is False
+    assert sc.school_calendar_lookup_enabled() is False
+    assert sc.enabled_for('alixgrosbard@gmail.com') is False
+    for off in ('false', 'no', 'off', 'OFF'):
+        monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', off)
+        assert sc.school_calendar_spine_enabled() is False
+
+
+def test_env_may_only_narrow_with_the_fleet_off(monkeypatch):
     monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '0')
     assert sc.enabled_for('alixgrosbard@gmail.com') is True
     assert sc.enabled_for('beckykatzdavis@gmail.com') is False
     monkeypatch.setenv('SCHOOL_CALENDAR_ACCOUNTS', 'beckykatzdavis@gmail.com')
     assert sc.enabled_for('alixgrosbard@gmail.com') is False
+
+
+def test_fleet_off_is_founder_only(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '0')
+    monkeypatch.delenv('SCHOOL_CALENDAR_ACCOUNTS', raising=False)
+    assert sc.school_calendar_fleet_enabled() is False
+    assert sc.enabled_for('alixgrosbard@gmail.com') is True
+    assert sc.enabled_for('joshgold@gmail.com') is False
+
+
+def test_fleet_on_reaches_every_family(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '1')
+    monkeypatch.delenv('SCHOOL_CALENDAR_ACCOUNTS', raising=False)
+    assert sc.enabled_for('joshgold@gmail.com') is True
+    assert sc.enabled_for('bfzaretsky@gmail.com') is True
+    assert sc.enabled_for('alixgrosbard@gmail.com') is True
+    assert sc.enabled_for('') is False
+    assert sc.enabled_for(None) is False
+
+
+def test_fleet_accounts_narrows_the_rollout(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_ACCOUNTS', 'joshgold@gmail.com')
+    assert sc.enabled_for('joshgold@gmail.com') is True
+    assert sc.enabled_for('bfzaretsky@gmail.com') is False
+    # The founder is not automatically exempt from a narrowed rollout.
+    assert sc.enabled_for('alixgrosbard@gmail.com') is False
+
+
+def test_fleet_is_chained_to_the_spine(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '0')
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_LOOKUP', '1')
+    assert sc.school_calendar_fleet_enabled() is False
+    assert sc.school_calendar_lookup_enabled() is False
+    assert sc.enabled_for('joshgold@gmail.com') is False
 
 
 # ---------------------------------------------------------------------------
@@ -629,6 +921,177 @@ def test_discover_html_dates_never_auto_applies(tmp_path, monkeypatch):
     cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
     assert cal is not None
     assert cal['status'] == 'needs_user'
+
+
+FINALSITE_SEPTEMBER = '''
+<html><body>
+<section class="fsCalendar" data-calendar-ids="357,349,352">
+  <button class="fsCalendarNextMonth" value="2026-10-01">next</button>
+  <div class="fsCalendarDaybox fsStateHasEvents">
+    <div class="fsCalendarDate" data-day="1" data-year="2026"
+         data-month="8">September 1</div>
+    <a class="fsCalendarEventTitle" data-occur-id="29308764" href="#"
+       title="First Day of School, Kindergarten, Grades 7-8 and 10-12">
+       First Day of School, Kindergarten, Grades 7-8 and 10-12
+    </a>
+  </div>
+  <div class="fsCalendarDaybox fsStateHasEvents">
+    <div class="fsCalendarDate" data-day="15" data-year="2026"
+         data-month="8">September 15</div>
+    <a class="fsCalendarEventTitle" data-occur-id="picture-day"
+       title="Eisenhower Elementary Picture Day" href="#">Picture Day</a>
+  </div>
+  <div class="fsCalendarDaybox fsStateHasEvents">
+    <div class="fsCalendarDate" data-day="25" data-year="2026"
+         data-month="8">September 25</div>
+    <a class="fsCalendarEventTitle" data-occur-id="field-day"
+       title="Eisenhower Elementary Field Day" href="#">Field Day</a>
+  </div>
+</section>
+</body></html>
+'''
+
+
+FINALSITE_OCTOBER = '''
+<html><body>
+<section class="fsCalendar" data-calendar-ids="357,349,352">
+  <button class="fsCalendarNextMonth" value="2026-11-01">next</button>
+  <div class="fsCalendarDaybox fsStateHasEvents">
+    <div class="fsCalendarDate" data-day="15" data-year="2026"
+         data-month="9">October 15</div>
+    <a class="fsCalendarEventTitle" data-occur-id="mea-1"
+       title="No School E-12, MEA" href="#">No School E-12, MEA</a>
+  </div>
+  <div class="fsCalendarDaybox fsStateHasEvents">
+    <div class="fsCalendarDate" data-day="28" data-year="2026"
+         data-month="9">October 28</div>
+    <a class="fsCalendarEventTitle" data-occur-id="picture-retake"
+       title="Eisenhower Elementary Picture Retake Day" href="#">
+       Picture Retake Day
+    </a>
+  </div>
+</section>
+</body></html>
+'''
+
+
+def test_structured_html_calendar_keeps_every_explicit_event_without_a_reader():
+    rows = sc.parse_structured_calendar_html(FINALSITE_SEPTEMBER)
+
+    assert [(row['date'], row['title'], row['raw_uid']) for row in rows] == [
+        ('2026-09-01',
+         'First Day of School, Kindergarten, Grades 7-8 and 10-12',
+         'finalsite:29308764'),
+        ('2026-09-15', 'Eisenhower Elementary Picture Day',
+         'finalsite:picture-day'),
+        ('2026-09-25', 'Eisenhower Elementary Field Day',
+         'finalsite:field-day'),
+    ]
+
+
+def test_follow_structured_calendar_collects_the_next_month_without_model_filtering():
+    requested = []
+
+    def fake_get(url):
+        requested.append(url)
+        body = (FINALSITE_OCTOBER if 'cal_date=2026-10-01' in url
+                else FINALSITE_SEPTEMBER)
+        return body, 'text/html', ''
+
+    def no_reader(_prompt):
+        raise AssertionError('structured source facts must not need a reader')
+
+    result = sc.follow_calendar_url(
+        'https://school.example/families/calendar', http_get=fake_get,
+        claude_call=no_reader, as_of='2026-09-01')
+
+    assert result['kind'] == 'html_feed'
+    assert result['n_structure'] == 2
+    assert {row['title'] for row in result['dates']} == {
+        'First Day of School, Kindergarten, Grades 7-8 and 10-12',
+        'Eisenhower Elementary Picture Day',
+        'Eisenhower Elementary Field Day',
+        'No School E-12, MEA',
+        'Eisenhower Elementary Picture Retake Day',
+    }
+    assert any('cal_date=2026-10-01' in url for url in requested)
+
+
+def test_discover_structured_html_calendar_stores_complete_active_source(
+        tmp_path, monkeypatch):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-finalsite', 'Pat')
+    db.add_child(uid, 'Mecca', school='Eisenhower Elementary')
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [
+        ('school-email',
+         'Calendar: https://school.example/families/calendar'),
+    ])
+
+    def fake_get(url):
+        body = (FINALSITE_OCTOBER if 'cal_date=2026-10-01' in url
+                else FINALSITE_SEPTEMBER)
+        return body, 'text/html', ''
+
+    result = sc.discover_school(
+        db, 'Eisenhower Elementary', domain='school.example', user_id=uid,
+        execute=True, http_get=fake_get, scan_pdfs=False,
+        as_of='2026-09-01')
+
+    assert result['outcome'] == 'found_feed'
+    assert result['stored'] is True
+    assert result['calendar']['status'] == 'active'
+    assert result['calendar']['feed_url'] == (
+        'https://school.example/families/calendar')
+    rows = db.get_school_calendar_events(result['calendar']['id'])
+    assert {row['raw_uid'] for row in rows} == {
+        'finalsite:29308764', 'finalsite:picture-day',
+        'finalsite:field-day', 'finalsite:mea-1',
+        'finalsite:picture-retake',
+    }
+
+
+def test_refresh_replaces_a_partial_web_calendar_with_complete_source(
+        tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-refresh-web', 'Pat')
+    db.add_child(uid, 'Mecca', school='Northstar Academy')
+    source_url = 'https://school.example/families/calendar'
+    sc.apply_dates(
+        db, 'Northstar Academy', 'Northstar Academy', [{
+            'date': '2026-09-01', 'title': 'First Day of School',
+            'kind': 'first_last_day', 'raw_uid': 'old-first-day',
+        }], source='web', feed_url=source_url)
+
+    def fake_get(url):
+        body = (FINALSITE_OCTOBER if 'cal_date=2026-10-01' in url
+                else FINALSITE_SEPTEMBER)
+        return body, 'text/html', ''
+
+    # apply_dates stamps last_fetched_at from the REAL clock, while the
+    # refresh below runs against a pinned as_of. Age the seed past the
+    # cooldown, the same way the two tests below do, or the refresh is
+    # skipped as already-fresh once the real date passes as_of minus
+    # REFRESH_AFTER_DAYS -- which is why this went red on 2026-09-04.
+    cal_seed = db.get_school_calendar_by_key(
+        sc.school_key('Northstar Academy'))
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE school_calendars SET last_fetched_at = '2026-01-01 00:00:00' "
+            "WHERE id = ?",
+            (cal_seed['id'],))
+
+    result = sc.refresh_for_user(
+        db, uid, http_get=fake_get, as_of='2026-09-10')
+
+    assert result == {'refreshed': 1, 'skipped': 0, 'errors': 0}
+    cal = db.get_school_calendar_by_key(
+        sc.school_key('Northstar Academy'))
+    rows = db.get_school_calendar_events(cal['id'])
+    assert {row['raw_uid'] for row in rows} == {
+        'finalsite:29308764', 'finalsite:picture-day',
+        'finalsite:field-day', 'finalsite:mea-1',
+        'finalsite:picture-retake',
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1029,4 +1492,3 @@ def test_last_day_title_is_not_a_first_day(tmp_path):
           'kind': 'first_last_day'}],
         source='web')
     assert sc.school_has_started(db, cal['id'], '2026-08-16') is False
-

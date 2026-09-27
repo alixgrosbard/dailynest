@@ -151,6 +151,22 @@ class TestGuard(unittest.TestCase):
         out = self._guard(flags, parsed)
         self.assertEqual(out[0]['action'], 'report')
 
+    def test_stale_hide_on_first_day_of_first_grade_downgrades(self):
+        # Nora 2026-08-31: "first day of first grade" is a first day.
+        # The digit-ordinal arm wants "1st grade"; without the spelled
+        # form the lock treated Mecca's row as stale junk.
+        parsed = {'events': [
+            {'title': "Eisenhower: Mecca's first day of first grade",
+             'child': 'Mecca', 'date': '2026-08-31'}], 'action_items': []}
+        flags = [{'cls': 'stale', 'action': 'hide', 'kind': 'event',
+                  'idx': 0,
+                  'title': "Eisenhower: Mecca's first day of first grade"}]
+        kids = [{'name': 'Mecca', 'school': 'Eisenhower'}]
+        out = self._guard(flags, parsed, children=kids, as_of='2026-08-31')
+        self.assertEqual(out[0]['action'], 'report')
+        self.assertFalse(
+            od._row_is_hidden(parsed['events'][0], 'event', out))
+
     def test_stale_hide_on_undated_first_day_downgrades(self):
         parsed = {'events': [
             {'title': 'First Day at Sacred Heart (SH91)', 'child': 'Vivi',

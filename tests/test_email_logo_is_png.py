@@ -41,8 +41,10 @@ SVG_REF = 'logo-horizontal.svg'
 EMAIL_BUILDERS = {
     'digest_sender.py': 1,        # the daily digest
     'drip_emails.py': 1,          # _branded_shell: 4 trial drips + nudges
-    'email_service.py': 8,
-    'web_server.py': 4,           # email bodies built inline in routes
+    # PR406 removed the obsolete duplicate reconnect HTML shell; the legacy
+    # sender now delegates to lifecycle.py's canonical reconnect body.
+    'email_service.py': 7,
+    'web_server.py': 3,           # email bodies built inline in routes
     'rollout_announcement.py': 1,
     'demo_funnel.py': 1,          # LOGO_URL constant
 }
@@ -287,6 +289,16 @@ def test_the_daily_digest_actually_emits_the_png(tmp_path, monkeypatch):
         {'events': [], 'action_items': [], 'schedule_changes': [],
          'items_to_bring': [], 'coming_up': [], 'class_life': []},
         email_count=0)
+    assert PNG_REF in html
+    assert SVG_REF not in html
+    assert 'alt="DailyNest"' in html
+
+
+def test_the_reconnect_fallback_actually_emits_the_png():
+    """The legacy reconnect sender still renders the canonical fallback body."""
+    from email_service import _build_reauth_rescue_html
+
+    html = _build_reauth_rescue_html('Jamie', 'jamie@example.com')
     assert PNG_REF in html
     assert SVG_REF not in html
     assert 'alt="DailyNest"' in html

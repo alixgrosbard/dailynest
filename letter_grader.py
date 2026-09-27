@@ -34,16 +34,20 @@ import html as _htmllib
 import re
 from typing import Optional
 
-# Row titles render in a Fraunces 17-18px div with line-height 1.3x
-# (footer prose is 1.45); pills are the rounded spans. Both the Aug-14
-# and Aug-25 markup generations match.
+# Row titles render either in the original inline-style markup or the
+# one-brain class-based markup. The grader reads delivered HTML, so changing
+# presentation must not make every new row invisible to its checks.
 _TITLE_RE = re.compile(
-    r"<div style=\"font-family:'Fraunces',Georgia,serif;font-size:1[78]px;"
-    r"[^\"]*line-height:1\.3[^\"]*\">(.*?)</div>",
+    r"<div(?=[^>]*(?:class=\"[^\"]*\bdn-row-title\b[^\"]*\"|"
+    r"style=\"font-family:'Fraunces',Georgia,serif;font-size:1[78]px;"
+    r"[^\"]*line-height:1\.3[^\"]*\"))[^>]*>(.*?)</div>",
     re.S,
 )
 _PILL_RE = re.compile(
-    r"<span style=\"[^\"]*border-radius:100px;[^\"]*\">([^<]{1,40})</span>"
+    r"<span(?=[^>]*(?:class=\"(?:[^\"\s]+\s+)*dn-kid"
+    r"(?:\s+[^\"\s]+)*\"|"
+    r"style=\"[^\"]*border-radius:100px;[^\"]*\"))[^>]*>"
+    r"([^<]{1,40})</span>"
 )
 _EYEBROW_RE = re.compile(
     r"<!--dn-eyebrow-->(?:<!--[^>]*-->)*<div[^>]*>(.*?)</div>", re.S

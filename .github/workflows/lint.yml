@@ -1,0 +1,38 @@
+# Minimal lint gate. Item 1.4 of the codebase-cleanup project (see the
+# Codebase Cleanup Notion page). Catches the "pushed a NameError" class of
+# bug in seconds, instead of waiting on the full ~30-minute pytest run to
+# find it. Separate job/file from tests.yml on purpose -- this should
+# finish in well under a minute and give fast, independent signal even if
+# the test job is still running or is red for an unrelated reason.
+#
+# Scope is deliberately narrow (see ruff.toml) -- syntax errors and
+# undefined names only, not style or unused imports. Widen later,
+# file by file, not as a blanket rule change.
+
+name: lint
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: lint-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  ruff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11.6"
+
+      - name: Install ruff
+        run: pip install ruff==0.15.8
+
+      - name: Run ruff
+        run: ruff check .

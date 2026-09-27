@@ -84,6 +84,16 @@
     .login-privacy-link a:hover {
         text-decoration: underline;
     }
+    /* Softer signup (SIGNUP_V2) */
+    .login-headline-v2 { font-family: 'Fraunces', Georgia, serif; font-size: 30px; font-weight: 400; color: var(--ink); letter-spacing: -0.4px; line-height: 1.08; text-align: left; }
+    .login-headline-v2 em { color: var(--blue); font-style: italic; }
+    .trust-tiles { display: flex; gap: 10px; margin: 14px 0 0; }
+    .trust-tile { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; text-align: center; font-family: Nunito, sans-serif; font-size: 12.5px; font-weight: 800; color: var(--ink); line-height: 1.25; }
+    .v2-under { font-size: 14px; color: var(--text-dim); line-height: 1.5; margin: 0 0 8px; }
+    .v2-under a { color: var(--blue); font-weight: 700; text-decoration: none; }
+    .v2-founder { display: flex; align-items: center; gap: 12px; text-align: left; font-size: 13.5px; color: var(--text-dim); line-height: 1.45; margin: 16px 0 18px; }
+    .v2-founder img { width: 40px; height: 40px; border-radius: 999px; object-fit: cover; flex: none; }
+    .v2-founder a { color: var(--blue); font-weight: 700; text-decoration: none; }
 </style>
 
 <div style="padding: 16px 24px; text-align: left;">
@@ -102,12 +112,63 @@
    headline, for both the first-time and returning branches. One include
    site instead of the previous two, because "above the branch" is the
    same position in both and two copies is two chances to drift. #}
-{% if inapp %}{% include "_inapp_escape.html" %}{% endif %}
+{# SIGNUP_V2 inside Instagram / Facebook, kids already typed: the emailed
+   link becomes the hero (Google cannot open in the webview and the iOS
+   Safari button is dead, see inapp_browser.escape_url). The escape banner
+   still leads when the texted link is on, because a tapped text is the one
+   escape that always works; otherwise this screen replaces it. #}
+{% set v2_inapp = signup_v2_on and kids_waiting|default(false) and inapp|default(false) and not gmail_retry|default(false) and not reconnect_retry|default(false) and not is_returning|default(false) %}
+{% if inapp and (not v2_inapp or inapp.send_link) %}{% include "_inapp_escape.html" %}{% endif %}
+{% if v2_inapp %}
+        <style>
+            .v2i-head { font-family: 'Fraunces', Georgia, serif; font-weight: 400; font-size: 28px; line-height: 1.12; letter-spacing: -0.3px; color: var(--ink, #1A1A1F); margin: 0 0 10px; text-align: left; }
+            .v2i-head em { color: var(--blue, #4A7AE5); font-style: italic; }
+            .v2i-sub { font-size: 16px; line-height: 1.5; color: var(--text-dim, #4A4A52); margin: 0 0 18px; text-align: left; }
+            .v2i-kids { font-family: Nunito, sans-serif; font-size: 14px; color: var(--text-dim, #4A4A52); margin: 0 0 18px; text-align: left; }
+            .v2i-kids strong { color: var(--ink, #1A1A1F); }
+            .v2i-form { background: var(--paper, #fff); border: 1px solid var(--line, #E4DCD0); border-radius: 14px; padding: 16px 16px 14px; text-align: left; }
+            .v2i-form label { display: block; font-family: Nunito, sans-serif; font-weight: 800; font-size: 12px; letter-spacing: 2.4px; text-transform: uppercase; color: var(--coral, #E8726A); margin: 0 0 8px; }
+            .v2i-form input { width: 100%; box-sizing: border-box; font-family: Nunito, sans-serif; font-size: 16px; padding: 14px 16px; border: 1px solid var(--line, #E4DCD0); border-radius: 12px; background: var(--paper, #fff); color: var(--ink, #1A1A1F); }
+            .v2i-form button { width: 100%; margin-top: 12px; min-height: 52px; background: var(--blue, #4A7AE5); color: #fff; border: none; font-family: Nunito, sans-serif; font-weight: 800; font-size: 17px; border-radius: 999px; cursor: pointer; }
+            .v2i-note { font-size: 13px; line-height: 1.5; color: var(--text-mute, #8A8A94); margin: 10px 0 0; }
+            .v2i-or { border-top: 1px solid var(--line, #E4DCD0); margin: 22px 0 0; padding-top: 16px; font-size: 14px; line-height: 1.55; color: var(--text-dim, #4A4A52); text-align: left; }
+            .v2i-or .inapp-escape-dots { display: inline-block; margin-right: 6px; padding: 2px 8px 5px; border-radius: 8px; border: 1px solid var(--line, #E4DCD0); background: var(--paper, #fff); color: var(--ink, #1A1A1F); font-size: 14px; font-weight: 800; letter-spacing: 1.5px; line-height: 1; vertical-align: 1px; }
+            .v2i-quiet { display: block; margin: 14px 0 0; font-size: 14px; font-weight: 700; color: var(--blue, #4A7AE5); text-align: left; }
+        </style>
+        <h1 class="v2i-head">Almost there. <em>We'll email you a link to finish.</em></h1>
+        <p class="v2i-sub">Tap it from your mail app and connect Gmail in one tap. Your kids are already saved.</p>
+        {% if pending_kids %}
+        <p class="v2i-kids">{% for child in pending_kids %}<strong>{{ child.name }}</strong>{% if not loop.last %}, {% endif %}{% endfor %} <a href="{{ url_for('onboard_kids') }}" style="color:var(--blue);">Edit</a></p>
+        {% endif %}
+        <form method="post" action="{{ url_for('signup_start') }}" class="v2i-form">
+            <input type="hidden" name="send_link" value="1">
+            <label for="v2i-email">Your email</label>
+            <input id="v2i-email" name="email" type="email" required autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" placeholder="you@example.com">
+            <button type="submit">Email me the link</button>
+            <p class="v2i-note">One email, no password. Your briefings will go to this address too.</p>
+        </form>
+        <p class="v2i-or">Or open this page in your browser yourself: {% if inapp.platform == 'ios' %}<span class="inapp-escape-dots" aria-hidden="true">&bull;&bull;&bull;</span>{% endif %}{{ inapp.instructions }}</p>
+        {% if inapp.escape_url %}<a class="v2i-quiet" href="{{ inapp.escape_url }}">{{ inapp.label }}</a>{% endif %}
+        <a class="v2i-quiet" href="{{ url_for('auth_google') }}">Already signed in to Google here? Try connecting anyway</a>
+        <div class="login-privacy-link" style="margin-top: 22px;">
+            <a href="{{ url_for('privacy') }}">Privacy Policy</a>
+            <span style="margin: 0 6px; color: var(--border);">|</span>
+            <a href="{{ url_for('faq') }}">FAQ</a>
+        </div>
+{% else %}
         {# Sign in (/auth/login, no kids yet) carries signin=1 so a returning
            parent on a new phone still reaches Google. Connect Gmail after
            kids stays a plain /auth/google — she already passed the kid door. #}
-        {% set google_href = url_for('auth_google', signin=1) if not (kids_waiting|default(false)) else url_for('auth_google') %}
-        {% if is_returning %}
+        {% set google_href = url_for('auth_google', force_consent=1) if reconnect_retry|default(false) else (url_for('auth_google', signin=1) if not (kids_waiting|default(false)) else url_for('auth_google')) %}
+        {% if reconnect_retry|default(false) %}
+        <div class="login-headline">Reconnect Gmail</div>
+        <div class="login-permissions">
+            <p>Choose the Gmail inbox you use with DailyNest, then approve Gmail access on Google. Your kids, settings, and schedule are saved.</p>
+        </div>
+        <a href="{{ google_href }}" class="google-btn">
+            Reconnect Gmail
+        </a>
+        {% elif is_returning %}
         <div class="login-headline">Welcome back</div>
 
         <div class="login-permissions">
@@ -143,8 +204,11 @@
             <a href="{{ url_for('faq') }}">FAQ</a>
         </div>
         {% else %}
+        {% set v2 = signup_v2_on and kids_waiting|default(false) and not inapp|default(false) and not gmail_retry|default(false) %}
         {% if gmail_retry|default(false) %}
         <div class="login-headline">We still need Gmail</div>
+        {% elif v2 %}
+        <div class="login-headline login-headline-v2">Let's find the <em>school emails</em> buried in your inbox.</div>
         {% elif kids_waiting|default(false) %}
         <div class="login-headline">{% if inapp|default(false) %}Open this in your browser{% else %}Connect Gmail{% endif %}</div>
         {% else %}
@@ -160,9 +224,11 @@
                overstate a permission. If a Calendar scope is ever added, this
                sentence changes in the same commit. #}
             {% if gmail_retry|default(false) %}
-            <p>Google didn't finish. Your kids are still here. Connect Gmail (read-only) so we can find their school emails. That's it. We never send email from your Gmail account.</p>
+            <p>Google didn't give us Gmail access. Your kids are still here. On Google's next screen, tick the box that says <strong>View your email messages</strong> before you tap Continue. That's the only way we can find their school emails. It's read-only: we never send, delete, or move anything.</p>
             {% elif kids_waiting|default(false) and inapp|default(false) %}
             <p>Google inside Instagram and Facebook is clumsy. Open this page in your regular browser first, then connect Gmail (read-only) so we can find their school emails.</p>
+            {% elif v2 %}
+            <p>Permission slips, practice changes, pack lists — they all land in your Gmail. Google will ask for read-only access: we can read messages, but we can't send, delete, or move anything. We only use school, camp, and activity mail. Everything else is ignored.</p>
             {% elif kids_waiting|default(false) %}
             <p>We'll ask for read-only access to your Gmail, so we can find the school and kid emails. That's it. We never send email from your Gmail account. Your daily digest is delivered from digest@dailynest.io.</p>
             {% else %}
@@ -178,7 +244,16 @@
                 <p style="margin:10px 0 0;font-size:13px;"><a href="{{ url_for('onboard_kids') }}" style="color:var(--blue);">Edit kids</a></p>
             </div>
             {% endif %}
+            {% if v2 %}
+            {% include "_signup_anim_card.html" %}
+            <div class="trust-tiles">
+                <div class="trust-tile"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4A7AE5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path><circle cx="12" cy="12" r="3"></circle></svg><span>Read-only</span></div>
+                <div class="trust-tile"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4A7AE5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-3z"></path><path d="M9 12l2 2 4-4"></path></svg><span>Google verified</span></div>
+                <div class="trust-tile"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4A7AE5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"></path><path d="M6.3 7.3a8 8 0 1 0 11.4 0"></path></svg><span>Revoke anytime</span></div>
+            </div>
+            {% else %}
             <div class="privacy-note">We never store your email content. We scan, extract what matters, and discard the rest.</div>
+            {% endif %}
         </div>
 
         {% if not hide_google_button|default(false) %}
@@ -194,6 +269,14 @@
         </a>
         {% endif %}
 
+        {% if v2 %}
+        <p class="v2-under">30 days free. Use a school-only inbox if you have one.</p>
+        <p class="v2-under"><a href="{{ url_for('signup_start') }}">Not ready? Start without Gmail</a> and forward or text things in.</p>
+        <div class="v2-founder">
+            <img src="/static/brand/contact-photo-240.png" alt="" width="40" height="40">
+            <span>Built by Alix, a mom of two in New York. Questions? <a href="mailto:hi@dailynest.io">hi@dailynest.io</a></span>
+        </div>
+        {% endif %}
         <div class="login-privacy-link">
             <a href="{{ url_for('privacy') }}">Privacy Policy</a>
             <span style="margin: 0 6px; color: var(--border);">|</span>
@@ -208,7 +291,7 @@
         {# trial_card_experiment_on: during the trial_card_required 50/50
            test the card line comes off — half of new signups never meet a
            card form, so promising one here would poison the no_card arm. #}
-        <div style="font-size: 13px; color: var(--text-secondary); margin-top: 20px; line-height: 1.5;">
+        <div style="font-size: 13px; color: var(--text-secondary); margin-top: 20px; line-height: 1.5;{% if v2 %} display: none;{% endif %}">
             {% if trial_card_experiment_on or card_free_on %}
             30 days free.
             {% else %}
@@ -223,6 +306,7 @@
         {% endif %}
         {% endif %}
         {% include "_provider_notify.html" %}
+{% endif %}{# v2_inapp #}
     </div>
 </div>
 {% endblock %}

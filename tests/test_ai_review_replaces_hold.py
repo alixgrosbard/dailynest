@@ -93,11 +93,11 @@ def tmp():
 
 @pytest.fixture(autouse=True)
 def _clean_env_and_stash(monkeypatch):
-    for var in ('SEND_HOLD_FOR_REVIEW_ENABLED', 'AI_REVIEW_REPLACES_HOLD',
+    for var in ('AI_REVIEW_REPLACES_HOLD',
                 'AI_REVIEW_ALL_DIGESTS_ENABLED',
                 'FIRST_DIGEST_AI_REVIEW_ENABLED',
                 'FIRST_DIGEST_AI_AUTOFIX_ENABLED',
-                'PRESEND_REVIEW_MODEL', 'DIGEST_GATE_STRICT',
+                'PRESEND_REVIEW_MODEL',
                 'ONESHOT_DIGEST_ENABLED', 'ONESHOT_QA_REPORT_ENABLED'):
         monkeypatch.delenv(var, raising=False)
     with gate._FIRST_DIGEST_AI_STASH_LOCK:
@@ -117,7 +117,7 @@ def sent_emails(monkeypatch):
         sends.append({'args': a, 'kwargs': k})
         return True
 
-    def fake_alert(subject, body, recipient=None):
+    def fake_alert(subject, body, recipient=None, **kwargs):
         alerts.append({'subject': subject, 'body': body})
 
     import email_service
@@ -163,6 +163,12 @@ PARSED_MOCK = {'summary': 'x', 'events': [
     {'title': 'Swim meet', 'date': '2026-08-20', 'child': 'Lucie'}],
     'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
     'reminders': [], 'coming_up': []}
+
+# These tests exercise AI-review routing, not renderer failure. Use a real row
+# marker so the independent empty-letter guard does not correctly classify the
+# old `<div>digest</div>` stub as a swallowed one-row letter.
+_RENDERED_DIGEST = (
+    '<div data-dn-one-brain-row="1">Soccer Practice</div>')
 
 
 def _leftover_finding(msg='Wrong kid on the picnic row.'):
@@ -217,20 +223,11 @@ def test_presend_review_model_override(monkeypatch):
 
 # ------------------------------------------- park interplay (send-hold)
 
-def test_flag_off_marker_set_still_parks(monkeypatch):
-    """OFF = byte-identical: even a reviewed digest parks."""
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_mock_db()
-    s._presend_ai_review_completed = True
-    result = s.generate_and_send(['hold@example.com'], PARSED_MOCK, 3)
-    assert result is True
-    assert s.db.create_held_digest.called
 
 
 def test_flag_on_no_marker_sends(tmp, monkeypatch, sent_emails):
     """The waiting room is cut. No review marker still sends."""
     sends, _alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     s, db, uid = _sender_with_real_db(tmp)
     result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
@@ -244,12 +241,10 @@ def test_flag_on_oneshot_live_sends_without_1_0_marker(
     """2.0 families already had their own check. They must not park
     every day just because the 1.0 review never ran."""
     sends, _alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     s, db, uid = _sender_with_real_db(tmp)
     s._oneshot_path = True
     parsed = _parsed(s)
-    parsed['_check_verdict'] = 'clean'
     result = s.generate_and_send(['parent@example.com'], parsed, 3)
     assert result is True
     assert len(sends) == 1
@@ -259,12 +254,10 @@ def test_flag_on_oneshot_live_sends_without_1_0_marker(
 def test_flag_on_oneshot_severe_sends(tmp, monkeypatch, sent_emails):
     """2.0 severe is not a founder waiting room. Send."""
     sends, _alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     s, db, uid = _sender_with_real_db(tmp)
     s._oneshot_path = True
     parsed = _parsed(s)
-    parsed['_check_verdict'] = 'severe'
     result = s.generate_and_send(['parent@example.com'], parsed, 3)
     assert result is True
     assert len(sends) == 1
@@ -275,7 +268,6 @@ def test_flag_off_oneshot_live_skips_waiting_room(
         tmp, monkeypatch, sent_emails):
     """2.0 never sits in the waiting room, even with AI_REVIEW off."""
     sends, _alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     s, db, uid = _sender_with_real_db(tmp)
     s._oneshot_path = True
     result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
@@ -284,25 +276,6 @@ def test_flag_off_oneshot_live_skips_waiting_room(
     assert db.list_held_digests(status='held', limit=10) == []
 
 
-def test_oneshot_live_helper_skips_even_on_severe():
-    """A 2.0 severe check is not a founder queue. Broken letters still
-    hold via the safety gate (empty / clipped / truncated hero)."""
-    s = DigestSender(None, "https://dailynest.io", mock.MagicMock(),
-                     user_id="u-2")
-    s._oneshot_path = True
-    assert s._oneshot_live_skips_manual_park({}) is True
-    assert s._oneshot_live_skips_manual_park(
-        {'_check_verdict': 'clean'}) is True
-    assert s._oneshot_live_skips_manual_park(
-        {'_check_verdict': 'fixable'}) is True
-    assert s._oneshot_live_skips_manual_park(
-        {'_check_verdict': 'severe'}) is True
-    s._oneshot_read_only = True
-    assert s._oneshot_live_skips_manual_park(
-        {'_check_verdict': 'clean'}) is True
-    s._oneshot_path = False
-    assert s._oneshot_live_skips_manual_park(
-        {'_check_verdict': 'clean'}) is False
 
 
 def test_oneshot_lede_strip_does_not_park(monkeypatch):
@@ -346,24 +319,16 @@ def test_oneshot_lede_strip_failed_does_not_hold(monkeypatch):
         'action_items': [{'task': 'Fee $100', 'deadline': '2026-08-16'}],
     }
     assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-16') is False
-    assert parsed.get('_check_verdict') is None
-    s = DigestSender(None, "https://dailynest.io", mock.MagicMock(),
-                     user_id="u-2")
-    s._oneshot_path = True
-    parsed['_check_verdict'] = 'clean'
-    assert s._oneshot_live_skips_manual_park(parsed) is True
 
 
 def test_flag_on_oneshot_shadow_sends(tmp, monkeypatch, sent_emails):
     """A 2.0 shadow is not a family waiting-room park either."""
     sends, _alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     s, db, uid = _sender_with_real_db(tmp)
     s._oneshot_path = True
     s._oneshot_read_only = True
     parsed = _parsed(s)
-    parsed['_check_verdict'] = 'clean'
     result = s.generate_and_send(['parent@example.com'], parsed, 3)
     assert result is True
     assert len(sends) == 1
@@ -373,7 +338,6 @@ def test_flag_on_oneshot_shadow_sends(tmp, monkeypatch, sent_emails):
 def test_flag_on_reviewed_skips_park_and_sends(tmp, monkeypatch, sent_emails):
     """ON + reviewed marker: no park, the digest sends immediately."""
     sends, alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     s, db, uid = _sender_with_real_db(tmp)
     s._presend_ai_review_completed = True
@@ -509,7 +473,7 @@ def test_leftovers_flow_to_gate_on_regular_send(tmp, monkeypatch,
     gate.stash_first_digest_ai_findings(
         uid, [_leftover_finding('Wrong kid on the picnic row.')])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'])
     assert result['action'] == 'send'
@@ -530,7 +494,7 @@ def test_hold_leftovers_do_not_alert_on_regular_send(tmp, monkeypatch,
     gate.stash_first_digest_ai_findings(
         uid, [_park_leftover_finding('This briefing is for the wrong family.')])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'])
     assert result['action'] == 'send'
@@ -541,15 +505,14 @@ def test_hold_leftovers_do_not_alert_on_regular_send(tmp, monkeypatch,
         assert uid not in gate._FIRST_DIGEST_AI_STASH
 
 
-def test_leftovers_do_not_hold_under_strict(tmp, monkeypatch, sent_emails):
-    """Leftovers are not a waiting-room hold, even in strict mode."""
+def test_leftovers_do_not_create_review_holds(tmp, monkeypatch, sent_emails):
+    """Leftovers never create a founder review hold."""
     sends, alerts = sent_emails
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
-    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
     s, db, uid = _sender_with_real_db(tmp)
     gate.stash_first_digest_ai_findings(uid, [_park_leftover_finding()])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'])
     assert result['action'] == 'send'
@@ -561,7 +524,7 @@ def test_clean_stash_consumed_no_alert(tmp, monkeypatch, sent_emails):
     s, db, uid = _sender_with_real_db(tmp)
     gate.stash_first_digest_ai_findings(uid, [])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'])
     assert result['action'] == 'send'
@@ -570,22 +533,6 @@ def test_clean_stash_consumed_no_alert(tmp, monkeypatch, sent_emails):
         assert uid not in gate._FIRST_DIGEST_AI_STASH
 
 
-def test_flag_off_stash_not_consumed_on_regular_send(tmp, monkeypatch,
-                                                     sent_emails):
-    """OFF = byte-identical: the pre-2026-08-16 behavior (stash ignored on
-    non-first sends) is preserved."""
-    sends, alerts = sent_emails
-    s, db, uid = _sender_with_real_db(tmp)
-    gate.stash_first_digest_ai_findings(uid, [_leftover_finding()])
-    result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
-        subject='Today', parsed_data=_parsed(s),
-        recipients=['parent@example.com'])
-    assert result['action'] == 'send'
-    assert 'presend_ai_review' not in [f.check_id for f in result['findings']]
-    assert alerts == []
-    with gate._FIRST_DIGEST_AI_STASH_LOCK:
-        assert uid in gate._FIRST_DIGEST_AI_STASH
 
 
 def test_first_digest_branch_consumes_quietly(tmp, monkeypatch, sent_emails):
@@ -597,7 +544,7 @@ def test_first_digest_branch_consumes_quietly(tmp, monkeypatch, sent_emails):
     s, db, uid = _sender_with_real_db(tmp)
     gate.stash_first_digest_ai_findings(uid, [_park_leftover_finding()])
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'],
         trigger_source=gate.FIRST_DIGEST_SENTINEL)
@@ -609,7 +556,6 @@ def test_first_digest_branch_consumes_quietly(tmp, monkeypatch, sent_emails):
 def test_gate_disabled_still_sends(tmp, monkeypatch, sent_emails):
     """Waiting room is cut even if the safety gate is off."""
     sends, _alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
     s, db, uid = _sender_with_real_db(tmp)
@@ -633,7 +579,7 @@ def test_sender_carried_leftovers_beat_the_stash(tmp, monkeypatch,
         uid, [_leftover_finding('STALE finding from another run.')])
     # ...but THIS run carries a hold leftover.
     result = gate.evaluate_and_act(
-        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+            db=db, user_id=uid, html=_RENDERED_DIGEST, text_body='digest',
         subject='Today', parsed_data=_parsed(s),
         recipients=['parent@example.com'],
         presend_ai_leftovers=[_park_leftover_finding('THIS run finding.')])
@@ -654,7 +600,6 @@ def test_end_to_end_reviewed_clean_sends_without_park(tmp, monkeypatch,
     marker stamped -> gate consumes the empty stash -> park skipped ->
     customer send goes out. Zero human involvement."""
     sends, alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
     monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
@@ -675,7 +620,6 @@ def test_end_to_end_reviewed_clean_sends_without_park(tmp, monkeypatch,
 def test_end_to_end_brownout_sends(tmp, monkeypatch, sent_emails):
     """The review could not run. The waiting room is still cut. Send."""
     sends, alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
     monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
@@ -699,7 +643,6 @@ def test_end_to_end_flag_only_leftovers_send_without_park(
     already ran, so send. Do not park. Do not ding the founder about
     the leftover (Anne / Josh, 2026-08-16)."""
     sends, alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
     monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
@@ -874,7 +817,6 @@ def test_hide_both_twins_keeps_one(tmp, monkeypatch):
 def test_serious_hold_verdict_sends(tmp, monkeypatch, sent_emails):
     """A leftover HOLD does not park. Nobody works the waiting room."""
     sends, _alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
     monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
@@ -898,7 +840,6 @@ def test_lede_floor_strips_and_sends(tmp, monkeypatch, sent_emails):
     """Opening says enjoy the downtime; a $100 cancel is due today.
     Strip the calm sentence and send. Do not park."""
     sends, _alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
     monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
@@ -932,7 +873,6 @@ def test_lede_hold_verdict_is_stripped_not_parked(
         tmp, monkeypatch, sent_emails):
     """Model says hold for the relax-over-$100 case. We strip and send."""
     sends, _alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
     monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
@@ -964,7 +904,6 @@ def test_lede_hold_verdict_is_stripped_not_parked(
 def test_lede_strip_failed_still_sends(tmp, monkeypatch, sent_emails):
     """If the calm sentence cannot be removed, still send. No waiting room."""
     sends, _alerts = sent_emails
-    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
     monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
@@ -1054,16 +993,6 @@ def _clipped():
         can_pre_send=True)
 
 
-def test_flag_off_title_explosion_still_holds(tmp, monkeypatch, sent_emails):
-    """OFF = byte-identical: the safety gate still parks an explosion."""
-    sends, alerts = sent_emails
-    s, db, uid = _sender_with_real_db(tmp)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_explosion()])
-    result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
-    assert result is True
-    assert sends == []
-    assert len(db.list_held_digests(status='held', limit=10)) == 1
-    assert alerts and 'HELD a digest' in alerts[0]['subject']
 
 
 def test_flag_on_title_explosion_sends_quietly(tmp, monkeypatch, sent_emails):
@@ -1080,17 +1009,6 @@ def test_flag_on_title_explosion_sends_quietly(tmp, monkeypatch, sent_emails):
     assert alerts == []
 
 
-def test_flag_on_gmail_clip_still_holds(tmp, monkeypatch, sent_emails):
-    """A letter that will arrive cut off still stops."""
-    sends, alerts = sent_emails
-    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
-    s, db, uid = _sender_with_real_db(tmp)
-    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_clipped()])
-    result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
-    assert result is True
-    assert sends == []
-    assert len(db.list_held_digests(status='held', limit=10)) == 1
-    assert alerts and 'HELD a digest' in alerts[0]['subject']
 
 
 def test_oneshot_live_title_explosion_sends_without_ai_review_flag(

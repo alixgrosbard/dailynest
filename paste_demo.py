@@ -14,24 +14,9 @@ Two things make this different from every other parse path:
 2. There is no user. No user_id, no db, no registered kids, and nothing
    is persisted — the pasted text lives for the length of one request.
 
-Extraction reuses the EXISTING user-submitted path
-(ClaudeParser._parse_user_submitted_batch, the dedicated prompt behind
-SMS_DEDICATED_EXTRACTION_PROMPT). Pasted text is the same shape of
-problem as a texted photo or a save@ forward: she deliberately submitted
-it, so the job is to extract, not to decide whether to skip.
-
-After extraction, the result runs through the SAME post-extraction
-pipeline production runs (ClaudeParser.run_post_extraction_pipeline) —
-one pipeline, no mirror. The demo's promise is "this is what your digest
-would show", and raw extraction is not that: the founder pasted a real
-phase-in email ("Your child is in GROUP A") and got BOTH groups back,
-while production's group scoping would have hidden the Group-B-only
-rows. The pipeline runs in a no-user mode (db=None, user_id=None, no
-registered kids — every user-dependent pass skips itself) and with
-INBOX semantics (user_submitted=False), because the digest being
-demonstrated is the inbox path. Rows the pipeline hides land in the
-_hidden_* sidecars, which build_rows never reads — in the real product
-they'd sit in the recoverable Hidden footer.
+Extraction uses the standalone Digest 2.0 submitted-content path. Pasted
+text is the same shape of problem as a texted photo or a save@ forward:
+she deliberately submitted it, so the job is to extract every dated fact.
 
 QUALITY FLOOR. A thin answer is worse than none — it proves we do not
 know her family. If nothing dated and future survives normalization, the
@@ -244,30 +229,40 @@ def source_label(text) -> str:
 
 # -------------------------------------------------------------- parsing
 
-def _build_parser():
-    """A ClaudeParser configured exactly as the user-submitted path builds
-    one, minus the user: no db, no user_id, no registered kids. Everything
-    the dedicated prompt needs is the text itself."""
-    from main import load_config
-    from claude_parser import ClaudeParser
+class _PasteOverflow(Exception):
+    pass
 
-    config = load_config()
-    parser = ClaudeParser(
-        model=config.get('claude', {}).get('model', 'claude-sonnet-4-6'),
-        known_children=[], user_id=None, db=None,
-        timezone='America/New_York', user_submitted=True)
-    # Distinct usage tag so /admin spend reporting can separate demo
-    # traffic from paying-customer parses.
-    parser._usage_caller = USAGE_CALLER
-    return parser
+
+class _Digest2PasteParser:
+    """Small compatibility adapter for tests and demo usage accounting."""
+
+    _usage_caller = USAGE_CALLER
+
+    def __init__(self):
+        self.client = None
+
+    def parse_email(self, email):
+        from time_utils import local_now, today_iso
+        import submitted_extract
+
+        today = today_iso('America/New_York')
+        buckets, raw = submitted_extract.extract_submitted_buckets(
+            email, [], today,
+            local_now('America/New_York').strftime('%A, %B %d, %Y'),
+            client=self.client, caller=USAGE_CALLER)
+        if raw and raw.get('overflow'):
+            raise _PasteOverflow()
+        parsed, _past_dropped = submitted_extract.normalize_submitted_buckets(
+            buckets, [], today)
+        return parsed
+
+
+def _build_parser():
+    return _Digest2PasteParser()
 
 
 def _stamp_source_fields(parsed, email):
-    """Mirror the source-stamping parse_emails' merge loop does for a
-    single-email batch. run_post_extraction_pipeline requires items to
-    carry gmail_id/source_sender (group scoping keys hides by gmail_id;
-    routing reads source_sender), and _parse_user_submitted_batch does
-    not stamp them."""
+    """Give each demo row its synthetic source identity."""
     for key in ('events', 'action_items', 'schedule_changes',
                 'items_to_bring'):
         for item in (parsed or {}).get(key) or []:
@@ -280,41 +275,8 @@ def _stamp_source_fields(parsed, email):
     return parsed
 
 
-def _run_production_pipeline(parser, parsed, email):
-    """Run the post-extraction pipeline production runs, in no-user mode.
-
-    Two deliberate choices:
-      - INBOX semantics (user_submitted=False for the pipeline only): the
-        demo's promise is "this is what your digest would show", and the
-        digest is the inbox path. The dedicated user-submitted prompt
-        stays in charge of EXTRACTION; but the pipeline's user_submitted
-        exemptions (group scoping's "a deliberate forward is never
-        filtered", the camp narrowing) would misrepresent the product
-        here — the founder's phase-in paste showed BOTH groups while
-        production would have scoped to Group A.
-      - Fail-open to the raw extraction: a pipeline error degrades the
-        demo to pre-pipeline behavior, never to a 500 or a false floor.
-
-    db=None / user_id=None / known_children=[] are handled inside the
-    pipeline — every user-dependent pass guards on db/user and skips.
-    A parser without the method (test fakes that only stub extraction)
-    passes through untouched.
-    """
-    pipeline = getattr(parser, 'run_post_extraction_pipeline', None)
-    if pipeline is None:
-        return parsed
-    try:
-        parser.user_submitted = False
-        return pipeline(parsed, [email]) or parsed
-    except Exception as e:                                   # noqa: BLE001
-        print(f"[paste-demo] pipeline failed open, showing raw "
-              f"extraction: {type(e).__name__}: {e}")
-        return parsed
-
-
 def parse_pasted_text(text, parser_factory=None):
-    """Extract with the dedicated user-submitted prompt, then run the
-    production post-extraction pipeline over the result.
+    """Extract pasted text with Digest 2.0.
 
     parser_factory is the injectable seam the offline tests use; nothing
     in production passes it. Returns the parsed dict, or {} when the
@@ -322,8 +284,8 @@ def parse_pasted_text(text, parser_factory=None):
     Anthropic outage shows "try a different email" rather than a stack
     trace.
 
-    OVERFLOW IS NOT EMPTY. _parse_user_submitted_batch raises
-    _BatchOverflow when the model hit max_tokens, i.e. it found so much
+    OVERFLOW IS NOT EMPTY. The adapter raises ``_PasteOverflow`` when the
+    model hit max_tokens, i.e. it found so much
     that the JSON was cut off. Blanket-catching that returned {}, so the
     single RICHEST paste — a packed newsletter, our best-case demo input
     — was told "there's nothing dated in this one" (review, 2026-07-31).
@@ -338,23 +300,22 @@ def parse_pasted_text(text, parser_factory=None):
         'source_sender': 'paste-demo',
     }
     try:
-        from claude_parser import _BatchOverflow
-    except Exception:                                        # noqa: BLE001
-        _BatchOverflow = ()
-    try:
         parser = (parser_factory or _build_parser)()
-        parsed = parser._parse_user_submitted_batch([email]) or {}
-    except _BatchOverflow:
+        parsed = parser.parse_email(email) or {}
+    except _PasteOverflow:
         # Must precede the generic handler below: _BatchOverflow is an
         # Exception, and a dense paste is the one failure we want to name
         # honestly rather than report as "nothing dated in this one".
         print("[paste-demo] parse overflowed max_tokens (dense input)")
         return {ERROR_KEY: 'overflow'}
     except Exception as e:                                   # noqa: BLE001
+        if type(e).__name__ == '_BatchOverflow':
+            print("[paste-demo] parse overflowed max_tokens (dense input)")
+            return {ERROR_KEY: 'overflow'}
         print(f"[paste-demo] parse failed: {type(e).__name__}: {e}")
         return {}
     _stamp_source_fields(parsed, email)
-    return _run_production_pipeline(parser, parsed, email)
+    return parsed
 
 
 # ------------------------------------------------------------- rendering

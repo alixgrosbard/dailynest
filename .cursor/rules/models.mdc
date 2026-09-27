@@ -1,0 +1,12 @@
+---
+description: Best model plans and reviews; Sonnet-class subagents write the code. Never let the writer grade its own work.
+alwaysApply: true
+---
+
+# Which model does what
+
+- **Plan, design, decide, read logs and shipped letters:** the highest-quality model available (Opus-class or better).
+- **Write code and tests:** Sonnet-class subagents, one per well-scoped task, handed the plan.
+- **Review the diff, verify tests, grade the letter:** the highest-quality model again, never the one that wrote it.
+
+Cheap model types, expensive model thinks and checks. Same rule in `AGENTS.md` section 2.

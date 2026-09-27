@@ -362,19 +362,9 @@ def test_title_repeat_sibling_false_positive_is_pinned():
     sits in a separate <td> outside the captured title div, and
     _normalize_title strips span markup regardless.
 
-    This test asserts the CURRENT (wrong) behavior on purpose. If it starts
-    failing, one of two things happened:
-
-      1. Someone taught the check to read kid attribution — the real fix.
-         Delete this test and the limitation note, and DIGEST_GATE_STRICT
-         becomes safe to consider.
-      2. Someone weakened duplicate detection to make the 8 production
-         alerts go away. That is NOT the fix; it re-opens the unfolded
-         explosion class this check exists to catch. Revert it.
-
-    Until case 1 lands, DIGEST_GATE_STRICT must stay OFF: flipping it would
-    hold every multi-kid household's digest with a shared task, forever,
-    since PREVIEW_ALLOWLIST is empty.
+    This test pins the known false positive so a future fix must add kid
+    context instead of weakening duplicate detection. Digest 2.0 filters this
+    result after its duplicate janitor runs, so it cannot block a send.
     """
     def row(title, kid):
         return (

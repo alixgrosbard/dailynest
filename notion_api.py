@@ -184,13 +184,36 @@ class NotionClient:
             'title': title,
             'properties': flat,
             'created_time': page.get('created_time') or '',
+            'last_edited_time': page.get('last_edited_time') or '',
         }
 
     def set_db_property(self, page_id: str, property_name: str, value, prop_type: str = 'select') -> None:
         """
         Update a single typed property on a database row.
-        Supported prop_type values: 'select', 'date', 'rich_text', 'url', 'status'.
+        Supported prop_type values: 'select', 'date', 'rich_text', 'url',
+        'status', 'checkbox'.
         """
+        self._client.pages.update(
+            page_id=page_id,
+            properties=self._typed_property(property_name, value, prop_type))
+
+    def set_db_properties(self, page_id: str, updates: Dict) -> None:
+        """Update several typed properties on one row in a single call.
+
+        `updates` is {name: (prop_type, value)}. One request, so a row is
+        never left half-moved (Column changed, Status not) by a failure
+        between two calls.
+        """
+        payload = {}
+        for name, (prop_type, value) in (updates or {}).items():
+            payload.update(self._typed_property(name, value, prop_type))
+        if payload:
+            self._client.pages.update(page_id=page_id, properties=payload)
+
+    @staticmethod
+    def _typed_property(property_name: str, value, prop_type: str) -> Dict:
+        if prop_type == 'checkbox':
+            return {property_name: {'checkbox': bool(value)}}
         if prop_type == 'select':
             payload = {property_name: {'select': {'name': value} if value else None}}
         elif prop_type == 'status':
@@ -205,7 +228,7 @@ class NotionClient:
             payload = {property_name: {'url': value or None}}
         else:
             raise ValueError(f"Unsupported prop_type: {prop_type}")
-        self._client.pages.update(page_id=page_id, properties=payload)
+        return payload
 
     def create_database_page(self, database_id: str, properties: Dict,
                              markdown: str = "") -> Dict:

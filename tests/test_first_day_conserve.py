@@ -36,6 +36,9 @@ class TestFirstLastDayRegex(unittest.TestCase):
             'First day of 10th grade',
             'First day of 11th grade',
             'First day of 12th grade',
+            "Eisenhower: Mecca's first day of first grade",
+            'First day of second grade',
+            'Last day of twelfth grade',
         ):
             self.assertTrue(od._is_first_last_day_of_school(t), t)
 

@@ -27,8 +27,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import oneshot_cutover
 import oneshot_digest
+import oneshot_store_repair as store_repair
 
 
 AS_OF = '2026-08-14'
@@ -91,7 +91,7 @@ def _oneshot_store_floor():
 
 
 def _score(oneshot, pipeline=None, flags=None):
-    return oneshot_cutover.score_cutover(
+    return store_repair.score_cutover(
         pipeline or _pipeline_single(), oneshot,
         children=CHILDREN, flags=flags, as_of=AS_OF)
 
@@ -125,7 +125,7 @@ def test_new_flag_alone_is_inert(monkeypatch):
     refuses (safety property — see the plan's Sequencing section), so
     the filter never runs and the silent pass is unchanged."""
     monkeypatch.setenv('GRADER_HIDDEN_NOT_COVERED', '1')
-    assert oneshot_cutover.grader_hidden_not_covered_enabled() is False
+    assert store_repair.grader_hidden_not_covered_enabled() is False
     grade = _score(_oneshot_hidden(), flags=HIDE_FLAGS)
     assert grade['verdict'] == 'pass'
     assert grade['missed'] == []
@@ -133,14 +133,13 @@ def test_new_flag_alone_is_inert(monkeypatch):
 
 # --------------------------------------------------------------- case 4
 
-def test_both_on_miss_is_seen_and_repaired(temp_db, monkeypatch):
+def test_both_on_miss_is_seen_and_repaired(monkeypatch):
     """The case that proves the fix: both flags on, the miss is seen at
     compare(), and grade_user's own repair pass copies the row back in
     so the family moves AND the parent sees the line."""
     monkeypatch.setenv('CUTOVER_REPAIR_VISIBLE_COVERAGE', '1')
     monkeypatch.setenv('GRADER_HIDDEN_NOT_COVERED', '1')
-    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    assert oneshot_cutover.grader_hidden_not_covered_enabled() is True
+    assert store_repair.grader_hidden_not_covered_enabled() is True
 
     oneshot = _oneshot_hidden()
     grade = _score(oneshot, flags=HIDE_FLAGS)
@@ -148,19 +147,7 @@ def test_both_on_miss_is_seen_and_repaired(temp_db, monkeypatch):
     assert any(oneshot_digest._titles_match(m.get('title') or '', TITLE)
                for m in grade['missed'])
 
-    uid = temp_db.create_user('joshgold@gmail.com', 'g-j', 'Josh Gold')
-    temp_db.add_child(uid, 'Jack')
-    user = temp_db.get_user(uid)
-    out = oneshot_cutover.grade_user(
-        temp_db, user, persist_grade=False, as_of=AS_OF,
-        oneshot_result=oneshot,
-        pipeline_parsed=_pipeline_single())
-    assert out['verdict'] == 'pass'
-    assert out.get('repaired') == [TITLE]
-    assert any('copied' in r and 'kept them' in r
-               for r in (out.get('reasons') or []))
-
-    repaired, added = oneshot_cutover.repair_cutover_misses(
+    repaired, added = store_repair.repair_cutover_misses(
         oneshot, _pipeline_single(), grade['missed'],
         children=CHILDREN, as_of=AS_OF, flags=oneshot.get('_check_flags'))
     assert added == [TITLE]
@@ -182,7 +169,7 @@ def test_visible_row_still_covers(monkeypatch):
     grade = _score(oneshot)
     assert grade['verdict'] == 'pass'
     assert grade['missed'] == []
-    repaired, added = oneshot_cutover.repair_cutover_misses(
+    repaired, added = store_repair.repair_cutover_misses(
         oneshot, _pipeline_single(), grade['missed'],
         children=CHILDREN, as_of=AS_OF)
     assert added == []
@@ -221,7 +208,7 @@ def test_leftover_twin_case_still_behaves(monkeypatch):
     grade = _score(oneshot, pipeline=pipeline, flags=HIDE_FLAGS)
     assert grade['verdict'] == 'fail'
     assert len(grade['missed']) == 1
-    repaired, added = oneshot_cutover.repair_cutover_misses(
+    repaired, added = store_repair.repair_cutover_misses(
         oneshot, pipeline, grade['missed'],
         children=CHILDREN, as_of=AS_OF, flags=oneshot.get('_check_flags'))
     assert added == [TITLE]

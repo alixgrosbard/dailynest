@@ -66,12 +66,15 @@ def test_flag_off_prompt_byte_identical(monkeypatch):
     monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
     profile = {'display_name': 'Alix', 'email': 'alixgrosbard@gmail.com'}
     a = oneshot_digest.build_oneshot_prompt(
-        profile, CHILDREN, EMAILS, '2026-08-15', extra_rules='')
+        profile, CHILDREN, EMAILS, '2026-08-15')
     b = oneshot_digest.build_oneshot_prompt(
         profile, CHILDREN, EMAILS, '2026-08-15')
     assert a == b
     assert '"conflicts"' not in a
     assert 'overlapping times' not in a
+    # Kid Google Calendar alerts are a standing rule, not this flag.
+    import calendar_alert as _cal
+    assert _cal.WRITER_RULE in a
 
 
 def test_flag_on_adds_conflicts_schema(monkeypatch):
@@ -169,14 +172,6 @@ def test_date_suspect_keeps_the_row_and_drops_the_date():
     assert parsed['action_items'][0]['deadline'] is None
 
 
-def test_verdict_ladder():
-    import oneshot_digest as od
-    assert od.check_verdict([]) == 'clean'
-    assert od.check_verdict([{'severity': 'fixable'}]) == 'fixable'
-    assert od.check_verdict([{'severity': 'fixable'},
-                             {'severity': 'severe'}]) == 'severe'
-    # legacy flags carry no severity and must not read as clean
-    assert od.check_verdict([{'title': 'x'}]) == 'fixable'
 
 
 def test_unknown_class_changes_nothing():
@@ -252,8 +247,3 @@ def test_hide_resolves_to_one_row_not_every_same_title_row():
     od.apply_check_actions(parsed, flags)
     assert od._row_is_hidden(parsed['events'][0], 'event', flags) is True
     assert od._row_is_hidden(parsed['events'][1], 'event', flags) is False
-
-
-def test_all_unknown_classes_is_not_clean():
-    import oneshot_digest as od
-    assert od.check_verdict([{'severity': 'report'}]) == 'fixable'

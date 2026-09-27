@@ -69,6 +69,28 @@ def test_kill_switch_off_value_reports_off(client, monkeypatch):
     assert d['flags']['SUBJECT_VOICE_ENABLED']['effective'] is False
 
 
+def test_sunday_planning_registry_matches_default_on_rollback_gate(
+        client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.delenv('SUNDAY_PLANNING', raising=False)
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['SUNDAY_PLANNING'] == {
+        'set': False, 'on': True, 'effective': True, 'default': 'on'}
+
+    monkeypatch.setenv('SUNDAY_PLANNING', '')
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['SUNDAY_PLANNING']['set'] is True
+    assert flags['SUNDAY_PLANNING']['effective'] is True
+
+    monkeypatch.setenv('SUNDAY_PLANNING', '0')
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['SUNDAY_PLANNING']['set'] is True
+    assert flags['SUNDAY_PLANNING']['effective'] is False
+
+
 def test_int_flag_reports_value(client, monkeypatch):
     monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
     monkeypatch.setenv('JUDGE_MAX_PER_LIST', '50')
@@ -82,6 +104,36 @@ def test_no_raw_values_echoed(client, monkeypatch):
     monkeypatch.setenv('HOSTNOTE_DESC_GUARD', 'some-secret-looking-string')
     resp = client.get('/admin/flags?key=test-admin-key-only')
     assert 'some-secret-looking-string' not in resp.get_data(as_text=True)
+
+
+def test_briefing_upgrade_pilot_flags_report_exact_scope_without_email_leak(
+        client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '1')
+    monkeypatch.setenv(
+        'BRIEFING_UPGRADES_ALLOWLIST',
+        ' AlixGrosbard@gmail.com, second@example.com ')
+    response = client.get('/admin/flags?key=test-admin-key-only')
+    body = response.get_data(as_text=True)
+    flags = response.get_json()['flags']
+
+    assert flags['BRIEFING_UPGRADES_ENABLED']['effective'] is True
+    assert flags['BRIEFING_UPGRADES_ALLOWLIST'] == {
+        'set': True, 'count': 2, 'effective': True,
+        'chained_to': 'BRIEFING_UPGRADES_ENABLED',
+    }
+    assert 'AlixGrosbard@gmail.com' not in body
+
+
+def test_briefing_upgrade_allowlist_is_ineffective_when_switch_is_off(
+        client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '0')
+    monkeypatch.setenv('BRIEFING_UPGRADES_ALLOWLIST', 'alix@example.com')
+    flags = client.get(
+        '/admin/flags?key=test-admin-key-only').get_json()['flags']
+    assert flags['BRIEFING_UPGRADES_ALLOWLIST']['count'] == 1
+    assert flags['BRIEFING_UPGRADES_ALLOWLIST']['effective'] is False
 
 
 # ------------------------- /admin/add-event (manual event insert, 2026-07-18)
@@ -145,6 +197,40 @@ def test_add_event_rejects_bad_date(client, temp_db, monkeypatch):
     assert r.status_code == 400
 
 
+def test_add_event_empty_child_is_blank_not_family(client, temp_db, monkeypatch):
+    """North star §7 / §11: empty child on a closure row is blank, never Family."""
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    uid = _seed_add(temp_db)
+    r = client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=Labor%20Day%20closure'
+                   '&date=2026-09-07&execute=1')
+    d = r.get_json()
+    assert d['dry_run'] is False and d['inserted_id']
+    assert d['added']['child'] == ''
+    with temp_db._connection() as conn:
+        row = conn.execute(
+            "SELECT child_name, kid_write_source, source_sender "
+            "FROM pending_events WHERE user_id=?", (uid,)).fetchone()
+    assert row[0] in ('', None)
+    assert row[1] == 'user'
+    assert row[2] == 'admin manual add'
+
+
+def test_add_event_explicit_family_still_family(client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    uid = _seed_add(temp_db)
+    r = client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=All-school%20picnic'
+                   '&date=2026-09-10&child=family&execute=1')
+    d = r.get_json()
+    assert d['added']['child'] == 'Family'
+    with temp_db._connection() as conn:
+        row = conn.execute(
+            "SELECT child_name FROM pending_events WHERE user_id=?",
+            (uid,)).fetchone()
+    assert row[0] == 'Family'
+
+
 def test_add_event_dedups_against_existing(client, temp_db, monkeypatch):
     monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
     uid = _seed_add(temp_db)
@@ -156,6 +242,40 @@ def test_add_event_dedups_against_existing(client, temp_db, monkeypatch):
         n = conn.execute("SELECT count(*) FROM pending_events "
                          "WHERE user_id=?", (uid,)).fetchone()[0]
     assert n == 1
+
+
+def test_add_event_dedup_stamps_inbox_twin_as_curated(client, temp_db, monkeypatch):
+    """Same-day fuzzy fold must still mark the survivor as a person-checked
+    row. kid_write_source='user' alone is not the floor."""
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    uid = _seed_add(temp_db)
+    temp_db.add_pending_event(
+        event_id='inbox-twin', title='Ramapo Spirit Day',
+        start_time='2026-07-23', child_name='Jack,Lucie', user_id=uid,
+        source_subject='Spirit Day next week!',
+        source_sender='camp@ramapo.org', memory_type='durable')
+    r = client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=Ramapo Spirit Day'
+                   '&date=2026-07-23&child=Jack,Lucie'
+                   '&source_subject=Hand-curated%20for%20first%20briefing'
+                   '&execute=1')
+    d = r.get_json()
+    assert d['dry_run'] is False
+    with temp_db._connection() as conn:
+        rows = conn.execute(
+            "SELECT event_id, source_sender, source_subject, kid_write_source "
+            "FROM pending_events WHERE user_id=?", (uid,)).fetchall()
+    assert len(rows) == 1
+    assert rows[0][1] == 'admin manual add'
+    assert (rows[0][2] or '').startswith('Hand-curated')
+    assert rows[0][3] == 'user'
+    import curated_events as ce
+    self_row = {
+        'source_sender': rows[0][1],
+        'source_subject': rows[0][2],
+        'kid_write_source': rows[0][3],
+    }
+    assert ce.is_curated_row(self_row)
 
 
 def test_enrollment_pill_registered_and_unchained(client, monkeypatch):
