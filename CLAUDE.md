@@ -718,9 +718,11 @@ calls per sweep, 12s each, answers cached for the process. **(2)** a sweep
 that cannot finish for six hours EMAILS the founder once (then at most
 daily) naming what to click, because a retry loop that never speaks is
 indistinguishable from a job that works — that is how this hid. **The
-Cursor Tasks half still needs one human action:** open that board in
-Notion, ... menu, Connections, add the DailyNest integration. Until then
-the sweep does the Production Log and reports the other as unreachable.
+Cursor Tasks sharing gap is closed** (checked 2026-09-27: the founder
+confirmed the board is shared, and the sweeps after the 2026-09-26 deploys
+read it with no "Could not find database" error). If that error ever comes
+back, the fix is the same: open that board in Notion, ... menu,
+Connections, add the DailyNest integration.
 See `tests/test_board_sweep_shallow.py`.
 
 **And every night it tidies the rest (2026-09-26).** The deploy sweep only
