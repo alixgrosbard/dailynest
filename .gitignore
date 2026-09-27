@@ -63,3 +63,4 @@ static/instagram-profile.svg
 .claude/*
 !.claude/settings.json
 !.claude/hooks/
+!.claude/skills/

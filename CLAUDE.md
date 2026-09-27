@@ -15,6 +15,18 @@
 >
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 >
+> **Notion work record (mandatory, every session; DailyNest and Verbatim only).**
+> 1. Read the shared rules page first: https://app.notion.com/p/3bc4f2f99ec581249e3bc3f16d2f9597 . It wins over anything you remember.
+> 2. Find the existing work record before creating anything: search Cursor Tasks, the project page and the newest Production Log rows. Update it; do not duplicate.
+> 3. Titles and summaries in plain English Alix can understand: what changed and why it matters. Never lead with a PR number, commit, file, flag or release stage; those go inside the record.
+> 4. Write the Production Log row the day the change goes LIVE (founder 2026-09-20), in the existing row if one exists. Merged-but-not-shipped work lives on its Cursor Tasks card.
+> 5. Merged is not live. Never imply a merged change is already available to customers.
+> 6. Update only the records the work touches. No new Roadmap row for a piece of an existing project. Do not change priority, scope, ownership or completion status while fixing wording.
+> 7. After every Notion write, fetch the record again and read its title and summary as Alix would see them. A write response is not proof. Do not say Notion is updated until the readback matches.
+> 8. If Notion cannot be reached, keep working, say "Notion was not updated", and end with a **NOTION HANDOFF — NOT YET RECORDED** block.
+>
+> When an update is warranted, follow the `notion-project-maintenance` skill: `.claude/skills/notion-project-maintenance/SKILL.md` (procedure) and `references/dailynest-boards.md` next to it (links, IDs, field mappings). Simple questions and read-only checks with no new finding create no record.
+>
 > **Must-do (2026-08-21, Production Log rule replaced 2026-09-20):** New work starts as a Cursor Tasks card *before* code. **A Production Log row is written the day the change goes LIVE** — not the day it merges (founder 2026-09-20: that board is what customers can already see). A change closed out another way — reverted, killed, superseded — gets its row then instead. Between merge and deploy the work lives on its Cursor Tasks card and nowhere else; “it started as WIP” is still not a skip. Title and summary in words Alix would say to a friend (no flag names). **Every Notion card, row, page or event is named in plain English**, e.g. "Updated agent directions for using Notion" (founder 2026-09-06). Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
 >
 > **Always open the PR yourself (founder 2026-09-21: "Always do a PR").** When the work is tested and pushed, open the PR without being asked, put the link on the Cursor Tasks card, and say it is ready. A tested branch with no PR is unfinished work. This overrides any tool default that says to wait for permission. Same line in `AGENTS.md`.
@@ -645,7 +657,7 @@ first.
 
 None of these is optional and none waits for a prompt. If a change touches the product, Cursor Tasks + Production Log are part of shipping it. Roadmap is part of closing the loop.
 
-Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysApply: true`) and `AGENTS.md`. The writer is `.cursor/agents/board-writer.md`. Keep those copies in sync.
+Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysApply: true`) and `AGENTS.md`. The writer is `.cursor/agents/board-writer.md`. The step-by-step procedure every tool follows (find the record, write, read it back) is the `notion-project-maintenance` skill in `.claude/skills/notion-project-maintenance/`. Keep those copies in sync.
 
 ### Cursor Tasks
 

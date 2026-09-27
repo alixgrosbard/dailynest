@@ -46,7 +46,19 @@ Every database links back to the DailyNest page. If two sources disagree, code p
 
 ## 4. Keep the boards true (every session, without being asked)
 
-Write the row **when the thing happens**, not at the end. Search first; update the existing row. Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`).
+**Notion work record (mandatory, every session; DailyNest and Verbatim only).**
+1. Read the shared rules page first: https://app.notion.com/p/3bc4f2f99ec581249e3bc3f16d2f9597 . It wins over anything you remember.
+2. Find the existing work record before creating anything: search Cursor Tasks, the project page and the newest Production Log rows. Update it; do not duplicate.
+3. Titles and summaries in plain English Alix can understand: what changed and why it matters. Never lead with a PR number, commit, file, flag or release stage; those go inside the record.
+4. Write the Production Log row the day the change goes LIVE (founder 2026-09-20), in the existing row if one exists. Merged-but-not-shipped work lives on its Cursor Tasks card.
+5. Merged is not live. Never imply a merged change is already available to customers.
+6. Update only the records the work touches. No new Roadmap row for a piece of an existing project. Do not change priority, scope, ownership or completion status while fixing wording.
+7. After every Notion write, fetch the record again and read its title and summary as Alix would see them. A write response is not proof. Do not say Notion is updated until the readback matches.
+8. If Notion cannot be reached, keep working, say "Notion was not updated", and end with a **NOTION HANDOFF — NOT YET RECORDED** block.
+
+When an update is warranted, follow the `notion-project-maintenance` skill: `.claude/skills/notion-project-maintenance/SKILL.md` (procedure) and `references/dailynest-boards.md` next to it (links, IDs, field mappings). Simple questions and read-only checks with no new finding create no record.
+
+Write the row **when the thing happens**, not at the end. Search first; update the existing row. Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`); it follows the same skill.
 
 | Moment | Cursor Tasks | Production Log | Roadmap |
 |---|---|---|---|
@@ -68,7 +80,7 @@ Nobody waits around for a deploy. Sessions get archived; a card must never depen
 
 The three boards answer three questions: **Cursor Tasks** = where a piece of work is right now. **Roadmap** = the project list. **Production Log** = what is live.
 
-Full field-by-field schemas: `CLAUDE.md` → "Notion logging protocol" and "Roadmap protocol". Don't guess option values; fetch the data source.
+Full field-by-field schemas: `CLAUDE.md` → "Notion logging protocol" and "Roadmap protocol", and `.claude/skills/notion-project-maintenance/references/dailynest-boards.md`. Don't guess option values; fetch the data source.
 
 ## 5. Before you stop (the handoff)
 
