@@ -147,7 +147,7 @@ def _decision_lines(decisions):
     return lines or [f"Your decision list needs review: {BOARD_URL}"]
 
 
-def _render(data, quality, decisions):
+def _render(data, quality, decisions, repair=None):
     report_date = _text(data.get("report_date"))
     delivery = data.get("delivery") or {}
     engagement = data.get("engagement") or {}
@@ -172,22 +172,19 @@ def _render(data, quality, decisions):
             delivery_lines.append(_problem_text(problem))
         if omitted_problems:
             delivery_lines.append(f"{omitted_problems} additional delivery problem(s) omitted here.")
-    findings, omitted_findings = _cap((quality or {}).get("findings") if isinstance(quality, Mapping) else [])
-    for finding in findings:
-        if isinstance(finding, Mapping):
-            evidence = finding.get("evidence") or {}
-            email = _text(finding.get("email"))
-            message = (finding.get("summary") or finding.get("message") or finding.get("reason")
-                       or finding.get("claim") or finding.get("category"))
-            if not message and isinstance(evidence, Mapping):
-                message = evidence.get("source_quote") or evidence.get("delivered_quote")
-            if email:
-                message = f"{email}: {message}"
-        else:
-            message = finding
-        delivery_lines.append(f"Review finding: {_problem_text(message)}")
-    if omitted_findings:
-        delivery_lines.append(f"{omitted_findings} additional reviewed finding(s) omitted here.")
+    if isinstance(repair, Mapping) and repair.get("status") in ("complete", "partial"):
+        delivery_lines.extend((
+            f"Your OK needed: {repair.get('needs_ok', 0)} proposed fix(es); "
+            f"{repair.get('correction_pending', 0)} possible parent correction(s) to review.",
+            f"Repair work: {repair.get('new', 0)} new problem group(s), "
+            f"{repair.get('active', 0)} underway.",
+            f"Repeat problems: {repair.get('repeated', 0)}.",
+            f"Fixed and proven: {repair.get('proven', 0)}.",
+        ))
+        if repair["status"] == "partial":
+            delivery_lines.append("Repair tracking is incomplete for some confirmed findings.")
+    else:
+        delivery_lines.append("Repair tracking could not be checked.")
     sections.append(("Yesterday's Digests", delivery_lines))
     text_sections.append(("Yesterday's Digests", delivery_lines))
 
@@ -327,7 +324,12 @@ def build_business_report(db, notion_client=None, now=None, data=None, quality=N
         except Exception:
             quality = {"status": "unavailable", "findings": [], "reviewed": 0, "total": 0}
     decisions = decisions if decisions is not None else _read_decisions(notion_client)
-    return _render(data, quality, decisions)
+    try:
+        from business_report_repairs import repair_snapshot
+        repair = repair_snapshot(db, quality)
+    except Exception:
+        repair = {"status": "unavailable"}
+    return _render(data, quality, decisions, repair)
 
 
 def _payload_hash(subject, html_body, text_body, report_date, recipient="", from_email=""):

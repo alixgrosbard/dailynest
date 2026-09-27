@@ -41,10 +41,10 @@ def test_report_keeps_partial_evidence_unmeasured_and_escapes_content():
     assert subject == "DailyNest business report for 2026-09-17"
     assert "1 of 3 delivered Digests" in text
     assert "Some accounts couldn't be checked" in text
-    assert "Wrong &lt;location&gt;" in html
+    assert "Repair tracking could not be checked" in html
+    assert "Wrong &lt;location&gt;" not in html
     assert "Choose &lt;scope&gt;" in html
     assert "Pick A &amp; B" in html
-    assert "&lt;location&gt;" in html
 
 
 def test_report_does_not_turn_unavailable_sections_into_zero_or_all_clear():

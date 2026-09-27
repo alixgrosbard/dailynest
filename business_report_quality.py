@@ -5,9 +5,8 @@ provider for the exact receipt in ``rows``.  Stored digest HTML is never used
 as a substitute.  Source reads are limited to signed DailyNest item links in
 that HTML and to the source id bound to the saved item.
 
-The review is a measurement pass.  It does not send mail, alter customer
-items, or retain source bodies.  The persisted table contains receipt facts,
-hashes, and the validated finding evidence only.
+The review does not send mail, alter customer items, or retain source bodies.
+Validated findings are also copied to the internal Digest repair worklist.
 """
 
 from __future__ import annotations
@@ -301,6 +300,13 @@ def _persist_review(db, record):
                         ),
                     )
             conn.commit()
+            # The review cache remains authoritative. A queue write failure
+            # cannot erase a proven review; overnight preparation retries it.
+            try:
+                from business_report_repairs import sync_quality_reviews
+                sync_quality_reviews(db, receipt_id=record["receipt_id"])
+            except Exception as exc:
+                print(f"[business-quality] repair intake will retry: {exc}")
             return True
     except Exception:
         return False
