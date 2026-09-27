@@ -5729,11 +5729,12 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
     except SourceBindingError as error:
         semantic_before = [
             (key, {k: v for k, v in row.items()
-                   if not str(k).startswith("_") and k not in (
+                   if not str(k).startswith("_") and
+                   not (memory_snapshot is not None and k == "source_sender") and
+                   k not in (
                                 "source_kind", "source_ref", "source_evidence",
                                 "source_subject", "source_email_num",
                                 "source_email_id", "gmail_id", "source_quote",
-                                "source_sender",
                                 "source_mailbox_user_id",
                                 )})
             for key in ("events", "action_items")
@@ -5792,11 +5793,12 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         record_normalized(deepcopy(retry_parsed), correction=True)
         semantic_after = [
             (key, {k: v for k, v in row.items()
-                   if not str(k).startswith("_") and k not in (
+                   if not str(k).startswith("_") and
+                   not (memory_snapshot is not None and k == "source_sender") and
+                   k not in (
                                 "source_kind", "source_ref", "source_evidence",
                                 "source_subject", "source_email_num",
                                 "source_email_id", "gmail_id", "source_quote",
-                                "source_sender",
                                 "source_mailbox_user_id",
                                 )})
             for key in ("events", "action_items")
