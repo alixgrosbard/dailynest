@@ -602,3 +602,35 @@ def test_dashboard_never_calls_the_network(app, temp_db, monkeypatch):
     html = _render_dashboard(app, uid)
     assert called == []
     assert 'Weather for ZIP 30301' in html
+
+
+
+def test_untouched_save_keeps_an_admin_guess(app, temp_db):
+    """Our guess rides in the box only as a placeholder, so an untouched
+    save posts an empty ZIP; that must not wipe it. The same ZIP sent
+    back stays our guess; a different one becomes hers."""
+    from flask import session
+    from web_server import settings_digest
+
+    uid = temp_db.create_user('guess@example.com', 'g-zip-9', 'Parent')
+    temp_db.update_user(uid, onboarding_complete=1, grandfathered=1,
+                        zip_code='06830', zip_code_source='admin')
+
+    def _post(zip_code):
+        with app.test_request_context('/settings/digest', method='POST',
+                                      data={'digest_time': '07:00',
+                                            'timezone': 'America/New_York',
+                                            'digest_frequency': 'daily',
+                                            'zip_code': zip_code}):
+            session['user_id'] = uid
+            return settings_digest()
+
+    _post('')
+    row = temp_db.get_user(uid)
+    assert (row['zip_code'], row['zip_code_source']) == ('06830', 'admin')
+    _post('06830')
+    row = temp_db.get_user(uid)
+    assert (row['zip_code'], row['zip_code_source']) == ('06830', 'admin')
+    _post('06831')
+    row = temp_db.get_user(uid)
+    assert (row['zip_code'], row['zip_code_source']) == ('06831', 'typed')

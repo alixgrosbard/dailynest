@@ -7456,12 +7456,24 @@ def settings_digest():
     if 'zip_code' in request.form:
         import weather_line
         posted_zip = (request.form.get('zip_code') or '').strip()
+        _cur = db.get_user(user_id) or {}
+        _cur_zip = weather_line.normalize_zip(_cur.get('zip_code'))
+        _cur_is_guess = (str(_cur.get('zip_code_source') or '').strip().lower()
+                         == 'admin')
         if not posted_zip:
-            zip_updates['zip_code'] = None
-            zip_updates['zip_code_source'] = None
+            # A ZIP we set for her rides in the box only as a placeholder,
+            # so an untouched save posts an empty field. That is not her
+            # clearing it; keep our guess. Her own ZIP, emptied, is cleared.
+            if not (_cur_is_guess and _cur_zip):
+                zip_updates['zip_code'] = None
+                zip_updates['zip_code_source'] = None
         else:
             cleaned = weather_line.normalize_zip(posted_zip)
-            if cleaned:
+            if cleaned and _cur_is_guess and cleaned == _cur_zip:
+                # The same ZIP we guessed, sent back untouched (the flag-off
+                # page shows it as the value): still our guess.
+                pass
+            elif cleaned:
                 zip_updates['zip_code'] = cleaned
                 zip_updates['zip_code_source'] = 'typed'
             else:
