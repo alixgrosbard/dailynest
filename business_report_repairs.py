@@ -92,6 +92,21 @@ def _class_for_same_source(db, user_id, category, source_id):
     return None
 
 
+def _active_class_key(conn, class_key):
+    """Follow combined provisional groups to the visible repair class."""
+    visited = set()
+    while class_key not in visited:
+        visited.add(class_key)
+        row = conn.execute(
+            "SELECT merged_into FROM business_repair_classes WHERE class_key=?",
+            (class_key,),
+        ).fetchone()
+        if not row or not row[0]:
+            return class_key
+        class_key = row[0]
+    raise ValueError("repair class combination cycle")
+
+
 def ensure_schema(db):
     """Add durable Business Report metadata to the existing QA worklist."""
     with db._connection() as conn:
@@ -149,6 +164,7 @@ def ensure_schema(db):
             correction_draft TEXT,
             correction_email_id TEXT,
             correction_approval_ref TEXT,
+            correction_history_json TEXT NOT NULL DEFAULT '[]',
             first_seen TEXT NOT NULL,
             last_seen TEXT NOT NULL,
             merged_into TEXT
@@ -206,6 +222,8 @@ def sync_quality_reviews(db, since=None, receipt_id=None):
                 "source_quote_sha256": evidence["source_quote_sha256"],
             }
             with db._connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                class_key = _active_class_key(conn, class_key)
                 cursor = conn.execute(
                     """INSERT OR IGNORE INTO qa_findings
                     (run_date,user_email,bucket,severity,check_id,message,digest_date,
@@ -231,10 +249,31 @@ def sync_quality_reviews(db, since=None, receipt_id=None):
                      seen_at, seen_at),
                 )
                 current = conn.execute(
-                    "SELECT status,live_at,first_seen,last_seen FROM business_repair_classes "
+                    "SELECT status,live_at,first_seen,last_seen,correction_status,"
+                    "correction_reason,correction_draft,correction_email_id,"
+                    "correction_approval_ref,correction_history_json "
+                    "FROM business_repair_classes "
                     "WHERE class_key=?", (class_key,),
                 ).fetchone()
-                status, live_at, first_seen, last_seen = current
+                (status, live_at, first_seen, last_seen, correction_status,
+                 correction_reason, correction_draft, correction_email_id,
+                 correction_approval_ref, correction_history_json) = current
+                if category in _URGENT_CATEGORIES and correction_status not in ("none", "needs_review"):
+                    history = _load_json(correction_history_json, [])
+                    history.append({
+                        "status": correction_status,
+                        "reason": correction_reason,
+                        "draft": correction_draft,
+                        "email_id": correction_email_id,
+                        "approval_ref": correction_approval_ref,
+                        "superseded_by_finding_key": key,
+                        "superseded_at": _now(),
+                    })
+                    conn.execute("""UPDATE business_repair_classes SET
+                        correction_history_json=?,correction_status='needs_review',
+                        correction_reason=NULL,correction_draft=NULL,
+                        correction_email_id=NULL,correction_approval_ref=NULL
+                        WHERE class_key=?""", (json.dumps(history), class_key))
                 if sent_at and live_at and _as_utc(sent_at) > _as_utc(live_at) and status in (
                         "live", "awaiting_proof", "verified"):
                     conn.execute("""UPDATE business_repair_classes SET
@@ -521,6 +560,8 @@ def advance_repair(db, class_key, stage, evidence=None):
             raise ValueError("repair must be merged before live")
         if (os.environ.get("RENDER_GIT_COMMIT") or "").lower().strip() != sha:
             raise ValueError("live commit does not match this running release")
+        if sha != repair["merged_sha"]:
+            raise ValueError("live commit must equal the merged repair commit")
         with db._connection() as conn:
             conn.execute("""UPDATE business_repair_classes SET
                 status='awaiting_proof',live_sha=?,live_at=? WHERE class_key=?""",
@@ -609,12 +650,38 @@ def verify_repair(db, class_key, receipt_id, source_id, delivered_quote,
     if common_fact not in delivered_quote or common_fact not in source_quote:
         raise ValueError("delivered and source quotes do not share the checked fact")
     with db._connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute(
+            "SELECT status,live_at,live_sha FROM business_repair_classes WHERE class_key=?",
+            (class_key,),
+        ).fetchone()
+        if current != ("awaiting_proof", repair["live_at"], repair["live_sha"]):
+            raise ValueError("repair reopened or release changed during proof check")
+        if conn.execute(
+                "SELECT 1 FROM qa_findings WHERE class_key=? AND receipt_id=? LIMIT 1",
+                (class_key, receipt_id),
+        ).fetchone():
+            raise ValueError("later review has not cleared this repair class")
+        receipt_findings = _rows(conn.execute(
+            "SELECT evidence_json FROM qa_findings WHERE receipt_id=? "
+            "AND origin='business_report'", (receipt_id,),
+        ))
+        if any(_load_json(row["evidence_json"], {}).get("source_id") == source_id
+               for row in receipt_findings):
+            raise ValueError("the later Digest's source still has a finding")
+        later_findings = conn.execute(
+            "SELECT 1 FROM qa_findings WHERE class_key=? AND origin='business_report' "
+            "AND delivered_at>? LIMIT 1",
+            (class_key, repair["live_at"]),
+        ).fetchone()
+        if later_findings:
+            raise ValueError("repair reopened during proof check")
         conn.execute("""UPDATE business_repair_classes SET
             status='verified',verified_receipt_id=?,verified_html_sha256=?,
             verified_source_id=?,verified_source_hash=?,proof_note=?,verified_at=?
-            WHERE class_key=?""",
+            WHERE class_key=? AND status='awaiting_proof' AND live_at=? AND live_sha=?""",
             (receipt_id, review["html_sha256"], source_id, expected_hash,
-             proof_note, _now(), class_key),
+             proof_note, _now(), class_key, repair["live_at"], repair["live_sha"]),
         )
     return {"status": "verified", "class_key": class_key,
             "receipt_id": receipt_id}

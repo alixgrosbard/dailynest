@@ -140,6 +140,23 @@ def test_shared_cause_can_combine_provisional_groups_without_losing_findings(db)
     assert combined[0]["affected_count"] == 2
 
 
+def test_later_finding_follows_combined_group(db):
+    from business_report_repairs import combine_classes, list_business_repair_classes
+
+    _review(db, "receipt-time-first", "parent1", category="wrong_time")
+    _review(db, "receipt-date-first", "parent2", category="wrong_date")
+    groups = list_business_repair_classes(db)
+    time_key = next(g["class_key"] for g in groups if g["category"] == "wrong_time")
+    date_key = next(g["class_key"] for g in groups if g["category"] == "wrong_date")
+    combine_classes(db, date_key, time_key)
+    _review(db, "receipt-date-later", "parent3", category="wrong_date")
+    combined = list_business_repair_classes(db)
+    assert len(combined) == 1
+    assert combined[0]["class_key"] == time_key
+    assert combined[0]["finding_count"] == 3
+    assert combined[0]["affected_count"] == 3
+
+
 def test_combining_classes_cannot_discard_a_parent_correction_draft(db):
     from business_report_repairs import (combine_classes,
                                          list_business_repair_classes,
@@ -229,7 +246,10 @@ def test_merge_and_live_need_ordered_evidence(db, monkeypatch):
     with pytest.raises(ValueError, match="live commit"):
         advance_repair(db, key, "live", {"sha": "b" * 40})
     monkeypatch.setenv("RENDER_GIT_COMMIT", "b" * 40)
-    assert advance_repair(db, key, "live", {"sha": "b" * 40})["status"] == "awaiting_proof"
+    with pytest.raises(ValueError, match="merged repair commit"):
+        advance_repair(db, key, "live", {"sha": "b" * 40})
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "a" * 40)
+    assert advance_repair(db, key, "live", {"sha": "a" * 40})["status"] == "awaiting_proof"
 
 
 def _live_class(db, monkeypatch):
@@ -244,8 +264,8 @@ def _live_class(db, monkeypatch):
     advance_repair(db, key, "building", {"task_url": "https://app.notion.com/p/0123456789abcdef0123456789abcdef"})
     advance_repair(db, key, "tested", {"tests": "source-time regression passed"})
     advance_repair(db, key, "merged", {"sha": "a" * 40})
-    monkeypatch.setenv("RENDER_GIT_COMMIT", "b" * 40)
-    advance_repair(db, key, "live", {"sha": "b" * 40})
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "a" * 40)
+    advance_repair(db, key, "live", {"sha": "a" * 40})
     return key
 
 
@@ -282,6 +302,58 @@ def test_later_exact_delivery_and_source_prove_repair(db, monkeypatch):
     repair = list_business_repair_classes(db)[0]
     assert repair["verified_receipt_id"] == "receipt-later"
     assert repair["verified_html_sha256"] == hashlib.sha256(provider["html"].encode()).hexdigest()
+
+
+def test_new_finding_during_proof_fetch_cannot_be_overwritten(db, monkeypatch):
+    from business_report_repairs import list_business_repair_classes, verify_repair
+
+    key = _live_class(db, monkeypatch)
+    provider = _clean_review(db, "receipt-later-race", "2026-09-28T12:00:00+00:00")
+    source = {"mail-1": {"source_id": "mail-1", "mailbox_user_id": "parent1",
+                         "quote_text": "Field trip at 9 AM", "hash": "b" * 64}}
+
+    def fetch_after_new_finding(receipt_id):
+        _review(db, "receipt-new-during-proof", "parent1",
+                sent_at="2026-09-29T12:00:00+00:00")
+        return provider
+
+    with pytest.raises(ValueError, match="reopened"):
+        verify_repair(
+            db, key, "receipt-later-race", "mail-1", "Field trip at 9 AM",
+            "Field trip at 9 AM", "9 AM", "Compared",
+            fetch_email=fetch_after_new_finding,
+            source_loader=lambda *args, **kwargs: (source, []),
+        )
+    assert list_business_repair_classes(db)[0]["status"] == "reopened"
+
+
+def test_new_same_source_finding_during_proof_fetch_blocks_closure(db, monkeypatch):
+    from business_report_repairs import list_business_repair_classes, verify_repair
+
+    key = _live_class(db, monkeypatch)
+    provider = _clean_review(db, "receipt-later-source-race", "2026-09-28T12:00:00+00:00")
+    source = {"mail-1": {"source_id": "mail-1", "mailbox_user_id": "parent1",
+                         "quote_text": "Field trip at 9 AM", "hash": "b" * 64}}
+
+    def fetch_after_other_problem(receipt_id):
+        with db._connection() as conn:
+            conn.execute("""INSERT INTO qa_findings
+                (run_date,origin,finding_key,receipt_id,user_id,category,
+                 evidence_json,class_key,delivered_at)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
+                ("2026-09-28", "business_report", "new-source-problem",
+                 receipt_id, "parent1", "wrong_date", json.dumps({"source_id": "mail-1"}),
+                 "other-class", "2026-09-28T12:00:00+00:00"))
+        return provider
+
+    with pytest.raises(ValueError, match="source still has a finding"):
+        verify_repair(
+            db, key, "receipt-later-source-race", "mail-1", "Field trip at 9 AM",
+            "Field trip at 9 AM", "9 AM", "Compared",
+            fetch_email=fetch_after_other_problem,
+            source_loader=lambda *args, **kwargs: (source, []),
+        )
+    assert list_business_repair_classes(db)[0]["status"] == "awaiting_proof"
 
 
 def test_old_or_unsupported_delivery_cannot_close_repair(db, monkeypatch):
@@ -432,6 +504,24 @@ def test_possible_customer_correction_stays_visible_until_reviewed(db):
     record_correction_review(db, key, needed=False,
                              reason="The event already passed; no action remains")
     assert repair_snapshot(db)["correction_pending"] == 0
+
+
+def test_new_household_reopens_parent_correction_review_and_keeps_prior_decision(db):
+    from business_report_repairs import (list_business_repair_classes,
+                                         record_correction_review, repair_snapshot)
+
+    _review(db, "receipt-correction-original", "parent1")
+    key = list_business_repair_classes(db)[0]["class_key"]
+    record_correction_review(db, key, needed=False,
+                             reason="The original event already passed")
+    assert repair_snapshot(db)["correction_pending"] == 0
+    _review(db, "receipt-correction-new-family", "parent2")
+    repair = list_business_repair_classes(db)[0]
+    assert repair["correction_status"] == "needs_review"
+    assert repair_snapshot(db)["correction_pending"] == 1
+    history = json.loads(repair["correction_history_json"])
+    assert history[-1]["status"] == "not_needed"
+    assert history[-1]["reason"] == "The original event already passed"
 
 
 def test_parent_correction_draft_gets_separate_founder_approval_email(db):
