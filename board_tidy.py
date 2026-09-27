@@ -220,7 +220,11 @@ def decide_card(props, last_edited, pr, now):
         return {'set': _set(Column='Done', Status='Done'),
                 'why': 'the work is already on the site'}, None
 
-    if column in ACTIVE_COLUMNS and age is not None:
+    # A card linking a PR GitHub did not answer about is never parked: a
+    # Parked card is not asked about again, so a quiet GitHub night would
+    # hide work that had in fact merged. It is looked at again tomorrow.
+    pr_unknown = pr is not None and state is None
+    if column in ACTIVE_COLUMNS and age is not None and not pr_unknown:
         if who in NOBODY and age >= STALE_DAYS:
             since = _day((_parse_time(last_edited) or now).date().isoformat())
             return {'set': _set(Column='Parked', where='On hold',

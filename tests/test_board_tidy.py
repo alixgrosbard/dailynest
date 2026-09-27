@@ -372,3 +372,19 @@ def test_admin_route_is_keyed_and_dry_by_default(monkeypatch, github):
     assert body['write'] is False
     assert body['email_preview']['subject'].startswith('[DailyNest] Board tidy')
     assert client.updates == []
+
+
+def test_stale_card_with_an_unanswered_pr_is_not_parked():
+    """A parked card is never asked about again, so parking one whose PR
+    GitHub could not describe could hide work that had merged."""
+    change, _ = bt.decide_card(
+        card('In progress', 'Not merged — tested', 'Nobody right now'),
+        ago(30), pr(None), NOW)
+    assert change is None
+
+
+def test_stale_card_with_an_open_pr_is_still_parked():
+    change, _ = bt.decide_card(
+        card('In progress', 'Not merged — tested', 'Nobody right now'),
+        ago(30), pr('open'), NOW)
+    assert moved(change)['Column'] == 'Parked'
