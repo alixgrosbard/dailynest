@@ -122,3 +122,46 @@ def test_the_published_day_and_the_schools_email_render_once():
     assert got.count('Keewaydin: MEA break - no school') == 1
     assert 'MEA break (no school)' not in got
     assert {'Hebrew School', 'Flag Football at the high school'} <= set(got)
+
+
+class _FakeDB:
+    def __init__(self):
+        self.events = []
+
+    def get_user_children(self, _uid):
+        return [{'name': 'Jack', 'school': 'Ethical Culture Fieldston School'},
+                {'name': 'Lucie', 'school': 'Ethical Culture Fieldston School'}]
+
+    def get_user(self, _uid):
+        return {'timezone': 'America/New_York', 'digest_time': '07:00'}
+
+    def log_quality_event(self, **kw):
+        self.events.append(kw)
+
+
+def test_the_send_time_check_repairs_and_records_every_letter():
+    from tests.test_letter_standard import _letter, _row, _section
+    db = _FakeDB()
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=db, user_id='u1')
+    sender._v2_local_now_cache = datetime(2026, 9, 26, 7, 0)
+    html = _letter(_section('Today'),
+                   _row('ECFS Homecoming', 'Sat, Sep 26', '11:30 AM', rid='a'),
+                   _row('Ethical Culture Fieldston School: Homecoming canceled',
+                        'Sat, Sep 26', rid='b'))
+    new_html, subject = sender._apply_letter_standard(
+        html, 'DailyNest: ECFS Homecoming · Sep 26')
+    assert 'ECFS Homecoming<' not in new_html
+    assert 'Homecoming canceled' in new_html
+    assert subject == ('DailyNest: Ethical Culture Fieldston School: '
+                       'Homecoming canceled · Sep 26')
+    (event,) = db.events
+    assert event['kind'] == 'letter_standard_presend'
+    assert event['severity'] == 'pass'
+
+
+def test_the_send_time_check_never_breaks_a_send():
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=None, user_id='u1')
+    sender._v2_local_now_cache = datetime(2026, 9, 26, 7, 0)
+    assert sender._apply_letter_standard('<html>', 'x') == ('<html>', 'x')
