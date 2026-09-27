@@ -1713,6 +1713,36 @@ def test_memory_email_row_requires_exact_quote_from_its_own_body():
             {'action_items': [row]}, [wrong_source])
 
 
+def test_memory_quote_repair_uses_only_a_bound_literal_description():
+    import oneshot_digest
+
+    source = _context_source(body='Bring the blue folder to school tomorrow.')
+    row = {
+        'task': 'Bring the blue folder', 'source_kind': 'email',
+        'source_email_id': source['gmail_id'],
+        'source_mailbox_user_id': source['source_mailbox_user_id'],
+        '_source_binding_ref': 'bound-source',
+        'source_quote': 'Please bring the blue folder tomorrow.',
+        'description': 'Bring the blue folder to school tomorrow.',
+    }
+    parsed = {'action_items': [row]}
+
+    oneshot_digest._repair_exact_memory_source_quotes(parsed, [source])
+
+    assert row['source_quote'] == row['description']
+    oneshot_digest._require_exact_memory_source_quotes(parsed, [source])
+
+    row['source_quote'] = 'Please bring the blue folder tomorrow.'
+    row['description'] = 'Please bring the blue folder tomorrow.'
+    oneshot_digest._repair_exact_memory_source_quotes(parsed, [source])
+    assert row['source_quote'] == 'Please bring the blue folder tomorrow.'
+
+    row['description'] = 'Bring the blue folder to school tomorrow.'
+    row.pop('_source_binding_ref')
+    oneshot_digest._repair_exact_memory_source_quotes(parsed, [source])
+    assert row['source_quote'] == 'Please bring the blue folder tomorrow.'
+
+
 def test_memory_quote_retry_does_not_transfer_inexact_proof():
     import oneshot_digest
 

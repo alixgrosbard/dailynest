@@ -5568,6 +5568,27 @@ def _memory_row_has_exact_source_quote(row, emails):
             _source_quote_in_body(matches[0].get('body'), quote))
 
 
+def _repair_exact_memory_source_quotes(parsed, emails):
+    """Use an exact short description if the writer paraphrases its quote.
+
+    The row is already bound to a source. Promote its description only when
+    that wording appears literally in the same unique source body.
+    """
+    for key in ('events', 'action_items'):
+        for row in parsed.get(key) or []:
+            if (not isinstance(row, dict) or
+                    str(row.get('source_kind') or '').casefold() != 'email' or
+                    not row.get('_source_binding_ref') or
+                    _memory_row_has_exact_source_quote(row, emails)):
+                continue
+            description = str(row.get('description') or '').strip()
+            if not description or len(description) > 512:
+                continue
+            if _memory_row_has_exact_source_quote(
+                    dict(row, source_quote=description), emails):
+                row['source_quote'] = description
+
+
 def _require_exact_memory_source_quotes(parsed, emails):
     """Require a body quote before an email row can become durable memory."""
     from oneshot_source_binding import SourceBindingError
@@ -5646,6 +5667,8 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         # deliberately left for exact durable-store restoration below.
         bind_parsed_rows_best_effort(parsed_rows, registry,
                                      require_groups=True)
+        if memory_snapshot is not None:
+            _repair_exact_memory_source_quotes(parsed_rows, emails)
         _stamp_bound_source_proof(parsed_rows)
         record_bound(parsed_rows, correction=correction)
         return _ship_without_proven_links(parsed_rows, error)
@@ -5740,6 +5763,7 @@ def _normalize_and_bind_sources(data, children, emails, user, user_id,
         bind_parsed_rows(result, registry, memory_sources=memory_sources,
                          require_groups=True)
         if memory_snapshot is not None:
+            _repair_exact_memory_source_quotes(result, emails)
             _require_exact_memory_source_quotes(result, emails)
         _resolve_state_updates(result)
         _stamp_bound_source_proof(result)
