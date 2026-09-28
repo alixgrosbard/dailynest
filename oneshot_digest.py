@@ -2022,6 +2022,12 @@ Rules:{classroom_rule}
    own school. Retain kid-relevant events, important logistics, or learning
    insights even when they have no action. Newsletter recap prose — no date, no homework, no ask
    (RSVP, sign, pay, bring) — never becomes a to-do. A balance statement with no pay-by or add-funds ask is not a to-do.
+   A standing rule is not a to-do either: a dress code (sneakers on gym
+   days), gear to bring to every session, field or building rules (no
+   dogs, have your ID ready), "tell us if your child will be absent",
+   "keep practicing at home". Put it in the matching event's description
+   or leave it out. A one-time ask (send a family photo, return a form)
+   stays a to-do.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
@@ -5438,6 +5444,55 @@ def remember_detail_suffix(stored_row, title):
         return ''
 
 
+# An undated to-do stops riding in the letter after this many days
+# (founder 2026-09-28, after Ashley Deitch cancelled with 18 open to-dos in
+# her letter, several from early September: a TeamSnap download, an art
+# book proof, a portal subscription). The store keeps them open and the
+# dashboard still shows them; the letter is about what needs her now. A
+# fresh email about the same thing brings it straight back, because the
+# writer reads new mail directly. Dated to-dos are not touched. Kill switch
+# UNDATED_TODO_FRESH_DAYS=0 restores the old 30-day carry. SUNSET: keep
+# the rule; retire the switch after two clean fleet weeks.
+UNDATED_TODO_FRESH_DAYS_DEFAULT = 14
+
+
+def _undated_todo_fresh_days():
+    raw = (os.environ.get('UNDATED_TODO_FRESH_DAYS') or '').strip()
+    if not raw:
+        return UNDATED_TODO_FRESH_DAYS_DEFAULT
+    try:
+        return max(0, min(int(raw), 60))
+    except ValueError:
+        return UNDATED_TODO_FRESH_DAYS_DEFAULT
+
+
+def remember_fresh_actions(open_actions, as_of=None):
+    """Drop undated to-dos older than the fresh window from the carry.
+
+    Fail-open per row: an unreadable created_at keeps the row."""
+    days = _undated_todo_fresh_days()
+    rows = list(open_actions or [])
+    if not days:
+        return rows
+    today = _parse_iso_day(as_of) or datetime.now().date()
+    kept, dropped = [], 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get('deadline') or '').strip():
+            kept.append(row)
+            continue
+        made = _parse_iso_day(str(row.get('created_at') or '')[:10])
+        if made is not None and (today - made).days > days:
+            dropped += 1
+            continue
+        kept.append(row)
+    if dropped:
+        print(f'[oneshot] remember: {dropped} undated to-do(s) older than '
+              f'{days} days not carried')
+    return kept
+
+
 def build_remember_block(db, user_id, user_email, today_iso,
                          as_of=None, children=None):
     """Compact Remember block. Candidate facts, not text the model must repeat."""
@@ -5485,6 +5540,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
         open_actions = list(db.get_open_action_items(user_id, as_of=as_of) or [])
     except Exception as e:
         print(f'[oneshot] open-actions read failed (non-fatal): {e}')
+    open_actions = remember_fresh_actions(open_actions, as_of)
     if open_actions:
         lines.append(
             'OPEN TO-DOS (candidates for action_items). Preserve all '
@@ -7430,7 +7486,7 @@ def one_brain_parent_life_findings(parsed, children=None):
 # Every one-brain junk floor that hides rows in the finalizer. A class
 # missing here renders hidden but is NOT stored hidden, so tomorrow's
 # Remember block carries the row back in.
-_ONE_BRAIN_FLOOR_CLASSES = ('parent_life', 'creator_pitch')
+_ONE_BRAIN_FLOOR_CLASSES = ('parent_life', 'creator_pitch', 'standing_rule')
 
 
 def _one_brain_apply_hide_findings(parsed, findings, label, cls):
@@ -7632,6 +7688,50 @@ def _one_brain_apply_creator_pitch_floor(parsed, children):
     return _one_brain_apply_hide_findings(
         parsed, creator_pitch_findings(parsed, children),
         'creator-pitch', 'creator_pitch')
+
+
+def standing_rule_findings(parsed):
+    """Undated to-dos that are a rule true every day, not homework.
+
+    Ashley Deitch, 2026-09-28 (Resend HTML): "Send Cody to school in
+    sneakers" and "Leave bikes and dogs off WSSL fields" sat in To do
+    with Did it buttons for weeks. See standing_guidance.py. Only
+    to-dos; a curated row is never touched. Off = no findings.
+    """
+    try:
+        import standing_guidance as _sg
+    except Exception:
+        return []
+    if not _sg.enabled():
+        return []
+    findings = []
+    for idx, row in enumerate((parsed or {}).get('action_items') or []):
+        if not isinstance(row, dict) or _row_marked_hidden(row):
+            continue
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(row):
+                continue
+        except Exception:
+            pass
+        task = str(row.get('task') or '').strip()
+        if not _sg.is_standing_guidance(
+                task, row.get('description') or '', row.get('deadline')):
+            continue
+        findings.append({
+            'kind': 'action', 'idx': idx, 'title': task,
+            'cls': 'standing_rule', 'action': 'hide',
+            'severity': 'fixable',
+            'reason': 'standing rule, not a to-do', 'keep': None,
+        })
+    return findings
+
+
+def _one_brain_apply_standing_rule_floor(parsed):
+    """Move standing rules out of To do. See standing_rule_findings."""
+    return _one_brain_apply_hide_findings(
+        parsed, standing_rule_findings(parsed),
+        'standing-rule', 'standing_rule')
 
 
 def adult_only_findings(parsed, children=None):
@@ -12542,6 +12642,14 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
         _one_brain_apply_creator_pitch_floor(parsed, children)
     except Exception as _cp_e:
         print(f'[one-brain] creator-pitch floor skipped (non-fatal): {_cp_e}')
+
+    # STANDING-RULE FLOOR (2026-09-28): "wear sneakers", "no dogs on the
+    # field", "have your ID ready" are true every day and have nothing to
+    # tick off. They leave To do recoverably. See standing_rule_findings.
+    try:
+        _one_brain_apply_standing_rule_floor(parsed)
+    except Exception as _sr_e:
+        print(f'[one-brain] standing-rule floor skipped (non-fatal): {_sr_e}')
 
     try:
         from sunday_planning import finalize_receipts

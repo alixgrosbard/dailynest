@@ -44040,6 +44040,17 @@ _KNOWN_FLAGS = (
     #     Set 0 for the pre-floor letter. SUNSET: retire the switch
     #     after two clean weeks, then fold into the parent-life floor.
     ('ONESHOT_CREATOR_PITCH_FLOOR', 'killsw', None),
+    #   STANDING_GUIDANCE_FLOOR — an undated to-do that is a rule true
+    #     every day (sneakers, no dogs on the field, have your ID ready,
+    #     tell coaches if he will miss) leaves To do into the Hidden
+    #     footer, one tap back (Ashley Deitch 2026-09-28). Unset = ON.
+    #     SUNSET: retire the switch after two clean fleet weeks.
+    ('STANDING_GUIDANCE_FLOOR', 'killsw', None),
+    #   UNDATED_TODO_FRESH_DAYS — an undated to-do stops riding in the
+    #     letter this many days after it was first saved (unset = 14,
+    #     0 = off). The dashboard still shows it. SUNSET: keep the rule,
+    #     retire the switch after two clean fleet weeks.
+    ('UNDATED_TODO_FRESH_DAYS', 'int', None),
     #   ONESHOT_ADULT_ONLY_FLOOR — hide grown-up-ONLY rows (adult
     #     volunteer/stewardship shifts, caregiver hiring) with code,
     #     into the Hidden footer. Companion to the errands floor above,

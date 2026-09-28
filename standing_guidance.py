@@ -1,0 +1,89 @@
+"""A standing rule is not a to-do.
+
+Ashley Deitch's delivered letters, 2026-09-26 to 2026-09-28 (Resend HTML):
+"Send Cody to school in sneakers", "Leave bikes and dogs off WSSL fields",
+"Send athletes with footwear, sunscreen, and a water bottle", "Have Rodeph
+Sholom School ID ready for entry and pickup" and "Tell WSSL coaches if
+Oliver will miss a week" sat in To do with Did it buttons, beside real
+deadlines, every morning for weeks. She cancelled on 2026-09-28 (no reason
+given). A rule that is true every day is information, not homework, and
+there is nothing to tick off.
+
+`is_standing_guidance` is a pure text test on an UNDATED to-do. It is
+deliberately narrow: a dated to-do, anything with a real ask (RSVP, pay,
+sign, submit, register, a form) and a one-time supply request ("Send Room
+301 a family photo") never match. The finalizer hides a match recoverably
+(Hidden footer, one tap back) and stores the hide, so the row stops riding
+back in through the Remember block.
+
+Kill switch STANDING_GUIDANCE_FLOOR, unset = ON. SUNSET: retire the switch
+after two clean fleet weeks with no standing-rule row recovered from the
+Hidden footer; keep the rule.
+"""
+
+import os
+import re
+
+
+def enabled():
+    raw = (os.environ.get('STANDING_GUIDANCE_FLOOR') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+# The rule is true on every occurrence, not once.
+_STANDING_RE = re.compile(
+    r'(?:'
+    r'\b(?:every|each)\s+(?:day|morning|afternoon|week|session|practice|'
+    r'game|class|time|visit)\b|'
+    r'\bdaily\b|'
+    r'\bat all times\b|'
+    r'\bgoing forward\b|'
+    r'\bstanding\b|'
+    r'\bin advance of any\b|'
+    r'\bkeep (?:practicing|practising|working on|reading|reviewing)\b|'
+    # A conditional: do this IF something happens. "Tell coaches if Oliver
+    # will miss a week", "Email teachers when the schedule changes".
+    r'\b(?:if|when|whenever)\b[^.]{0,50}\b(?:miss(?:es|ing)?|absent|'
+    r'sick|late|changes?|running late)\b|'
+    r'\bschedule changes\b|'
+    # Field and building rules.
+    r'\b(?:leave|keep)\b[^.]{0,30}\b(?:bikes?|dogs?|pets?|scooters?)\b|'
+    r'\bno (?:bikes?|dogs?|pets?|scooters?)\b|'
+    # Dress code: "Send Cody to school in sneakers", "Wear sneakers to gym".
+    r'\bto (?:school|class|practice|camp|gym) in\b|'
+    r'\bwear\b[^.]{0,30}\bto (?:school|class|practice|camp|gym)\b|'
+    # ID at the door.
+    r'\bid ready\b|'
+    r'\b(?:school|student|photo) id\b[^.]{0,30}\b(?:entry|pickup|pick-up|'
+    r'drop-off|dropoff)\b|'
+    # The gear list a league sends for every session.
+    r'\brequired gear\b|'
+    r'\bsend (?:athletes|players|campers|students|kids) with\b|'
+    r'\bsunscreen\b[^.]{0,40}\bwater bottle\b|'
+    r'\bwater bottle\b[^.]{0,40}\bsunscreen\b'
+    r')',
+    re.I)
+
+# A real ask always stays a to-do, whatever else the row says.
+_REAL_ASK_RE = re.compile(
+    r'(?:'
+    r'\brsvp\b|\bpay\b|\bpayment\b|\bdeposit\b|\bfee\b|\bsubmit\b|'
+    r'\bsign\b|\bregist|\benroll|\bform\b|\bwaiver\b|\bpermission\b|'
+    r'\bschedule (?:a|an|the|your)\b|\bbook\b|\bappointment\b|'
+    r'\breply\b|\brespond\b|\bconfirm\b|\bvolunteer\b|\bdonat|\border\b|'
+    r'\bpurchase\b|\bbuy\b|\bvaccin|\bimmuniz|\bphysical\b|\bmedic'
+    r')',
+    re.I)
+
+
+def is_standing_guidance(task, description='', deadline=None):
+    """True when an undated to-do is a rule that is true every day."""
+    if deadline and str(deadline).strip():
+        return False
+    task = str(task or '').strip()
+    if not task:
+        return False
+    blob = f'{task}. {description or ""}'
+    if _REAL_ASK_RE.search(task):
+        return False
+    return bool(_STANDING_RE.search(blob))
