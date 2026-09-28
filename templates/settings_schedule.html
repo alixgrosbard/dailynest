@@ -102,10 +102,37 @@
            and blank by default: no ZIP simply means no weather line. We never
            derive it from the timezone -- Eastern covers Boston to Miami. #}
         <div class="form-group">
+            {# WEATHER_CITY_DISPLAY (2026-09-27): which town we're using and
+               where that guess came from. Only when the flag AND the
+               weather line are both on for this account -- off, this block
+               renders nothing and the page is byte-identical. #}
+            {% if weather_city_display_on %}
+                {% if weather_location %}
+                <p style="font-size: 13.5px; color: var(--text-dim, #5B5B66); line-height: 1.5; margin: 0 0 8px;">
+                    {{ weather_location.line }}
+                    <a href="#zip_code" style="color: var(--blue, #4A7AE5); font-weight: 700; text-decoration: none;">Change</a>
+                </p>
+                {% else %}
+                <p style="font-size: 13.5px; color: var(--text-dim, #5B5B66); line-height: 1.5; margin: 0 0 8px;">
+                    Add your ZIP to get the morning weather.
+                </p>
+                {% endif %}
+            {% endif %}
             <label for="zip_code">ZIP code <span class="text-muted" style="font-weight: 400;">(optional)</span></label>
+            {# A guessed ZIP (ours, not hers) never rides in the box as a
+               value -- only as a placeholder -- so saving this page
+               without touching the field can't silently relabel our guess
+               as something she typed. A ZIP she really did type (or a
+               legacy NULL-source one, which predates this column and was
+               always typed) still shows as her real value. Flag off,
+               `weather_location` is always None here, so both variables
+               below resolve to exactly the pre-flag defaults. #}
+            {% set _zip_is_a_guess = weather_city_display_on and weather_location and weather_location.source != 'typed' %}
+            {% set _zip_placeholder = weather_location.zip if _zip_is_a_guess else '10024' %}
+            {% set _zip_value = '' if _zip_is_a_guess else (user.zip_code or '') %}
             <input type="text" id="zip_code" name="zip_code" inputmode="numeric"
-                   pattern="[0-9]{5}" maxlength="5" placeholder="10024"
-                   value="{{ user.zip_code or '' }}"
+                   pattern="[0-9]{5}" maxlength="5" placeholder="{{ _zip_placeholder }}"
+                   value="{{ _zip_value }}"
                    style="width: 100%; padding: 12px 14px; border: 1px solid var(--line, #E4DCD0); border-radius: 10px; font-family: inherit; font-size: 15px;">
             <p class="text-muted" style="font-size: 13px; line-height: 1.5; margin: 8px 0 0;">
                 Add this and your briefing will tell you the morning and afternoon

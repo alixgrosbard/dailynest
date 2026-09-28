@@ -1844,6 +1844,53 @@ def _start_scheduler():
         print("[Scheduler] Coverage sweep started (every 20 min, runs only "
               "inside the quiet band; gated on COVERAGE_SWEEP_ENABLED)")
 
+        # School calendar web search — a nightly, per-school search for a
+        # published calendar when a family's own mail never carried the
+        # year for their registered school (school_calendar_search.py,
+        # 2026-09-27). Same token/quiet-window/day-claim idiom as the
+        # coverage sweep right above it; customers are never emailed, the
+        # founder gets one combined report.
+        def _school_calendar_search_tick():
+            try:
+                import school_calendar_search as scs
+                token = scs.pending_run_now_token()
+                if not token and not scs.web_search_enabled():
+                    return
+                allowed, reason = scs._quiet_window(datetime.utcnow())
+                if not allowed:
+                    if token:
+                        print(f"[Scheduler] school calendar search waiting: {reason}")
+                    return
+                if token:
+                    if not scs.consume_run_now(token):
+                        print("[Scheduler] school calendar search: cannot "
+                              "remember the run-now token, refusing to loop")
+                        return
+                elif not scs.claim_today():
+                    return
+                summary = scs.run_nightly(
+                    Database(), execute=scs.web_search_execute_enabled())
+                scs.save_last_run(summary)
+                scs.send_report(summary)
+                print(f"[Scheduler] school calendar search: "
+                      f"saved={summary.get('saved')} "
+                      f"ambiguous={summary.get('ambiguous')} "
+                      f"failed_check={summary.get('failed_check')}")
+            except Exception as _e:
+                print(f"[Scheduler] school calendar search failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_school_calendar_search_tick, 'school_calendar_search'),
+            trigger='interval', minutes=20,
+            next_run_time=datetime.now(pytz.utc) + timedelta(seconds=60),
+            id='school_calendar_search',
+            name='School calendar web search (finds a public calendar mail never carried)',
+            replace_existing=True,
+        )
+        print("[Scheduler] School calendar web search started (every 20 "
+              "min, runs only inside the quiet band; gated on "
+              "SCHOOL_CALENDAR_WEB_SEARCH)")
+
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
         # file (cron services have no disk). Daily at 07:30 UTC (3:30am ET —
@@ -5979,6 +6026,25 @@ def dashboard():
     recipients = db.get_user_recipients(state_owner_uid)
     children = db.get_user_children(state_owner_uid)
 
+    # WEATHER_CITY_DISPLAY (2026-09-27): what town the weather line is
+    # guessing for this family, so the dashboard can show one small
+    # "Weather for <town> · Change" line. allow_network=False -- a page
+    # render must never wait on a live geocode, and a cache miss here is
+    # simply no line, the same fail-open weather_line.py lives by
+    # everywhere else. None (no markup change) unless both this flag and
+    # the underlying weather line are on for the account.
+    weather_location_ctx = None
+    try:
+        import weather_location as _weather_location
+        import weather_line as _weather_line_for_dashboard
+        if (_weather_location.enabled()
+                and _weather_line_for_dashboard.enabled_for(user.get('email'))):
+            weather_location_ctx = _weather_location.weather_location_label(
+                user, children, allow_network=False)
+    except Exception as e:                                # noqa: BLE001
+        print(f'[weather] dashboard location line skipped (non-fatal): {e}')
+        weather_location_ctx = None
+
     # Build a possessive list of kid names for the hero headline:
     # one kid → "Jack's week.", two → "Jack and Lucie's week.",
     # three+ → "Jack, Lucie and Mia's week.". Falls back to the user's
@@ -6589,7 +6655,8 @@ def dashboard():
                               reauth_required=bool(user.get('reauth_required_at')),
                               grade_prompt_kids=grade_prompt_kids,
                               grade_pill_options=grade_pill_options,
-                              unsure_count=unsure_count)
+                              unsure_count=unsure_count,
+                              weather_location=weather_location_ctx)
 
     # SMS beta pill (open beta 2026-07-18): offer opt-in on the dashboard
     # when the channel is live and this user hasn't joined yet.
@@ -7296,7 +7363,33 @@ def settings_schedule():
     settings_digest (unchanged), which now redirects back to this page."""
     db = Database()
     user = db.get_user(session['user_id'])
-    return render_template('settings_schedule.html', user=user)
+
+    # WEATHER_CITY_DISPLAY (2026-09-27): the label line above the ZIP box
+    # -- which town we're using for the weather line and where that
+    # guess came from. A settings page can afford the live geocode a
+    # dashboard render can't (allow_network default True), so a brand
+    # new ZIP shows its town immediately rather than "ZIP 06830" until
+    # the next send caches it.
+    weather_location_ctx = None
+    weather_city_display_on = False
+    try:
+        import weather_location as _weather_location
+        import weather_line as _weather_line_for_settings
+        weather_city_display_on = (
+            _weather_location.enabled()
+            and _weather_line_for_settings.enabled_for(user.get('email')))
+        if weather_city_display_on:
+            children = db.get_user_children(user['id']) or []
+            weather_location_ctx = _weather_location.weather_location_label(
+                user, children)
+    except Exception as e:                                # noqa: BLE001
+        print(f'[weather] settings location line skipped (non-fatal): {e}')
+        weather_location_ctx = None
+        weather_city_display_on = False
+
+    return render_template('settings_schedule.html', user=user,
+                          weather_location=weather_location_ctx,
+                          weather_city_display_on=weather_city_display_on)
 
 
 @app.route('/settings/account')
@@ -7400,16 +7493,36 @@ def settings_digest():
     # An empty string IS a deliberate erase (she cleared the box) and a
     # value that is not five US digits keeps her stored one rather than
     # storing something that would forecast the wrong town.
+    # zip_code_source rides along (2026-09-27, WEATHER_CITY_DISPLAY): a
+    # family typing into this box is always HER OWN zip, whatever it said
+    # before (an admin's guess included) -- typing five real digits is
+    # the one action that unambiguously means "this is where I live."
+    # Clearing the box clears both, so a cleared field never keeps a
+    # stale source sitting on a null zip.
     zip_updates = {}
     if 'zip_code' in request.form:
         import weather_line
         posted_zip = (request.form.get('zip_code') or '').strip()
+        _cur = db.get_user(user_id) or {}
+        _cur_zip = weather_line.normalize_zip(_cur.get('zip_code'))
+        _cur_is_guess = (str(_cur.get('zip_code_source') or '').strip().lower()
+                         == 'admin')
         if not posted_zip:
-            zip_updates['zip_code'] = None
+            # A ZIP we set for her rides in the box only as a placeholder,
+            # so an untouched save posts an empty field. That is not her
+            # clearing it; keep our guess. Her own ZIP, emptied, is cleared.
+            if not (_cur_is_guess and _cur_zip):
+                zip_updates['zip_code'] = None
+                zip_updates['zip_code_source'] = None
         else:
             cleaned = weather_line.normalize_zip(posted_zip)
-            if cleaned:
+            if cleaned and _cur_is_guess and cleaned == _cur_zip:
+                # The same ZIP we guessed, sent back untouched (the flag-off
+                # page shows it as the value): still our guess.
+                pass
+            elif cleaned:
                 zip_updates['zip_code'] = cleaned
+                zip_updates['zip_code_source'] = 'typed'
             else:
                 flash('That ZIP code did not look like five digits, so we '
                       'kept the one you had.', 'error')
@@ -23300,9 +23413,65 @@ def admin_weather_set_zip():
         return {'dry_run': True, 'user': target_email,
                 'current_zip': user.get('zip_code'), 'would_set': zip_code,
                 'note': 'add &execute=1 to save'}
-    db.update_user(user['id'], zip_code=zip_code)
+    # An admin typing this FOR her is our GUESS, not her own typed ZIP
+    # (2026-09-27, WEATHER_CITY_DISPLAY) -- distinct from the family
+    # typing it herself on Digest Settings.
+    db.update_user(user['id'], zip_code=zip_code, zip_code_source='admin')
     return {'saved': True, 'user': target_email, 'zip_code': zip_code,
+            'zip_code_source': 'admin',
             'forecast_point': weather_line.point_for_zip(zip_code)}
+
+
+@app.route('/admin/weather/mark-guess')
+def admin_weather_mark_guess():
+    """Turn an existing ZIP into "our guess" (2026-09-27,
+    WEATHER_CITY_DISPLAY). Before `zip_code_source` existed, a ZIP the
+    founder set for a pilot family and a ZIP a parent typed herself
+    looked identical, so Digest Settings and the dashboard had no way to
+    say "that's our best guess, change it if it's wrong" about the
+    right ones. This is that retroactive correction, run by hand.
+
+    Usage: /admin/weather/mark-guess?key=$ADMIN_KEY&user=a@x.com,b@y.com
+           add &execute=1 to actually write; dry-run by default.
+
+    Skips (never fails) a listed address with no ZIP on file at all --
+    there is nothing to mark as a guess.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    raw = (request.args.get('user') or '').strip()
+    if not raw:
+        return {'error': "missing 'user' query parameter "
+                          "(comma-separated emails)"}, 400
+    emails = [e.strip() for e in raw.split(',') if e.strip()]
+    execute = (request.args.get('execute') or '').strip() == '1'
+    db = Database()
+    results = []
+    for target_email in emails:
+        user = db.get_user_by_email(target_email)
+        if not user:
+            results.append({'user': target_email,
+                            'status': 'no such account'})
+            continue
+        if not user.get('zip_code'):
+            results.append({'user': target_email,
+                            'status': 'skipped -- no ZIP on file'})
+            continue
+        row = {
+            'user': target_email,
+            'zip_code': user['zip_code'],
+            'old_source': user.get('zip_code_source') or 'typed',
+            'new_source': 'admin',
+        }
+        if execute:
+            db.update_user(user['id'], zip_code_source='admin')
+            row['status'] = 'updated'
+        else:
+            row['status'] = 'dry_run'
+        results.append(row)
+    return {'execute': execute, 'results': results}
 
 
 @app.route('/admin/week-view-preview')
@@ -24494,6 +24663,95 @@ def admin_school_calendar_ingest_pdf():
     elif not execute:
         payload['note'] = 'dry run — add &execute=1 to store'
     return jsonify(payload)
+
+
+@app.route('/admin/school-calendar/web-search')
+def admin_school_calendar_web_search():
+    """The nightly per-school web search, readable and runnable on demand.
+
+    Usage: /admin/school-calendar/web-search?key=...
+               lists tonight's targets (and every skipped school, with
+               why) -- no model call, no network.
+           &school=NAME   restrict the list/run to one school
+           &run=1         actually search (at most &limit=N, default 3)
+           &execute=1     store what verifies (still needs &run=1)
+           &email=1       also send the founder the combined report
+           &force=1       ignore the quiet-window refusal
+           &last=1        read the most recent run's result
+    A run happens on a background thread; nothing is sent to a customer.
+    """
+    denied = _admin_key_or_404()
+    if denied:
+        return denied
+    import school_calendar as _sc
+    import school_calendar_search as scs
+
+    db = Database()
+    today = datetime.utcnow().date()
+    targets = scs.search_targets(db, today, include_skipped=True)
+    school_arg = (request.args.get('school') or '').strip()
+    if school_arg:
+        want = _sc.school_key(school_arg)
+        targets = [t for t in targets
+                  if t.get('school_key') == want or t.get('school') == school_arg]
+
+    if request.args.get('last') in ('1', 'true', 'yes'):
+        return jsonify({'status': 'last_run', 'summary': scs.load_last_run()})
+
+    if request.args.get('run') not in ('1', 'true', 'yes'):
+        return jsonify({
+            'status': 'dry',
+            'today': today.isoformat(),
+            'in_season': scs.in_season(today),
+            'flag_on_now': scs.web_search_enabled(),
+            'execute_flag_on_now': scs.web_search_execute_enabled(),
+            'targets': targets,
+            'note': ('add &run=1 to actually search tonight\'s (or the '
+                     'named) school now; &execute=1 stores what verifies, '
+                     '&limit=N changes how many (default 3), &email=1 also '
+                     'sends the founder report, &force=1 ignores the '
+                     'quiet-window refusal'),
+        })
+
+    force = request.args.get('force') in ('1', 'true', 'yes')
+    allowed, reason = scs._quiet_window(datetime.utcnow())
+    if not allowed and not force:
+        return jsonify({'status': 'refused', 'reason': reason}), 200
+
+    try:
+        limit = int(request.args.get('limit') or 3)
+    except (TypeError, ValueError):
+        limit = 3
+    limit = max(1, min(limit, 20))
+    execute = request.args.get('execute') in ('1', 'true', 'yes')
+    send_email = request.args.get('email') in ('1', 'true', 'yes')
+    actionable = [t for t in targets if not t.get('skip_reason')][:limit]
+
+    # A search plus a site crawl can take minutes per school, longer
+    # than a request may run, so the work happens on a background
+    # thread. Read the result with &last=1 (or the emailed report).
+    def _run():
+        try:
+            summary = scs.run_nightly(
+                Database(), now_utc=datetime.utcnow(), execute=execute,
+                schools=actionable)
+            summary['emailed'] = bool(scs.send_report(summary)) if send_email else False
+            scs.save_last_run(summary)
+            print('[school-calendar-search] on-demand run done: saved=%s '
+                  'ambiguous=%s failed_check=%s' % (
+                      summary.get('saved'), summary.get('ambiguous'),
+                      summary.get('failed_check')))
+        except Exception as e:
+            print('[school-calendar-search] on-demand run failed: %s' % e)
+
+    import threading
+    threading.Thread(target=_run, daemon=True,
+                     name='school-calendar-search-admin').start()
+    return jsonify({'status': 'started', 'execute': execute,
+                    'emailing_report': send_email,
+                    'schools': [t.get('school') for t in actionable],
+                    'note': 'add &last=1 (without &run) in a few minutes '
+                            'to read the result'})
 
 
 @app.route('/admin/send-reconnect')
@@ -44620,6 +44878,48 @@ _KNOWN_FLAGS = (
     #     wrong-day line, then widen to every family with a ZIP; delete
     #     the flag when it is the default. Keep the ZIP field forever.
     ('WEATHER_LINE_ENABLED', 'bool', None),
+    #   WEATHER_CITY_DISPLAY (2026-09-27, default OFF) — a family can see
+    #     which town the morning weather line is guessing, where the
+    #     guess came from (her own typed ZIP, our best guess, or a
+    #     registered school's town), and change it. Digest Settings gets
+    #     a label line above the ZIP box; the dashboard gets one small
+    #     "Weather for <town> · Change" line, both only when
+    #     weather_line.enabled_for the account too. New column
+    #     users.zip_code_source ('typed' / 'admin'; NULL = legacy,
+    #     treated as typed) tells the two apart; /admin/weather/set-zip
+    #     always writes 'admin', a parent's own save always writes
+    #     'typed', and /admin/weather/mark-guess retroactively flips an
+    #     existing founder-set ZIP to 'admin'. The dashboard line never
+    #     makes an outbound call (cache only); Settings may, with a 3s
+    #     timeout. OFF = byte-identical. SUNSET: make unconditional once
+    #     ON two clean weeks with no wrong-town complaint.
+    ('WEATHER_CITY_DISPLAY', 'bool', None),
+    #   SCHOOL_CALENDAR_WEB_SEARCH (2026-09-27, default OFF,
+    #     school_calendar_search.py) — a nightly, per-school web search
+    #     for a THIN registered school (no useful near-term dates on
+    #     file): finds the school's official site, verifies it is the
+    #     right school/campus/year (identity via a family sender domain
+    #     or school_calendar's own domain recognition, state consistent
+    #     with the family's timezone, a matching campus when there is
+    #     more than one), and runs the found domain/pages through the
+    #     EXISTING school_calendar pipeline (discover_school,
+    #     page_dates_trustworthy, apply_dates) so nothing new decides
+    #     whether a date is safe to store. Customers are never emailed;
+    #     the founder gets one combined daily report. Default OFF = the
+    #     tick does nothing. SUNSET: retire both switches (make search
+    #     unconditional) once ON two clean fleet weeks with no wrongly
+    #     saved calendar found in the daily report; keep the report.
+    ('SCHOOL_CALENDAR_WEB_SEARCH', 'bool', None),
+    #   SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE — the run may actually STORE a
+    #     verified calendar (and remember a verified ZIP for weather).
+    #     Deliberately NOT chained to SCHOOL_CALENDAR_WEB_SEARCH: the
+    #     on-demand admin route honours this alone, same idiom as
+    #     COVERAGE_SWEEP_EXECUTE. Default OFF = the night's report says
+    #     what it WOULD have saved and changes nothing — no calendar row,
+    #     no location overlay, no search-memory cooldown — so the real
+    #     run still happens once this is flipped. SUNSET: dies with
+    #     SCHOOL_CALENDAR_WEB_SEARCH.
+    ('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'bool', None),
     # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
     # hard-narrows to Alix, Becky, and Jordan and skips Sunday planning. SUNSET:
     # remove after two clean pilot weeks and an explicit rollout decision.
