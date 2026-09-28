@@ -4167,6 +4167,16 @@ def row_src_token(source_id, date) -> str:
             + ':' + str(date or '')[:10])
 
 
+def _is_curated_row_safe(item) -> bool:
+    """A hand-checked row (curated_events) is a store floor; the render
+    conformance pass never leaves it out."""
+    try:
+        from curated_events import is_curated_row
+        return bool(is_curated_row(item))
+    except Exception:
+        return False
+
+
 def one_brain_render_projection(parsed_data: Dict, today: date) -> Dict:
     """Pure 30/60/90 projection shared by output and ledger comparison."""
     source = parsed_data or {}
@@ -5442,6 +5452,19 @@ class DigestSender:
         except Exception as _gate_err:
             print(f"[safety-gate] skipped (non-fatal): {_gate_err}")
 
+        # THE LETTER STANDARD (docs/LETTER_STANDARD.md, 2026-09-27). Every
+        # one-brain letter is graded against the one-page standard before
+        # it parks or sends, the same way for every family. A letter that
+        # breaks a hard rule does not ship as it is: the repairs the rule
+        # knows how to make (drop a past or second copy, drop the live
+        # original beside its cancellation, blank a wrong kid tag, point the
+        # subject at a real row) are applied and the letter is graded again.
+        # Anything still broken ships and is named in the morning number.
+        # Fail-open: any error sends the letter exactly as rendered.
+        if (not dry_run and (parsed_data or {}).get('_one_brain_two_layer')):
+            base_html, base_subject = self._apply_letter_standard(
+                base_html, base_subject)
+
         # FIRST-LETTER FREEZE (FIRST_LETTER_FREEZE, default OFF; founder
         # 2026-08-30: "build the digest, review it, and send THAT ONE").
         # This run was dispatched hours before the family's slot with
@@ -6185,7 +6208,124 @@ class DigestSender:
             '_render_source_candidate_count']
         self._render_horizon_deferred_count = projected[
             '_render_deferred_row_count']
-        return projected
+        return self._one_brain_conform_to_standard(projected, today)
+
+    def _one_brain_conform_to_standard(self, projected: Dict, today) -> Dict:
+        """THE LETTER STANDARD at the source (docs/LETTER_STANDARD.md,
+        2026-09-27). Every surface of a one-brain letter (sections, opening
+        box, week view, plain text) reads this projection, so a row that
+        breaks a date rule leaves ONE place and every surface agrees:
+
+        - nothing_past: an event dated before today (not a multi-day event
+          still running); a to-do more than 3 days overdue (row hygiene's
+          own stale rule, which this renderer never ran).
+        - canceled_has_its_day: a cancellation with no day, or of a day
+          that has passed.
+        - evening_is_about_tomorrow: in an evening letter, a today event
+          whose start is already behind the send slot, or an all-day today
+          event. To-dos due today stay (they are still due tonight).
+
+        The graded week of Sept 21-27 had 29 of 128 evening letters listing
+        this morning's events: EVENING_LETTER_TOMORROW only ever ran in the
+        old v2 bucketer, never here. Render-local: the store is untouched.
+        Never empties a letter. Kill switch LETTER_STANDARD_ENFORCE."""
+        try:
+            import letter_standard as _ls
+            if not _ls.enforce_enabled():
+                return projected
+            import row_hygiene as _rh
+            import evening_letter as _el
+            today_iso = today.isoformat()
+            evening = False
+            slot = None
+            try:
+                evening = bool(self._evening_letter_active())
+                if evening:
+                    user_obj = (self.db.get_user(self.user_id)
+                                if self.db and self.user_id else None)
+                    slot = _el.slot_hour_minute(
+                        user_obj,
+                        explicit_hour=getattr(self, '_evening_letter_slot_hour', None),
+                        explicit_minute=getattr(self, '_evening_letter_slot_minute', None))
+            except Exception:
+                evening, slot = False, None
+
+            _iso = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+            def _drop_event(item):
+                title = str(item.get('title') or '')
+                start = str(item.get('date') or '')[:10]
+                end = str(item.get('end_date') or '')[:10]
+                if start and not _iso.match(start):
+                    return ''       # an unreadable date is never "past"
+                if end and not _iso.match(end):
+                    end = ''
+                running = bool(end and end >= today_iso)
+                if _rh._cancel_words(title) and (not start or (
+                        start < today_iso and not running)):
+                    return 'canceled_has_its_day'
+                if start and start < today_iso and not running:
+                    return 'nothing_past'
+                if evening and slot and start == today_iso and not (
+                        end and end > today_iso):
+                    clock = _el._parse_clock(
+                        '%s %s' % (start, str(item.get('time') or '').strip()))
+                    if clock is None:
+                        clock = _el._parse_clock(str(item.get('date') or ''))
+                    if clock is None or (clock[0] * 60 + clock[1]
+                                         + _el.GRACE_MINUTES
+                                         < slot[0] * 60 + slot[1]):
+                        return 'evening_is_about_tomorrow'
+                return ''
+
+            # A past event shown only as the context of a to-do that is
+            # still due (a field trip under today's expense form) stays: it
+            # is the to-do's context, not a stale event.
+            anchored = set()
+            try:
+                import event_context as _ec
+                _evs = [e for e in projected.get('events') or []
+                        if isinstance(e, dict)]
+                _copies, _ = _ec.build_context_rows(
+                    _evs, projected.get('action_items') or [], lambda _r: True)
+                for _orig, _copy in zip(_evs, _copies):
+                    if any(str(a.get('deadline') or '')[:10] >= today_iso
+                           for a in _copy.get('_context_actions') or []):
+                        anchored.add(id(_orig))
+            except Exception:
+                anchored = set()
+            events, actions, dropped = [], [], []
+            for item in projected.get('events') or []:
+                why = _drop_event(item) if isinstance(item, dict) else ''
+                if why == 'nothing_past' and id(item) in anchored:
+                    why = ''
+                if why and not _is_curated_row_safe(item):
+                    dropped.append((why, item.get('title')))
+                else:
+                    events.append(item)
+            for item in projected.get('action_items') or []:
+                if (isinstance(item, dict)
+                        and _rh.is_stale_todo(item, today_iso)):
+                    dropped.append(('nothing_past', item.get('task')))
+                else:
+                    actions.append(item)
+            if not dropped:
+                return projected
+            if not events and not actions:
+                return projected          # never empty a letter
+            out = dict(projected)
+            out['events'] = events
+            out['action_items'] = actions
+            if not getattr(self, '_letter_standard_conform_logged', False):
+                self._letter_standard_conform_logged = True
+                print(f"[letter-standard] user={self.user_id} left out "
+                      f"{len(dropped)} row(s) at render: " + '; '.join(
+                          f"{why}: {str(title or '')[:50]}"
+                          for why, title in dropped[:8]))
+            return out
+        except Exception as e:
+            print(f"[letter-standard] conform skipped (non-fatal): {e}")
+            return projected
 
     def _one_brain_horizon_empty(self, parsed_data: Dict) -> bool:
         """True only when known future rows were intentionally deferred."""
@@ -7098,6 +7238,26 @@ class DigestSender:
                 _events, _kid_names, _org_names)
             _events, _copies = _rh_render.drop_calendar_copies(
                 _events, _kid_names)
+            # The standard's one_fact_one_row, on the same rows: a published
+            # school day beside the school's own email about it ("Keewaydin:
+            # MEA break - no school" / "MEA break (no school)", Emily
+            # Arsenault, Sept 25-27), two wordings the finalizer never saw
+            # together because one arrived after it.
+            _actions = [item for item in (parsed_data.get('action_items') or [])
+                        if self._one_brain_row_is_visible(item)]
+            try:
+                import letter_standard as _ls_render
+                if _ls_render.enforce_enabled():
+                    _events, _ev_twins = _ls_render.fold_same_fact(
+                        _events, 'event', _kid_names, _org_names)
+                    _actions, _ac_twins = _ls_render.fold_same_fact(
+                        _actions, 'action', _kid_names, _org_names)
+                    _copies = list(_copies) + list(_ev_twins)
+                    if _ac_twins:
+                        parsed_data = dict(parsed_data, action_items=_actions)
+                        _copies += list(_ac_twins)
+            except Exception as _fold_error:
+                print(f'[one-brain] standard fold skipped (non-fatal): {_fold_error}')
             if _superseded or _copies:
                 # Before the context pass, so a to-do that belonged to the
                 # dropped row still finds the row that replaced it.
@@ -7219,7 +7379,14 @@ class DigestSender:
                     if id(item) not in dropped]
             self._one_brain_fit_deferred = len(drop)
 
-        return [(heading, grouped[heading]) for heading in (
+        # An evening letter never says "Today" (founder 2026-09-02): what is
+        # left of today at the send slot is tonight's.
+        try:
+            _tonight = bool(self._evening_letter_active())
+        except Exception:
+            _tonight = False
+        return [('Tonight' if (_tonight and heading == 'Today') else heading,
+                 grouped[heading]) for heading in (
             'Earlier', 'Today', 'Tomorrow', 'Later',
             _letter_fit.FURTHER_OUT_HEADING,
             'Date to confirm', 'To do') if grouped.get(heading)]
@@ -7287,6 +7454,65 @@ class DigestSender:
         except Exception as e:
             print(f'[day-highlights] skipped (non-fatal): {e}')
             return []
+
+    def _letter_standard_local_hour(self):
+        """The hour this letter lands, on the family's clock: the park's
+        release stamp for a parked letter, else now."""
+        park = getattr(self, '_freeze_park', None) or {}
+        if park.get('release_at'):
+            try:
+                from evening_letter import release_local_hour
+                user = self.db.get_user(self.user_id) if self.db and self.user_id else {}
+                hour = release_local_hour(park.get('release_at'), user)
+                if hour is not None:
+                    return float(hour)
+            except Exception:
+                pass
+        try:
+            now = self._v2_now_local()
+            return now.hour + now.minute / 60.0
+        except Exception:
+            return None
+
+    def _apply_letter_standard(self, html, subject):
+        try:
+            import json as _ls_json
+            import letter_standard as _ls
+            roster = self._render_children()
+            day = self._one_brain_letter_day()
+            hour = self._letter_standard_local_hour()
+            if _ls.enforce_enabled():
+                new_html, new_subject, before, after, actions = _ls.enforce(
+                    html, subject, roster, letter_day=day, local_hour=hour)
+            else:
+                before = _ls.grade(html, subject, roster, letter_day=day,
+                                   local_hour=hour)
+                new_html, new_subject, after, actions = html, subject, None, []
+            final = after or before
+            broken = sorted({f['rule'] for f in final['findings'] if f['hard']})
+            print(f"[letter-standard] user={self.user_id} score="
+                  f"{before['score']}->{final['score']} hard="
+                  f"{before['hard']}->{final['hard']} fixed={len(actions)} "
+                  f"still_broken={','.join(broken) or '-'}")
+            for action in actions:
+                print(f"[letter-standard] user={self.user_id} {action}")
+            if self.db:
+                self.db.log_quality_event(
+                    user_id=self.user_id, kind='letter_standard_presend',
+                    detail=_ls_json.dumps({
+                        'standard_version': _ls.STANDARD_VERSION,
+                        'score_before': before['score'],
+                        'score_after': final['score'],
+                        'hard_before': before['hard'],
+                        'hard_after': final['hard'],
+                        'actions': actions,
+                        'still_broken': broken,
+                    }),
+                    severity=('pass' if final['passes'] else 'fail'))
+            return new_html, new_subject
+        except Exception as e:
+            print(f"[letter-standard] skipped (non-fatal): {e}")
+            return html, subject
 
     def _one_brain_day_highlights_heading(self) -> str:
         """Use the recipient's scheduled local slot, not an advance build clock."""
