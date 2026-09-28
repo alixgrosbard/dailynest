@@ -406,6 +406,16 @@ from title_utils import (truncate_at_word, truncate_preserving_fact,
                           preheader_clean, truncate_clean)
 
 
+def _todo_cap_on():
+    """The bottom To do list is capped, so its heading says no count
+    (it would read "5 open" over more). Fail-open to the old heading."""
+    try:
+        import todo_cap
+        return todo_cap.enabled()
+    except Exception:
+        return False
+
+
 # === V2 layout ==============================================================
 # The structural digest layout (Action Needed / This week / Coming up /
 # Reminders + Fraunces brand chrome) is live for every user (see
@@ -7379,6 +7389,16 @@ class DigestSender:
                     if id(item) not in dropped]
             self._one_brain_fit_deferred = len(drop)
 
+        # The bottom To do list shows the five most urgent, period (founder
+        # 2026-09-28, after Ashley Deitch cancelled with 18 open). Nothing
+        # is hidden or stored differently; the rest wait their turn.
+        try:
+            import todo_cap as _todo_cap
+            if _todo_cap.enabled() and grouped.get('To do'):
+                grouped['To do'] = _todo_cap.most_urgent(grouped['To do'])
+        except Exception as _cap_error:
+            print(f'[one-brain] to-do cap skipped (non-fatal): {_cap_error}')
+
         # An evening letter never says "Today" (founder 2026-09-02): what is
         # left of today at the send slot is tonight's.
         try:
@@ -7782,7 +7802,7 @@ class DigestSender:
         _item_n = 0
         for heading, rows in sections:
             label = heading.upper()
-            if heading == 'To do':
+            if heading == 'To do' and not _todo_cap_on():
                 label += f' · {len(rows)} OPEN'
             lines.append(label)
             for kind, item in rows:
@@ -26836,7 +26856,7 @@ class DigestSender:
         def _section(title, rows):
             color = '#4A7AE5' if title == 'To do' else '#E8726A'
             heading = _esc(title)
-            if title == 'To do':
+            if title == 'To do' and not _todo_cap_on():
                 heading += (
                     '<span style="color:#8A8A94;font-weight:800;"> '
                     '&middot; </span>'

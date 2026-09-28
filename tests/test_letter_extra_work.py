@@ -161,3 +161,109 @@ def test_fresh_window_kill_switch(monkeypatch):
     today = date(2026, 9, 28)
     rows = [_row('Old', today - timedelta(days=25))]
     assert od.remember_fresh_actions(rows, '2026-09-28') == rows
+
+
+# --- the bottom To do list shows the five most urgent, period -------------
+# Founder 2026-09-28: "Show only the five most urgent, period. No
+# dashboard. Just to dos, and they stay at the bottom of the email."
+
+from datetime import datetime
+
+import todo_cap
+from digest_sender import DigestSender
+
+ASHLEY_TODO_LIST = [
+    {'task': "Confirm a time with Isabelle Curtis to discuss Teddy's "
+             "evaluation results", 'urgency': 'high'},
+    {'task': "Download healow and read Teddy's pediatric portal message",
+     'urgency': 'medium'},
+    {'task': 'Confirm Tuesday Castelli multi-sport pickup time',
+     'urgency': 'medium'},
+    {'task': "Reply to Kristin Jamgotchian with Cody's evaluation intake "
+             "packet", 'urgency': 'high'},
+    {'task': "Confirm Oliver's Fastbreak birthday slot and pay the $750 "
+             "deposit", 'urgency': 'high'},
+    {'task': 'Send Tania intake info and confirm the February 11 '
+             'appointment', 'urgency': 'medium'},
+    {'task': "Download TeamSnap ONE and join Oliver's B6-D team",
+     'urgency': 'low'},
+    {'task': 'Check InLeague for the WSSL B6 schedule change',
+     'urgency': 'low'},
+    {'task': "Review Oliver's Artkive kindergarten book", 'urgency': 'low'},
+    {'task': "Review Cody's Artkive age-2 book", 'urgency': 'low'},
+    {'task': 'Subscribe to the Rodeph Sholom portal', 'urgency': 'low'},
+    {'task': 'Schedule flu vaccines through the Uptown Pediatrics portal',
+     'urgency': 'medium'},
+]
+
+
+def _sender():
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=None, user_id='u1')
+    sender._v2_local_now_cache = datetime(2026, 9, 28, 7, 0)
+    sender._evening_letter_active_cache = False
+    return sender
+
+
+def _sections(actions):
+    return _sender()._one_brain_chronological_sections({
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'CPSE appointment', 'date': '2026-09-29',
+                    'time': '11:00 AM'}],
+        'action_items': [dict(a) for a in actions],
+    })
+
+
+def test_bottom_todo_list_shows_five_most_urgent(monkeypatch):
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    monkeypatch.delenv('TODO_CAP_COUNT', raising=False)
+    sections = _sections(ASHLEY_TODO_LIST)
+    assert sections[-1][0] == 'To do'
+    shown = [item['task'] for _kind, item in sections[-1][1]]
+    assert len(shown) == 5
+    # The three high-urgency asks lead; low-urgency leftovers never make it.
+    assert shown[:3] == [
+        "Confirm a time with Isabelle Curtis to discuss Teddy's "
+        "evaluation results",
+        "Reply to Kristin Jamgotchian with Cody's evaluation intake packet",
+        "Confirm Oliver's Fastbreak birthday slot and pay the $750 deposit",
+    ]
+    assert not any('Artkive' in t or 'TeamSnap' in t for t in shown)
+
+
+def test_dated_todos_stay_on_their_day(monkeypatch):
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    actions = ASHLEY_TODO_LIST + [
+        {'task': "Bring Cody's health exam, original ID, and a snack",
+         'deadline': '2026-09-29', 'urgency': 'high'}]
+    sections = dict(_sections(actions))
+    assert "Bring Cody's health exam, original ID, and a snack" in [
+        item.get('task') for _k, item in sections['Tomorrow']]
+    assert len(sections['To do']) == 5
+
+
+def test_short_list_is_untouched(monkeypatch):
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    few = ASHLEY_TODO_LIST[6:9]
+    shown = [item['task'] for _k, item in _sections(few)[-1][1]]
+    assert sorted(shown) == sorted(a['task'] for a in few)
+
+
+def test_cap_off_shows_the_full_list(monkeypatch):
+    monkeypatch.setenv('TODO_CAP', '0')
+    assert len(_sections(ASHLEY_TODO_LIST)[-1][1]) == len(ASHLEY_TODO_LIST)
+
+
+def test_heading_says_no_count_when_capped(monkeypatch):
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    text = _sender()._generate_text_one_brain({
+        '_one_brain_two_layer': True, 'events': [],
+        'action_items': [dict(a) for a in ASHLEY_TODO_LIST]})
+    assert 'TO DO' in text and 'OPEN' not in text
+
+
+def test_count_knob(monkeypatch):
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    monkeypatch.setenv('TODO_CAP_COUNT', '3')
+    assert len(_sections(ASHLEY_TODO_LIST)[-1][1]) == 3
+    assert todo_cap.cap_count() == 3

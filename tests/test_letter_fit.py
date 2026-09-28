@@ -162,6 +162,9 @@ def test_near_rows_are_full_and_far_rows_compact_unless_they_need_the_parent():
 
 def test_meg_shaped_letter_fits_under_the_budget_with_every_row_present(monkeypatch):
     monkeypatch.delenv('ONE_BRAIN_FIT_LETTER', raising=False)
+    # Every row present is the fit ladder's promise; the five-to-do cap
+    # (todo_cap.py) is a separate rule with its own tests.
+    monkeypatch.setenv('TODO_CAP', '0')
     parsed = _meg_shaped_letter()
     sender = _sender()
     html = sender._generate_html_v2(dict(parsed), 67)
@@ -185,6 +188,7 @@ def test_meg_shaped_letter_fits_under_the_budget_with_every_row_present(monkeypa
 
 def test_kill_switch_renders_the_pre_fit_letter(monkeypatch):
     monkeypatch.setenv('ONE_BRAIN_FIT_LETTER', '0')
+    monkeypatch.setenv('TODO_CAP', '0')
     html = _sender()._generate_html_v2(_meg_shaped_letter(), 67)
     assert html.count('data-dn-one-brain-row="1"') == 60
     assert 'data-dn-compact' not in html

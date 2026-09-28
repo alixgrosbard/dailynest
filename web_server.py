@@ -44051,6 +44051,12 @@ _KNOWN_FLAGS = (
     #     0 = off). The dashboard still shows it. SUNSET: keep the rule,
     #     retire the switch after two clean fleet weeks.
     ('UNDATED_TODO_FRESH_DAYS', 'int', None),
+    #   TODO_CAP — the bottom To do list shows the five most urgent,
+    #     period (founder 2026-09-28). Unset = ON, 0 = the full list.
+    #     TODO_CAP_COUNT sets the number (unset = 5, clamped 1-20).
+    #     SUNSET: keep the rule, retire the switch after two clean weeks.
+    ('TODO_CAP', 'killsw', None),
+    ('TODO_CAP_COUNT', 'int', None),
     #   ONESHOT_ADULT_ONLY_FLOOR — hide grown-up-ONLY rows (adult
     #     volunteer/stewardship shifts, caregiver hiring) with code,
     #     into the Hidden footer. Companion to the errands floor above,
