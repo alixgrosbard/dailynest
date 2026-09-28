@@ -24,14 +24,14 @@ Verified against the live schemas on 2026-09-19. Fetch the data source before wr
 - `Lane`: `Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`
 - `Link`: PR URL
 
-### Production Log: one row per change that is LIVE (founder 2026-09-20)
+### Production Log: one row per change, `Merged` then `Live` (founder 2026-09-27, "note what's merged then change status when it is live")
 - Database `48bcff01-715c-4a9e-a511-b1b083b98561`, data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`
 - Title `What`: the change and its practical purpose, in everyday words
-- `date:Date:start` = the day it went live `YYYY-MM-DD`, `date:Date:is_datetime` = 0
+- `date:Date:start` = the day it merged `YYYY-MM-DD`, `date:Date:is_datetime` = 0
 - `Type`: `Fix shipped` (fixes and features) / `Discovery` (closed finding, nothing left to do) / `Data cleanup` / `Revert` / `Diagnosis`
-- No row for a merge that has not shipped; that work lives on its Cursor Tasks card at `Merged`. A change closed out another way (reverted, killed, superseded) gets its row then.
+- Write the row the day the change merges to main; Status `Merged`. No row for a draft that has not merged. A change closed out another way (reverted, killed, superseded) gets its row then. Merged is not live: never imply a Merged row is already available to customers.
 - `Status`:
-  - `Verifying` = the normal starting value: live, and being watched. The board sweep flips it to `Verified` once the deployed commit carries every `Commit` SHA; do not flip it by hand.
+  - `Merged` = the normal starting value: written on merge day, before it's on the site. The board sweep flips it to `Live` once the deployed commit carries every `Commit` SHA; do not flip it by hand. A legacy row still at `Verifying` flips to `Verified` the same way.
   - `Shipped` = only when you already confirmed it live yourself and want no further checking
   - `Reverted` (only when you can point at the revert) / `Insight` (closed finding with no single fix)
 - `Commit`: every SHA, joined with ` + `. The sweep can only prove a row live from this field.

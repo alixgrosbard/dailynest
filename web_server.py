@@ -28134,7 +28134,8 @@ def admin_board_sweep():
 
     It only ever makes two moves -- a Cursor Tasks card from
     `Merged` to `Live`, and a Production Log row
-    from `Verifying` to `Verified` -- and only when the deployed commit
+    from `Merged` to `Live` (a legacy row still at `Verifying`
+    flips to `Verified`) -- and only when the deployed commit
     proves the work is on the site. Anything it cannot place with
     confidence is left exactly as it is and listed under `left`.
 
@@ -45295,10 +45296,10 @@ _KNOWN_FLAGS = (
     ('PARKED_LETTER_EDIT_ENABLED', 'killsw', None),
     # 2026-09-21: after a deploy, make the boards say what is actually
     # live (board_sweep.py) — Cursor Tasks cards from "Merged" to "Live",
-    # Production Log rows from Verifying to
-    # Verified, only where the deployed commit proves it. Unset = ON,
-    # because the whole point is that nobody has to remember. Set 0 to
-    # stop the tick; /admin/board-sweep still reads dry.
+    # Production Log rows from Merged to Live (a legacy row still at
+    # Verifying flips to Verified), only where the deployed commit
+    # proves it. Unset = ON, because the whole point is that nobody has
+    # to remember. Set 0 to stop the tick; /admin/board-sweep still reads dry.
     # SUNSET: permanent kill switch, so a bad sweep can be stopped from
     # the Render dashboard without a deploy.
     ('BOARD_SWEEP_ENABLED', 'killsw', None),
