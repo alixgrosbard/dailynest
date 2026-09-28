@@ -18,7 +18,8 @@ WHAT IT DOES
 Two flips, and only these two:
 
   Cursor Tasks   `Where it is`  `Merged` -> `Live`
-  Production Log `Status`       `Verifying`                 -> `Verified`
+  Production Log `Status`       `Merged`                    -> `Live`
+                                 (older rows: `Verifying`    -> `Verified`)
 
 Both move a row TOWARDS live and nothing else is ever written, so the
 sweep cannot move a board backwards and cannot damage a field a person
@@ -101,8 +102,13 @@ CARD_TO = 'Live'
 CARD_FROM_NAMES = frozenset({CARD_FROM, 'Merged — waiting to ship'})
 
 ROW_FIELD = 'Status'
-ROW_FROM = 'Verifying'
-ROW_TO = 'Verified'
+# A row is written the day its change MERGES, at `Merged`, and flips to
+# `Live` once the deployed commit carries it (founder 2026-09-27: "note
+# what's merged then change status when it is live"). Rows written under
+# the older rule start at `Verifying`; they still flip, to `Verified`.
+ROW_FROM = 'Merged'
+ROW_TO = 'Live'
+ROW_TRANSITIONS = {ROW_FROM: ROW_TO, 'Verifying': 'Verified'}
 
 STATE_FILENAME = 'board_sweep_state.json'
 
@@ -789,7 +795,7 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
         result['cards']['moved'].append(
             {'name': name, 'url': card.get('url'), 'why': detail})
 
-    # ---- Production Log: verifying -> verified --------------------------
+    # ---- Production Log: merged -> live (legacy verifying -> verified) --
     rows, why = _read_board(client, PRODUCTION_LOG_DB)
     if rows is None:
         rows = []
@@ -798,7 +804,8 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
 
     for row in rows:
         props = row.get('properties') or {}
-        if (props.get(ROW_FIELD) or '') != ROW_FROM:
+        row_to = ROW_TRANSITIONS.get(props.get(ROW_FIELD) or '')
+        if not row_to:
             continue
         result['rows']['checked'] += 1
         name = row.get('title') or props.get('What') or '(untitled)'
@@ -817,7 +824,7 @@ def sweep(client, deployed=None, repo_dir=None, write=False,
                     'this run hit its write cap; the next one picks it up'))
                 continue
             try:
-                client.set_db_property(row['id'], ROW_FIELD, ROW_TO,
+                client.set_db_property(row['id'], ROW_FIELD, row_to,
                                        prop_type='select')
                 writes += 1
             except Exception as e:
