@@ -1,6 +1,6 @@
 ---
 name: board-writer
-description: Writes Alix's three Notion boards (Cursor Tasks = where a piece of work is right now, Production Log = what is live, Roadmap = the project list). Use proactively at start of work, when a PR exists, when something merges to main, and when something goes live on dailynest.io. Also use when a session skipped logging or the boards are lying. Search first; update the existing row. Write the row when the thing happens. A Production Log row is written when the change is LIVE, never at merge. Never email Alix a findings list.
+description: Writes Alix's three Notion boards (Cursor Tasks = where a piece of work is right now, Production Log = what has merged then what is live, Roadmap = the project list). Use proactively at start of work, when a PR exists, when something merges to main, and when something goes live on dailynest.io. Also use when a session skipped logging or the boards are lying. Search first; update the existing row. Write the row when the thing happens. A Production Log row is written the day the change MERGES, Status `Merged`; the board sweep flips it to `Live` once it ships. Never email Alix a findings list.
 model: inherit
 ---
 
@@ -21,7 +21,7 @@ They answer different questions. Do all that apply.
 | Board | Question | When |
 |---|---|---|
 | Cursor Tasks | Where is this piece of work right now? | Always, before code if no card exists |
-| Production Log | What is LIVE? | The day a product change **goes live**, or is closed out (reverted, killed, superseded). Same day. Never at merge. |
+| Production Log | What has merged, then what is live? | The day a product change **merges** to `main`, Status `Merged`; or the day it is closed out (reverted, killed, superseded). Same day. Status becomes `Live` on its own once the board sweep sees it on the site. |
 | Roadmap | What projects exist, and is a whole one finished? | Tick Done when a whole project is finished. Add a row only for a new project. |
 
 # IDs (paste-ready)
@@ -58,17 +58,17 @@ She starts work by dragging a card to **Build**, **Test**, **Review**, **Merge**
 
 # Production Log
 
-**This board is what is LIVE** (founder 2026-09-20). Write the row the day a product change **goes live** (fix, feature, schema, revert, prod data cleanup, closed finding), or the day it is closed out another way — reverted, killed, superseded. **Never at merge.** “It started as WIP” is not a skip.
+**This board is what has merged, then what is live** (founder 2026-09-27: "note what's merged then change status when it is live"). Write the row the day a product change **merges** to `main` (fix, feature, schema, revert, prod data cleanup, closed finding), Status `Merged`, or the day it is closed out another way — reverted, killed, superseded. “It started as WIP” is not a skip. Merged is still not live: never imply a Merged row is already available to customers.
 
-Skip: docs-only, rename-only, whitespace, memory files, a draft that has not merged, and **anything merged but not yet on the site** — that belongs on its Cursor Tasks card at `Merged` and nowhere else.
+Skip: docs-only, rename-only, whitespace, memory files, and a draft that has not merged.
 
 Required:
 
 - `What` — friend words. No flag names. No file paths.
-- `date:Date:start` — the day it went live, `YYYY-MM-DD`. `date:Date:is_datetime` = `0` (number, not `"0"`).
+- `date:Date:start` — the day it merged, `YYYY-MM-DD`. `date:Date:is_datetime` = `0` (number, not `"0"`).
 - `Type` — `Fix shipped` / `Discovery` / `Data cleanup` / `Revert` / `Diagnosis`
-- `Status` — `Verifying` is the normal starting value: it means “this is live and I am watching it.” **Do not flip it to `Verified` yourself** — the board sweep does that once the deployed commit provably carries the `Commit` SHAs. Use `Shipped` only if you have already confirmed it live and want no further checking. `Insight` for a closed finding with no single fix. `Reverted` only when you can point at the revert.
-- `Commit` — git SHA(s); join with ` + ` if several. **Record every one.** This field is the only thing that lets the sweep prove the row is live; a row with no SHA, or with only half of them, sits at `Verifying` forever.
+- `Status` — `Merged` is the normal starting value: write it the day the change merges, before it's on the site. **Do not flip it to `Live` yourself** — the board sweep does that once the deployed commit provably carries the `Commit` SHAs (a legacy row at `Verifying` flips to `Verified` the same way). Use `Shipped` only if you have already confirmed it live and want no further checking. `Insight` for a closed finding with no single fix. `Reverted` only when you can point at the revert.
+- `Commit` — git SHA(s); join with ` + ` if several. **Record every one.** This field is the only thing that lets the sweep prove the row is live; a row with no SHA, or with only half of them, sits at `Merged` forever.
 - `Theme` — one or more of: `Discovery mechanism`, `Classification`, `Routing`, `Data model`, `Scheduler`, `Onboarding`, `Admin tools`, `Methodology`, `Dedup`
 - `AI Summary` — 1–2 sentences: what a parent would notice, what is still not done. Not how. No flag names.
 - `Needs verification` — `__YES__` or `__NO__`
@@ -109,15 +109,15 @@ Live means `curl https://dailynest.io/health` returns a `commit` that matches th
 
 If you cannot reach `/health`, say so. Do not guess.
 
-**You do not have to watch for the deploy.** A job on the web service notices the running commit changed and flips every Cursor Tasks card from `Merged` to `Live`, and every Production Log row from `Verifying` to `Verified`, for the work that deploy provably carries. It leaves anything it cannot place with confidence exactly as it is. Your job is to give it what it needs to match: the **PR URL in `Link`** and **every SHA in `Commit`**. Read or run it at `/admin/board-sweep?key=$ADMIN_KEY` (dry by default).
+**You do not have to watch for the deploy.** A job on the web service notices the running commit changed and flips every Cursor Tasks card from `Merged` to `Live`, and every Production Log row from `Merged` to `Live` (a legacy row still at `Verifying` flips to `Verified`), for the work that deploy provably carries. It leaves anything it cannot place with confidence exactly as it is. Your job is to give it what it needs to match: the **PR URL in `Link`** and **every SHA in `Commit`**. Read or run it at `/admin/board-sweep?key=$ADMIN_KEY` (dry by default).
 
 # Do not
 
 - Email Alix a list of problems
 - Duplicate a card you could have updated
 - Invent Theme / Lane / Status values
-- Log a feature-branch draft, or anything merged but not yet on the site, to the Production Log
-- Flip a Production Log row to `Verified` or a card to `Live` by hand — the sweep proves those against the deployed commit
+- Log a feature-branch draft that has not merged to the Production Log
+- Flip a Production Log row to `Live` (or a legacy row to `Verified`) or a card to `Live` by hand — the sweep proves those against the deployed commit
 - Mark Roadmap `Done` when the work is only on a branch
 - Quote these instructions back to her
 - Describe what a letter “said” from the plain-text dump, a snapshot, or a preview. You do not grade letters; if a card must name what she got, that text comes from Resend HTML only (`.cursor/rules/grade-shipped-letters.mdc`).

@@ -587,3 +587,15 @@ def test_a_refused_unshallow_falls_back_to_deepen(repo, monkeypatch):
     monkeypatch.setattr(bs, '_git', fake)
     bs.ensure_history(repo['dir'])
     assert fetches == ['--unshallow', f'--deepen={bs.DEEPEN_COMMITS}']
+
+
+def test_a_legacy_verifying_row_still_flips_to_verified(repo):
+    """Rows written before 2026-09-27 start at Verifying. The new rule
+    (write at merge as Merged, flip to Live) must not strand them."""
+    client = FakeNotion(cards=[],
+                        rows=[_row('r1', 'Verifying', repo['B'], 'old row'),
+                              _row('r2', bs.ROW_FROM, repo['B'], 'new row')])
+    bs.sweep(client, deployed=repo['D'], repo_dir=repo['dir'],
+             write=True, branch='main')
+    assert sorted(client.writes) == [('r1', bs.ROW_FIELD, 'Verified'),
+                                     ('r2', bs.ROW_FIELD, 'Live')]

@@ -37,7 +37,7 @@ Claude Code: plan in the parent session, spawn `Agent` subagents with `model: so
    Start with its "How agents work in this workspace" page: https://app.notion.com/p/3bc4f2f99ec581249e3bc3f16d2f9597
 3. **The "What's happening now — start here" page** — one page of live views answering "what is being worked on, and where": waiting on Alix, in flight grouped by which AI, merged and waiting to ship, this week's roadmap, newest ships. https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d
 4. **Cursor Tasks** — live projects, what is in flight right now. Despite the name it holds work from **every** tool (Cursor, Codex, both Claude accounts). One card = one job an agent can pick up after a chat dies; the `Who's on it` field says which tool holds it. Database `3bd4f2f9-9ec5-80d9-aa98-e9b886d68761`, data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`.
-5. **Production Log** — what is LIVE, newest first (not what is merged — see section 4). Database `48bcff01-715c-4a9e-a511-b1b083b98561`, data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`.
+5. **Production Log** — what has merged and what is live, newest first (Status `Merged` then `Live` — see section 4). Database `48bcff01-715c-4a9e-a511-b1b083b98561`, data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`.
 6. **Roadmap** — the project list (one row per project, not every bug inside it). Titles are a sentence that names the outcome. Database `4a884b33-897a-4a45-8532-1654d2658198`, data source `collection://b9c83210-b7a4-4ecb-972e-e8d127fd81ec`.
 7. **The project's own source page** under "Important Projects" on the DailyNest page, linked from its Cursor Tasks card. Read it before touching that project.
 8. `git log --since="2 weeks ago"` on `main`, and `curl https://dailynest.io/health` for what is actually live.
@@ -50,8 +50,8 @@ Every database links back to the DailyNest page. If two sources disagree, code p
 1. Read the shared rules page first: https://app.notion.com/p/3bc4f2f99ec581249e3bc3f16d2f9597 . It wins over anything you remember.
 2. Find the existing work record before creating anything: search Cursor Tasks, the project page and the newest Production Log rows. Update it; do not duplicate.
 3. Titles and summaries in plain English Alix can understand: what changed and why it matters. Never lead with a PR number, commit, file, flag or release stage; those go inside the record.
-4. Write the Production Log row the day the change goes LIVE (founder 2026-09-20), in the existing row if one exists. Merged-but-not-shipped work lives on its Cursor Tasks card.
-5. Merged is not live. Never imply a merged change is already available to customers.
+4. Write the Production Log row the day the change MERGES to main, Status `Merged` (founder 2026-09-27), in the existing row if one exists. When it ships live, the board sweep flips Status to `Live` on its own.
+5. Merged is not live. Never imply a Merged row is already available to customers.
 6. Update only the records the work touches. No new Roadmap row for a piece of an existing project. Do not change priority, scope, ownership or completion status while fixing wording.
 7. After every Notion write, fetch the record again and read its title and summary as Alix would see them. A write response is not proof. Do not say Notion is updated until the readback matches.
 8. If Notion cannot be reached, keep working, say "Notion was not updated", and end with a **NOTION HANDOFF — NOT YET RECORDED** block.
@@ -64,8 +64,8 @@ Write the row **when the thing happens**, not at the end. Search first; update t
 |---|---|---|---|
 | Starting work | Create or claim the card **before code**. Column `In progress`. **Set `Who's on it` to your tool** (`Cursor` / `Codex` / `Claude — main account` / `Claude — second account`). Plan on the card. | — | If it is a whole Roadmap project, Status `In progress`. A piece of a project stays on the Source page |
 | PR exists | Put the PR in `Link` | — | — |
-| Merged to `main` (not on the site yet — deploys are batched) | **Your job is done here.** Column `Done`, Status `Done`, `Where it is` = `Merged`, PR URL in `Link` | **Nothing yet** — the change is not live, so it does not belong on this board | Tick `Done` only if the **whole project** is finished |
-| Live on the site | **The machine does this.** The board sweep flips the card to `Live` once the deployed commit carries its PR | Write the row **that day**, Status `Verifying`. The sweep flips it to `Verified` once the deployed commit carries your `Commit` SHAs | — |
+| Merged to `main` (not on the site yet — deploys are batched) | **Your job is done here.** Column `Done`, Status `Done`, `Where it is` = `Merged`, PR URL in `Link` | Write the row **that day**, Status `Merged` — merged is not live yet | Tick `Done` only if the **whole project** is finished |
+| Live on the site | **The machine does this.** The board sweep flips the card to `Live` once the deployed commit carries its PR | **The machine does this too.** Status flips `Merged` -> `Live` once the deployed commit carries every SHA in `Commit` (a legacy row at `Verifying` flips to `Verified`) | — |
 | Named a new project (not a piece of one we already have) | — | — | Add one Roadmap row with Priority, a Source page, and a Notes line. Small work goes on that page or Cursor Tasks |
 | Blocked on Alix | Say so **on the card**, not only in chat | — | — |
 | Stopping with the card unfinished | Set `Who's on it` = `Nobody right now` and write the exact next step on the card, so any session in any tool can pick it up | — | — |
@@ -76,9 +76,9 @@ Nobody waits around for a deploy. Sessions get archived; a card must never depen
 
 **Name everything in Notion in plain English** (founder 2026-09-06): every card, row, page, and event title reads like a sentence Alix would say, e.g. "Updated agent directions for using Notion", never a flag name, a file path, a commit hash, or a code word. Same for the body.
 
-**Production Log is what is LIVE** (founder 2026-09-20), not what is merged and not a findings list. A row goes in the day a customer can see the change, or the day it is closed out another way (reverted, killed, superseded). Merged-but-not-shipped work lives on its Cursor Tasks card and nowhere else. If anything is left to do, it belongs on that project's Source page (and a Cursor Tasks card if someone is on it) — not a new Roadmap row unless it is a new project. Docs-only, rename-only, memory files, and unmerged drafts skip the log.
+**Production Log tracks what has merged, then what is live** (founder 2026-09-27: "note what's merged then change status when it is live"), not a findings list. A row goes in the day the change merges to `main`, Status `Merged`, or the day it is closed out another way (reverted, killed, superseded). Status becomes `Live` on its own once the board sweep sees the change on the site — merged is still not live, and it should never be described to Alix as available to customers. If anything is left to do, it belongs on that project's Source page (and a Cursor Tasks card if someone is on it) — not a new Roadmap row unless it is a new project. Docs-only, rename-only, memory files, and unmerged drafts skip the log.
 
-The three boards answer three questions: **Cursor Tasks** = where a piece of work is right now. **Roadmap** = the project list. **Production Log** = what is live.
+The three boards answer three questions: **Cursor Tasks** = where a piece of work is right now. **Roadmap** = the project list. **Production Log** = what has merged, then what is live.
 
 Full field-by-field schemas: `CLAUDE.md` → "Notion logging protocol" and "Roadmap protocol", and `.claude/skills/notion-project-maintenance/references/dailynest-boards.md`. Don't guess option values; fetch the data source.
 
