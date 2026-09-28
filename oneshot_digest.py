@@ -2021,13 +2021,7 @@ Rules:{classroom_rule}
    town water/trash/road closures) unless it names a kid or these kids'
    own school. Retain kid-relevant events, important logistics, or learning
    insights even when they have no action. Newsletter recap prose — no date, no homework, no ask
-   (RSVP, sign, pay, bring) — never becomes a to-do. A balance statement with no pay-by or add-funds ask is not a to-do.
-   A standing rule is not a to-do either: a dress code (sneakers on gym
-   days), gear to bring to every session, field or building rules (no
-   dogs, have your ID ready), "tell us if your child will be absent",
-   "keep practicing at home". Put it in the matching event's description
-   or leave it out. A one-time ask (send a family photo, return a form)
-   stays a to-do.
+   (RSVP, sign, pay, bring) — never becomes a to-do. A balance statement with no pay-by or add-funds ask is not a to-do. Nor is a standing rule (dress code, every-session gear, no dogs, have ID ready, tell us if absent); a one-time ask stays.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
