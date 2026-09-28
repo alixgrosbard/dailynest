@@ -30,6 +30,7 @@ STANDING = [
      'Keep practicing classroom self-help skills at home.'),
     ('Email Room 301 teachers and Marco about schedule changes',
      'Tell teachers and Marco when the schedule changes.'),
+    ('Send Cody to school in sneakers on Tuesdays', ''),
 ]
 
 REAL = [
@@ -50,6 +51,8 @@ REAL = [
     ('Stay for the first Rising Runners session',
      'Stay for the first Thursday session.'),
     ('Send Eddie in athletic shoes for Green Chimneys', ''),
+    # A named day is one occurrence, not a standing rule.
+    ('Tell Ms. Lee if Jack will be absent Friday', ''),
 ]
 
 

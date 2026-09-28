@@ -76,6 +76,18 @@ _REAL_ASK_RE = re.compile(
     re.I)
 
 
+# A named day or date means one occurrence, not a standing rule:
+# "Tell Ms. Lee if Jack will be absent Friday" is a one-time note.
+_ONE_OCCURRENCE_RE = re.compile(
+    r'(?:'
+    r'\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
+    r'today|tomorrow|tonight)\b(?!s)|'
+    r'\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d|'
+    r'\b\d{1,2}/\d{1,2}\b'
+    r')',
+    re.I)
+
+
 def is_standing_guidance(task, description='', deadline=None):
     """True when an undated to-do is a rule that is true every day."""
     if deadline and str(deadline).strip():
@@ -84,6 +96,6 @@ def is_standing_guidance(task, description='', deadline=None):
     if not task:
         return False
     blob = f'{task}. {description or ""}'
-    if _REAL_ASK_RE.search(task):
+    if _REAL_ASK_RE.search(task) or _ONE_OCCURRENCE_RE.search(task):
         return False
     return bool(_STANDING_RE.search(blob))
