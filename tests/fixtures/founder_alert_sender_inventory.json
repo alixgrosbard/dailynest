@@ -572,6 +572,14 @@
       "policy": "One-time product announcement to active customers, guarded by sent state."
     },
     {
+      "module": "school_calendar_search.py",
+      "qualname": "send_report",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "One combined nightly report to the founder only (saved / needs you / failed a check / nothing public / search not working); never a customer, never one email per school; deduped by a per-day incident key."
+    },
+    {
       "module": "scripts/send_sms_beta_announcement.py",
       "qualname": "main",
       "callee": "send_email",
