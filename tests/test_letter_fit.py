@@ -22,6 +22,16 @@ from digest_qa_checks import (FINAL_BYTE_BUDGET, GMAIL_CLIP_HTML_BYTES,  # noqa:
                               HARD_FIT_CEILING)
 from digest_sender import DigestSender  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _old_letter_layout(monkeypatch):
+    """This file pins the pre-2026-09-29 letter: to-dos nested under their
+    events and no five-item cap. The bottom-list layout has its own tests
+    in tests/test_letter_extra_work.py."""
+    monkeypatch.setenv('TODO_LAYOUT_V2', '0')
+    monkeypatch.setenv('TODO_CAP', '0')
+
+
 TODAY = date(2026, 9, 20)
 KIDS = ['Eddie', 'Louie', 'Charlie']
 

@@ -44057,6 +44057,12 @@ _KNOWN_FLAGS = (
     #     SUNSET: keep the rule, retire the switch after two clean weeks.
     ('TODO_CAP', 'killsw', None),
     ('TODO_CAP_COUNT', 'int', None),
+    #   TODO_LAYOUT_V2 — to-dos only in the list at the bottom, after
+    #     every event; a to-do that only prepares for an event becomes a
+    #     gray line under it (founder 2026-09-29, picked off a preview).
+    #     Unset = ON, 0 = nested to-dos under events. SUNSET: retire the
+    #     switch after two clean fleet weeks; keep the layout.
+    ('TODO_LAYOUT_V2', 'killsw', None),
     #   ONESHOT_ADULT_ONLY_FLOOR — hide grown-up-ONLY rows (adult
     #     volunteer/stewardship shifts, caregiver hiring) with code,
     #     into the Hidden footer. Companion to the errands floor above,

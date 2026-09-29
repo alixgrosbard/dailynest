@@ -7416,7 +7416,8 @@ class DigestSender:
         # is hidden or stored differently; the rest wait their turn.
         try:
             import todo_cap as _todo_cap
-            if _layout_v2 and grouped.get('To do'):
+            if (_layout_v2 and _todo_cap.enabled()
+                    and grouped.get('To do')):
                 grouped['To do'] = _todo_cap.most_urgent_v2(
                     grouped['To do'], today)
             elif _todo_cap.enabled() and grouped.get('To do'):

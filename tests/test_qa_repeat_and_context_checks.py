@@ -6,7 +6,18 @@ row HTML the one-brain renderer emits, carrying rows that really shipped
 on 2026-09-20.
 """
 
+import pytest
 import digest_qa_checks as qa
+
+
+@pytest.fixture(autouse=True)
+def _old_letter_layout(monkeypatch):
+    """This file pins the pre-2026-09-29 letter: to-dos nested under their
+    events and no five-item cap. The bottom-list layout has its own tests
+    in tests/test_letter_extra_work.py."""
+    monkeypatch.setenv('TODO_LAYOUT_V2', '0')
+    monkeypatch.setenv('TODO_CAP', '0')
+
 
 
 def _row(title, date='', time='', nested=False, kid=''):

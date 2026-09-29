@@ -10,6 +10,16 @@ import parked_letter_edit as ple
 from tests.test_parked_letter_edit import _park, db
 
 
+@pytest.fixture(autouse=True)
+def _old_letter_layout(monkeypatch):
+    """This file pins the pre-2026-09-29 letter: to-dos nested under their
+    events and no five-item cap. The bottom-list layout has its own tests
+    in tests/test_letter_extra_work.py."""
+    monkeypatch.setenv('TODO_LAYOUT_V2', '0')
+    monkeypatch.setenv('TODO_CAP', '0')
+
+
+
 def _game_triple():
     return {
         '_one_brain_two_layer': True,

@@ -1,4 +1,5 @@
 """Display-only event context keeps linked parent tasks actionable."""
+import pytest
 import os
 import sys
 from copy import deepcopy
@@ -10,6 +11,16 @@ import event_context
 import oneshot_digest as od
 import digest_sender
 from digest_sender import DigestSender
+
+
+@pytest.fixture(autouse=True)
+def _old_letter_layout(monkeypatch):
+    """This file pins the pre-2026-09-29 letter: to-dos nested under their
+    events and no five-item cap. The bottom-list layout has its own tests
+    in tests/test_letter_extra_work.py."""
+    monkeypatch.setenv('TODO_LAYOUT_V2', '0')
+    monkeypatch.setenv('TODO_CAP', '0')
+
 
 
 def _event(title, date='2026-10-10', child='Mara', **extra):

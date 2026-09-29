@@ -83,13 +83,16 @@ def most_urgent(rows, count=None):
 # event with no buttons. A real ask (pay, sign, RSVP, form, reply) goes to
 # the To do list at the bottom, dated or not, soonest first. Five at most,
 # except that anything due today or tomorrow always shows.
-# Default OFF. SUNSET: make it the only layout once ON two clean fleet
-# weeks, or delete if the founder picks the other layout.
+# Founder picked this layout off the side-by-side preview the same day:
+# "the to dos are at the very bottom after all of the events. but there
+# is still clear context in grey under each event." Kill switch, unset =
+# ON, `0` = the old nested rows. SUNSET: retire the switch after two clean
+# fleet weeks graded off delivered HTML; keep the layout.
 
 
 def layout_v2_enabled():
     raw = (os.environ.get('TODO_LAYOUT_V2') or '').strip().lower()
-    return raw in ('1', 'true', 'yes', 'on')
+    return raw not in ('0', 'false', 'no', 'off')
 
 
 _LEADING_TODO_RE = re.compile(r'^\s*to do:\s*', re.I)

@@ -231,8 +231,9 @@ def test_bottom_todo_list_shows_five_most_urgent(monkeypatch):
     assert not any('Artkive' in t or 'TeamSnap' in t for t in shown)
 
 
-def test_dated_todos_stay_on_their_day(monkeypatch):
+def test_old_layout_keeps_dated_todos_on_their_day(monkeypatch):
     monkeypatch.delenv('TODO_CAP', raising=False)
+    monkeypatch.setenv('TODO_LAYOUT_V2', '0')
     actions = ASHLEY_TODO_LIST + [
         {'task': "Bring Cody's health exam, original ID, and a snack",
          'deadline': '2026-09-29', 'urgency': 'high'}]
@@ -267,3 +268,94 @@ def test_count_knob(monkeypatch):
     monkeypatch.setenv('TODO_CAP_COUNT', '3')
     assert len(_sections(ASHLEY_TODO_LIST)[-1][1]) == 3
     assert todo_cap.cap_count() == 3
+
+
+
+# --- the bottom-list layout (founder 2026-09-29, picked off the preview) ---
+# "the to dos are at the very bottom after all of the events. but there is
+# still clear context in grey under each event."
+
+CPSE = {'title': 'CPSE appointment', 'date': '2026-09-29', 'time': '11:00 AM',
+        'child': 'Cody', 'description': 'Reserve about two hours.'}
+BOO = {'title': 'Boo at the Zoo', 'date': '2026-10-24', 'time': '10:00 AM'}
+HEALTH_EXAM = {'task': "Bring Cody's health exam, original ID, and a snack",
+               'deadline': '2026-09-29', 'child': 'Cody',
+               'related_event_title': 'CPSE appointment',
+               'related_event_date': '2026-09-29'}
+RSVP_BOO = {'task': 'RSVP to Boo at the Zoo', 'deadline': '2026-10-24',
+            'related_event_title': 'Boo at the Zoo',
+            'related_event_date': '2026-10-24'}
+
+
+def _v2_letter(actions, monkeypatch, events=(CPSE, BOO)):
+    monkeypatch.delenv('TODO_LAYOUT_V2', raising=False)
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    parsed = {'_one_brain_two_layer': True,
+              'events': [dict(e) for e in events],
+              'action_items': [dict(a) for a in actions]}
+    sender = _sender()
+    return sender, parsed
+
+
+def test_prep_becomes_a_gray_line_under_its_event(monkeypatch):
+    sender, parsed = _v2_letter([HEALTH_EXAM], monkeypatch)
+    sections = dict(sender._one_brain_chronological_sections(parsed))
+    cpse = [item for _k, item in sections['Tomorrow']
+            if item.get('title') == 'CPSE appointment'][0]
+    assert cpse['_context_line'] == \
+        "Bring Cody's health exam, original ID, and a snack"
+    assert 'To do' not in sections
+    html = sender._generate_html_v2(parsed, 2)
+    assert 'data-dn-context-action="1"' not in html
+    assert "Bring Cody&#x27;s health exam" in html or \
+        "Bring Cody's health exam" in html
+
+
+def test_real_ask_goes_to_the_bottom_list_after_every_event(monkeypatch):
+    sender, parsed = _v2_letter([RSVP_BOO], monkeypatch)
+    sections = sender._one_brain_chronological_sections(parsed)
+    assert sections[-1][0] == 'To do'
+    assert [i['task'] for _k, i in sections[-1][1]] == ['RSVP to Boo at the Zoo']
+    boo = [i for h, rows in sections[:-1] for _k, i in rows
+           if i.get('title') == 'Boo at the Zoo'][0]
+    assert not boo.get('_context_actions')
+    html = sender._generate_html_v2(parsed, 2)
+    assert html.index('Boo at the Zoo') < html.index('RSVP to Boo at the Zoo')
+
+
+def test_bottom_list_is_soonest_first_and_capped_at_five(monkeypatch):
+    asks = [{'task': f'Pay fee {n}', 'deadline': f'2026-10-{10 + n:02d}'}
+            for n in range(6)] + [{'task': 'Reply to coach'}]
+    sender, parsed = _v2_letter(asks, monkeypatch, events=())
+    rows = sender._one_brain_chronological_sections(parsed)[-1][1]
+    assert [i['task'] for _k, i in rows] == [f'Pay fee {n}' for n in range(5)]
+
+
+def test_anything_due_today_or_tomorrow_always_shows(monkeypatch):
+    asks = [{'task': f'Sign form {n}', 'deadline': '2026-09-29'}
+            for n in range(7)]
+    sender, parsed = _v2_letter(asks, monkeypatch, events=())
+    rows = sender._one_brain_chronological_sections(parsed)[-1][1]
+    assert len(rows) == 7
+
+
+def test_text_twin_carries_the_gray_line(monkeypatch):
+    sender, parsed = _v2_letter([HEALTH_EXAM, RSVP_BOO], monkeypatch)
+    text = sender._generate_text_one_brain(parsed)
+    assert "  Bring Cody's health exam, original ID, and a snack" in text
+    assert 'To do: Bring' not in text
+    assert text.index('Boo at the Zoo') < text.index('RSVP to Boo at the Zoo')
+
+
+def test_layout_kill_switch_restores_nested_rows(monkeypatch):
+    sender, parsed = _v2_letter([HEALTH_EXAM], monkeypatch)
+    monkeypatch.setenv('TODO_LAYOUT_V2', '0')
+    html = sender._generate_html_v2(parsed, 2)
+    assert 'data-dn-context-action="1"' in html
+
+
+def test_nightly_orphan_check_stands_down_for_this_layout(monkeypatch):
+    import digest_qa_checks
+    monkeypatch.delenv('TODO_LAYOUT_V2', raising=False)
+    assert digest_qa_checks.check_orphaned_context_rows(
+        '<html></html>', user='u') == []
