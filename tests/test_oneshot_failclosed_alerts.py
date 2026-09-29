@@ -336,3 +336,34 @@ def test_watchdog_timeout_alert_sends_when_flag_on(tmp_path, monkeypatch):
         'jenna.p.wood@gmail.com')
     assert 'What to do:' in alerts[0][1]
     assert 'Anthropic' not in alerts[0][1]
+
+
+def test_empty_letter_hold_stays_quiet_during_automatic_recovery(monkeypatch):
+    """maisiedority 2026-09-29: the 6:33am ET pre-build held an empty
+    letter and emailed the founder; the retry two minutes later found a
+    row and mailed at her 10am slot. A retry that is already coming owns
+    an empty hold the same way it owns a provider blip."""
+    sent = []
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
+    for err in (oneshot_digest.EMPTY_LETTER_HOLD_ERROR,
+                oneshot_digest.EMPTY_LETTER_RESCUE_ERROR):
+        sent_ok = oneshot_digest.maybe_alert_failclosed(
+            'DailyNest: 2.0 digest failed closed for maisiedority.ugc@gmail.com',
+            f'The 2.0 briefing call failed, so nothing shipped.\n\n{err}',
+            automatic_recovery=True)
+        assert sent_ok is False
+    assert sent == []
+
+
+def test_empty_letter_hold_emails_once_recovery_is_spent(monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: (sent.append(a) or {'status': 'submitted', 'durable': True}))
+    sent_ok = oneshot_digest.maybe_alert_failclosed(
+        'DailyNest: 2.0 digest failed closed for maisiedority.ugc@gmail.com',
+        oneshot_digest.EMPTY_LETTER_HOLD_ERROR, automatic_recovery=False)
+    assert sent_ok is True
+    assert sent[0][0].startswith('Action needed:')

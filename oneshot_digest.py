@@ -6047,6 +6047,20 @@ def _transient_failclosed_error(err):
             or bool(re.search(r'\b(?:429|500|502|503|504|520|521|522|523|524)\b', text)))
 
 
+def _retryable_empty_letter(err):
+    """True when the build held an empty letter rather than breaking.
+
+    An empty result is usually the writer coming back thin on one run
+    (maisiedority 2026-09-29: the 6:33am ET pre-build found nothing, the
+    rebuild two minutes later found a row and mailed at her 10am slot).
+    It is safe to leave to automatic recovery exactly like a provider
+    blip; when the retry is also empty, recovery is spent and she is
+    emailed as before."""
+    text = str(err or '')
+    return (EMPTY_LETTER_HOLD_ERROR in text
+            or EMPTY_LETTER_RESCUE_ERROR in text)
+
+
 def _actionable_failclosed_email(subject, body):
     """Turn an internal failure into a short founder action request."""
     match = re.search(r'for\s+([^\s]+@[^\s]+)$', str(subject or '').strip())
@@ -6128,7 +6142,8 @@ def maybe_alert_failclosed(subject, body, automatic_recovery=False,
     handed to Resend.
     """
     body = scrub_failclosed_error(body)
-    if automatic_recovery and _transient_failclosed_error(body):
+    if automatic_recovery and (_transient_failclosed_error(body)
+                               or _retryable_empty_letter(body)):
         print(f'[oneshot] fail-closed alert muted; automatic '
               f'recovery remains responsible: {subject}')
         return False
