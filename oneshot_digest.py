@@ -14069,6 +14069,18 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed = reconcile_source_backed_schedule_amendments(
                         parsed, open_events, emails, today_iso,
                         state_by_event_id=states, parented_event_ids=parented)
+            # Yesterday's letter is today's list (founder 2026-09-29): a
+            # row she saw last time comes back unless it is done, hidden
+            # or past, whether or not the writer retyped it. Runs before
+            # the finalizer so every floor and fold still applies.
+            try:
+                import carry_forward as _carry
+                if _carry.enabled_for(user_email):
+                    parsed = _carry.carry_forward(
+                        db, user_id, parsed, today_iso, children=children,
+                        household_id=(user or {}).get('household_id'))
+            except Exception as _carry_e:
+                print(f'[carry-forward] skipped (fail-open): {_carry_e}')
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
             # The second read of a family's opening letters (founder
