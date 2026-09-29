@@ -1,9 +1,20 @@
 """The standard's date rules applied where the one-brain letter is drawn,
 so every surface (sections, opening box, plain text) agrees."""
 
+import pytest
 from datetime import datetime
 
 from digest_sender import DigestSender
+
+
+@pytest.fixture(autouse=True)
+def _old_letter_layout(monkeypatch):
+    """This file pins the pre-2026-09-29 letter: to-dos nested under their
+    events and no five-item cap. The bottom-list layout has its own tests
+    in tests/test_letter_extra_work.py."""
+    monkeypatch.setenv('TODO_LAYOUT_V2', '0')
+    monkeypatch.setenv('TODO_CAP', '0')
+
 
 
 def _sender(hour=7, minute=0, evening_slot=None, monkeypatch=None):

@@ -406,6 +406,16 @@ from title_utils import (truncate_at_word, truncate_preserving_fact,
                           preheader_clean, truncate_clean)
 
 
+def _todo_cap_on():
+    """The bottom To do list is capped, so its heading says no count
+    (it would read "5 open" over more). Fail-open to the old heading."""
+    try:
+        import todo_cap
+        return todo_cap.enabled()
+    except Exception:
+        return False
+
+
 # === V2 layout ==============================================================
 # The structural digest layout (Action Needed / This week / Coming up /
 # Reminders + Fraunces brand chrome) is live for every user (see
@@ -7297,6 +7307,26 @@ class DigestSender:
             context_actions = [item for item in (parsed_data.get('action_items') or [])
                                if self._one_brain_row_is_visible(item)]
 
+        # LAYOUT V2 (founder 2026-09-29, preview first): a to-do that only
+        # prepares for its event becomes one small line under it; a real
+        # ask goes to the To do list at the bottom, dated or not.
+        try:
+            import todo_cap as _todo_layout
+            _layout_v2 = _todo_layout.layout_v2_enabled()
+        except Exception:
+            _layout_v2 = False
+        if _layout_v2:
+            _moved = []
+            for _event in context_events:
+                _nested = _event.pop('_context_actions', None) or []
+                _event.pop('_context_promoted', None)
+                _prep = [a for a in _nested if not _todo_layout.is_real_ask(a)]
+                _moved.extend(a for a in _nested if _todo_layout.is_real_ask(a))
+                _line = _todo_layout.context_line(_prep)
+                if _line:
+                    _event['_context_line'] = _line
+            context_actions = list(context_actions) + _moved
+
         for kind, items in (('event', context_events), ('action', context_actions)):
             for item in items:
                 value = str(item.get(
@@ -7322,7 +7352,9 @@ class DigestSender:
                                 or (day < today <= action_day)):
                             day = action_day
                             item['_context_promoted'] = True
-                if day is None:
+                if _layout_v2 and kind == 'action':
+                    grouped['To do'].append((kind, item))
+                elif day is None:
                     grouped['To do' if kind == 'action'
                             else 'Date to confirm'].append((kind, item))
                 else:
@@ -7378,6 +7410,20 @@ class DigestSender:
                     in grouped[_letter_fit.FURTHER_OUT_HEADING]
                     if id(item) not in dropped]
             self._one_brain_fit_deferred = len(drop)
+
+        # The bottom To do list shows the five most urgent, period (founder
+        # 2026-09-28, after Ashley Deitch cancelled with 18 open). Nothing
+        # is hidden or stored differently; the rest wait their turn.
+        try:
+            import todo_cap as _todo_cap
+            if (_layout_v2 and _todo_cap.enabled()
+                    and grouped.get('To do')):
+                grouped['To do'] = _todo_cap.most_urgent_v2(
+                    grouped['To do'], today)
+            elif _todo_cap.enabled() and grouped.get('To do'):
+                grouped['To do'] = _todo_cap.most_urgent(grouped['To do'])
+        except Exception as _cap_error:
+            print(f'[one-brain] to-do cap skipped (non-fatal): {_cap_error}')
 
         # An evening letter never says "Today" (founder 2026-09-02): what is
         # left of today at the send slot is tonight's.
@@ -7782,7 +7828,7 @@ class DigestSender:
         _item_n = 0
         for heading, rows in sections:
             label = heading.upper()
-            if heading == 'To do':
+            if heading == 'To do' and not _todo_cap_on():
                 label += f' · {len(rows)} OPEN'
             lines.append(label)
             for kind, item in rows:
@@ -7824,6 +7870,8 @@ class DigestSender:
                 if source_url:
                     lines.append('  ' + self._v2_source_link_label(item)
                                  + ': ' + source_url)
+                if kind == 'event' and item.get('_context_line'):
+                    lines.append('  ' + str(item.get('_context_line')))
                 if kind == 'event':
                     for action in item.get('_context_actions') or []:
                         _item_n += 1
@@ -26657,6 +26705,14 @@ class DigestSender:
         if item.get('_changed_since_parent_edit') is True:
             detail_parts.append('Changed since your edit')
         detail_html = ' &middot; '.join(_esc(value) for value in detail_parts)
+        # LAYOUT V2: what to bring or do for this event, one small line
+        # inside the row, above its links. No buttons of its own.
+        context_line = (str(item.get('_context_line') or '').strip()
+                        if kind == 'event' else '')
+        if context_line:
+            detail_html = ((detail_html + '<br>') if detail_html else '') + (
+                '<span style="font-size:12px;color:#8A8A94;">'
+                + _esc(context_line) + '</span>')
         ledger_attr = (f' data-dn-ledger-id="{_esc(ledger_id)}"'
                        if ledger_id else '')
         briefing_id = ((item.get('event_id') or item.get('_event_id') or item.get('_state_item_id') or
@@ -26836,7 +26892,7 @@ class DigestSender:
         def _section(title, rows):
             color = '#4A7AE5' if title == 'To do' else '#E8726A'
             heading = _esc(title)
-            if title == 'To do':
+            if title == 'To do' and not _todo_cap_on():
                 heading += (
                     '<span style="color:#8A8A94;font-weight:800;"> '
                     '&middot; </span>'

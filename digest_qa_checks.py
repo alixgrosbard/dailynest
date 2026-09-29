@@ -782,7 +782,17 @@ def check_repeated_rows(html, user="", children=None):
 
 
 def check_orphaned_context_rows(html, user="", children=None):
-    """A to-do that belongs to an event has to sit UNDER that event."""
+    """A to-do that belongs to an event has to sit UNDER that event.
+
+    Not under the bottom-list layout (founder 2026-09-29): there every
+    to-do sits at the bottom on purpose, and the event carries a gray
+    context line instead."""
+    try:
+        import todo_cap
+        if todo_cap.layout_v2_enabled():
+            return []
+    except Exception:
+        pass
     orphans = _qa_orphan_pairs(parse_rendered_rows(html), children)
     if not orphans:
         return []
