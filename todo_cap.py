@@ -24,6 +24,7 @@ the switch after two clean fleet weeks.
 
 import os
 import re
+from datetime import date, datetime, timedelta
 
 DEFAULT_COUNT = 5
 
@@ -73,3 +74,67 @@ def most_urgent(rows, count=None):
     ranked = sorted(range(len(rows)),
                     key=lambda i: urgency_key(rows[i][1], i))
     return [rows[i] for i in ranked[:count]]
+
+
+# ---- Layout v2 (founder 2026-09-29, preview first) ------------------------
+# "The right context in small font under the event, plus 5 or less
+# important to-dos under the events." A to-do that only prepares for an
+# event (bring, wear, arrive, stay) becomes one small gray line under that
+# event with no buttons. A real ask (pay, sign, RSVP, form, reply) goes to
+# the To do list at the bottom, dated or not, soonest first. Five at most,
+# except that anything due today or tomorrow always shows.
+# Default OFF. SUNSET: make it the only layout once ON two clean fleet
+# weeks, or delete if the founder picks the other layout.
+
+
+def layout_v2_enabled():
+    raw = (os.environ.get('TODO_LAYOUT_V2') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+_LEADING_TODO_RE = re.compile(r'^\s*to do:\s*', re.I)
+
+
+def is_real_ask(item):
+    task = str((item or {}).get('task') or '')
+    return bool(_REAL_ASK_RE.search(task))
+
+
+def context_line(actions):
+    """One small line from the prep to-dos under an event."""
+    parts = []
+    for action in actions or []:
+        text = _LEADING_TODO_RE.sub('', str(action.get('task') or '')).strip()
+        text = text.rstrip('.')
+        if text and text not in parts:
+            parts.append(text)
+    return ' · '.join(parts)
+
+
+def _day(value):
+    try:
+        return datetime.strptime(str(value or '')[:10], '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return None
+
+
+def most_urgent_v2(rows, today, count=None):
+    """Soonest due first, then undated by urgency. Five at most, but a
+    to-do due today or tomorrow (or overdue) is never cut."""
+    rows = list(rows or [])
+    count = cap_count() if count is None else count
+    today = today if isinstance(today, date) else date.today()
+    tomorrow = today + timedelta(days=1)
+
+    def key(i):
+        item = rows[i][1]
+        due = _day(item.get('deadline'))
+        return ((0, due) if due else (1, date.max),) + urgency_key(item, i)
+
+    ranked = sorted(range(len(rows)), key=key)
+    keep = []
+    for rank, i in enumerate(ranked):
+        due = _day(rows[i][1].get('deadline'))
+        if rank < count or (due is not None and due <= tomorrow):
+            keep.append(rows[i])
+    return keep
