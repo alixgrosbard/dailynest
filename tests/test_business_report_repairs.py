@@ -328,7 +328,14 @@ def _live_class(db, monkeypatch):
     advance_repair(db, key, "tested", {"tests": "source-time regression passed"})
     advance_repair(db, key, "merged", {"sha": "a" * 40})
     monkeypatch.setenv("RENDER_GIT_COMMIT", "a" * 40)
-    advance_repair(db, key, "live", {"sha": "a" * 40})
+    # Pin the release time so the fixed Sep 28 proof dates stay "later".
+    import business_report_repairs as repairs
+    real_now = repairs._now
+    repairs._now = lambda: "2026-09-27T12:00:00+00:00"
+    try:
+        advance_repair(db, key, "live", {"sha": "a" * 40})
+    finally:
+        repairs._now = real_now
     return key
 
 

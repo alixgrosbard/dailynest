@@ -1,0 +1,90 @@
+# Files on the disk that are not the database
+
+**Written 2026-09-30.** Moving the SQLite database to Postgres does not, by
+itself, free the web service from its Render disk. About twenty features
+also keep their own small files next to `dailynest.db` on `/var/data`. While
+any of them still needs the disk, Render must stop the old box before
+starting the new one, and every deploy still takes the site down. A second
+web instance, or the letter worker in `WORKER_SPLIT_DESIGN.md`, cannot see
+those files at all, because a Render disk mounts to exactly one instance.
+
+So the charter's goal (zero-downtime deploys, more than one instance) needs
+**two** moves, not one: the database to Postgres, and every file below off
+the disk. Neither plan document listed the second move before this file.
+
+This is a first pass made by searching the code for writes beside
+`DATABASE_PATH`, `/var/data`, and the temp directory. It is not proven
+complete. Step 1 of "What to do" below is the guard that makes it complete.
+
+## What is on the disk today
+
+### Real state: losing it changes what a customer or Alix sees
+
+| Feature | Module | File(s) | What breaks if it is lost or not shared |
+|---|---|---|---|
+| Fix a parked letter's rows | `parked_letter_edit.py` | `parked_rows/<hold>.json` | Fix rows / Hide row buttons stop working on letters parked before the move. On a split, the worker parks and the web serves the edit page: they must share it. |
+| Blog posts published without a deploy | `blog_live.py` | `blog_overlay.json` | Posts published by drag-to-live vanish from the site until the next deploy commits them. |
+| Weather: school placed by hand | `school_location.py` | school ZIP overlay JSON | Families placed by an admin lose their weather line. |
+| Nightly school calendar web search | `school_calendar_search.py` | `school_calendar_searches.json`, `school_calendar_search_last.json`, day claim, run-now token | Schools get re-searched every night instead of on cooldown; the nightly report loses its memory. |
+| Letter outage pager | `letter_outage_pager.py` | `letter_outage_pager.json` (+ lock) | Daily cap on helper agents and per-household dedup reset: extra founder emails, extra paid agents. |
+| Board sweep | `board_sweep.py` | last-swept marker | Re-sweeps a deploy it already swept (harmless but noisy). |
+| Waitlist launch email | `web_server.py` (waitlist launch route) | `waitlist_launch_sent.json` | Forgets who already got the launch email: **could email them twice.** |
+| Run-now tokens and once-a-day claims | `digest_recovery.py`, `coverage_sweep.py`, `dress_rehearsal.py`, `source_link_cleanup.py`, `drip_scheduler.py` (backlog expire) | dot-files in the shadow folder | A token Alix already spent fires again after a restart; a daily job runs twice. |
+| Source link cleanup | `source_link_cleanup.py` | `.source_link_cleanup_cursor.json` | A stopped run starts over from the top instead of resuming. |
+| Letter ledger (shadow and live, founder-only) | `letter_ledger_engine.py`, `letter_ledger_shadow.py` | one JSON per family, `letter_ledger/runs`, and a **separate SQLite journal database** | The founder's ledger shadow loses its memory and reopens from scratch. The journal is a second SQLite database the backfill does not copy. |
+
+### Reports Alix reads: fine to lose, but she would notice
+
+| Feature | Module | File(s) |
+|---|---|---|
+| Digest 2.0 shadow copies | `oneshot_digest.py` | `oneshot_shadows/` (also the folder the dot-files above live in) |
+| Four-policy nightly gate | `digest_policy_gate.py` | JSON + HTML reports |
+| Prompt cache and picture-reading benches | `prompt_cache_bench.py`, `image_effort_bench.py` | one JSON each, in the shadow folder |
+
+### Caches: safe to lose, they rebuild
+
+| Feature | Module | File(s) |
+|---|---|---|
+| Weather forecast points per ZIP | `weather_line.py` | `weather_zip_points.json` (costs one lookup per ZIP to rebuild) |
+
+### Already covered elsewhere
+
+- **The database itself.** The Postgres migration.
+- **The off-site backup** (`backup_service.py`) snapshots the SQLite file.
+  After cutover it must back up Postgres instead, or be replaced by Render's
+  own Postgres backups. Not in any plan yet; noted here so it is not missed.
+- **The scheduler lock** (`/tmp/dailynest_scheduler.lock` in `web_server.py`).
+  `WORKER_SPLIT_DESIGN.md` Part 2 replaces it with a Postgres lease.
+
+### Not on the disk, but also breaks with a second web instance
+
+Some state lives only in the running process's memory, which is fine for one
+box and wrong for two. Examples: the texted-link token map and rate-limit
+buckets for the in-app browser handoff (`inapp_browser.py`), and in-process
+caches. These need the same inventory before the web service runs a second
+instance. They do not block the zero-downtime deploy on one instance.
+
+## What to do, in order
+
+1. **Guard first.** A test that fails when code writes a file beside
+   `DATABASE_PATH`, under `/var/data`, or in the temp directory, unless that
+   path is on an allowlist naming this document. Same idea as
+   `tests/test_flag_registry_is_honest.py`. Without it, this list is out of
+   date within a week: the codebase added most of these files in September.
+2. **One small Postgres table for the tiny stuff.** Markers, tokens, day
+   claims, the pager state, the sweep marker, the waitlist sent list, the
+   school ZIP overlay and the search memory are all "a key and a little JSON".
+   One `app_state` table (key, JSON value, updated at) covers every one of
+   them. Add it to both backends and the Alembic chain like any other table.
+3. **Parked rows and the blog overlay** get real homes: parked rows keyed by
+   hold id (a column or table next to `held_digests`), blog posts as rows.
+4. **Reports** go to the R2 bucket the backup already uses, or to a table.
+   Losing them on a deploy is acceptable only if Alix agrees.
+5. **The letter ledger journal** (its own SQLite file) needs a decision:
+   copy it into Postgres, or accept that the founder-only shadow restarts.
+6. **Then** drop the disk from the web service in `render.yaml`. That is the
+   step that actually ends deploy downtime.
+
+Steps 1 to 4 can happen before the database cutover and are safe on SQLite
+(the new table lives in SQLite first, then gets copied like every other
+table). Doing them first means cutover day is only the database.
