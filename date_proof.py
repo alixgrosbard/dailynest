@@ -342,25 +342,17 @@ def _same_fact_titles(a, b):
     return small <= big and all(len(t) <= 2 for t in big - small)
 
 
-def _corroborated(parsed, row, kind, day):
+def _sibling_on(parsed, row, kind, day):
     """Another row in this letter names the same thing on `day`."""
     title = _title(row, kind)
     for other_kind, key in (('event', 'events'), ('action', 'action_items')):
         for other in parsed.get(key) or []:
             if other is row or not isinstance(other, dict):
                 continue
-            if other.get('_date_proof') in ('correct', 'undate'):
-                continue
             if _day_of(other.get(_date_key(other_kind))) != day:
                 continue
             if _same_fact_titles(_title(other, other_kind), title):
                 return True
-            # A to-do about an event ("Wear Noble Knights T-shirts for LS
-            # Noble Knights' Day") agrees with that event's own day.
-            if kind == 'action' and other_kind == 'event':
-                ev = distinctive_tokens(_title(other, other_kind).split(':', 1)[-1])
-                if len(ev) >= 2 and ev <= distinctive_tokens(title):
-                    return True
     return False
 
 
@@ -394,9 +386,6 @@ def judge(row, kind, reading, parsed=None, fetched=False):
             # affirmative evidence, good enough even from a fetched original.
             if can_move_to(target):
                 return 'correct', target, 'email states this deadline'
-            if can_move_to(target) and parsed is not None and \
-                    _corroborated(parsed, row, kind, target):
-                return 'correct', target, 'email and another row agree'
             return ('unknown' if fetched else 'undate'), None, \
                 'email states a different deadline'
         return ('unknown' if fetched or reading.states(day) else 'undate'), \
@@ -411,13 +400,26 @@ def judge(row, kind, reading, parsed=None, fetched=False):
     stated = reading.states(day)
     if len(single) == 1:
         target = next(iter(single))
-        if can_move_to(target) and parsed is not None and \
-                _corroborated(parsed, row, kind, target):
-            return 'correct', target, 'email and another row agree'
-        if not stated and not fetched and can_move_to(target):
+        # Another row in this letter already says the same thing on the
+        # target day: these are two occurrences (a 2pm and a 7pm show),
+        # never one fact on the wrong day. Leave both alone.
+        sibling = parsed is not None and _sibling_on(parsed, row, kind, target)
+        # Move a date only when the row's own date is written NOWHERE in
+        # the email and the email writes exactly one plain date on the
+        # row's own words. First live morning (2026-09-30): every move
+        # that leaned on "another row agrees" was wrong (a second show
+        # moved onto the first; two to-do deadlines moved onto the event
+        # day), so agreement between rows is never a reason to move.
+        # A to-do moves only to a deadline cued for its own ask (above);
+        # a plain date on its words is the EVENT's day, not its deadline.
+        if (kind == 'event' and not stated and not fetched and not sibling
+                and can_move_to(target)):
             return 'correct', target, 'email states a different date'
         if fetched:
-            return 'unknown', None, 'original states a different date'
+            return 'unknown', None, 'original names another date'
+        # The email ties these words to another day and this row's day to
+        # something else (or to a second occurrence we cannot tell apart).
+        # Never guess which: drop the date, keep the row.
         return 'undate', None, 'email gives its words a different date'
     if single:
         if stated or fetched:
