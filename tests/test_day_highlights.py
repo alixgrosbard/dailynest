@@ -262,6 +262,8 @@ def test_same_fact_fold_keeps_validated_original_for_top_copy():
 
 def test_fallback_uses_final_source_bound_rows_and_keeps_normal_body(monkeypatch):
     monkeypatch.setenv('DAY_HIGHLIGHTS_ENABLED', '1')
+    # Six to-dos: the five-item cap is a separate rule with its own tests.
+    monkeypatch.setenv('TODO_CAP', '0')
     temporary = {
         'category': 'temporary_change', 'as_of': '2026-09-18',
         'confidence': 'high', 'evidence_quote': 'Friday Play Club changed',

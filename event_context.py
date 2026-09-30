@@ -132,6 +132,10 @@ _AUDIENCE_WORDS = frozenset({
     'preschool', 'grade', 'grader', 'class', 'classroom', 'homeroom',
     'parent', 'family', 'families', 'student', 'teacher', 'school',
     'lower', 'middle', 'upper', 'division', 'all',
+    # A room or section is a class too: "Send Room 301 a family photo" is
+    # not about the "Room 301: Curriculum Night" on Oct 8, and nesting it
+    # made a supply due now read as due Oct 8 (Ashley Deitch, 2026-09-28).
+    'room', 'rm', 'section', 'pod', 'cohort', 'bunk',
     '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th',
     'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh',
     'eighth',
@@ -231,7 +235,8 @@ def _named_event_target(action, events, kid_names=(), org_names=()):
             shared = event_tokens & action_tokens
             if len(shared) < NAMED_MIN_SHARED:
                 continue
-            if shared <= _AUDIENCE_STEMS:
+            if all(word in _AUDIENCE_STEMS or word.isdigit()
+                   for word in shared):
                 continue
             best = max(best, len(shared) / float(len(event_tokens)))
         if best >= NAMED_MIN_COVERAGE:
