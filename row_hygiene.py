@@ -655,6 +655,49 @@ def _prefix_words(prefix: str) -> List[str]:
             for w in _WORD_RE.findall((prefix or '').lower())]
 
 
+# Organisations that are not schools but reach letters under two names.
+# One by one, the way school_aliases does schools; never a general rule.
+ORG_ALIASES = {
+    'swfs': 'stephen wise free synagogue',
+    'stephen wise': 'stephen wise free synagogue',
+    'stephen wise free synagogue': 'stephen wise free synagogue',
+}
+
+
+def _org_alias(prefix: str) -> str:
+    """The canonical name for a prefix that starts with a known
+    organisation ("swfs religious school" -> stephen wise free synagogue)."""
+    words = _prefix_words(prefix)
+    for end in range(len(words), 0, -1):
+        hit = ORG_ALIASES.get(' '.join(words[:end]))
+        if hit:
+            return hit
+    return ''
+
+
+def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
+    """Both titles name an organisation before the colon and it is provably
+    the same one: the same words, a known school or organisation alias, or
+    one side is the other's initials. "Same first word" is not proof
+    ("Lincoln Elementary" is not "Lincoln Middle")."""
+    pa, pb = org_prefix(title_a), org_prefix(title_b)
+    if not pa or not pb:
+        return False
+    if _prefix_words(pa) == _prefix_words(pb):
+        return True
+    school_a, _ = _school_prefix(pa, org_names)
+    school_b, _ = _school_prefix(pb, org_names)
+    if school_a and school_a == school_b:
+        return True
+    if _org_alias(pa) and _org_alias(pa) == _org_alias(pb):
+        return True
+    wa, wb = _prefix_words(pa), _prefix_words(pb)
+    ia = ''.join(w[0] for w in wa)
+    ib = ''.join(w[0] for w in wb)
+    return bool(wa and wb and ((len(ia) >= 2 and wb[0] == ia)
+                               or (len(ib) >= 2 and wa[0] == ib)))
+
+
 def org_prefixes_conflict(title_a: str, title_b: str,
                           org_names: Iterable[str] = ()) -> bool:
     """True when BOTH titles name an organisation before the colon and
@@ -682,17 +725,10 @@ def org_prefixes_conflict(title_a: str, title_b: str,
         # Marciniak 2026-09-20): one side leads with the other's initials
         # and the rest names a branch, not a different organisation.
         return False
-    def _caps_initialism_of(word, title, initials):
-        return (len(initials) >= 2 and len(word) > len(initials)
-                and word.startswith(initials)
-                and re.search(r'\b' + re.escape(word.upper()) + r'\b', title or ''))
-
-    if (_caps_initialism_of(wa[0], title_a, ib)
-            or _caps_initialism_of(wb[0], title_b, ia)):
-        # "SWFS" and "Stephen Wise" (Meg Vlasto, Resend HTML 2026-09-30):
-        # an initialism written in CAPITALS that begins with the other
-        # name's initials is the full name of the same place (Stephen Wise
-        # Free Synagogue). Lowercase never counts.
+    if _org_alias(pa) and _org_alias(pa) == _org_alias(pb):
+        # "SWFS" and "Stephen Wise" (Meg Vlasto, Resend HTML 2026-09-30).
+        # Named one by one in ORG_ALIASES; initials alone are not proof
+        # ("SAR Academy" is not "Saint Ann's").
         return False
     return True
 
@@ -895,17 +931,24 @@ def _span_end(row) -> str:
     return end if re.match(r'^\d{4}-\d{2}-\d{2}$', end) else ''
 
 
+# How a closure is said, not what is closed: "MEA break - no school" and
+# "MEA break (no school)" are the same break.
+_CLOSURE_WORDS = frozenset({'no', 'school', 'schools', 'closed', 'closure', 'off',
+                            'clos', 'close'})
+_DISTRICT_RE = re.compile(
+    r'\b(?:public schools|school district|county schools|unified school|isd|usd)\b')
+
+
 def _span_schools_disagree(day_row, span, kid_names=()) -> bool:
-    """The softer school test for a day inside a published break. The same
-    named kid on both rows is one school (a kid attends one), whatever
-    each row calls it: "Keewaydin Elementary" and the district calendar
-    "Minneapolis Public Schools" (Emily Arsenault). Otherwise one place
-    has to contain the other: "Whitlow Elementary" and "Whitlow
-    Elementary (Forsyth County Schools)" (Allison Hamilton)."""
-    ka = kid_set(row_kid(day_row))
-    kb = kid_set(row_kid(span))
-    if ka and ka == kb:
-        return False
+    """The softer school test for a day inside a published break.
+
+    A public district's calendar covers the kid's school in it when the
+    same named kid is on both rows: "Keewaydin Elementary" and
+    "Minneapolis Public Schools" (Emily Arsenault). Any other calendar
+    (a religious school, a studio) has to be the same place, one name
+    wholly inside the other on word boundaries: "Whitlow Elementary" and
+    "Whitlow Elementary (Forsyth County Schools)" (Allison Hamilton), never
+    "PS 12" inside "PS 123"."""
     if not _schools_disagree(day_row, span):
         return False
 
@@ -913,7 +956,16 @@ def _span_schools_disagree(day_row, span, kid_names=()) -> bool:
         return ' '.join(str(row.get('location') or '').split()).casefold()
 
     pa, pb = place(day_row), place(span)
-    return not (pa and pb and (pa in pb or pb in pa))
+    ka = kid_set(row_kid(day_row))
+    if ka and ka == kid_set(row_kid(span)) and _DISTRICT_RE.search(pb):
+        return False
+    if not (pa and pb):
+        return True
+
+    def inside(small, large):
+        return re.search(r'(?<![a-z0-9])' + re.escape(small) + r'(?![a-z0-9])', large)
+
+    return not (inside(pa, pb) or inside(pb, pa))
 
 
 def drop_days_inside_published_span(events: List[dict],
@@ -953,6 +1005,21 @@ def drop_days_inside_published_span(events: List[dict],
                 continue
             if _span_schools_disagree(day_row, span, kid_names):
                 continue
+            # The day row may say nothing the break does not: no clock of
+            # its own, and every word inside the break's words. "Winter
+            # Break Camp" at 9:00 and "Parent-teacher conference" at 3:30
+            # are real things that happen during a break, and they stay.
+            clock = row_clock(day_row)
+            if clock and clock != row_clock(span):
+                continue
+            words_day = significant_tokens(
+                strip_org_prefix(row_title(day_row, 'event'), org_names), kid_names, org_names)
+            words_span = significant_tokens(
+                strip_org_prefix(row_title(span, 'event'), org_names), kid_names, org_names)
+            words_day = frozenset(words_day) - _CLOSURE_WORDS
+            words_span = frozenset(words_span) - _CLOSURE_WORDS
+            if not words_day or not words_day <= words_span:
+                continue
             probe = dict(span)
             probe.pop('end_date', None)
             probe['date'] = day
@@ -973,7 +1040,7 @@ def drop_days_inside_published_span(events: List[dict],
 # ("Sessions at 10:30 and 3:30" is two sessions).
 _CHANGE_CUE_RE = re.compile(
     r'(?i)\b(?:rather than|instead(?: of)?|moved to|changed to|now (?:at|starts?)|'
-    r'new (?:start )?time|confirmed|rescheduled)\b')
+    r'new (?:start )?time|rescheduled)\b')
 _CLOCK_IN_TEXT_RE = re.compile(r'\b(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\b\.?)?', re.I)
 
 
@@ -1004,8 +1071,9 @@ def drop_superseded_times(events: List[dict], kid_names: Iterable[str] = (),
     Blair Zaretsky, Resend HTML 2026-09-30: "ColorPop Workshop: Noa's
     weekday party" at 10:30 AM, detail "Blake confirmed a 3:30 start
     rather than 10:30", beside "ColorPop Workshop: Noa's party" at 3:30 PM.
-    Nothing is guessed: the detail has to state the other clock with a
-    word that says it changed, and the two rows have to be one fact by the
+    Nothing is guessed: the detail has to state BOTH clocks with a word
+    that says one replaced the other ("rather than", "instead of", "moved
+    to"), and the two rows have to be one fact by the
     shared comparator once the clock is set aside."""
     rows = [r for r in (events or []) if isinstance(r, dict)]
     dropped_ids, dropped = set(), []
@@ -1022,7 +1090,9 @@ def drop_superseded_times(events: List[dict], kid_names: Iterable[str] = (),
             co = row_clock(other)
             if not co or co == cs or row_date(other, 'event') != day:
                 continue
-            if co not in _clocks_named(detail, '') or not _CHANGE_CUE_RE.search(detail):
+            named = _clocks_named(detail, '')
+            if co not in named or cs not in named or not _CHANGE_CUE_RE.search(detail):
+                # It has to name both times and say one replaced the other.
                 continue
             other_detail = str(other.get('description') or '')
             if cs in _clocks_named(other_detail, '') and _CHANGE_CUE_RE.search(other_detail):
@@ -1243,6 +1313,24 @@ def without_kid_prefix(title: str, kid_names: Iterable[str] = ()) -> str:
     return (title or '')[:m.end(1)] + ' ' + (title or '')[m.end(1):].lstrip(' :')
 
 
+def _one_word_evidence(ra, rb, kind, kid_names, org_names, ca, cb) -> bool:
+    """When two rows share only one meaningful word, the word is not
+    enough. One of these has to tie them together as well: the same named
+    kid on both, one source email or sender, the same clock, a published
+    calendar row on one side, or both titles naming a provably same
+    organisation."""
+    named_a, named_b = kid_set(row_kid(ra)), kid_set(row_kid(rb))
+    if named_a and named_a == named_b:
+        return True
+    if _same_source(ra, rb):
+        return True
+    if ca and cb and ca == cb:
+        return True
+    if is_published_calendar_row(ra) or is_published_calendar_row(rb):
+        return True
+    return _same_org_proven(row_title(ra, kind), row_title(rb, kind), org_names)
+
+
 def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
                    org_names: Iterable[str] = (),
                    threshold: float = DUPLICATE_OVERLAP) -> bool:
@@ -1340,7 +1428,9 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         # Resend HTML 2026-09-30).
         bare_a = significant_tokens(strip_org_prefix(ta_raw, orgs), kid_names, orgs)
         bare_b = significant_tokens(strip_org_prefix(tb_raw, orgs), kid_names, orgs)
-        if (prefix_a and bare_a and bare_a == tb) or (prefix_b and bare_b and bare_b == ta):
+        if ((prefix_a and bare_a and bare_a == tb) or (prefix_b and bare_b and bare_b == ta)) \
+                and (len(ta if prefix_b else tb) >= 2
+                     or _one_word_evidence(ra, rb, kind, kid_names, orgs, ca, cb)):
             return True
     # An initialism stands for the words the other title spells out.
     ta = _expand_acronyms(ta, acronym_expansions(ta_raw, tb_raw),
@@ -1394,15 +1484,18 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         # "ECFS Homecoming 2026", same day, same 11:30 clock). One word is
         # proof only when the day AND the clock agree and the short title
         # is inside the longer one with at most two extra words.
-        if ta and ta == tb and da and db_ and da == db_:
+        if (ta and ta == tb and da and db_ and da == db_
+                and _one_word_evidence(ra, rb, kind, kid_names, orgs, ca, cb)):
             # The same one word once each organisation's name is set
             # aside, on the same day, for kids that agree, with no clock
             # disagreeing: "GCDS: PSAT" / "GCDS: PSAT (Grades 10-11)"
             # (Mark Anfang), "St. Paul's: Columbus Day (No School)" /
             # "Columbus Day (school closed)" (Marisa Rose), "New England
             # Dance Academy: closed" / "NEDA: closed" (Emily Schiller),
-            # all Resend HTML 2026-09-30. Two different organisations
-            # never reach here (org_prefixes_conflict above).
+            # all Resend HTML 2026-09-30. One shared word is thin, so
+            # something else has to tie the rows together
+            # (_one_word_evidence): "Soccer: practice" and a bare
+            # "Practice" stay two rows.
             return True
         if not (ta and tb and da and db_ and ca and cb):
             return False

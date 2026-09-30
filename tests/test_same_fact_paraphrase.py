@@ -359,16 +359,12 @@ def test_school_plus_one_word_title_folds_with_its_dated_twin():
     assert len(parsed['events']) == 1
 
 
-def test_one_word_title_needs_the_clock_not_to_disagree():
+def test_one_word_title_needs_the_clock_to_agree():
     orgs = ['Ethical Culture Fieldston School']
     a = _ev('ECFS Homecoming 2026', '2026-09-26', '', time='11:30 AM')
     assert not rh.are_duplicates(
         a, _ev('ECFS Homecoming', '2026-09-26', '', time='3:00 PM'), 'event', [], orgs)
-    # The same one word on the same day with a clock on only one side is
-    # one fact (founder 2026-09-30, "GCDS: PSAT" at 8:30 beside "GCDS:
-    # PSAT (Grades 10-11)" in Mark Anfang's letter). Clocks that disagree,
-    # or two days, still keep them apart.
-    assert rh.are_duplicates(
+    assert not rh.are_duplicates(
         a, _ev('ECFS Homecoming', '2026-09-26', ''), 'event', [], orgs)
     assert not rh.are_duplicates(
         a, _ev('ECFS Homecoming', '2026-09-27', '', time='11:30 AM'), 'event', [], orgs)

@@ -107,11 +107,27 @@ class TestStillTwoRows:
             _ev('Columbus Day (school closed)', '2026-10-12'), 'event',
             [], ["St. Paul's Day School"])
 
-    def test_lowercase_initials_are_not_the_other_name(self):
-        assert rh.org_prefixes_conflict('Swfs: parent meeting', 'Stephen Wise: parent meeting')
-
-    def test_initials_that_do_not_begin_with_the_other_name(self):
+    def test_initials_that_only_start_like_the_other_name(self):
+        # Only named aliases count, never "starts with the same letters".
+        assert rh.org_prefixes_conflict("SAR Academy: Open House", "Saint Ann's: Open House")
+        assert rh.org_prefixes_conflict('USTA: tournament', 'Upper School: tournament')
         assert rh.org_prefixes_conflict('SWFS: parent meeting', 'Temple Emanu: parent meeting')
+
+    def test_one_shared_word_needs_something_else_tying_the_rows(self):
+        # Opus review: "Soccer: practice" / a bare "Practice" and two
+        # schools' closures sharing a first word stayed two rows on main.
+        for a, b in [(_ev('Soccer: practice', '2026-10-01'), _ev('Practice', '2026-10-01')),
+                     (_ev('Hockey: practice', '2026-10-01', kid='Jack'), _ev('Practice', '2026-10-01')),
+                     (_ev('Jack: game', '2026-10-01', '9:00 AM', 'Jack'), _ev('Soccer: game', '2026-10-01')),
+                     (_ev('Pediatrician: appointment', '2026-10-01', kid='Jack'),
+                      _ev('Appointment', '2026-10-01')),
+                     (_ev('Lincoln Elementary: closed', '2026-10-01'),
+                      _ev('Lincoln Middle: closed', '2026-10-01')),
+                     (_ev('Dance Studio: closed', '2026-10-01'), _ev('Closed', '2026-10-01'))]:
+            assert not rh.are_duplicates(a, b, 'event', ['Jack', 'Lucie']), (a, b)
+        rows = [_ev('Soccer: practice', '2026-10-01', '4:00 PM'), _ev('Practice', '2026-10-01'),
+                _ev('Hockey: practice', '2026-10-01', '6:00 PM')]
+        assert len(rh.fold_duplicates(rows, 'event', ['Jack'])[0]) == 3
 
     def test_different_kids_before_the_colon(self):
         assert not rh.are_duplicates(
@@ -204,10 +220,38 @@ class TestADayOfAPublishedBreak:
     def test_a_row_with_its_own_clock_stays(self):
         noon = _ev('FBCWP: Fall Break - no school', '2026-09-30', '12:00 PM',
                    location='First Baptist Cumming Weekday Preschool')
-        span = _fbcwp_span()
-        span['time'] = '8:00 AM'
-        kept, _ = rh.drop_days_inside_published_span([span, noon],
+        kept, _ = rh.drop_days_inside_published_span([_fbcwp_span(), noon],
                                                      HAMILTON_KIDS, HAMILTON_ORGS)
+        assert len(kept) == 2
+
+    def test_real_things_during_a_break_stay(self):
+        # Opus review: each of these was dropped by the first cut.
+        winter = _ev('Winter Break', '2026-12-21', kid='Jack', end='2027-01-01',
+                     school_calendar_key='x')
+        conf = _ev('Parent-Teacher Conferences', '2026-10-22', end='2026-10-23',
+                   school_calendar_key='x')
+        fair = _ev('Book Fair', '2026-10-05', end='2026-10-09', school_calendar_key='x')
+        for span, day in [(winter, _ev('Winter Break Camp', '2026-12-22', '9:00 AM', 'Jack')),
+                          (winter, _ev('Winter Break basketball camp', '2026-12-22')),
+                          (conf, _ev('Parent-teacher conferences', '2026-10-22', '3:30 PM', 'Jack')),
+                          (fair, _ev('Book Fair: family night', '2026-10-06', '6:00 PM')),
+                          (fair, _ev('Book Fair volunteer shift', '2026-10-06'))]:
+            kept, _ = rh.drop_days_inside_published_span([span, day], ['Jack'])
+            assert len(kept) == 2, day['title']
+
+    def test_a_religious_school_break_does_not_swallow_the_day_school(self):
+        temple = _ev('Sukkot - no school', '2026-10-05', kid='Jack', end='2026-10-06',
+                     location='Temple Beth El', school_calendar_key='tbe')
+        day = _ev('Riverside: Sukkot - no school', '2026-10-05', kid='Jack',
+                  location='Riverside Elementary')
+        kept, _ = rh.drop_days_inside_published_span([temple, day], ['Jack'])
+        assert len(kept) == 2
+
+    def test_place_names_match_on_whole_words(self):
+        span = _ev('Fall Break - no school', '2026-10-05', end='2026-10-06',
+                   location='PS 123', school_calendar_key='ps123')
+        day = _ev('Fall Break - no school', '2026-10-05', location='PS 12')
+        kept, _ = rh.drop_days_inside_published_span([span, day], [])
         assert len(kept) == 2
 
     def test_a_span_that_is_not_from_the_calendar_is_not_a_break(self):
@@ -245,6 +289,23 @@ class TestATimeTheLetterItselfSaysChanged:
         rows[0]['description'] = 'Sessions at 10:30 and 3:30.'
         rows[1]['description'] = 'Sessions at 10:30 and 3:30.'
         kept, _ = rh.drop_superseded_times(rows, self.ZARETSKY_KIDS)
+        assert len(kept) == 2
+
+    def test_confirmed_alone_is_not_a_change(self):
+        # Opus review: real second events whose detail says "confirmed".
+        for stale_time, detail, other_time in [
+                ('9:00 AM', 'Confirmed. Warmups at 8:30, second game at 11:00.', '11:00 AM'),
+                ('3:00 PM', "Confirmed. Lucie's conference is right after at 3:30.", '3:30 PM')]:
+            rows = [_ev('Soccer game', '2026-10-03', stale_time, desc=detail),
+                    _ev('Soccer game', '2026-10-03', other_time)]
+            kept, _ = rh.drop_superseded_times(rows, ['Lucie'])
+            assert len(kept) == 2, detail
+
+    def test_the_detail_must_name_its_own_time_too(self):
+        rows = [_ev('Tennis clinic', '2026-10-01', '4:00 PM',
+                    desc='Clinic moved to 5:00 on Thursdays only.'),
+                _ev('Tennis clinic', '2026-10-01', '5:00 PM')]
+        kept, _ = rh.drop_superseded_times(rows, [])
         assert len(kept) == 2
 
     def test_a_different_event_at_the_named_time_stays(self):
