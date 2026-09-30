@@ -6393,6 +6393,44 @@ class Database:
             )
             return cursor.rowcount or 0
 
+    def acquire_app_state_lease(self, key: str, owner: str,
+                                ttl_seconds: float) -> bool:
+        """Take the lease row `key` for `owner`. True only if this call now
+        holds it.
+
+        One statement. The row is taken when it is absent, when `owner`
+        already holds it (which refreshes updated_at, so a holder that keeps
+        asking stays alive), or when its updated_at is older than
+        `ttl_seconds` (a holder that died without releasing). Anyone else
+        changes nothing and gets rowcount 0. updated_at is written by
+        CURRENT_TIMESTAMP and compared with datetime('now', ...): both are
+        'YYYY-MM-DD HH:MM:SS' in UTC, so the TEXT comparison is a time
+        comparison.
+        """
+        ttl = float(ttl_seconds)
+        if not ttl > 0:
+            raise ValueError('acquire_app_state_lease needs ttl_seconds > 0')
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "INSERT INTO app_state (key, value, updated_at) "
+                "VALUES (?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "value = excluded.value, updated_at = excluded.updated_at "
+                "WHERE app_state.value = excluded.value "
+                "OR app_state.updated_at < datetime('now', ?)",
+                (key, owner, '-%s seconds' % ttl),
+            )
+            return cursor.rowcount == 1
+
+    def release_app_state_lease(self, key: str, owner: str) -> None:
+        """Give the lease back. Deletes the row only if `owner` still holds
+        it, so a holder that was taken over never releases the new holder."""
+        with self._connection() as conn:
+            conn.execute(
+                "DELETE FROM app_state WHERE key = ? AND value = ?",
+                (key, owner),
+            )
+
     def get_trial_force_remaining(self) -> int:
         with self._connection() as conn:
             cursor = conn.cursor()

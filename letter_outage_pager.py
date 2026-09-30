@@ -6,7 +6,7 @@ before the wave. This module records each non-transient fail-closed,
 and on a second household with the same error category it starts one
 Cursor cloud agent (or a Cursor automation webhook).
 
-A launch is claimed on disk before the HTTP call, so a timeout or a
+A launch is claimed in the database before the HTTP call, so a timeout or a
 crash after the provider accepted the request cannot start a second
 agent. At most LETTER_OUTAGE_MAX_AGENTS (default 2, clamp 1-5) agents
 start per Eastern day across every category, and a second category
@@ -27,6 +27,13 @@ category that day. An uncertain or failed-to-cancel helper stays
 in the way of a second incident until we have confirmed it is not
 running.
 
+State lives in one `app_state` JSON row (`state:letter_outage_pager`), not
+a file on the Render disk, and the read-modify-write around it is guarded by
+a database lease (`lock:letter_outage_pager`) instead of an `fcntl` lock, so
+two fail-closed reports can never both launch a paid agent or both email the
+founder, whichever box they run on. The old `letter_outage_pager.json` is
+read once, to carry an existing day's state across.
+
 The founder mail says an agent started looking, not that the letters
 are already fixed. It never mails a parent. The agent prompt carries
 an allowlisted category and a household count, never raw error text.
@@ -46,10 +53,10 @@ standing automation owns the wake-up.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import tempfile
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -270,11 +277,23 @@ def minutes_until_next_heavy(now=None):
 
 
 def state_path():
+    """Where the state used to live on the persistent disk. Read once, only
+    to carry an old file into the database; nothing writes it any more."""
     raw = (os.environ.get('DATABASE_PATH') or '').strip()
     if raw:
         return os.path.join(os.path.dirname(os.path.abspath(raw)),
                             'letter_outage_pager.json')
     return os.path.join(tempfile.gettempdir(), 'letter_outage_pager.json')
+
+
+STATE_KEY = 'state:letter_outage_pager'
+LOCK_KEY = 'lock:letter_outage_pager'
+# A locked section is load -> mutate -> dump: a few database round trips, no
+# HTTP. The lease outlives any honest holder by a wide margin and only
+# matters when a holder died without releasing it.
+LOCK_TTL_SECONDS = 60
+LOCK_WAIT_SECONDS = 15
+LOCK_POLL_SECONDS = 0.05
 
 
 def _empty_state(day):
@@ -291,39 +310,74 @@ def _rollover_state(data, day):
 
 
 def _load_state(path, day):
+    """The state for `day`. `path` is only the old file, read once (while the
+    caller holds the lease) to carry it into the database. Anything
+    unreadable is an empty state, as an unreadable file always was."""
     try:
-        with open(path, 'r', encoding='utf-8') as fh:
-            data = json.load(fh)
+        import app_state
+        data = app_state.get_json(STATE_KEY, None)
+        if data is None:
+            app_state.migrate_legacy_json_file(STATE_KEY, path)
+            data = app_state.get_json(STATE_KEY, None)
         if isinstance(data, dict):
             data.setdefault('sigs', {})
             data.setdefault('launches', 0)
             if data.get('day') == day:
                 return data
             return _rollover_state(data, day)
-    except (OSError, ValueError, TypeError):
-        pass
+    except Exception as exc:  # noqa: BLE001 - match the old unreadable-file path
+        print(f'[letter-outage] state unreadable, starting empty: {exc}')
     return _empty_state(day)
 
 
 def _dump_state(path, data):
-    folder = os.path.dirname(path)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        json.dump(data, fh, indent=2, sort_keys=True)
-        fh.write('\n')
-    os.replace(tmp, path)
+    """Write the state. A failure propagates, as a failed file write did."""
+    import app_state
+    app_state.set_json(STATE_KEY, data)
 
 
-def _with_lock(path):
-    """Exclusive file lock. Linux production; tests on the same box."""
-    import fcntl
-    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
-    lock_path = path + '.lock'
-    handle = open(lock_path, 'a+')
-    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-    return handle
+class PagerLockTimeout(RuntimeError):
+    """The pager lease stayed with another holder for the whole wait."""
+
+
+class _Lease:
+    """What `_with_lock` hands back. `.close()` gives the lease up, and is
+    safe to call twice or after the lease was taken over."""
+
+    def __init__(self, key, owner):
+        self.key = key
+        self.owner = owner
+        self._held = True
+
+    def close(self):
+        if not self._held:
+            return
+        self._held = False
+        try:
+            import app_state
+            app_state.release_lease(self.key, self.owner)
+        except Exception as exc:  # noqa: BLE001 - it expires on its own
+            print(f'[letter-outage] could not release the pager lease '
+                  f'(it expires in {LOCK_TTL_SECONDS}s): {exc}')
+
+
+def _with_lock(path=None):
+    """Take the pager lease, waiting up to LOCK_WAIT_SECONDS for another
+    holder. Returns an object whose `.close()` releases it. Raises
+    PagerLockTimeout if it never frees up, and lets a database error
+    propagate: every caller already fails open, and the alternative is
+    running the read-modify-write unguarded."""
+    import app_state
+    owner = uuid.uuid4().hex
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        if app_state.acquire_lease(LOCK_KEY, owner, LOCK_TTL_SECONDS):
+            return _Lease(LOCK_KEY, owner)
+        if time.monotonic() >= deadline:
+            raise PagerLockTimeout(
+                f'pager lease held by another caller for over '
+                f'{LOCK_WAIT_SECONDS}s')
+        time.sleep(LOCK_POLL_SECONDS)
 
 
 def _blank_row():

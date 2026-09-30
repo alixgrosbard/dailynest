@@ -70,7 +70,6 @@ the Render dashboard without a deploy.
 """
 
 import hashlib
-import json
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -449,24 +448,32 @@ def build_email(result, last_fingerprint=None):
 # ---------------------------------------------------------- scheduling ----
 
 def state_path():
+    """Where the state used to live on the persistent disk. Read once, only
+    to carry an old file into the database; nothing writes it any more."""
     return os.path.join(os.path.dirname(bs.state_path()), STATE_FILENAME)
 
 
+STATE_KEY = 'state:board_tidy'
+
+
 def read_state(path=None):
+    """The nightly state, or {} when there is none or it cannot be read.
+    A file written before the state moved into the database is carried
+    across the first time this runs (`path` names that file)."""
     try:
-        with open(path or state_path()) as fh:
-            return json.load(fh) or {}
+        import app_state
+        app_state.migrate_legacy_json_file(STATE_KEY, path or state_path())
+        got = app_state.get_json(STATE_KEY, {})
+        return got if isinstance(got, dict) else {}
     except Exception:  # noqa: BLE001
         return {}
 
 
-def write_state(state, path=None):
-    path = path or state_path()
-    tmp = path + '.tmp'
+def write_state(state):
+    """Save the nightly state. Failure is logged, never raised."""
     try:
-        with open(tmp, 'w') as fh:
-            json.dump(state, fh)
-        os.replace(tmp, path)
+        import app_state
+        app_state.set_json(STATE_KEY, state)
     except Exception as e:  # noqa: BLE001
         print(f'[board-tidy] could not save state (non-fatal): {e}')
 

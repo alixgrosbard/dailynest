@@ -1072,3 +1072,72 @@ def test_app_state_prune_keeps_a_row_that_was_just_rewritten(db):
     db.set_app_state('day_claim:z', 'b')          # bumps updated_at
     assert db.prune_app_state('day_claim:', 14) == 0
     assert db.get_app_state('day_claim:z') == 'b'
+
+
+# ---------------------------------------------------------------------------
+# app_state leases: one statement, one holder, on both backends
+# ---------------------------------------------------------------------------
+
+def test_app_state_lease_is_taken_refused_and_retaken_by_its_owner(db):
+    assert db.acquire_app_state_lease('lock:x', 'alice', 60) is True
+    assert db.acquire_app_state_lease('lock:x', 'bob', 60) is False
+    assert db.get_app_state('lock:x') == 'alice'
+    assert db.acquire_app_state_lease('lock:x', 'alice', 60) is True
+
+
+def test_app_state_lease_refresh_moves_updated_at_forward(db):
+    db.acquire_app_state_lease('lock:x', 'alice', 60)
+    _age_app_state(db, 'lock:x', 1)
+    aged = _fetch_val(db, "SELECT updated_at FROM app_state WHERE key = ?",
+                      ('lock:x',))
+    assert db.acquire_app_state_lease('lock:x', 'alice', 60) is True
+    fresh = _fetch_val(db, "SELECT updated_at FROM app_state WHERE key = ?",
+                       ('lock:x',))
+    assert str(fresh) > str(aged)
+
+
+def test_app_state_lease_expires_only_after_its_ttl(db):
+    db.acquire_app_state_lease('lock:x', 'alice', 60)
+    _age_app_state(db, 'lock:x', 1 / 24 / 60 * 2)      # two minutes old
+    assert db.acquire_app_state_lease('lock:x', 'bob', 600) is False
+    assert db.get_app_state('lock:x') == 'alice'
+    assert db.acquire_app_state_lease('lock:x', 'bob', 60) is True
+    assert db.get_app_state('lock:x') == 'bob'
+    assert db.acquire_app_state_lease('lock:x', 'alice', 60) is False
+
+
+def test_app_state_lease_release_is_only_for_the_holder(db):
+    db.acquire_app_state_lease('lock:x', 'alice', 60)
+    db.release_app_state_lease('lock:x', 'bob')
+    assert db.get_app_state('lock:x') == 'alice'
+    db.release_app_state_lease('lock:x', 'alice')
+    assert db.get_app_state('lock:x') is None
+    db.release_app_state_lease('lock:x', 'alice')      # nothing there: fine
+    assert db.acquire_app_state_lease('lock:x', 'bob', 60) is True
+
+
+def test_app_state_lease_refuses_a_non_positive_ttl(db):
+    for bad in (0, -1):
+        with pytest.raises(ValueError):
+            db.acquire_app_state_lease('lock:x', 'alice', bad)
+    assert db.get_app_state('lock:x') is None
+
+
+def test_app_state_lease_has_one_holder_when_many_ask_at_once(db):
+    import threading
+    results = []
+    barrier = threading.Barrier(6)
+
+    def go(n):
+        barrier.wait()
+        results.append((n, db.acquire_app_state_lease(
+            'lock:race', 'owner-%d' % n, 60)))
+
+    threads = [threading.Thread(target=go, args=(n,)) for n in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    winners = [n for n, ok in results if ok]
+    assert len(winners) == 1
+    assert db.get_app_state('lock:race') == 'owner-%d' % winners[0]

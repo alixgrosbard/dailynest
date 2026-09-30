@@ -13985,6 +13985,38 @@ class PostgresDatabase:
             )
             return cursor.rowcount or 0
 
+    def acquire_app_state_lease(self, key: str, owner: str,
+                                ttl_seconds: float) -> bool:
+        """Take the lease row `key` for `owner`. True only if this call now
+        holds it. One statement: taken when the row is absent, when `owner`
+        already holds it (refreshing updated_at), or when updated_at is
+        older than `ttl_seconds` (a dead holder). Same contract as the
+        SQLite twin."""
+        ttl = float(ttl_seconds)
+        if not ttl > 0:
+            raise ValueError('acquire_app_state_lease needs ttl_seconds > 0')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO app_state (key, value, updated_at) "
+                "VALUES (%s, %s, now()) "
+                "ON CONFLICT (key) DO UPDATE SET "
+                "value = EXCLUDED.value, updated_at = EXCLUDED.updated_at "
+                "WHERE app_state.value = EXCLUDED.value "
+                "OR app_state.updated_at < now() - make_interval(secs => %s)",
+                (key, owner, ttl),
+            )
+            return cursor.rowcount == 1
+
+    def release_app_state_lease(self, key: str, owner: str) -> None:
+        """Give the lease back, only if `owner` still holds it."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM app_state WHERE key = %s AND value = %s",
+                (key, owner),
+            )
+
     def get_trial_force_remaining(self) -> int:
         with self._connection() as conn:
             cursor = conn.cursor()

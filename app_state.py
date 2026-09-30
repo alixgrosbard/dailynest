@@ -57,6 +57,23 @@ def prune(prefix: str, older_than_days: float) -> int:
     return int(_db().prune_app_state(prefix, older_than_days) or 0)
 
 
+def acquire_lease(key: str, owner: str, ttl_seconds: float) -> bool:
+    """Take a lock kept in the database. True only if this call holds it.
+
+    The row is taken when absent, when `owner` already holds it (asking
+    again refreshes it), or when the holder stopped renewing for longer
+    than `ttl_seconds` (it died). Replaces an `fcntl` file lock, which only
+    works for processes sharing one disk. One statement in the database, so
+    two callers asking at once cannot both get True.
+    """
+    return bool(_db().acquire_app_state_lease(key, owner, ttl_seconds))
+
+
+def release_lease(key: str, owner: str) -> None:
+    """Give a lease back. A no-op unless `owner` still holds it."""
+    _db().release_app_state_lease(key, owner)
+
+
 def get_json(key: str, default: Any = None) -> Any:
     """The stored value parsed as JSON, or `default` when nothing is stored
     or what is stored is not JSON. A database that cannot be reached still
