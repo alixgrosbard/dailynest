@@ -173,6 +173,10 @@ treating it as settled — this session sampled one site, not 226.
 not `web`): runs the scheduler leader-election loop from Part 2, and once it
 holds the lease, everything from Part 1's inventory. Talks to Postgres only
 — no SQLite, no persistent disk (the whole point).
+That means every file in `DISK_FILES_INVENTORY.md` must have moved off the
+disk first: the worker cannot read files on the web service's disk (parked
+letter rows, run-now tokens, the pager state), and neither can a second web
+instance.
 
 **Web service changes:** `_start_scheduler()` call at boot is removed
 entirely (not gated by a flag — the web service should not even attempt
