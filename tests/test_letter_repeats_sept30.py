@@ -46,7 +46,9 @@ class TestSameFactTwoWordings:
     def test_school_name_on_one_side_only(self):
         # Marisa Rose
         assert _same(_ev("St. Paul's: Columbus Day (No School)", '2026-10-12', kid='Stevie Rose'),
-                     _ev('Columbus Day (school closed)', '2026-10-12', kid='Stevie Rose'),
+                     _ev('Columbus Day (school closed)', '2026-10-12', kid='Stevie Rose',
+                         desc='Published school calendar', location="St Paul's Day School",
+                         school_calendar_key='spds'),
                      'event', ['Stevie Rose'], ["St. Paul's Day School"])
 
     def test_studio_initials_closed(self):
@@ -128,6 +130,42 @@ class TestStillTwoRows:
         rows = [_ev('Soccer: practice', '2026-10-01', '4:00 PM'), _ev('Practice', '2026-10-01'),
                 _ev('Hockey: practice', '2026-10-01', '6:00 PM')]
         assert len(rh.fold_duplicates(rows, 'event', ['Jack'])[0]) == 3
+
+    def test_minutes_apart_still_fold_in_a_group(self):
+        # The 2026-09-20 near-clock fold (Jen Himmel) must survive the group guard.
+        rows = [_ev('Riverdale: All School Shabbat and Friday Classroom Drop-Off', '2026-09-25', '8:15 AM'),
+                _ev('Riverdale: All School Shabbat', '2026-09-25', '8:25 AM')]
+        assert rh.are_duplicates(rows[0], rows[1], 'event')
+        assert len(rh.fold_duplicates(rows, 'event')[0]) == 1
+
+    def test_the_same_kid_is_not_enough_for_one_word(self):
+        # Second review: one kid has many practices, lessons and tests.
+        for a, b in [(_ev('Soccer: practice', '2026-10-01', '4:00 PM', 'Jack'),
+                      _ev('Practice', '2026-10-01', kid='Jack')),
+                     (_ev('Piano: lesson', '2026-10-01', kid='Jack'),
+                      _ev('Lesson', '2026-10-01', '5:00 PM', 'Jack')),
+                     (_ev('Math: test', '2026-10-01', kid='Jack'), _ev('Test', '2026-10-01', kid='Jack'))]:
+            assert not rh.are_duplicates(a, b, 'event', ['Jack']), (a, b)
+        for rows in ([_ev('Soccer: practice', '2026-10-01', '4:00 PM', 'Jack'),
+                      _ev('Practice', '2026-10-01', kid='Jack'),
+                      _ev('Hockey: practice', '2026-10-01', '6:00 PM', 'Jack')],
+                     [_ev('Math: test', '2026-10-01', kid='Jack'), _ev('Test', '2026-10-01', kid='Jack'),
+                      _ev('Spelling: test', '2026-10-01', kid='Jack')]):
+            assert len(rh.fold_duplicates(rows, 'event', ['Jack'])[0]) == 3
+
+    def test_a_school_calendar_row_only_vouches_for_its_own_school(self):
+        cal = _ev('Picture Day', '2026-10-01', desc='Published school calendar',
+                  location='Riverside Elementary', school_calendar_key='riverside')
+        for other in (_ev('Dance Academy: Picture day', '2026-10-01', kid='Lucie'),
+                      _ev('Soccer: Picture day', '2026-10-01')):
+            assert not rh.are_duplicates(other, dict(cal), 'event', ['Lucie']), other['title']
+        assert rh.are_duplicates(_ev('Riverside: Picture day', '2026-10-01'), dict(cal),
+                                 'event', ['Lucie'], ['Riverside Elementary'])
+
+    def test_numbered_schools_are_not_initials(self):
+        for a, b in [('PS 321: Picture day', 'Packer School: Picture day'),
+                     ('MS 51: closed', 'Montessori School: closed')]:
+            assert not rh.are_duplicates(_ev(a, '2026-10-01'), _ev(b, '2026-10-01'), 'event'), a
 
     def test_different_kids_before_the_colon(self):
         assert not rh.are_duplicates(
@@ -247,6 +285,14 @@ class TestADayOfAPublishedBreak:
         kept, _ = rh.drop_days_inside_published_span([temple, day], ['Jack'])
         assert len(kept) == 2
 
+    def test_two_different_districts_stay(self):
+        span = _ev('Fall Break', '2026-10-05', kid='Jack', end='2026-10-06',
+                   location='Minneapolis Public Schools', school_calendar_key='mps')
+        day = _ev('Fall Break', '2026-10-05', kid='Jack',
+                  location='Southwest High (Bloomington Public Schools)')
+        kept, _ = rh.drop_days_inside_published_span([span, day], ['Jack'])
+        assert len(kept) == 2
+
     def test_place_names_match_on_whole_words(self):
         span = _ev('Fall Break - no school', '2026-10-05', end='2026-10-06',
                    location='PS 123', school_calendar_key='ps123')
@@ -300,6 +346,22 @@ class TestATimeTheLetterItselfSaysChanged:
                     _ev('Soccer game', '2026-10-03', other_time)]
             kept, _ = rh.drop_superseded_times(rows, ['Lucie'])
             assert len(kept) == 2, detail
+
+    def test_a_row_stating_its_own_length_keeps_both(self):
+        # Third review: "from 9:00 to 10:00" is a duration, not a change.
+        for t1, detail, t2 in [('9:00 AM', 'Class runs from 9:00 to 10:00; second group follows.', '10:00 AM'),
+                               ('3:00 PM', 'Runs from 3:00 to 4:30.', '4:30 PM')]:
+            rows = [_ev('Swim lesson', '2026-10-01', t1, desc=detail),
+                    _ev('Swim lesson', '2026-10-01', t2)]
+            kept, _ = rh.drop_superseded_times(rows, [])
+            assert len(kept) == 2, detail
+
+    def test_a_change_about_the_other_kid_keeps_both(self):
+        rows = [_ev('Swim lesson', '2026-10-01', '9:00 AM',
+                    desc="Jack's 9:00 lesson stays; Lucie's moved to 10:00."),
+                _ev('Swim lesson', '2026-10-01', '10:00 AM')]
+        kept, _ = rh.drop_superseded_times(rows, ['Jack', 'Lucie'])
+        assert len(kept) == 2
 
     def test_the_detail_must_name_its_own_time_too(self):
         rows = [_ev('Tennis clinic', '2026-10-01', '4:00 PM',

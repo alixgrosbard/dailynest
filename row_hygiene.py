@@ -694,8 +694,10 @@ def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
     wa, wb = _prefix_words(pa), _prefix_words(pb)
     ia = ''.join(w[0] for w in wa)
     ib = ''.join(w[0] for w in wb)
-    return bool(wa and wb and ((len(ia) >= 2 and wb[0] == ia)
-                               or (len(ib) >= 2 and wa[0] == ib)))
+    # Three letters at least, and never a numbered school: "PS 321" is
+    # not "Packer School", "MS 51" is not "Montessori School".
+    return bool(wa and wb and ((len(ia) >= 3 and wb[0] == ia and len(wb) == 1)
+                               or (len(ib) >= 3 and wa[0] == ib and len(wa) == 1)))
 
 
 def org_prefixes_conflict(title_a: str, title_b: str,
@@ -957,7 +959,8 @@ def _span_schools_disagree(day_row, span, kid_names=()) -> bool:
 
     pa, pb = place(day_row), place(span)
     ka = kid_set(row_kid(day_row))
-    if ka and ka == kid_set(row_kid(span)) and _DISTRICT_RE.search(pb):
+    if (ka and ka == kid_set(row_kid(span)) and _DISTRICT_RE.search(pb)
+            and not _DISTRICT_RE.search(pa)):
         return False
     if not (pa and pb):
         return True
@@ -1041,6 +1044,19 @@ def drop_days_inside_published_span(events: List[dict],
 _CHANGE_CUE_RE = re.compile(
     r'(?i)\b(?:rather than|instead(?: of)?|moved to|changed to|now (?:at|starts?)|'
     r'new (?:start )?time|rescheduled)\b')
+def _replaced_clock(detail: str, clock: str) -> bool:
+    """The detail says ``clock`` (HH:MM) is the time that was replaced."""
+    try:
+        h, m = int(clock[:2]), clock[3:5]
+    except (TypeError, ValueError):
+        return False
+    h12 = h % 12 or 12
+    when = (r'%d(?::00)?' % h12) if m == '00' else (r'%d:%s' % (h12, m))
+    return bool(re.search(
+        r'(?i)\b(?:rather than|instead of|moved from|changed from)\s+(?:the\s+)?'
+        + when + r'(?![0-9])', detail or ''))
+
+
 _CLOCK_IN_TEXT_RE = re.compile(r'\b(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\b\.?)?', re.I)
 
 
@@ -1091,8 +1107,10 @@ def drop_superseded_times(events: List[dict], kid_names: Iterable[str] = (),
             if not co or co == cs or row_date(other, 'event') != day:
                 continue
             named = _clocks_named(detail, '')
-            if co not in named or cs not in named or not _CHANGE_CUE_RE.search(detail):
-                # It has to name both times and say one replaced the other.
+            if co not in named or not _replaced_clock(detail, cs):
+                # It has to name the other time and say this row's own time
+                # was replaced ("rather than 10:30", "moved from 9:00"), so
+                # "Lucie's moved to 10:00" never drops Jack's 9:00 row.
                 continue
             other_detail = str(other.get('description') or '')
             if cs in _clocks_named(other_detail, '') and _CHANGE_CUE_RE.search(other_detail):
@@ -1313,20 +1331,37 @@ def without_kid_prefix(title: str, kid_names: Iterable[str] = ()) -> str:
     return (title or '')[:m.end(1)] + ' ' + (title or '')[m.end(1):].lstrip(' :')
 
 
+def _calendar_vouches(cal, other, org_names) -> bool:
+    """A published calendar row ties a one-word pair together only for its
+    own school: the other row names no organisation, or names this school.
+    "Soccer: Picture day" is not the school calendar's "Picture Day"."""
+    if not is_published_calendar_row(cal) or is_published_calendar_row(other):
+        return False
+    prefix = org_prefix(row_title(other, 'event'))
+    if not prefix:
+        return True
+    where = ' '.join(_prefix_words(str(cal.get('location') or '')))
+    words = _prefix_words(prefix)
+    if where and words and re.search(
+            r'(?<![a-z0-9])' + re.escape(' '.join(words)) + r'(?![a-z0-9])', where):
+        return True
+    school, _ = _school_prefix(prefix, org_names)
+    cal_school, _ = _school_prefix(' '.join(_prefix_words(
+        str(cal.get('location') or ''))), org_names)
+    return bool(school and school == cal_school)
+
+
 def _one_word_evidence(ra, rb, kind, kid_names, org_names, ca, cb) -> bool:
     """When two rows share only one meaningful word, the word is not
-    enough. One of these has to tie them together as well: the same named
-    kid on both, one source email or sender, the same clock, a published
-    calendar row on one side, or both titles naming a provably same
-    organisation."""
-    named_a, named_b = kid_set(row_kid(ra)), kid_set(row_kid(rb))
-    if named_a and named_a == named_b:
-        return True
+    enough, and neither is the kid (one kid has many practices and tests
+    a day). One of these has to tie them together as well: one source
+    email or sender, the same clock on both, the school's own published
+    calendar row, or both titles naming a provably same organisation."""
     if _same_source(ra, rb):
         return True
     if ca and cb and ca == cb:
         return True
-    if is_published_calendar_row(ra) or is_published_calendar_row(rb):
+    if _calendar_vouches(ra, rb, org_names) or _calendar_vouches(rb, ra, org_names):
         return True
     return _same_org_proven(row_title(ra, kind), row_title(rb, kind), org_names)
 
@@ -1612,6 +1647,20 @@ def _specificity(row, kind: str, kid_names, org_names) -> Tuple[int, int]:
     return (len(significant_tokens(title, kid_names, org_names)), len(title))
 
 
+def _group_conflict(a, b, kind, org_names=()) -> bool:
+    """A row may join a fold group only if it disagrees with no member:
+    two organisations, two clocks, or two days. Otherwise a bare
+    "Practice" would chain "Soccer: practice" at 4 and "Hockey: practice"
+    at 6 into one row."""
+    if org_prefixes_conflict(row_title(a, kind), row_title(b, kind), org_names):
+        return True
+    ca, cb = row_clock(a), row_clock(b)
+    if ca and cb and ca != cb and not clocks_are_minutes_apart(ca, cb):
+        return True
+    da, db_ = row_date(a, kind), row_date(b, kind)
+    return bool(da and db_ and da != db_)
+
+
 def fold_duplicates(rows: List[dict], kind: str,
                     kid_names: Iterable[str] = (),
                     org_names: Iterable[str] = ()):
@@ -1640,8 +1689,10 @@ def fold_duplicates(rows: List[dict], kind: str,
         for i, k in enumerate(kept):
             if not isinstance(k, dict):
                 continue
+            group = [k] + members[i]
             if any(are_duplicates(m, row, kind, kid_names, org_names)
-                   for m in [k] + members[i]):
+                   for m in group) and not any(
+                       _group_conflict(m, row, kind, org_names) for m in group):
                 matched = i
                 break
         if matched is None:
