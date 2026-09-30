@@ -14,6 +14,12 @@ for a school with no lead at all, with a web search instead of a family's
 inbox, and refusing to trust that search past what the identity, state
 and campus checks below can prove.
 
+The search runs on ChatGPT (OpenAI's built-in web search) since
+2026-09-29, when the Anthropic account was switched off and the first
+practice run never searched. `SCHOOL_CALENDAR_SEARCH_VENDOR=anthropic`
+puts it back on Anthropic's web search. Only the finding step changed;
+every check on what gets saved is the same.
+
 Default OFF (`SCHOOL_CALENDAR_WEB_SEARCH`). A second switch
 (`SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE`) has to be on too before anything is
 stored -- with it off the whole run is a dry rehearsal: it searches,
@@ -89,7 +95,9 @@ MIN_FEED_STRUCTURE = school_calendar.MIN_TRUSTED_STRUCTURE
 _WEB_SEARCH_TOOL_TYPES = ('web_search_20260209', 'web_search_20250305')
 
 _UNDETERMINED_PROVIDER_MARKERS = (
-    ('missing_api_key', ('anthropic_api_key',)),
+    ('missing_api_key', ('anthropic_api_key', 'openai_api_key')),
+    ('account_disabled', ('organization has been disabled',
+                          'organization_on_hold', 'account_deactivated')),
     ('rate_limited', ('rate limit', '429')),
     ('no_credit', ('credit', 'billing', 'insufficient')),
     ('auth_error', ('authentication', 'invalid x-api-key', '401')),
@@ -98,6 +106,7 @@ _UNDETERMINED_PROVIDER_MARKERS = (
 
 _PLAIN_PROVIDER_ERROR = {
     'missing_api_key': 'the API key is missing',
+    'account_disabled': 'the AI account is switched off',
     'auth_error': 'the AI account could not be reached',
     'no_credit': 'the AI account has no credit',
     'rate_limited': 'the AI is being rate limited',
@@ -141,9 +150,28 @@ def max_seconds():
     return _env_int('SCHOOL_CALENDAR_SEARCH_MAX_SECONDS', 1200, 60, 3000)
 
 
+def search_vendor():
+    """Who runs the search: 'openai' (ChatGPT, the default since
+    2026-09-29, when the Anthropic account was switched off and Alix
+    said "Rebuild it for ChatGPT") or 'anthropic' (the original path,
+    kept as the one-switch rollback)."""
+    raw = (os.environ.get('SCHOOL_CALENDAR_SEARCH_VENDOR') or '').strip().lower()
+    return 'anthropic' if raw == 'anthropic' else 'openai'
+
+
 def search_model():
-    return (os.environ.get('SCHOOL_CALENDAR_SEARCH_MODEL') or '').strip() \
-        or 'claude-sonnet-4-6'
+    raw = (os.environ.get('SCHOOL_CALENDAR_SEARCH_MODEL') or '').strip()
+    if raw:
+        return raw
+    if search_vendor() == 'anthropic':
+        return 'claude-sonnet-4-6'
+    # The model the letter double-check already runs on, so the search
+    # rides an account and model we know answer.
+    try:
+        import llm_client
+        return llm_client.check_openai_model()
+    except Exception:
+        return 'gpt-5.6-sol'
 
 
 # ---------------------------------------------------------------------------
@@ -596,23 +624,134 @@ def _parse_json_object(text):
         return None
 
 
-def web_search(school, hints, client=None, model=None, as_of=None):
-    """One Anthropic call with the server web_search tool.
+_SEARCH_SYSTEM = ('You research K-12 schools using web search. You report '
+                  'only what you actually found, and you never invent a URL.')
+
+
+def web_search(school, hints, client=None, model=None, as_of=None,
+               vendor=None):
+    """One model call with that vendor's own web search tool.
 
     Returns (parsed_dict_or_None, seen_urls, error). `error` is set only
     when the PROVIDER failed (auth, credit, rate limit, timeout, a
-    missing key); a call that succeeds but returns no parseable JSON is
-    not a provider error -- it reads as `not_found` downstream."""
+    missing key, a switched-off account); a call that succeeds but
+    returns no parseable JSON is not a provider error -- it reads as
+    `not_found` downstream. `seen_urls` is only what the search itself
+    returned, so verify() can refuse a site the model made up."""
     hints = hints or {}
+    vendor = vendor or search_vendor()
     model = model or search_model()
+    prompt = _build_prompt(school, hints, as_of=as_of)
+    if vendor == 'anthropic':
+        return _anthropic_web_search(prompt, client, model)
+    return _openai_web_search(prompt, client, model)
+
+
+# ---------------------------------------------------------------------------
+# ChatGPT (OpenAI Responses API, built-in web_search tool)
+# ---------------------------------------------------------------------------
+
+def _openai_client_for_search(client=None):
+    if client is not None:
+        return client
+    import openai
+    key = (os.environ.get('OPENAI_API_KEY') or '').strip()
+    if not key:
+        raise RuntimeError('OPENAI_API_KEY is missing')
+    # Retries are ours (max_retries=0), same reason as the Anthropic path.
+    return openai.OpenAI(api_key=key, timeout=180.0, max_retries=0)
+
+
+def _openai_rejects_include(exc):
+    """A 400 about the `include` field alone: retry without the sources."""
+    status = getattr(exc, 'status_code', None)
+    msg = str(exc).lower()
+    return (status == 400 or '400' in msg) and 'include' in msg
+
+
+def _openai_seen_urls(resp):
+    """Every URL the search returned or opened, plus every page the
+    answer cites. Never the model's own prose."""
+    urls = []
+    for item in getattr(resp, 'output', None) or []:
+        kind = getattr(item, 'type', None)
+        if kind == 'web_search_call':
+            action = getattr(item, 'action', None)
+            for src in getattr(action, 'sources', None) or []:
+                url = getattr(src, 'url', None)
+                if url:
+                    urls.append(url)
+            url = getattr(action, 'url', None)
+            if url:
+                urls.append(url)
+        elif kind == 'message':
+            for part in getattr(item, 'content', None) or []:
+                for ann in getattr(part, 'annotations', None) or []:
+                    if getattr(ann, 'type', None) == 'url_citation':
+                        url = getattr(ann, 'url', None)
+                        if url:
+                            urls.append(url)
+    return urls
+
+
+def _openai_final_text(resp):
+    text = getattr(resp, 'output_text', None)
+    if isinstance(text, str) and text.strip():
+        return text
+    parts = []
+    for item in getattr(resp, 'output', None) or []:
+        if getattr(item, 'type', None) != 'message':
+            continue
+        for part in getattr(item, 'content', None) or []:
+            if getattr(part, 'type', None) == 'output_text':
+                parts.append(getattr(part, 'text', '') or '')
+    return ''.join(parts)
+
+
+def _openai_web_search(prompt, client, model):
+    import claude_usage
+    try:
+        openai_client = _openai_client_for_search(client)
+    except Exception as e:
+        return None, [], _classify_provider_error(e)
+    kwargs = dict(
+        model=model, instructions=_SEARCH_SYSTEM, input=prompt,
+        tools=[{'type': 'web_search'}],
+        include=['web_search_call.action.sources'],
+        # A reasoning model spends its thinking out of this same budget.
+        max_output_tokens=16000,
+    )
+    resp = None
+    for _ in range(2):
+        started = time.monotonic()
+        try:
+            resp = openai_client.responses.create(**kwargs)
+        except Exception as e:
+            claude_usage.log_failure(e, 'school_calendar_search', model=model,
+                                     provider='openai', started=started)
+            if 'include' in kwargs and _openai_rejects_include(e):
+                kwargs.pop('include')
+                continue
+            return None, [], _classify_provider_error(e)
+        claude_usage.log(resp, 'school_calendar_search', model=model,
+                         provider='openai', started=started)
+        break
+    if resp is None:
+        return None, [], 'error: no response'
+    return _parse_json_object(_openai_final_text(resp)), _openai_seen_urls(resp), None
+
+
+# ---------------------------------------------------------------------------
+# Anthropic (the original path; SCHOOL_CALENDAR_SEARCH_VENDOR=anthropic)
+# ---------------------------------------------------------------------------
+
+def _anthropic_web_search(prompt, client, model):
     try:
         anthropic_client = _client_for_search(client)
     except Exception as e:
         return None, [], _classify_provider_error(e)
 
-    system = ('You research K-12 schools using web search. You report '
-              'only what you actually found, and you never invent a URL.')
-    prompt = _build_prompt(school, hints, as_of=as_of)
+    system = _SEARCH_SYSTEM
     messages = [{'role': 'user', 'content': prompt}]
 
     resp = None
