@@ -13921,6 +13921,50 @@ class PostgresDatabase:
                 (n, applied_value, current),
             )
 
+    # ------------------------------------------------------------------
+    # app_state: small key/value memory (run-now tokens, once-a-day claims)
+    # ------------------------------------------------------------------
+
+    def get_app_state(self, key: str) -> Optional[str]:
+        """The stored value for `key`, or None when there is none."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT value FROM app_state WHERE key = %s", (key,))
+            row = cursor.fetchone()
+            return row[0] if row else None
+
+    def set_app_state(self, key: str, value: str) -> None:
+        """Upsert `key` and bump updated_at."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO app_state (key, value, updated_at) "
+                "VALUES (%s, %s, now()) "
+                "ON CONFLICT (key) DO UPDATE SET "
+                "value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
+                (key, value),
+            )
+
+    def claim_app_state(self, key: str, value: str) -> bool:
+        """Atomically store `value`; True only if it was absent or different."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO app_state (key, value, updated_at) "
+                "VALUES (%s, %s, now()) "
+                "ON CONFLICT (key) DO UPDATE SET "
+                "value = EXCLUDED.value, updated_at = EXCLUDED.updated_at "
+                "WHERE app_state.value IS DISTINCT FROM EXCLUDED.value",
+                (key, value),
+            )
+            return cursor.rowcount == 1
+
+    def delete_app_state(self, key: str) -> None:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM app_state WHERE key = %s", (key,))
+
     def get_trial_force_remaining(self) -> int:
         with self._connection() as conn:
             cursor = conn.cursor()
