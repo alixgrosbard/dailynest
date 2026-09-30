@@ -141,9 +141,8 @@ def test_an_overlay_entry_beats_the_built_in_list(tmpdir):
 
 def test_a_corrupt_overlay_file_is_survivable(tmpdir):
     _scratch_overlay(tmpdir)
-    os.makedirs(os.path.dirname(sl._overlay_path()), exist_ok=True)
-    with open(sl._overlay_path(), 'w') as fh:
-        fh.write('{ not json at all')
+    import app_state
+    app_state.set(sl.OVERLAY_KEY, '{ not json at all')
     sl._OVERLAY_MEMO['loaded'] = False
     assert sl.zip_for_school('Ethical Culture Fieldston School') == '10023'
 
@@ -181,3 +180,92 @@ def test_the_letter_places_a_family_by_their_school(tmpdir, monkeypatch):
 
     assert sender._one_brain_weather_sentence().startswith('Today: ')
     assert asked['zip'] == '10023'
+
+
+# ---- the overlay lives in the database, not on the disk -------------------
+
+def test_the_overlay_is_one_app_state_row_and_no_file(tmpdir):
+    import app_state
+    _scratch_overlay(tmpdir)
+    assert sl.remember_school_zip('Keewaydin Elementary', '55410')
+    stored = app_state.get_json(sl.OVERLAY_KEY)
+    assert stored['keewaydin elementary']['zip'] == '55410'
+    assert not os.path.exists(sl._legacy_overlay_path())
+
+
+def test_a_legacy_overlay_file_is_carried_across_once_then_ignored(tmpdir):
+    import json
+    import app_state
+    _scratch_overlay(tmpdir)
+    with open(sl._legacy_overlay_path(), 'w') as fh:
+        json.dump({'keewaydin elementary': '55410'}, fh)
+    assert sl.zip_for_school('Keewaydin Elementary') == '55410'
+    assert app_state.get_json(sl.OVERLAY_KEY) == {
+        'keewaydin elementary': '55410'}
+    # The file changes, the memo is dropped: the database row still wins.
+    with open(sl._legacy_overlay_path(), 'w') as fh:
+        json.dump({'keewaydin elementary': '99999'}, fh)
+    sl._OVERLAY_MEMO['loaded'] = False
+    assert sl.zip_for_school('Keewaydin Elementary') == '55410'
+
+
+def test_an_unreadable_database_is_an_empty_overlay_and_is_not_remembered(
+        tmpdir, monkeypatch):
+    import app_state
+    _scratch_overlay(tmpdir)
+    sl.remember_school_zip('Keewaydin Elementary', '55410')
+    sl._OVERLAY_MEMO['loaded'] = False
+    real = app_state.get_json
+
+    def boom(*a, **k):
+        raise RuntimeError('database is locked')
+    monkeypatch.setattr(app_state, 'get_json', boom)
+    assert sl.zip_for_school('Keewaydin Elementary') is None
+    monkeypatch.setattr(app_state, 'get_json', real)
+    assert sl.zip_for_school('Keewaydin Elementary') == '55410'
+
+
+def test_a_failed_overlay_write_returns_false(tmpdir, monkeypatch):
+    import app_state
+    _scratch_overlay(tmpdir)
+
+    def boom(*a, **k):
+        raise RuntimeError('database is locked')
+    monkeypatch.setattr(app_state, 'set_json', boom)
+    assert sl.remember_school_zip('Keewaydin Elementary', '55410') is None
+    assert sl.remember_school_location('Keewaydin Elementary', '55410') is False
+
+
+def test_an_unreadable_overlay_is_never_overwritten_by_one_new_school(
+        tmpdir, monkeypatch):
+    """A writer that cannot read the overlay must save nothing: saving just
+    the new school would wipe every other school placed by hand."""
+    import app_state
+    _scratch_overlay(tmpdir)
+    sl.remember_school_zip('Keewaydin Elementary', '55410')
+    real = app_state.get_json
+
+    def boom(*a, **k):
+        raise RuntimeError('database is locked')
+    monkeypatch.setattr(app_state, 'get_json', boom)
+    assert sl.remember_school_zip('Riverside School', '10024') is None
+    assert sl.remember_school_location('Breck School', '55422') is False
+    monkeypatch.setattr(app_state, 'get_json', real)
+    sl._OVERLAY_MEMO['loaded'] = False
+    assert sl.zip_for_school('Keewaydin Elementary') == '55410'
+
+
+def test_a_writer_reads_fresh_not_a_stale_memo(tmpdir):
+    """Another box may have placed a school since this process memoized the
+    overlay; a write here must keep it."""
+    import app_state
+    _scratch_overlay(tmpdir)
+    sl.remember_school_zip('Keewaydin Elementary', '55410')
+    sl.zip_for_school('Keewaydin Elementary')  # memo loaded
+    stored = app_state.get_json(sl.OVERLAY_KEY)
+    stored['breck school'] = {'zip': '55422', 'city': '', 'state': '',
+                              'source': 'admin', 'school': 'Breck School'}
+    app_state.set_json(sl.OVERLAY_KEY, stored)  # the "other box"
+    sl.remember_school_zip('Riverside School', '10024')
+    after = app_state.get_json(sl.OVERLAY_KEY)
+    assert {'keewaydin elementary', 'breck school'} <= set(after)

@@ -152,6 +152,48 @@ def test_an_unresolvable_zip_is_not_written_to_disk(tmpdir):
     assert '99999' not in wl._load_disk_cache()
 
 
+def test_the_point_cache_is_one_app_state_row_and_no_file(tmpdir):
+    import app_state
+    _fresh_caches(tmpdir)
+    assert wl.point_for_zip(ZIP, http_get=_fake_http(_mild_day()))
+    assert ZIP in app_state.get_json(wl.ZIP_POINTS_KEY)
+    assert not os.path.exists(wl._legacy_disk_cache_path())
+
+
+def test_a_legacy_point_cache_file_is_carried_across_once_then_ignored(tmpdir):
+    import json
+    import app_state
+    _fresh_caches(tmpdir)
+    point = {'lat': 40.0, 'lon': -73.0, 'hourly_url': 'https://old/h'}
+    with open(wl._legacy_disk_cache_path(), 'w') as fh:
+        json.dump({ZIP: point}, fh)
+
+    def _no_network(url):
+        raise AssertionError('a carried-across point must not be re-fetched')
+    assert wl.point_for_zip(ZIP, http_get=_no_network)['hourly_url'] == 'https://old/h'
+    assert app_state.get_json(wl.ZIP_POINTS_KEY) == {ZIP: point}
+    with open(wl._legacy_disk_cache_path(), 'w') as fh:
+        json.dump({ZIP: dict(point, hourly_url='https://changed/h')}, fh)
+    wl._ZIP_MEMO.clear()
+    assert wl.point_for_zip(ZIP, http_get=_no_network)['hourly_url'] == 'https://old/h'
+
+
+def test_the_point_cache_survives_a_database_error(tmpdir, monkeypatch, capsys):
+    import app_state
+    _fresh_caches(tmpdir)
+
+    def boom(*a, **k):
+        raise RuntimeError('database is locked')
+    monkeypatch.setattr(app_state, 'set_json', boom)
+    point = wl.point_for_zip(ZIP, http_get=_fake_http(_mild_day()))
+    assert point and point['hourly_url'] == 'https://api.weather.gov/h'
+    assert 'point cache not saved' in capsys.readouterr().out
+    monkeypatch.setattr(app_state, 'get_json', boom)
+    assert wl._load_disk_cache() == {}          # unreadable = empty cache
+    wl._ZIP_MEMO.clear()
+    assert wl.place_for_zip(ZIP, allow_network=False) is None   # no HTTP, no crash
+
+
 def test_forecast_is_fetched_once_an_hour_per_zip(tmpdir):
     _fresh_caches(tmpdir)
     calls = []

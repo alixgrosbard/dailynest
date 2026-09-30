@@ -27,7 +27,10 @@ report have moved too, and the table gained `prune` and JSON helpers.
 moved. The pager's file lock became a lease kept in the same table
 (`acquire_lease` / `release_lease`), so the rule that two failing letters
 cannot both start a paid agent or both email the founder holds across more
-than one box. Rows below say "moved" where that is true.
+than one box. **Fourth batch (2026-09-30):** the parked letter rows (one
+row per hold, `parked_rows:<hold>`, pruned after 30 days), the blog overlay,
+the hand-placed school ZIPs and the weather point cache moved too. That is
+every item of steps 2 and 3. Rows below say "moved" where that is true.
 
 ## What is on the disk today
 
@@ -35,9 +38,9 @@ than one box. Rows below say "moved" where that is true.
 
 | Feature | Module | File(s) | What breaks if it is lost or not shared |
 |---|---|---|---|
-| Fix a parked letter's rows | `parked_letter_edit.py` | `parked_rows/<hold>.json` | Fix rows / Hide row buttons stop working on letters parked before the move. On a split, the worker parks and the web serves the edit page: they must share it. |
-| Blog posts published without a deploy | `blog_live.py` | `blog_overlay.json` | Posts published by drag-to-live vanish from the site until the next deploy commits them. |
-| Weather: school placed by hand | `school_location.py` | school ZIP overlay JSON | Families placed by an admin lose their weather line. |
+| Fix a parked letter's rows | `parked_letter_edit.py` | **Moved to `app_state` (2026-09-30):** one row per hold (`parked_rows:<hold>`), and a refold's audit backup as `parked_rows_backup:<hold>:<time>`; both pruned after 30 days. An old `parked_rows/<hold>.json` is read once. A refold changes the stored rows only after the held letter's conditional update commits. | Fix rows / Hide row buttons stop working on letters parked before the move. On a split, the worker parks and the web serves the edit page: they must share it. |
+| Blog posts published without a deploy | `blog_live.py` | **Moved to `app_state` (2026-09-30):** `state:blog_overlay`. The old `blog_overlay.json` is read once. A save that cannot read the current list raises instead of overwriting it. | Posts published by drag-to-live vanish from the site until the next deploy commits them. |
+| Weather: school placed by hand | `school_location.py` | **Moved to `app_state` (2026-09-30):** `state:school_zip_overlay`. The old file is read once. A writer reads fresh (never the in-process memo) and saves nothing when it cannot read, so one new school can never wipe the others. | Families placed by an admin lose their weather line. |
 | Nightly school calendar web search | `school_calendar_search.py` | **Moved to `app_state` (2026-09-30):** the search memory, the last-run report, the day claim and the run-now token. The old files are read once to carry them across. The memory is one JSON value, about 0.5 KB per school searched. | Schools get re-searched every night instead of on cooldown; the nightly report loses its memory. Now they live in the database. |
 | Letter outage pager | `letter_outage_pager.py` | **Moved to `app_state` (2026-09-30):** the day's state is one JSON row, and the lock that guards its read-and-write is a database lease (expires on its own after 60 seconds if its holder dies). The old `letter_outage_pager.json` is read once to carry an existing day across; its `.lock` file is gone. | Daily cap on helper agents and per-household dedup reset: extra founder emails, extra paid agents. Now in the database. |
 | Board sweep | `board_sweep.py` | **Moved to `app_state` (2026-09-30):** the last-swept marker. The old `board_sweep_state.json` is read once. | Re-sweeps a deploy it already swept (harmless but noisy). |
@@ -59,7 +62,7 @@ than one box. Rows below say "moved" where that is true.
 
 | Feature | Module | File(s) |
 |---|---|---|
-| Weather forecast points per ZIP | `weather_line.py` | `weather_zip_points.json` (costs one lookup per ZIP to rebuild) |
+| Weather forecast points per ZIP | `weather_line.py` | **Moved to `app_state` (2026-09-30):** `cache:weather_zip_points`. The old file is read once. Still a cache: a database error reads as empty and a failed write is logged. |
 
 ### Already covered elsewhere
 
@@ -94,14 +97,15 @@ instance. They do not block the zero-downtime deploy on one instance.
    run-now tokens, day claims, the sweep marker, the waitlist sent list, the
    source link cleanup cursor and the school calendar search memory and
    report done; the pager state and its lock, and the board tidy state,
-   moved in a third batch; the school ZIP overlay is still to move).
+   moved in a third batch; the school ZIP overlay moved in a fourth).
    Markers, tokens, day
    claims, the pager state, the sweep marker, the waitlist sent list, the
    school ZIP overlay and the search memory are all "a key and a little JSON".
    One `app_state` table (key, text value, updated at) covers every one of
    them. Add it to both backends and the Alembic chain like any other table.
-3. **Parked rows and the blog overlay** get real homes: parked rows keyed by
-   hold id (a column or table next to `held_digests`), blog posts as rows.
+3. **Parked rows and the blog overlay. Done 2026-09-30**, both as
+   `app_state` rows (parked rows one per hold id, the blog overlay one list),
+   along with the weather point cache.
 4. **Reports** go to the R2 bucket the backup already uses, or to a table.
    Losing them on a deploy is acceptable only if Alix agrees.
 5. **The letter ledger journal** (its own SQLite file) needs a decision:

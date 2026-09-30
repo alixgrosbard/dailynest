@@ -55,9 +55,6 @@ ALLOWLIST = {
     'backup_service.py':
         'snapshots the SQLite file to R2 (inventory: off-site backup)',
     # -- real state on the disk (inventory: "Real state") --------------------
-    'parked_letter_edit.py': 'parked_rows/<hold>.json (inventory: fix a parked letter\'s rows)',
-    'blog_live.py': 'blog_overlay.json (inventory: blog posts published without a deploy)',
-    'school_location.py': 'school ZIP overlay JSON (inventory: weather, school placed by hand)',
     'school_calendar_search.py':
         'reads the old school_calendar_searches.json / '
         'school_calendar_search_last.json / run-now and day dot-files once to '
@@ -98,10 +95,25 @@ ALLOWLIST = {
     'drip_scheduler.py':
         'reads the old .drip_backlog_expire_now dot-file once to migrate it '
         'into app_state; delete after the deploy that moved it has run',
+    'parked_letter_edit.py':
+        'reads an old parked_rows/<hold>.json once to migrate it into '
+        'app_state; delete after the deploy that moved it has run '
+        '(inventory: fix a parked letter\'s rows)',
+    'blog_live.py':
+        'reads the old blog_overlay.json once to migrate it into app_state; '
+        'delete after the deploy that moved it has run (inventory: blog '
+        'posts published without a deploy)',
+    'school_location.py':
+        'reads the old school ZIP overlay JSON once to migrate it into '
+        'app_state; delete after the deploy that moved it has run '
+        '(inventory: weather, school placed by hand)',
+    'weather_line.py':
+        'reads the old weather_zip_points.json cache once to migrate it into '
+        'app_state; delete after the deploy that moved it has run '
+        '(inventory: weather forecast points)',
     # -- reports and caches (inventory: "Reports Alix reads", "Caches") ------
     'oneshot_digest.py': 'oneshot_shadows/ folder (inventory: Digest 2.0 shadow copies)',
     'digest_policy_gate.py': 'JSON + HTML reports (inventory: four-policy nightly gate)',
-    'weather_line.py': 'weather_zip_points.json cache (inventory: weather forecast points)',
 }
 
 

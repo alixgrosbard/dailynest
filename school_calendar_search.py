@@ -386,7 +386,7 @@ def search_targets(db, today, include_skipped=False):
 def _disk_dir():
     """The persistent disk next to DATABASE_PATH, or the system temp dir
     when there is none (tests, local runs) -- same idiom as
-    weather_line._disk_cache_path and coverage_sweep._marker_dir. Only
+    weather_line._legacy_disk_cache_path and coverage_sweep._marker_dir. Only
     the one-time carry-over reads of the old files use it now."""
     base = os.environ.get('DATABASE_PATH') or ''
     folder = os.path.dirname(base) if base else ''
