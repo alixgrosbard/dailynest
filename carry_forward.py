@@ -259,6 +259,9 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
                     counts[reason] = counts.get(reason, 0) + 1
                     continue
                 row = _letter_row(stored, kind)
+                # The stored row's own id, so a date the proof corrects
+                # can be written back onto it (date_proof.store_corrections).
+                row['_carried_id'] = str(item_id)
                 if not row.get(key):
                     continue
                 if _store_already_covers(

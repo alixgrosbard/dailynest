@@ -328,13 +328,14 @@ def _live_class(db, monkeypatch):
     advance_repair(db, key, "tested", {"tests": "source-time regression passed"})
     advance_repair(db, key, "merged", {"sha": "a" * 40})
     monkeypatch.setenv("RENDER_GIT_COMMIT", "a" * 40)
-    advance_repair(db, key, "live", {"sha": "a" * 40})
-    # Pin the go-live moment between the original bad letter (Sep 26) and the
-    # later proof letters (Sep 28). Stamped from the real clock, it made every
-    # "later" letter older than the fix once the calendar passed Sep 28.
-    with db._connection() as conn:
-        conn.execute("UPDATE business_repair_classes SET live_at=? WHERE class_key=?",
-                     ("2026-09-27T12:00:00+00:00", key))
+    # Pin the release time so the fixed Sep 28 proof dates stay "later".
+    import business_report_repairs as repairs
+    real_now = repairs._now
+    repairs._now = lambda: "2026-09-27T12:00:00+00:00"
+    try:
+        advance_repair(db, key, "live", {"sha": "a" * 40})
+    finally:
+        repairs._now = real_now
     return key
 
 
@@ -470,11 +471,12 @@ def test_business_report_shows_short_repair_scoreboard_and_partial_coverage(db):
                  "needs_attention": 1, "findings": [finding]},
         decisions={"status": "available", "items": []},
     )
+    assert "Not fully checked" in text_body
     assert "Your OK needed:" in text_body
     assert "1 possible parent correction" in text_body
-    assert "Mistake groups tracked:" in text_body
-    assert "fixed and proven" in text_body
-    assert "came back" in text_body
+    assert "Repair work:" in text_body
+    assert "Repeat problems:" in text_body
+    assert "Fixed and proven:" in text_body
     assert "Review finding:" not in text_body
     assert "parent1@example.com" not in html_body
 
