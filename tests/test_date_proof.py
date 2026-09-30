@@ -224,10 +224,148 @@ def test_corrected_date_is_written_to_the_stored_row():
             self.calls.append((user_id, kind, item_id, new_date))
             return True
     parsed, row = _one('action', 'Complete the Fathers & Special Friends Day Google Form',
-                       '2026-10-07', 'g2', _state_item_id='old-1')
+                       '2026-10-07', 'g2', _state_item_id='old-1',
+                       _state_id_accepted=True)
     prove_letter_dates(parsed, [FSF_FORM], act=True)
     row['_action_id'] = 'new-2'
     db = DB()
     store_corrections(db, 'u1', parsed)
     assert sorted(db.calls) == [('u1', 'action', 'new-2', '2026-09-30'),
                                 ('u1', 'action', 'old-1', '2026-09-30')]
+
+
+def test_an_unaccepted_writer_id_is_never_written_to():
+    class DB:
+        calls = []
+
+        def update_item_attribution_and_date(self, user_id, kind, item_id, new_date=None):
+            self.calls.append(item_id)
+            return True
+    parsed, row = _one('action', 'Complete the Fathers & Special Friends Day Google Form',
+                       '2026-10-07', 'g2', _state_item_id='SOMEONE-ELSE')
+    prove_letter_dates(parsed, [FSF_FORM], act=True)
+    db = DB()
+    store_corrections(db, 'u1', parsed)
+    assert 'SOMEONE-ELSE' not in db.calls
+
+
+def test_carried_row_writes_back_to_its_own_stored_id():
+    class DB:
+        calls = []
+
+        def update_item_attribution_and_date(self, user_id, kind, item_id, new_date=None):
+            self.calls.append((item_id, new_date))
+            return True
+    parsed, row = _one('action', 'Complete the Fathers & Special Friends Day Google Form',
+                       '2026-10-07', 'g2', _carried_id='stored-7')
+    prove_letter_dates(parsed, [FSF_FORM], act=True)
+    db = DB()
+    store_corrections(db, 'u1', parsed)
+    assert ('stored-7', '2026-09-30') in db.calls
+
+
+# ------------------------------------ the reviewer's cases: never move these
+
+REVIEW = 'Thu, 01 Oct 2026 09:00:00 -0400'
+
+
+def _check(kind, title, when, body, **row_extra):
+    em = _em('r', body, date=REVIEW)
+    parsed, row = _one(kind, title, when, 'r', **row_extra)
+    prove_letter_dates(parsed, [em], act=True)
+    return row
+
+
+def test_an_order_deadline_is_not_the_day_you_wear_it():
+    row = _check('action', 'Wear Noble Knights T-shirt', '2026-10-22',
+                 "Noble Knights' Day is Thursday, Oct 22 - order your Noble Knights T-shirt by Oct 5.")
+    assert row['deadline'] == '2026-10-22'
+
+
+def test_a_form_deadline_is_not_the_day_you_bring_a_friend():
+    row = _check('action', 'Bring a special friend to Special Friends Day', '2026-10-07',
+                 'Fathers & Special Friends Day is Wednesday, Oct 7; please complete the Google Form by Sep 30.')
+    assert row['deadline'] == '2026-10-07'
+
+
+def test_a_signup_deadline_is_not_the_party():
+    row = _check('action', 'Send a snack for the class party', '2026-10-30',
+                 'The class Halloween party is Oct 30 (sign up to send a party snack by Oct 20).')
+    assert row['deadline'] == '2026-10-30'
+
+
+def test_book_fair_open_until_is_not_moved():
+    row = _check('action', 'Shop the Book Fair', '2026-10-06',
+                 'Book Fair is open Oct 6 until Oct 9 in the library.')
+    assert row['deadline'] == '2026-10-06'
+
+
+def test_a_list_of_game_days_keeps_every_day():
+    row = _check('event', 'Soccer game', '2026-10-10',
+                 'Soccer games will be played Oct 3, 10, 17 and 24 at Memorial Field.')
+    assert row['date'] == '2026-10-10'
+
+
+def test_a_list_of_ordinal_game_days_keeps_every_day():
+    row = _check('event', 'Soccer game', '2026-10-17',
+                 'Soccer games will be played October 3rd, 10th, 17th and 24th at Memorial Field.')
+    assert row['date'] == '2026-10-17'
+
+
+def test_a_holiday_relative_day_is_not_moved():
+    row = _check('event', 'Soccer practice resumes', '2026-11-28',
+                 'Soccer practice ends Nov 21 and resumes the Saturday after Thanksgiving.')
+    assert row['date'] == '2026-11-28'
+
+
+def test_a_reply_header_is_not_a_date():
+    body = ("Looking forward to it!\n\nOn Mon, Sep 21, 2026 at 3:00 PM Coach Smith <coach@example.com> wrote:\n"
+            "> Coach Smith's clinic is on the calendar. See you there.")
+    row = _check('event', "Coach Smith's clinic", '2026-10-17', body)
+    assert row['date'] != '2026-09-21'
+
+
+def test_a_fetched_original_never_moves_an_event_on_absence():
+    date_proof._failed.clear()
+
+    def fetch(mailbox, gid):
+        return {'gmail_id': gid, 'date': REVIEW,
+                'body': 'Picture Day retakes will be Nov 5.'}
+    parsed, row = _one('event', 'Picture Day', '2026-10-08', 'gp')
+    prove_letter_dates(parsed, [], mailbox_user_id='u1', fetch_source=fetch, act=True)
+    assert row['date'] == '2026-10-08'
+
+
+def test_this_thursday_keeps_its_date():
+    row = _check('event', 'Picture Day', '2026-10-08',
+                 'Picture Day is this Thursday; retakes will be Nov 5.')
+    assert row['date'] == '2026-10-08'
+
+
+def test_a_weekly_schedule_keeps_its_date():
+    row = _check('event', 'Soccer practice', '2026-10-08',
+                 'Soccer practice is Tuesdays and Thursdays starting Sep 8.')
+    assert row['date'] == '2026-10-08'
+
+
+def test_through_friday_is_a_range():
+    row = _check('event', 'Spirit Week', '2026-10-07',
+                 'Spirit Week runs Monday, Oct 5 through Friday, Oct 9.')
+    assert row['date'] == '2026-10-07'
+
+
+def test_a_corrected_event_keeps_its_clock_and_length():
+    em = _em('g1b', "Noble Knights' Day is Thursday, Oct. 22.", date='Fri, 25 Sep 2026 15:00:00 -0400')
+    parsed = {'events': [
+        {'title': "Noble Knights' Day", 'date': '2026-10-03', 'time': '6:00 PM',
+         'end_date': '2026-10-04', 'gmail_id': 'g1b'}], 'action_items': []}
+    prove_letter_dates(parsed, [em], act=True)
+    row = parsed['events'][0]
+    assert row['date'] == '2026-10-22 18:00'
+    assert row['end_date'] == '2026-10-23'
+
+
+def test_never_moves_a_date_to_before_the_email_was_sent():
+    row = _check('event', 'Fall concert', '2026-10-20',
+                 'Fall concert rehearsal photos from Sep 15 are posted.')
+    assert row['date'] != '2026-09-15'
