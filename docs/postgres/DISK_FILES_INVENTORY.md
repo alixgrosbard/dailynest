@@ -23,7 +23,11 @@ the run-now tokens and once-a-day claims have moved onto it. **Second batch
 (2026-09-30):** the board sweep marker, the waitlist launch sent list, the
 source link cleanup cursor, and the school calendar search memory and last
 report have moved too, and the table gained `prune` and JSON helpers.
-Rows below say "moved" where that is true.
+**Third batch (2026-09-30):** the letter outage pager and the board tidy
+moved. The pager's file lock became a lease kept in the same table
+(`acquire_lease` / `release_lease`), so the rule that two failing letters
+cannot both start a paid agent or both email the founder holds across more
+than one box. Rows below say "moved" where that is true.
 
 ## What is on the disk today
 
@@ -35,9 +39,9 @@ Rows below say "moved" where that is true.
 | Blog posts published without a deploy | `blog_live.py` | `blog_overlay.json` | Posts published by drag-to-live vanish from the site until the next deploy commits them. |
 | Weather: school placed by hand | `school_location.py` | school ZIP overlay JSON | Families placed by an admin lose their weather line. |
 | Nightly school calendar web search | `school_calendar_search.py` | **Moved to `app_state` (2026-09-30):** the search memory, the last-run report, the day claim and the run-now token. The old files are read once to carry them across. The memory is one JSON value, about 0.5 KB per school searched. | Schools get re-searched every night instead of on cooldown; the nightly report loses its memory. Now they live in the database. |
-| Letter outage pager | `letter_outage_pager.py` | `letter_outage_pager.json` (+ lock) | Daily cap on helper agents and per-household dedup reset: extra founder emails, extra paid agents. |
+| Letter outage pager | `letter_outage_pager.py` | **Moved to `app_state` (2026-09-30):** the day's state is one JSON row, and the lock that guards its read-and-write is a database lease (expires on its own after 60 seconds if its holder dies). The old `letter_outage_pager.json` is read once to carry an existing day across; its `.lock` file is gone. | Daily cap on helper agents and per-household dedup reset: extra founder emails, extra paid agents. Now in the database. |
 | Board sweep | `board_sweep.py` | **Moved to `app_state` (2026-09-30):** the last-swept marker. The old `board_sweep_state.json` is read once. | Re-sweeps a deploy it already swept (harmless but noisy). |
-| Board tidy | `board_tidy.py` | `board_tidy_state.json` (found while moving the board sweep; it finds its folder through `board_sweep.state_path()`, which is why the guard does not see it). **Still on the disk.** | The nightly tidy forgets what it already emailed the founder, so the same "needs you" list is sent again. |
+| Board tidy | `board_tidy.py` | **Moved to `app_state` (2026-09-30):** the nightly state (`state:board_tidy`). The old `board_tidy_state.json` is read once. The guard still cannot see this module, because it finds the old file's folder through `board_sweep.state_path()`; the moved state is pinned by `tests/test_board_tidy.py` instead. | The nightly tidy forgets what it already emailed the founder, so the same "needs you" list is sent again. Now in the database. |
 | Waitlist launch email | `web_server.py` (two waitlist launch routes), `waitlist_launch_state.py` | **Moved to `app_state` (2026-09-30):** one row per address, claimed before the send and given back if the send fails. The old `waitlist_launch_sent.json` is read once. | Forgets who already got the launch email: **could email them twice.** Now in the database. |
 | Run-now tokens and once-a-day claims | `digest_recovery.py`, `coverage_sweep.py`, `dress_rehearsal.py`, `source_link_cleanup.py`, `drip_scheduler.py` (backlog expire), `school_calendar_search.py` | **Moved to `app_state` (2026-09-30).** Each module reads its old dot-file in the shadow folder once, to carry a value across, and never writes it again. The rehearsal claims are one row per send, and rows older than 14 days are pruned once a day. | A token Alix already spent fires again after a restart; a daily job runs twice. Now they live in the database. |
 | Source link cleanup | `source_link_cleanup.py` | **Moved to `app_state` (2026-09-30):** the cursor (`cursor:source_link_cleanup`) as well as its token and day claim. The old dot-files are read once. | A stopped run starts over from the top instead of resuming. Now in the database. |
@@ -85,12 +89,13 @@ instance. They do not block the zero-downtime deploy on one instance.
    path is on an allowlist naming this document. Same idea as
    `tests/test_flag_registry_is_honest.py`. Without it, this list is out of
    date within a week: the codebase added most of these files in September.
-2. **One small Postgres table for the tiny stuff. Table done and two
+2. **One small Postgres table for the tiny stuff. Table done and three
    batches moved 2026-09-30** (`app_state`, `app_state.py`, Alembic 0057;
    run-now tokens, day claims, the sweep marker, the waitlist sent list, the
    source link cleanup cursor and the school calendar search memory and
-   report done; the pager state, the board tidy state and the school ZIP
-   overlay are still to move). Markers, tokens, day
+   report done; the pager state and its lock, and the board tidy state,
+   moved in a third batch; the school ZIP overlay is still to move).
+   Markers, tokens, day
    claims, the pager state, the sweep marker, the waitlist sent list, the
    school ZIP overlay and the search memory are all "a key and a little JSON".
    One `app_state` table (key, text value, updated at) covers every one of

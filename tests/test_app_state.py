@@ -321,3 +321,85 @@ def test_a_failed_prune_never_stops_a_rehearsal(tmp_path, monkeypatch):
         raise RuntimeError('prune blew up')
     monkeypatch.setattr(app_state, 'prune', boom)
     assert dr.claim_rehearsal('mom@example.com', datetime(2026, 9, 30, 7, 0)) is True
+
+
+# ---------------------------------------------------------------------------
+# leases: a lock kept in the database instead of an fcntl file lock
+# ---------------------------------------------------------------------------
+
+def test_lease_is_taken_when_absent_and_refused_to_a_second_owner():
+    assert app_state.acquire_lease('lock:x', 'alice', 60) is True
+    assert app_state.acquire_lease('lock:x', 'bob', 60) is False
+    assert app_state.get('lock:x') == 'alice'          # bob changed nothing
+
+
+def _stamp(key):
+    with app_state._db()._connection() as conn:
+        return conn.execute(
+            "SELECT updated_at FROM app_state WHERE key = ?", (key,)).fetchone()[0]
+
+
+def test_the_same_owner_can_take_its_own_lease_again_and_refreshes_it():
+    assert app_state.acquire_lease('lock:x', 'alice', 60) is True
+    _age('lock:x', 30 / 86400)                         # 30 seconds old, ttl 60
+    aged = _stamp('lock:x')
+    assert app_state.acquire_lease('lock:x', 'alice', 60) is True
+    assert app_state.get('lock:x') == 'alice'
+    assert _stamp('lock:x') > aged                     # moved forward to now
+
+
+def test_an_expired_lease_is_taken_over_and_a_live_one_is_not():
+    assert app_state.acquire_lease('lock:x', 'alice', 60) is True
+    _age('lock:x', 1 / 24 / 60 * 2)                    # two minutes old
+    assert app_state.acquire_lease('lock:x', 'bob', 600) is False   # ttl not up
+    assert app_state.acquire_lease('lock:x', 'bob', 60) is True     # ttl up
+    assert app_state.get('lock:x') == 'bob'
+    assert app_state.acquire_lease('lock:x', 'alice', 60) is False  # bob is live
+
+
+def test_release_only_lets_go_of_your_own_lease():
+    app_state.acquire_lease('lock:x', 'alice', 60)
+    app_state.release_lease('lock:x', 'bob')           # not the holder
+    assert app_state.get('lock:x') == 'alice'
+    app_state.release_lease('lock:x', 'alice')
+    assert app_state.get('lock:x') is None
+    app_state.release_lease('lock:x', 'alice')         # nothing to release: fine
+    assert app_state.acquire_lease('lock:x', 'bob', 60) is True
+
+
+def test_a_taken_over_holder_cannot_release_the_new_holders_lease():
+    app_state.acquire_lease('lock:x', 'alice', 60)
+    _age('lock:x', 1)
+    assert app_state.acquire_lease('lock:x', 'bob', 60) is True
+    app_state.release_lease('lock:x', 'alice')         # alice woke up late
+    assert app_state.get('lock:x') == 'bob'
+
+
+def test_a_lease_needs_a_positive_ttl():
+    for bad in (0, -5):
+        with pytest.raises(ValueError):
+            app_state.acquire_lease('lock:x', 'alice', bad)
+    assert app_state.get('lock:x') is None
+
+
+def test_leases_on_different_keys_do_not_block_each_other():
+    assert app_state.acquire_lease('lock:a', 'alice', 60) is True
+    assert app_state.acquire_lease('lock:b', 'bob', 60) is True
+
+
+def test_lease_has_exactly_one_holder_when_many_ask_at_once():
+    wins = []
+    barrier = threading.Barrier(8)
+
+    def go(n):
+        barrier.wait()
+        wins.append((n, app_state.acquire_lease('lock:race', 'owner-%d' % n, 60)))
+
+    threads = [threading.Thread(target=go, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    winners = [n for n, ok in wins if ok]
+    assert len(winners) == 1
+    assert app_state.get('lock:race') == 'owner-%d' % winners[0]

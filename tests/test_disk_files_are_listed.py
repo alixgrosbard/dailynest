@@ -63,7 +63,6 @@ ALLOWLIST = {
         'school_calendar_search_last.json / run-now and day dot-files once to '
         'migrate them into app_state; delete after the deploy that moved '
         'them has run',
-    'letter_outage_pager.py': 'letter_outage_pager.json (inventory: letter outage pager)',
     'web_server.py':
         '/tmp/dailynest_scheduler.lock (inventory: scheduler lock)',
     'letter_ledger_engine.py': 'letter_ledger/ JSON per family (inventory: letter ledger)',
@@ -71,8 +70,13 @@ ALLOWLIST = {
     # -- moved to app_state; the old dot-file is read once to carry it in ----
     'board_sweep.py':
         'reads the old board_sweep_state.json once to migrate it into '
-        'app_state; state_path() also stays because board_tidy.py keeps its '
-        'own state file in the same folder (inventory: board sweep)',
+        'app_state; state_path() also stays because board_tidy.py reads its '
+        'own old state file from the same folder once, to migrate it '
+        '(inventory: board sweep, board tidy)',
+    'letter_outage_pager.py':
+        'reads the old letter_outage_pager.json once to migrate it into '
+        'app_state (its lock is now a database lease); delete after the '
+        'deploy that moved it has run (inventory: letter outage pager)',
     'source_link_cleanup.py':
         'reads the old .source_link_cleanup_cursor.json / run-now / day '
         'dot-files once to migrate them into app_state; delete after the '

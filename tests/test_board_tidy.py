@@ -5,6 +5,7 @@ morning the founder found the Merge column full of merged work still
 reading "Not merged".
 """
 
+import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -16,6 +17,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import board_tidy as bt  # noqa: E402
 
 NOW = datetime(2026, 9, 26, 8, 10, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _own_database(tmp_path, monkeypatch):
+    """The nightly state lives in the database now; give each test its own."""
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'tidy.db'))
 
 
 def ago(days):
@@ -341,12 +348,65 @@ def test_a_change_always_emails_in_plain_words():
 
 # ------------------------------------------------------------ scheduling ---
 
-def test_runs_once_a_day_and_honours_the_switch(monkeypatch, tmp_path):
-    monkeypatch.setattr(bt, 'state_path', lambda: str(tmp_path / 's.json'))
+def test_runs_once_a_day_and_honours_the_switch(monkeypatch):
     bt.write_state({'last_run_day': '2026-09-26'})
     assert bt.run_scheduled(now=NOW)['skipped']
     monkeypatch.setenv('BOARD_TIDY_ENABLED', '0')
     assert 'off' in bt.run_scheduled(force=True, now=NOW)['why']
+
+
+def test_no_state_reads_as_empty():
+    assert bt.read_state() == {}
+
+
+def test_the_state_round_trips_through_the_database_not_a_file(tmp_path):
+    bt.write_state({'last_run_day': '2026-09-26', 'last_flags': 'abc'})
+    assert bt.read_state() == {'last_run_day': '2026-09-26',
+                               'last_flags': 'abc'}
+    import app_state
+    assert json.loads(app_state.get(bt.STATE_KEY))['last_flags'] == 'abc'
+    assert not os.path.exists(bt.state_path())
+    assert not (tmp_path / bt.STATE_FILENAME).exists()
+
+
+def test_a_state_written_on_disk_before_the_move_is_carried_across():
+    with open(bt.state_path(), 'w') as fh:
+        json.dump({'last_run_day': '2026-09-25', 'last_flags': 'old'}, fh)
+    assert bt.read_state()['last_flags'] == 'old'
+    # Read once, then the table is the truth: a newer write is not undone
+    # by the stale file on a later read.
+    bt.write_state({'last_run_day': '2026-09-26', 'last_flags': 'new'})
+    assert bt.read_state()['last_flags'] == 'new'
+
+
+def test_a_carried_over_state_still_stops_a_second_run_today():
+    with open(bt.state_path(), 'w') as fh:
+        json.dump({'last_run_day': NOW.date().isoformat()}, fh)
+    assert bt.run_scheduled(now=NOW)['skipped']
+
+
+def test_unreadable_state_reads_as_empty_and_bad_shapes_too(monkeypatch):
+    import app_state
+    app_state.set(bt.STATE_KEY, '["not", "a", "dict"]')
+    assert bt.read_state() == {}
+    app_state.set(bt.STATE_KEY, '{ not json')
+    assert bt.read_state() == {}
+
+    def boom(*a, **k):
+        raise RuntimeError('db down')
+
+    monkeypatch.setattr(app_state, 'get', boom)
+    assert bt.read_state() == {}
+
+
+def test_state_that_cannot_be_saved_is_reported_not_raised(monkeypatch):
+    import app_state
+
+    def boom(*a, **k):
+        raise RuntimeError('db down')
+
+    monkeypatch.setattr(app_state, 'set_json', boom)
+    bt.write_state({'last_run_day': '2026-09-26'})      # must not raise
 
 
 def test_kill_switch_defaults_on(monkeypatch):
