@@ -32,7 +32,8 @@ def _clean_env(monkeypatch, tmp_path):
               'SCHOOL_CALENDAR_WEB_SEARCH_RUN_NOW',
               'SCHOOL_CALENDAR_SEARCH_MAX_SCHOOLS',
               'SCHOOL_CALENDAR_SEARCH_MAX_SECONDS',
-              'SCHOOL_CALENDAR_SEARCH_MODEL', 'ANTHROPIC_API_KEY'):
+              'SCHOOL_CALENDAR_SEARCH_MODEL', 'ANTHROPIC_API_KEY',
+              'SCHOOL_CALENDAR_SEARCH_VENDOR', 'OPENAI_API_KEY'):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -724,3 +725,120 @@ def test_report_puts_wrong_state_under_failed_check():
     assert 'failed a check' in body
     assert 'different state' in body
     assert 'Kid Zone -- no calendar on the school website' in body
+
+
+# ---------------------------------------------------------------------------
+# ChatGPT search (2026-09-29: the Anthropic account was switched off)
+# ---------------------------------------------------------------------------
+
+class _NS:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def _openai_resp(text, sources=(), cited=()):
+    return _NS(
+        model='gpt-test', usage=None, output_text=text,
+        output=[
+            _NS(type='web_search_call',
+                action=_NS(type='search', url=None,
+                           sources=[_NS(type='url', url=u) for u in sources])),
+            _NS(type='message', content=[_NS(
+                type='output_text', text=text,
+                annotations=[_NS(type='url_citation', url=u) for u in cited])]),
+        ])
+
+
+class _FakeResponses:
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        r = self.results.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def _fake_openai(*results):
+    return _NS(responses=_FakeResponses(results))
+
+
+_FOUND = ('{"candidates": [{"name": "Riverside Elementary", '
+          '"official_website": "https://riverside.org", "state": "NY", '
+          '"calendar_urls": ["https://riverside.org/calendar"]}], "notes": ""}')
+
+
+class TestChatGPTSearch:
+    def test_chatgpt_is_the_default(self):
+        assert scs.search_vendor() == 'openai'
+
+    def test_anthropic_is_the_rollback(self, monkeypatch):
+        monkeypatch.setenv('SCHOOL_CALENDAR_SEARCH_VENDOR', 'anthropic')
+        assert scs.search_vendor() == 'anthropic'
+        assert scs.search_model() == 'claude-sonnet-4-6'
+
+    def test_default_model_is_the_checker_model(self):
+        import llm_client
+        assert scs.search_model() == llm_client.check_openai_model()
+
+    def test_parses_answer_and_collects_only_search_urls(self):
+        client = _fake_openai(_openai_resp(
+            _FOUND, sources=['https://riverside.org/'],
+            cited=['https://riverside.org/calendar']))
+        parsed, seen, err = scs.web_search(
+            'Riverside Elementary', {}, client=client, model='gpt-test')
+        assert err is None
+        assert parsed['candidates'][0]['official_website'] == 'https://riverside.org'
+        assert seen == ['https://riverside.org/',
+                        'https://riverside.org/calendar']
+        call = client.responses.calls[0]
+        assert call['tools'] == [{'type': 'web_search'}]
+        assert call['model'] == 'gpt-test'
+
+    def test_a_site_the_search_never_returned_is_not_seen(self):
+        client = _fake_openai(_openai_resp(_FOUND))
+        _parsed, seen, err = scs.web_search(
+            'Riverside Elementary', {}, client=client, model='gpt-test')
+        assert err is None and seen == []
+
+    def test_include_rejected_retries_without_it(self):
+        client = _fake_openai(
+            _FakeExc("400 Unknown parameter: 'include'", status_code=400),
+            _openai_resp(_FOUND, sources=['https://riverside.org/']))
+        parsed, seen, err = scs.web_search(
+            'Riverside Elementary', {}, client=client, model='gpt-test')
+        assert err is None and parsed and seen
+        assert 'include' in client.responses.calls[0]
+        assert 'include' not in client.responses.calls[1]
+
+    def test_missing_key_reads_plainly(self):
+        parsed, seen, err = scs.web_search('Riverside Elementary', {})
+        assert (parsed, seen, err) == (None, [], 'missing_api_key')
+
+    def test_switched_off_account_reads_plainly(self):
+        client = _fake_openai(_FakeExc(
+            "Error code: 400 - This organization has been disabled.",
+            status_code=400))
+        _parsed, _seen, err = scs.web_search(
+            'Riverside Elementary', {}, client=client, model='gpt-test')
+        assert err == 'account_disabled'
+
+    def test_report_says_the_account_is_switched_off(self, tmp, monkeypatch):
+        db = _db(tmp)
+        _family(db, 'Riverside Elementary')
+        monkeypatch.setattr(scs, 'web_search',
+                            lambda *a, **k: (None, [], 'account_disabled'))
+        summary = scs.run_nightly(db, now_utc=datetime(2026, 9, 27),
+                                  execute=False)
+        _subject, body = scs.report_email(summary)
+        assert 'Search is not working' in body
+        assert 'the AI account is switched off' in body
+
+    def test_no_json_is_not_a_provider_error(self):
+        client = _fake_openai(_openai_resp('I could not find it.'))
+        parsed, _seen, err = scs.web_search(
+            'Riverside Elementary', {}, client=client, model='gpt-test')
+        assert parsed is None and err is None
