@@ -276,6 +276,62 @@ def problem_trends(db, report_day: date, delivered: Optional[int] = None) -> Dic
     return result
 
 
+def list_fact_mistakes(db, kind: str = "wrong_date", days: int = 7,
+                       now: Optional[datetime] = None) -> List[Dict[str, str]]:
+    """Every fact-check finding of one kind in the last ``days`` Eastern
+    days, newest first, for the founder's page (never the email). Each row:
+    day, family, and the reviewer's sentence saying what the letter got wrong
+    and what the email said.
+    ``kind`` is a FACT_KINDS category ("wrong_date") or "all"."""
+    try:
+        from business_report_quality import RUBRIC_VERSION
+    except Exception:  # noqa: BLE001
+        RUBRIC_VERSION = None
+    now = now or datetime.now(timezone.utc)
+    first = now.astimezone(ET).date() - timedelta(days=max(1, int(days)))
+    with db._connection() as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='business_report_quality_reviews'").fetchone()
+        if not exists:
+            return []
+        rows = conn.execute(
+            "SELECT email, sent_at, rubric_version, findings_json "
+            "FROM business_report_quality_reviews WHERE sent_at >= ? "
+            "AND review_status IN ('complete', 'partial')",
+            ((first - timedelta(days=1)).isoformat(),),
+        ).fetchall()
+    out = []
+    for row in rows:
+        email, sent_at, version, findings_json = row[0], row[1], row[2], row[3]
+        if RUBRIC_VERSION and version != RUBRIC_VERSION:
+            continue
+        day = _et_day(sent_at)
+        if day is None or day < first:
+            continue
+        try:
+            findings = json.loads(findings_json or "[]")
+        except (TypeError, ValueError):
+            continue
+        for finding in findings if isinstance(findings, list) else []:
+            if not isinstance(finding, Mapping):
+                continue
+            category = str(finding.get("category") or "").strip().lower()
+            if kind != "all" and category != kind:
+                continue
+            # The quotes themselves are never stored (source bodies stay out
+            # of the cache on purpose); the reviewer's sentence says both sides.
+            out.append({
+                "day": day.isoformat(),
+                "sent_at": str(sent_at or ""),
+                "family": str(email or ""),
+                "kind": FACT_KINDS.get(category, (category, category))[1],
+                "summary": " ".join(str(finding.get("summary") or "").split()),
+            })
+    out.sort(key=lambda item: (item["sent_at"], item["family"]), reverse=True)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # What we fixed, what we are fixing next
 # ---------------------------------------------------------------------------
@@ -391,5 +447,5 @@ def work_status(notion_client, report_day: date, task_pages=None) -> Dict[str, A
     return result
 
 
-__all__ = ["problem_trends", "summarize", "work_status", "shipped", "in_flight",
+__all__ = ["problem_trends", "summarize", "list_fact_mistakes", "work_status", "shipped", "in_flight",
            "FACT_KINDS", "STANDARD_KINDS", "LABELS", "PINNED_KIND"]

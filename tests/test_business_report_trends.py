@@ -7,7 +7,7 @@ DATE WRONG." So wrong dates are always the first trend line, even at zero.
 """
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import business_report_trends as trends
 from business_report import build_business_report
@@ -242,3 +242,37 @@ def test_production_log_is_read_with_a_date_filter():
 
     trends._query(Client(), trends.PRODUCTION_LOG_DB, since=date(2026, 8, 29))
     assert calls[0]["filter"] == {"property": "Date", "date": {"on_or_after": "2026-08-29"}}
+
+
+class TestMistakesPage:
+    def test_lists_every_wrong_date_and_nothing_else(self, temp_db):
+        import business_report_quality as quality
+        quality._ensure_schema(temp_db)
+        now = datetime(2026, 9, 29, 12, tzinfo=timezone.utc)
+
+        def add(receipt, email, category, said, source):
+            quality._persist_review(temp_db, {
+                "receipt_id": receipt, "user_id": email, "email": email,
+                "sent_at": "2026-09-28T11:00:00+00:00", "html_sha256": "a" * 64,
+                "delivery_facts": {}, "source_ids": [], "source_hashes": {},
+                "source_scope_complete": True, "review_status": "complete",
+                "grade": "checked", "notes": [], "reviewed_at": "2026-09-28T13:00:00+00:00",
+                "findings": [{"email": email, "category": category,
+                              "summary": "Noble Knights' Day is October 22, not October 3.",
+                              "receipt_id": receipt,
+                              "evidence": {"delivered_quote": said, "source_quote": source}}]})
+
+        add("r1", "lindsay@x.com", "wrong_date", "Sat, Oct 3: Noble Knights' Day",
+            "Lower School Noble Knights' Day, October 22")
+        add("r2", "josh@x.com", "wrong_location", "Room 104", "1st Floor P+T Room")
+        dates = trends.list_fact_mistakes(temp_db, kind="wrong_date", days=7, now=now)
+        assert [(d["family"], d["summary"]) for d in dates] == [
+            ("lindsay@x.com", "Noble Knights' Day is October 22, not October 3.")]
+        assert len(trends.list_fact_mistakes(temp_db, kind="all", days=7, now=now)) == 2
+
+    def test_page_needs_the_admin_key(self, client, monkeypatch):
+        monkeypatch.setenv("ADMIN_KEY", "k")
+        assert client.get("/admin/letter-mistakes?key=nope").status_code == 404
+        resp = client.get("/admin/letter-mistakes?key=k")
+        assert resp.status_code == 200
+        assert b"Wrong dates in delivered letters" in resp.data
