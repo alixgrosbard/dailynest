@@ -869,6 +869,168 @@ def drop_calendar_copies(events: List[dict], kid_names: Iterable[str] = ()):
     return [r for r in (events or []) if id(r) not in dropped_ids], dropped
 
 
+# Words that say "school is out" and nothing more specific. A single day
+# inside a longer closure is the same fact only when what is left of both
+# titles, once these are set aside, is the same occasion ("fall").
+_SPAN_NOISE = frozenset({
+    'no', 'not', 'school', 'schools', 'closed', 'closure', 'holiday',
+    'break', 'day', 'days', 'class', 'classes', 'preschool',
+})
+
+
+def _span_bounds(row):
+    """(start, end) ISO dates, or None. A missing end is the start day."""
+    start = row_date(row, 'event')
+    if not start:
+        return None
+    end_raw = str(row.get('end_date') or '')[:10]
+    end = end_raw if re.match(r'^\d{4}-\d{2}-\d{2}', end_raw) else start
+    if end < start:
+        return None
+    return start, end
+
+
+def _occasion_tokens(row, kid_names, org_names) -> frozenset:
+    title = strip_org_prefix(row_title(row, 'event'), org_names)
+    return significant_tokens(title, kid_names, org_names) - _SPAN_NOISE
+
+
+def drop_days_inside_span(events: List[dict], kid_names: Iterable[str] = (),
+                          org_names: Iterable[str] = ()):
+    """Drop a single day that already sits inside a longer row of the same
+    closure.
+
+    Allison Hamilton, delivered 2026-09-30 (Resend HTML): "Fall Break - no
+    school" ran Mon Sep 28 to Oct 2, and "FBCWP: Fall Break - no school"
+    sat again under Today as Sep 30. The same pair for Whitlow. Four rows
+    for two breaks. The span already says the day. A timed slot, a
+    grade the span does not name, a different school, or a different kid
+    stays. A hand-checked row stays.
+    """
+    rows = [r for r in (events or []) if isinstance(r, dict)]
+    spans = []
+    for row in rows:
+        bounds = _span_bounds(row)
+        if not bounds or bounds[0] == bounds[1] or is_curated(row):
+            continue
+        spans.append(row)
+    dropped_ids, dropped = set(), []
+    for short in rows:
+        if id(short) in dropped_ids or is_curated(short):
+            continue
+        bounds = _span_bounds(short)
+        if not bounds or bounds[0] != bounds[1]:
+            continue
+        if row_clock(short):
+            continue
+        occasion = _occasion_tokens(short, kid_names, org_names)
+        if not occasion:
+            continue
+        for span in spans:
+            if span is short:
+                continue
+            cover = _span_bounds(span)
+            if not cover or not (cover[0] <= bounds[0] <= cover[1]):
+                continue
+            if _schools_disagree(short, span):
+                continue
+            short_kid = effective_kid(short, 'event', kid_names)
+            span_kid = effective_kid(span, 'event', kid_names)
+            if not _kids_compatible(short_kid, span_kid):
+                continue
+            # A named kid's own row is not eaten by a Family span. An
+            # unlabeled day is: that is the Today copy of Carter's break.
+            if short_kid and not span_kid:
+                continue
+            if not occasion <= _occasion_tokens(span, kid_names, org_names):
+                continue
+            dropped_ids.add(id(short))
+            dropped.append((short, span))
+            break
+    return [r for r in (events or []) if id(r) not in dropped_ids], dropped
+
+
+def _clock_label(hhmm: str) -> str:
+    """'15:30' -> '3:30', the way a description writes the hour."""
+    try:
+        hour, minute = [int(part) for part in (hhmm or '').split(':', 1)]
+    except (TypeError, ValueError):
+        return ''
+    hour12 = hour % 12 or 12
+    return f'{hour12}:{minute:02d}'
+
+
+_REJECTED_CLOCK_RE = re.compile(
+    r'(?i)\b(?:rather than|instead of|moved from|changed from)\s+'
+    r'(\d{1,2}:\d{2})')
+
+
+def drop_corrected_clocks(events: List[dict], kid_names: Iterable[str] = (),
+                          org_names: Iterable[str] = ()):
+    """Drop the old time when the row itself says the other time won.
+
+    Columbia Grammar, delivered 2026-09-30 (Resend HTML): "Noa's weekday
+    party" at 10:30 AM, and the same party at 3:30 PM. The 10:30 row's own
+    detail said a 3:30 start was confirmed rather than 10:30. Two clock
+    times stay two events unless one description names its own time as the
+    one that was replaced and names the other row's time as the one that
+    stands. A hand-checked row is never the one dropped.
+    """
+    rows = [r for r in (events or []) if isinstance(r, dict)]
+    dropped_ids, dropped = set(), []
+
+    def same_clock(row):
+        """Ask the comparator with the clocks set aside, by giving both
+        the same stand-in time. Clearing the clock makes a one-word title
+        fail a rule that only accepts one word when a clock is present."""
+        copy = dict(row)
+        copy['time'] = '12:00 PM'
+        return copy
+
+    for i, older in enumerate(rows):
+        if id(older) in dropped_ids or is_curated(older):
+            continue
+        own = row_clock(older)
+        if not own:
+            continue
+        for newer in rows[i + 1:]:
+            if id(newer) in dropped_ids:
+                continue
+            other = row_clock(newer)
+            if not other or other == own:
+                continue
+            if row_date(older, 'event') != row_date(newer, 'event'):
+                continue
+            try:
+                same = are_duplicates(
+                    same_clock(older), same_clock(newer), 'event',
+                    kid_names, org_names)
+            except Exception:  # noqa: BLE001
+                same = False
+            if not same:
+                continue
+            own_label = _clock_label(own)
+            other_label = _clock_label(other)
+            text = str(older.get('description') or '')
+            rejected = _REJECTED_CLOCK_RE.search(text)
+            if (rejected and rejected.group(1) == own_label
+                    and other_label
+                    and re.search(r'\b' + re.escape(other_label) + r'\b', text)
+                    and not is_curated(older)):
+                dropped_ids.add(id(older))
+                dropped.append((older, newer))
+                break
+            text = str(newer.get('description') or '')
+            rejected = _REJECTED_CLOCK_RE.search(text)
+            if (rejected and rejected.group(1) == other_label
+                    and own_label
+                    and re.search(r'\b' + re.escape(own_label) + r'\b', text)
+                    and not is_curated(newer)):
+                dropped_ids.add(id(newer))
+                dropped.append((newer, older))
+    return [r for r in (events or []) if id(r) not in dropped_ids], dropped
+
+
 def effective_kid(row, kind: str, kid_names: Iterable[str] = ()) -> frozenset:
     """The kid a row is about: the pill when it names one, else a
     registered kid named in the title itself ("Pay Charlie's cafeteria
@@ -1032,6 +1194,12 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
     ta_raw, tb_raw = row_title(ra, kind), row_title(rb, kind)
     if not ta_raw or not tb_raw:
         return False
+    # "make-up game" and "makeup game" are one game (Attleboro, delivered
+    # 2026-09-30). "makeup" is also a status word, so the hyphenated
+    # spelling has to become the same word before that check, or one side
+    # looks canceled and the other does not.
+    ta_raw = re.sub(r'(?i)\bmake-up\b', 'makeup', ta_raw)
+    tb_raw = re.sub(r'(?i)\bmake-up\b', 'makeup', tb_raw)
     ka, kb = effective_kid(ra, kind, kid_names), effective_kid(rb, kind, kid_names)
     if not _kids_compatible(ka, kb):
         return False
@@ -1143,6 +1311,15 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         # "ECFS Homecoming 2026", same day, same 11:30 clock). One word is
         # proof only when the day AND the clock agree and the short title
         # is inside the longer one with at most two extra words.
+        # A closure said as one word is the exception: "NEDA: closed" and
+        # "New England Dance Academy: closed" on the same day (delivered
+        # 2026-09-30) have no clock, and the word is the whole fact.
+        closure_words = frozenset(
+            w for raw in ('closed', 'closure', 'break', 'holiday')
+            for w in (raw, _stem(raw)))
+        if (ta and tb and ta == tb and da and db_ and da == db_
+                and prefix_a and prefix_b and ta <= closure_words):
+            return True
         if not (ta and tb and da and db_ and ca and cb):
             return False
         small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)

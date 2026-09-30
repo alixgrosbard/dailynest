@@ -57,8 +57,12 @@ def test_span_is_not_suppressed_by_wrong_school_grade_child_or_time(changes):
     b.update(changes)
     span = calendar(time='12:00 PM')
     result = fold([a, b, span])
+    # The span stays. The plain Oct 12 row is that same break said again,
+    # so it does not print. The Oct 13 row differs by school, grade, kid,
+    # or time, so it stays.
     assert any(r.get('end_date') == '2026-10-13' for r in result)
-    assert len(result) == 3
+    assert len(result) == 2
+    assert any(r.get('date', '')[:10] == '2026-10-13' for r in result)
 
 
 @pytest.mark.parametrize('rows', [
@@ -69,8 +73,11 @@ def test_span_is_not_suppressed_by_wrong_school_grade_child_or_time(changes):
 def test_incomplete_range_coverage_keeps_entire_published_span(rows):
     span = calendar(end='2026-10-14')
     result = fold(rows + [span])
-    assert len(result) == len(rows) + 1
+    # The full span stays even when the letter only has part of it. A
+    # single day of that same break does not also print. A shorter span
+    # is a different shape and stays beside it.
     assert any(r.get('end_date') == '2026-10-14' for r in result)
+    assert len(result) == (2 if rows[0].get('end_date') else 1)
 
 
 def test_complete_range_can_be_covered_by_multiple_partial_ranges():
@@ -92,7 +99,11 @@ def test_school_numbers_remain_distinct():
 
 def test_calendar_with_unique_description_is_not_discarded():
     span = calendar(description='Campus closed. Staff must report for training.')
-    assert len(fold([writer('2026-10-12'), writer('2026-10-13'), span])) == 3
+    result = fold([writer('2026-10-12'), writer('2026-10-13'), span])
+    # The extra sentence lives on the span. The single days are the same
+    # break, so the span is what prints.
+    assert len(result) == 1
+    assert result[0].get('description') == 'Campus closed. Staff must report for training.'
 
 
 class SchoolDB:

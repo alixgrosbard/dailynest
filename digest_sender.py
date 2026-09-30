@@ -6456,10 +6456,31 @@ class DigestSender:
                     if title:
                         day = str(item.get(
                             'date' if kind == 'event' else 'deadline') or '9999')
-                        must.append((day, title))
+                        end = ''
+                        if kind == 'event':
+                            end = str(item.get('end_date') or '')[:10]
+                        must.append((day, title, end))
             if must:
-                lead = sorted(must, key=lambda row: row[0])[0][1]
-                return 'DailyNest: ' + lead[:90]
+                day, title, end = sorted(must, key=lambda row: row[0])[0]
+                lead = title[:90]
+                # The letter date is stamped on later ("· Sep 30"). A break
+                # that starts Oct 12 then reads as if it were today
+                # (Felicia, delivered 2026-09-30: subject "Fall Break ·
+                # Sep 30", the break is Oct 12). Say the day when it is
+                # not this letter's day. A span that includes today stays
+                # unnamed, because today really is inside it.
+                try:
+                    today = self._v2_now_local().date()
+                    start = datetime.strptime(str(day)[:10], '%Y-%m-%d').date()
+                    finish = start
+                    if end:
+                        finish = datetime.strptime(
+                            str(end)[:10], '%Y-%m-%d').date()
+                    if start > today or finish < today:
+                        lead = lead + ', ' + start.strftime('%b %-d')
+                except Exception:
+                    pass
+                return 'DailyNest: ' + lead
             return 'DailyNest: Your daily briefing'
         if getattr(self, '_use_v2_layout', False):
             try:
@@ -7248,6 +7269,11 @@ class DigestSender:
                 _events, _kid_names, _org_names)
             _events, _copies = _rh_render.drop_calendar_copies(
                 _events, _kid_names)
+            _events, _inside = _rh_render.drop_days_inside_span(
+                _events, _kid_names, _org_names)
+            _events, _clocks = _rh_render.drop_corrected_clocks(
+                _events, _kid_names, _org_names)
+            _copies = list(_copies) + list(_inside) + list(_clocks)
             # The standard's one_fact_one_row, on the same rows: a published
             # school day beside the school's own email about it ("Keewaydin:
             # MEA break - no school" / "MEA break (no school)", Emily

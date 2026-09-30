@@ -449,6 +449,31 @@ def test_a_registration_deadline_is_never_moved_onto_the_race_day():
     assert parsed['action_items'][0]['deadline'] == '2026-10-09'
 
 
+def test_an_rsvp_dated_the_party_day_is_not_left_as_a_deadline():
+    """Delivered 2026-09-30: "RSVP to Athena's 6th Birthday Party" was due
+    the day of the party. The email names the party day and says please
+    RSVP. It never says the RSVP is due that day."""
+    em = _em('ga', "You're invited to Athena's 6th Birthday Party on Saturday, October 3 at noon. Please RSVP.",
+             date='Mon, 21 Sep 2026 09:00:00 -0400', subject='Athena')
+    parsed = {'events': [
+        {'title': "Athena's 6th Birthday Party", 'date': '2026-10-03', 'gmail_id': 'ga'}],
+        'action_items': [
+        {'task': "RSVP to Athena's 6th Birthday Party", 'deadline': '2026-10-03', 'gmail_id': 'ga'}]}
+    prove_letter_dates(parsed, [em], act=True)
+    assert parsed['action_items'][0]['deadline'] is None
+
+
+def test_an_rsvp_keeps_a_deadline_the_email_actually_cues():
+    em = _em('gb', "Please RSVP by Thursday, October 1 for Athena's 6th Birthday Party on Saturday, October 3.",
+             date='Mon, 21 Sep 2026 09:00:00 -0400', subject='Athena')
+    parsed = {'events': [
+        {'title': "Athena's 6th Birthday Party", 'date': '2026-10-03', 'gmail_id': 'gb'}],
+        'action_items': [
+        {'task': "RSVP to Athena's 6th Birthday Party", 'deadline': '2026-10-03', 'gmail_id': 'gb'}]}
+    prove_letter_dates(parsed, [em], act=True)
+    assert parsed['action_items'][0]['deadline'] == '2026-10-01'
+
+
 def test_a_follow_up_is_never_moved_onto_the_event_it_is_about():
     em = _em('gw', "Dave's Cast of Characters will run the Color War on Saturday, November 21.",
              date='Tue, 29 Sep 2026 09:00:00 -0400')

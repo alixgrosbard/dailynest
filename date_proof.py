@@ -342,6 +342,38 @@ def _same_fact_titles(a, b):
     return small <= big and all(len(t) <= 2 for t in big - small)
 
 
+def _event_owns_this_day(parsed, row, day):
+    """True when a visible event in this letter is this same thing on `day`.
+
+    "RSVP to Athena's 6th Birthday Party" dated the party day is the
+    event's date copied onto the to-do (delivered 2026-09-30). A deadline
+    the email actually cues ("RSVP by Oct 1") is handled before this and
+    is never asked. Two different things that merely share a day stay
+    apart: the to-do's own words have to be the event's words.
+    """
+    tokens = distinctive_tokens(_title(row, 'action')) - _ACTION_WORDS
+    tokens -= {'rsvp', 'register', 'signup', 'sign', 'pay', 'complete',
+               'submit', 'reply', 'confirm', 'book', 'tell', 'send'}
+    # "RSVP to Athena's party" keeps one name once party/birthday are set
+    # aside. That one name is enough when the event that day is hers.
+    # A shorter scrap ("form", "due") is not.
+    if not tokens or (len(tokens) == 1 and len(next(iter(tokens))) < 5):
+        return False
+    for event in (parsed or {}).get('events') or []:
+        if not isinstance(event, dict) or event.get('_check_hidden'):
+            continue
+        start = _day_of(event.get('date'))
+        if start is None:
+            continue
+        end = _day_of(event.get('end_date')) or start
+        if not (start <= day <= end):
+            continue
+        event_tokens = distinctive_tokens(_title(event, 'event'))
+        if tokens <= event_tokens:
+            return True
+    return False
+
+
 def _sibling_on(parsed, row, kind, day):
     """Another row in this letter names the same thing on `day`."""
     title = _title(row, kind)
@@ -392,6 +424,12 @@ def judge(row, kind, reading, parsed=None, fetched=False):
             None, 'several deadlines on its words'
 
     if day in proof:
+        # A to-do whose only date is the event's day is not a deadline.
+        # "RSVP to the party" on the party day, with no "by <date>" for
+        # that ask (delivered 2026-09-30). Undate it. Never move it.
+        if (kind == 'action' and day not in own_cued and parsed is not None
+                and _event_owns_this_day(parsed, row, day)):
+            return 'undate', None, 'that day is the event, not this deadline'
         return 'proven', None, 'date on its own words'
     if soft:
         # A weekday, holiday, list or series sits on its words: we cannot
@@ -426,6 +464,9 @@ def judge(row, kind, reading, parsed=None, fetched=False):
             return 'unknown', None, 'its words carry other dates'
         return 'undate', None, 'its words carry other dates, never this one'
     if stated:
+        if (kind == 'action' and day not in own_cued and parsed is not None
+                and _event_owns_this_day(parsed, row, day)):
+            return 'undate', None, 'that day is the event, not this deadline'
         return 'proven', None, 'date in the email'
     if fetched:
         # A fetched original carries no attachment or linked-page text,

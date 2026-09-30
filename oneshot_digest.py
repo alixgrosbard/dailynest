@@ -12086,6 +12086,22 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                             and _sc._published_span_covering_rows(rows, calendar_row)):
                         rows.remove(calendar_row)
                         folded_total += 1
+                rows, covered = _rh.drop_days_inside_span(
+                    rows, kid_names, org_names)
+                for short_row, span_row in covered:
+                    print(f"[one-brain] one day inside the break: dropped "
+                          f"{str(short_row.get('title') or '')[:80]!r} "
+                          f"already in "
+                          f"{str(span_row.get('title') or '')[:80]!r}")
+                folded_total += len(covered)
+                rows, corrected = _rh.drop_corrected_clocks(
+                    rows, kid_names, org_names)
+                for old_row, kept_row in corrected:
+                    print(f"[one-brain] corrected time: dropped "
+                          f"{str(old_row.get('title') or '')[:60]!r} "
+                          f"{old_row.get('time') or ''} for "
+                          f"{kept_row.get('time') or ''}")
+                folded_total += len(corrected)
                 parsed[key] = rows
             # Calendar facts can share Family, date, and wording while
             # describing different schools. Keep every fold within its
