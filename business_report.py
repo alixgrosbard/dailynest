@@ -46,27 +46,6 @@ def _problem_text(value: Any) -> str:
     return text
 
 
-def _quality_summary(quality: Mapping[str, Any], delivered: Any) -> str:
-    if not isinstance(quality, Mapping) or quality.get("status") == "unavailable":
-        return "Not fully checked: we couldn't review the delivered Digests."
-    total = int(quality.get("total") or 0)
-    reviewed = int(quality.get("reviewed") or 0)
-    if not total:
-        return "Not fully checked: we couldn't review the delivered Digests."
-    attention = int(quality.get("needs_attention") or 0)
-    checked_no_issue = quality.get("checked_no_issue")
-    if checked_no_issue is None:
-        checked_no_issue = max(0, reviewed - attention)
-    checked_no_issue = int(checked_no_issue or 0)
-    coverage = " Some supporting material was unavailable." if quality.get("source_scope_complete") is False else ""
-    if reviewed < total or quality.get("status") != "complete":
-        return (f"Not fully checked. We checked parts of {reviewed} of {total} delivered Digests; "
-                f"{attention} had a confirmed problem. {checked_no_issue} had no problem in the parts checked."
-                f"{coverage}")
-    return (f"We checked all {total} delivered Digests. {attention} had a confirmed problem "
-            f"and {checked_no_issue} had no problem.{coverage}")
-
-
 _CURRENCY_DECIMALS = {"jpy": 0, "krw": 0, "vnd": 0, "clp": 0,
                       "usd": 2, "eur": 2, "gbp": 2, "cad": 2,
                       "aud": 2, "nzd": 2, "chf": 2, "sgd": 2,
@@ -96,12 +75,19 @@ def _paid_amount_lines(amounts):
     return lines
 
 
-def _read_decisions(notion_client):
+def _read_task_pages(notion_client):
     if notion_client is None:
-        return {"status": "unavailable", "items": [], "unresolved_board_count": None}
+        return None
     try:
-        pages = notion_client.query_database_pages(database_id="3bd4f2f9-9ec5-80d9-aa98-e9b886d68761") or []
+        return notion_client.query_database_pages(database_id="3bd4f2f9-9ec5-80d9-aa98-e9b886d68761") or []
     except Exception:
+        return None
+
+
+def _read_decisions(notion_client, pages=None):
+    if pages is None:
+        pages = _read_task_pages(notion_client)
+    if pages is None:
         return {"status": "unavailable", "items": [], "unresolved_board_count": None}
     items = []
     unresolved = 0
@@ -129,7 +115,7 @@ def _read_decisions(notion_client):
         title = prop("Name") or prop("Title") or _text(page.get("title"))
         url = _text(page.get("url") or prop("URL"))
         request_text = prop("Request") or prop("Description")
-        if title and url and request_text:
+        if title and url:
             items.append({"title": title, "url": url, "request_text": request_text})
     if unresolved and not items:
         return {"status": "needs_review", "items": [], "unresolved_board_count": unresolved}
@@ -137,195 +123,258 @@ def _read_decisions(notion_client):
 
 
 def _decision_lines(decisions):
+    """Only what is really waiting on the founder; nothing when nothing is."""
     status = str((decisions or {}).get("status") or "unavailable")
-    if status != "available":
-        return ["We couldn't confirm any decisions for you from the work list.", BOARD_URL]
+    if status == "unavailable":
+        return [f"We couldn't read the work list. {BOARD_URL}"]
+    if status == "needs_review":
+        count = (decisions or {}).get("unresolved_board_count") or 0
+        return [f"{count} card(s) are waiting on you. {BOARD_URL}"]
     items, omitted = _cap((decisions or {}).get("items"))
-    lines = [f"{item.get('title')}: {item.get('request_text')} ({item.get('url')})" for item in items]
+    lines = []
+    for item in items:
+        ask = _text(item.get("request_text"))
+        lines.append(f"{item.get('title')}{': ' + ask if ask else ''} ({item.get('url')})")
     if omitted:
-        lines.append(f"{omitted} more decision(s) are on the board.")
-    return lines or [f"Your decision list needs review: {BOARD_URL}"]
+        lines.append(f"{omitted} more are on the work list. {BOARD_URL}")
+    return lines
 
 
-def _letter_standard_lines(report_date, db):
-    """The one fleet number from docs/LETTER_STANDARD.md, read from what
-    the nightly grader stored. Never grades or fetches anything here."""
-    from datetime import date as _date
-    import letter_standard_nightly as _lsn
-    day = _date.fromisoformat(str(report_date)[:10])
-    return _lsn.report_lines(_lsn.summary_for_day(db, day))
+def _avg_text(value):
+    return "no earlier days to compare" if value is None else f"{value:.0f} a day the week before"
 
 
-def _render(data, quality, decisions, repair=None, db=None):
+def _trend_text(now, before):
+    if before is None:
+        return "no earlier days to compare"
+    rounded = round(before)
+    if now > before + 0.5:
+        return f"up from {rounded} a day"
+    if now < before - 0.5:
+        return f"down from {rounded} a day"
+    return f"about the same as the week before ({rounded} a day)"
+
+
+def _day_label(report_date):
+    try:
+        from datetime import date as _date
+        day = _date.fromisoformat(str(report_date)[:10])
+        return day.strftime("%a %b ") + str(day.day)
+    except Exception:
+        return _text(report_date)
+
+
+def _quality_lines(trends, delivery, quality):
+    lines = []
+    if delivery.get("status") == "unavailable":
+        lines.append("We couldn't check yesterday's deliveries.")
+    else:
+        line = f"{delivery.get('delivered')} of {delivery.get('submitted')} letters were delivered."
+        if delivery.get("failed"):
+            line += f" {delivery['failed']} failed."
+        lines.append(line)
+    if isinstance(quality, Mapping) and quality.get("status") == "unavailable":
+        lines.append("The fact-check didn't run on yesterday's letters.")
+    if not isinstance(trends, Mapping) or trends.get("status") != "complete":
+        lines.append("We couldn't grade yesterday's letters, so there's no quality number today.")
+        return lines
+    lines.append(
+        f"{trends['with_mistake']} of {trends['checked']} families got a letter with a mistake "
+        f"a parent would notice ({_avg_text(trends.get('week_avg_with_mistake'))}).")
+    if isinstance(quality, Mapping) and quality.get("total"):
+        reviewed, total = int(quality.get("reviewed") or 0), int(quality.get("total") or 0)
+        if reviewed < total:
+            lines.append(f"The fact-check read {reviewed} of {total} letters; the rest were not fact-checked.")
+    if trends.get("unread"):
+        lines.append("Not counted, because it couldn't be read: " + ", ".join(trends["unread"]) + ".")
+    return lines
+
+
+def _trend_lines(trends):
+    if not isinstance(trends, Mapping) or trends.get("status") != "complete":
+        return ["No trend today: the letters weren't graded."]
+    lines = []
+    for kind in (trends.get("kinds") or [])[:7]:
+        now = int(kind.get("families") or 0)
+        unit = "family" if now == 1 else "families"
+        lines.append(f"{kind['label']}: {now} {unit}, {_trend_text(now, kind.get('week_avg'))}.")
+    return lines or ["No mistakes found in the letters we graded."]
+
+
+def _work_lines(work, repair):
+    fixed, nxt = [], []
+    if not isinstance(work, Mapping) or work.get("status") == "unavailable":
+        fixed.append("We couldn't read the Production Log.")
+        nxt.append(f"We couldn't read the work list. {BOARD_URL}")
+    else:
+        if work.get("shipped_unavailable"):
+            fixed.append("We couldn't read the Production Log.")
+        for item in work.get("shipped") or []:
+            where = "Live" if item.get("live") else "Merged, goes live at the next deploy"
+            fixed.append(f"{where}: {item['title']}")
+        if work.get("shipped_more"):
+            fixed.append(f"And {work['shipped_more']} more on the Production Log.")
+        if not fixed:
+            fixed.append("Nothing new merged or went live this week.")
+        if work.get("next_unavailable"):
+            nxt.append(f"We couldn't read the work list. {BOARD_URL}")
+        for item in work.get("next") or []:
+            nxt.append(f"{item['title']} ({item['where']})")
+        if work.get("next_more"):
+            nxt.append(f"And {work['next_more']} more in progress.")
+        if not nxt:
+            nxt.append("Nothing is being worked on right now.")
+        nxt.append(f"Full list: {BOARD_URL}")
+    if isinstance(repair, Mapping) and repair.get("status") in ("complete", "partial"):
+        needs_ok = int(repair.get("needs_ok") or 0)
+        corrections = int(repair.get("correction_pending") or 0)
+        if needs_ok or corrections:
+            nxt.insert(0, f"Your OK needed: {needs_ok} proposed fix(es); "
+                          f"{corrections} possible parent correction(s) to review.")
+        nxt.append(
+            f"Mistake groups tracked: {repair.get('new', 0)} new, {repair.get('active', 0)} being fixed, "
+            f"{repair.get('proven', 0)} fixed and proven, {repair.get('repeated', 0)} came back.")
+    return fixed, nxt
+
+
+def _alert_lines(alert_health):
+    lines = []
+    if alert_health.get("status") == "unavailable":
+        return ["We couldn't check founder alerts."]
+    issues = alert_health.get("issues") or []
+    if alert_health.get("truncated"):
+        lines.append("Some older founder alerts were not checked.")
+    if issues:
+        grouped = {}
+        for issue in issues:
+            key = (issue.get("status"), issue.get("label") or "founder notice")
+            grouped[key] = grouped.get(key, 0) + 1
+        for (status, label), count in grouped.items():
+            status = str(status or "needs attention")
+            if status == "unknown":
+                message = "We could not confirm whether a founder notice went out."
+            elif status == "suppressed":
+                message = "The email service blocked a founder notice."
+            elif status == "expired":
+                message = "A founder notice passed its retry window without being sent."
+            elif status == "bounced":
+                message = "The email service reported that a founder notice did not reach its recipient."
+            else:
+                message = "A founder notice needs attention before it can be sent."
+            lines.append(f"{count} alert(s) for {_text(label)}: {message}")
+        lines.append(f"Work record: {FOUNDER_WORK_RECORD_URL}")
+    return lines
+
+
+def _business_lines(engagement, activation, finances):
+    lines = []
+    totals = (engagement or {}).get("totals") or {}
+    if engagement.get("status") == "unavailable" or not totals.get("current_sent"):
+        lines.append("Opens: we couldn't measure them this time.")
+    else:
+        now = round(100 * totals["current_opened"] / totals["current_sent"])
+        line = f"Opens: {now}% of letters in the last two weeks had a recorded open"
+        if totals.get("previous_sent"):
+            before = round(100 * totals["previous_opened"] / totals["previous_sent"])
+            line += f", compared with {before}% the two weeks before"
+        flagged = len(engagement.get("flagged") or [])
+        line += "." + (f" {flagged} families are opening much less than before." if flagged else "")
+        lines.append(line)
+    if activation.get("status") == "unavailable":
+        lines.append("Signups: we couldn't check them.")
+    else:
+        parts = []
+        if activation.get("new_households") is not None:
+            parts.append(f"{activation['new_households']} new households")
+        if activation.get("first_deliveries") is not None:
+            parts.append(f"{activation['first_deliveries']} first letters")
+        stuck = activation.get("stuck") or []
+        if stuck:
+            names = ", ".join(_text(item.get("email")) for item in stuck[:5])
+            more = f" and {len(stuck) - 5} more" if len(stuck) > 5 else ""
+            parts.append(f"{len(stuck)} started but never connected Gmail ({names}{more})")
+        suffix = " (may be incomplete)" if activation.get("status") == "partial" else ""
+        lines.append("Signups: " + ("; ".join(parts) or "nothing to report") + "." + suffix)
+    if finances.get("status") == "unavailable":
+        lines.append("Money: we couldn't check payments or cancellations.")
+    else:
+        parts = []
+        if finances.get("payments") is not None:
+            parts.append(f"{finances['payments']} payments")
+        if finances.get("failed_payments"):
+            parts.append(f"{finances['failed_payments']} failed with no later success")
+        if finances.get("cancellations_scheduled") is not None:
+            parts.append(f"{finances['cancellations_scheduled']} cancellations scheduled, "
+                         f"{finances.get('cancellations_effective', 0)} took effect")
+        suffix = " (may be incomplete)" if finances.get("status") == "partial" else ""
+        lines.append("Money: " + ("; ".join(parts) or "nothing to report") + "." + suffix)
+        lines.extend(_paid_amount_lines(finances.get("amount_by_currency") or {}))
+    return lines
+
+
+def _subject(report_date, trends):
+    label = _day_label(report_date)
+    if isinstance(trends, Mapping) and trends.get("status") == "complete":
+        avg = trends.get("week_avg_with_mistake")
+        tail = f" (week before: {avg:.0f})" if avg is not None else ""
+        return (f"DailyNest {label}: {trends['with_mistake']} of {trends['checked']} "
+                f"families got a letter with a mistake{tail}")
+    return f"DailyNest business report for {report_date}"
+
+
+_LINK_NAMES = ((BOARD_URL, "Open the work list"), (FOUNDER_WORK_RECORD_URL, "Open the work record"))
+
+
+def _html_line(line):
+    safe_line = _safe(line)
+    for url, name in _LINK_NAMES:
+        safe_url = _safe(url)
+        if safe_url in safe_line:
+            safe_line = safe_line.replace(safe_url, f'<a href="{safe_url}" style="color:#4A7AE5;">{name}</a>')
+    return safe_line
+
+
+def _render(data, quality, decisions, repair=None, db=None, trends=None, work=None):
     report_date = _text(data.get("report_date"))
     delivery = data.get("delivery") or {}
     engagement = data.get("engagement") or {}
     activation = data.get("activation") or {}
     alert_health = data.get("alert_health") or {}
     finances = data.get("finances") or {}
-    sections = []
-    text_sections = []
 
-    if delivery.get("status") == "unavailable":
-        delivery_lines = ["We couldn't check yesterday's deliveries."]
-    else:
-        delivered = delivery.get("delivered")
-        submitted = delivery.get("submitted")
-        delivered_line = (f"{delivered} delivered out of {submitted} attempted. "
-                          f"{_quality_summary(quality, delivered)}")
-        delivery_lines = [delivered_line]
-        delivery_problems, omitted_problems = _cap(delivery.get("problems"))
-        if delivery.get("failed"):
-            delivery_lines.append(f"{delivery['failed']} Digest delivery attempt(s) failed.")
-        for problem in delivery_problems:
-            delivery_lines.append(_problem_text(problem))
-        if omitted_problems:
-            delivery_lines.append(f"{omitted_problems} additional delivery problem(s) omitted here.")
-    if isinstance(repair, Mapping) and repair.get("status") in ("complete", "partial"):
-        delivery_lines.extend((
-            f"Your OK needed: {repair.get('needs_ok', 0)} proposed fix(es); "
-            f"{repair.get('correction_pending', 0)} possible parent correction(s) to review.",
-            f"Repair work: {repair.get('new', 0)} new problem group(s), "
-            f"{repair.get('active', 0)} underway.",
-            f"Repeat problems: {repair.get('repeated', 0)}.",
-            f"Fixed and proven: {repair.get('proven', 0)}.",
-        ))
-        if repair["status"] == "partial":
-            delivery_lines.append("Repair tracking is incomplete for some confirmed findings.")
-    else:
-        delivery_lines.append("Repair tracking could not be checked.")
-    if db is not None:
-        try:
-            delivery_lines.extend(_letter_standard_lines(data.get("report_date"), db))
-        except Exception:
-            delivery_lines.append("Letter standard: not graded.")
-    sections.append(("Yesterday's Digests", delivery_lines))
-    text_sections.append(("Yesterday's Digests", delivery_lines))
+    fixed, nxt = _work_lines(work, repair)
+    sections = [
+        ("Letter quality yesterday", _quality_lines(trends, delivery, quality)),
+        ("Trends: kinds of mistakes, families affected", _trend_lines(trends)),
+        ("Fixed this week", fixed),
+        ("Fixing next", nxt),
+    ]
+    needs_you = _decision_lines(decisions)
+    alerts = _alert_lines(alert_health)
+    if alerts:
+        sections.append(("Founder alerts", alerts))
+    if needs_you:
+        sections.append(("Waiting on you", needs_you))
+    sections.append(("Business", _business_lines(engagement, activation, finances)))
 
-    if engagement.get("status") == "unavailable":
-        engagement_lines = ["We couldn't check recorded opens."]
-    elif engagement.get("status") == "partial":
-        engagement_lines = ["Some accounts couldn't be checked."]
-        flagged, omitted = _cap(engagement.get("flagged"))
-        for item in flagged:
-            engagement_lines.append(
-                f"{item.get('email')}: {item.get('current_opened')} of {item.get('current_sent')} Digests recorded an open "
-                f"in the recent two-week period, compared with {item.get('previous_opened')} of {item.get('previous_sent')} "
-                "in the previous two weeks."
-            )
-        if omitted:
-            engagement_lines.append(f"{omitted} more recorded-open trend(s) omitted here.")
-        if flagged:
-            engagement_lines.append("Each Digest had two days to record an open. An unrecorded open does not prove it went unread.")
-    else:
-        flagged, omitted = _cap(engagement.get("flagged"))
-        engagement_lines = []
-        for item in flagged:
-            engagement_lines.append(
-                f"{item.get('email')}: {item.get('current_opened')} of {item.get('current_sent')} Digests recorded an open "
-                f"in the recent two-week period, compared with {item.get('previous_opened')} of {item.get('previous_sent')} "
-                "in the previous two weeks."
-            )
-        if omitted:
-            engagement_lines.append(f"{omitted} more recorded-open trend(s) omitted here.")
-        if not engagement_lines:
-            engagement_lines = ["No low or falling reading pattern was found among the accounts we could check."]
-        elif flagged:
-            engagement_lines.append("Each Digest had two days to record an open. An unrecorded open does not prove it went unread.")
-    sections.append(("Reading trends (recent two weeks compared with previous two weeks)", engagement_lines))
-    text_sections.append(("Reading trends (recent two weeks compared with previous two weeks)", engagement_lines))
-
-    change_lines = []
-    if activation.get("status") == "unavailable":
-        change_lines.append("We couldn't check new households or first delivered Digests.")
-    else:
-        if activation.get("status") == "partial":
-            change_lines.append("We could only check some new households or first delivered Digests; these counts may be incomplete.")
-        if activation.get("new_households") is not None:
-            change_lines.append(f"New households: {activation['new_households']}.")
-        if activation.get("first_deliveries") is not None:
-            change_lines.append(f"First delivered Digests: {activation['first_deliveries']}.")
-        for item in (activation.get("stuck") or [])[:5]:
-            change_lines.append(f"Setup needing attention: {_text(item.get('email'))}. {_problem_text(item.get('reason'))}")
-    if finances.get("status") == "unavailable":
-        change_lines.append("We couldn't check payments or cancellations.")
-    else:
-        if finances.get("status") == "partial":
-            change_lines.append("We could only check some payment records; these totals may be incomplete.")
-        if finances.get("payments") is not None:
-            change_lines.append(f"Payments: {finances['payments']}.")
-        if finances.get("failed_payments") is not None:
-            change_lines.append(f"Payments that failed without a successful payment recorded that day: {finances['failed_payments']}.")
-        currencies = finances.get("amount_by_currency") or {}
-        change_lines.extend(_paid_amount_lines(currencies))
-        if finances.get("cancellations_scheduled") is not None:
-            change_lines.append(f"Cancellations scheduled: {finances['cancellations_scheduled']}; effective: {finances.get('cancellations_effective', 0)}.")
-    if not change_lines:
-        change_lines = ["We couldn't check business changes."]
-    change_lines.append("Counts use confirmed records unless marked incomplete. Digest reviews cover only the parts checked.")
-    sections.append(("Business changes", change_lines))
-    text_sections.append(("Business changes", change_lines))
-
-    alert_lines = []
-    if alert_health.get("status") == "unavailable":
-        alert_lines = ["We couldn't check founder alerts."]
-    else:
-        alert_issues, omitted_alerts = _cap(alert_health.get("issues"))
-        if alert_health.get("truncated"):
-            alert_lines.append("Some older founder alerts were not checked.")
-        if alert_issues:
-            alert_lines.append(f"{len(alert_health.get('issues') or [])} founder alert(s) need attention.")
-            grouped = {}
-            for issue in alert_issues:
-                key = (issue.get("status"), issue.get("label") or "founder notice")
-                grouped[key] = grouped.get(key, 0) + 1
-            for (status, label), count in grouped.items():
-                status = str(status or "needs attention")
-                if status == "unknown":
-                    message = "We could not confirm whether a founder notice went out."
-                elif status == "suppressed":
-                    message = "The email service blocked a founder notice."
-                elif status == "expired":
-                    message = "A founder notice passed its retry window without being sent."
-                elif status == "bounced":
-                    message = "The email service reported that a founder notice did not reach its recipient."
-                else:
-                    message = "A founder notice needs attention before it can be sent."
-                alert_lines.append(f"{count} alert(s) for {_text(label)}: {message}")
-            if omitted_alerts:
-                alert_lines.append(f"{omitted_alerts} more founder alert(s) omitted here.")
-            alert_lines.append(f"Work record: {FOUNDER_WORK_RECORD_URL}")
-    if alert_lines:
-        sections.append(("Founder alerts", alert_lines))
-        text_sections.append(("Founder alerts", alert_lines))
-
-    decision_lines = _decision_lines(decisions)
-    sections.append(("Your decisions", decision_lines))
-    text_sections.append(("Your decisions", decision_lines))
-
-    subject = f"DailyNest business report for {report_date}"
-    html_parts = ["<html><body style=\"font-family:Arial,Helvetica,sans-serif;color:#222;\">"]
-    html_parts.append(f"<h1>{_safe(subject)}</h1>")
+    subject = _subject(report_date, trends)
+    html_parts = ['<html><body style="margin:0;background:#FDF8F3;">'
+                  '<div style="max-width:640px;margin:0 auto;padding:20px 16px;'
+                  'font-family:Nunito,Arial,Helvetica,sans-serif;color:#1A1A1F;font-size:15px;line-height:1.5;">']
+    html_parts.append(f'<h1 style="font-family:Georgia,serif;font-size:22px;margin:0 0 12px;">{_safe(subject)}</h1>')
     for title, lines in sections:
-        html_parts.append(f"<h2>{_safe(title)}</h2><ul>")
+        html_parts.append(f'<h2 style="font-size:13px;letter-spacing:1.5px;text-transform:uppercase;'
+                          f'color:#E8726A;margin:20px 0 6px;">{_safe(title)}</h2><ul style="margin:0;padding-left:20px;">')
         for line in lines:
-            safe_line = _safe(line)
-            safe_board = _safe(BOARD_URL)
-            if safe_board in safe_line:
-                safe_line = safe_line.replace(
-                    safe_board, f'<a href="{safe_board}">Open the work list</a>')
-            safe_work = _safe(FOUNDER_WORK_RECORD_URL)
-            if safe_work in safe_line:
-                safe_line = safe_line.replace(
-                    safe_work, f'<a href="{safe_work}">Open the work record</a>')
-            html_parts.append(f"<li>{safe_line}</li>")
+            html_parts.append(f'<li style="margin:3px 0;">{_html_line(line)}</li>')
         html_parts.append("</ul>")
-    html_parts.append("</body></html>")
-    text = "\n\n".join(title + "\n" + "\n".join(f"• {line}" for line in lines) for title, lines in text_sections)
+    html_parts.append("</div></body></html>")
+    text = "\n\n".join(title + "\n" + "\n".join(f"• {line}" for line in lines) for title, lines in sections)
     return subject, "".join(html_parts), text
 
 
-def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None):
+def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
+                          trends=None, work=None):
     """Build a founder report from injected or read-only evidence."""
     data = data if data is not None else collect_business_data(db, now=now)
     if quality is None:
@@ -337,14 +386,30 @@ def build_business_report(db, notion_client=None, now=None, data=None, quality=N
             quality = read_quality_reviews(db, rows)
         except Exception:
             quality = {"status": "unavailable", "findings": [], "reviewed": 0, "total": 0}
-    decisions = decisions if decisions is not None else _read_decisions(notion_client)
+    task_pages = None
+    if decisions is None or work is None:
+        task_pages = _read_task_pages(notion_client)
+    decisions = decisions if decisions is not None else _read_decisions(notion_client, task_pages)
     try:
         from business_report_repairs import repair_snapshot
         repair = repair_snapshot(db, quality)
     except Exception:
         repair = {"status": "unavailable"}
-    return _render(data, quality, decisions, repair, db=db)
-
+    if trends is None or work is None:
+        from datetime import date as _date
+        import business_report_trends as _trends
+        try:
+            day = _date.fromisoformat(_text(data.get("report_date"))[:10])
+        except ValueError:
+            day = None
+        if trends is None:
+            delivered = (data.get("delivery") or {}).get("delivered")
+            trends = (_trends.problem_trends(db, day, delivered=delivered)
+                      if day else {"status": "unavailable"})
+        if work is None:
+            work = (_trends.work_status(notion_client, day, task_pages=task_pages)
+                    if day else {"status": "unavailable"})
+    return _render(data, quality, decisions, repair, db=db, trends=trends, work=work)
 
 def _payload_hash(subject, html_body, text_body, report_date, recipient="", from_email=""):
     raw = "\0".join((subject, html_body, text_body, report_date, recipient, from_email))

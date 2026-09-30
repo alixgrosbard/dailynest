@@ -471,12 +471,11 @@ def test_business_report_shows_short_repair_scoreboard_and_partial_coverage(db):
                  "needs_attention": 1, "findings": [finding]},
         decisions={"status": "available", "items": []},
     )
-    assert "Not fully checked" in text_body
     assert "Your OK needed:" in text_body
     assert "1 possible parent correction" in text_body
-    assert "Repair work:" in text_body
-    assert "Repeat problems:" in text_body
-    assert "Fixed and proven:" in text_body
+    assert "Mistake groups tracked:" in text_body
+    assert "fixed and proven" in text_body
+    assert "came back" in text_body
     assert "Review finding:" not in text_body
     assert "parent1@example.com" not in html_body
 

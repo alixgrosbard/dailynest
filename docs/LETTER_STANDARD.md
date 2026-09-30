@@ -30,7 +30,9 @@ without making it wrong; it costs points on the daily score.
   and that day hasn't passed. A cancellation of something that already
   happened, or with no day at all, is noise.
 - **todo_under_its_event** (soft). A to-do about an event (RSVP, form,
-  what to bring) sits under that event, not as a separate row.
+  what to bring) sits under that event, not as a separate row. Retired while
+  the bottom to-do layout is on (founder 2026-09-29): prep becomes a gray
+  line inside the event and every real ask goes to To do at the bottom.
 
 ## Dates
 
@@ -80,7 +82,11 @@ without making it wrong; it costs points on the daily score.
   code, no cut-off sentence, no fragment.
 - **todo_is_a_task** (soft). A to-do is one thing to do with a finish line.
   "Stop sending fidgets", "include both teachers when emailing", "if not
-  already" are rules or hedges, not tasks.
+  already" are rules or hedges, not tasks. So is an everyday rule with no
+  date: a dress code, gear for every session, "no dogs on the field",
+  "have your ID ready".
+- **short_todo_list** (soft). The To do list shows the five most urgent.
+  A sixth only when it is due today or tomorrow.
 - **has_source** (soft). Every row links to where it came from.
 - **not_empty** (hard). A letter has at least one row. An empty letter is
   never mailed.

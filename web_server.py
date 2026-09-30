@@ -28368,6 +28368,55 @@ def admin_qa_spot_check():
     return {'status': 'started', 'note': 'running in background; founder email on completion'}, 202
 
 
+@app.route('/admin/letter-mistakes')
+def admin_letter_mistakes():
+    """Every mistake the overnight fact-check found in delivered letters, as a
+    page the founder can read (2026-09-29: "show me the full list"). Default:
+    wrong dates, last 7 days. &kind=all|wrong_time|wrong_location|wrong_child|
+    wrong_action|unsupported_instruction, &days=N (max 60). Read-only."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import html as _h
+    import business_report_trends as _brt
+    kind = (request.args.get('kind') or 'wrong_date').strip().lower()
+    if kind != 'all' and kind not in _brt.FACT_KINDS:
+        kind = 'wrong_date'
+    try:
+        days = max(1, min(int(request.args.get('days') or 7), 60))
+    except ValueError:
+        days = 7
+    try:
+        items = _brt.list_fact_mistakes(Database(), kind=kind, days=days)
+    except Exception as exc:  # noqa: BLE001
+        return {'error': 'could not read the fact-check: %s' % exc}, 500
+    label = 'Every mistake' if kind == 'all' else _brt.FACT_KINDS[kind][1] + 's'
+    families = len({i['family'] for i in items})
+    rows = ''.join(
+        '<tr><td>%s</td><td>%s</td><td>%s%s</td></tr>' % (
+            _h.escape(i['day']), _h.escape(i['family']),
+            ('<b>%s:</b> ' % _h.escape(i['kind'])) if kind == 'all' else '',
+            _h.escape(i['summary']))
+        for i in items)
+    body = (
+        '<!doctype html><meta charset="utf-8"><meta name="viewport" '
+        'content="width=device-width,initial-scale=1"><title>Letter mistakes</title>'
+        '<body style="background:#FDF8F3;font-family:Nunito,Arial,sans-serif;'
+        'color:#1A1A1F;margin:0;padding:16px;">'
+        '<h1 style="font-family:Georgia,serif;font-size:22px;">%s in delivered '
+        'letters, last %d days</h1><p>%d found, in %d families\' letters. '
+        'Checked against the email each came from.</p>'
+        '<div style="overflow-x:auto;"><table style="border-collapse:collapse;'
+        'font-size:14px;background:#fff;" cellpadding="8" border="1">'
+        '<tr style="background:#F4ECE2;"><th>Letter day</th><th>Family</th>'
+        '<th>What the letter got wrong</th>'
+        '</tr>%s</table></div></body>'
+        % (_h.escape(label), days, len(items), families,
+           rows or '<tr><td colspan="3">None found.</td></tr>'))
+    return Response(body, mimetype='text/html')
+
+
 @app.route('/admin/qa/findings')
 def admin_qa_findings():
     """Digest Spot-Check worklist: the open REPAIR QUEUE, one day's raw

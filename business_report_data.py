@@ -518,8 +518,14 @@ def _engagement(db, now: Any = None) -> Dict[str, Any]:
                 flagged.append(account)
         else:
             excluded += 1
+    # Fleet-wide share of letters with a recorded open, for the one trend
+    # line in the report (founder 2026-09-29: trends, not account lists).
+    totals = {key: sum(a[key] for a in accounts.values())
+              for key in ("current_sent", "current_opened",
+                          "previous_sent", "previous_opened")}
     return {"status": "partial" if unknown_receipts else "complete",
-            "flagged": flagged, "excluded": excluded + unknown_receipts}
+            "flagged": flagged, "excluded": excluded + unknown_receipts,
+            "totals": totals}
 
 
 def delivered_digest_rows(db, start: datetime, end: datetime, now: Any = None) -> List[Dict[str, Any]]:

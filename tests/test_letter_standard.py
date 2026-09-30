@@ -131,7 +131,8 @@ class TestOneRowPerFact:
             '', KIDS, sent_at=SENT)
         assert 'canceled_has_its_day' in _rules(result)
 
-    def test_a_todo_standing_beside_its_event_is_marked(self):
+    def test_a_todo_standing_beside_its_event_is_marked(self, monkeypatch):
+        monkeypatch.setenv('TODO_LAYOUT_V2', '0')
         result = ls.grade(_letter(
             _section('Later'),
             _row('Green Chimneys field trip', 'Tue, Sep 29', rid='a'),
@@ -453,3 +454,46 @@ def test_a_different_number_is_a_different_thing():
         _row('Yonkers Force: Game 6', 'Sat, Oct 3', '9:00 AM', rid='b')),
         '', KIDS, sent_at=SENT)
     assert 'one_fact_one_row' not in {f['rule'] for f in result['findings']}
+
+
+class TestExtraWork:
+    """Ashley Deitch's delivered letters, Sept 26-28: 18 to-dos, several of
+    them rules that are true every day. The nightly check now counts both."""
+
+    def test_the_bottom_list_layout_does_not_mark_a_todo_apart_from_its_event(self):
+        result = ls.grade(_letter(
+            _section('Later'),
+            _row('Green Chimneys field trip', 'Tue, Sep 29', rid='a'),
+            _section('To do'),
+            _row('Complete Green Chimneys dismissal form', 'Mon, Sep 28',
+                 kind='action', rid='b')),
+            '', KIDS, sent_at=SENT)
+        assert 'todo_under_its_event' not in _rules(result)
+
+    def test_an_everyday_rule_in_to_do_is_marked(self):
+        result = ls.grade(_letter(
+            _section('To do'),
+            _row('Send Cody to school in sneakers', kind='action', rid='a')),
+            '', KIDS, sent_at=SENT)
+        assert 'todo_is_a_task' in _rules(result)
+
+    def test_a_real_ask_is_not_an_everyday_rule(self):
+        result = ls.grade(_letter(
+            _section('To do'),
+            _row('Sign the Room 301 field trip form', kind='action', rid='a')),
+            '', KIDS, sent_at=SENT)
+        assert 'todo_is_a_task' not in _rules(result)
+
+    def test_more_than_five_to_dos_is_marked(self):
+        rows = [_row('Pay for pizza lunch %d' % i, 'Due Mon, Oct %d' % (5 + i),
+                     kind='action', rid='a%d' % i) for i in range(7)]
+        result = ls.grade(_letter(_section('To do'), *rows), '', KIDS,
+                          sent_at=SENT)
+        assert 'short_todo_list' in _rules(result)
+
+    def test_a_sixth_to_do_due_tomorrow_is_fine(self):
+        rows = [_row('Pay for pizza lunch %d' % i, 'Due Sun, Sep 27',
+                     kind='action', rid='a%d' % i) for i in range(7)]
+        result = ls.grade(_letter(_section('To do'), *rows), '', KIDS,
+                          sent_at=SENT)
+        assert 'short_todo_list' not in _rules(result)
