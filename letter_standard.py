@@ -110,6 +110,9 @@ RULES = {
                                         "still to come."),
     'todo_is_a_task': (False, "A to-do is one thing to do with a finish "
                               "line. Not a standing rule, not a hedge."),
+    'short_todo_list': (False, "The To do list shows the five most urgent. "
+                               "More only when they are due today or "
+                               "tomorrow."),
     # Craft
     'clean_titles': (True, "Every title is a whole, readable phrase: no "
                            "code, no cut-off sentence."),
@@ -640,6 +643,14 @@ def check_canceled_replaces_live(letter, roster) -> list:
 
 
 def check_todo_under_its_event(letter, roster) -> list:
+    # Under the bottom-list layout (founder 2026-09-29) every real ask sits in
+    # To do after the last event on purpose; standing apart is the design.
+    try:
+        import todo_cap
+        if todo_cap.layout_v2_enabled():
+            return []
+    except Exception:  # noqa: BLE001
+        pass
     try:
         import event_context as ec
     except Exception:  # noqa: BLE001
@@ -963,12 +974,52 @@ _NOT_A_TASK_RE = re.compile(
 
 
 def check_todo_is_a_task(letter, roster) -> list:
+    try:
+        import standing_guidance as _sg
+    except Exception:  # noqa: BLE001
+        _sg = None
     out = []
     for r in letter['rows']:
-        if r['kind'] == 'action' and _NOT_A_TASK_RE.search(r['title']):
+        if r['kind'] != 'action' or r['in_hidden_footer']:
+            continue
+        standing = False
+        if _sg is not None and not r['date']:
+            try:
+                standing = _sg.is_standing_guidance(r['title'],
+                                                    r['description'])
+            except Exception:  # noqa: BLE001
+                standing = False
+        if standing:
+            out.append(_f('todo_is_a_task', "'%s' is an everyday rule, not "
+                          "a to-do" % r['title'][:70], r))
+        elif _NOT_A_TASK_RE.search(r['title']):
             out.append(_f('todo_is_a_task', "'%s' is not a task"
                           % r['title'][:70], r))
     return out
+
+
+def check_short_todo_list(letter, roster) -> list:
+    """Founder 2026-09-28: "Show only the five most urgent, period." A
+    sixth row is fine only when it is due today or tomorrow."""
+    try:
+        import todo_cap
+        cap = todo_cap.cap_count()
+    except Exception:  # noqa: BLE001
+        cap = 5
+    day = letter['letter_day']
+    todo = [r for r in letter['rows']
+            if not r['in_hidden_footer'] and not r['nested']
+            and (r['section'] or '').strip().lower().startswith('to do')]
+    if len(todo) <= cap:
+        return []
+    tomorrow = (day + timedelta(days=1)).isoformat() if day else ''
+    later = [r for r in todo if not (r['date'] and tomorrow
+                                     and r['date'] <= tomorrow)]
+    extra = len(todo) - cap
+    if extra <= 0 or not later:
+        return []
+    return [_f('short_todo_list', "To do lists %d; the limit is %d"
+               % (len(todo), cap))]
 
 
 def check_clean_titles(letter, roster) -> list:
@@ -1028,6 +1079,7 @@ _CHECKS = (
     ('preheader_in_body', check_preheader_in_body),
     ('canceled_has_its_day', check_canceled_has_its_day),
     ('todo_is_a_task', check_todo_is_a_task),
+    ('short_todo_list', check_short_todo_list),
     ('clean_titles', check_clean_titles),
     ('has_source', check_has_source),
 )

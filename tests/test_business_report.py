@@ -39,9 +39,9 @@ def test_report_keeps_partial_evidence_unmeasured_and_escapes_content():
             "url": "https://example.com/decision?x=1&y=2"}]},
     )
     assert subject == "DailyNest business report for 2026-09-17"
-    assert "1 of 3 delivered Digests" in text
-    assert "Some accounts couldn't be checked" in text
-    assert "Repair tracking could not be checked" in html
+    # No graded letters means no quality number, never a zero.
+    assert "couldn't grade yesterday's letters" in text
+    assert "Opens: we couldn't measure them" in text
     assert "Wrong &lt;location&gt;" not in html
     assert "Choose &lt;scope&gt;" in html
     assert "Pick A &amp; B" in html
@@ -62,7 +62,7 @@ def test_report_does_not_turn_unavailable_sections_into_zero_or_all_clear():
     )
     assert "couldn't check" in text
     assert "0 delivered" not in text
-    assert "couldn't confirm any decisions" in text
+    assert "couldn't read the work list" in text
     assert 'href="https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d"' in html
 
 
