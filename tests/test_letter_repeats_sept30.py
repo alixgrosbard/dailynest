@@ -415,3 +415,50 @@ class TestTheLetterPrintsTheBreakOnceUnderToday:
                   'action_items': []}
         out = _sections(parsed, kids, datetime(2026, 9, 30, 7, 0))
         assert out == [('Today', 'Fall Break - no school')]
+
+
+class TestADayThatSaysMoreThanTheBreakStays:
+    """Replay of 102 delivered letters (Sept 28-30) through the live fold:
+    these rows were the ones it hid that a parent would miss."""
+
+    def test_a_second_school_named_only_in_the_detail(self):
+        # Meg Roth: the span covers Grassland Middle; Walnut Grove is only here.
+        span = _ev('Fall Break - no school', '2026-10-12', kid='Hadley', end='2026-10-16',
+                   location='Grassland Middle School', school_calendar_key='g')
+        day = _ev('Fall Break - no school', '2026-10-12',
+                  desc='No school Oct 12–16 at Walnut Grove Elementary and Grassland Middle.')
+        kept, _ = rh.drop_days_inside_published_span([span, day],
+                                                     ['Hadley', 'Brant', 'Gretchen', 'Silas'])
+        assert len(kept) == 2
+
+    def test_conference_hours_stay(self):
+        # Nora Murphy
+        span = _ev('Conferences, no school E-5', '2026-10-13', kid='Malachi,Mecca',
+                   end='2026-10-14', location='Eisenhower', school_calendar_key='e')
+        for day, desc in [('2026-10-13', 'No school E-5; conferences Tue 11:30am-7:30pm. '
+                                         'Kid Zone is not on the closed list, so likely open.'),
+                          ('2026-10-14', 'No school E-5; conferences Wed 8:00am–4:00pm.')]:
+            row = _ev('Eisenhower: no school — conferences', day, kid='Malachi,Mecca',
+                      desc=desc, location='Eisenhower')
+            kept, _ = rh.drop_days_inside_published_span([span, row], ['Malachi', 'Mecca'])
+            assert len(kept) == 2, desc
+
+    def test_a_center_that_stays_open(self):
+        # patryfa
+        span = _ev('Fall Break - No School', '2026-10-05', kid='Ellie', end='2026-10-12',
+                   location='Walnut Acres Elementary', school_calendar_key='wa')
+        row = _ev('Walnut Acres: Fall Break - No School', '2026-10-05', kid='Ellie',
+                  location='Walnut Acres Elementary',
+                  desc="Elementary is out through October 12; children's center stays open "
+                       'October 5–9 and is closed October 12.')
+        kept, _ = rh.drop_days_inside_published_span([span, row], ['Ellie'])
+        assert len(kept) == 2
+
+    def test_a_plain_restatement_still_folds(self):
+        span = _fbcwp_span()
+        for desc in ('No school through October 2.', 'Students off through the break.', ''):
+            row = _ev('FBCWP: Fall Break - no school', '2026-09-30', desc=desc,
+                      location='First Baptist Cumming Weekday Preschool')
+            kept, _ = rh.drop_days_inside_published_span([span, row], HAMILTON_KIDS,
+                                                         HAMILTON_ORGS)
+            assert len(kept) == 1, desc

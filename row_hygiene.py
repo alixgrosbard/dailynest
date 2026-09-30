@@ -971,6 +971,63 @@ def _span_schools_disagree(day_row, span, kid_names=()) -> bool:
     return not (inside(pa, pb) or inside(pb, pa))
 
 
+# Words that say the day is off, or name when, never a place or a thing
+# the parent would lose.
+_DETAIL_PLAIN_CAPS = frozenset({
+    'no', 'school', 'schools', 'closed', 'students', 'student', 'the', 'fall',
+    'winter', 'spring', 'break', 'holiday', 'recess', 'vacation', 'day', 'days',
+    'week', 'weekend', 'break', 'published', 'calendar', 'all', 'there', 'is',
+    'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+    'september', 'october', 'november', 'december', 'jan', 'feb', 'mar', 'apr',
+    'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'monday', 'tuesday',
+    'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'mon', 'tue', 'wed',
+    'thu', 'fri', 'sat', 'sun', 'parent', 'parents', 'families', 'family',
+})
+_DETAIL_EXCEPTION_RE = re.compile(
+    r"(?i)\b(?:open|opens|except|but|only|half[- ]day|early dismissal|"
+    r"dismissal|camp|care|center|centre|kid zone)\b")
+
+
+def _day_row_adds_detail(day_row, span) -> bool:
+    """The day row's own detail says something the break row does not, so
+    dropping it would lose it. Replay of 102 delivered letters (Sept
+    28-30): Meg Roth's "No school Oct 12-16 at Walnut Grove Elementary and
+    Grassland Middle" was the only line naming Walnut Grove, beside a span
+    for Grassland only; Nora Murphy's conference rows carried the hours
+    ("Tue 11:30am-7:30pm; Kid Zone likely open"); a children's center
+    staying open. Any of these keeps the row: a clock time, an exception
+    word (open, except, only, camp, care, dismissal...), or a capitalised
+    name that the break's own title, place and detail never say."""
+    detail = str((day_row or {}).get('description') or '')
+    if not detail.strip():
+        return False
+    if _CLOCK_IN_TEXT_RE.search(detail) and any(
+            m.group(2) or m.group(3) for m in _CLOCK_IN_TEXT_RE.finditer(detail)):
+        return True
+    if _DETAIL_EXCEPTION_RE.search(detail):
+        return True
+    known = set()
+    for field in ('title', 'location', 'description'):
+        known |= {w.casefold() for w in _WORD_RE.findall(str((span or {}).get(field) or ''))}
+    known |= {w.casefold() for w in _WORD_RE.findall(row_title(day_row, 'event'))}
+    known |= {w.casefold() for w in _WORD_RE.findall(str((day_row or {}).get('location') or ''))}
+    for sentence in re.split(r'[.;!?]\s+', detail):
+        words = _WORD_RE.findall(sentence)
+        for i, word in enumerate(words):
+            if not word[:1].isupper():
+                continue
+            low = word.casefold().split("'")[0].split('’')[0]
+            if i == 0 and low in _DETAIL_PLAIN_CAPS:
+                continue
+            if low in _DETAIL_PLAIN_CAPS or low in known or word.casefold() in known:
+                continue
+            if i == 0 and len(words) > 1:
+                # A sentence's first word is capitalised anyway.
+                continue
+            return True
+    return False
+
+
 def drop_days_inside_published_span(events: List[dict],
                                     kid_names: Iterable[str] = (),
                                     org_names: Iterable[str] = ()):
@@ -1022,6 +1079,8 @@ def drop_days_inside_published_span(events: List[dict],
             words_day = frozenset(words_day) - _CLOSURE_WORDS
             words_span = frozenset(words_span) - _CLOSURE_WORDS
             if not words_day or not words_day <= words_span:
+                continue
+            if _day_row_adds_detail(day_row, span):
                 continue
             probe = dict(span)
             probe.pop('end_date', None)
