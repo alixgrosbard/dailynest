@@ -46,8 +46,14 @@ def test_lindsay_noble_knights_moves_to_the_day_the_school_named():
         {'task': "Wear Noble Knights T-shirts for LS Noble Knights' Day",
          'deadline': '2026-10-03', 'gmail_id': 'g1'}]}
     prove_letter_dates(parsed, [PACE_WEEKLY], act=True)
-    assert parsed['events'][0]['date'] == '2026-10-22'
-    assert parsed['action_items'][0]['deadline'] == '2026-10-22'
+    # Oct 3 is written in the email (for the grandparents' breakfast), so
+    # the check cannot tell which thing it belongs to: it never MOVES the
+    # date on another row's say-so (first live morning, 2026-09-30, every
+    # such move was wrong). It drops the wrong day instead; the school's
+    # own Oct 22 row stays.
+    assert parsed['events'][0]['date'] is None
+    assert parsed['events'][1]['date'] == '2026-10-22'
+    assert parsed['action_items'][0]['deadline'] is None
 
 
 def test_noble_knights_with_no_other_row_is_not_left_on_oct_3():
@@ -408,3 +414,48 @@ def test_stored_published_calendar_rows_are_the_authority():
     prove_letter_dates(parsed, [PACE_WEEKLY], act=True)
     assert parsed['events'][0]['date'] == '2026-10-22'
     assert '_date_proof' not in parsed['events'][0]
+
+
+
+# ------------------- first live morning, 2026-09-30: moves that were wrong
+
+def test_a_second_show_is_never_moved_onto_the_first():
+    date_proof._failed.clear()
+
+    def fetch(mailbox, gid):
+        return {'gmail_id': gid, 'date': 'Mon, 21 Sep 2026 09:00:00 -0400',
+                'body': ("The Rules of Comedy opens Thursday, October 8 at 7:00 PM.\n"
+                         "A matinee follows on October 9 at 2 PM.")}
+    parsed = {'events': [
+        {'title': 'Pace Academy: The Rules of Comedy', 'date': '2026-10-08 19:00', 'gmail_id': 'gc'},
+        {'title': 'Pace Academy: The Rules of Comedy', 'date': '2026-10-09 14:00', 'gmail_id': 'gc'}],
+        'action_items': []}
+    prove_letter_dates(parsed, [], mailbox_user_id='u1', fetch_source=fetch, act=True)
+    assert parsed['events'][1]['date'] == '2026-10-09 14:00'
+
+
+def test_a_registration_deadline_is_never_moved_onto_the_race_day():
+    date_proof._failed.clear()
+
+    def fetch(mailbox, gid):
+        return {'gmail_id': gid, 'date': 'Mon, 21 Sep 2026 09:00:00 -0400',
+                'body': ("The RSS Central Park Fun Run is Saturday, October 24.\n"
+                         "Registration closes October 9.")}
+    parsed = {'events': [
+        {'title': 'RSS Central Park Fun Run', 'date': '2026-10-24', 'gmail_id': 'gr'}],
+        'action_items': [
+        {'task': 'Register for the RSS Central Park Fun Run', 'deadline': '2026-10-09', 'gmail_id': 'gr'}]}
+    prove_letter_dates(parsed, [], mailbox_user_id='u1', fetch_source=fetch, act=True)
+    assert parsed['action_items'][0]['deadline'] == '2026-10-09'
+
+
+def test_a_follow_up_is_never_moved_onto_the_event_it_is_about():
+    em = _em('gw', "Dave's Cast of Characters will run the Color War on Saturday, November 21.",
+             date='Tue, 29 Sep 2026 09:00:00 -0400')
+    parsed = {'events': [
+        {'title': "Color War with Dave's Cast of Characters", 'date': '2026-11-21', 'gmail_id': 'gw'}],
+        'action_items': [
+        {'task': "Follow up with Dave's Cast of Characters about the Color War",
+         'deadline': '2026-09-30', 'gmail_id': 'gw'}]}
+    prove_letter_dates(parsed, [em], act=True)
+    assert parsed['action_items'][0]['deadline'] != '2026-11-21'
