@@ -12498,6 +12498,36 @@ def _one_brain_group_game_occurrences(parsed):
     return parsed
 
 
+def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
+    """EVERY DATE IN A LETTER IS WRITTEN IN ITS EMAIL (founder 2026-09-30:
+    "DAILY NEST MUST NEVER GET A DATE WRONG"). A date the row's own email
+    does not state for it is corrected to the date the email does state,
+    or dropped to "date to confirm". Store-carried rows are re-checked
+    against their original email on a live build. See date_proof.py.
+    Fail-open: any error leaves the letter as the writer wrote it."""
+    try:
+        import date_proof
+        fetch = None
+        if live_fetch and (os.environ.get('DATE_PROOF_FETCH') or '1').strip() != '0':
+            from amendment_source_context import fetch_original_source as fetch
+        fixed = date_proof.parent_fixed_rows(db, user_id, parsed)
+        date_proof.prove_letter_dates(
+            parsed, emails or [], mailbox_user_id=user_id,
+            fetch_source=fetch, parent_fixed_ids=fixed)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[date-proof] skipped (fail-open): {exc}')
+    return parsed
+
+
+def _store_one_brain_date_corrections(db, user_id, parsed):
+    try:
+        import date_proof
+        if date_proof.enabled():
+            date_proof.store_corrections(db, user_id, parsed)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[date-proof] store correction skipped: {exc}')
+
+
 def refold_letter_rows(parsed, children):
     """Run the paraphrase fold again over a letter that has since grown.
 
@@ -13745,6 +13775,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     except Exception as pregraded_amendment_error:
                         print('[briefing-state] pregraded amendment read '
                               f'skipped: {pregraded_amendment_error}')
+                parsed = _prove_one_brain_dates(
+                    db, user_id, parsed, emails or [], live_fetch=False)
                 parsed = finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
                 if persist:
@@ -13752,6 +13784,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         db, user_id, parsed, emails or [], apply_updates=True)
                     parsed = persist_one_brain_letter(
                         db, user_id, parsed, base_url)
+                    _store_one_brain_date_corrections(db, user_id, parsed)
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=False)
                     if parsed.get('_may1_first'):
@@ -14171,6 +14204,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed = reconcile_source_backed_schedule_amendments(
                         parsed, open_events, emails, today_iso,
                         state_by_event_id=states, parented_event_ids=parented)
+            parsed = _prove_one_brain_dates(
+                db, user_id, parsed, emails or [],
+                live_fetch=persist and not strict_shadow and not emails_injected)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
             # The second read of a family's opening letters (founder
@@ -14237,6 +14273,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # passes above add their own, so the fold has to run once more
             # on the finished set or a row minted here ships beside its
             # own twin (Jen Himmel and Erica Cohn, delivered 2026-09-20).
+            # Rows added after the finalizer (second read, school and
+            # amendment passes) get the same date check; rows already
+            # judged are skipped, so this is one pass per row.
+            parsed = _prove_one_brain_dates(
+                db, user_id, parsed, emails or [], live_fetch=False)
             parsed = refold_letter_rows(parsed, children)
             # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
             # AFTER the finalizer: the empty-letter store fill and the
@@ -14259,6 +14300,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     db, user_id, parsed, emails or [], apply_updates=True)
                 parsed = persist_one_brain_letter(
                     db, user_id, parsed, base_url)
+                _store_one_brain_date_corrections(db, user_id, parsed)
                 parsed = apply_writer_state_updates(
                     db, user_id, parsed, emails or [], apply_updates=False)
                 persisted_ok = True
