@@ -1,0 +1,737 @@
+"""Every date in a letter must be written in the email it came from.
+
+Founder 2026-09-30: "DAILY NEST MUST NEVER GET A DATE WRONG. That is the
+absolute bare minimum of things it must do well."
+
+Two rows from the Business Report for 2026-09-28, both read off the
+delivered Resend HTML of 2026-09-28 and 2026-09-29 (Pace Academy):
+
+  * Lindsay Britt: "Pace Academy: Noble Knights' Day" on Sat Oct 3, with a
+    "Wear Noble Knights T-shirts" to-do due Oct 3. The school's day is
+    Thursday Oct 22, and the same letter ALSO carried "LS Noble Knights'
+    Day" on Oct 22 from the school's own calendar.
+  * Jkorver: "Complete the Fathers & Special Friends Day Google Form" due
+    Wed Oct 7. Oct 7 is the EVENT. The form was due Sep 30 (Lindsay's
+    letter, same school, same week, carried the right Sep 30 deadline).
+
+The writer is a model. It copied a date that was in the mail but belonged
+to something else, and nothing downstream asked whether the email says
+that date for this row. This module asks, row by row, in code:
+
+  1. Find the sentences of the source email that name this row (the same
+     two-distinctive-word matcher `missing_dates` uses to FILL a date).
+  2. A to-do whose sentence says "by / due / deadline / no later than /
+     until <date>" has that date as its deadline. One such date and the
+     row says something else: the row takes the stated deadline.
+  3. An event (or a to-do with no stated deadline) whose sentences state
+     a date: the row's date must be one of them. It is not, the row's
+     date is written nowhere else in the email, and the sentences state
+     exactly one date: the row takes that date. It is not and the
+     picture is ambiguous: the row keeps its words and loses the date
+     ("date to confirm"), unless another row in the same letter says the
+     same fact on the stated date, which corroborates the correction.
+  4. No sentence names the row: the date must at least appear somewhere
+     in the email (any spelling date_reader can read, a range it falls
+     inside, a relative day resolved against the email's own send date,
+     a weekday named within two weeks of that send date). It does not:
+     the row loses the date.
+
+Never invents: a correction is always a date the email itself states on
+the row's own words. An undated row is annoying; a wrong date sends a
+parent to the wrong place on the wrong day. When this module cannot tell,
+it leaves the row exactly as the writer wrote it and counts it.
+
+Rows copied from the family's store whose email is no longer in today's
+window are re-checked against the ORIGINAL email, fetched by its exact
+id (bounded: `MAX_FETCHES` per letter, one at a time, inside
+`FETCH_BUDGET_SECONDS`). A
+fetched original has no attachment text, so a date merely ABSENT from it
+proves nothing and is left alone; only a date the body contradicts is
+changed. That is how a wrong date already sitting in the store gets fixed
+the next morning instead of riding forward forever.
+
+Skipped: a date a parent set, a curated row, a published-calendar row
+(the calendar is the authority), a row whose source is a machine
+round-up (its own module owns that), and a row with no source email.
+
+Kill switch LETTER_DATE_PROOF (unset = ON). `0` = the pre-proof letter
+byte for byte (the proof still runs in shadow and logs what it would have
+done). SUNSET: permanent rule; retire the switch after two clean fleet
+weeks with no wrong date in the Business Report's review findings and no
+parent reporting a lost date.
+"""
+
+import os
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import date, datetime, timedelta
+
+from date_reader import _MONTH_ALT, find_dates, parse_range, to_iso
+from missing_dates import _email_day, _line_matches, _parse_day, _source_text
+from roundup_source import distinctive_tokens, is_roundup
+
+MAX_FETCHES = 30
+FETCH_BUDGET_SECONDS = 45.0
+# One at a time: every fetch refreshes the family's Google token, and two
+# refreshes racing on one account is how a token write gets lost.
+FETCH_WORKERS = 1
+WEEKDAY_PROXIMITY_DAYS = 14
+_CACHE_MAX = 500
+
+_WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+             'saturday', 'sunday')
+
+# A deadline cue sitting right in front of a date. Between the cue and the
+# date only a weekday, a clock time, "on", "the end of (the day)" or a
+# colon may appear, so "Stop by the table on Oct 7" is NOT a deadline.
+_CUE_TAIL_RE = re.compile(
+    r"(?i)\b(?:due|deadline|by|no\s+later\s+than|before|until|closes?|"
+    r"closing|submit(?:ted)?\s+by|return(?:ed)?\s+by|rsvp\s+by)\b"
+    r"(?:\s*[:\-–—]\s*|\s+|,\s*)"
+    r"(?:(?:the\s+end\s+of\s+(?:the\s+)?(?:day\s+)?(?:on\s+)?)|"
+    r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\.?,?\s+)|"
+    r"(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?,?\s+(?:on\s+)?)|"
+    r"(?:noon|midnight),?\s+(?:on\s+)?|"
+    r"(?:on\s+))*$")
+
+# Abbreviation dots that would otherwise end a "sentence" in the middle of
+# "Wed. Oct. 7". date_reader reads "Oct 7" without the dot.
+_ABBREV_DOT_RE = re.compile(
+    r'(?i)\b(jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|mon|tue|tues|'
+    r'wed|thu|thur|thurs|fri|sat|sun|mr|mrs|ms|dr|st|a\.m|p\.m)\.')
+_SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+(?=[A-Z"“])|\s+[•|·]\s+|\n+')
+_ORDINAL_RE = re.compile(r'\b(\d{1,2})(?:st|nd|rd|th)\b', re.I)
+_LOOSE_MD_RE = re.compile(r'\b(\d{1,2})[.\-](\d{1,2})\b')
+_RECUR_RE = re.compile(r'(?i)\b(?:every|each|weekly|mondays|tuesdays|'
+                       r'wednesdays|thursdays|fridays|saturdays|sundays)\b')
+_RELATIVE_RE = re.compile(
+    r'(?i)\b(?:today|tonight|tomorrow|this\s+weekend|'
+    r'(?:this|next|coming)\s+(?:monday|tuesday|wednesday|thursday|friday|'
+    r'saturday|sunday))\b')
+
+
+def enabled():
+    """LETTER_DATE_PROOF kill switch. Unset = ON; `0` = shadow only."""
+    raw = (os.environ.get('LETTER_DATE_PROOF') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+# ----------------------------------------------------------------- reading
+
+# Reply-chain and forwarded-message header lines carry a date that is the
+# day somebody WROTE, never the day of anything ("On Mon, Sep 21, 2026 at
+# 3:00 PM Coach Smith wrote:"). They are dropped before reading.
+_HEADER_LINE_RE = re.compile(
+    r'(?im)^\s*(?:>\s*)*(?:on\s.{4,200}\bwrote:\s*$|'
+    r'(?:from|sent|date|to|cc|subject):\s.*$|-{3,}\s*forwarded message\s*-{3,}.*$)')
+_QUOTE_PREFIX_RE = re.compile(r'(?m)^\s*(?:>\s*)+')
+# "Oct 3, 10, 17 and 24" / "October 3rd, 10th & 17th": one month, many days.
+_DAY_LIST_RE = re.compile(
+    r'(?i)\b(' + _MONTH_ALT + r')\.?\s+(\d{1,2})(?:st|nd|rd|th)?'
+    r'((?:\s*(?:,|and|&|,\s*and)\s*\d{1,2}(?:st|nd|rd|th)?\b)+)')
+_RANGE_GAP_RE = re.compile(
+    r'(?i)^\W*(?:-|–|—|to|through|thru|until|till)\W*'
+    r'(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\.?,?\s*)?$')
+# Words that tie a day to something other than a written date: a weekday,
+# a holiday ("the Saturday after Thanksgiving"), a series. A sentence with
+# any of these can prove a date but never justify moving one.
+_SOFT_RE = re.compile(
+    r'(?i)\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
+    r'mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays|'
+    r'tues|thurs|every|each|weekly|\d{1,2}(?:st|nd|rd|th)|'
+    r'today|tonight|tomorrow|weekend|next\s+week|this\s+week)\b')
+_HOLIDAY_RE = re.compile(r'\b(?:[Aa]fter|[Bb]efore|[Ff]ollowing)\s+(?:the\s+)?[A-Z][a-z]+')
+_WEEKDAY_BEFORE_DATE_RE = re.compile(
+    r'(?i)\b(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\.?,?\s*$')
+
+
+def _is_soft(sentence, hits):
+    """A day word that is NOT just the weekday printed in front of a date."""
+    keep, pos = [], 0
+    for _, start, end, _ in hits:
+        head = sentence[pos:start]
+        keep.append(_WEEKDAY_BEFORE_DATE_RE.sub('', head))
+        pos = end
+    keep.append(sentence[pos:])
+    rest = ' '.join(keep)
+    return bool(_SOFT_RE.search(rest) or _HOLIDAY_RE.search(rest))
+
+
+def _clean(text):
+    text = _HEADER_LINE_RE.sub('', text or '')
+    return _QUOTE_PREFIX_RE.sub('', text)
+
+
+def _sentences(text):
+    text = _ABBREV_DOT_RE.sub(lambda m: m.group(1), text or '')
+    return [s.strip() for s in _SENTENCE_SPLIT_RE.split(text) if s and s.strip()]
+
+
+def _day_of(value):
+    return _parse_day(str(value or '')[:10])
+
+
+def _abs_hits(sentence, anchor):
+    """(day, start, end, cue_text) for every absolute date in the sentence.
+    cue_text is the clause in front of a deadline cue, '' when uncued."""
+    out = []
+    prev_end = None
+    for hit in find_dates(sentence, anchor=anchor):
+        day = _day_of(hit.get('date'))
+        if day is None:
+            continue
+        start = hit.get('start', 0)
+        before = sentence[:start]
+        # "open Oct 6 until Oct 9" is a range, not a deadline of Oct 9.
+        in_range = (prev_end is not None and
+                    bool(_RANGE_GAP_RE.match(sentence[prev_end:start])))
+        prev_end = start + len(hit.get('raw') or '')
+        cue = None if in_range else _CUE_TAIL_RE.search(before[-60:])
+        clause = ''
+        if cue:
+            head = before[:len(before) - len(before[-60:]) + cue.start()]
+            clause = re.split(r'[;()—–]|\s-\s|[.!?]\s', head)[-1]
+            clause = (clause + ' ' + cue.group(0)).strip()
+        out.append((day, start, start + len(hit.get('raw') or ''), clause))
+    return out
+
+
+def _range_days(sentence, hits, anchor):
+    days = set()
+    rng = parse_range(sentence, anchor=anchor)
+    pairs = []
+    if rng:
+        pairs.append((_day_of(rng[0]), _day_of(rng[1])))
+    for (d1, _, e1, _), (d2, s2, _, _) in zip(hits, hits[1:]):
+        if _RANGE_GAP_RE.match(sentence[e1:s2]):
+            pairs.append((d1, d2))
+    for start, end in pairs:
+        if start and end and start <= end and (end - start).days <= 120:
+            days.update(start + timedelta(days=i)
+                        for i in range((end - start).days + 1))
+    return days
+
+
+def _list_days(sentence, anchor):
+    days = set()
+    for m in _DAY_LIST_RE.finditer(sentence):
+        month = m.group(1)
+        for num in [m.group(2)] + re.findall(r'\d{1,2}', m.group(3)):
+            day = _day_of(to_iso(f'{month} {num}', anchor=anchor))
+            if day is not None:
+                days.add(day)
+    return days
+
+
+def _relative_days(sentence, anchor):
+    days = set()
+    for m in _RELATIVE_RE.finditer(sentence):
+        day = _day_of(to_iso(m.group(0), anchor=anchor))
+        if day is not None:
+            days.add(day)
+    return days
+
+
+class _Reading:
+    """What one email says, sentence by sentence, as sets of days."""
+
+    def __init__(self, email):
+        self.anchor = _email_day(email)
+        self.text = _clean(_source_text(email) + '\n' +
+                           str(email.get('ics_prose') or ''))
+        self.sentences = _sentences(self.text)
+        anchor = self.anchor or date.today()
+        self.per_sentence = []
+        self.all_days = set()
+        for s in self.sentences:
+            hits = _abs_hits(s, anchor)
+            extra = _range_days(s, hits, anchor) | _list_days(s, anchor)
+            rel = _relative_days(s, anchor) if self.anchor else set()
+            soft = _is_soft(s, hits) or bool(_list_days(s, anchor))
+            self.per_sentence.append((s, hits, extra | rel, soft))
+            self.all_days.update(h[0] for h in hits)
+            self.all_days.update(extra)
+            self.all_days.update(rel)
+        low = self.text.lower()
+        self.ordinals = {int(m.group(1)) for m in _ORDINAL_RE.finditer(self.text)}
+        self.loose_md = {(int(a), int(b)) for a, b in _LOOSE_MD_RE.findall(self.text)}
+        self.weekdays = {w for w in _WEEKDAYS if re.search(r'\b%ss?\b' % w, low)}
+        self.recurs = bool(_RECUR_RE.search(self.text))
+
+    def states(self, day):
+        """Generous: does this email say this day in any readable way?"""
+        if day in self.all_days:
+            return True
+        if (day.month, day.day) in self.loose_md:
+            return True
+        if day.day in self.ordinals and self.anchor and \
+                abs((day - self.anchor).days) <= 60:
+            return True
+        wd = _WEEKDAYS[day.weekday()]
+        if wd in self.weekdays:
+            if self.recurs:
+                return True
+            if self.anchor and 0 <= (day - self.anchor).days <= WEEKDAY_PROXIMITY_DAYS:
+                return True
+        return False
+
+    def about(self, title, action_words=frozenset(), title_tokens=frozenset()):
+        """What the sentences naming this row say.
+
+        own_cued: deadlines cued in a clause that carries this to-do's own
+        admin verb/noun AND one of its own distinctive words (so "order
+        your T-shirt by Oct 5" is not the deadline of "Wear your T-shirt").
+        single: plain written dates. proof: every day those sentences
+        support. soft: a weekday, holiday, series or list sits there."""
+        own_cued, single, proof = set(), set(), set()
+        soft = False
+        for s, hits, extra, is_soft in self.per_sentence:
+            if not _line_matches(s, title):
+                continue
+            soft = soft or is_soft
+            for day, _, _, clause in hits:
+                proof.add(day)
+                if clause:
+                    words = set(re.findall(r'[a-z0-9]+', clause.lower()))
+                    if (words & action_words) and (words & title_tokens):
+                        own_cued.add(day)
+                    continue
+                single.add(day)
+            proof.update(extra)
+        return own_cued, single, proof, soft
+
+
+# ------------------------------------------------------------------ rules
+
+def _title(row, kind):
+    return str(row.get('title' if kind == 'event' else 'task') or '').strip()
+
+
+def _date_key(kind):
+    return 'date' if kind == 'event' else 'deadline'
+
+
+# A to-do's own admin verb or object. Its deadline is the date cued by one
+# of these ("complete the form by Sep 30"), never a date cued for some
+# other ask in the same sentence ("order your T-shirt by Oct 5").
+_ACTION_WORDS = frozenset({
+    'form', 'forms', 'rsvp', 'order', 'signup', 'sign', 'register',
+    'registration', 'pay', 'payment', 'return', 'submit', 'complete',
+    'fill', 'permission', 'slip', 'application', 'apply', 'deposit', 'fee',
+    'fees', 'book', 'reserve', 'purchase', 'buy', 'enroll', 'enrollment',
+    'survey', 'questionnaire', 'waiver', 'upload', 'renew',
+})
+
+
+def _words(text):
+    return set(re.findall(r'[a-z0-9]+', (text or '').lower()))
+
+
+def _same_fact_titles(a, b):
+    """Two titles naming the same thing: one's distinctive words are all
+    in the other, and the other adds nothing longer than two letters
+    ("LS Noble Knights' Day" / "Noble Knights' Day", never "Picture Day
+    retakes" / "Picture Day")."""
+    ta = distinctive_tokens(a.split(':', 1)[-1])
+    tb = distinctive_tokens(b.split(':', 1)[-1])
+    if not ta or not tb:
+        return False
+    small, big = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    return small <= big and all(len(t) <= 2 for t in big - small)
+
+
+def _corroborated(parsed, row, kind, day):
+    """Another row in this letter names the same thing on `day`."""
+    title = _title(row, kind)
+    for other_kind, key in (('event', 'events'), ('action', 'action_items')):
+        for other in parsed.get(key) or []:
+            if other is row or not isinstance(other, dict):
+                continue
+            if other.get('_date_proof') in ('correct', 'undate'):
+                continue
+            if _day_of(other.get(_date_key(other_kind))) != day:
+                continue
+            if _same_fact_titles(_title(other, other_kind), title):
+                return True
+            # A to-do about an event ("Wear Noble Knights T-shirts for LS
+            # Noble Knights' Day") agrees with that event's own day.
+            if kind == 'action' and other_kind == 'event':
+                ev = distinctive_tokens(_title(other, other_kind).split(':', 1)[-1])
+                if len(ev) >= 2 and ev <= distinctive_tokens(title):
+                    return True
+    return False
+
+
+def judge(row, kind, reading, parsed=None, fetched=False):
+    """('proven'|'correct'|'undate'|'unknown', day_or_None, reason).
+
+    Moving a date is the one thing here that could itself put a wrong date
+    in a letter, so it needs the strongest proof: the date is written on
+    the row's own words, as a plain date (no weekday word, holiday, list
+    or series in that sentence), on or after the email was sent. Anything
+    weaker leaves the row as written or drops the date. A fetched original
+    (no attachment text) never moves a date on its own evidence."""
+    day = _day_of(row.get(_date_key(kind)))
+    if day is None:
+        return 'unknown', None, 'no date'
+    title = _title(row, kind)
+    action_words = (_words(title) & _ACTION_WORDS) if kind == 'action' else set()
+    own_cued, single, proof, soft = reading.about(
+        title, frozenset(action_words), frozenset(distinctive_tokens(title)))
+    sent = reading.anchor
+
+    def can_move_to(target):
+        return sent is None or target >= sent
+
+    if kind == 'action' and own_cued:
+        if day in own_cued:
+            return 'proven', None, 'stated deadline'
+        if len(own_cued) == 1:
+            target = next(iter(own_cued))
+            # The email itself says "<this to-do's own ask> by <date>":
+            # affirmative evidence, good enough even from a fetched original.
+            if can_move_to(target):
+                return 'correct', target, 'email states this deadline'
+            if can_move_to(target) and parsed is not None and \
+                    _corroborated(parsed, row, kind, target):
+                return 'correct', target, 'email and another row agree'
+            return ('unknown' if fetched else 'undate'), None, \
+                'email states a different deadline'
+        return ('unknown' if fetched or reading.states(day) else 'undate'), \
+            None, 'several deadlines on its words'
+
+    if day in proof:
+        return 'proven', None, 'date on its own words'
+    if soft:
+        # A weekday, holiday, list or series sits on its words: we cannot
+        # read it well enough to say the date is wrong.
+        return 'unknown', None, 'its words carry a day we cannot read'
+    stated = reading.states(day)
+    if len(single) == 1:
+        target = next(iter(single))
+        if can_move_to(target) and parsed is not None and \
+                _corroborated(parsed, row, kind, target):
+            return 'correct', target, 'email and another row agree'
+        if not stated and not fetched and can_move_to(target):
+            return 'correct', target, 'email states a different date'
+        if fetched:
+            return 'unknown', None, 'original states a different date'
+        return 'undate', None, 'email gives its words a different date'
+    if single:
+        if stated or fetched:
+            return 'unknown', None, 'its words carry other dates'
+        return 'undate', None, 'its words carry other dates, never this one'
+    if stated:
+        return 'proven', None, 'date in the email'
+    if fetched:
+        # A fetched original carries no attachment or linked-page text,
+        # so a date merely absent from it is not evidence of anything.
+        return 'unknown', None, 'not in the original body'
+    return 'undate', None, 'date not in the email'
+
+
+def _skip(row, parent_fixed_ids):
+    if not isinstance(row, dict) or row.get('_check_hidden'):
+        return True
+    if row.get('_date_proof'):
+        return True
+    if row.get('_source_backed_amendment_proof') is not None:
+        return True
+    if id(row) in parent_fixed_ids:
+        return True
+    try:
+        from curated_events import is_curated_row
+        if is_curated_row(row):
+            return True
+    except Exception:
+        pass
+    marks = ' '.join(str(row.get(k) or '') for k in
+                     ('source_sender', 'source_subject', 'source')).lower()
+    if ('published school calendar' in marks or 'school_calendar' in marks
+            or row.get('_school_calendar') or row.get('_school_calendar_key')):
+        return True
+    return False
+
+
+# Ids DailyNest minted for things that never were a Gmail message: a text
+# to DailyNest, a save@ forward, a dashboard upload. Never asked of Gmail.
+_LOCAL_PREFIXES = ('sms-', 'fwd-', 'upload-')
+
+
+def _source_id(row):
+    for key in ('gmail_id', 'source_email_id'):
+        gid = str(row.get(key) or '').strip()
+        if gid:
+            return gid
+    return ''
+
+
+def _stored_ids(row):
+    """Ids of the stored row this letter row IS -- never a guess. A writer
+    `_state_item_id` counts only once persist accepted it."""
+    ids = []
+    if row.get('_state_id_accepted') and row.get('_state_item_id'):
+        ids.append(str(row['_state_item_id']))
+    for k in ('_carried_id', 'event_id', '_action_id'):
+        if row.get(k):
+            ids.append(str(row[k]))
+    return [i for i in dict.fromkeys(ids) if i.strip()]
+
+
+def _clock(row, before):
+    if len(before) > 10 and re.match(r'^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}', before):
+        return before.replace('T', ' ')[11:16]
+    try:
+        from oneshot_digest import _parse_clock_to_hhmm
+        return _parse_clock_to_hhmm(row.get('time'))
+    except Exception:
+        return ''
+
+
+def _apply(row, kind, verdict, target, reason, act):
+    key = _date_key(kind)
+    before = str(row.get(key) or '')
+    row['_date_proof'] = verdict
+    if not act or verdict not in ('correct', 'undate'):
+        return
+    row['_date_proof_was'] = before
+    row['_date_proof_reason'] = reason
+    row['_date_proof_prior_ids'] = _stored_ids(row)
+    old_day = _day_of(before)
+    if verdict == 'undate':
+        row[key] = None
+        for end_key in ('end_date', 'end_time'):
+            if row.get(end_key):
+                row[end_key] = None
+        row['_check_undated'] = 'date not in its email: ' + reason
+        return
+    iso = target.isoformat()
+    if kind == 'event':
+        clock = _clock(row, before)
+        row[key] = f'{iso} {clock}' if clock else iso
+        # Keep a multi-day row's length; never leave its end before its start.
+        for end_key in ('end_date', 'end_time'):
+            end_raw = str(row.get(end_key) or '')
+            end_day = _day_of(end_raw)
+            if end_day is None or old_day is None:
+                continue
+            shifted = end_day + (target - old_day)
+            row[end_key] = shifted.isoformat() + end_raw[10:]
+    else:
+        row[key] = iso
+
+
+# ---------------------------------------------------------------- fetching
+
+# Only FAILED ids are remembered, for an hour, so a dead id is not re-asked
+# on the watchdog's retry. Email bodies are never kept past a build.
+_FAILED_TTL_SECONDS = 3600
+_failed = {}
+_cache_lock = threading.Lock()
+
+
+def _fetch_originals(pointers, fetch_source, budget=FETCH_BUDGET_SECONDS):
+    """{(mailbox, id): email} for as many pointers as the budget allows.
+    One at a time; the build waits for an in-flight fetch to finish (each
+    has its own 15 s timeout) so no token refresh outlives the proof."""
+    out = {}
+    now = time.monotonic()
+    with _cache_lock:
+        for p, at in list(_failed.items()):
+            if now - at > _FAILED_TTL_SECONDS:
+                _failed.pop(p, None)
+        todo = [p for p in pointers if p not in _failed][:MAX_FETCHES]
+    if not todo or fetch_source is None:
+        return out
+    pool = ThreadPoolExecutor(max_workers=FETCH_WORKERS)
+    try:
+        futures = {pool.submit(fetch_source, mb, gid): (mb, gid) for mb, gid in todo}
+        done, _ = wait(futures, timeout=budget)
+        for fut in done:
+            p = futures[fut]
+            try:
+                got = fut.result()
+            except Exception:
+                got = None
+            if isinstance(got, dict) and str(got.get('body') or '').strip():
+                out[p] = got
+                continue
+            with _cache_lock:
+                if len(_failed) >= _CACHE_MAX:
+                    _failed.clear()
+                _failed[p] = time.monotonic()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    return out
+
+
+# -------------------------------------------------------------------- run
+
+def prove_letter_dates(parsed, emails, *, mailbox_user_id=None,
+                       fetch_source=None, parent_fixed_ids=None, act=None,
+                       local_source=None):
+    """Check every dated row against its own email. Mutates `parsed`.
+
+    Returns a summary dict (also logged as one `[date-proof]` line)."""
+    parsed = parsed if isinstance(parsed, dict) else {}
+    act = enabled() if act is None else act
+    parent_fixed_ids = parent_fixed_ids or set()
+    by_id = {}
+    for em in emails or []:
+        if isinstance(em, dict):
+            gid = str(em.get('gmail_id') or em.get('id') or '').strip()
+            if gid and gid not in by_id:
+                by_id[gid] = em
+
+    work = []
+    wanted = set()
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        for row in parsed.get(key) or []:
+            if _skip(row, parent_fixed_ids):
+                continue
+            if _day_of(row.get(_date_key(kind))) is None:
+                continue
+            gid = _source_id(row)
+            if not gid:
+                continue
+            if gid in by_id:
+                work.append((kind, row, by_id[gid], False))
+                continue
+            if gid.startswith(_LOCAL_PREFIXES):
+                # A save@ forward keeps its full text on file; read it the
+                # careful way (like a fetched original: no date moves just
+                # because a date is missing). Texts and uploads keep no
+                # readable text, so they stay as written.
+                local = None
+                if local_source is not None and gid.startswith('fwd-'):
+                    try:
+                        local = local_source(gid)
+                    except Exception:
+                        local = None
+                if isinstance(local, dict) and str(local.get('body') or '').strip():
+                    work.append((kind, row, dict(local, gmail_id=gid), 'local'))
+                else:
+                    work.append((kind, row, None, 'local'))
+                continue
+            mailbox = str(row.get('source_mailbox_user_id') or mailbox_user_id or '').strip()
+            if mailbox and fetch_source is not None:
+                wanted.add((mailbox, gid))
+                work.append((kind, row, (mailbox, gid), True))
+
+    fetched = _fetch_originals(sorted(wanted), fetch_source) if wanted else {}
+    readings = {}
+    counts = {'proven': 0, 'correct': 0, 'undate': 0, 'unknown': 0,
+              'unreachable': 0}
+    changed = []
+    # Events first, so a to-do can be corroborated by its corrected event.
+    for kind, row, src, is_fetched in sorted(work, key=lambda w: w[0] != 'event'):
+        if is_fetched == 'local':
+            email = src
+        else:
+            email = fetched.get(src) if is_fetched else src
+        if not isinstance(email, dict) or is_roundup(email):
+            counts['unreachable'] += 1
+            continue
+        key = str(email.get('gmail_id') or id(email))
+        reading = readings.get(key)
+        if reading is None:
+            reading = readings[key] = _Reading(email)
+        try:
+            verdict, target, reason = judge(row, kind, reading, parsed,
+                                            fetched=is_fetched)
+        except Exception as exc:  # fail-open: the row stays as written
+            print(f'[date-proof] judge failed (row kept): {exc}')
+            continue
+        counts[verdict] += 1
+        if verdict in ('correct', 'undate'):
+            changed.append((kind, _title(row, kind)[:60],
+                            str(row.get(_date_key(kind)) or '')[:10],
+                            target.isoformat() if target else None, reason,
+                            {'local': 'forward', True: 'original'}.get(
+                                is_fetched, 'window')))
+        _apply(row, kind, verdict, target, reason, act)
+
+    mode = 'act' if act else 'SHADOW'
+    print(f"[date-proof] {mode} proven={counts['proven']} "
+          f"corrected={counts['correct']} undated={counts['undate']} "
+          f"unknown={counts['unknown']} unreachable={counts['unreachable']} "
+          f"fetched={len(fetched)}/{len(wanted)}")
+    for kind, title, was, now, reason, where in changed:
+        print(f"[date-proof] {mode} {kind} {title!r} {was} -> "
+              f"{now or 'date to confirm'} ({reason}; {where})")
+    counts['changed'] = changed
+    return counts
+
+
+def parent_fixed_rows(db, user_id, parsed):
+    """id() of every letter row whose date a parent set herself.
+
+    Asked the way apply_saved_parent_decisions asks (day plus clock, then
+    the date-only legacy form) and deliberately wider: any match on either
+    form, and an unreadable answer, means hands off."""
+    out = set()
+    if not hasattr(db, 'get_parent_decisions_for_facts'):
+        return out
+    try:
+        from oneshot_digest import _day_and_clock
+    except Exception:
+        def _day_and_clock(value, _time=''):
+            return str(value or '')[:10] or None
+    rows = []
+    for kind, key, title_key in (('event', 'events', 'title'),
+                                 ('action', 'action_items', 'task')):
+        for row in parsed.get(key) or []:
+            if isinstance(row, dict):
+                rows.append((kind, title_key, row))
+    for legacy in (False, True):
+        facts = []
+        for kind, title_key, row in rows:
+            dk = _date_key(kind)
+            when = row.get(dk)
+            if kind == 'event':
+                when = _day_and_clock(when, row.get('time'))
+            if legacy:
+                when = str(when or '')[:10] or None
+            facts.append({'kind': kind, 'gmail_id': row.get('gmail_id'),
+                          title_key: row.get(title_key),
+                          'child': row.get('child'), dk: when})
+        try:
+            for d in db.get_parent_decisions_for_facts(user_id, facts) or []:
+                idx = d.get('fact_index')
+                if isinstance(idx, int) and 0 <= idx < len(rows):
+                    out.add(id(rows[idx][2]))
+        except Exception as exc:
+            print(f'[date-proof] parent decisions unreadable, skipping all: {exc}')
+            return {id(r) for _, _, r in rows}
+    return out
+
+
+def store_corrections(db, user_id, parsed):
+    """Write a corrected date onto the stored row(s) it came from, so the
+    wrong date cannot ride forward from the store. Undated rows are left
+    in the store as they are (tomorrow's proof re-checks them)."""
+    if not hasattr(db, 'update_item_attribution_and_date'):
+        return 0
+    n = 0
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict) or row.get('_date_proof') != 'correct':
+                continue
+            if not row.get('_date_proof_was'):
+                continue
+            new = str(row.get(_date_key(kind)) or '').strip()
+            if not new:
+                continue
+            ids = set(row.get('_date_proof_prior_ids') or []) | set(_stored_ids(row))
+            for item_id in ids:
+                try:
+                    if db.update_item_attribution_and_date(
+                            user_id, kind, item_id, new_date=new):
+                        n += 1
+                except Exception as exc:
+                    print(f'[date-proof] store update failed id={item_id}: {exc}')
+    if n:
+        print(f'[date-proof] stored {n} corrected date(s) uid={user_id}')
+    return n
