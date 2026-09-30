@@ -12,6 +12,10 @@ Move DailyNest off the SQLite-on-Render-disk architecture to Postgres, so the
 web service can run multiple instances and deploys stop 502ing. The database
 swap is the means; zero-downtime deploys are the goal.
 
+**The database is not the only thing on the disk (2026-09-30).** About twenty
+features keep their own files beside `dailynest.db`. Until they move too, the
+disk stays and deploys still take the site down. See `DISK_FILES_INVENTORY.md`.
+
 ## What you do on your own (no permission needed)
 
 - Write and test all migration code: translation layer, backfill script,
