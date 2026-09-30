@@ -43,6 +43,7 @@ def _rows_for(db, user_id, days=None):
 def _isolate(tmp_path, monkeypatch):
     """Markers on a temp dir, flags off, DB reads from the fake."""
     monkeypatch.setattr(slc, '_marker_dir', lambda: str(tmp_path))
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'app_state.db'))
     monkeypatch.setattr(slc, 'linked_rows', _rows_for)
     for name in ('SOURCE_LINK_CLEANUP_ENABLED', 'SOURCE_LINK_CLEANUP_EXECUTE',
                  'SOURCE_LINK_CLEANUP_ACCOUNTS', 'SOURCE_LINK_CLEANUP_RUN_NOW',

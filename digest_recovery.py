@@ -152,7 +152,12 @@ def _marker_dir():
 
 
 def _token_marker_path():
+    """The pre-app_state dot-file. Read once, only to carry an old value
+    into the table; nothing writes it any more."""
     return os.path.join(_marker_dir(), '.digest_recovery_run_now')
+
+
+_RUN_NOW_KEY = 'run_now:digest_recovery'
 
 
 def run_now_requested() -> bool:
@@ -161,9 +166,9 @@ def run_now_requested() -> bool:
     DIGEST_RECOVERY_RUN_NOW is a free-text token, the same idiom as
     DRESS_REHEARSAL_RUN_NOW: change it to any new value in the Render
     dashboard and the next sweep ignores the "has their send time
-    passed" test. The token we honoured is remembered on the persistent
-    disk, so the SAME value never fires twice and a restart cannot spend
-    a second run.
+    passed" test. The token we honoured is remembered in the database
+    (app_state), so the SAME value never fires twice and a restart cannot
+    spend a second run.
 
     It relaxes the CLOCK test only. Every other guard — the named list,
     a letter already sent today, a job still running, the daily attempt
@@ -172,21 +177,19 @@ def run_now_requested() -> bool:
     token = (os.environ.get('DIGEST_RECOVERY_RUN_NOW') or '').strip()
     if not token:
         return False
-    path = _token_marker_path()
     try:
-        with open(path, encoding='utf-8') as f:
-            if f.read().strip() == token:
-                return False
-    except Exception:
-        pass
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(token)
+        import app_state
+        # A token honoured before this lived in the database is carried in
+        # from the old dot-file, or it would fire a second time.
+        app_state.migrate_legacy_file(_RUN_NOW_KEY, _token_marker_path())
+        if app_state.get(_RUN_NOW_KEY) == token:
+            return False
+        # Atomic: of two sweeps asking at once, only one is handed True.
+        return bool(app_state.claim(_RUN_NOW_KEY, token))
     except Exception:
         # Cannot remember it, so cannot promise it fires once. Refusing
         # beats looping on every sweep.
         return False
-    return True
 
 
 # --------------------------------------------------------------------- #

@@ -58,7 +58,7 @@ _PG_TRUNCATE_TABLES = [
     'trial_experiment_log', 'trial_experiment_meta', 'partner_rewards',
     'onboarding_step_events', 'weekly_number_snapshots',
     'pending_events', 'action_items', 'digest_recipients',
-    'texting_beta_requests', 'qa_findings',
+    'texting_beta_requests', 'qa_findings', 'app_state',
 ]
 
 
@@ -977,3 +977,48 @@ def test_repair_availability_actionable_guards(db):
     assert db.repair_availability_actionable(uid, 'missing') is False
     assert int(_fetch_val(db, "SELECT parent_actionable FROM action_items WHERE item_id = ?",
                           (undated,))) == 1
+
+
+# ---------------------------------------------------------------------------
+# app_state: run-now tokens and once-a-day claims (migration 0057)
+# ---------------------------------------------------------------------------
+
+def test_app_state_get_set_delete(db):
+    assert db.get_app_state('run_now:x') is None
+    db.set_app_state('run_now:x', 'tuesday')
+    assert db.get_app_state('run_now:x') == 'tuesday'
+    db.set_app_state('run_now:x', 'wednesday')          # upsert, not a second row
+    assert db.get_app_state('run_now:x') == 'wednesday'
+    assert _fetch_val(db, "SELECT COUNT(*) FROM app_state WHERE key = ?",
+                      ('run_now:x',)) == 1
+    db.delete_app_state('run_now:x')
+    assert db.get_app_state('run_now:x') is None
+    db.delete_app_state('run_now:x')                    # deleting nothing is fine
+
+
+def test_app_state_claim_is_true_only_when_the_value_changes(db):
+    assert db.claim_app_state('day_claim:x', '2026-09-30') is True    # absent
+    assert db.claim_app_state('day_claim:x', '2026-09-30') is False   # same value
+    assert db.get_app_state('day_claim:x') == '2026-09-30'
+    assert db.claim_app_state('day_claim:x', '2026-10-01') is True    # new value
+    assert db.get_app_state('day_claim:x') == '2026-10-01'
+    assert db.claim_app_state('day_claim:x', '2026-10-01') is False
+
+
+def test_app_state_claim_does_not_touch_updated_at_when_it_loses(db):
+    """A losing claim must change nothing, including the timestamp."""
+    assert db.claim_app_state('day_claim:y', 'a') is True
+    before = _fetch_val(db, "SELECT updated_at FROM app_state WHERE key = ?",
+                        ('day_claim:y',))
+    assert db.claim_app_state('day_claim:y', 'a') is False
+    after = _fetch_val(db, "SELECT updated_at FROM app_state WHERE key = ?",
+                       ('day_claim:y',))
+    assert before == after
+
+
+def test_app_state_set_bumps_updated_at_and_keeps_keys_apart(db):
+    db.set_app_state('a', '1')
+    db.set_app_state('b', '2')
+    assert db.get_app_state('a') == '1' and db.get_app_state('b') == '2'
+    assert db.claim_app_state('a', '1') is False
+    assert db.claim_app_state('b', '1') is True

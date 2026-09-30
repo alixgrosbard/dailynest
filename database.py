@@ -1962,6 +1962,20 @@ class Database:
                 "(experiment, force_remaining, force_applied_value) "
                 "VALUES ('trial_card_required', 0, '')")
 
+            # app_state: one key, one small text value. Run-now tokens and
+            # once-a-day claims used to live in dot-files beside this
+            # database on the Render disk, which pins the web service to
+            # that disk (docs/postgres/DISK_FILES_INVENTORY.md). Same shape
+            # in Postgres (migration 0057). Not per-user, so it is not on
+            # USER_ID_CLEANUP_TABLES.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
             # Grandfather all users who signed up before April 28, 2026.
             # Bumped from April 17 -> April 28 when the policy changed to
             # require a credit card at signup; everyone who signed up under
@@ -6309,6 +6323,52 @@ class Database:
                 "AND force_applied_value = ?",
                 (n, applied_value, current),
             )
+
+    # ------------------------------------------------------------------
+    # app_state: small key/value memory (run-now tokens, once-a-day claims)
+    # ------------------------------------------------------------------
+
+    def get_app_state(self, key: str) -> Optional[str]:
+        """The stored value for `key`, or None when there is none."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT value FROM app_state WHERE key = ?", (key,))
+            row = cursor.fetchone()
+            return row[0] if row else None
+
+    def set_app_state(self, key: str, value: str) -> None:
+        """Upsert `key` and bump updated_at."""
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT INTO app_state (key, value, updated_at) "
+                "VALUES (?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "value = excluded.value, updated_at = excluded.updated_at",
+                (key, value),
+            )
+
+    def claim_app_state(self, key: str, value: str) -> bool:
+        """Atomically store `value`; True only if it was absent or different.
+
+        One statement, so two sweeps racing for the same day's claim cannot
+        both win: the second one's WHERE finds the value already equal and
+        changes nothing (rowcount 0).
+        """
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "INSERT INTO app_state (key, value, updated_at) "
+                "VALUES (?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "value = excluded.value, updated_at = excluded.updated_at "
+                "WHERE app_state.value IS NOT excluded.value",
+                (key, value),
+            )
+            return cursor.rowcount == 1
+
+    def delete_app_state(self, key: str) -> None:
+        with self._connection() as conn:
+            conn.execute("DELETE FROM app_state WHERE key = ?", (key,))
 
     def get_trial_force_remaining(self) -> int:
         with self._connection() as conn:

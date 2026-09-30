@@ -14,10 +14,12 @@ import dress_rehearsal  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _markers(tmp_path, monkeypatch):
-    """Claim + run-now markers live on the Render disk in production.
-    Point them at a fresh temp folder so one test never decides another
+    """Claims + run-now tokens live in app_state (inside DATABASE_PATH) in
+    production; the old dot-files are read once to carry values across.
+    Point both at a fresh temp folder so one test never decides another
     one's outcome, or the next run of this file."""
     monkeypatch.setattr(dress_rehearsal, '_marker_dir', lambda: str(tmp_path))
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'app_state.db'))
 
 
 class FakeDB:

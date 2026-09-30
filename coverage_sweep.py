@@ -94,7 +94,13 @@ def _marker_dir():
 
 
 def _token_marker_path():
+    """The pre-app_state dot-file. Read once, only to carry an old value
+    into the table; nothing writes it any more."""
     return os.path.join(_marker_dir(), '.coverage_sweep_run_now')
+
+
+_RUN_NOW_KEY = 'run_now:coverage_sweep'
+_DAY_KEY = 'day_claim:coverage_sweep'
 
 
 def pending_run_now_token():
@@ -110,15 +116,17 @@ def pending_run_now_token():
     if not token:
         return ''
     try:
-        with open(_token_marker_path(), encoding='utf-8') as f:
-            if f.read().strip() == token:
-                return ''
+        import app_state
+        app_state.migrate_legacy_file(_RUN_NOW_KEY, _token_marker_path())
+        if app_state.get(_RUN_NOW_KEY) == token:
+            return ''
     except Exception:
         pass
     return token
 
 
 def _day_claim_path():
+    """The pre-app_state dot-file for the day claim (migration read only)."""
     return os.path.join(_marker_dir(), '.coverage_sweep_day')
 
 
@@ -131,33 +139,27 @@ def claim_today(now_utc=None) -> bool:
     running is exactly what the next tick must not start again.
     """
     day = (now_utc or datetime.utcnow()).strftime('%Y-%m-%d')
-    path = _day_claim_path()
     try:
-        with open(path, encoding='utf-8') as f:
-            if f.read().strip() == day:
-                return False
-    except Exception:
-        pass
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(day)
+        import app_state
+        app_state.migrate_legacy_file(_DAY_KEY, _day_claim_path())
+        # Atomic: of two ticks asking at once, only one is handed the day.
+        return bool(app_state.claim(_DAY_KEY, day))
     except Exception:
         # Cannot remember it, so cannot promise once-a-day. Refusing here
         # would mean never sweeping at all, which is worse.
-        pass
-    return True
+        return True
 
 
 def consume_run_now(token) -> bool:
     """Remember `token` so the same value never fires twice, including across
     a restart. Returns False when we cannot remember it — then the caller must
-    refuse rather than loop on every tick."""
+    refuse rather than loop on every tick. Also False when another sweep
+    already spent this very token, so only one of two racing sweeps runs."""
     if not token:
         return False
     try:
-        with open(_token_marker_path(), 'w', encoding='utf-8') as f:
-            f.write(str(token))
-        return True
+        import app_state
+        return bool(app_state.claim(_RUN_NOW_KEY, str(token)))
     except Exception:
         return False
 

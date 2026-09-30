@@ -23,7 +23,9 @@ TODAY = '2026-09-27'
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
+def _clean_env(monkeypatch, tmp_path):
+    # Run-now tokens and the day claim live in app_state, in DATABASE_PATH.
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     for k in ('SCHOOL_CALENDAR_SPINE', 'SCHOOL_CALENDAR_FLEET',
               'SCHOOL_CALENDAR_LOOKUP', 'SCHOOL_CALENDAR_ACCOUNTS',
               'SCHOOL_CALENDAR_WEB_SEARCH', 'SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE',

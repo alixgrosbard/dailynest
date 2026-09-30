@@ -34,8 +34,13 @@ _POSTGRES_ONLY_INTERNAL = {'alembic_version'}
 # Table-level constraint clauses that share a CREATE TABLE body with column
 # defs but are NOT columns. Matched on the first identifier of a
 # comma-separated fragment (see _columns_from_create_body).
+#
+# `key` is deliberately NOT here: it is not a table-level constraint in
+# SQLite or Postgres (only MySQL has a bare `KEY idx (...)`), and app_state
+# (migration 0057) has a real column called `key`. `PRIMARY KEY (...)` and
+# `FOREIGN KEY (...)` lead with their own first word, already listed.
 _CONSTRAINT_KEYWORDS = {
-    'primary', 'foreign', 'unique', 'check', 'constraint', 'key',
+    'primary', 'foreign', 'unique', 'check', 'constraint',
 }
 
 # KNOWN, DOCUMENTED column divergences to tolerate — {table: {column, ...}}.
