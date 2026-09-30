@@ -9,7 +9,7 @@ underlying school_calendar helpers would otherwise make.
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 
@@ -653,6 +653,100 @@ class TestRunNightly:
         scs.run_nightly(db, now_utc=datetime(2026, 9, 27), execute=True)
         assert 'riverside' not in scs._load_memory()
         assert scs._load_memory().get('_failures', 0) >= 1
+
+
+# ---------------------------------------------------------------------------
+# the search memory and the last-run report live in app_state
+# ---------------------------------------------------------------------------
+
+class TestMemoryInAppState:
+    def test_memory_round_trips_through_the_table_not_a_file(self, tmp):
+        import app_state
+        scs._save_memory({'riverside': {'outcome': 'saved'}, '_failures': 1})
+        assert scs._load_memory() == {'riverside': {'outcome': 'saved'},
+                                      '_failures': 1}
+        assert json.loads(app_state.get('memory:school_calendar_search')
+                          )['_failures'] == 1
+        assert not (tmp / 'school_calendar_searches.json').exists()
+
+    def test_a_memory_left_on_disk_before_the_move_is_carried_across(self, tmp):
+        (tmp / 'school_calendar_searches.json').write_text(json.dumps(
+            {'riverside': {'searched_at': '2026-09-20T02:00:00',
+                           'outcome': 'nothing'}, '_failures': 0}))
+        assert scs._load_memory()['riverside']['outcome'] == 'nothing'
+        # Read once: the table wins from then on.
+        scs._save_memory({'_failures': 5})
+        assert scs._load_memory() == {'_failures': 5}
+
+    def test_a_broken_or_unreachable_memory_reads_as_empty(self, tmp, monkeypatch):
+        import app_state
+        app_state.set('memory:school_calendar_search', '{ nope')
+        assert scs._load_memory() == {}
+        app_state.set('memory:school_calendar_search', '[1]')
+        assert scs._load_memory() == {}
+
+        def boom(*a, **k):
+            raise RuntimeError('db down')
+        monkeypatch.setattr(app_state, 'get', boom)
+        assert scs._load_memory() == {}
+
+    def test_a_memory_that_cannot_be_saved_is_not_fatal(self, tmp, monkeypatch):
+        import app_state
+
+        def boom(*a, **k):
+            raise RuntimeError('db down')
+        monkeypatch.setattr(app_state, 'set_json', boom)
+        scs._save_memory({'_failures': 1})            # must not raise
+
+    def test_a_dry_rehearsal_still_writes_no_per_school_memory(
+            self, tmp, monkeypatch):
+        """Only the consecutive-error counter is saved on a dry run."""
+        import app_state
+        db = _db(tmp)
+        _family(db, 'Riverside Elementary')
+        monkeypatch.setattr(scs, 'web_search',
+                            lambda *a, **k: (None, [], 'timeout'))
+        scs.run_nightly(db, now_utc=datetime(2026, 9, 27), execute=False)
+        saved = json.loads(app_state.get('memory:school_calendar_search'))
+        assert set(saved) == {'_failures'}
+
+    def test_the_memory_stays_small_enough_for_one_row(self, tmp):
+        """A few hundred schools at ~0.5 KB each is still one small value."""
+        big = {'school-%d' % i: {
+            'searched_at': '2026-09-27T02:00:00', 'outcome': 'saved',
+            'detail': '', 'domain': 'example-school-%d.k12.ny.us' % i,
+            'city': 'Riverside', 'state': 'NY', 'zip': '10001',
+            'source_url': 'https://example-school-%d.k12.ny.us/calendar' % i,
+            'season': '2026-27'} for i in range(500)}
+        scs._save_memory(big)
+        assert len(scs._load_memory()) == 500
+        import app_state
+        assert len(app_state.get('memory:school_calendar_search')) < 300_000
+
+
+class TestLastRunInAppState:
+    def test_round_trip_and_none_when_never_run(self, tmp):
+        assert scs.load_last_run() is None
+        scs.save_last_run({'saved': 2, 'day': date(2026, 9, 27)})
+        assert scs.load_last_run() == {'saved': 2, 'day': '2026-09-27'}
+        assert not (tmp / 'school_calendar_search_last.json').exists()
+
+    def test_a_report_left_on_disk_before_the_move_is_carried_across(self, tmp):
+        (tmp / 'school_calendar_search_last.json').write_text(
+            json.dumps({'saved': 7}))
+        assert scs.load_last_run() == {'saved': 7}
+        scs.save_last_run({'saved': 1})
+        assert scs.load_last_run() == {'saved': 1}
+
+    def test_unreachable_or_unwritable_is_not_fatal(self, tmp, monkeypatch):
+        import app_state
+
+        def boom(*a, **k):
+            raise RuntimeError('db down')
+        monkeypatch.setattr(app_state, 'set', boom)
+        scs.save_last_run({'saved': 1})                # must not raise
+        monkeypatch.setattr(app_state, 'get', boom)
+        assert scs.load_last_run() is None
 
 
 # ---------------------------------------------------------------------------

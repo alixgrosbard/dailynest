@@ -59,21 +59,27 @@ ALLOWLIST = {
     'blog_live.py': 'blog_overlay.json (inventory: blog posts published without a deploy)',
     'school_location.py': 'school ZIP overlay JSON (inventory: weather, school placed by hand)',
     'school_calendar_search.py':
-        'school_calendar_searches.json + school_calendar_search_last.json '
-        '(inventory: nightly school calendar web search); its token and day '
-        'claim moved to app_state, the old dot-files are read once to migrate',
+        'reads the old school_calendar_searches.json / '
+        'school_calendar_search_last.json / run-now and day dot-files once to '
+        'migrate them into app_state; delete after the deploy that moved '
+        'them has run',
     'letter_outage_pager.py': 'letter_outage_pager.json (inventory: letter outage pager)',
-    'board_sweep.py': 'last-swept marker (inventory: board sweep)',
     'web_server.py':
-        'waitlist_launch_sent.json and /tmp/dailynest_scheduler.lock '
-        '(inventory: waitlist launch email, scheduler lock)',
-    'source_link_cleanup.py':
-        '.source_link_cleanup_cursor.json (inventory: source link cleanup); '
-        'its token and day claim moved to app_state, the old dot-files are '
-        'read once to migrate',
+        '/tmp/dailynest_scheduler.lock (inventory: scheduler lock)',
     'letter_ledger_engine.py': 'letter_ledger/ JSON per family (inventory: letter ledger)',
     'letter_ledger_shadow.py': 'letter ledger shadow files (inventory: letter ledger)',
     # -- moved to app_state; the old dot-file is read once to carry it in ----
+    'board_sweep.py':
+        'reads the old board_sweep_state.json once to migrate it into '
+        'app_state; state_path() also stays because board_tidy.py keeps its '
+        'own state file in the same folder (inventory: board sweep)',
+    'source_link_cleanup.py':
+        'reads the old .source_link_cleanup_cursor.json / run-now / day '
+        'dot-files once to migrate them into app_state; delete after the '
+        'deploy that moved them has run',
+    'waitlist_launch_state.py':
+        'reads the old waitlist_launch_sent.json once to migrate it into '
+        'app_state; delete after the deploy that moved it has run',
     'digest_recovery.py':
         'reads the old .digest_recovery_run_now dot-file once to migrate it '
         'into app_state; delete after the deploy that moved it has run',

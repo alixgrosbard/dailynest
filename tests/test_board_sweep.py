@@ -488,19 +488,69 @@ def test_the_trigger_is_the_running_commit_changing():
     assert bs.should_sweep('', {})[0] is False
 
 
-def test_an_unreadable_marker_means_sweep_again_not_skip(tmp_path):
-    path = str(tmp_path / 'state.json')
-    with open(path, 'w') as fh:
-        fh.write('{ this is not json')
-    assert bs.read_state(path) == {}
+@pytest.fixture
+def own_db(tmp_path, monkeypatch):
+    """The marker lives in the database now; give each test its own."""
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'sweep.db'))
+    return tmp_path
 
 
-def test_the_marker_round_trips(tmp_path):
-    path = str(tmp_path / 'state.json')
-    assert bs.write_state('abc123', '2026-09-21T00:00:00Z', path=path)
-    assert bs.read_state(path)['last_swept_commit'] == 'abc123'
-    with open(path) as fh:
-        assert json.load(fh)['last_run_at'] == '2026-09-21T00:00:00Z'
+def test_no_marker_reads_as_empty(own_db):
+    assert bs.read_state() == {}
+
+
+def test_an_unreadable_marker_means_sweep_again_not_skip(own_db):
+    import app_state
+    app_state.set(bs.STATE_KEY, '{ this is not json')
+    assert bs.read_state() == {}
+    # A marker that is JSON but not an object is just as unusable.
+    app_state.set(bs.STATE_KEY, '["abc"]')
+    assert bs.read_state() == {}
+
+
+def test_a_database_that_cannot_be_read_means_sweep_again(own_db, monkeypatch):
+    import app_state
+
+    def boom(*a, **k):
+        raise RuntimeError('db down')
+
+    monkeypatch.setattr(app_state, 'get', boom)
+    assert bs.read_state() == {}
+
+
+def test_the_marker_round_trips(own_db):
+    assert bs.write_state('abc123', '2026-09-21T00:00:00Z',
+                          extra={'moved': 3})
+    got = bs.read_state()
+    assert got['last_swept_commit'] == 'abc123'
+    assert got['last_run_at'] == '2026-09-21T00:00:00Z'
+    assert got['moved'] == 3
+    # And it is in the table, not in a file beside the database.
+    import app_state
+    assert json.loads(app_state.get(bs.STATE_KEY))['last_swept_commit'] == 'abc123'
+    assert not (own_db / bs.STATE_FILENAME).exists()
+
+
+def test_a_marker_that_cannot_be_written_is_reported_not_raised(
+        own_db, monkeypatch):
+    import app_state
+
+    def boom(*a, **k):
+        raise RuntimeError('db down')
+
+    monkeypatch.setattr(app_state, 'set_json', boom)
+    assert bs.write_state('abc123', '2026-09-21T00:00:00Z') is False
+
+
+def test_a_marker_written_on_disk_before_the_move_is_carried_across(own_db):
+    with open(bs.state_path(), 'w') as fh:
+        json.dump({'last_swept_commit': 'oldsha',
+                   'last_run_at': '2026-09-20T00:00:00Z'}, fh)
+    assert bs.read_state()['last_swept_commit'] == 'oldsha'
+    # Read once, then the table is the truth: a newer write is not undone
+    # by the stale file on a later read.
+    assert bs.write_state('newsha', '2026-09-21T00:00:00Z')
+    assert bs.read_state()['last_swept_commit'] == 'newsha'
 
 
 def test_the_kill_switch_is_on_unless_turned_off(monkeypatch):

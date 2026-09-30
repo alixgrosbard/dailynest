@@ -42,7 +42,7 @@ BOUNDED, BECAUSE THIS SHAPE OF JOB TOOK THE SITE DOWN
   * A Gmail-call cap and a wall-clock bound, both checked BEFORE every
     call rather than once at the top.
   * One run per night however often the tick fires.
-  * A cursor on the persistent disk, so a run that stops on budget
+  * A cursor kept in the database (app_state), so a run that stops on budget
     resumes at the next family tomorrow instead of starting over.
 
 FINITE ON PURPOSE
@@ -74,7 +74,6 @@ FLAGS
 
 from __future__ import annotations
 
-import json
 import hashlib
 import os
 import time
@@ -170,7 +169,12 @@ _DAY_KEY = 'day_claim:source_link_cleanup'
 
 
 def _cursor_path():
+    """The pre-app_state cursor file. Read once, only to carry an old
+    cursor into the table; nothing writes it any more."""
     return os.path.join(_marker_dir(), '.source_link_cleanup_cursor.json')
+
+
+_CURSOR_KEY = 'cursor:source_link_cleanup'
 
 
 def pending_run_now_token():
@@ -232,8 +236,9 @@ def read_cursor(executing=False):
     it back off does not (an executed family really is finished).
     """
     try:
-        with open(_cursor_path(), encoding='utf-8') as f:
-            data = json.load(f)
+        import app_state
+        app_state.migrate_legacy_json_file(_CURSOR_KEY, _cursor_path())
+        data = app_state.get_json(_CURSOR_KEY)
         if isinstance(data, dict):
             done = data.get('done')
             seen = data.get('seen')
@@ -258,8 +263,8 @@ def read_cursor(executing=False):
 
 def write_cursor(cursor) -> bool:
     try:
-        with open(_cursor_path(), 'w', encoding='utf-8') as f:
-            json.dump(cursor, f)
+        import app_state
+        app_state.set_json(_CURSOR_KEY, cursor)
         return True
     except Exception:
         return False

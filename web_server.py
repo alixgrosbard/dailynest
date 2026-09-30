@@ -22111,9 +22111,11 @@ def admin_send_waitlist_launch():
     the 30-day trial; coupon promo_1TSSioKHUpzKtnRHUU4G2ZYj must already
     exist in Stripe).
 
-    Idempotent: each recipient is sent at most once. State is persisted
-    next to the SQLite DB on the persistent disk
-    (`waitlist_launch_sent.json` in the same directory as DATABASE_PATH).
+    Idempotent: each recipient is sent at most once. State is one
+    `app_state` row per address (`waitlist_launch_sent:<email>`, see
+    `waitlist_launch_state.py`), claimed before the send and given back if
+    the send fails. The old `waitlist_launch_sent.json` is read once to
+    carry its addresses across.
 
     Usage:
       /admin/send-waitlist-launch?key=...                 → live send
@@ -22138,19 +22140,16 @@ def admin_send_waitlist_launch():
         ('Michael', 'michaeldeloach@gmail.com'),
     ]
 
-    # Idempotency state file lives next to the SQLite DB so it persists
-    # across deploys (Render web service's persistent disk).
-    import json
-    from pathlib import Path
-    db_path = os.environ.get('DATABASE_PATH', str(Path(__file__).parent / 'data' / 'dailynest.db'))
-    state_path = Path(db_path).parent / 'waitlist_launch_sent.json'
+    # Idempotency state: one app_state row per address. If we cannot tell
+    # who was already mailed, we must not send anyone.
+    import waitlist_launch_state as _wls
     try:
-        sent_state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        _wls.ensure_migrated()
     except Exception as e:
-        print(f'[WaitlistLaunch] State file unreadable, starting fresh: {e}')
-        sent_state = {}
-    if not isinstance(sent_state, dict):
-        sent_state = {}
+        print(f'[WaitlistLaunch] Cannot read who was already sent: {e}')
+        return {'error': 'could not read who was already sent; nothing sent',
+                'detail': str(e)}, 500
+    state_store = 'app_state:' + _wls.KEY_PREFIX + '<email>'
 
     promo_code = 'DNFRIEND'
 
@@ -22269,12 +22268,19 @@ def admin_send_waitlist_launch():
 
     results = []
     for first_name, email_addr in waitlist:
-        already_sent = sent_state.get(email_addr)
+        try:
+            already_sent = _wls.already_sent(email_addr)
+        except Exception as e:
+            print(f'[WaitlistLaunch] Cannot tell if {email_addr} was sent: {e}')
+            results.append({'email': email_addr, 'status': 'error',
+                            'error': f'could not check the sent list: {e}'})
+            continue
         if already_sent and not force_resend:
             results.append({
                 'email': email_addr,
                 'status': 'skipped',
-                'reason': f'already sent at {already_sent}',
+                'reason': ('already sent' if already_sent == _wls.CLAIMED
+                           else f'already sent at {already_sent}'),
             })
             continue
 
@@ -22289,6 +22295,20 @@ def admin_send_waitlist_launch():
             })
             continue
 
+        # Take this address's send BEFORE mailing it, so two runs at once
+        # cannot both send. A claim we cannot record means no send.
+        try:
+            won, previous = _wls.claim_send(email_addr, force=force_resend)
+        except Exception as e:
+            print(f'[WaitlistLaunch] Could not record the send for {email_addr}: {e}')
+            results.append({'email': email_addr, 'status': 'error',
+                            'error': f'could not record the send, so nothing was sent: {e}'})
+            continue
+        if not won:
+            results.append({'email': email_addr, 'status': 'skipped',
+                            'reason': 'another run already took this send'})
+            continue
+
         try:
             send_email(
                 to=email_addr,
@@ -22301,14 +22321,6 @@ def admin_send_waitlist_launch():
                 },
             )
             sent_at = _dt.utcnow().isoformat() + 'Z'
-            sent_state[email_addr] = sent_at
-            try:
-                state_path.parent.mkdir(parents=True, exist_ok=True)
-                state_path.write_text(json.dumps(sent_state, indent=2))
-            except Exception as e:
-                # If we can't persist, surface it loudly. The send already
-                # happened — better to know than to silently re-send next time.
-                print(f'[WaitlistLaunch] FAILED to persist sent state for {email_addr}: {e}')
             results.append({
                 'email': email_addr,
                 'status': 'sent',
@@ -22316,6 +22328,9 @@ def admin_send_waitlist_launch():
                 'sent_at': sent_at,
             })
         except Exception as e:
+            # The send failed, so give the claim back: this address stays
+            # retryable, as it was when the file was written after a send.
+            _wls.release_send(email_addr, previous)
             print(f'[WaitlistLaunch] Send failed for {email_addr}: {e}')
             results.append({
                 'email': email_addr,
@@ -22326,7 +22341,7 @@ def admin_send_waitlist_launch():
     return {
         'mode': 'dry_run' if dry_run else 'live',
         'force_resend': force_resend,
-        'state_path': str(state_path),
+        'state_path': state_store,
         'results': results,
     }
 
@@ -22335,9 +22350,9 @@ def admin_send_waitlist_launch():
 def admin_send_waitlist_postlaunch():
     """Send the launch announcement to anyone on the waitlist DB who
     didn't get the original 4-person send. Pulls from the `waitlist`
-    table, skips anyone already in `waitlist_launch_sent.json`, and
-    uses a generic 'Hi there' greeting since waitlist rows don't carry
-    a first name. Same idempotency state file as the original send.
+    table, skips anyone already marked sent (the same `app_state` rows the
+    original send uses), and uses a generic 'Hi there' greeting since
+    waitlist rows don't carry a first name.
 
     Usage:
       /admin/send-waitlist-postlaunch?key=...                 → live send
@@ -22352,17 +22367,14 @@ def admin_send_waitlist_postlaunch():
     dry_run = request.args.get('dry_run', '').strip() in ('1', 'true', 'yes')
     only = (request.args.get('only') or '').strip().lower()
 
-    import json
-    from pathlib import Path
-    db_path = os.environ.get('DATABASE_PATH', str(Path(__file__).parent / 'data' / 'dailynest.db'))
-    state_path = Path(db_path).parent / 'waitlist_launch_sent.json'
+    import waitlist_launch_state as _wls
     try:
-        sent_state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        _wls.ensure_migrated()
     except Exception as e:
-        print(f'[WaitlistLaunch] State file unreadable, starting fresh: {e}')
-        sent_state = {}
-    if not isinstance(sent_state, dict):
-        sent_state = {}
+        print(f'[WaitlistLaunch] Cannot read who was already sent: {e}')
+        return {'error': 'could not read who was already sent; nothing sent',
+                'detail': str(e)}, 500
+    state_store = 'app_state:' + _wls.KEY_PREFIX + '<email>'
 
     promo_code = 'DNFRIEND'
     finish_url = 'https://dailynest.io/login'
@@ -22491,8 +22503,16 @@ def admin_send_waitlist_postlaunch():
             continue
         if only and email_addr != only:
             continue
-        if email_addr in sent_state:
-            skipped.append({'email': email_addr, 'reason': f'already sent at {sent_state[email_addr]}'})
+        try:
+            already_sent = _wls.already_sent(email_addr)
+        except Exception as e:
+            skipped.append({'email': email_addr,
+                            'reason': f'could not check the sent list: {e}'})
+            continue
+        if already_sent:
+            skipped.append({'email': email_addr,
+                            'reason': ('already sent' if already_sent == _wls.CLAIMED
+                                       else f'already sent at {already_sent}')})
             continue
         plan.append(email_addr)
 
@@ -22507,11 +22527,24 @@ def admin_send_waitlist_postlaunch():
             'subject': subject,
             'targets': plan,
             'skipped': skipped,
-            'state_path': str(state_path),
+            'state_path': state_store,
         }
 
     results = []
     for email_addr in plan:
+        # Take this address's send BEFORE mailing it, so two runs at once
+        # cannot both send. A claim we cannot record means no send.
+        try:
+            won, previous = _wls.claim_send(email_addr)
+        except Exception as e:
+            print(f'[WaitlistPostLaunch] Could not record the send for {email_addr}: {e}')
+            results.append({'email': email_addr, 'status': 'error',
+                            'error': f'could not record the send, so nothing was sent: {e}'})
+            continue
+        if not won:
+            skipped.append({'email': email_addr,
+                            'reason': 'another run already took this send'})
+            continue
         try:
             send_email(
                 to=email_addr,
@@ -22524,21 +22557,17 @@ def admin_send_waitlist_postlaunch():
                 },
             )
             sent_at = _dt.utcnow().isoformat() + 'Z'
-            sent_state[email_addr] = sent_at
-            try:
-                state_path.parent.mkdir(parents=True, exist_ok=True)
-                state_path.write_text(json.dumps(sent_state, indent=2))
-            except Exception as e:
-                print(f'[WaitlistPostLaunch] FAILED to persist sent state for {email_addr}: {e}')
             results.append({'email': email_addr, 'status': 'sent', 'sent_at': sent_at})
         except Exception as e:
+            # Give the claim back so this address stays retryable.
+            _wls.release_send(email_addr, previous)
             print(f'[WaitlistPostLaunch] Send failed for {email_addr}: {e}')
             results.append({'email': email_addr, 'status': 'error', 'error': str(e)})
 
     return {
         'mode': 'live',
         'subject': subject,
-        'state_path': str(state_path),
+        'state_path': state_store,
         'results': results,
         'skipped': skipped,
     }
