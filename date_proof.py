@@ -447,10 +447,17 @@ def _skip(row, parent_fixed_ids):
             return True
     except Exception:
         pass
-    sender = str(row.get('source_sender') or '').lower()
-    if 'published school calendar' in sender or row.get('_school_calendar_key'):
+    marks = ' '.join(str(row.get(k) or '') for k in
+                     ('source_sender', 'source_subject', 'source')).lower()
+    if ('published school calendar' in marks or 'school_calendar' in marks
+            or row.get('_school_calendar') or row.get('_school_calendar_key')):
         return True
     return False
+
+
+# Ids DailyNest minted for things that never were a Gmail message: a text
+# to DailyNest, a save@ forward, a dashboard upload. Never asked of Gmail.
+_LOCAL_PREFIXES = ('sms-', 'fwd-', 'upload-')
 
 
 def _source_id(row):
@@ -563,7 +570,8 @@ def _fetch_originals(pointers, fetch_source, budget=FETCH_BUDGET_SECONDS):
 # -------------------------------------------------------------------- run
 
 def prove_letter_dates(parsed, emails, *, mailbox_user_id=None,
-                       fetch_source=None, parent_fixed_ids=None, act=None):
+                       fetch_source=None, parent_fixed_ids=None, act=None,
+                       local_source=None):
     """Check every dated row against its own email. Mutates `parsed`.
 
     Returns a summary dict (also logged as one `[date-proof]` line)."""
@@ -591,6 +599,22 @@ def prove_letter_dates(parsed, emails, *, mailbox_user_id=None,
             if gid in by_id:
                 work.append((kind, row, by_id[gid], False))
                 continue
+            if gid.startswith(_LOCAL_PREFIXES):
+                # A save@ forward keeps its full text on file; read it the
+                # careful way (like a fetched original: no date moves just
+                # because a date is missing). Texts and uploads keep no
+                # readable text, so they stay as written.
+                local = None
+                if local_source is not None and gid.startswith('fwd-'):
+                    try:
+                        local = local_source(gid)
+                    except Exception:
+                        local = None
+                if isinstance(local, dict) and str(local.get('body') or '').strip():
+                    work.append((kind, row, dict(local, gmail_id=gid), 'local'))
+                else:
+                    work.append((kind, row, None, 'local'))
+                continue
             mailbox = str(row.get('source_mailbox_user_id') or mailbox_user_id or '').strip()
             if mailbox and fetch_source is not None:
                 wanted.add((mailbox, gid))
@@ -603,7 +627,10 @@ def prove_letter_dates(parsed, emails, *, mailbox_user_id=None,
     changed = []
     # Events first, so a to-do can be corroborated by its corrected event.
     for kind, row, src, is_fetched in sorted(work, key=lambda w: w[0] != 'event'):
-        email = fetched.get(src) if is_fetched else src
+        if is_fetched == 'local':
+            email = src
+        else:
+            email = fetched.get(src) if is_fetched else src
         if not isinstance(email, dict) or is_roundup(email):
             counts['unreachable'] += 1
             continue
@@ -622,7 +649,8 @@ def prove_letter_dates(parsed, emails, *, mailbox_user_id=None,
             changed.append((kind, _title(row, kind)[:60],
                             str(row.get(_date_key(kind)) or '')[:10],
                             target.isoformat() if target else None, reason,
-                            'original' if is_fetched else 'window'))
+                            {'local': 'forward', True: 'original'}.get(
+                                is_fetched, 'window')))
         _apply(row, kind, verdict, target, reason, act)
 
     mode = 'act' if act else 'SHADOW'

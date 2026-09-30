@@ -12511,9 +12511,14 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
         if live_fetch and (os.environ.get('DATE_PROOF_FETCH') or '1').strip() != '0':
             from amendment_source_context import fetch_original_source as fetch
         fixed = date_proof.parent_fixed_rows(db, user_id, parsed)
+
+        def _forward(source_id):
+            getter = getattr(db, 'get_submitted_source', None)
+            return getter(user_id, source_id) if callable(getter) else None
         date_proof.prove_letter_dates(
             parsed, emails or [], mailbox_user_id=user_id,
-            fetch_source=fetch, parent_fixed_ids=fixed)
+            fetch_source=fetch, parent_fixed_ids=fixed,
+            local_source=_forward)
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] skipped (fail-open): {exc}')
     return parsed

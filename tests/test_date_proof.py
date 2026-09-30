@@ -369,3 +369,42 @@ def test_never_moves_a_date_to_before_the_email_was_sent():
     row = _check('event', 'Fall concert', '2026-10-20',
                  'Fall concert rehearsal photos from Sep 15 are posted.')
     assert row['date'] != '2026-09-15'
+
+
+# --------------------------------------- dates from texts, forwards, uploads
+
+def test_texted_and_uploaded_rows_are_never_asked_of_gmail():
+    date_proof._failed.clear()
+    asked = []
+
+    def fetch(mailbox, gid):
+        asked.append(gid)
+        return None
+    parsed = {'events': [
+        {'title': 'Field trip', 'date': '2026-10-09', 'gmail_id': 'sms-SM123'},
+        {'title': 'Soccer schedule', 'date': '2026-10-10', 'gmail_id': 'upload-j1'}],
+        'action_items': []}
+    prove_letter_dates(parsed, [], mailbox_user_id='u1', fetch_source=fetch, act=True)
+    assert asked == []
+    assert parsed['events'][0]['date'] == '2026-10-09'
+
+
+def test_a_save_forward_is_read_from_its_stored_text():
+    def local(gid):
+        assert gid == 'fwd-abc'
+        return {'subject': 'Fwd: Fathers & Special Friends Day', 'sender': 'x',
+                'body': FSF_FORM['body']}
+    parsed, row = _one('action', 'Complete the Fathers & Special Friends Day Google Form',
+                       '2026-10-07', 'fwd-abc')
+    prove_letter_dates(parsed, [], act=True, local_source=local)
+    assert row['deadline'] == '2026-09-30'
+
+
+def test_stored_published_calendar_rows_are_the_authority():
+    parsed = {'events': [
+        {'title': "LS Noble Knights' Day", 'date': '2026-10-22',
+         'gmail_id': 'g1', 'source_subject': 'published school calendar'}],
+        'action_items': []}
+    prove_letter_dates(parsed, [PACE_WEEKLY], act=True)
+    assert parsed['events'][0]['date'] == '2026-10-22'
+    assert '_date_proof' not in parsed['events'][0]
