@@ -7248,6 +7248,14 @@ class DigestSender:
                 _events, _kid_names, _org_names)
             _events, _copies = _rh_render.drop_calendar_copies(
                 _events, _kid_names)
+            # A day of a published school break that says the same thing
+            # as the break, and a row whose own detail says its time was
+            # changed to the other row's (Sept 30 letters, Resend HTML).
+            _events, _span_days = _rh_render.drop_days_inside_published_span(
+                _events, _kid_names, _org_names)
+            _events, _stale_times = _rh_render.drop_superseded_times(
+                _events, _kid_names, _org_names)
+            _copies = list(_copies) + list(_span_days) + list(_stale_times)
             # The standard's one_fact_one_row, on the same rows: a published
             # school day beside the school's own email about it ("Keewaydin:
             # MEA break - no school" / "MEA break (no school)", Emily
@@ -7335,6 +7343,18 @@ class DigestSender:
                     day = datetime.strptime(value[:10], '%Y-%m-%d').date()
                 except (TypeError, ValueError):
                     day = None
+                if kind == 'event' and day is not None and day < today:
+                    # A break that started before today and runs through
+                    # it is today's news, not "Earlier" (Allison Hamilton,
+                    # Resend HTML 2026-09-30: Fall Break Sep 28 to Oct 2
+                    # sat under "Earlier" on Sep 30).
+                    try:
+                        _end = datetime.strptime(
+                            str(item.get('end_date') or '')[:10], '%Y-%m-%d').date()
+                    except (TypeError, ValueError):
+                        _end = None
+                    if _end is not None and _end >= today:
+                        day = today
                 if kind == 'event' and item.get('_context_actions'):
                     action_days = []
                     for action in item.get('_context_actions') or []:
