@@ -356,6 +356,12 @@ class TestATimeTheLetterItselfSaysChanged:
             kept, _ = rh.drop_superseded_times(rows, [])
             assert len(kept) == 2, detail
 
+    def test_a_rain_plan_is_not_a_change(self):
+        rows = [_ev('Soccer game', '2026-10-03', '9:00 AM', desc='In case of rain, 11:00 instead of 9:00.'),
+                _ev('Soccer game', '2026-10-03', '11:00 AM', desc='Rain time.')]
+        kept, _ = rh.drop_superseded_times(rows, [])
+        assert len(kept) == 2
+
     def test_a_change_about_the_other_kid_keeps_both(self):
         rows = [_ev('Swim lesson', '2026-10-01', '9:00 AM',
                     desc="Jack's 9:00 lesson stays; Lucie's moved to 10:00."),

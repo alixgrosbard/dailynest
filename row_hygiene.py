@@ -1044,6 +1044,10 @@ def drop_days_inside_published_span(events: List[dict],
 _CHANGE_CUE_RE = re.compile(
     r'(?i)\b(?:rather than|instead(?: of)?|moved to|changed to|now (?:at|starts?)|'
     r'new (?:start )?time|rescheduled)\b')
+_CONDITIONAL_RE = re.compile(
+    r'(?i)\b(?:if|in case|rain|weather|unless|otherwise|backup|tentative)\b')
+
+
 def _replaced_clock(detail: str, clock: str) -> bool:
     """The detail says ``clock`` (HH:MM) is the time that was replaced."""
     try:
@@ -1105,6 +1109,11 @@ def drop_superseded_times(events: List[dict], kid_names: Iterable[str] = (),
                 continue
             co = row_clock(other)
             if not co or co == cs or row_date(other, 'event') != day:
+                continue
+            if _CONDITIONAL_RE.search(detail) or _CONDITIONAL_RE.search(
+                    str(other.get('description') or '')):
+                # "In case of rain, 11:00 instead of 9:00" is a backup
+                # plan, not a change: the 9:00 game is still on.
                 continue
             named = _clocks_named(detail, '')
             if co not in named or not _replaced_clock(detail, cs):
