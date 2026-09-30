@@ -135,6 +135,11 @@ def _claim_marker_path():
 _RUN_NOW_KEY = 'run_now:dress_rehearsal'
 _CLAIM_KEY_PREFIX = 'day_claim:dress_rehearsal:'
 _CLAIMS_MIGRATED_KEY = 'migrated:dress_rehearsal_claims'
+# One claim row is written per rehearsal send (~50 a day), so old ones are
+# swept out, at most once a day. A claim only matters while its send time is
+# still ahead or just past; two weeks is far beyond that.
+_PRUNE_DAY_KEY = 'day_claim:dress_rehearsal_prune'
+CLAIM_KEEP_DAYS = 14
 
 
 def run_now_requested() -> bool:
@@ -269,6 +274,21 @@ def _migrate_legacy_claims(app_state):
     app_state.set(_CLAIMS_MIGRATED_KEY, '1')
 
 
+def _prune_old_claims(app_state):
+    """Delete rehearsal claims older than CLAIM_KEEP_DAYS, once a day.
+
+    Never lets a failure reach the caller: a rehearsal must not be stopped
+    by housekeeping. The day is claimed first, so a prune that fails waits
+    for tomorrow rather than retrying on every claim.
+    """
+    try:
+        today = datetime.utcnow().strftime('%Y-%m-%d')
+        if app_state.claim(_PRUNE_DAY_KEY, today):
+            app_state.prune(_CLAIM_KEY_PREFIX, CLAIM_KEEP_DAYS)
+    except Exception:
+        pass
+
+
 def claim_rehearsal(email, target):
     """Take this family's next send, once. False if it is already taken.
 
@@ -283,6 +303,7 @@ def claim_rehearsal(email, target):
     try:
         import app_state
         _migrate_legacy_claims(app_state)
+        _prune_old_claims(app_state)
         # One row per send, taken atomically: of two ticks asking at once,
         # only one is handed the family.
         return bool(app_state.claim(_CLAIM_KEY_PREFIX + key, '1'))

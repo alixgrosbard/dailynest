@@ -6370,6 +6370,29 @@ class Database:
         with self._connection() as conn:
             conn.execute("DELETE FROM app_state WHERE key = ?", (key,))
 
+    def prune_app_state(self, prefix: str, older_than_days: float) -> int:
+        """Delete rows whose key starts with `prefix` and whose updated_at is
+        more than `older_than_days` old. Returns how many were deleted.
+
+        The prefix is matched literally: `_`, `%` and `\\` in it (keys are
+        full of `_` and `:`) are escaped for LIKE, and an exact substr check
+        backs that up because SQLite's LIKE ignores ASCII case. An empty
+        prefix is refused, since it would mean "every old row".
+        """
+        if not prefix:
+            raise ValueError('prune_app_state needs a non-empty prefix')
+        escaped = (prefix.replace('\\', '\\\\').replace('%', '\\%')
+                   .replace('_', '\\_'))
+        cutoff = (datetime.utcnow() - timedelta(days=older_than_days)
+                  ).strftime('%Y-%m-%d %H:%M:%S')
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM app_state WHERE key LIKE ? ESCAPE '\\' "
+                "AND substr(key, 1, ?) = ? AND updated_at < ?",
+                (escaped + '%', len(prefix), prefix, cutoff),
+            )
+            return cursor.rowcount or 0
+
     def get_trial_force_remaining(self) -> int:
         with self._connection() as conn:
             cursor = conn.cursor()
