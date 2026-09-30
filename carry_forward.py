@@ -1,0 +1,370 @@
+"""Yesterday's letter is today's list (founder 2026-09-29).
+
+Every row a family saw in their last delivered letter comes back in
+today's letter, word for word, unless it is closed: the parent tapped
+Done or Hide, a check hid it (Hidden footer), or its date has passed.
+The writer still reads today's new mail and may add, change or cancel;
+this module only stops a row from vanishing because the writer did not
+happen to retype it.
+
+Why it exists. The one-brain letter carries saved rows ONLY by handing
+them to the writer (the MEMORY block) and hoping it re-emits them. Every
+morning the writer drops or rewords a few. The month-long memory
+rebuild (PR #412) kept the same shape, paging memory back through the
+model, and graded C+ for the same reason. Aug 26-27 baseline: 27% of
+rows vanished overnight across six families with nobody tapping.
+
+How it knows what she saw. Every rendered row carries its stored id in
+its Hide / Done / See email links (`/track?...&kind=event&id=<id>`, or
+the bare `/event/<id>/dismiss`, `/action/<id>/dismiss`, `/done/<id>`).
+The ids are read back out of the letter we actually delivered
+(`digest_history`), so a row counts only if it really shipped. Store
+junk the writer never showed stays out.
+
+Nothing here calls a model, reads Gmail or writes a row. Carried rows
+still pass every floor and fold in `finalize_one_brain_letter`, so a
+writer paraphrase folds into one row and a parent-life row still hides.
+
+Switch: CARRY_FORWARD_ENABLED (default OFF), founder-only allowlist;
+CARRY_FORWARD_ACCOUNTS may only narrow. OFF = byte-identical.
+SUNSET: widen after two clean founder weeks graded off delivered Resend
+HTML with no row wrongly kept; delete the flag once it is the only way
+a letter carries yesterday.
+"""
+import html as _html
+import os
+import re
+from datetime import datetime, timedelta
+from urllib.parse import parse_qs, urlparse
+
+CARRY_FORWARD_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
+# A to-do stays this many days past its deadline, the same grace row
+# hygiene gives an overdue to-do before it leaves the letter.
+OVERDUE_TODO_GRACE_DAYS = 3
+
+# Link affordances that mark a row as shown in the letter body. The
+# Hidden footer's unhide links are deliberately not in this set.
+_SHOWN_AFFORDANCES = frozenset({
+    'dismiss', 'done', 'see_email', 'add_to_calendar', 'edit', 'fix_it',
+    'whos_got_it',
+})
+
+_HREF_RE = re.compile(r'href\s*=\s*["\']([^"\']+)["\']', re.I)
+_EVENT_DISMISS_RE = re.compile(r'/event/([^/?#"\']+)/dismiss')
+_ACTION_DISMISS_RE = re.compile(r'/action/([^/?#"\']+)/dismiss')
+_DONE_RE = re.compile(r'/done/([^/?#"\'&]+)')
+
+
+def _truthy(value):
+    return str(value or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def enabled_for(email):
+    """Flag on AND on the founder list; the env list can only narrow."""
+    if not _truthy(os.environ.get('CARRY_FORWARD_ENABLED')):
+        return False
+    addr = (email or '').strip().lower()
+    if not addr or addr not in CARRY_FORWARD_ALLOWLIST:
+        return False
+    raw = (os.environ.get('CARRY_FORWARD_ACCOUNTS') or '').strip()
+    if raw:
+        wanted = {e.strip().lower() for e in raw.split(',') if e.strip()}
+        return addr in wanted
+    return True
+
+
+def shipped_ids(letter_html):
+    """(event_ids, action_ids) for every row shown in a delivered letter.
+
+    Order is first appearance, so the carried rows keep the letter's
+    order before the renderer re-sorts them."""
+    events, actions = [], []
+
+    def add(kind, item_id):
+        item_id = (item_id or '').strip()
+        if not item_id:
+            return
+        bucket = events if kind == 'event' else actions
+        if item_id not in bucket:
+            bucket.append(item_id)
+
+    for raw in _HREF_RE.findall(letter_html or ''):
+        href = _html.unescape(raw)
+        parsed = urlparse(href)
+        if parsed.path.endswith('/track'):
+            q = parse_qs(parsed.query)
+            kind = (q.get('kind') or [''])[0]
+            item_id = (q.get('id') or [''])[0]
+            aff = (q.get('aff') or [''])[0]
+            if kind in ('event', 'action') and aff in _SHOWN_AFFORDANCES:
+                add(kind, item_id)
+            continue
+        m = _EVENT_DISMISS_RE.search(parsed.path)
+        if m:
+            add('event', m.group(1))
+            continue
+        m = _ACTION_DISMISS_RE.search(parsed.path)
+        if m:
+            add('action', m.group(1))
+            continue
+        m = _DONE_RE.search(parsed.path)
+        if m:
+            add('action', m.group(1))
+    return events, actions
+
+
+def _day(value):
+    s = str(value or '').strip()
+    if re.match(r'^\d{4}-\d{2}-\d{2}', s):
+        return s[:10]
+    return ''
+
+
+def _owned(row, user_id, household_id=None):
+    if not isinstance(row, dict):
+        return False
+    if str(row.get('user_id') or '') == str(user_id or ''):
+        return True
+    hh = row.get('household_id')
+    return bool(hh and household_id and str(hh) == str(household_id))
+
+
+def closed_reason(row, kind, today_iso):
+    """Why a stored row no longer belongs in the letter, or '' if open."""
+    if not isinstance(row, dict):
+        return 'missing'
+    if row.get('dismissed_at'):
+        return 'parent_hid'
+    if kind == 'action' and str(row.get('done') or '0') not in ('0', '', 'None'):
+        return 'parent_done'
+    if row.get('hidden_at'):
+        return 'machine_hid'
+    if kind == 'event':
+        end_day = _day(row.get('end_time'))
+        day = end_day or _day(row.get('start_time'))
+        if day and day < today_iso:
+            return 'date_passed'
+    else:
+        deadline = _day(row.get('deadline'))
+        if deadline:
+            try:
+                cutoff = (datetime.strptime(today_iso, '%Y-%m-%d')
+                          - timedelta(days=OVERDUE_TODO_GRACE_DAYS)
+                          ).strftime('%Y-%m-%d')
+            except ValueError:
+                cutoff = today_iso
+            if deadline < cutoff:
+                return 'date_passed'
+    return ''
+
+
+def _letter_row(row, kind):
+    """The stored row in the writer's shape, its own words and source."""
+    source = {
+        'source_subject': str(row.get('source_subject') or '').strip(),
+        'source_sender': str(row.get('source_sender') or '').strip(),
+        'gmail_id': str(row.get('source_email_id') or '').strip(),
+        'source_email_id': str(row.get('source_email_id') or '').strip(),
+        'source_mailbox_user_id': str(
+            row.get('source_mailbox_user_id') or '').strip(),
+    }
+    child = str(row.get('child_name') or '').strip()
+    if kind == 'action':
+        task = str(row.get('task') or '').strip()
+        pa = str(row.get('parent_actionable')).strip()
+        out = {
+            'task': task,
+            'deadline': _day(row.get('deadline')) or None,
+            'child': child,
+            'urgency': row.get('urgency') or 'medium',
+            'parent_actionable': int(pa) if pa in ('0', '1') else 1,
+            '_store_title': task,
+        }
+    else:
+        title = str(row.get('title') or '').strip()
+        start = str(row.get('start_time') or '').replace('T', ' ')
+        clock = start[11:16] if re.match(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}',
+                                         start) else ''
+        out = {
+            'title': title,
+            'date': _day(start),
+            'time': clock,
+            'end_date': _day(row.get('end_time')) or '',
+            'child': child,
+            'location': str(row.get('location') or '').strip(),
+            'description': str(row.get('description') or '').strip(),
+            '_store_title': title,
+        }
+    out.update(source)
+    out['_from_store'] = True
+    out['_carried'] = True
+    return out
+
+
+def last_letter(db, user_id, today_iso):
+    """The most recent letter delivered before today, as (sent_at, html)."""
+    try:
+        rows = db.get_user_digest_history(user_id, limit=5) or []
+    except Exception as exc:
+        print(f'[carry-forward] history read failed (non-fatal): {exc}')
+        return '', ''
+    for row in rows:
+        sent = str((row or {}).get('sent_at') or '')
+        if sent and sent[:10] < today_iso:
+            return sent, (row or {}).get('digest_content') or ''
+    return '', ''
+
+
+def _load(db, kind, item_id):
+    try:
+        if kind == 'event':
+            return db.get_pending_event(item_id)
+        return db.get_action_item(item_id)
+    except Exception:
+        return None
+
+
+def carry_forward(db, user_id, parsed, today_iso, children=None,
+                  household_id=None, letter_html=None):
+    """Put back every row from the last letter that is still open and
+    that the writer did not already write today. Fail-open: any error
+    returns the letter unchanged."""
+    parsed = parsed if isinstance(parsed, dict) else {}
+    try:
+        from oneshot_digest import (_store_already_covers, _visible_titles,
+                                    _visible_kids)
+        if letter_html is None:
+            _, letter_html = last_letter(db, user_id, today_iso)
+        event_ids, action_ids = shipped_ids(letter_html)
+        if not event_ids and not action_ids:
+            parsed['_carry_forward'] = {'shipped': 0, 'carried': 0}
+            return parsed
+        events = list(parsed.get('events') or [])
+        actions = list(parsed.get('action_items') or [])
+        counts = {'shipped': len(event_ids) + len(action_ids), 'carried': 0,
+                  'already_written': 0}
+        for kind, ids, rows, key in (
+                ('event', event_ids, events, 'title'),
+                ('action', action_ids, actions, 'task')):
+            titles = _visible_titles(rows, kind)
+            kids = _visible_kids(rows, kind)
+            for item_id in ids:
+                stored = _load(db, kind, item_id)
+                if not _owned(stored, user_id, household_id):
+                    counts['not_owned'] = counts.get('not_owned', 0) + 1
+                    continue
+                reason = closed_reason(stored, kind, today_iso)
+                if reason:
+                    counts[reason] = counts.get(reason, 0) + 1
+                    continue
+                row = _letter_row(stored, kind)
+                if not row.get(key):
+                    continue
+                if _store_already_covers(
+                        row[key], titles, children=children,
+                        stored_child=row.get('child'),
+                        existing_children=kids):
+                    counts['already_written'] += 1
+                    continue
+                rows.append(row)
+                titles.append(row[key])
+                kids.append(row.get('child'))
+                counts['carried'] += 1
+                print(f'[carry-forward] kept {kind} {row[key][:80]!r}')
+        parsed['events'] = events
+        parsed['action_items'] = actions
+        parsed['_carry_forward'] = counts
+        print(f'[carry-forward] uid={user_id} as_of={today_iso} '
+              + ' '.join(f'{k}={v}' for k, v in sorted(counts.items())))
+    except Exception as exc:
+        print(f'[carry-forward] skipped (fail-open): {exc}')
+    return parsed
+
+
+def replay_report(db, user_id, days=7, household_id=None):
+    """Free check over the family's real delivered letters: of the rows
+    each letter showed, which were gone from the next letter, and why.
+
+    `vanished_open` is the wound this module fixes: a row still open in
+    the store (not done, hidden or past) that the next letter did not
+    show under any wording. No model call, no Gmail read, no write."""
+    from oneshot_digest import _store_already_covers
+    try:
+        history = db.get_user_digest_history(user_id, limit=max(2, days * 3))
+    except Exception as exc:
+        return {'error': f'history read failed: {exc}'}
+    letters = sorted(
+        [(str(r.get('sent_at') or ''), r.get('digest_content') or '')
+         for r in history or [] if r.get('digest_content')],
+        key=lambda pair: pair[0])
+    if days:
+        cutoff = (datetime.utcnow() - timedelta(days=days)).strftime(
+            '%Y-%m-%d')
+        letters = [pair for pair in letters if pair[0][:10] >= cutoff]
+    nights = []
+    totals = {'shown': 0, 'still_shown': 0, 'reworded': 0,
+              'closed': 0, 'vanished_open': 0}
+    for (sent_a, html_a), (sent_b, html_b) in zip(letters, letters[1:]):
+        day_b = sent_b[:10]
+        ev_a, ac_a = shipped_ids(html_a)
+        ev_b, ac_b = shipped_ids(html_b)
+        next_titles = {'event': [], 'action': []}
+        next_kids = {'event': [], 'action': []}
+        for kind, ids in (('event', ev_b), ('action', ac_b)):
+            for item_id in ids:
+                row = _load(db, kind, item_id) or {}
+                next_titles[kind].append(
+                    row.get('title' if kind == 'event' else 'task') or '')
+                next_kids[kind].append(row.get('child_name') or '')
+        night = {'from': sent_a, 'to': sent_b, 'shown': 0, 'still_shown': 0,
+                 'reworded': 0, 'closed': {}, 'vanished_open': []}
+        for kind, ids_a, ids_b in (('event', ev_a, ev_b),
+                                   ('action', ac_a, ac_b)):
+            for item_id in ids_a:
+                night['shown'] += 1
+                if item_id in ids_b:
+                    night['still_shown'] += 1
+                    continue
+                row = _load(db, kind, item_id)
+                if not _owned(row, user_id, household_id):
+                    night['closed']['not_owned'] = night['closed'].get(
+                        'not_owned', 0) + 1
+                    continue
+                title = row.get('title' if kind == 'event' else 'task') or ''
+                if _store_already_covers(
+                        title, next_titles[kind],
+                        stored_child=row.get('child_name'),
+                        existing_children=next_kids[kind]):
+                    night['reworded'] += 1
+                    continue
+                reason = closed_reason(row, kind, day_b)
+                if reason:
+                    night['closed'][reason] = night['closed'].get(
+                        reason, 0) + 1
+                    continue
+                night['vanished_open'].append({
+                    'kind': kind, 'title': title,
+                    'date': _day(row.get('start_time') if kind == 'event'
+                                 else row.get('deadline')),
+                    'kid': row.get('child_name') or ''})
+        totals['shown'] += night['shown']
+        totals['still_shown'] += night['still_shown']
+        totals['reworded'] += night['reworded']
+        totals['closed'] += sum(night['closed'].values())
+        totals['vanished_open'] += len(night['vanished_open'])
+        nights.append(night)
+    kept_now = totals['still_shown'] + totals['reworded']
+    should_keep = kept_now + totals['vanished_open']
+    return {
+        'letters': len(letters),
+        'nights': nights,
+        'totals': totals,
+        'kept_today_pct': (round(100.0 * kept_now / should_keep, 1)
+                           if should_keep else None),
+        'kept_with_carry_forward_pct': 100.0 if should_keep else None,
+        'note': ('kept_today_pct = of the rows that should still show '
+                 '(open, not done, not hidden, not past), how many the next '
+                 'letter really showed. Carry-forward shows all of them by '
+                 'construction; vanished_open lists what it would bring back.'),
+    }
