@@ -88,6 +88,97 @@ def test_migrate_legacy_file_swallows_an_unreachable_database(tmp_path, monkeypa
     app_state.migrate_legacy_file('k', str(old))    # must not raise
 
 
+def _age(key, days):
+    """Make a row look `days` old (test setup only)."""
+    from datetime import datetime, timedelta
+    when = (datetime.utcnow() - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    with app_state._db()._connection() as conn:
+        conn.execute("UPDATE app_state SET updated_at = ? WHERE key = ?",
+                     (when, key))
+
+
+def test_prune_deletes_only_old_rows_under_the_prefix():
+    app_state.set('day_claim:x:old', '1')
+    app_state.set('day_claim:x:new', '1')
+    app_state.set('day_claim:y:old', '1')
+    _age('day_claim:x:old', 20)
+    _age('day_claim:y:old', 20)
+    assert app_state.prune('day_claim:x:', 14) == 1
+    assert app_state.get('day_claim:x:old') is None
+    assert app_state.get('day_claim:x:new') == '1'
+    assert app_state.get('day_claim:y:old') == '1'      # other prefix, kept
+    assert app_state.prune('day_claim:x:', 14) == 0     # nothing left to do
+
+
+def test_prune_treats_underscore_and_percent_in_the_prefix_literally():
+    app_state.set('a_b:old', '1')
+    app_state.set('aXb:old', '1')
+    app_state.set('a%b:old', '1')
+    app_state.set('a\\b:old', '1')
+    for k in ('a_b:old', 'aXb:old', 'a%b:old', 'a\\b:old'):
+        _age(k, 30)
+    assert app_state.prune('a_b:', 14) == 1
+    assert app_state.get('aXb:old') == '1'
+    assert app_state.prune('a%b:', 14) == 1
+    assert app_state.get('aXb:old') == '1'
+    assert app_state.prune('a\\b:', 14) == 1
+    assert app_state.get('aXb:old') == '1'
+
+
+def test_prune_is_case_sensitive_and_refuses_an_empty_prefix():
+    app_state.set('Day:old', '1')
+    _age('Day:old', 30)
+    assert app_state.prune('day:', 14) == 0
+    assert app_state.get('Day:old') == '1'
+    with pytest.raises(ValueError):
+        app_state.prune('', 14)
+    assert app_state.get('Day:old') == '1'
+
+
+def test_get_json_and_set_json_round_trip():
+    assert app_state.get_json('j') is None
+    assert app_state.get_json('j', {}) == {}
+    app_state.set_json('j', {'b': [1, 2], 'a': 'x'})
+    assert app_state.get_json('j') == {'b': [1, 2], 'a': 'x'}
+    assert app_state.get('j') == '{"a": "x", "b": [1, 2]}'    # sorted keys
+
+
+def test_get_json_returns_the_default_for_text_that_is_not_json():
+    app_state.set('j', 'not json {')
+    assert app_state.get_json('j') is None
+    assert app_state.get_json('j', 'fallback') == 'fallback'
+
+
+def test_migrate_legacy_json_file_carries_a_json_file_in(tmp_path):
+    old = tmp_path / 'old.json'
+    old.write_text('{"done": ["u1"], "n": 2}')
+    app_state.migrate_legacy_json_file('cursor:x', str(old))
+    assert app_state.get_json('cursor:x') == {'done': ['u1'], 'n': 2}
+
+
+def test_migrate_legacy_json_file_never_overwrites_the_table(tmp_path):
+    old = tmp_path / 'old.json'
+    old.write_text('{"v": "older"}')
+    app_state.set_json('cursor:x', {'v': 'newer'})
+    app_state.migrate_legacy_json_file('cursor:x', str(old))
+    assert app_state.get_json('cursor:x') == {'v': 'newer'}
+
+
+def test_migrate_legacy_json_file_swallows_bad_input(tmp_path, monkeypatch):
+    app_state.migrate_legacy_json_file('k', str(tmp_path / 'nope'))
+    bad = tmp_path / 'bad.json'
+    bad.write_text('{ not json')
+    app_state.migrate_legacy_json_file('k', str(bad))
+    assert app_state.get('k') is None
+
+    def boom(*a, **k):
+        raise RuntimeError('db down')
+    good = tmp_path / 'good.json'
+    good.write_text('{}')
+    monkeypatch.setattr(app_state, 'get', boom)
+    app_state.migrate_legacy_json_file('k', str(good))    # must not raise
+
+
 # --------------------------------------------------------------------- #
 # The modules that moved onto it                                         #
 # --------------------------------------------------------------------- #
@@ -182,3 +273,51 @@ def test_no_dot_file_is_written_any_more(tmp_path, monkeypatch):
     scs.consume_run_now('a'); scs.claim_today()
     dots = [n for n in os.listdir(tmp_path) if n.startswith('.')]
     assert dots == [], f'these still write dot-files: {dots}'
+
+
+# --------------------------------------------------------------------- #
+# Rehearsal claims are pruned                                            #
+# --------------------------------------------------------------------- #
+
+def test_old_rehearsal_claims_are_pruned_once_a_day(tmp_path, monkeypatch):
+    import dress_rehearsal as dr
+    monkeypatch.setattr(dr, '_marker_dir', lambda: str(tmp_path))
+    old_target = datetime(2026, 9, 1, 7, 0)
+    fresh_target = datetime(2026, 9, 30, 7, 0)
+    old_key = dr._CLAIM_KEY_PREFIX + dr._claim_key('old@example.com', old_target)
+    app_state.set(old_key, '1')
+    _age(old_key, 20)
+    # Another day-claim family that must never be touched.
+    app_state.set('day_claim:coverage_sweep', '2026-09-01')
+    _age('day_claim:coverage_sweep', 40)
+
+    assert dr.claim_rehearsal('new@example.com', fresh_target) is True
+    assert app_state.get(old_key) is None
+    assert app_state.get('day_claim:coverage_sweep') == '2026-09-01'
+    assert app_state.get(dr._PRUNE_DAY_KEY)             # today's date
+
+    # A second claim the same day does not prune again.
+    app_state.set(old_key, '1')
+    _age(old_key, 20)
+    assert dr.claim_rehearsal('newer@example.com', fresh_target) is True
+    assert app_state.get(old_key) == '1'
+
+
+def test_recent_rehearsal_claims_survive_the_prune(tmp_path, monkeypatch):
+    import dress_rehearsal as dr
+    monkeypatch.setattr(dr, '_marker_dir', lambda: str(tmp_path))
+    target = datetime(2026, 9, 30, 7, 0)
+    assert dr.claim_rehearsal('mom@example.com', target) is True
+    app_state.delete(dr._PRUNE_DAY_KEY)                 # force a prune pass
+    assert dr.claim_rehearsal('other@example.com', target) is True
+    assert dr.claim_rehearsal('mom@example.com', target) is False   # still claimed
+
+
+def test_a_failed_prune_never_stops_a_rehearsal(tmp_path, monkeypatch):
+    import dress_rehearsal as dr
+    monkeypatch.setattr(dr, '_marker_dir', lambda: str(tmp_path))
+
+    def boom(*a, **k):
+        raise RuntimeError('prune blew up')
+    monkeypatch.setattr(app_state, 'prune', boom)
+    assert dr.claim_rehearsal('mom@example.com', datetime(2026, 9, 30, 7, 0)) is True

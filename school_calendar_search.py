@@ -380,13 +380,14 @@ def search_targets(db, today, include_skipped=False):
 
 
 # ---------------------------------------------------------------------------
-# search memory -- one JSON file, atomic write, never raises
+# search memory -- one JSON value in app_state, never raises
 # ---------------------------------------------------------------------------
 
 def _disk_dir():
     """The persistent disk next to DATABASE_PATH, or the system temp dir
     when there is none (tests, local runs) -- same idiom as
-    weather_line._disk_cache_path and coverage_sweep._marker_dir."""
+    weather_line._disk_cache_path and coverage_sweep._marker_dir. Only
+    the one-time carry-over reads of the old files use it now."""
     base = os.environ.get('DATABASE_PATH') or ''
     folder = os.path.dirname(base) if base else ''
     if not folder or not os.path.isdir(folder):
@@ -395,14 +396,21 @@ def _disk_dir():
     return folder
 
 
+_MEMORY_KEY = 'memory:school_calendar_search'
+_LAST_RUN_KEY = 'report:school_calendar_search_last'
+
+
 def _memory_path():
+    """The pre-app_state memory file. Read once, only to carry an old
+    memory into the table; nothing writes it any more."""
     return os.path.join(_disk_dir(), 'school_calendar_searches.json')
 
 
 def _load_memory():
     try:
-        with open(_memory_path(), encoding='utf-8') as fh:
-            data = json.load(fh)
+        import app_state
+        app_state.migrate_legacy_json_file(_MEMORY_KEY, _memory_path())
+        data = app_state.get_json(_MEMORY_KEY, {})
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -410,11 +418,8 @@ def _load_memory():
 
 def _save_memory(memory):
     try:
-        path = _memory_path()
-        tmp = path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump(memory, fh)
-        os.replace(tmp, path)
+        import app_state
+        app_state.set_json(_MEMORY_KEY, memory)
     except Exception as e:
         print('[school-calendar-search] memory not saved (non-fatal): %s' % e)
 
@@ -1333,26 +1338,29 @@ def report_email(summary):
 
 
 def _last_run_path():
+    """The pre-app_state last-run file. Read once, only to carry an old
+    report into the table; nothing writes it any more."""
     return os.path.join(_disk_dir(), 'school_calendar_search_last.json')
 
 
 def save_last_run(summary):
-    """Keep the most recent run on disk so the admin page can show it
-    after an on-demand run finished in the background."""
+    """Keep the most recent run so the admin page can show it after an
+    on-demand run finished in the background."""
     try:
-        path = _last_run_path()
-        tmp = path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump(summary, fh, default=str)
-        os.replace(tmp, path)
+        import app_state
+        # default=str: a summary can carry dates; round-trip them as text
+        # exactly as the old file did.
+        app_state.set(_LAST_RUN_KEY, json.dumps(
+            summary, default=str, sort_keys=True))
     except Exception as e:
         print('[school-calendar-search] last run not saved (non-fatal): %s' % e)
 
 
 def load_last_run():
     try:
-        with open(_last_run_path(), encoding='utf-8') as fh:
-            return json.load(fh)
+        import app_state
+        app_state.migrate_legacy_json_file(_LAST_RUN_KEY, _last_run_path())
+        return app_state.get_json(_LAST_RUN_KEY)
     except Exception:
         return None
 

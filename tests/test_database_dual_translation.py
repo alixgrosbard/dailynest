@@ -1022,3 +1022,53 @@ def test_app_state_set_bumps_updated_at_and_keeps_keys_apart(db):
     assert db.get_app_state('a') == '1' and db.get_app_state('b') == '2'
     assert db.claim_app_state('a', '1') is False
     assert db.claim_app_state('b', '1') is True
+
+
+def _age_app_state(db_, key, days):
+    """Make an app_state row look `days` old (test setup only)."""
+    when = datetime.utcnow() - timedelta(days=days)
+    if not _is_pg(db_):
+        when = when.strftime('%Y-%m-%d %H:%M:%S')
+    _exec(db_, "UPDATE app_state SET updated_at = ? WHERE key = ?", (when, key))
+
+
+def test_app_state_prune_deletes_only_old_rows_under_the_prefix(db):
+    db.set_app_state('day_claim:x:old', '1')
+    db.set_app_state('day_claim:x:new', '1')
+    db.set_app_state('day_claim:y:old', '1')
+    _age_app_state(db, 'day_claim:x:old', 20)
+    _age_app_state(db, 'day_claim:y:old', 20)
+    assert db.prune_app_state('day_claim:x:', 14) == 1
+    assert db.get_app_state('day_claim:x:old') is None
+    assert db.get_app_state('day_claim:x:new') == '1'
+    assert db.get_app_state('day_claim:y:old') == '1'
+    assert db.prune_app_state('day_claim:x:', 14) == 0
+
+
+def test_app_state_prune_matches_the_prefix_literally(db):
+    """`_` and `%` in a prefix are not wildcards; `:` and `_` are in every key."""
+    for k in ('a_b:old', 'aXb:old', 'a%b:old', 'aZZb:old'):
+        db.set_app_state(k, '1')
+        _age_app_state(db, k, 30)
+    assert db.prune_app_state('a_b:', 14) == 1
+    assert db.get_app_state('aXb:old') == '1'
+    assert db.prune_app_state('a%b:', 14) == 1
+    assert db.get_app_state('aXb:old') == '1' and db.get_app_state('aZZb:old') == '1'
+
+
+def test_app_state_prune_is_case_sensitive_and_refuses_an_empty_prefix(db):
+    db.set_app_state('Day:old', '1')
+    _age_app_state(db, 'Day:old', 30)
+    assert db.prune_app_state('day:', 14) == 0
+    assert db.get_app_state('Day:old') == '1'
+    with pytest.raises(ValueError):
+        db.prune_app_state('', 14)
+    assert db.get_app_state('Day:old') == '1'
+
+
+def test_app_state_prune_keeps_a_row_that_was_just_rewritten(db):
+    db.set_app_state('day_claim:z', 'a')
+    _age_app_state(db, 'day_claim:z', 30)
+    db.set_app_state('day_claim:z', 'b')          # bumps updated_at
+    assert db.prune_app_state('day_claim:', 14) == 0
+    assert db.get_app_state('day_claim:z') == 'b'

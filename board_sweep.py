@@ -82,7 +82,6 @@ written down, and under the live-only rule that auditor is measured
 against the deployed commit too.
 """
 
-import json
 import os
 import re
 import subprocess
@@ -176,27 +175,38 @@ def deployed_commit():
 
 
 def state_path():
-    """Where the last-swept marker lives on the persistent disk."""
+    """Where the last-swept marker used to live on the persistent disk.
+
+    Read once, only to carry an old marker into the database; nothing here
+    writes it any more. `board_tidy` still keeps its own state file in the
+    same folder and finds the folder through this.
+    """
     db_path = os.environ.get('DATABASE_PATH') or '/var/data/dailynest.db'
     root = os.path.dirname(db_path) or '/var/data'
     return os.path.join(root, STATE_FILENAME)
 
 
-def read_state(path=None):
+STATE_KEY = 'board_sweep:last_swept'
+
+
+def read_state():
     """The marker, or {} when there is none or it cannot be read.
 
     An unreadable marker means "we have not swept this deploy", which
-    costs one extra idempotent pass and never a missed one.
+    costs one extra idempotent pass and never a missed one. A marker
+    written to the old file before it moved into the database is carried
+    across the first time this runs.
     """
     try:
-        with open(path or state_path(), 'r') as fh:
-            got = json.load(fh)
+        import app_state
+        app_state.migrate_legacy_json_file(STATE_KEY, state_path())
+        got = app_state.get_json(STATE_KEY, {})
         return got if isinstance(got, dict) else {}
     except Exception:
         return {}
 
 
-def write_state(deployed, run_at, path=None, extra=None):
+def write_state(deployed, run_at, extra=None):
     """Record this deploy as swept. Failure is logged, never raised.
 
     A marker we could not write means the next tick sweeps again, which
@@ -204,13 +214,9 @@ def write_state(deployed, run_at, path=None, extra=None):
     """
     payload = {'last_swept_commit': deployed, 'last_run_at': run_at}
     payload.update(extra or {})
-    target = path or state_path()
     try:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        tmp = target + '.tmp'
-        with open(tmp, 'w') as fh:
-            json.dump(payload, fh)
-        os.replace(tmp, target)
+        import app_state
+        app_state.set_json(STATE_KEY, payload)
         return True
     except Exception as e:
         print(f"[board-sweep] could not record the swept deploy: {e}")

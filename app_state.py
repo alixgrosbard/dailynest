@@ -16,7 +16,8 @@ shipped into the table, so a run-now token Alix already spent does not fire
 a second time the first time the new code reads it.
 """
 
-from typing import Optional
+import json
+from typing import Any, Optional
 
 
 def _db():
@@ -49,6 +50,31 @@ def delete(key: str) -> None:
     _db().delete_app_state(key)
 
 
+def prune(prefix: str, older_than_days: float) -> int:
+    """Delete rows whose key starts with `prefix` and that were last written
+    more than `older_than_days` ago. Returns how many went. The prefix is
+    matched literally, and an empty one is refused."""
+    return int(_db().prune_app_state(prefix, older_than_days) or 0)
+
+
+def get_json(key: str, default: Any = None) -> Any:
+    """The stored value parsed as JSON, or `default` when nothing is stored
+    or what is stored is not JSON. A database that cannot be reached still
+    raises, like `get`."""
+    raw = get(key)
+    if raw is None:
+        return default
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def set_json(key: str, obj: Any) -> None:
+    """Store `obj` as JSON (keys sorted, so equal objects store equal text)."""
+    set(key, json.dumps(obj, sort_keys=True))
+
+
 def migrate_legacy_file(key: str, path: str) -> None:
     """If `key` has no value yet and the old dot-file at `path` has one,
     copy the file's stripped contents in. Swallows every error: a missing,
@@ -61,5 +87,20 @@ def migrate_legacy_file(key: str, path: str) -> None:
             value = f.read().strip()
         if value:
             set(key, value)
+    except Exception:
+        pass
+
+
+def migrate_legacy_json_file(key: str, path: str) -> None:
+    """Like `migrate_legacy_file`, for a JSON file: if `key` has no value yet
+    and the file at `path` parses as JSON, store it. A file that is missing,
+    unreadable or not JSON, and a database that cannot be reached, all just
+    mean there is nothing to carry over."""
+    try:
+        if get(key) is not None:
+            return
+        with open(path, encoding='utf-8') as f:
+            obj = json.load(f)
+        set_json(key, obj)
     except Exception:
         pass

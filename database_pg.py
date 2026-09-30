@@ -13965,6 +13965,26 @@ class PostgresDatabase:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM app_state WHERE key = %s", (key,))
 
+    def prune_app_state(self, prefix: str, older_than_days: float) -> int:
+        """Delete rows whose key starts with `prefix` and whose updated_at is
+        more than `older_than_days` old. Returns how many were deleted.
+
+        The prefix is matched literally (LIKE wildcards escaped). An empty
+        prefix is refused, since it would mean "every old row".
+        """
+        if not prefix:
+            raise ValueError('prune_app_state needs a non-empty prefix')
+        escaped = (prefix.replace('\\', '\\\\').replace('%', '\\%')
+                   .replace('_', '\\_'))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM app_state WHERE key LIKE %s ESCAPE '\\' "
+                "AND updated_at < now() - (%s * interval '1 day')",
+                (escaped + '%', older_than_days),
+            )
+            return cursor.rowcount or 0
+
     def get_trial_force_remaining(self) -> int:
         with self._connection() as conn:
             cursor = conn.cursor()
