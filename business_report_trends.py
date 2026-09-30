@@ -71,10 +71,15 @@ STANDARD_KINDS = {
 # DATE WRONG").
 PINNED_KIND = "wrong_date"
 LABELS = {key: label for key, label in list(FACT_KINDS.values()) + list(STANDARD_KINDS.values())}
-# Mistakes a parent would notice. Everything a fact-check finds counts; the
-# letter check counts only its hard rules plus the two "extra work" rules
-# (founder 2026-09-28, Ashley Deitch).
+# The letter check counts its hard rules plus the two "extra work" rules
+# (founder 2026-09-28, Ashley Deitch). The headline number, "a mistake a
+# parent would notice", is every fact-check finding plus the hard rules;
+# the extra-work kinds show as trend lines only.
 _EXTRA_WORK_RULES = frozenset({"todo_is_a_task", "short_todo_list"})
+_EXTRA_WORK_KINDS = frozenset({"everyday_rule", "long_todo"})
+# A kind the graders started counting on this day has no week-before
+# average from the days before it (they could not have had it).
+KIND_SINCE = {"everyday_rule": date(2026, 9, 30), "long_todo": date(2026, 9, 30)}
 
 
 def _email(value: Any) -> str:
@@ -112,7 +117,10 @@ def _fact_check_by_day(db, first: date, last: date) -> Dict[date, Dict[str, Any]
         # day on each side and the exact Eastern day is decided in Python.
         rows = conn.execute(
             "SELECT email, sent_at, rubric_version, findings_json "
-            "FROM business_report_quality_reviews WHERE sent_at >= ? AND sent_at < ?",
+            "FROM business_report_quality_reviews WHERE sent_at >= ? AND sent_at < ? "
+            # An unreviewed letter (reviewer down, no source readable) is not
+            # a clean letter; it is not counted at all.
+            "AND review_status IN ('complete', 'partial')",
             ((start - timedelta(days=1)).isoformat(), (end + timedelta(days=1)).isoformat()),
         ).fetchall()
     out: Dict[date, Dict[str, Any]] = {}
@@ -142,30 +150,47 @@ def _fact_check_by_day(db, first: date, last: date) -> Dict[date, Dict[str, Any]
 
 
 def _standard_by_day(db, first: date, last: date) -> Dict[date, Dict[str, Any]]:
+    """One read of the nightly letter check (its rows are written the night
+    after the letter's day), bucketed by the day the letter was for."""
     import letter_standard
-    import letter_standard_nightly as nightly
+    with db._connection() as conn:
+        rows = conn.execute(
+            "SELECT detail FROM digest_quality_events WHERE created_at >= ? AND kind = ?",
+            (first.isoformat(), "letter_standard"),
+        ).fetchall()
+    latest: Dict[Any, Mapping[str, Any]] = {}
+    for row in rows:
+        try:
+            rec = json.loads(row[0] or "")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(rec, Mapping):
+            continue
+        if rec.get("standard_version") != letter_standard.STANDARD_VERSION:
+            continue
+        latest[(rec.get("report_day"), rec.get("digest_history_id"))] = rec  # latest wins
     out: Dict[date, Dict[str, Any]] = {}
-    day = first
-    while day <= last:
-        records = nightly.records_for_day(db, day)
-        if records:
-            bucket = out.setdefault(day, {"checked": set(), "kinds": {}})
-            for rec in records:
-                if rec.get("html_source") == "missing":
-                    continue
-                who = _email(rec.get("email"))
-                if not who:
-                    continue
-                bucket["checked"].add(who)
-                for finding in rec.get("findings") or []:
-                    rule = finding.get("rule")
-                    kind = STANDARD_KINDS.get(rule)
-                    if not kind:
-                        continue
-                    if not (letter_standard.rule_is_hard(rule) or rule in _EXTRA_WORK_RULES):
-                        continue
-                    bucket["kinds"].setdefault(kind[0], set()).add(who)
-        day += timedelta(days=1)
+    for rec in latest.values():
+        try:
+            day = date.fromisoformat(str(rec.get("report_day") or "")[:10])
+        except ValueError:
+            continue
+        if day < first or day > last or rec.get("html_source") == "missing":
+            continue
+        who = _email(rec.get("email"))
+        findings = [f for f in rec.get("findings") or [] if isinstance(f, Mapping)]
+        if not who or any(f.get("rule") == "ungradable" for f in findings):
+            continue
+        bucket = out.setdefault(day, {"checked": set(), "kinds": {}})
+        bucket["checked"].add(who)
+        for finding in findings:
+            rule = finding.get("rule")
+            kind = STANDARD_KINDS.get(rule)
+            if not kind or str(finding.get("detail") or "").startswith("check crashed"):
+                continue
+            if not (finding.get("hard") or rule in _EXTRA_WORK_RULES):
+                continue
+            bucket["kinds"].setdefault(kind[0], set()).add(who)
     return out
 
 
@@ -184,14 +209,16 @@ def summarize(by_day: Mapping[date, Mapping[str, Any]], report_day: date) -> Dic
     """Pure. Yesterday against the daily average of the week before."""
     today = by_day.get(report_day)
     prior_days = [report_day - timedelta(days=n) for n in range(1, WEEK_DAYS + 1)]
-    prior = [by_day[d] for d in prior_days if d in by_day and by_day[d].get("checked")]
+    prior_pairs = [(d, by_day[d]) for d in prior_days if d in by_day and by_day[d].get("checked")]
+    prior = [bucket for _d, bucket in prior_pairs]
     if not today or not today.get("checked"):
         return {"status": "unavailable", "kinds": [], "prior_days": len(prior)}
 
     def with_mistake(bucket):
         hit = set()
-        for who in (bucket.get("kinds") or {}).values():
-            hit |= set(who)
+        for key, who in (bucket.get("kinds") or {}).items():
+            if key not in _EXTRA_WORK_KINDS:
+                hit |= set(who)
         return hit & set(bucket.get("checked") or ())
 
     def avg(values):
@@ -203,7 +230,9 @@ def summarize(by_day: Mapping[date, Mapping[str, Any]], report_day: date) -> Dic
     kinds = []
     for key in keys:
         now = len(today["kinds"].get(key) or ())
-        before = avg([len(b["kinds"].get(key) or ()) for b in prior])
+        since = KIND_SINCE.get(key)
+        before = avg([len(b["kinds"].get(key) or ()) for d, b in prior_pairs
+                      if since is None or d >= since])
         if key != PINNED_KIND and not now and not before:
             continue
         kinds.append({"key": key, "label": LABELS.get(key, key), "families": now,
@@ -222,16 +251,24 @@ def summarize(by_day: Mapping[date, Mapping[str, Any]], report_day: date) -> Dic
     }
 
 
-def problem_trends(db, report_day: date) -> Dict[str, Any]:
-    """Yesterday's mistakes by kind, next to the week before. Never raises."""
+def problem_trends(db, report_day: date, delivered: Optional[int] = None) -> Dict[str, Any]:
+    """Yesterday's mistakes by kind, next to the week before. Never raises.
+
+    ``delivered`` is how many letters went out that day; a grader with
+    nothing for a day letters went out is named as not read, never silently
+    left out of the number."""
     first = report_day - timedelta(days=WEEK_DAYS)
     sources = []
     notes = []
     for reader, name in ((_fact_check_by_day, "fact-check"), (_standard_by_day, "letter check")):
         try:
-            sources.append(reader(db, first, report_day))
+            found = reader(db, first, report_day)
         except Exception:  # noqa: BLE001
             notes.append(name)
+            continue
+        if delivered and not (found.get(report_day) or {}).get("checked"):
+            notes.append(name)
+        sources.append(found)
     if not sources:
         return {"status": "unavailable", "kinds": [], "unread": notes}
     result = summarize(_merge(*sources), report_day)
@@ -263,13 +300,32 @@ def _prop(page, name) -> str:
     return " ".join(str(value or "").split())
 
 
-def _query(notion_client, database_id) -> List[Mapping[str, Any]]:
+def _query(notion_client, database_id, since: Optional[date] = None) -> List[Mapping[str, Any]]:
+    """Rows of one board. With ``since``, only rows dated on or after it, so
+    the report never walks the whole Production Log on the one web worker."""
+    raw = getattr(notion_client, "_client", None)
+    parse = getattr(notion_client, "_parse_database_row", None)
+    if since is not None and raw is not None and callable(parse):
+        out, cursor = [], None
+        for _page in range(10):
+            kwargs = {"database_id": database_id, "page_size": 100,
+                      "filter": {"property": "Date", "date": {"on_or_after": since.isoformat()}}}
+            if cursor:
+                kwargs["start_cursor"] = cursor
+            resp = raw.databases.query(**kwargs)
+            out.extend(parse(page) for page in resp.get("results", []))
+            if not resp.get("has_more"):
+                break
+            cursor = resp.get("next_cursor")
+        return out
     return list(notion_client.query_database_pages(database_id=database_id) or [])
 
 
-def shipped(pages: Iterable[Mapping[str, Any]], report_day: date, limit: int = 6) -> List[Dict[str, str]]:
-    """Fixes that merged or went live in the week up to the report day."""
+def shipped(pages: Iterable[Mapping[str, Any]], report_day: date, limit: Optional[int] = 6) -> List[Dict[str, str]]:
+    """Fixes that merged in the week up to the report day, or merged earlier
+    in the month and went live this week (a batched deploy can take days)."""
     first = report_day - timedelta(days=WEEK_DAYS - 1)
+    month = report_day - timedelta(days=30)
     out = []
     for page in pages or []:
         status = _prop(page, "Status").lower()
@@ -282,17 +338,21 @@ def shipped(pages: Iterable[Mapping[str, Any]], report_day: date, limit: int = 6
             when = date.fromisoformat(_prop(page, "Date")[:10])
         except ValueError:
             continue
-        if not (first <= when <= report_day + timedelta(days=1)):
+        edited = _et_day(page.get("last_edited_time"))
+        recent = first <= when <= report_day + timedelta(days=1)
+        went_live = (status in _LIVE and month <= when and edited is not None
+                     and edited >= first)
+        if not (recent or went_live):
             continue
         title = _prop(page, "What") or " ".join(str(page.get("title") or "").split())
         if not title:
             continue
         out.append({"title": title, "live": status in _LIVE, "date": when.isoformat()})
     out.sort(key=lambda item: (item["date"], item["live"]), reverse=True)
-    return out[:limit]
+    return out if limit is None else out[:limit]
 
 
-def in_flight(pages: Iterable[Mapping[str, Any]], limit: int = 5) -> List[Dict[str, str]]:
+def in_flight(pages: Iterable[Mapping[str, Any]], limit: Optional[int] = 5) -> List[Dict[str, str]]:
     """Work being done now, newest first. Waiting-on-Alix cards are separate."""
     out = []
     for page in pages or []:
@@ -306,7 +366,7 @@ def in_flight(pages: Iterable[Mapping[str, Any]], limit: int = 5) -> List[Dict[s
         out.append({"title": title, "where": _COLUMN_WORDS.get(column, column),
                     "edited": str(page.get("last_edited_time") or "")})
     out.sort(key=lambda item: item["edited"], reverse=True)
-    return out[:limit]
+    return out if limit is None else out[:limit]
 
 
 def work_status(notion_client, report_day: date, task_pages=None) -> Dict[str, Any]:
@@ -315,13 +375,16 @@ def work_status(notion_client, report_day: date, task_pages=None) -> Dict[str, A
         return {"status": "unavailable", "shipped": [], "next": []}
     result = {"status": "complete", "shipped": [], "next": []}
     try:
-        result["shipped"] = shipped(_query(notion_client, PRODUCTION_LOG_DB), report_day)
+        every = shipped(_query(notion_client, PRODUCTION_LOG_DB,
+                               since=report_day - timedelta(days=30)), report_day, limit=None)
+        result["shipped"], result["shipped_more"] = every[:6], max(0, len(every) - 6)
     except Exception:  # noqa: BLE001
         result["status"] = "partial"
         result["shipped_unavailable"] = True
     try:
         pages = task_pages if task_pages is not None else _query(notion_client, CURSOR_TASKS_DB)
-        result["next"] = in_flight(pages)
+        every = in_flight(pages, limit=None)
+        result["next"], result["next_more"] = every[:5], max(0, len(every) - 5)
     except Exception:  # noqa: BLE001
         result["status"] = "partial"
         result["next_unavailable"] = True

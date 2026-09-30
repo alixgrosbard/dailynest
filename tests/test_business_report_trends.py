@@ -92,7 +92,47 @@ class TestReadsBothGraders:
         assert keys["repeat"] == 1
         assert keys["long_todo"] == 1
         assert "has_source" not in keys and "no_link" not in keys
-        assert out["checked"] == 2 and out["with_mistake"] == 2
+        # A long to-do list is extra work, not a mistake: a trend line only.
+        assert out["checked"] == 2 and out["with_mistake"] == 1
+
+    def test_an_unreviewed_letter_is_not_a_clean_letter(self, temp_db):
+        _review(temp_db, "r1", "a@x.com", "2026-09-28T11:00:00+00:00", "wrong_date")
+        import business_report_quality as quality
+        with temp_db._connection() as conn:
+            conn.execute("UPDATE business_report_quality_reviews SET review_status='unavailable'")
+        _review(temp_db, "r2", "b@x.com", "2026-09-28T11:00:00+00:00")
+        out = trends.problem_trends(temp_db, DAY)
+        assert out["checked"] == 1 and out["with_mistake"] == 0
+        assert quality  # reviewer module still importable
+
+    def test_a_crashed_check_is_not_a_mistake_and_ungradable_is_not_clean(self, temp_db):
+        import letter_standard
+        temp_db.log_quality_event(
+            user_id="a", kind="letter_standard", user_email="a@x.com", severity="fail",
+            detail=json.dumps({
+                "digest_history_id": 1, "email": "a@x.com", "html_source": "resend",
+                "report_day": DAY.isoformat(),
+                "standard_version": letter_standard.STANDARD_VERSION,
+                "findings": [{"rule": "kid_pill_matches_words", "hard": False,
+                              "detail": "check crashed: boom"}]}))
+        _standard(temp_db, "b@x.com", DAY, "ungradable")
+        out = trends.problem_trends(temp_db, DAY)
+        assert out["checked"] == 1 and out["with_mistake"] == 0
+
+    def test_a_grader_with_nothing_for_a_delivered_day_is_named(self, temp_db):
+        _review(temp_db, "r1", "a@x.com", "2026-09-28T11:00:00+00:00")
+        out = trends.problem_trends(temp_db, DAY, delivered=5)
+        assert out["unread"] == ["letter check"]
+
+    def test_a_new_kind_has_no_average_from_before_it_existed(self):
+        by_day = {
+            date(2026, 10, 2): _bucket(["a"], long_todo=["a"]),
+            date(2026, 9, 29): _bucket(["a"]),          # before the rule
+            date(2026, 10, 1): _bucket(["a"], long_todo=["a"]),
+        }
+        out = trends.summarize(by_day, date(2026, 10, 2))
+        long_todo = next(k for k in out["kinds"] if k["key"] == "long_todo")
+        assert long_todo["week_avg"] == 1.0
 
     def test_nothing_graded_reads_as_unavailable(self, temp_db):
         assert trends.problem_trends(temp_db, DAY)["status"] == "unavailable"
@@ -161,7 +201,7 @@ class TestReport:
             work={"status": "complete",
                   "shipped": [{"title": "To-dos at the bottom", "live": False, "date": "2026-09-29"}],
                   "next": [{"title": "Fix wrong dates", "where": "being built"}]})
-        assert subject == "DailyNest Mon Sep 28: 2 of 3 letters had a mistake (week before: 1)"
+        assert subject == "DailyNest Mon Sep 28: 2 of 3 families got a letter with a mistake (week before: 1)"
         lines = text.splitlines()
         trend_at = lines.index("Trends: kinds of mistakes, families affected")
         assert lines[trend_at + 1].startswith("• Wrong date: 1 family, up from 0 a day")
@@ -172,3 +212,33 @@ class TestReport:
         assert "1 cancellations scheduled" not in text
         assert "0 cancellations scheduled, 1 took effect" in text
         assert "Waiting on you" not in text      # nothing waiting, no section
+
+
+def test_a_fix_merged_two_weeks_ago_that_went_live_this_week_is_listed():
+    page = _page(What="Canceled replaces the original", Status="Live",
+                 Type="Fix shipped", Date="2026-09-15")
+    page["last_edited_time"] = "2026-09-28T14:00:00.000Z"
+    assert [i["title"] for i in trends.shipped([page], DAY)] == ["Canceled replaces the original"]
+
+
+def test_production_log_is_read_with_a_date_filter():
+    calls = []
+
+    class Raw:
+        class databases:
+            @staticmethod
+            def query(**kwargs):
+                calls.append(kwargs)
+                return {"results": [], "has_more": False}
+
+    class Client:
+        _client = Raw()
+
+        def _parse_database_row(self, page):
+            return page
+
+        def query_database_pages(self, database_id):
+            raise AssertionError("the whole board must not be read")
+
+    trends._query(Client(), trends.PRODUCTION_LOG_DB, since=date(2026, 8, 29))
+    assert calls[0]["filter"] == {"property": "Date", "date": {"on_or_after": "2026-08-29"}}

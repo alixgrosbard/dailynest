@@ -173,6 +173,8 @@ def _quality_lines(trends, delivery, quality):
         if delivery.get("failed"):
             line += f" {delivery['failed']} failed."
         lines.append(line)
+    if isinstance(quality, Mapping) and quality.get("status") == "unavailable":
+        lines.append("The fact-check didn't run on yesterday's letters.")
     if not isinstance(trends, Mapping) or trends.get("status") != "complete":
         lines.append("We couldn't grade yesterday's letters, so there's no quality number today.")
         return lines
@@ -210,12 +212,16 @@ def _work_lines(work, repair):
         for item in work.get("shipped") or []:
             where = "Live" if item.get("live") else "Merged, goes live at the next deploy"
             fixed.append(f"{where}: {item['title']}")
+        if work.get("shipped_more"):
+            fixed.append(f"And {work['shipped_more']} more on the Production Log.")
         if not fixed:
             fixed.append("Nothing new merged or went live this week.")
         if work.get("next_unavailable"):
             nxt.append(f"We couldn't read the work list. {BOARD_URL}")
         for item in work.get("next") or []:
             nxt.append(f"{item['title']} ({item['where']})")
+        if work.get("next_more"):
+            nxt.append(f"And {work['next_more']} more in progress.")
         if not nxt:
             nxt.append("Nothing is being worked on right now.")
         nxt.append(f"Full list: {BOARD_URL}")
@@ -312,7 +318,7 @@ def _subject(report_date, trends):
         avg = trends.get("week_avg_with_mistake")
         tail = f" (week before: {avg:.0f})" if avg is not None else ""
         return (f"DailyNest {label}: {trends['with_mistake']} of {trends['checked']} "
-                f"letters had a mistake{tail}")
+                f"families got a letter with a mistake{tail}")
     return f"DailyNest business report for {report_date}"
 
 
@@ -397,7 +403,9 @@ def build_business_report(db, notion_client=None, now=None, data=None, quality=N
         except ValueError:
             day = None
         if trends is None:
-            trends = _trends.problem_trends(db, day) if day else {"status": "unavailable"}
+            delivered = (data.get("delivery") or {}).get("delivered")
+            trends = (_trends.problem_trends(db, day, delivered=delivered)
+                      if day else {"status": "unavailable"})
         if work is None:
             work = (_trends.work_status(notion_client, day, task_pages=task_pages)
                     if day else {"status": "unavailable"})

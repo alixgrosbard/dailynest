@@ -60,7 +60,7 @@ def test_real_database_competing_builders_send_only_first_frozen_payload(temp_db
     first.join(3)
     assert len(calls) == 1
     assert {result["status"] for result in results} == {"sent", "not_claimed"}
-    assert "Not fully checked" in calls[0]["html"]
+    assert "fact-check didn&#x27;t run" in calls[0]["html"]
     assert "changed" not in calls[0]["html"]
 
 
