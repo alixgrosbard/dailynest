@@ -23498,6 +23498,41 @@ def admin_weather_mark_guess():
     return {'execute': execute, 'results': results}
 
 
+@app.route('/admin/carry-forward/replay')
+def admin_carry_forward_replay():
+    """CARRY FORWARD free proof (2026-09-29). Walks a family's real
+    delivered letters in order and reports, night by night, which rows the
+    next letter dropped while they were still open (not done, hidden or
+    past). That list is exactly what carry-forward brings back. No Gmail
+    read, no model call, no write, no send.
+
+    Usage: /admin/carry-forward/replay?key=$ADMIN_KEY&user=EMAIL[&days=7]
+    Does not check the flag: it measures the letters that already shipped.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    try:
+        days = max(1, min(30, int(request.args.get('days') or 7)))
+    except (TypeError, ValueError):
+        days = 7
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+    from carry_forward import enabled_for, replay_report
+    report = replay_report(db, user['id'], days=days,
+                           household_id=user.get('household_id'))
+    report['user'] = target_email
+    report['days'] = days
+    report['carry_forward_on_for_user'] = enabled_for(target_email)
+    return report
+
+
 @app.route('/admin/week-view-preview')
 def admin_week_view_preview():
     """SUNDAY WEEK VIEW preview (2026-09-06). Renders the Monday-to-Sunday
@@ -44963,6 +44998,15 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
+    #   CARRY_FORWARD_ENABLED (2026-09-29, default OFF, founder-only,
+    #     carry_forward.enabled_for) — every row in the family's last
+    #     delivered letter comes back in the next one, word for word,
+    #     unless done, hidden or past; the writer no longer has to retype
+    #     it. CARRY_FORWARD_ACCOUNTS may only narrow. Free proof:
+    #     /admin/carry-forward/replay?key=...&user=EMAIL[&days=7].
+    #     OFF = byte-identical. SUNSET: widen after two clean founder
+    #     weeks; delete when it is the only way a letter carries yesterday.
+    ('CARRY_FORWARD_ENABLED', 'bool', None),
     #   WEATHER_LINE_ENABLED (2026-09-20) — one line under the headline
     #     saying the morning and afternoon temperature and what to put
     #     the kids in. Digest 2.0 only, default OFF, founder allowlist;
