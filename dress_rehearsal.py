@@ -121,13 +121,20 @@ def _marker_dir():
 
 
 def _token_marker_path():
-    """Where we remember the last honoured run-now token."""
+    """The pre-app_state dot-file for the run-now token. Read once, only to
+    carry an old value into the table; nothing writes it any more."""
     return os.path.join(_marker_dir(), '.dress_rehearsal_run_now')
 
 
 def _claim_marker_path():
-    """Where we remember which sends we have already rehearsed."""
+    """The pre-app_state dot-file listing sends already rehearsed. Read
+    once, only to carry them into the table."""
     return os.path.join(_marker_dir(), '.dress_rehearsal_claimed')
+
+
+_RUN_NOW_KEY = 'run_now:dress_rehearsal'
+_CLAIM_KEY_PREFIX = 'day_claim:dress_rehearsal:'
+_CLAIMS_MIGRATED_KEY = 'migrated:dress_rehearsal_claims'
 
 
 def run_now_requested() -> bool:
@@ -136,26 +143,21 @@ def run_now_requested() -> bool:
     DRESS_REHEARSAL_RUN_NOW is a free-text token. Change it to any new
     value in the Render dashboard and the next tick rehearses the whole
     roster immediately, whatever the clock says. The token we honoured is
-    remembered on disk, so the SAME value never fires twice — a restart
-    does not spend a second run.
+    remembered in the database (app_state), so the SAME value never fires
+    twice — a restart does not spend a second run.
     """
     token = (os.environ.get('DRESS_REHEARSAL_RUN_NOW') or '').strip()
     if not token:
         return False
-    path = _token_marker_path()
     try:
-        with open(path, encoding='utf-8') as f:
-            if f.read().strip() == token:
-                return False
-    except Exception:
-        pass
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(token)
+        import app_state
+        app_state.migrate_legacy_file(_RUN_NOW_KEY, _token_marker_path())
+        if app_state.get(_RUN_NOW_KEY) == token:
+            return False
+        return bool(app_state.claim(_RUN_NOW_KEY, token))
     except Exception:
         # If we cannot remember it, refuse rather than loop on every tick.
         return False
-    return True
 
 
 _WEEKDAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
@@ -252,12 +254,19 @@ def _claim_key(email, target):
     return f"{(email or '').strip().lower()}|{target.strftime('%Y-%m-%dT%H:%M')}"
 
 
-def _read_claims():
+def _migrate_legacy_claims(app_state):
+    """Carry the sends the old dot-file says were rehearsed into the table,
+    once, so a send rehearsed before this shipped is not rehearsed again."""
+    if app_state.get(_CLAIMS_MIGRATED_KEY) is not None:
+        return
     try:
         with open(_claim_marker_path(), encoding='utf-8') as f:
-            return [line.strip() for line in f if line.strip()]
+            keys = [line.strip() for line in f if line.strip()]
     except Exception:
-        return []
+        keys = []
+    for key in keys:
+        app_state.claim(_CLAIM_KEY_PREFIX + key, '1')
+    app_state.set(_CLAIMS_MIGRATED_KEY, '1')
 
 
 def claim_rehearsal(email, target):
@@ -271,19 +280,16 @@ def claim_rehearsal(email, target):
     running is exactly what the next tick must not start again.
     """
     key = _claim_key(email, target)
-    claims = _read_claims()
-    if key in claims:
-        return False
-    # A key is dead weight once its send has passed; keep the tail only.
-    claims = (claims + [key])[-500:]
     try:
-        with open(_claim_marker_path(), 'w', encoding='utf-8') as f:
-            f.write('\n'.join(claims) + '\n')
+        import app_state
+        _migrate_legacy_claims(app_state)
+        # One row per send, taken atomically: of two ticks asking at once,
+        # only one is handed the family.
+        return bool(app_state.claim(_CLAIM_KEY_PREFIX + key, '1'))
     except Exception:
         # Cannot remember it, so cannot promise it runs once. Refusing
         # here would mean never rehearsing at all, which is worse.
-        pass
-    return True
+        return True
 
 
 _in_flight = threading.Event()

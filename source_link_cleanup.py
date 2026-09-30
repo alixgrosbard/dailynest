@@ -155,11 +155,18 @@ def _marker_dir():
 
 
 def _token_marker_path():
+    """The pre-app_state dot-file. Read once, only to carry an old value
+    into the table; nothing writes it any more."""
     return os.path.join(_marker_dir(), '.source_link_cleanup_run_now')
 
 
 def _day_claim_path():
+    """The pre-app_state dot-file for the day claim (migration read only)."""
     return os.path.join(_marker_dir(), '.source_link_cleanup_day')
+
+
+_RUN_NOW_KEY = 'run_now:source_link_cleanup'
+_DAY_KEY = 'day_claim:source_link_cleanup'
 
 
 def _cursor_path():
@@ -172,9 +179,10 @@ def pending_run_now_token():
     if not token:
         return ''
     try:
-        with open(_token_marker_path(), encoding='utf-8') as f:
-            if f.read().strip() == token:
-                return ''
+        import app_state
+        app_state.migrate_legacy_file(_RUN_NOW_KEY, _token_marker_path())
+        if app_state.get(_RUN_NOW_KEY) == token:
+            return ''
     except Exception:
         pass
     return token
@@ -183,13 +191,13 @@ def pending_run_now_token():
 def consume_run_now(token) -> bool:
     """Remember `token` so the same value never fires twice, across a
     restart included. False when it cannot be remembered -- then the
-    caller must refuse rather than loop on every tick."""
+    caller must refuse rather than loop on every tick. Also False when
+    another run already spent this very token."""
     if not token:
         return False
     try:
-        with open(_token_marker_path(), 'w', encoding='utf-8') as f:
-            f.write(str(token))
-        return True
+        import app_state
+        return bool(app_state.claim(_RUN_NOW_KEY, str(token)))
     except Exception:
         return False
 
@@ -203,21 +211,14 @@ def claim_today(now_utc=None) -> bool:
     going is exactly what the next tick must not start again.
     """
     day = (now_utc or datetime.utcnow()).strftime('%Y-%m-%d')
-    path = _day_claim_path()
     try:
-        with open(path, encoding='utf-8') as f:
-            if f.read().strip() == day:
-                return False
-    except Exception:
-        pass
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(day)
+        import app_state
+        app_state.migrate_legacy_file(_DAY_KEY, _day_claim_path())
+        return bool(app_state.claim(_DAY_KEY, day))
     except Exception:
         # Cannot remember it, so cannot promise once-a-night. Refusing
         # here would mean never running at all, which is worse.
-        pass
-    return True
+        return True
 
 
 def read_cursor(executing=False):

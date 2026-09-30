@@ -74,9 +74,9 @@ def crm_emails_paused() -> bool:
 # because the endpoint needs the admin key pasted by hand, which is how the
 # July backlog survived two redesigns. DRIP_BACKLOG_EXPIRE_NOW is free text on
 # the DIGEST_RECOVERY_RUN_NOW idiom: set it to any new value and the next
-# sweep expires the backlog once. The honoured value is remembered on the
-# persistent disk, so the same value never fires twice and a restart cannot
-# spend a second run.
+# sweep expires the backlog once. The honoured value is remembered in the
+# database (app_state), so the same value never fires twice and a restart
+# cannot spend a second run.
 #
 # NOT scoped to July. "Overdue and still pending" is the whole class, and a
 # row due last week is exactly as dangerous as one due in July.
@@ -100,7 +100,12 @@ def _expire_marker_dir():
 
 
 def _expire_token_marker_path():
+    """The pre-app_state dot-file. Read once, only to carry an old value
+    into the table; nothing writes it any more."""
     return os.path.join(_expire_marker_dir(), '.drip_backlog_expire_now')
+
+
+_EXPIRE_KEY = 'run_now:drip_backlog_expire'
 
 
 def expire_backlog_requested() -> bool:
@@ -113,19 +118,14 @@ def expire_backlog_requested() -> bool:
     token = (os.environ.get('DRIP_BACKLOG_EXPIRE_NOW') or '').strip()
     if not token:
         return False
-    path = _expire_token_marker_path()
     try:
-        with open(path, encoding='utf-8') as f:
-            if f.read().strip() == token:
-                return False
-    except Exception:
-        pass
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(token)
+        import app_state
+        app_state.migrate_legacy_file(_EXPIRE_KEY, _expire_token_marker_path())
+        if app_state.get(_EXPIRE_KEY) == token:
+            return False
+        return bool(app_state.claim(_EXPIRE_KEY, token))
     except Exception:
         return False
-    return True
 
 
 def expire_backlog(db: Database = None) -> dict:

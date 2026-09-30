@@ -109,6 +109,7 @@ def marker(tmp_path, monkeypatch):
     d = str(tmp_path / 'markers')
     os.makedirs(d, exist_ok=True)
     monkeypatch.setattr(drip_scheduler, '_expire_marker_dir', lambda: d)
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'app_state.db'))
     return d
 
 
@@ -133,11 +134,26 @@ def test_a_new_token_value_fires_again(db, marker, monkeypatch):
     assert drip_scheduler.expire_backlog_tick(db)['ran'] is True
 
 
-def test_unwritable_marker_refuses_rather_than_looping(db, monkeypatch):
+def test_unwritable_marker_refuses_rather_than_looping(db, marker, monkeypatch):
     monkeypatch.setenv('DRIP_BACKLOG_EXPIRE_NOW', 'sep7')
-    monkeypatch.setattr(drip_scheduler, '_expire_marker_dir',
-                        lambda: '/proc/nonexistent-dir')
+    import app_state
+
+    def boom(*args, **kwargs):
+        raise RuntimeError('database unreachable')
+
+    monkeypatch.setattr(app_state, 'claim', boom)
     assert drip_scheduler.expire_backlog_requested() is False
+
+
+def test_a_token_spent_before_the_move_is_not_spent_again(db, marker, monkeypatch):
+    """The value the old dot-file remembered is carried into app_state, so
+    the deploy that moves the marker does not fire a spent token twice."""
+    with open(os.path.join(marker, '.drip_backlog_expire_now'), 'w') as f:
+        f.write('sep7')
+    monkeypatch.setenv('DRIP_BACKLOG_EXPIRE_NOW', 'sep7')
+    assert drip_scheduler.expire_backlog_requested() is False
+    monkeypatch.setenv('DRIP_BACKLOG_EXPIRE_NOW', 'sep8')
+    assert drip_scheduler.expire_backlog_requested() is True
 
 
 # ------------------------------------------------------------------ #

@@ -12,6 +12,7 @@ and writes every timestamp relative to that same anchor.
 Nothing here makes a network call: dispatch is always injected.
 """
 
+import os
 import sqlite3
 from datetime import datetime, time, timedelta
 
@@ -148,8 +149,10 @@ def _clean_env(monkeypatch, temp_dir):
                 'DIGEST_RECOVERY_RUN_NOW', 'DIGEST_RETRY_LADDER',
                 'DIGEST_MAX_ORPHAN_RETRIES', 'DIGESTS_PAUSED'):
         monkeypatch.delenv(var, raising=False)
-    # Keep the run-now marker out of the real disk folder.
+    # Keep the run-now marker out of the real disk folder, and the
+    # app_state table it now lives in out of the real database.
     monkeypatch.setattr(dr, '_marker_dir', lambda: temp_dir)
+    monkeypatch.setenv('DATABASE_PATH', os.path.join(temp_dir, 'app_state.db'))
     dr._in_flight.clear()
 
 

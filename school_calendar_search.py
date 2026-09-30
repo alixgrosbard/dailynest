@@ -392,7 +392,13 @@ def _save_memory(memory):
 
 
 def _run_now_marker_path():
+    """The pre-app_state dot-file. Read once, only to carry an old value
+    into the table; nothing writes it any more."""
     return os.path.join(_disk_dir(), '.school_calendar_search_run_now')
+
+
+_RUN_NOW_KEY = 'run_now:school_calendar_search'
+_DAY_KEY = 'day_claim:school_calendar_search'
 
 
 def pending_run_now_token():
@@ -404,9 +410,10 @@ def pending_run_now_token():
     if not token:
         return ''
     try:
-        with open(_run_now_marker_path(), encoding='utf-8') as f:
-            if f.read().strip() == token:
-                return ''
+        import app_state
+        app_state.migrate_legacy_file(_RUN_NOW_KEY, _run_now_marker_path())
+        if app_state.get(_RUN_NOW_KEY) == token:
+            return ''
     except Exception:
         pass
     return token
@@ -416,33 +423,26 @@ def consume_run_now(token):
     if not token:
         return False
     try:
-        with open(_run_now_marker_path(), 'w', encoding='utf-8') as f:
-            f.write(str(token))
-        return True
+        import app_state
+        return bool(app_state.claim(_RUN_NOW_KEY, str(token)))
     except Exception:
         return False
 
 
 def _day_claim_path():
+    """The pre-app_state dot-file for the day claim (migration read only)."""
     return os.path.join(_disk_dir(), '.school_calendar_search_day')
 
 
 def claim_today(now_utc=None):
     """One sweep a night, however often the tick fires."""
     day = (now_utc or datetime.utcnow()).strftime('%Y-%m-%d')
-    path = _day_claim_path()
     try:
-        with open(path, encoding='utf-8') as f:
-            if f.read().strip() == day:
-                return False
+        import app_state
+        app_state.migrate_legacy_file(_DAY_KEY, _day_claim_path())
+        return bool(app_state.claim(_DAY_KEY, day))
     except Exception:
-        pass
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(day)
-    except Exception:
-        pass
-    return True
+        return True
 
 
 def _quiet_window(now_utc):
