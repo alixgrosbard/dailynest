@@ -572,10 +572,15 @@ def _html_twins(a, b, kid_names, org_names) -> bool:
         return False
     if bool(a.get('end_date')) != bool(b.get('end_date')):
         return False
-    ta = rh.significant_tokens(rh.strip_org_prefix(
-        str(a.get('title') or a.get('task') or ''), org_names), kid_names, org_names)
-    tb = rh.significant_tokens(rh.strip_org_prefix(
-        str(b.get('title') or b.get('task') or ''), org_names), kid_names, org_names)
+    # The same spelling and kid-name rules the comparator reads with, so
+    # the two never disagree on "make-up" / "makeup" or "Charlie:".
+    title_a, title_b = rh.spelled_alike(
+        rh.without_kid_prefix(str(a.get('title') or a.get('task') or ''), kid_names),
+        rh.without_kid_prefix(str(b.get('title') or b.get('task') or ''), kid_names))
+    ta = rh.significant_tokens(rh.strip_org_prefix(title_a, org_names),
+                               kid_names, org_names)
+    tb = rh.significant_tokens(rh.strip_org_prefix(title_b, org_names),
+                               kid_names, org_names)
     # A different number is a different thing: Game 1 / Game 6, Week 2 /
     # Week 3, row 01 / row 29.
     def _numbers(r):
@@ -587,7 +592,16 @@ def _html_twins(a, b, kid_names, org_names) -> bool:
         return False
     if ta and ta == tb:
         return True
-    return len((ta & tb) - _GENERIC_TOKENS) >= 2
+    if len((ta & tb) - _GENERIC_TOKENS) >= 2:
+        return True
+    if bool(rh.org_prefix(title_a)) != bool(rh.org_prefix(title_b)):
+        # One side names who it is with before the colon and the other
+        # says it after ("Dr. Joshua Korth: meeting with Charlie" /
+        # "Charlie meeting with Dr. Korth"): read both whole.
+        fa = rh.significant_tokens(title_a, kid_names, org_names)
+        fb = rh.significant_tokens(title_b, kid_names, org_names)
+        return len((fa & fb) - _GENERIC_TOKENS) >= 2
+    return False
 
 
 def check_one_fact_one_row(letter, roster) -> list:
