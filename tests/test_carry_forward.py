@@ -161,10 +161,9 @@ def test_open_row_the_writer_dropped_comes_back_word_for_word():
     assert ev['gmail_id'] == 'g-ev-1'
     assert ev['source_subject'] == 'About Rising Ballers: first class'
     assert ev['_from_store'] and ev['_carried']
-    (ac,) = out['action_items']
-    assert ac['task'] == 'Return the Magnus Health form'
-    assert ac['deadline'] == '2026-10-10'
-    assert out['_carry_forward']['carried'] == 2
+    assert out['action_items'] == []
+    assert out['_carry_forward']['carried'] == 1
+    assert out['_carry_forward']['todo_not_carried'] == 1
 
 
 @pytest.mark.parametrize('event, reason', [
@@ -189,117 +188,78 @@ def test_multi_day_event_stays_until_its_last_day():
     assert [e['title'] for e in out['events']] == ['Book fair']
 
 
-def test_todo_done_or_long_overdue_stays_out_recent_overdue_stays():
-    db = _db_with_yesterday([], [
-        _ac('ac-1', 'Done already', '2026-10-09', done=1),
-        _ac('ac-2', 'Way overdue form', '2026-10-01'),
-        _ac('ac-3', 'Two days overdue form', '2026-10-04'),
-        _ac('ac-4', 'No deadline', None),
-    ])
+def test_only_dated_events_come_back_never_todos():
+    """Founder 2026-10-01: "Real events are dropping for customers.
+    Important ones." and "I don't want junk." Every replay's noise was a
+    loose to-do; the dated events it saved were real."""
+    db = _db_with_yesterday(
+        [_ev('ev-1', 'ECFS Homecoming canceled', '2026-10-10'),
+         _ev('ev-2', 'Undated thing', '')],
+        [_ac('ac-1', "Fill out Jack's dismissal form", '2026-10-08'),
+         _ac('ac-2', 'Post in the class WhatsApp', None)])
     out = cf.carry_forward(db, 'u1', {'events': [], 'action_items': []}, TODAY)
-    assert [a['task'] for a in out['action_items']] == [
-        'Two days overdue form', 'No deadline']
+    assert [e['title'] for e in out['events']] == ['ECFS Homecoming canceled']
+    assert out['action_items'] == []
+    counts = out['_carry_forward']
+    assert counts['todo_not_carried'] == 2
+    assert counts['undated'] == 1
 
 
-# Every case below is a line from Alix's real replay, 2026-09-23 to 09-29.
-@pytest.mark.parametrize('task, deadline, kept', [
-    # Tied to a day, moot once it passes.
-    ('Have Lucie wear sneakers for PE', '2026-10-05', False),
-    ('RSVP for childcare for Open School Night', '2026-10-05', False),
-    ("Bring Lucie's dance shoes to ballet", '2026-10-05', False),
-    ('RSVP for SWFS Family Sukkot Oneg', '2026-10-04', False),
-    ('Send the Pre-K weekly update by Sunday', '2026-10-04', False),
-    ('Confirm the weekend playdate with Shana Feibus', '2026-10-04', False),
-    # Still owed after its day.
-    ("Fill out Jack's dismissal form at drop-off", '2026-10-04', True),
-    ('Pay the ballet fee', '2026-10-05', True),
-    ("Return Lucie's library book", '2026-10-05', True),
-    # Not yet due.
-    ('RSVP for the class picnic', '2026-10-06', True),
-])
-def test_a_day_that_passed_ends_a_todo_unless_it_is_still_owed(
-        task, deadline, kept):
-    db = _db_with_yesterday([], [_ac('ac-1', task, deadline)])
-    out = cf.carry_forward(db, 'u1', {'events': [], 'action_items': []}, TODAY)
-    assert bool(out['action_items']) is kept
-
-
-def test_everyday_rules_stay_out_but_age_alone_never_drops_a_row():
-    """Cursor's second replay, 2026-10-01: an age rule threw out five rows
-    that were still in Tuesday's letter. Yesterday's letter showing a
-    row means it is live, however old its email."""
-    db = _db_with_yesterday([], [
-        _ac('ac-1', "Return Jack's take-home folder each morning", None),
-        _ac('ac-2', "Fill out Jack's dismissal form", None,
-            created_at='2026-09-01'),
-        _ac('ac-3', "Ask Ben Rappaport's mom about pairing Jack", None,
-            created_at='2026-09-10'),
-        _ac('ac-4', "Complete Jack's 2S family survey", None,
-            created_at='2026-09-05'),
-    ])
-    out = cf.carry_forward(db, 'u1', {'events': [], 'action_items': []}, TODAY)
-    assert [a['task'] for a in out['action_items']] == [
-        "Fill out Jack's dismissal form",
-        "Ask Ben Rappaport's mom about pairing Jack",
-        "Complete Jack's 2S family survey"]
-    assert out['_carry_forward']['standing_rule'] == 1
-    assert 'stale_undated' not in out['_carry_forward']
-
-
-# Pairs from Cursor's second replay: the next letter already said it.
-@pytest.mark.parametrize('stored, written, written_kind', [
+# Pairs from Cursor's replays: the next letter already said it.
+@pytest.mark.parametrize('stored, written, kind, written_kind', [
     ('Club of Riverdale session booking',
-     'Club of Riverdale tennis session', 'event'),
+     'Club of Riverdale tennis session', 'event', 'event'),
     ('Return library book before the next F day',
-     'Return library books to the 3rd floor library', 'action'),
-    ('Add Support: JG to the calendar', 'Support: JG', 'event'),
+     'Return library books to the 3rd floor library', 'action', 'action'),
+    ('Add Support: JG to the calendar', 'Support: JG', 'action', 'event'),
 ])
-def test_a_row_the_letter_already_says_in_other_words_is_not_added(
-        stored, written, written_kind):
-    db = _db_with_yesterday([], [_ac('ac-1', stored, None)])
-    if written_kind == 'event':
-        parsed = {'events': [{'title': written, 'date': '2026-10-09',
-                              'child': 'Lucie'}], 'action_items': []}
-    else:
-        parsed = {'events': [], 'action_items': [
-            {'task': written, 'child': 'Lucie'}]}
+def test_topic_covered_by_other_words(stored, written, kind, written_kind):
+    assert cf.topic_covered(stored, 'Lucie', [(written, 'Lucie', written_kind)],
+                            kind=kind)
+
+
+@pytest.mark.parametrize('stored, child, kind, written, written_child, '
+                         'written_kind', [
+    # A different named kid is a different row.
+    ("Fill out Jack's dismissal form", 'Jack', 'action',
+     "Return Lucie's Pre-K dismissal form", 'Lucie', 'action'),
+    # One shared word is not the same thing.
+    ("Lucie's Pre-K dismissal form", 'Lucie', 'action',
+     'Pre-K parent meeting', '', 'event'),
+    # A to-do about an event is not the event (Cursor's third replay).
+    ("Confirm Open School Night childcare with Missy's office", '',
+     'action', 'Open School Night', '', 'event'),
+    ("Pick up Jack's baseball glove", 'Jack', 'action',
+     'Baseball practice', 'Jack', 'event'),
+])
+def test_topic_not_covered_by_a_lookalike(stored, child, kind, written,
+                                          written_child, written_kind):
+    assert not cf.topic_covered(stored, child,
+                                [(written, written_child, written_kind)],
+                                kind=kind)
+
+
+def test_reworded_event_is_not_added_twice():
+    db = _db_with_yesterday(
+        [_ev('ev-1', 'Club of Riverdale session booking', '2026-10-09')], [])
+    parsed = {'events': [{'title': 'Club of Riverdale tennis session',
+                          'date': '2026-10-09', 'child': 'Jack'}],
+              'action_items': []}
     out = cf.carry_forward(db, 'u1', parsed, TODAY)
-    assert [a['task'] for a in out['action_items']] == (
-        [written] if written_kind == 'action' else [])
+    assert len(out['events']) == 1
     assert out['_carry_forward']['already_written'] == 1
 
 
-def test_a_todo_about_an_event_is_not_swallowed_by_the_event():
-    """Cursor's third replay, 2026-10-01: the childcare confirm was
-    skipped because the letter still showed Open School Night."""
-    db = _db_with_yesterday([], [_ac(
-        'ac-1', "Confirm Open School Night childcare with Missy's office",
-        None, child_name='')])
-    parsed = {'events': [{'title': 'Open School Night',
-                          'date': '2026-10-08', 'child': ''}],
-              'action_items': []}
-    out = cf.carry_forward(db, 'u1', parsed, TODAY)
-    assert [a['task'] for a in out['action_items']] == [
-        "Confirm Open School Night childcare with Missy's office"]
-
-
-@pytest.mark.parametrize('stored, child, written, written_child', [
-    # A different named kid is a different row.
-    ("Fill out Jack's dismissal form", 'Jack',
-     "Return Lucie's Pre-K dismissal form", 'Lucie'),
-    # One shared word is not the same thing.
-    ("Lucie's Pre-K dismissal form", 'Lucie', 'Pre-K parent meeting', ''),
-    ("Reschedule Lucie's intake with Veronica", 'Lucie',
-     "Jack's 2S intake meeting", 'Jack'),
-    ("Pick up Jack's baseball glove", 'Jack', 'Baseball practice', 'Jack'),
-])
-def test_a_real_row_is_not_swallowed_by_a_lookalike(
-        stored, child, written, written_child):
-    db = _db_with_yesterday([], [_ac('ac-1', stored, None, child_name=child)])
-    parsed = {'events': [], 'action_items': [
-        {'task': written, 'child': written_child}]}
-    out = cf.carry_forward(db, 'u1', parsed, TODAY)
-    assert [a['task'] for a in out['action_items']] == [written, stored]
+def test_fleet_switch_opens_every_family(monkeypatch):
+    monkeypatch.setenv('CARRY_FORWARD_ENABLED', '1')
+    monkeypatch.delenv('CARRY_FORWARD_ACCOUNTS', raising=False)
+    monkeypatch.delenv('CARRY_FORWARD_FLEET', raising=False)
+    assert not cf.enabled_for('parent@example.com')
+    monkeypatch.setenv('CARRY_FORWARD_FLEET', '1')
+    assert cf.enabled_for('parent@example.com')
+    assert cf.enabled_for(FOUNDER)
+    monkeypatch.setenv('CARRY_FORWARD_ENABLED', '0')
+    assert not cf.enabled_for('parent@example.com')
 
 
 def test_writer_already_wrote_it_no_twin():
@@ -391,7 +351,7 @@ def test_replay_names_the_rows_that_vanished_while_open(monkeypatch):
     assert left_out == {
         'Happened yesterday': 'date_passed',
         'Bring dance shoes to ballet': 'date_passed',
-        "Return Jack's take-home folder each morning": 'standing_rule'}
+        "Return Jack's take-home folder each morning": 'todo_not_carried'}
     assert report['kept_today_pct'] == pytest.approx(66.7)
 
 

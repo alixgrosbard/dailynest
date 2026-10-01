@@ -73,11 +73,15 @@ def _truthy(value):
 
 
 def enabled_for(email):
-    """Flag on AND on the founder list; the env list can only narrow."""
+    """Flag on AND on the founder list (or every family once
+    CARRY_FORWARD_FLEET is on); the env list can only narrow."""
     if not _truthy(os.environ.get('CARRY_FORWARD_ENABLED')):
         return False
     addr = (email or '').strip().lower()
-    if not addr or addr not in CARRY_FORWARD_ALLOWLIST:
+    if not addr:
+        return False
+    if (addr not in CARRY_FORWARD_ALLOWLIST
+            and not _truthy(os.environ.get('CARRY_FORWARD_FLEET'))):
         return False
     raw = (os.environ.get('CARRY_FORWARD_ACCOUNTS') or '').strip()
     if raw:
@@ -176,25 +180,18 @@ def closed_reason(row, kind, today_iso):
 def skip_reason(row, kind, today_iso):
     """Why an open row still would not come back, or '' if it would.
 
-    An everyday rule ("return the folder each morning") never comes
-    back: the letter already hides it as a to-do. Age alone is not a
-    reason. The row was in the letter the family got yesterday, so an
-    undated to-do the letter was still showing is still live, however
-    long ago its email came (Cursor's second replay, 2026-10-01: the
-    age rule threw out Jack's dismissal form, Lucie's change of
-    clothes, the 2S intake, the 2S survey and asking Ben's mom, all
-    still in Tuesday's letter)."""
-    if kind != 'action' or not isinstance(row, dict):
+    Only dated events come back (founder 2026-10-01, after four replays:
+    "Real events are dropping for customers. Important ones." and "I
+    don't want junk"). Every replay's wrongly-returned noise was a loose
+    to-do (WhatsApp posts, everyday rules, a mold inspection) while the
+    dated events it saved were real. A to-do or an undated event is left
+    to the writer, exactly as before this module existed."""
+    if not isinstance(row, dict):
         return ''
-    task = str(row.get('task') or '')
-    deadline = _day(row.get('deadline'))
-    try:
-        import standing_guidance
-        if standing_guidance.enabled() and standing_guidance.is_standing_guidance(
-                task, row.get('description') or '', deadline):
-            return 'standing_rule'
-    except Exception:
-        pass
+    if kind != 'event':
+        return 'todo_not_carried'
+    if not (_day(row.get('end_time')) or _day(row.get('start_time'))):
+        return 'undated'
     return ''
 
 
