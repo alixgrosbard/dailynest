@@ -1095,6 +1095,15 @@ def _start_scheduler():
         _lock_fd.seek(0)
         _lock_fd.write(str(os.getpid()))
         _lock_fd.flush()
+        # Keep reference to prevent GC closing the fd
+        _start_scheduler._lock_fd = _lock_fd
+
+        # The file lock picks the worker on this box; the database lease
+        # picks the box, so two copies of the site (a no-downtime deploy)
+        # never both run the scheduler. Blocks until this process holds it.
+        import scheduler_lease as _sl
+        if _sl.enabled():
+            _sl.wait_for_lease()
 
         # Got the lock, this worker runs the scheduler
         from scheduler import MultiUserScheduler
@@ -1103,6 +1112,9 @@ def _start_scheduler():
         # Store reference globally so debug endpoint can inspect it
         app._scheduler = scheduler
         print("[Scheduler] Multi-user digest scheduler started")
+        if _sl.enabled():
+            _sl.start_heartbeat(
+                lambda: _on_scheduler_lease_lost(scheduler, _lock_fd))
         # Put back the stored dates the date check's first live morning got
         # wrong (2026-09-30, founder approved). Exact-match, no-op once done.
         try:
@@ -2092,8 +2104,6 @@ def _start_scheduler():
         )
         print("[Scheduler] Boot-lane queue resilience started (every 10 min)")
 
-        # Keep reference to prevent GC closing the fd
-        _start_scheduler._lock_fd = _lock_fd
     except (IOError, OSError):
         # Another worker already has the lock — check if it's stale
         try:
@@ -2121,6 +2131,25 @@ def _start_scheduler():
         traceback.print_exc()
         print(f"[Scheduler] Failed to start: {e}")
         _send_admin_alert("Scheduler failed to start", str(e))
+
+def _on_scheduler_lease_lost(scheduler, lock_fd):
+    """Another copy of the site holds the scheduler lease now: stop ours at
+    once, give the file lock back, and go back to waiting for the lease."""
+    try:
+        scheduler.stop()
+    except Exception as e:  # noqa: BLE001
+        print(f"[Scheduler] stop after losing the lease failed: {e}")
+    try:
+        if getattr(_start_scheduler, '_lock_fd', None) is lock_fd:
+            _start_scheduler._lock_fd = None
+        lock_fd.close()
+    except Exception:  # noqa: BLE001
+        pass
+    print("[Scheduler] stopped: another copy of the site holds the "
+          "scheduler lease; waiting to take over again")
+    threading.Thread(target=_start_scheduler, daemon=True,
+                     name='scheduler-rejoin').start()
+
 
 def _launch_scheduler_background():
     """Start scheduler registration without blocking WSGI app import.
@@ -25355,6 +25384,11 @@ def debug_scheduler():
         info['scheduler_error'] = str(e)
 
     info['scheduler_lock'] = getattr(_start_scheduler, '_lock_fd', None) is not None
+    try:
+        import scheduler_lease as _sl
+        info['scheduler_lease'] = _sl.status()
+    except Exception as e:  # noqa: BLE001
+        info['scheduler_lease'] = {'error': str(e)}
 
     return info
 
@@ -45716,6 +45750,10 @@ _KNOWN_FLAGS = (
     # ON. Set 0 to stop the nightly run; /admin/board-tidy still reads dry.
     # SUNSET: permanent kill switch.
     ('BOARD_TIDY_ENABLED', 'killsw', None),
+    # SCHEDULER_LEASE (2026-10-01, unset = ON, scheduler_lease.py): a
+    # database lease picks which copy of the site runs the scheduler, so a
+    # no-downtime deploy never runs two. 0 = the /tmp file lock alone.
+    ('SCHEDULER_LEASE', 'killsw', None),
     # 2026-09-01: named-account scope for the auto Gmail-reconnect email.
     # See _ENUM_FLAGS. SUNSET: delete once the fleet-wide auto send has
     # run two clean weeks, or keep as the named-only rollback.

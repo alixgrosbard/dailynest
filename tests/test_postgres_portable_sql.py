@@ -78,8 +78,9 @@ SEPARATE_SQLITE = {
                                 '(founder 2026-10-01: may restart)',
     'letter_ledger_writer.py': 'writes that journal file',
     'letter_ledger_shadow.py': 'snapshots that journal file to R2',
-    'backup_service.py': 'snapshots the SQLite file; reports an error on '
-                         'Postgres. Repoint at Postgres after cutover',
+    'backup_service.py': 'snapshots the SQLite file; on Postgres it backs '
+                         'up the pg_export copy instead',
+    'pg_export.py': 'writes the backup copy of Postgres as a SQLite file',
 }
 
 # The backlog: SQLite-only SQL against the MAIN database still to port.
