@@ -113,6 +113,8 @@ import psycopg2
 import psycopg2.extras
 import psycopg2.pool
 
+from pg_compat import CompatConnection as _CompatConnection
+
 # One pool per process, keyed by DSN, shared across every PostgresDatabase()
 # instance — mirrors how web_server.py instantiates `Database()` fresh per
 # route today (database.py:196 etc.). A fresh psycopg2 connection per call
@@ -166,7 +168,12 @@ class PostgresDatabase:
         the pool's job, and is the whole point of pooling)."""
         conn = self._pool.getconn()
         try:
-            yield conn
+            # Compatibility wrapper (pg_compat.py): proxies everything to the
+            # pooled psycopg2 connection, so this file's own `conn.cursor(...)`
+            # / `commit()` / `rollback()` use is unchanged, and adds the
+            # sqlite3-style `conn.execute(...)` / `?` placeholders / row access
+            # that the ~50 modules outside the two backends are written in.
+            yield _CompatConnection(conn)
             conn.commit()
         except Exception:
             conn.rollback()

@@ -137,6 +137,19 @@ def _reject_trace_methods():
         return Response('Method Not Allowed', status=405, mimetype='text/plain')
 
 
+# MAINTENANCE_MODE (planned database move; docs/postgres/CUTOVER_PLAN.md
+# item 5). Registered FIRST among the real hooks so a paused box does no
+# session restore, no DB read and no handler work for a customer request.
+# Unset / 0 = returns None immediately, byte-identical to before.
+@app.before_request
+def _maintenance_mode_gate():
+    import maintenance_mode
+    refusal = maintenance_mode.request_gate(request)
+    if refusal is None:
+        return None
+    return maintenance_mode.refusal_response(*refusal)
+
+
 # ============ REMEMBER-ME COOKIE (Safari ITP mitigation) =====
 # Why: Flask's session cookie is signed but lives in the same browser
 # storage that Safari ITP evicts ~weekly for cross-site-OAuth-derived
@@ -692,6 +705,9 @@ def _run_boot_lane_queues(label='boot'):
     the render-probe + extract-trial kill switches mirror the existing
     CODE_TEST_SENDS_DISABLED guard (route tests reload web_server and these
     lanes' claim writes / dry-run render would race their temp-DB fixtures)."""
+    import maintenance_mode as _mm
+    if _mm.skip(f'boot-lane:{label}'):
+        return
     print(f"[boot-lane] queue run START (lane={label})")
     ran = []
     # Account diagnostics (founder failure-trail emails). Same temp-DB race as
@@ -1032,7 +1048,9 @@ def _start_scheduler():
         # wrong (2026-09-30, founder approved). Exact-match, no-op once done.
         try:
             import date_proof as _date_proof
-            _date_proof.run_store_repairs(Database())
+            import maintenance_mode as _mm
+            if not _mm.skip('boot:date_proof_store_repairs'):
+                _date_proof.run_store_repairs(Database())
         except Exception as _dp_e:
             print(f"[date-proof] store repair skipped: {_dp_e}")
 
@@ -1041,6 +1059,9 @@ def _start_scheduler():
         # so boot can never be affected.
         def _run_code_test_sends():
             try:
+                import maintenance_mode as _mm
+                if _mm.skip('boot:code_test_sends'):
+                    return
                 # Test-environment kill switch (set in tests/conftest.py):
                 # route tests reload this module, and the boot thread's
                 # digest attempts against per-test temp DBs raced later
@@ -1063,6 +1084,9 @@ def _start_scheduler():
         # until their next letter. merge=True; already-full years no-op.
         def _seed_school_calendar_presets():
             try:
+                import maintenance_mode as _mm
+                if _mm.skip('boot:school_calendar_seed'):
+                    return
                 import school_calendar as _sc
                 n = _sc.seed_all_presets(Database())
                 if n:
@@ -1090,6 +1114,9 @@ def _start_scheduler():
                 try:
                     import time as _time
                     _time.sleep(60)
+                    import maintenance_mode as _mm
+                    if _mm.skip('boot:retro_cleanup'):
+                        return
                     import retro_cleanup as _rc
                     report = _rc.run(Database(), execute=True, weeks=4,
                                      since_iso=_rc.OUTAGE_START_ISO,
@@ -15235,6 +15262,11 @@ def health():
     if missing:
         checks['missing_env_vars'] = missing
         checks['status'] = 'degraded'
+    import maintenance_mode
+    if maintenance_mode.is_on():
+        # Paused on purpose (planned database move). Still 200 so Render's
+        # prober does not cycle the box; the flag says why pages are 503.
+        checks['maintenance'] = True
     status_code = 200 if checks['status'] == 'ok' else 503
     return checks, status_code
 
@@ -15252,13 +15284,49 @@ def deploy_safety():
     Counts and clock only, no addresses and no letter content, so this
     is safe to leave open.
     """
+    import maintenance_mode
+    _paused = maintenance_mode.is_on()
     try:
         import send_window
         db = Database()
-        return send_window.restart_safety(db), 200
+        result = send_window.restart_safety(db)
     except Exception as e:
-        return {'safe_to_restart': False,
-                'verdict': f'Could not tell ({e}). Assume it is not safe.'}, 200
+        result = {'safe_to_restart': False,
+                  'verdict': f'Could not tell ({e}). Assume it is not safe.'}
+    if _paused:
+        # A briefing already being written is NOT killed by the pause; the
+        # operator waits for in-flight to reach zero before the copy starts.
+        result = dict(result)
+        result['maintenance'] = True
+    return result, 200
+
+
+@app.route('/admin/maintenance', methods=['GET', 'POST'])
+def admin_maintenance():
+    """The no-restart pause switch (docs/postgres/CUTOVER_PLAN.md).
+
+    GET reports it. POST `on=1` pauses the site, `on=0` lifts the pause the
+    row holds (an env MAINTENANCE_MODE=1 still wins until it is unset).
+    """
+    expected = os.environ.get('ADMIN_KEY', '')
+    given = request.headers.get('X-Admin-Key') or request.args.get('key', '')
+    if not expected or given != expected:
+        abort(404)
+    import maintenance_mode
+    if request.method == 'POST':
+        want = (request.args.get('on') or request.form.get('on') or '').strip()
+        if want not in ('0', '1'):
+            return {'error': 'pass on=1 or on=0'}, 400
+        try:
+            maintenance_mode.set_row(want == '1')
+        except Exception as e:
+            return {'error': f'pause row not written: {e}'}, 500
+        print(f'[maintenance] pause row set to {want} by admin')
+    return {
+        'maintenance': maintenance_mode.is_on(),
+        'env': maintenance_mode._env_on(),
+        'row': maintenance_mode._row_on(),
+    }, 200
 
 
 def _unsub_holder_page(body: str) -> str:
@@ -45477,6 +45545,15 @@ _KNOWN_FLAGS = (
     # sale + experiment.
     ('VIP_SIGNUP_EMAILS', 'enum', None),
     ('VIP_PROMO_CODE', 'enum', None),
+    # 2026-10-01: the pause switch for a planned database move
+    # (maintenance_mode.py, docs/postgres/CUTOVER_PLAN.md item 5). Default
+    # OFF = byte-identical. ON: customer requests get a 503 "back in a few
+    # minutes" page, every scheduler job and boot task skips with
+    # `[maintenance] skip <job>`, cron work endpoints refuse with a 503,
+    # /health stays 200 and says maintenance. A digest already running is
+    # not killed.
+    # SUNSET: permanent kill switch, used for planned database moves.
+    ('MAINTENANCE_MODE', 'bool', None),
 )
 
 

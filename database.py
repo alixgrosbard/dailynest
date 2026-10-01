@@ -1190,6 +1190,22 @@ def stale_job_minutes() -> int:
 class Database:
     _initialized_dbs = set()  # Track which DB files have been initialized
 
+    def __new__(cls, *args, **kwargs):
+        # Postgres cutover (docs/postgres/CUTOVER_PLAN.md item 3): with
+        # DATABASE_BACKEND=postgres every `Database(...)` call site gets the
+        # Postgres backend (DSN from DATABASE_URL; any db_path argument is
+        # ignored) with no call-site change. Returning an object that is not
+        # an instance of `cls` makes Python skip __init__, so no SQLite file
+        # is touched. Only the base class switches: a subclass of Database
+        # stays SQLite. Unset / 'sqlite' falls through to the normal path,
+        # byte for byte. An unknown value raises here, loudly.
+        if cls is Database:
+            import db_backend
+            if db_backend.is_postgres():
+                from database_pg import PostgresDatabase
+                return PostgresDatabase()
+        return super().__new__(cls)
+
     def __init__(self, db_path: str = None):
         if db_path is None:
             # Use DATABASE_PATH env var for production (Render persistent disk),
