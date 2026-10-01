@@ -1,0 +1,420 @@
+"""Memory that acts (founder 2026-10-01): "Person gets a reminder email to
+sign up for x or a reminder to RSVP... we have the context and memory."
+"Both. Tested for me."
+
+Every email here is invented; the shapes are the ones schools, Paperless
+Post and sign-up sites really send.
+"""
+from datetime import datetime
+
+import pytest
+
+import reminder_memory as rm
+import todo_cap
+from digest_sender import DigestSender
+
+KIDS = [{'name': 'Jack'}, {'name': 'Lucie'}]
+
+RSVP_PARTY = {
+    'item_id': 'a-party', 'task': "RSVP to Aiden's 10th birthday party",
+    'child_name': 'Jack', 'source_email_id': 'srcParty01',
+    'created_at': '2026-09-24 11:00:00', 'deadline': '2026-10-04',
+}
+SIGN_UP_CHESS = {
+    'item_id': 'a-chess', 'task': 'Sign up for Chess Club spring session',
+    'child_name': 'Jack', 'source_email_id': 'srcChess01',
+    'created_at': '2026-09-20 11:00:00', 'deadline': None,
+}
+BRING_CUPCAKES = {
+    'item_id': 'a-cupcakes', 'task': "Bring cupcakes to Aiden's birthday party",
+    'child_name': 'Jack', 'source_email_id': 'srcParty01',
+    'created_at': '2026-09-24 11:00:00', 'deadline': '2026-10-04',
+}
+
+
+def _email(gid, subject, body, day, sender='school@example.org', **extra):
+    out = {'gmail_id': gid, 'subject': subject, 'body': body,
+           'sender': sender, 'date': f'{day}T09:00:00+00:00'}
+    out.update(extra)
+    return out
+
+
+REMINDER_CHESS = _email(
+    'remChess', 'Reminder: Chess Club spring session sign-ups close Friday',
+    'Friendly reminder that sign-ups for the Chess Club spring session '
+    'close this Friday. Spots are filling up.', '2026-10-01')
+CONFIRM_PARTY = _email(
+    'confParty', "You replied Yes to Aiden's 10th Birthday Party",
+    "Thanks for your RSVP! You're going to Aiden's 10th Birthday Party "
+    'on Saturday, October 4.', '2026-09-30',
+    sender='Paperless Post <noreply@paperlesspost.com>')
+
+
+# --- the switch ------------------------------------------------------------
+
+def test_off_by_default_and_founder_only(monkeypatch):
+    monkeypatch.delenv('REMINDER_MEMORY_ENABLED', raising=False)
+    monkeypatch.delenv('REMINDER_MEMORY_ACCOUNTS', raising=False)
+    assert not rm.enabled_for('alixgrosbard@gmail.com')
+    monkeypatch.setenv('REMINDER_MEMORY_ENABLED', '1')
+    assert rm.enabled_for('AlixGrosbard@gmail.com')
+    assert not rm.enabled_for('someone@example.com')
+    monkeypatch.setenv('REMINDER_MEMORY_ACCOUNTS', 'someone@example.com')
+    assert not rm.enabled_for('alixgrosbard@gmail.com')
+    assert not rm.enabled_for('someone@example.com')
+
+
+# --- what can be closed ----------------------------------------------------
+
+@pytest.mark.parametrize('task', [
+    "RSVP to Aiden's 10th birthday party",
+    'Sign up for Chess Club spring session',
+    'Register Lucie for fall soccer',
+    'Complete the field trip permission form',
+    'Pay the class trip fee',
+    'Reply to Ms. Lopez about the conference time',
+])
+def test_asks_a_confirmation_or_reply_can_settle(task):
+    assert rm.is_closable(task)
+
+
+@pytest.mark.parametrize('task', [
+    "Bring cupcakes to Aiden's birthday party",
+    'Wear orange for Unity Day',
+    'Return library books',
+    'Buy a gift for the class swap',
+    'Pack a change of clothes',
+])
+def test_asks_mail_can_never_settle(task):
+    assert not rm.is_closable(task)
+
+
+# --- matching is words -----------------------------------------------------
+
+def test_mentions_needs_the_to_dos_own_words():
+    assert rm.mentions(RSVP_PARTY['task'], CONFIRM_PARTY, 'Jack', KIDS)
+    other = _email('x', "You replied Yes to Maya's 7th Birthday Party",
+                   'Thanks for your RSVP!', '2026-09-30')
+    assert not rm.mentions(RSVP_PARTY['task'], other, 'Jack', KIDS)
+
+
+def test_a_to_do_with_one_real_word_is_never_matched():
+    # "RSVP for the party" says nothing about WHICH party.
+    assert not rm.mentions('RSVP for the party', CONFIRM_PARTY, '', KIDS)
+
+
+# --- asked again -----------------------------------------------------------
+
+def test_a_newer_reminder_is_asked_again():
+    hits = rm.find_asked_again(SIGN_UP_CHESS, [REMINDER_CHESS], KIDS)
+    assert [h['gmail_id'] for h in hits] == ['remChess']
+
+
+def test_the_original_email_is_not_a_reminder_of_itself():
+    own = dict(REMINDER_CHESS, gmail_id='srcChess01')
+    assert rm.find_asked_again(SIGN_UP_CHESS, [own], KIDS) == []
+
+
+def test_an_email_older_than_the_ask_is_not_asked_again():
+    old = dict(REMINDER_CHESS, date='2026-09-18T09:00:00+00:00')
+    assert rm.find_asked_again(SIGN_UP_CHESS, [old], KIDS) == []
+
+
+def test_a_mention_without_a_new_ask_is_not_asked_again():
+    news = _email('news', 'Chess Club spring session recap',
+                  'What a great Chess Club spring session it was.',
+                  '2026-10-01')
+    assert rm.find_asked_again(SIGN_UP_CHESS, [news], KIDS) == []
+
+
+def test_a_confirmation_is_not_a_reminder():
+    confirm = _email('c', 'Chess Club spring session: registration confirmed',
+                     'Please keep this reminder for your records.',
+                     '2026-10-01')
+    assert rm.find_asked_again(SIGN_UP_CHESS, [confirm], KIDS) == []
+
+
+def test_asked_again_line_names_both_days():
+    assert rm.asked_again_line('2026-09-20', '2026-10-01') == \
+        'Asked again Oct 1 (first asked Sep 20)'
+
+
+# --- already done: a confirmation ------------------------------------------
+
+def test_a_confirmation_naming_it_closes_it():
+    proof = rm.find_done_proof(RSVP_PARTY, [CONFIRM_PARTY], [], KIDS)
+    assert proof['how'] == 'confirmation'
+    assert proof['gmail_id'] == 'confParty'
+
+
+def test_a_waitlist_is_not_done():
+    waitlist = _email('w', 'Chess Club spring session registration received',
+                      'You have been placed on the waitlist for the Chess '
+                      'Club spring session.', '2026-10-01')
+    assert rm.find_done_proof(SIGN_UP_CHESS, [waitlist], [], KIDS) is None
+
+
+def test_a_confirmation_for_another_thing_does_not_close_it():
+    other = _email('o', "You replied Yes to Maya's 7th Birthday Party",
+                   'Thanks for your RSVP!', '2026-09-30')
+    assert rm.find_done_proof(RSVP_PARTY, [other], [], KIDS) is None
+
+
+def test_an_rsvp_receipt_never_closes_a_payment_for_the_same_party():
+    pay = dict(RSVP_PARTY, item_id='a-pay',
+               task="Pay for Aiden's 10th birthday party pizza")
+    assert rm.find_done_proof(pay, [CONFIRM_PARTY], [], KIDS) is None
+
+
+def test_a_payment_receipt_closes_the_payment():
+    pay = dict(RSVP_PARTY, item_id='a-pay',
+               task="Pay the Chess Club spring session fee")
+    receipt = _email('r', 'Payment received: Chess Club spring session',
+                     'Thank you for your payment of $120 for the Chess Club '
+                     'spring session.', '2026-09-30')
+    assert rm.find_done_proof(pay, [receipt], [], KIDS)['how'] == \
+        'confirmation'
+
+
+def test_bring_is_never_closed_by_a_confirmation():
+    assert rm.find_done_proof(BRING_CUPCAKES, [CONFIRM_PARTY], [], KIDS) is None
+
+
+def test_a_confirmation_older_than_the_ask_does_not_close_it():
+    old = dict(CONFIRM_PARTY, date='2026-09-01T09:00:00+00:00')
+    assert rm.find_done_proof(RSVP_PARTY, [old], [], KIDS) is None
+
+
+# --- already done: her reply in the thread ---------------------------------
+
+def _sent(snippet, thread='thParty', day='2026-09-29'):
+    return {'gmail_id': 'sent1', 'threadId': thread, 'snippet': snippet,
+            'date': f'{day}T20:00:00+00:00', 'subject': "Re: Aiden's party"}
+
+
+def test_her_yes_in_the_thread_closes_an_rsvp():
+    proof = rm.find_done_proof(
+        RSVP_PARTY, [], [_sent("Yes, we'll be there! On Wed, Sep 24, "
+                               "Dana wrote: Please RSVP")],
+        KIDS, thread_id='thParty')
+    assert proof['how'] == 'reply'
+
+
+def test_her_no_thanks_closes_an_rsvp_too():
+    proof = rm.find_done_proof(
+        RSVP_PARTY, [], [_sent("So sorry, we can't make it this time.")],
+        KIDS, thread_id='thParty')
+    assert proof['how'] == 'reply'
+
+
+def test_a_question_back_is_not_an_answer():
+    assert rm.find_done_proof(
+        RSVP_PARTY, [], [_sent('Yes! What time does it end?')],
+        KIDS, thread_id='thParty') is None
+
+
+def test_a_reply_in_another_thread_does_not_count():
+    assert rm.find_done_proof(
+        RSVP_PARTY, [], [_sent('Yes, we will be there', thread='thOther')],
+        KIDS, thread_id='thParty') is None
+
+
+def test_the_answer_must_be_hers_not_the_quoted_ask():
+    # Only the quoted original says "yes".
+    assert rm.find_done_proof(
+        RSVP_PARTY, [], [_sent('Thanks Dana! On Wed, Sep 24, Dana wrote: '
+                               'Reply yes or no by Friday')],
+        KIDS, thread_id='thParty') is None
+
+
+def test_a_reply_cannot_pay():
+    pay = dict(RSVP_PARTY, task="Pay for Aiden's 10th birthday party gift")
+    assert rm.find_done_proof(
+        pay, [], [_sent("Yes, we'll be there")], KIDS,
+        thread_id='thParty') is None
+
+
+# --- the letter ------------------------------------------------------------
+
+class FakeDB:
+    def __init__(self, todos, state=None):
+        self.todos = todos
+        self.state = dict(state or {})
+        self.done = []
+
+    def get_open_action_items(self, user_id, as_of=None):
+        return [dict(t) for t in self.todos]
+
+    def get_app_state(self, key):
+        return self.state.get(key)
+
+    def set_app_state(self, key, value):
+        self.state[key] = value
+
+    def mark_action_done(self, item_id):
+        self.done.append(item_id)
+
+
+class FakeReader:
+    calls = 0
+
+    def __init__(self, metas=None, sent=None, confirmations=None):
+        self.metas = metas or {}
+        self.sent = sent or []
+        self.confirmations = confirmations or []
+
+    def meta(self, message_id):
+        return self.metas.get(message_id) or next(
+            (m for m in self.sent if m['gmail_id'] == message_id), None)
+
+    def search(self, query, limit):
+        if query.startswith('in:sent'):
+            return [m['gmail_id'] for m in self.sent]
+        return [e['gmail_id'] for e in self.confirmations]
+
+    def full(self, message_id):
+        return next((e for e in self.confirmations
+                     if e['gmail_id'] == message_id), None)
+
+
+def test_done_leaves_the_letter_and_is_written_only_when_live():
+    db = FakeDB([RSVP_PARTY])
+    parsed = {'action_items': [
+        {'task': "RSVP to Aiden's 10th birthday party", 'child': 'Jack'},
+        {'task': 'Return library books'}]}
+    out = rm.apply(db, 'u1', parsed, [CONFIRM_PARTY], '2026-10-01',
+                   children=KIDS, persist=False, live_fetch=False)
+    assert [a['task'] for a in out['action_items']] == ['Return library books']
+    assert out['_already_done'][0]['item_id'] == 'a-party'
+    assert db.done == [] and db.state == {}
+
+    db = FakeDB([RSVP_PARTY])
+    rm.apply(db, 'u1', {'action_items': []}, [CONFIRM_PARTY], '2026-10-01',
+             children=KIDS, persist=True, live_fetch=False)
+    assert db.done == ['a-party']
+    assert 'reminder_memory:done:a-party' in db.state
+
+
+def test_closing_an_rsvp_never_touches_another_to_do_for_the_same_party():
+    db = FakeDB([RSVP_PARTY])
+    parsed = {'action_items': [
+        {'task': "RSVP to Aiden's 10th birthday party", 'child': 'Jack'},
+        {'task': "Buy a gift for Aiden's 10th birthday party", 'child': 'Jack'},
+        {'task': "Pay for Aiden's 10th birthday party pizza", 'child': 'Jack'}]}
+    out = rm.apply(db, 'u1', parsed, [CONFIRM_PARTY], '2026-10-01',
+                   children=KIDS, live_fetch=False)
+    assert [a['task'] for a in out['action_items']] == [
+        "Buy a gift for Aiden's 10th birthday party",
+        "Pay for Aiden's 10th birthday party pizza"]
+
+
+def test_a_to_do_she_reopened_is_never_closed_again():
+    db = FakeDB([RSVP_PARTY],
+                state={'reminder_memory:done:a-party': '{"how":"reply"}'})
+    out = rm.apply(db, 'u1', {'action_items': [dict(
+        task="RSVP to Aiden's 10th birthday party")]}, [CONFIRM_PARTY],
+        '2026-10-01', children=KIDS, persist=True, live_fetch=False)
+    assert db.done == []
+    assert not out.get('_already_done')
+    assert len(out['action_items']) == 1
+
+
+def test_her_reply_found_through_gmail_closes_it():
+    reader = FakeReader(
+        metas={'srcParty01': {'gmail_id': 'srcParty01', 'threadId': 'thParty',
+                              'date': '2026-09-24T11:00:00+00:00'}},
+        sent=[_sent("Yes! Jack would love to come.")])
+    db = FakeDB([RSVP_PARTY])
+    out = rm.apply(db, 'u1', {'action_items': []}, [], '2026-10-01',
+                   children=KIDS, persist=True, reader=reader)
+    assert out['_already_done'][0]['how'] == 'reply'
+    assert db.done == ['a-party']
+
+
+def test_asked_again_tags_the_letter_row_and_never_doubles_it():
+    db = FakeDB([SIGN_UP_CHESS])
+    parsed = {'action_items': [
+        {'task': 'Sign up for Chess Club spring session', 'child': 'Jack'}]}
+    out = rm.apply(db, 'u1', parsed, [REMINDER_CHESS], '2026-10-01',
+                   children=KIDS, live_fetch=False)
+    rows = out['action_items']
+    assert len(rows) == 1
+    assert rows[0]['_asked_again'] is True
+    assert rows[0]['_memory_line'] == 'Asked again Oct 1 (first asked Sep 20)'
+
+
+def test_asked_again_brings_back_a_to_do_the_writer_left_out():
+    db = FakeDB([SIGN_UP_CHESS])
+    out = rm.apply(db, 'u1', {'action_items': []}, [REMINDER_CHESS],
+                   '2026-10-01', children=KIDS, live_fetch=False)
+    rows = out['action_items']
+    assert [r['task'] for r in rows] == ['Sign up for Chess Club spring session']
+    assert rows[0]['_carried_id'] == 'a-chess'
+    assert out['_reminder_memory']['restored'] == 1
+
+
+def test_a_to_do_made_today_is_left_alone():
+    fresh = dict(SIGN_UP_CHESS, created_at='2026-10-01 06:00:00')
+    out = rm.apply(FakeDB([fresh]), 'u1', {'action_items': []},
+                   [REMINDER_CHESS], '2026-10-01', children=KIDS,
+                   live_fetch=False)
+    assert out['action_items'] == []
+
+
+def test_any_error_leaves_the_letter_unchanged():
+    class Broken(FakeDB):
+        def get_open_action_items(self, user_id, as_of=None):
+            raise RuntimeError('db down')
+    parsed = {'action_items': [{'task': 'x'}]}
+    assert rm.apply(Broken([]), 'u1', parsed, [], '2026-10-01',
+                    live_fetch=False)['action_items'] == [{'task': 'x'}]
+
+
+# --- what she sees ---------------------------------------------------------
+
+def _sender():
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=None, user_id='u1')
+    sender._v2_local_now_cache = datetime(2026, 10, 1, 7, 0)
+    sender._evening_letter_active_cache = False
+    return sender
+
+
+def test_the_letter_shows_asked_again_and_already_done(monkeypatch):
+    monkeypatch.delenv('TODO_LAYOUT_V2', raising=False)
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    parsed = {
+        '_one_brain_two_layer': True, 'events': [],
+        'action_items': [{'task': 'Sign up for Chess Club spring session',
+                          '_asked_again': True,
+                          '_memory_line': 'Asked again Oct 1 (first asked '
+                                          'Sep 20)'}],
+        '_already_done': [{'item_id': 'a-party',
+                           'task': "RSVP to Aiden's 10th birthday party",
+                           'how': 'reply', 'day': '2026-09-29'}],
+    }
+    sender = _sender()
+    html = sender._generate_html_v2(dict(parsed), 2)
+    assert 'Asked again Oct 1 (first asked Sep 20)' in html
+    assert 'Already done' in html
+    assert 'https://dailynest.io/undone/a-party' in html
+    text = sender._generate_text_one_brain(dict(parsed))
+    assert 'Asked again Oct 1 (first asked Sep 20)' in text
+    assert 'ALREADY DONE' in text
+    assert "RSVP to Aiden's 10th birthday party (you replied Sep 29)" in text
+
+
+def test_a_letter_without_memory_is_unchanged(monkeypatch):
+    monkeypatch.delenv('TODO_LAYOUT_V2', raising=False)
+    parsed = {'_one_brain_two_layer': True, 'events': [],
+              'action_items': [{'task': 'Return library books'}]}
+    html = _sender()._generate_html_v2(dict(parsed), 2)
+    assert 'Already done' not in html and 'Asked again' not in html
+
+
+def test_asked_again_leads_the_to_do_list():
+    rows = [('action', {'task': 'Pay the class trip fee', 'urgency': 'high'}),
+            ('action', {'task': 'Sign up for Chess Club', 'urgency': 'low',
+                        '_asked_again': True})]
+    ranked = todo_cap.most_urgent(rows, count=5)
+    assert ranked[0][1]['task'] == 'Sign up for Chess Club'

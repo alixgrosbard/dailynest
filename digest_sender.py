@@ -7915,6 +7915,8 @@ class DigestSender:
                                  + ': ' + source_url)
                 if kind == 'event' and item.get('_context_line'):
                     lines.append('  ' + str(item.get('_context_line')))
+                if kind == 'action' and item.get('_memory_line'):
+                    lines.append('  ' + str(item.get('_memory_line')))
                 if kind == 'event':
                     for action in item.get('_context_actions') or []:
                         _item_n += 1
@@ -7946,6 +7948,11 @@ class DigestSender:
                 int(getattr(self, '_one_brain_fit_deferred', 0) or 0))
             if deferred_line:
                 lines.extend([deferred_line, ''])
+        if (parsed_data or {}).get('_already_done'):
+            import reminder_memory as _reminder_memory
+            lines.extend(_reminder_memory.render_done_text(
+                parsed_data['_already_done'], self.base_url))
+            lines.append('')
         feedback_line = (
             'What did you still have to look up after reading today’s briefing?'
             if self._briefing_upgrades_enabled()
@@ -26751,7 +26758,8 @@ class DigestSender:
         # LAYOUT V2: what to bring or do for this event, one small line
         # inside the row, above its links. No buttons of its own.
         context_line = (str(item.get('_context_line') or '').strip()
-                        if kind == 'event' else '')
+                        if kind == 'event' else
+                        str(item.get('_memory_line') or '').strip())
         if context_line:
             detail_html = ((detail_html + '<br>') if detail_html else '') + (
                 '<span style="font-size:12px;color:#8A8A94;">'
@@ -26995,6 +27003,12 @@ class DigestSender:
         # same visible rows. '' on every other day and when OFF.
         sections = (self._one_brain_sunday_planning_html(parsed_data)
                     + self._one_brain_week_view_html(parsed_data) + sections)
+        # Memory that acts (2026-10-01, founder-only): a to-do her own
+        # mail proves she did, shown once with an undo. '' when none.
+        if (parsed_data or {}).get('_already_done'):
+            import reminder_memory as _reminder_memory
+            sections += _reminder_memory.render_done_html(
+                parsed_data['_already_done'], self.base_url, _esc)
         hidden_rows = [
             row for row in (
                 (parsed_data or {}).get('_letter_ledger_floor_hidden') or [])

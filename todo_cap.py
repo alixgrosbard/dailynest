@@ -59,7 +59,10 @@ def urgency_key(item, position):
     must_know = 0 if item.get('_editorial_layer') == 'must_know' else 1
     task = str(item.get('task') or item.get('title') or '')
     real_ask = 0 if _REAL_ASK_RE.search(task) else 1
-    return (urgency, must_know, real_ask, position)
+    # Asked about again (reminder_memory, founder-only): the school
+    # asking twice outranks the writer's own urgency guess.
+    asked_again = 0 if item.get('_asked_again') else 1
+    return (asked_again, urgency, must_know, real_ask, position)
 
 
 def most_urgent(rows, count=None):

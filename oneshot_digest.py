@@ -14221,6 +14221,19 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         household_id=(user or {}).get('household_id'))
             except Exception as _carry_e:
                 print(f'[carry-forward] skipped (fail-open): {_carry_e}')
+            # Memory that acts (founder 2026-10-01): a to-do the school
+            # asked about again is tagged and moved up; a to-do her mail
+            # proves she already did leaves the list. Founder-only, off.
+            try:
+                import reminder_memory as _reminder_memory
+                if _reminder_memory.enabled_for(user_email):
+                    parsed = _reminder_memory.apply(
+                        db, user_id, parsed, emails or [], today_iso,
+                        children=children,
+                        persist=persist and not strict_shadow,
+                        live_fetch=not emails_injected)
+            except Exception as _reminder_e:
+                print(f'[reminder-memory] skipped (fail-open): {_reminder_e}')
             parsed = _prove_one_brain_dates(
                 db, user_id, parsed, emails or [],
                 live_fetch=persist and not strict_shadow and not emails_injected)

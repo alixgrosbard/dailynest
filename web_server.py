@@ -23796,6 +23796,51 @@ def admin_carry_forward_replay():
     return report
 
 
+@app.route('/admin/reminder-memory/replay')
+def admin_reminder_memory_replay():
+    """REMINDER MEMORY free proof (2026-10-01). Reads the family's open
+    to-dos and the last few days of their real mail (inbox, sent mail,
+    confirmations) and lists what the letter WOULD tag "Asked again" and
+    what it WOULD close as already done, with the email that proves each.
+    Read-only Gmail, no model call, no write, no send.
+
+    Usage: /admin/reminder-memory/replay?key=$ADMIN_KEY&user=EMAIL[&days=4]
+    Does not check the flag: it is the check you read before flipping it.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    try:
+        days = max(1, min(14, int(request.args.get('days') or 4)))
+    except (TypeError, ValueError):
+        days = 4
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+    try:
+        children = db.get_user_children(user["id"]) or []
+    except Exception:
+        children = []
+    import reminder_memory as _reminder_memory
+    try:
+        from zoneinfo import ZoneInfo
+        today_iso = datetime.now(ZoneInfo(
+            user.get('timezone') or 'America/New_York')).date().isoformat()
+    except Exception:
+        today_iso = None
+    report = _reminder_memory.replay_report(
+        db, user['id'], today_iso=today_iso, days=days, children=children)
+    report['user'] = target_email
+    report['reminder_memory_on_for_user'] = _reminder_memory.enabled_for(
+        target_email)
+    return report
+
+
 @app.route('/admin/week-view-preview')
 def admin_week_view_preview():
     """SUNDAY WEEK VIEW preview (2026-09-06). Renders the Monday-to-Sunday
@@ -45590,6 +45635,16 @@ _KNOWN_FLAGS = (
     #     Only dated events carry. SUNSET: delete with the founder list
     #     once fleet-wide is the default.
     ('CARRY_FORWARD_FLEET', 'bool', None),
+    #   REMINDER_MEMORY_ENABLED (2026-10-01, default OFF, founder-only,
+    #     reminder_memory.enabled_for) — a to-do a newer email asks about
+    #     again is tagged "Asked again" and moved up; a to-do her mail
+    #     proves she did (a confirmation naming it, or her own answer in
+    #     its thread) leaves the list and shows once under Already done
+    #     with undo. REMINDER_MEMORY_ACCOUNTS may only narrow. Free proof:
+    #     /admin/reminder-memory/replay?key=...&user=EMAIL[&days=4].
+    #     OFF = byte-identical. SUNSET: widen after two clean founder
+    #     weeks with no to-do wrongly closed; delete when it is default.
+    ('REMINDER_MEMORY_ENABLED', 'bool', None),
     #   WEATHER_LINE_ENABLED (2026-09-20) — one line under the headline
     #     saying the morning and afternoon temperature and what to put
     #     the kids in. Digest 2.0 only, default OFF, founder allowlist;
