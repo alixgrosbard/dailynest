@@ -25079,6 +25079,152 @@ def admin_school_calendar_web_search():
                             'to read the result'})
 
 
+def _school_review_page(title, body_html):
+    """Cream review page for the school calendar confirm links."""
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>DailyNest</title></head>'
+        '<body style="margin:0;background:#FDF8F3;font-family:Nunito,sans-serif;color:#2A2A33">'
+        '<div style="max-width:620px;margin:40px auto;padding:0 16px">'
+        '<div style="font-family:Fraunces,Georgia,serif;font-size:26px;color:#E8726A;margin-bottom:14px">'
+        f'{title}</div>{body_html}</div></body></html>'
+    )
+
+
+_SCHOOL_REVIEW_BTN = (
+    'background:#4A7AE5;color:#fff;border:0;border-radius:100px;'
+    'padding:10px 22px;font-weight:700;font-size:15px;cursor:pointer')
+_SCHOOL_REVIEW_BTN_QUIET = (
+    'background:#fff;color:#2A2A33;border:1px solid #E4DCD0;border-radius:100px;'
+    'padding:10px 22px;font-weight:700;font-size:15px;cursor:pointer')
+
+
+@app.route('/school-calendar/review/<pid>', methods=['GET', 'POST'])
+def school_calendar_review_signed(pid):
+    """Alix confirms a school calendar the nightly web search found
+    (school_calendar_review.py, 2026-09-30). NOT an admin route: the
+    nightly email carries an HMAC token bound to the proposal id, no
+    ADMIN_KEY. GET only shows, so a link preview cannot answer for her;
+    POST acts. Any mismatch is a plain 404."""
+    import school_calendar_review as _scr
+    from markupsafe import escape as _esc
+    token = (request.args.get('t') or request.form.get('t') or '').strip()
+    proposal = _scr.load(pid)
+    if not proposal or not _scr.verify_token(pid, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    self_url = f"/school-calendar/review/{_esc(pid)}"
+    school = _esc(proposal.get('school') or 'this school')
+
+    if request.method == 'POST':
+        action = (request.form.get('action') or '').strip()
+        if action == 'approve':
+            ok, msg = _scr.approve(Database(), pid)
+        elif action == 'reject':
+            ok, msg = _scr.reject(pid)
+        elif action == 'pick':
+            ok, msg = _scr.pick(pid, request.form.get('choice'))
+        else:
+            ok, msg = False, 'Nothing was changed.'
+        return _school_review_page(
+            'Done.' if ok else 'Nothing changed.',
+            f'<p style="font-size:15px;line-height:1.6">{_esc(msg)}</p>')
+
+    families = proposal.get('families') or []
+    fam_html = (
+        '<p style="font-size:14px;color:#6B6B76;margin:0 0 16px">'
+        f'Typed as &ldquo;{school}&rdquo; by {_esc(", ".join(families) or "a family")}'
+        + (f' (grade {_esc(", ".join(proposal.get("grades") or []))})'
+           if proposal.get('grades') else '')
+        + '</p>')
+    status = proposal.get('status')
+    answered = '' if status == 'pending' else (
+        '<p style="background:#fff;border:1px solid #E4DCD0;border-radius:12px;'
+        f'padding:12px 14px;font-size:14px">Already answered: {_esc(status)}.</p>')
+
+    def _form(action, label, style, extra=''):
+        return (f'<form method="POST" action="{self_url}" style="display:inline-block;margin:0 8px 10px 0">'
+                f'<input type="hidden" name="t" value="{_esc(token)}">'
+                f'<input type="hidden" name="action" value="{action}">{extra}'
+                f'<button type="submit" style="{style}">{label}</button></form>')
+
+    if proposal.get('kind') == 'pick':
+        rows = []
+        for i, c in enumerate(proposal.get('choices') or []):
+            where = ', '.join(x for x in (c.get('street_address'), c.get('city'),
+                                          c.get('state')) if x)
+            site = c.get('website') or (('https://' + c['domain']) if c.get('domain') else '')
+            pick_btn = '' if status != 'pending' else _form(
+                'pick', 'This one', _SCHOOL_REVIEW_BTN,
+                f'<input type="hidden" name="choice" value="{i}">')
+            rows.append(
+                '<div style="background:#fff;border:1px solid #E4DCD0;border-radius:14px;'
+                'padding:14px 16px;margin-bottom:12px">'
+                f'<div style="font-weight:800;font-size:16px">{_esc(c.get("label") or c.get("name") or "")}</div>'
+                + (f'<div style="font-size:14px;color:#6B6B76">{_esc(where)}</div>' if where else '')
+                + (f'<div style="font-size:14px;margin:6px 0 10px"><a href="{_esc(site)}" '
+                   f'target="_blank" rel="noopener" style="color:#4A7AE5">{_esc(site)}</a></div>'
+                   if site else '')
+                + pick_btn + '</div>')
+        none_btn = '' if status != 'pending' else _form(
+            'reject', 'None of these', _SCHOOL_REVIEW_BTN_QUIET)
+        return _school_review_page(
+            f'Which {school} is it?',
+            fam_html + answered + ''.join(rows) + none_btn)
+
+    where = ', '.join(x for x in (proposal.get('street_address'), proposal.get('city'),
+                                  proposal.get('state'), proposal.get('zip')) if x)
+    site = ('https://' + proposal['domain']) if proposal.get('domain') else ''
+    cal = proposal.get('source_url') or ''
+    days = proposal.get('days_off') or []
+    day_rows = ''.join(
+        '<tr><td style="padding:4px 12px 4px 0;white-space:nowrap;font-weight:700">'
+        f'{_esc(d.get("date") or "")}'
+        + (f' &ndash; {_esc(d["end"])}' if d.get('end') and d.get('end') != d.get('date') else '')
+        + f'</td><td style="padding:4px 0">{_esc(d.get("title") or d.get("kind") or "")}</td></tr>'
+        for d in days)
+    found_html = (
+        '<div style="background:#fff;border:1px solid #E4DCD0;border-radius:14px;'
+        'padding:14px 16px;margin-bottom:14px">'
+        f'<div style="font-weight:800;font-size:16px">{_esc(proposal.get("found_name") or proposal.get("school") or "")}</div>'
+        + (f'<div style="font-size:14px;color:#6B6B76">{_esc(where)}</div>' if where else '')
+        + (f'<div style="font-size:14px;margin-top:6px">School website: <a href="{_esc(site)}" '
+           f'target="_blank" rel="noopener" style="color:#4A7AE5">{_esc(site)}</a></div>' if site else '')
+        + (f'<div style="font-size:14px;margin-top:4px">Calendar we found: <a href="{_esc(cal)}" '
+           f'target="_blank" rel="noopener" style="color:#4A7AE5">{_esc(cal)}</a></div>' if cal else '')
+        + '</div>'
+        + f'<div style="font-weight:800;margin:6px 0">{len(days)} days off we read</div>'
+        + f'<table style="font-size:14px;border-collapse:collapse;margin-bottom:18px">{day_rows}</table>')
+    buttons = '' if status != 'pending' else (
+        _form('approve', 'Right school, save these days', _SCHOOL_REVIEW_BTN)
+        + _form('reject', 'Wrong school', _SCHOOL_REVIEW_BTN_QUIET))
+    return _school_review_page(
+        f'Is this {school}?', fam_html + answered + found_html + buttons)
+
+
+@app.route('/admin/school-calendar/review')
+def admin_school_calendar_review_list():
+    """Every school calendar the search proposed, newest first, with the
+    same signed links the nightly email carries.
+    Usage: /admin/school-calendar/review?key=..."""
+    denied = _admin_key_or_404()
+    if denied:
+        return denied
+    import school_calendar_review as _scr
+    out = []
+    for p in _scr.list_all():
+        out.append({
+            'school': p.get('school'), 'kind': p.get('kind'),
+            'status': p.get('status'), 'season': p.get('season'),
+            'created_at': p.get('created_at'),
+            'families': p.get('families'),
+            'found_name': p.get('found_name'),
+            'source_url': p.get('source_url'),
+            'review_url': _scr.review_url(p.get('id')),
+        })
+    return jsonify({'proposals': out})
+
+
 @app.route('/admin/send-reconnect')
 def admin_send_reconnect():
     """Send a 'reconnect your Gmail' email to a user.
