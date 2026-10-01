@@ -309,21 +309,31 @@ def test_backtest_runs_on_this_engine(engine):
 
 # ---------------------------------------------- hand-off: database_pg readers --
 
-def test_grade_advance_reads_an_integer_grade_on_this_engine(engine, request):
+def test_grade_advance_reads_an_integer_grade_on_this_engine(engine):
     """advance_child_grade / plan_grade_advance_for_child do integer math on
     the stored grade. On Postgres the column is TEXT, so database_pg.py must
     pass the raw value through grade_utils.coerce_stored_grade (in
     get_user_children, advance_child_grade, plan_grade_advance_for_child and
-    update_child's changed-grade compare). Until that lands this is an
-    expected failure there; it flips to XPASS the moment the reader is fixed."""
+    update_child's changed-grade compare)."""
     name, db = engine
-    if name == 'postgres':
-        request.applymarker(pytest.mark.xfail(
-            reason='database_pg.py readers do not yet coerce children.grade '
-                   '(hand-off to the database_pg.py owner)', strict=False))
     uid = _make_user(db)
     cid = db.add_child(uid, 'Kid', school='S', grade=3)
     kid = db.get_user_children(uid)[0]
     assert kid['grade'] == 3
     assert db.plan_grade_advance_for_child(kid) is not None
     assert db.advance_child_grade(cid) == 4
+
+
+def test_unchanged_grade_does_not_stamp_confirmed(engine):
+    """update_child's changed-grade compare reads the stored grade; on
+    Postgres that is text, so an unchanged digit grade must still compare
+    equal (a false 'changed' would stamp grade_confirmed_at and block the
+    September auto-advance)."""
+    name, db = engine
+    uid = _make_user(db)
+    cid = db.add_child(uid, 'Kid', school='S', grade=3)
+    db.update_child(cid, stamp_grade_confirmed=True, grade=3)
+    assert db.get_user_children(uid)[0].get('grade_confirmed_at') is None
+    db.update_child(cid, stamp_grade_confirmed=True, grade=4)
+    assert db.get_user_children(uid)[0].get('grade_confirmed_at') is not None
+

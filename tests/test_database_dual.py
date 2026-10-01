@@ -5305,7 +5305,7 @@ def test_advance_child_grade_increments_and_stamps_confirmed(db):
     assert new_grade == 4
 
     row = _fetch_one_dict(db, 'children', 'id', child_id)
-    assert row['grade'] == 4
+    assert int(row['grade']) == 4     # raw column: TEXT on Postgres (0059)
     assert row['current_grade'] is not None
     assert row['grade_confirmed_at'] is not None
 
@@ -6837,3 +6837,26 @@ def test_update_user_accepts_the_same_columns_on_both_backends(db):
                           onboarding_completed_at='2026-08-15T10:00:00') is True
     stamped = db.get_user(uid)['onboarding_completed_at']
     assert stamped is not None and str(stamped).startswith('2026-08-15')
+
+
+def test_machine_hidden_row_is_resurrected_by_its_rearrival_on_both_backends(
+        db, monkeypatch):
+    """DEDUP_RESURRECT_MACHINE_HIDES: a re-arrival that dedups onto a
+    machine-hidden row makes it visible again (events and actions); a parent's
+    dismissal still wins. Postgres had none of the seven call sites."""
+    monkeypatch.setenv('DEDUP_RESURRECT_MACHINE_HIDES', '1')
+    uid = _make_user(db)
+    eid = db.add_pending_event('ev-1', 'Visiting Day', '2099-08-02 00:00:00',
+                               user_id=uid, source_email_id='em-1')
+    assert db.mark_event_hidden(uid, eid, 'judge_relevance')
+    again = db.add_pending_event('ev-2', 'Visiting Day', '2099-08-02 00:00:00',
+                                 user_id=uid, source_email_id='em-2')
+    assert again == eid
+    assert db.get_pending_event(eid)['hidden_at'] is None
+
+    aid = db.add_action_item('ai-1', 'Return the form', uid,
+                             source_email_id='em-1', item_type='action')
+    assert db.mark_action_hidden(uid, aid, 'judge_relevance')
+    assert db.add_action_item('ai-2', 'Return the form', uid,
+                              source_email_id='em-1', item_type='action') == aid
+    assert db.get_action_item(aid)['hidden_at'] is None
