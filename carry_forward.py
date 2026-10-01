@@ -39,9 +39,21 @@ from urllib.parse import parse_qs, urlparse
 
 CARRY_FORWARD_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
-# A to-do stays this many days past its deadline, the same grace row
-# hygiene gives an overdue to-do before it leaves the letter.
+# A to-do that is still owed after its day (a form, a payment, a
+# signature) stays this many days past its deadline, the same grace row
+# hygiene gives an overdue to-do. Anything else tied to a day (bring the
+# dance shoes Thursday, RSVP for Friday's dinner) is over the day after.
 OVERDUE_TODO_GRACE_DAYS = 3
+
+# Still owed once its day has passed. Deliberately not RSVP, confirm,
+# reply, bring or wear: after the day those are moot (founder's replay,
+# 2026-09-30: sneakers for Wednesday's PE, Thursday's childcare RSVP and
+# Friday's Sukkot RSVP all came back the morning after).
+_STILL_OWED_RE = re.compile(
+    r'\b(?:form|forms|sign|signed|signature|submit|pay|payment|deposit|'
+    r'fee|fees|tuition|waiver|permission|return|complete|fill\s+out|'
+    r'register|registration|enroll|enrollment|re-enroll)\b',
+    re.I)
 
 # Link affordances that mark a row as shown in the letter body. The
 # Hidden footer's unhide links are deliberately not in this set.
@@ -147,7 +159,9 @@ def closed_reason(row, kind, today_iso):
             return 'date_passed'
     else:
         deadline = _day(row.get('deadline'))
-        if deadline:
+        if deadline and deadline < today_iso:
+            if not _STILL_OWED_RE.search(str(row.get('task') or '')):
+                return 'date_passed'
             try:
                 cutoff = (datetime.strptime(today_iso, '%Y-%m-%d')
                           - timedelta(days=OVERDUE_TODO_GRACE_DAYS)
@@ -156,6 +170,42 @@ def closed_reason(row, kind, today_iso):
                 cutoff = today_iso
             if deadline < cutoff:
                 return 'date_passed'
+    return ''
+
+
+def skip_reason(row, kind, today_iso):
+    """Why an open row still would not come back, or '' if it would.
+
+    The same two rules the letter already applies to saved to-dos, so a
+    carried row is never something the rest of the letter would hide:
+    an everyday rule ("return the folder each morning") and an undated
+    to-do older than the fresh window the MEMORY block uses."""
+    if kind != 'action' or not isinstance(row, dict):
+        return ''
+    task = str(row.get('task') or '')
+    deadline = _day(row.get('deadline'))
+    try:
+        import standing_guidance
+        if standing_guidance.enabled() and standing_guidance.is_standing_guidance(
+                task, row.get('description') or '', deadline):
+            return 'standing_rule'
+    except Exception:
+        pass
+    if not deadline:
+        try:
+            from oneshot_digest import _undated_todo_fresh_days
+            days = _undated_todo_fresh_days()
+        except Exception:
+            days = 0
+        made = _day(row.get('created_at'))
+        if days and made:
+            try:
+                age = (datetime.strptime(today_iso, '%Y-%m-%d')
+                       - datetime.strptime(made, '%Y-%m-%d')).days
+            except ValueError:
+                age = 0
+            if age > days:
+                return 'stale_undated'
     return ''
 
 
@@ -254,7 +304,8 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
                 if not _owned(stored, user_id, household_id):
                     counts['not_owned'] = counts.get('not_owned', 0) + 1
                     continue
-                reason = closed_reason(stored, kind, today_iso)
+                reason = (closed_reason(stored, kind, today_iso)
+                          or skip_reason(stored, kind, today_iso))
                 if reason:
                     counts[reason] = counts.get(reason, 0) + 1
                     continue
@@ -291,7 +342,11 @@ def replay_report(db, user_id, days=7, household_id=None):
 
     `vanished_open` is the wound this module fixes: a row still open in
     the store (not done, hidden or past) that the next letter did not
-    show under any wording. No model call, no Gmail read, no write."""
+    show under any wording; carry-forward would bring each one back.
+    `left_out` names every dropped row carry-forward would also leave
+    out, with the reason (its day passed, an everyday rule, a stale
+    undated to-do), so a grader can check both lists against the letter.
+    No model call, no Gmail read, no write."""
     from oneshot_digest import _store_already_covers
     try:
         history = db.get_user_digest_history(user_id, limit=max(2, days * 3))
@@ -307,7 +362,7 @@ def replay_report(db, user_id, days=7, household_id=None):
         letters = [pair for pair in letters if pair[0][:10] >= cutoff]
     nights = []
     totals = {'shown': 0, 'still_shown': 0, 'reworded': 0,
-              'closed': 0, 'vanished_open': 0}
+              'closed': 0, 'left_out': 0, 'vanished_open': 0}
     for (sent_a, html_a), (sent_b, html_b) in zip(letters, letters[1:]):
         day_b = sent_b[:10]
         ev_a, ac_a = shipped_ids(html_a)
@@ -321,7 +376,8 @@ def replay_report(db, user_id, days=7, household_id=None):
                     row.get('title' if kind == 'event' else 'task') or '')
                 next_kids[kind].append(row.get('child_name') or '')
         night = {'from': sent_a, 'to': sent_b, 'shown': 0, 'still_shown': 0,
-                 'reworded': 0, 'closed': {}, 'vanished_open': []}
+                 'reworded': 0, 'closed': {}, 'left_out': [],
+                 'vanished_open': []}
         for kind, ids_a, ids_b in (('event', ev_a, ev_b),
                                    ('action', ac_a, ac_b)):
             for item_id in ids_a:
@@ -341,10 +397,22 @@ def replay_report(db, user_id, days=7, household_id=None):
                         existing_children=next_kids[kind]):
                     night['reworded'] += 1
                     continue
+                date = _day(row.get('start_time') if kind == 'event'
+                            else row.get('deadline'))
                 reason = closed_reason(row, kind, day_b)
                 if reason:
                     night['closed'][reason] = night['closed'].get(
                         reason, 0) + 1
+                    if reason == 'date_passed':
+                        night['left_out'].append({
+                            'kind': kind, 'title': title, 'date': date,
+                            'reason': reason})
+                    continue
+                reason = skip_reason(row, kind, day_b)
+                if reason:
+                    night['left_out'].append({
+                        'kind': kind, 'title': title, 'date': date,
+                        'reason': reason})
                     continue
                 night['vanished_open'].append({
                     'kind': kind, 'title': title,
@@ -355,6 +423,8 @@ def replay_report(db, user_id, days=7, household_id=None):
         totals['still_shown'] += night['still_shown']
         totals['reworded'] += night['reworded']
         totals['closed'] += sum(night['closed'].values())
+        totals['left_out'] += sum(1 for r in night['left_out']
+                                  if r['reason'] != 'date_passed')
         totals['vanished_open'] += len(night['vanished_open'])
         nights.append(night)
     kept_now = totals['still_shown'] + totals['reworded']
@@ -367,7 +437,8 @@ def replay_report(db, user_id, days=7, household_id=None):
                            if should_keep else None),
         'kept_with_carry_forward_pct': 100.0 if should_keep else None,
         'note': ('kept_today_pct = of the rows that should still show '
-                 '(open, not done, not hidden, not past), how many the next '
-                 'letter really showed. Carry-forward shows all of them by '
-                 'construction; vanished_open lists what it would bring back.'),
+                 '(open, not done, not hidden, not past, not an everyday '
+                 'rule, not a stale undated to-do), how many the next '
+                 'letter really showed. Carry-forward brings back every '
+                 'vanished_open row and none of the left_out rows.'),
     }
