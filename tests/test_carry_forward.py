@@ -192,13 +192,50 @@ def test_multi_day_event_stays_until_its_last_day():
 def test_todo_done_or_long_overdue_stays_out_recent_overdue_stays():
     db = _db_with_yesterday([], [
         _ac('ac-1', 'Done already', '2026-10-09', done=1),
-        _ac('ac-2', 'Way overdue', '2026-10-01'),
-        _ac('ac-3', 'Two days overdue', '2026-10-04'),
+        _ac('ac-2', 'Way overdue form', '2026-10-01'),
+        _ac('ac-3', 'Two days overdue form', '2026-10-04'),
         _ac('ac-4', 'No deadline', None),
     ])
     out = cf.carry_forward(db, 'u1', {'events': [], 'action_items': []}, TODAY)
     assert [a['task'] for a in out['action_items']] == [
-        'Two days overdue', 'No deadline']
+        'Two days overdue form', 'No deadline']
+
+
+# Every case below is a line from Alix's real replay, 2026-09-23 to 09-29.
+@pytest.mark.parametrize('task, deadline, kept', [
+    # Tied to a day, moot once it passes.
+    ('Have Lucie wear sneakers for PE', '2026-10-05', False),
+    ('RSVP for childcare for Open School Night', '2026-10-05', False),
+    ("Bring Lucie's dance shoes to ballet", '2026-10-05', False),
+    ('RSVP for SWFS Family Sukkot Oneg', '2026-10-04', False),
+    ('Send the Pre-K weekly update by Sunday', '2026-10-04', False),
+    ('Confirm the weekend playdate with Shana Feibus', '2026-10-04', False),
+    # Still owed after its day.
+    ("Fill out Jack's dismissal form at drop-off", '2026-10-04', True),
+    ('Pay the ballet fee', '2026-10-05', True),
+    ("Return Lucie's library book", '2026-10-05', True),
+    # Not yet due.
+    ('RSVP for the class picnic', '2026-10-06', True),
+])
+def test_a_day_that_passed_ends_a_todo_unless_it_is_still_owed(
+        task, deadline, kept):
+    db = _db_with_yesterday([], [_ac('ac-1', task, deadline)])
+    out = cf.carry_forward(db, 'u1', {'events': [], 'action_items': []}, TODAY)
+    assert bool(out['action_items']) is kept
+
+
+def test_everyday_rules_and_stale_undated_todos_do_not_come_back():
+    db = _db_with_yesterday([], [
+        _ac('ac-1', "Return Jack's take-home folder each morning", None),
+        _ac('ac-2', 'Old undated to-do', None, created_at='2026-09-01'),
+        _ac('ac-3', "Schedule Jack's 10-minute 2S intake meeting", None,
+            created_at='2026-10-02'),
+    ])
+    out = cf.carry_forward(db, 'u1', {'events': [], 'action_items': []}, TODAY)
+    assert [a['task'] for a in out['action_items']] == [
+        "Schedule Jack's 10-minute 2S intake meeting"]
+    assert out['_carry_forward']['standing_rule'] == 1
+    assert out['_carry_forward']['stale_undated'] == 1
 
 
 def test_writer_already_wrote_it_no_twin():
@@ -258,10 +295,14 @@ def test_replay_names_the_rows_that_vanished_while_open(monkeypatch):
         _ev('ev-5', 'Soccer practice at Pier 40', '2026-10-09'),
         _ev('ev-6', 'Soccer practice at Pier 40 today', '2026-10-09'),
     ]
-    db = FakeDb(rows, [], history=[
+    actions = [
+        _ac('ac-1', "Return Jack's take-home folder each morning", None),
+        _ac('ac-2', 'Bring dance shoes to ballet', '2026-10-05'),
+    ]
+    db = FakeDb(rows, actions, history=[
         {'sent_at': '2026-10-05 11:00:00',
          'digest_content': _letter_html(['ev-1', 'ev-2', 'ev-3', 'ev-4',
-                                         'ev-5'])},
+                                         'ev-5'], ['ac-1', 'ac-2'])},
         {'sent_at': '2026-10-06 11:00:00',
          'digest_content': _letter_html(['ev-1', 'ev-6'])},
     ])
@@ -278,9 +319,15 @@ def test_replay_names_the_rows_that_vanished_while_open(monkeypatch):
     report = cf.replay_report(db, 'u1', days=7)
     t = report['totals']
     assert (t['shown'], t['still_shown'], t['reworded'], t['closed'],
-            t['vanished_open']) == (5, 1, 1, 2, 1)
+            t['left_out'], t['vanished_open']) == (7, 1, 1, 3, 1, 1)
     assert [r['title'] for r in report['nights'][0]['vanished_open']] == [
         'Vanished while open']
+    left_out = {r['title']: r['reason']
+                for r in report['nights'][0]['left_out']}
+    assert left_out == {
+        'Happened yesterday': 'date_passed',
+        'Bring dance shoes to ballet': 'date_passed',
+        "Return Jack's take-home folder each morning": 'standing_rule'}
     assert report['kept_today_pct'] == pytest.approx(66.7)
 
 
