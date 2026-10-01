@@ -175,8 +175,8 @@ def test_a_payment_receipt_closes_the_payment():
     pay = dict(RSVP_PARTY, item_id='a-pay',
                task="Pay the Chess Club spring session fee")
     receipt = _email('r', 'Payment received: Chess Club spring session',
-                     'Thank you for your payment of $120 for the Chess Club '
-                     'spring session.', '2026-09-30')
+                     'Thank you for your payment of $120 for Jack in the '
+                     'Chess Club spring session.', '2026-09-30')
     assert rm.find_done_proof(pay, [receipt], [], KIDS)['how'] == \
         'confirmation'
 
@@ -203,7 +203,7 @@ def test_her_yes_in_the_thread_closes_an_rsvp():
         RSVP_PARTY, [], [_sent("Yes, we'll be there for Aiden's 10th "
                                "birthday! On Wed, Sep 24, Dana wrote: "
                                "Please RSVP")],
-        KIDS, thread_id='thParty')
+        KIDS, thread_id='thParty', asker='dana@example.com')
     assert proof['how'] == 'reply'
 
 
@@ -211,7 +211,7 @@ def test_her_no_thanks_closes_an_rsvp_too():
     proof = rm.find_done_proof(
         RSVP_PARTY, [], [_sent("So sorry, we can't make it to Aiden's 10th "
                                "birthday party.")],
-        KIDS, thread_id='thParty')
+        KIDS, thread_id='thParty', asker='dana@example.com')
     assert proof['how'] == 'reply'
 
 
@@ -304,7 +304,35 @@ def _apply(db, parsed, emails=(), confirmations=(), sent=(), metas=None,
                     children=KIDS, persist=persist, reader=reader)
 
 
-def test_done_leaves_the_letter_and_nothing_is_written_on_a_build():
+@pytest.fixture
+def auto_close(monkeypatch):
+    monkeypatch.setenv('REMINDER_MEMORY_AUTO_CLOSE', '1')
+
+
+def test_by_default_a_done_to_do_stays_with_a_looks_done_line(monkeypatch):
+    monkeypatch.delenv('REMINDER_MEMORY_AUTO_CLOSE', raising=False)
+    db = FakeDB([RSVP_PARTY])
+    parsed = {'action_items': [
+        {'task': "RSVP to Aiden's 10th birthday party", 'child': 'Jack'},
+        {'task': 'Return library books'}]}
+    out = _apply(db, parsed, confirmations=[CONFIRM_PARTY], persist=True)
+    rows = out['action_items']
+    assert len(rows) == 2
+    assert rows[0]['_looks_done'] is True
+    assert rows[0]['_memory_line'] == 'Looks done: confirmation email Sep 30'
+    assert not out.get('_already_done')
+    assert db.done == [] and db.state == {}
+
+
+def test_a_looks_done_to_do_goes_last():
+    rows = [('action', {'task': 'RSVP', '_looks_done': True,
+                        'urgency': 'high'}),
+            ('action', {'task': 'Return library books', 'urgency': 'low'})]
+    assert todo_cap.most_urgent(rows, count=5)[0][1]['task'] == \
+        'Return library books'
+
+
+def test_done_leaves_the_letter_and_nothing_is_written_on_a_build(auto_close):
     db = FakeDB([RSVP_PARTY])
     parsed = {'action_items': [
         {'task': "RSVP to Aiden's 10th birthday party", 'child': 'Jack'},
@@ -317,7 +345,7 @@ def test_done_leaves_the_letter_and_nothing_is_written_on_a_build():
     assert db.done == [] and db.state == {}
 
 
-def test_a_confirmation_in_the_days_mail_is_not_used():
+def test_a_confirmation_in_the_days_mail_is_not_used(auto_close):
     # Only the confirmation search counts, never the ordinary window.
     db = FakeDB([RSVP_PARTY])
     out = rm.apply(db, 'u1', {'action_items': []}, [CONFIRM_PARTY],
@@ -344,7 +372,7 @@ def test_settling_never_touches_another_familys_to_do():
     assert db.done == []
 
 
-def test_her_undo_reopens_it_for_good():
+def test_her_undo_reopens_it_for_good(auto_close):
     db = FakeDB([RSVP_PARTY], items={'a-party': {'user_id': 'u1'}})
     rm.reopen(db, 'a-party')
     assert db.undone == ['a-party']
@@ -357,7 +385,7 @@ def test_her_undo_reopens_it_for_good():
     assert len(out['action_items']) == 1
 
 
-def test_her_reply_found_through_gmail_shows_it_done():
+def test_her_reply_found_through_gmail_shows_it_done(auto_close):
     metas = {'srcParty01': {'gmail_id': 'srcParty01', 'threadId': 'thParty',
                             'sender': 'Dana <dana@example.com>',
                             'date': '2026-09-24T11:00:00+00:00'}}
@@ -367,7 +395,7 @@ def test_her_reply_found_through_gmail_shows_it_done():
     assert out['_already_done'][0]['how'] == 'reply'
 
 
-def test_closing_an_rsvp_never_touches_another_to_do_for_the_same_party():
+def test_closing_an_rsvp_never_touches_another_to_do_for_the_same_party(auto_close):
     parsed = {'action_items': [
         {'task': "RSVP to Aiden's 10th birthday party", 'child': 'Jack'},
         {'task': "Buy a gift for Aiden's 10th birthday party", 'child': 'Jack'},
@@ -378,7 +406,7 @@ def test_closing_an_rsvp_never_touches_another_to_do_for_the_same_party():
         "Pay for Aiden's 10th birthday party pizza"]
 
 
-def test_closing_one_sign_up_never_takes_a_bigger_one_with_it():
+def test_closing_one_sign_up_never_takes_a_bigger_one_with_it(auto_close):
     soccer = {'item_id': 'a-soc',
               'task': 'Register Jack for Riverside soccer league',
               'child_name': 'Jack', 'source_email_id': 'srcSoc001',
@@ -395,7 +423,7 @@ def test_closing_one_sign_up_never_takes_a_bigger_one_with_it():
         'Register for Riverside soccer league travel team tryouts']
 
 
-def test_closing_a_no_kid_rsvp_never_removes_each_kids_own_row():
+def test_closing_a_no_kid_rsvp_never_removes_each_kids_own_row(auto_close):
     picnic = {'item_id': 'a-pic', 'task': 'RSVP for the class pumpkin picnic',
               'child_name': '', 'source_email_id': 'srcPic001',
               'created_at': '2026-09-20 11:00:00'}
@@ -515,7 +543,7 @@ def test_a_bare_yes_never_closes_anything():
         thread_id='thParty') is None
     assert rm.find_done_proof(
         picnic, [], [_sent("Yes, we'll be at the pumpkin patch picnic")],
-        KIDS, thread_id='thParty')['how'] == 'reply'
+        KIDS, thread_id='thParty', asker='dana@example.com')['how'] == 'reply'
 
 
 def test_a_reminder_about_something_else_is_not_asked_again():
@@ -705,7 +733,7 @@ def test_closing_one_party_never_removes_another_party(title):
     assert not rm._same_row(party, {'task': title, 'child': 'Jack'}, KIDS)
 
 
-def test_never_empties_a_letter():
+def test_never_empties_a_letter(auto_close):
     out = _apply(FakeDB([RSVP_PARTY]), {'events': [], 'action_items': [
         {'task': "RSVP to Aiden's 10th birthday party", 'child': 'Jack'}]},
         confirmations=[dict(CONFIRM_PARTY, subject=
@@ -721,4 +749,117 @@ def test_never_empties_a_letter():
 ])
 def test_news_about_the_thing_is_not_asked_again(subject):
     email = _email('n', subject, '', '2026-10-01')
+    assert rm.find_asked_again(SIGN_UP_CHESS, [email], KIDS) == []
+
+
+# --- the third review's probes ---------------------------------------------
+
+FALL = {'item_id': 'a-fall', 'task': 'Register Jack for Riverside Fall Soccer',
+        'child_name': 'Jack', 'source_email_id': 'srcFall01',
+        'created_at': '2026-09-20 11:00:00'}
+FALL_FEE = dict(FALL, item_id='a-fee', task='Pay the Riverside Fall Soccer fee')
+
+
+@pytest.mark.parametrize('todo,subject,body', [
+    (FALL, 'Riverside Soccer', 'Thank you for registering Jack for Riverside '
+     'Soccer Picture Day.'),
+    (FALL, 'Registration confirmed: Riverside Fall Soccer parent meeting',
+     'See you Tuesday.'),
+    (FALL, 'Riverside Soccer', 'Thank you for registering Jack for Riverside '
+     'Soccer Winter Clinic.'),
+    (FALL, 'SignUpGenius', 'Thank you for signing up Jack to volunteer as '
+     'Riverside Fall Soccer snack parent.'),
+    (FALL_FEE, 'Payment received: Riverside Fall Soccer team photos for Jack',
+     ''),
+    (FALL_FEE, 'Payment received: Riverside Fall Soccer tournament fee', 'Jack'),
+    (FALL_FEE, 'Riverside Fall Soccer', 'Your payment has been received for '
+     "Jack's Riverside Fall Soccer uniform kit."),
+    (SIGN_UP_CHESS, 'Chess Club', 'You successfully registered Jack for '
+     'Chess Club fall session.'),
+    (FALL_FEE, 'Payment received: Riverside Fall Soccer deposit',
+     'Thank you for your payment of $75 toward Jack, Riverside Fall Soccer. '
+     'Remaining balance: $150, due Oct 15.'),
+    (FALL_FEE, 'Riverside Fall Soccer', 'Payment 1 of 3 received for Jack, '
+     'Riverside Fall Soccer. Your next installment will be charged Nov 1.'),
+    (FALL_FEE, 'Riverside Fall Soccer', 'Payment received on Sep 28 for Jack, '
+     'Riverside Fall Soccer, has been refunded.'),
+    (RSVP_PARTY, "Aiden's 10th Birthday Party - time confirmed!",
+     "Thank you for responding to Aiden's 10th birthday party! For anyone "
+     'still to respond, kindly let us know by Friday.'),
+    (dict(SIGN_UP_CHESS, task='Sign up to volunteer for the Bake Sale'),
+     'Bake Sale volunteer schedule confirmed', 'Thanks for signing up, '
+     'everyone!'),
+    (FALL, 'Fwd: Thank you for registering Max for Riverside Fall Soccer',
+     'Thank you for registering Max for Riverside Fall Soccer.'),
+    (dict(FALL, child_name='', task='Register for Riverside Fall Soccer'),
+     'Riverside Fall Soccer', 'Thank you for registering Jack for Riverside '
+     'Fall Soccer.'),
+    (dict(FALL, task='Register and pay for Riverside Fall Soccer'),
+     'Riverside Fall Soccer', 'Thank you for registering Jack for Riverside '
+     'Fall Soccer. Payment is collected at the first practice.'),
+])
+def test_third_review_wrong_closes(todo, subject, body):
+    email = _email('probe3', subject, body, '2026-09-30')
+    assert rm.find_done_proof(todo, [email], [], KIDS) is None
+
+
+@pytest.mark.parametrize('reply', [
+    "Yes to the playdate Tuesday! We're still figuring out Aiden's 10th "
+    "birthday party.",
+    "Yes, happy to bring snacks. Still deciding on Aiden's 10th birthday "
+    "party.",
+    "Yes for Aiden's 10th birthday party, depends on soccer though.",
+    "Yes if Jack's fever breaks, we'll come to Aiden's 10th birthday party.",
+    "We hope to make it to Aiden's 10th birthday party! Tentatively yes.",
+    "Yes! Let's touch base this week about Aiden's 10th birthday party.",
+    "Definitely want Jack at Aiden's 10th birthday party, need to talk to "
+    "Mark first.",
+    "Yes! Will RSVP on Paperless Post for Aiden's 10th birthday party "
+    "tonight.",
+    "Yes we got the invite to Aiden's 10th birthday party, thanks!",
+    "Yes, Jack can bring juice boxes to Aiden's 10th birthday party!",
+    "Yes I can drive the carpool to Aiden's 10th birthday party!",
+])
+def test_third_review_replies_that_are_not_an_answer(reply):
+    assert rm.find_done_proof(RSVP_PARTY, [], [_sent(reply)], KIDS,
+                              thread_id='thParty',
+                              asker='dana@example.com') is None
+
+
+def test_no_known_asker_means_no_reply_proof():
+    assert rm.find_done_proof(
+        RSVP_PARTY, [], [_sent("We'll be there for Aiden's 10th birthday")],
+        KIDS, thread_id='thParty') is None
+
+
+@pytest.mark.parametrize('todo,subject,body', [
+    (FALL, 'Thank you for registering Jack for Riverside Fall Soccer', ''),
+    (FALL_FEE, 'Payment received: Riverside Fall Soccer fee', 'Player: Jack'),
+    (dict(FALL_FEE, task='Pay the Fall Soccer fee'),
+     'Payment received: Fall Soccer fee', 'Player: Jack'),
+    (dict(FALL, task='Register Jack for fall soccer'),
+     'Thank you for registering Jack for Fall Soccer', ''),
+    (RSVP_PARTY, "Thank you for your RSVP to Aiden's 10th Birthday Party",
+     "Don't forget to add it to your calendar."),
+    (FALL, 'SignUpGenius: Riverside Fall Soccer', "You've signed up Jack for "
+     'Riverside Fall Soccer. You will receive a reminder email 2 days '
+     'before.'),
+])
+def test_real_receipts_still_count(todo, subject, body):
+    email = _email('real', subject, body, '2026-09-30')
+    assert rm.find_done_proof(todo, [email], [], KIDS)['how'] == 'confirmation'
+
+
+def test_a_row_with_a_trailing_due_day_is_the_same_row():
+    assert rm._same_row(RSVP_PARTY, {
+        'task': "RSVP to Aiden's 10th birthday party by Friday",
+        'child': 'Jack'}, KIDS)
+
+
+@pytest.mark.parametrize('subject', [
+    'Reminder: please sign up for Chess Club fall session by Friday.',
+    'Reminder: payment for Chess Club spring session is due by Friday.',
+])
+def test_a_reminder_about_a_different_thing_is_not_asked_again(subject):
+    email = _email('r3', subject, '', '2026-10-01')
     assert rm.find_asked_again(SIGN_UP_CHESS, [email], KIDS) == []

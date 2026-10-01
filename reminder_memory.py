@@ -120,7 +120,9 @@ _CONFIRM_RE = re.compile(
     r"(?:successfully|is\s+now)\s+(?:registered|enrolled|submitted|"
     r"signed\s+up)|"
     r"(?:have|has)\s+reserved\s+(?:your|the)\s+spot|"
-    r"receipt\s+for\s+your\s+payment|payment\s+receipt)\b",
+    r"receipt\s+for\s+your\s+payment|payment\s+receipt|"
+    r"your\s+response\s+has\s+been\s+recorded|"
+    r"thanks?(?:\s+you)?\s+for\s+filling\s+out)\b",
     re.IGNORECASE)
 # A sentence that is a question, a condition or an instruction is not a
 # receipt, whatever past-tense words it carries ("Have you responded?",
@@ -130,12 +132,22 @@ _NOT_A_RECEIPT_RE = re.compile(
     r"have\s+you|did\s+you|has\s+your|yet|whose|everyone\s+who|"
     r"families\s+who|those\s+who|anyone\s+who|parents\s+who|too)\b",
     re.IGNORECASE)
+# A group thank-you or a nudge to the rest of the class is not HER receipt.
+_GROUP_BLAST_RE = re.compile(
+    r"\b(?:anyone\s+(?:still|who|that)|still\s+to\s+(?:respond|reply|rsvp|"
+    r"sign)|(?:have\s+not|haven'?t)\s+heard|for\s+(?:those|anyone)\s+"
+    r"(?:still|who)|everyone|all\s+of\s+you|so\s+far)\b", re.IGNORECASE)
+_FORWARDED_RE = re.compile(
+    r"^\s*(?:fwd?|fw)\s*:|forwarded\s+message|begin\s+forwarded",
+    re.IGNORECASE | re.MULTILINE)
 # A different event than the one asked about ("information session",
 # "tryouts"): a receipt for it settles nothing else.
 _OTHER_EVENT_RE = re.compile(
     r"\b(?:info(?:rmation)?\s+session|tryouts?|open\s+house|orientation|"
     r"tour|preview|interest\s+meeting|waitlist|wait\s+list|webinar|"
-    r"teams?\s+have\s+been\s+formed)\b", re.IGNORECASE)
+    r"teams?\s+have\s+been\s+formed|picture\s+day|photos?|uniforms?|"
+    r"clinic|tournament|meeting|volunteer\w*|snacks?|concession\w*|"
+    r"carpool|fundraiser|order|kit|banquet|party)\b", re.IGNORECASE)
 # A confirmation that is not one.
 _NOT_DONE_RE = re.compile(
     r"\b(?:waitlist(?:ed)?|wait\s+list|pending|provisional|incomplete|"
@@ -143,7 +155,10 @@ _NOT_DONE_RE = re.compile(
     r"action\s+required|still\s+(?:need|requires?)|failed|declined|"
     r"unsuccessful|could\s+not|couldn'?t|expired|cancell?ed|"
     r"(?:will\s+be|being|under)\s+review(?:ed)?|not\s+guaranteed|"
-    r"placed\s+on)\b",
+    r"placed\s+on|deposit|installment|instalment|\d+\s+of\s+\d+|"
+    r"(?:remaining|outstanding)\s+balance|balance\s+(?:of|due|remaining)|"
+    r"outstanding|amount\s+due|next\s+payment|refund(?:ed)?|reversed|"
+    r"voided|chargeback|held\s+for|hold\s+your\s+spot)\b",
     re.IGNORECASE)
 # Ask wording: a sentence that still asks is not a receipt.
 _ASKING_RE = re.compile(
@@ -155,7 +170,7 @@ _ASKING_RE = re.compile(
 
 # Her reply has an answer in it, before any quoted text.
 _ANSWER_RE = re.compile(
-    r"\b(?:yes|yep|yup|absolutely|definitely|we'?ll\s+be\s+there|"
+    r"\b(?:we'?ll\s+be\s+(?:there|at)|"
     r"(?:we|i)\s+will\s+be\s+there|count\s+(?:us|me)\s+in|"
     r"(?:will|can|would\s+love\s+to)\s+(?:attend|come|make\s+it|join)|"
     r"(?:we|i)(?:'re|\s+are|'ll|\s+will)\s+(?:be\s+)?attending|"
@@ -169,7 +184,9 @@ _ANSWER_RE = re.compile(
 _HEDGE_RE = re.compile(
     r"\b(?:check|get\s+back|let\s+you\s+know|not\s+sure|unsure|maybe|"
     r"might|possibly|probably|think|tbd|will\s+confirm|confirm\s+later|"
-    r"ask(?:ing)?|see\s+if|figure\s+out|hopefully|tentative)\b",
+    r"ask(?:ing)?|see\s+if|figur\w*|hop(?:e|ing|efully)|tentativ\w*|"
+    r"decid\w*|depend\w*|if|touch\s+base|talk\s+to|waiting|pending|"
+    r"will\s+rsvp|need\s+to|have\s+to\s+(?:check|ask))\b",
     re.IGNORECASE)
 _QUOTE_START_RE = re.compile(
     r"(?:\bOn\s.{0,120}?\bwrote:|-{2,}\s*Original Message|\bFrom:\s|"
@@ -189,7 +206,7 @@ _ASK_FAMILIES = (
                           r"responded|responding|confirm|let\s+\w+\s+know|"
                           r"attending)\b", re.IGNORECASE)),
     ('enroll', re.compile(r"\b(?:register|registered|registering|"
-                          r"registration|sign(?:ed|ing)?[\s-]?up|signup|"
+                          r"registration|sign(?:ed|ing)?[\s-]?ups?|signups?|"
                           r"enrol+(?:ed|ing|ment)?)\b", re.IGNORECASE)),
     ('pay', re.compile(r"\b(?:pay|paid|payment|fee|deposit|tuition)\b",
                        re.IGNORECASE)),
@@ -279,11 +296,15 @@ def kid_unproven(todo, text, children=None):
     return bool(mine) and not (_words(text) & mine)
 
 
+_SEASONS = frozenset({'fall', 'spring', 'summer', 'winter', 'autumn'})
+
+
 def topic_tokens(task, child='', children=None):
-    """The to-do's own words that say WHICH thing it is."""
+    """The to-do's own words that say WHICH thing it is. A season is kept
+    (the shared filter drops it): fall soccer is not winter soccer."""
     from source_link_repair import distinctive_tokens
     kids = _roster(children) | set(distinctive_tokens(str(child or '')))
-    out = []
+    out = [w for w in _words(task) if w in _SEASONS]
     for token in distinctive_tokens(task):
         if token in kids or token in _ASK_WORDS or token in out:
             continue
@@ -414,8 +435,12 @@ def find_asked_again(todo, emails, children=None, asked_day='',
         if _CONFIRM_RE.search(subject):
             continue
         places = [subject] + sentences
+        wanted = ask_kind(task) - {'bring'}
         if not any(_ASK_AGAIN_RE.search(place)
                    and _ASK_VERB_RE.search(place)
+                   and (not wanted or wanted & ask_kind(place))
+                   and not (_words(place) & _SEASONS
+                            - (_words(task) & _SEASONS))
                    and not _NOT_ASKING_RE.search(place)
                    and mentions_text(task, place, child, children)
                    and not kid_conflict(todo, place, children)
@@ -446,30 +471,47 @@ def _after(email, day, asked_day, asked_ms, strict_day=False):
 
 def _confirming_sentence(todo, email, children=None):
     """The one sentence (the subject counts) that proves it was done. The
-    whole email is refused when its subject or opening asks or questions,
-    or when anywhere in it says the thing is not settled."""
+    whole email is refused when it is forwarded, written to a group, its
+    subject asks or questions, or its opening says the thing is not
+    settled (a waitlist, a balance due, a refund)."""
     task = str(todo.get('task') or '')
     child = str(todo.get('child_name') or todo.get('child') or '')
     subject, sentences = _sentences(email, limit=1500)
     body = str((email or {}).get('body') or (email or {}).get('snippet')
                or '')
-    head = subject + '\n' + body[:600]
-    if ('?' in subject or _ASK_AGAIN_RE.search(head)
+    if ('?' in subject or _ASK_AGAIN_RE.search(subject)
             or _ASKING_RE.search(subject)
-            or _NOT_DONE_RE.search(subject + '\n' + body)):
+            or _FORWARDED_RE.search(subject + '\n' + body[:1500])
+            or _GROUP_BLAST_RE.search(subject + '\n' + body[:1500])
+            or _NOT_DONE_RE.search(subject + '\n' + body[:800])):
         return None
     wanted = ask_kind(task) - {'bring'}
+    if not wanted:
+        return None
     task_words = _words(task)
+    kids = todo_kids(todo, children)
+    if ('enroll' in wanted and not kids
+            and len(_roster(children)) >= 2):
+        return None  # one kid's receipt never settles a family sign-up
+    needs_kid = bool(kids) and bool(wanted & {'enroll', 'pay', 'form'})
     for place in [subject] + sentences:
         if not _CONFIRM_RE.search(place):
             continue
-        if _NOT_A_RECEIPT_RE.search(place) or _ASKING_RE.search(place):
-            continue
-        if not (wanted & ask_kind(place)):
+        if (_NOT_A_RECEIPT_RE.search(place) or _ASKING_RE.search(place)
+                or _ASK_AGAIN_RE.search(place)):
             continue
         scope = place if place == subject else subject + ' ' + place
-        other = _OTHER_EVENT_RE.search(scope)
-        if other and not (_words(other.group(0)) <= task_words):
+        # Every kind of ask in the to-do, not just one of them.
+        if not wanted <= ask_kind(scope):
+            continue
+        if any(not (_words(m.group(0)) <= task_words)
+               for m in _OTHER_EVENT_RE.finditer(scope)):
+            continue
+        if not (_words(scope) & _SEASONS) <= (task_words & _SEASONS):
+            continue
+        # A receipt names its participant, often on its own line
+        # ("Player: Jack"), so the kid may be anywhere in the opening.
+        if needs_kid and not (_words(scope + ' ' + body[:1500]) & kids):
             continue
         if (mentions_text(task, scope, child, children, every=True)
                 and not kid_conflict(todo, scope, children)
@@ -479,8 +521,9 @@ def _confirming_sentence(todo, email, children=None):
 
 
 _REPLY_NOT_ANSWER_RE = re.compile(
-    r"\b(?:got\s+it|received|thanks\s+for|thank\s+you\s+for|interested|"
-    r"send\s+(?:me\s+)?(?:details|more|info)|more\s+info|on\s+the)\b",
+    r"\b(?:got\s+it|got\s+the|received|thanks\s+for|thank\s+you\s+for|"
+    r"interested|send\s+(?:me\s+)?(?:details|more|info)|more\s+info|"
+    r"on\s+the|bring|drive|driving|carpool|volunteer|snacks?|juice)\b",
     re.IGNORECASE)
 
 
@@ -504,7 +547,8 @@ def find_done_proof(todo, confirmations, sent, children=None,
             return {'how': 'confirmation', 'gmail_id': gid,
                     'subject': str(email.get('subject') or ''), 'day': day,
                     'quote': sentence[:200]}
-    if thread_id and _REPLY_CLOSABLE_RE.search(task):
+    # Her reply only counts when we know who asked and she wrote to them.
+    if thread_id and asker and _REPLY_CLOSABLE_RE.search(task):
         child = str(todo.get('child_name') or todo.get('child') or '')
         # Only her FIRST message back in the thread after the ask answers
         # it; a later one is about something else.
@@ -519,7 +563,7 @@ def find_done_proof(todo, confirmations, sent, children=None,
             day = email_day(message)
             reply = _reply_text(message.get('snippet') or message.get('body'))
             answered = (
-                (not asker or asker in _addresses(message.get('to')))
+                asker in _addresses(message.get('to'))
                 and '?' not in reply
                 and not _HEDGE_RE.search(reply)
                 and not _REPLY_NOT_ANSWER_RE.search(reply)
@@ -631,7 +675,9 @@ def _unescape(text):
 
 
 CONFIRMATION_QUERY = (
-    '-in:sent -in:chats (confirmed OR confirmation OR "successfully registered" OR '
+    '-in:sent -in:chats (confirmed OR confirmation OR receipt OR '
+    '"successfully registered" OR "thank you for your rsvp" OR '
+    '"thank you for your payment" OR "your response has been recorded" OR '
     '"you replied" OR "thank you for signing up" OR '
     '"thanks for signing up" OR "thank you for registering" OR '
     '"thanks for your rsvp" OR "you\'re all set" OR "you are all set" OR '
@@ -695,8 +741,10 @@ def _row_words(text, children=None):
     """Every word that says WHICH thing, short names and numbers kept:
     "Ian" and "Aiden" are the whole difference between two parties."""
     kids = _roster(children)
-    return {w for w in _words(re.sub(r'^\s*to do:\s*', '', str(text or ''),
-                                     flags=re.I))
+    text = re.sub(r'^\s*to do:\s*', '', str(text or ''), flags=re.I)
+    text = re.sub(r'\s+(?:by|before|due)\s+[\w,]+(?:\s+\d{1,2})?\s*$', '',
+                  text, flags=re.I)
+    return {w for w in _words(text)
             if w not in _ROW_STOP and w not in _ASK_WORDS and w not in kids}
 
 
@@ -733,6 +781,23 @@ def _similar_row(todo, row, children=None):
     return topic_covered(str(todo.get('task') or ''), todo.get('child_name'),
                          [(title, row.get('child'), 'action')],
                          children=children, kind='action')
+
+
+def auto_close_enabled():
+    """REMINDER_MEMORY_AUTO_CLOSE (default OFF): hide a proven-done to-do
+    and close it after delivery, instead of the default LOOKS DONE line.
+    Three reviews on 2026-10-01 kept finding new receipt wordings that
+    closed the wrong to-do, so the default only labels. SUNSET: decide
+    after two founder weeks of "Looks done" lines graded right; then
+    delete this switch and either the close path or the label path."""
+    return _truthy(os.environ.get('REMINDER_MEMORY_AUTO_CLOSE'))
+
+
+def looks_done_line(proof):
+    when = _label((proof or {}).get('day') or '')
+    how = ('you replied' if (proof or {}).get('how') == 'reply'
+           else 'confirmation email')
+    return 'Looks done: ' + how + (' ' + when if when else '')
 
 
 def asked_again_line(first_day, again_day):
@@ -890,8 +955,25 @@ def apply(db, user_id, parsed, emails, today_iso, children=None,
         actions = list(parsed.get('action_items') or [])
         removed = set()
         already_done = []
+        looks_done = 0
+        auto_close = auto_close_enabled()
         for entry in result['done']:
             todo, proof = entry['todo'], entry['proof']
+            if not auto_close:
+                # LOOKS DONE: the row stays; a gray line says why we think
+                # she did it and she taps Done herself. Nothing is hidden
+                # and nothing is written.
+                line = looks_done_line(proof)
+                for index, row in enumerate(actions):
+                    if isinstance(row, dict) and (
+                            _same_row(todo, row, children)
+                            or _similar_row(todo, row, children)):
+                        actions[index] = dict(row, _looks_done=True,
+                                              _memory_line=line)
+                        looks_done += 1
+                print(f"[reminder-memory] looks done ({proof['how']}): "
+                      f"{str(todo.get('task'))[:80]!r}")
+                continue
             for index, row in enumerate(actions):
                 if isinstance(row, dict) and _same_row(todo, row, children):
                     removed.add(index)
@@ -913,8 +995,12 @@ def apply(db, user_id, parsed, emails, today_iso, children=None,
         actions = kept
         tagged = restored = 0
         from carry_forward import _letter_row
+        done_ids = {str(e['todo'].get('item_id') or '')
+                     for e in result['done']}
         for entry in result['asked_again']:
             todo = entry['todo']
+            if str(todo.get('item_id') or '') in done_ids:
+                continue
             indexes = [i for i, row in enumerate(actions)
                        if isinstance(row, dict)
                        and _similar_row(todo, row, children)]
@@ -937,7 +1023,7 @@ def apply(db, user_id, parsed, emails, today_iso, children=None,
             parsed['_already_done'] = already_done
         parsed['_reminder_memory'] = {
             'open': len(todos), 'asked_again': tagged, 'restored': restored,
-            'done': len(already_done), 'sent_read': len(sent),
+            'done': len(already_done), 'looks_done': looks_done, 'sent_read': len(sent),
             'confirmations_read': len(confirmations),
             'gmail_calls': getattr(reader, 'calls', 0) if reader else 0}
         print(f'[reminder-memory] uid={user_id} as_of={today_iso} '

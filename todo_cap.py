@@ -61,7 +61,8 @@ def urgency_key(item, position):
     real_ask = 0 if _REAL_ASK_RE.search(task) else 1
     # Asked about again (reminder_memory, founder-only): the school
     # asking twice outranks the writer's own urgency guess.
-    asked_again = 0 if item.get('_asked_again') else 1
+    asked_again = (0 if item.get('_asked_again')
+                   else 2 if item.get('_looks_done') else 1)
     return (asked_again, urgency, must_know, real_ask, position)
 
 
@@ -140,7 +141,9 @@ def most_urgent_v2(rows, today, count=None):
         item = rows[i][1]
         due = _day(item.get('deadline'))
         # Asked about again leads the list, ahead of the due-date order.
-        asked_again = 0 if item.get('_asked_again') else 1
+        # A to-do that looks done goes last.
+        asked_again = (0 if item.get('_asked_again')
+                       else 2 if item.get('_looks_done') else 1)
         return ((asked_again, 0, due) if due
                 else (asked_again, 1, date.max),) + urgency_key(item, i)
 

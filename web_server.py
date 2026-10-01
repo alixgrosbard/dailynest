@@ -45662,6 +45662,11 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: widen after two clean founder
     #     weeks with no to-do wrongly closed; delete when it is default.
     ('REMINDER_MEMORY_ENABLED', 'bool', None),
+    #   REMINDER_MEMORY_AUTO_CLOSE (2026-10-01, default OFF) — with the
+    #     flag above on, a proven-done to-do is hidden and closed after
+    #     delivery instead of carrying a "Looks done" line. SUNSET: decide
+    #     after two founder weeks of Looks-done lines graded right.
+    ('REMINDER_MEMORY_AUTO_CLOSE', 'bool', None),
     #   WEATHER_LINE_ENABLED (2026-09-20) — one line under the headline
     #     saying the morning and afternoon temperature and what to put
     #     the kids in. Digest 2.0 only, default OFF, founder allowlist;
