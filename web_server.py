@@ -1783,13 +1783,39 @@ def _start_scheduler():
         )
         print("[Scheduler] Business report quality preparation started (00:15-01:45 ET, gated)")
 
+        # Are the fixes we shipped still holding? Reads yesterday's delivered
+        # letters against the Production Log's list of live fixes, 2:00-2:59am
+        # ET, after the fact-check prep and before the morning report. One
+        # tick every 15 minutes; each does at most 300 seconds / 40 letters
+        # and the next resumes. Kill switch FIX_CHECK_ENABLED (unset = ON),
+        # and it only runs while MORNING_REPORT_ENABLED is on.
+        def _fix_check_tick():
+            try:
+                from fix_check import run_fix_check_tick
+                result = run_fix_check_tick(Database())
+                if result.get('status') not in ('outside_window', 'disabled', 'busy'):
+                    print(f"[Scheduler] fix check {result.get('status')}: "
+                          f"{result.get('letters_checked')} of {result.get('letters_total')} letters")
+            except Exception as _e:
+                print(f"[Scheduler] fix check failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_fix_check_tick, 'fix_check'),
+            trigger=CronTrigger(hour='2', minute='0,15,30,45',
+                                timezone=pytz.timezone('America/New_York')),
+            id='fix_check',
+            name='Check yesterday\'s letters against the shipped-fix list',
+            replace_existing=True,
+        )
+        print("[Scheduler] Fix check started (02:00-02:45 ET, gated)")
+
         # The existing job id is retained so deploys replace the former QA
-        # sender in place. It runs every 15 minutes through 08:45 ET; the
-        # time gate below makes 06:45 ET the primary send and later ticks
-        # same-morning retries only.
+        # sender in place. It runs every 15 minutes from 09:00 to 11:45 ET;
+        # the time gate below makes 09:30 ET the primary send and later ticks
+        # same-morning retries only (through 11:45 ET).
         def _morning_qa_report_tick():
             now_et = datetime.now(pytz.timezone('America/New_York'))
-            if (now_et.hour, now_et.minute) < (6, 45) or now_et.hour >= 9:
+            if (now_et.hour, now_et.minute) < (9, 30) or (now_et.hour, now_et.minute) > (11, 45):
                 return
             enabled = (os.environ.get('MORNING_REPORT_ENABLED') or '').strip().lower()
             if enabled not in ('1', 'true', 'yes', 'on'):
@@ -1811,13 +1837,13 @@ def _start_scheduler():
 
         scheduler.scheduler.add_job(
             func=_threaded(_morning_qa_report_tick, 'morning_qa_report'),
-            trigger=CronTrigger(hour='6,7,8', minute='0,15,30,45',
+            trigger=CronTrigger(hour='9,10,11', minute='0,15,30,45',
                                 timezone=pytz.timezone('America/New_York')),
             id='morning_qa_report',
             name='Morning business report (previous ET day)',
             replace_existing=True,
         )
-        print("[Scheduler] Morning business report started (06:45 ET plus 15-minute retries; gated on MORNING_REPORT_ENABLED)")
+        print("[Scheduler] Morning business report started (09:30 ET plus 15-minute retries to 11:45 ET; gated on MORNING_REPORT_ENABLED)")
 
         # Digest 2.0 scoreboard — after the 7am ET wave (11:00 UTC in
         # August), so the report can say who actually got a briefing.
@@ -1849,7 +1875,7 @@ def _start_scheduler():
         # THE LETTER STANDARD, nightly (docs/LETTER_STANDARD.md): grade
         # yesterday's DELIVERED letters (Resend HTML) against the standard.
         # 06:05 UTC = 2:05am ET: inside the quiet window, after every
-        # evening wave, before the 6:45am ET business report reads it.
+        # evening wave, before the 9:30am ET business report reads it.
         def _letter_standard_tick():
             try:
                 import letter_standard_nightly as _lsn
@@ -45061,6 +45087,15 @@ _KNOWN_FLAGS = (
     #   SUNSET: permanent product rule ("late means late"), not a
     #   rollout -- retire the switch after two clean weeks.
     ('LATE_LETTER_GUARD', 'killsw', None),
+    #   FIX_CHECK_ENABLED -- KILL SWITCH, unset = ON (2026-10-01). Founder:
+    #   the morning report should say whether every fix we shipped is still
+    #   working. Overnight (2:00-2:59am ET, only while MORNING_REPORT_ENABLED
+    #   is on) yesterday's delivered letters are read against the Production
+    #   Log's live fixes; a fix counts as "came back" only on an exact quote
+    #   from the letter that code verifies. Set 0 to stop the check (the
+    #   report then says it could not check). SUNSET: permanent kill switch;
+    #   retire the switch after two clean weeks.
+    ('FIX_CHECK_ENABLED', 'killsw', None),
     #   LETTER_DATE_PROOF -- KILL SWITCH, unset = ON (2026-09-30). Founder:
     #   "DAILY NEST MUST NEVER GET A DATE WRONG." Every dated one-brain row
     #   is checked against its own email (store rows against the original,

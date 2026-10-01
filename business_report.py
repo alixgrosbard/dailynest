@@ -237,6 +237,59 @@ def _work_lines(work, repair):
     return fixed, nxt
 
 
+def _plural(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def _fix_check_lines(fix_check):
+    """Are the fixes we shipped still working? Never a zero or an all-fine
+    when the check did not run."""
+    unavailable = ["We couldn't check whether fixes are holding."]
+    if not isinstance(fix_check, Mapping) or fix_check.get("status") not in ("complete", "partial"):
+        return unavailable
+    checked = int(fix_check.get("letters_checked") or 0)
+    total = int(fix_check.get("letters_total") or 0)
+    if checked <= 0:
+        return unavailable
+    lines = []
+    came_back = [item for item in (fix_check.get("came_back") or []) if isinstance(item, Mapping)]
+    shown, extra = _cap(came_back, 5)
+    for item in shown:
+        families = int(item.get("families") or 0)
+        examples = "; ".join(
+            f'{_text(ex.get("family"))}: "{_quote_text(ex.get("quote"))}"'
+            for ex in (item.get("examples") or [])[:2] if isinstance(ex, Mapping))
+        lines.append(
+            f"Came back: {_text(item.get('fix'))}. Seen in "
+            f"{_plural(families, 'family', 'families')} yesterday"
+            + (f", e.g. {examples}" if examples else "") + ".")
+    if extra:
+        lines.append(f"And {extra} more.")
+    checklist = fix_check.get("checklist") or {}
+    back_new = sum(1 for item in came_back if item.get("new"))
+    back_old = len(came_back) - back_new
+    holding_new = max(0, int(checklist.get("new") or 0) - back_new)
+    holding_old = max(0, int(checklist.get("older") or 0) - back_old)
+    parts = []
+    if holding_new and holding_old:
+        parts.append(f"{_plural(holding_new, 'fix', 'fixes')} from this week and "
+                     f"{_plural(holding_old, 'older one', 'older ones')}")
+    elif holding_new:
+        parts.append(f"{_plural(holding_new, 'fix', 'fixes')} from this week")
+    elif holding_old:
+        parts.append(_plural(holding_old, "older fix", "older fixes"))
+    if parts:
+        lines.append(f"{parts[0]} still holding in {_plural(checked, 'letter', 'letters')}.")
+    if fix_check.get("status") == "partial" or checked < total:
+        lines.append(f"Not every letter was checked ({checked} of {total}).")
+    return lines
+
+
+def _quote_text(value, limit=140):
+    text = _text(value).replace('"', "'")
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
+
+
 def _alert_lines(alert_health):
     lines = []
     if alert_health.get("status") == "unavailable":
@@ -334,7 +387,8 @@ def _html_line(line):
     return safe_line
 
 
-def _render(data, quality, decisions, repair=None, db=None, trends=None, work=None):
+def _render(data, quality, decisions, repair=None, db=None, trends=None, work=None,
+            fix_check=None):
     report_date = _text(data.get("report_date"))
     delivery = data.get("delivery") or {}
     engagement = data.get("engagement") or {}
@@ -347,6 +401,7 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
         ("Letter quality yesterday", _quality_lines(trends, delivery, quality)),
         ("Trends: kinds of mistakes, families affected", _trend_lines(trends)),
         ("Fixed this week", fixed),
+        ("Are our fixes holding?", _fix_check_lines(fix_check)),
         ("Fixing next", nxt),
     ]
     needs_you = _decision_lines(decisions)
@@ -374,7 +429,7 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
 
 
 def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
-                          trends=None, work=None):
+                          trends=None, work=None, fix_check=None):
     """Build a founder report from injected or read-only evidence."""
     data = data if data is not None else collect_business_data(db, now=now)
     if quality is None:
@@ -409,7 +464,15 @@ def build_business_report(db, notion_client=None, now=None, data=None, quality=N
         if work is None:
             work = (_trends.work_status(notion_client, day, task_pages=task_pages)
                     if day else {"status": "unavailable"})
-    return _render(data, quality, decisions, repair, db=db, trends=trends, work=work)
+    if fix_check is None:
+        try:
+            from fix_check import read_fix_check
+            fix_check = read_fix_check(db, _text(data.get("report_date"))[:10], notion_client)
+        except Exception:
+            fix_check = {"status": "unavailable"}
+    return _render(data, quality, decisions, repair, db=db, trends=trends, work=work,
+                   fix_check=fix_check)
+
 
 def _payload_hash(subject, html_body, text_body, report_date, recipient="", from_email=""):
     raw = "\0".join((subject, html_body, text_body, report_date, recipient, from_email))
@@ -418,14 +481,14 @@ def _payload_hash(subject, html_body, text_body, report_date, recipient="", from
 
 def send_business_report(db, notion_client=None, now=None, data=None, quality=None,
                          decisions=None, sender=None, recipient=None,
-                         allow_manual=False):
+                         allow_manual=False, trends=None, work=None, fix_check=None):
     """Send one frozen report through the existing durable lifecycle ledger."""
     observed = now or datetime.now(ET)
     if observed.tzinfo is None:
         observed = observed.replace(tzinfo=ET)
     local_observed = observed.astimezone(ET)
-    if not allow_manual and not ((local_observed.hour, local_observed.minute) >= (6, 45)
-                                 and (local_observed.hour, local_observed.minute) < (9, 0)):
+    # Primary send 9:30am ET; 15-minute retries through 11:45am ET.
+    if not allow_manual and not ((9, 30) <= (local_observed.hour, local_observed.minute) <= (11, 45)):
         return {"status": "outside_window", "report_date": local_observed.date().isoformat()}
     from business_report_data import previous_et_day_bounds
     expected_report_date = previous_et_day_bounds(observed)[0].astimezone(ET).date().isoformat()
@@ -466,7 +529,8 @@ def send_business_report(db, notion_client=None, now=None, data=None, quality=No
     if frozen is None:
         subject, html_body, text_body = build_business_report(
             db, notion_client=notion_client, now=observed, data=data,
-            quality=quality, decisions=decisions)
+            quality=quality, decisions=decisions, trends=trends, work=work,
+            fix_check=fix_check)
         try:
             import email_service
             default_from = getattr(email_service, "FROM_EMAIL", None)

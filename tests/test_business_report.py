@@ -124,7 +124,8 @@ def test_sender_freezes_payload_and_duplicate_guard():
             raise RuntimeError("temporary")
         return {"id": "provider-1"}
 
-    now = datetime(2026, 9, 18, 11, tzinfo=timezone.utc)
+    # 15:00 UTC = 11:00am ET, inside the 9:30-11:45am ET send window.
+    now = datetime(2026, 9, 18, 15, tzinfo=timezone.utc)
     first = send_business_report(db, now=now, data=_data(), quality={"status": "unavailable", "findings": []},
                                  decisions={"status": "needs_review"}, sender=fail_once,
                                  recipient="founder@example.com")
