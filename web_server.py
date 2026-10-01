@@ -93,6 +93,65 @@ class _MimeBodyUnavailable(Exception):
     """An inline Gmail body could not be fetched."""
 
 
+# ---- Portable "now minus N" timestamps (Postgres cutover item 2) ----------
+# SQLite's datetime('now', '-7 days') / date('now') do not exist on Postgres.
+# Admin pages compute the bound in Python and pass it as a parameter. Stored
+# timestamps are 'YYYY-MM-DD HH:MM:SS' UTC text on SQLite and `timestamp
+# without time zone` on Postgres; both compare correctly against this string.
+def _utc_now_str() -> str:
+    """UTC now as 'YYYY-MM-DD HH:MM:SS' (same text as datetime('now'))."""
+    return datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+
+
+def _utc_ago_str(days=0, hours=0, minutes=0) -> str:
+    """UTC 'YYYY-MM-DD HH:MM:SS' that many days/hours/minutes ago (same text
+    as datetime('now', '-N days'))."""
+    days = max(-36500, min(36500, days))
+    return (datetime.utcnow() - timedelta(days=days, hours=hours,
+                                          minutes=minutes)
+            ).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def _utc_date_ago_str(days=0) -> str:
+    """UTC 'YYYY-MM-DD' that many days ago (same text as date('now', '-N
+    days'); days=0 is date('now'))."""
+    days = max(-36500, min(36500, days))
+    return (datetime.utcnow() - timedelta(days=days)).strftime('%Y-%m-%d')
+
+
+def _timestamps_as_text(row: dict) -> dict:
+    """Row dict with every datetime value turned into 'YYYY-MM-DD HH:MM:SS'
+    text, which is what SQLite stores and what templates slice. A row from
+    SQLite (already text) comes back unchanged."""
+    for key, value in row.items():
+        if isinstance(value, datetime):
+            row[key] = value.strftime('%Y-%m-%d %H:%M:%S')
+    return row
+
+
+def _ts_text(value):
+    """A stored timestamp as 'YYYY-MM-DD HH:MM:SS' UTC text, or None.
+
+    SQLite returns whatever text was stored (the webhook writes ISO-8601 with
+    a 'T'/'Z'); Postgres returns a datetime. This is what SQLite's
+    datetime(col) produced, done in Python so it is the same on both."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            dt = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        except ValueError:
+            return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(pytz.utc).replace(tzinfo=None)
+    return dt.strftime('%Y-%m-%d %H:%M:%S')
+
+
 # ============ CASA SECURITY HARDENING =====
 # Per-session CSRF token. Generated lazily and persisted in the Flask session.
 def _get_csrf_token() -> str:
@@ -8099,12 +8158,16 @@ def settings_learning():
                           final_score, filtered_at
                    FROM filtered_items
                    WHERE user_id = ?
-                     AND filtered_at >= datetime('now', '-7 days')
+                     AND filtered_at >= ?
                    ORDER BY filtered_at DESC
                    LIMIT 50""",
-                (user_id,),
+                (user_id, _utc_ago_str(days=7)),
             )
             recent_filtered = [dict(r) for r in cur.fetchall()]
+        for _f in recent_filtered:
+            # Postgres hands back a datetime; the template slices a string.
+            if isinstance(_f.get('filtered_at'), datetime):
+                _f['filtered_at'] = _f['filtered_at'].strftime('%Y-%m-%d %H:%M:%S')
     except Exception as e:
         print(f"[/settings/learning] filtered_items load failed: {e}")
 
@@ -18750,8 +18813,8 @@ def admin_attribution_retro_sweep():
                               AND dismissed_at IS NULL
                               AND (start_time = 'TBD'
                                    OR start_time NOT LIKE '____-__-__%'
-                                   OR start_time >= date('now'))""",
-                        (mid,))
+                                   OR start_time >= ?)""",
+                        (mid, _utc_date_ago_str()))
                     for r in cur.fetchall():
                         ref = f"{mid}:event:{r['sid']}"
                         rows_by_ref[ref] = (mid, 'event', r['sid'])
@@ -18776,8 +18839,8 @@ def admin_attribution_retro_sweep():
                               AND dismissed_at IS NULL
                               AND (deadline IS NULL OR deadline = ''
                                    OR deadline NOT LIKE '____-__-__%'
-                                   OR deadline >= date('now'))""",
-                        (mid,))
+                                   OR deadline >= ?)""",
+                        (mid, _utc_date_ago_str()))
                     for r in cur.fetchall():
                         ref = f"{mid}:action:{r['sid']}"
                         rows_by_ref[ref] = (mid, 'action', r['sid'])
@@ -24241,7 +24304,12 @@ def admin_letter_ledger_run():
     rebuild = request.args.get('rebuild', '') == '1'
     plain = request.args.get('plain', '') == '1'
     import letter_ledger_shadow as _journal_shadow
-    if plain and _journal_shadow.journal_shadow_enabled_for(raw):
+    import db_backend as _dbb_shadow
+    # The journal shadow's query-only reader opens the SQLite file itself
+    # (letter_ledger_shadow_reader.py, not ported yet): on Postgres the user
+    # lookup goes through Database() like every other route.
+    if (plain and _journal_shadow.journal_shadow_enabled_for(raw)
+            and not _dbb_shadow.is_postgres()):
         from letter_ledger_shadow_reader import ShadowCustomerReader
         from pathlib import Path as _Path
         _db_path = _Path(os.environ.get('DATABASE_PATH') or
@@ -25033,8 +25101,9 @@ def admin_drips_skip_overdue():
                 """SELECT drip_number, count(*), min(scheduled_at)
                    FROM user_drips
                    WHERE status = 'pending'
-                     AND scheduled_at <= datetime('now')
-                   GROUP BY drip_number ORDER BY drip_number"""
+                     AND scheduled_at <= ?
+                   GROUP BY drip_number ORDER BY drip_number""",
+                (_utc_now_str(),)
             )
             rows = cursor.fetchall()
         return {
@@ -25098,7 +25167,8 @@ def admin_refresher_queue():
             """SELECT id, email, timezone FROM users
                WHERE is_active = 1
                  AND onboarding_complete = 1
-                 AND created_at < datetime('now', '-3 days')"""
+                 AND created_at < ?""",
+            (_utc_ago_str(days=3),)
         )
         eligible = cursor.fetchall()
 
@@ -25116,9 +25186,10 @@ def admin_refresher_queue():
                 scheduled_at = utc_dt.strftime('%Y-%m-%d %H:%M:%S')
 
                 cursor.execute(
-                    """INSERT OR IGNORE INTO user_drips
+                    """INSERT INTO user_drips
                        (user_id, drip_number, scheduled_at, status)
-                       VALUES (?, 10, ?, 'pending')""",
+                       VALUES (?, 10, ?, 'pending')
+                       ON CONFLICT DO NOTHING""",
                     (user_id, scheduled_at)
                 )
                 if cursor.rowcount == 1:
@@ -25320,11 +25391,12 @@ def admin_judge_restore_false_drops():
 
 @app.route('/admin/sql', methods=['GET', 'POST'])
 def admin_sql():
-    """STRICTLY READ-ONLY ad-hoc SELECT against the prod SQLite, for incident
-    triage. Three independent guards: (1) admin-key gated (fail-closed),
-    (2) the statement must be a single SELECT/WITH with no write keywords, and
-    (3) the connection is opened in SQLite read-only mode (?mode=ro) so the
-    engine physically rejects any write. Returns up to 5000 rows as JSON.
+    """STRICTLY READ-ONLY ad-hoc SELECT against the prod database, for
+    incident triage. Three independent guards: (1) admin-key gated
+    (fail-closed), (2) the statement must be a single SELECT/WITH with no
+    write keywords, and (3) the engine itself refuses writes: SQLite opens
+    the file in read-only mode (?mode=ro); Postgres runs it in a READ ONLY
+    transaction with a 15s statement timeout. Returns up to 5000 rows as JSON.
 
       /admin/sql?key=...&q=<SELECT ...>   (or POST form field q= for long SQL)
     """
@@ -25344,16 +25416,26 @@ def admin_sql():
                 'detach', 'replace', 'pragma', 'vacuum', 'reindex', 'create'):
         if _re_sql.search(r'\b' + _kw + r'\b', ql):
             return {'error': f'forbidden keyword: {_kw}'}, 400
-    import sqlite3 as _sq_ro
+    import db_backend as _dbb_ro
     try:
-        _path = str(Database().db_path.resolve())
-        conn = _sq_ro.connect(f'file:{_path}?mode=ro', uri=True, timeout=15)
-        conn.row_factory = _sq_ro.Row
-        try:
-            rows = conn.execute(q).fetchmany(5000)
-            out = [dict(r) for r in rows]
-        finally:
-            conn.close()
+        with Database()._connection() as conn:
+            if _dbb_ro.is_postgres():
+                # The first statement of the transaction makes it read-only;
+                # the server then rejects any write, however it is spelled.
+                conn.execute('SET TRANSACTION READ ONLY')
+                conn.execute('SET LOCAL statement_timeout = 15000')
+            else:
+                # SQLite: the engine's own authorizer refuses everything
+                # except reading (same effect as opening with ?mode=ro).
+                # 20 READ, 21 SELECT, 31 FUNCTION, 33 RECURSIVE.
+                conn.set_authorizer(
+                    lambda action, *_a: 0 if action in (20, 21, 31, 33) else 1)
+            cur = conn.cursor()
+            cur.execute(q)
+            cols = [d[0] for d in cur.description or []]
+            out = [{c: (v if v is None or isinstance(v, (str, int, float, bool))
+                        else str(v)) for c, v in zip(cols, r)}
+                   for r in cur.fetchmany(5000)]
         return jsonify({'count': len(out), 'truncated': len(out) >= 5000,
                         'rows': out})
     except Exception as e:  # noqa: BLE001
@@ -26141,7 +26223,9 @@ def admin_dashboard():
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users ORDER BY created_at DESC")
-        users = [dict(row) for row in cursor.fetchall()]
+        # Postgres hands back datetimes where SQLite stored text; the
+        # dashboard template slices them as strings.
+        users = [_timestamps_as_text(dict(row)) for row in cursor.fetchall()]
 
     customers = []
     for user in users:
@@ -26255,8 +26339,8 @@ def admin_dashboard():
                                        WHERE user_id = ?
                                          AND status = 'success'
                                          AND trigger_source IN ('billing_success','initial_scan','admin')
-                                         AND created_at >= datetime('now', '-24 hours')""",
-                                    (user_id,)
+                                         AND created_at >= ?""",
+                                    (user_id, _utc_ago_str(hours=24))
                                 )
                                 if (c3.fetchone() or [0])[0] > 0:
                                     digest_timing = {
@@ -26575,10 +26659,10 @@ def _admin_health_metrics(db) -> dict:
                 SELECT u.created_at, MIN(d.sent_at) as first_sent
                 FROM users u
                 LEFT JOIN digest_history d ON d.user_id = u.id
-                WHERE u.created_at >= datetime('now', '-7 days')
+                WHERE u.created_at >= ?
                   AND u.is_active = 1
-                GROUP BY u.id
-            """)
+                GROUP BY u.id, u.created_at
+            """, (_utc_ago_str(days=7),))
             rows = cur.fetchall()
             cohort_size = len(rows)
             hours_list = []
@@ -26635,9 +26719,10 @@ def _admin_health_metrics(db) -> dict:
         funnel = {}
         with db._connection() as conn:
             cur = conn.cursor()
+            _cut14 = _utc_ago_str(days=14)  # generated here, never user input
             for window_label, window_clause in (
                 ('all_time', ''),
-                ('last_14d', "WHERE created_at >= datetime('now', '-14 days')"),
+                ('last_14d', f"WHERE created_at >= '{_cut14}'"),
             ):
                 cur.execute(f"SELECT COUNT(*) FROM users {window_clause}")
                 signed_up = (cur.fetchone() or [0])[0]
@@ -26945,8 +27030,8 @@ def _user_dismiss_count_7d(db, user_id: str) -> int:
             cur = conn.cursor()
             cur.execute(
                 "SELECT COUNT(*) FROM dismiss_signals "
-                "WHERE user_id = ? AND dismissed_at >= datetime('now', '-7 days')",
-                (user_id,),
+                "WHERE user_id = ? AND dismissed_at >= ?",
+                (user_id, _utc_ago_str(days=7)),
             )
             row = cur.fetchone()
             return row[0] if row else 0
@@ -27480,10 +27565,10 @@ def admin_sender_signals_backfill_flagged():
                 ),
                 sibling_counts AS (
                   SELECT c.user_id, c.school, c.name AS kid_name,
-                         (SELECT COUNT() FROM pending_events p
+                         (SELECT COUNT(*) FROM pending_events p
                           WHERE p.user_id = c.user_id
                             AND lower(p.child_name) = lower(c.name)
-                            AND date(p.created_at) >= date('now', '-30 days')) AS event_count
+                            AND p.created_at >= ?) AS event_count
                   FROM children c
                   JOIN multi_kid_schools m
                     ON m.user_id = c.user_id AND m.school = c.school
@@ -27494,10 +27579,11 @@ def admin_sender_signals_backfill_flagged():
                        CAST(ROUND(MAX(event_count) / NULLIF(SUM(event_count) / 100.0, 0)) AS INTEGER) AS top_pct
                 FROM sibling_counts
                 GROUP BY user_id
-                HAVING total >= ? AND top_pct >= ?
+                HAVING SUM(event_count) >= ?
+                   AND CAST(ROUND(MAX(event_count) / NULLIF(SUM(event_count) / 100.0, 0)) AS INTEGER) >= ?
                 ORDER BY top_pct DESC
                 """,
-                (min_total, top_pct),
+                (_utc_date_ago_str(days=30), min_total, top_pct),
             )
             rows = cur.fetchall()
     except Exception as e:
@@ -31297,10 +31383,10 @@ def admin_customer(email):
                           source_email_id, created_at
                    FROM pending_events
                    WHERE user_id = ?
-                     AND created_at >= datetime('now', '-30 days')
+                     AND created_at >= ?
                    ORDER BY start_time DESC
                    LIMIT 200""",
-                (user_id,),
+                (user_id, _utc_ago_str(days=30)),
             )
             for row in cur.fetchall():
                 pending_events.append({
@@ -31318,10 +31404,10 @@ def admin_customer(email):
                           source_email_id, source_subject, created_at
                    FROM action_items
                    WHERE user_id = ?
-                     AND created_at >= datetime('now', '-30 days')
-                   ORDER BY COALESCE(deadline, created_at) DESC
+                     AND created_at >= ?
+                   ORDER BY COALESCE(deadline, CAST(created_at AS TEXT)) DESC
                    LIMIT 200""",
-                (user_id,),
+                (user_id, _utc_ago_str(days=30)),
             )
             for row in cur.fetchall():
                 action_items.append({
@@ -31722,7 +31808,7 @@ def admin_digest_audit():
         return {'error': f'user not found: {user_arg!r}'}, 404
 
     today_str = datetime.now().strftime('%Y-%m-%d')
-    cutoff = f"-{days} days"
+    cutoff = _utc_ago_str(days=days)
 
     items_by_kid = {}
     kid_count = {}
@@ -31741,7 +31827,7 @@ def admin_digest_audit():
                WHERE user_id = ?
                  AND dismissed_at IS NULL
                  AND hidden_at IS NULL
-                 AND created_at >= datetime('now', ?)
+                 AND created_at >= ?
                  AND substr(coalesce(start_time, ''), 1, 10) >= ?
                ORDER BY start_time ASC""",
             (user_id, cutoff, today_str),
@@ -31774,7 +31860,7 @@ def admin_digest_audit():
                  AND dismissed_at IS NULL
                  AND done = 0
                  AND hidden_at IS NULL
-                 AND created_at >= datetime('now', ?)
+                 AND created_at >= ?
                  AND (deadline IS NULL OR substr(deadline, 1, 10) >= ?)
                ORDER BY deadline ASC""",
             (user_id, cutoff, today_str),
@@ -32198,13 +32284,15 @@ def admin_recipient_delivery():
         cur = conn.cursor()
         cur.execute(
             "SELECT event_type, recipient_email, resend_message_id, user_id, "
-            "datetime(occurred_at) AS occurred, datetime(received_at) AS received "
+            "occurred_at AS occurred, received_at AS received "
             "FROM email_events WHERE lower(recipient_email) = ? "
             "ORDER BY received_at DESC LIMIT ?",
             (email, limit),
         )
         for r in cur.fetchall():
             row = dict(r)
+            row['occurred'] = _ts_text(row.get('occurred'))
+            row['received'] = _ts_text(row.get('received'))
             events.append(row)
             et = row.get('event_type') or 'unknown'
             rollup[et] = rollup.get(et, 0) + 1
@@ -32453,7 +32541,7 @@ def admin_inspect_emails():
     if not user_id:
         return {'error': f'user not found: {user_arg!r}'}, 404
 
-    cutoff = f"-{days} days"
+    cutoff = _utc_ago_str(days=days)
     sender_like = f'%{sender_filter}%'
 
     out = {
@@ -32475,7 +32563,7 @@ def admin_inspect_emails():
                FROM processed_emails
                WHERE user_id = ?
                  AND lower(sender) LIKE ?
-                 AND processed_at >= datetime('now', ?)
+                 AND processed_at >= ?
                ORDER BY processed_at DESC""",
             (user_id, sender_like, cutoff),
         )
@@ -32682,7 +32770,7 @@ def admin_source_links():
     if not user_id:
         return {'error': f'user not found: {user_arg!r}'}, 404
 
-    cutoff = f"-{days} days"
+    cutoff = _utc_ago_str(days=days)
     rows = []
     import sqlite3 as _sqlite3
     with db._connection() as conn:
@@ -32692,14 +32780,14 @@ def admin_source_links():
             """SELECT event_id AS id, title AS label, child_name, source_email_id,
                       source_subject
                FROM pending_events
-               WHERE user_id = ? AND created_at >= datetime('now', ?)""",
+               WHERE user_id = ? AND created_at >= ?""",
             (user_id, cutoff))
         rows += [dict(r, kind='event') for r in cur.fetchall()]
         cur.execute(
             """SELECT item_id AS id, task AS label, child_name, source_email_id,
                       source_subject
                FROM action_items
-               WHERE user_id = ? AND created_at >= datetime('now', ?)""",
+               WHERE user_id = ? AND created_at >= ?""",
             (user_id, cutoff))
         rows += [dict(r, kind='action') for r in cur.fetchall()]
 
@@ -33076,7 +33164,7 @@ def admin_cohort_audit():
         _re.I)
     db = Database()
     today = datetime.now().strftime('%Y-%m-%d')
-    cutoff = f"-{days} days"
+    cutoff = _utc_ago_str(days=days)
     with db._connection() as conn:
         conn.row_factory = _sq.Row
         users = [dict(r) for r in conn.execute(
@@ -33100,7 +33188,7 @@ def admin_cohort_audit():
                 """SELECT title AS t, child_name AS kid, start_time AS d,
                           source_sender AS s, activity_type AS at
                    FROM pending_events WHERE user_id = ? AND dismissed_at IS NULL
-                     AND hidden_at IS NULL AND created_at >= datetime('now', ?)
+                     AND hidden_at IS NULL AND created_at >= ?
                      AND substr(coalesce(start_time, ''), 1, 10) >= ?
                      AND (memory_type IS NULL OR memory_type != 'schedule_change')""",
                 (uid, cutoff, today))
@@ -33110,7 +33198,7 @@ def admin_cohort_audit():
                           source_subject AS s, activity_type AS at
                    FROM action_items WHERE user_id = ? AND dismissed_at IS NULL
                      AND (done IS NULL OR done = 0)
-                     AND created_at >= datetime('now', ?)
+                     AND created_at >= ?
                      AND substr(coalesce(deadline, ''), 1, 10) >= ?""",
                 (uid, cutoff, today))
             items += [dict(r) for r in cur.fetchall()]
@@ -33188,7 +33276,7 @@ def admin_marketing_audit():
 
     decisions = ('auto_suppressed_promotions', 'auto_suppressed_promotions_subject')
     placeholders = ','.join('?' * len(decisions))
-    cutoff = f"-{days} days"
+    cutoff = _utc_ago_str(days=days)
 
     db = Database()
     with db._connection() as conn:
@@ -33197,7 +33285,7 @@ def admin_marketing_audit():
             f"""SELECT classifier_decision, COUNT(*) AS n
                 FROM classification_outcomes
                 WHERE classifier_decision IN ({placeholders})
-                  AND created_at >= datetime('now', ?)
+                  AND created_at >= ?
                 GROUP BY classifier_decision
                 ORDER BY n DESC""",
             (*decisions, cutoff),
@@ -33208,7 +33296,7 @@ def admin_marketing_audit():
             f"""SELECT sender_domain, classifier_decision, COUNT(*) AS n
                 FROM classification_outcomes
                 WHERE classifier_decision IN ({placeholders})
-                  AND created_at >= datetime('now', ?)
+                  AND created_at >= ?
                 GROUP BY sender_domain, classifier_decision
                 ORDER BY n DESC
                 LIMIT 100""",
@@ -33221,7 +33309,7 @@ def admin_marketing_audit():
                 FROM classification_outcomes co
                 LEFT JOIN users u ON u.id = co.user_id
                 WHERE co.classifier_decision IN ({placeholders})
-                  AND co.created_at >= datetime('now', ?)
+                  AND co.created_at >= ?
                 GROUP BY co.user_id, u.email
                 ORDER BY n DESC
                 LIMIT 100""",
@@ -35118,11 +35206,11 @@ def admin_hide_item():
             cur = conn.cursor()
             cur.execute(
                 f"""UPDATE {table}
-                    SET hidden_at = datetime('now'), hidden_reason = ?,
+                    SET hidden_at = ?, hidden_reason = ?,
                         user_unhidden_at = NULL
                     WHERE {idcol} = ? AND user_id = ?
                       AND dismissed_at IS NULL""",
-                (reason, item_id, uid))
+                (_utc_now_str(), reason, item_id, uid))
             conn.commit()
             ok = cur.rowcount > 0
             forced = bool(ok)
@@ -38085,9 +38173,9 @@ def admin_list_pending_events(email):
                       hidden_at, dismissed_at
                FROM pending_events
                WHERE user_id = ?
-               AND start_time >= date('now', '-2 days')
+               AND start_time >= ?
                ORDER BY start_time ASC""",
-            (user['id'],)
+            (user['id'], _utc_date_ago_str(days=2))
         )
         rows = [dict(r) for r in cur.fetchall()]
     return {'count': len(rows), 'events': rows}
@@ -38303,8 +38391,8 @@ def admin_cleanse_marketing(email):
                        FROM pending_events
                        WHERE user_id = ? AND dismissed_at IS NULL
                          AND hidden_at IS NULL AND user_unhidden_at IS NULL
-                         AND created_at >= datetime('now', ?)""",
-                    (uid, f'-{days} days'))
+                         AND created_at >= ?""",
+                    (uid, _utc_ago_str(days=days)))
                 for r in cur.fetchall():
                     if _drop(r[3], r[2]):
                         hits.append({'user': uemail, 'kind': 'event',
@@ -38320,8 +38408,8 @@ def admin_cleanse_marketing(email):
                         AND pe.user_id = ai.user_id
                        WHERE ai.user_id = ? AND ai.dismissed_at IS NULL
                          AND ai.hidden_at IS NULL AND ai.user_unhidden_at IS NULL
-                         AND ai.created_at >= datetime('now', ?)""",
-                    (uid, f'-{days} days'))
+                         AND ai.created_at >= ?""",
+                    (uid, _utc_ago_str(days=days)))
                 for r in cur.fetchall():
                     sender = r[3]
                     if not sender:
@@ -38410,10 +38498,10 @@ def admin_cleanse_sender(email):
                    FROM pending_events
                    WHERE user_id = ? AND dismissed_at IS NULL
                      AND hidden_at IS NULL AND user_unhidden_at IS NULL
-                     AND created_at >= datetime('now', ?)
+                     AND created_at >= ?
                      AND lower(coalesce(source_sender, '')) LIKE ?
                      AND lower(coalesce(title, '')) LIKE ?""",
-                (uid, f'-{days} days', f'%{sender_sub}%', f'%{title_sub}%'))
+                (uid, _utc_ago_str(days=days), f'%{sender_sub}%', f'%{title_sub}%'))
             for r in cur.fetchall():
                 hits.append({'kind': 'event', 'id': r[0], 'title': r[1],
                              'sender': r[2]})
@@ -38424,8 +38512,8 @@ def admin_cleanse_sender(email):
                      ON pe.email_id = ai.source_email_id AND pe.user_id = ai.user_id
                    WHERE ai.user_id = ? AND ai.dismissed_at IS NULL
                      AND ai.hidden_at IS NULL AND ai.user_unhidden_at IS NULL
-                     AND ai.created_at >= datetime('now', ?)""",
-                (uid, f'-{days} days'))
+                     AND ai.created_at >= ?""",
+                (uid, _utc_ago_str(days=days)))
             for r in cur.fetchall():
                 snd = (r[2] or '')
                 if not snd:
@@ -38485,8 +38573,8 @@ def admin_camp_cohort():
         cur.execute(
             """SELECT u.email AS user_email, pe.user_id AS uid, pe.sender, pe.subject
                FROM processed_emails pe JOIN users u ON u.id = pe.user_id
-               WHERE pe.processed_at >= date('now', ?)""",
-            (f'-{days} days',))
+               WHERE pe.processed_at >= ?""",
+            (_utc_date_ago_str(days=days),))
         rows = [dict(r) for r in cur.fetchall()]
     by_user = {}
     for r in rows:
@@ -41474,9 +41562,10 @@ def admin_lup_status():
             cur.execute(
                 """SELECT duration_ms FROM lup_aggregator_runs
                    WHERE status = 'completed'
-                     AND completed_at >= datetime('now', '-7 days')
+                     AND completed_at >= ?
                      AND duration_ms IS NOT NULL
-                   ORDER BY duration_ms"""
+                   ORDER BY duration_ms""",
+                (_utc_ago_str(days=7),)
             )
             durations = [int(r[0]) for r in cur.fetchall()]
         except Exception:
@@ -41499,7 +41588,8 @@ def admin_lup_status():
             cur.execute(
                 """SELECT COUNT(*) FROM lup_aggregator_runs
                    WHERE status = 'in_progress'
-                     AND started_at < datetime('now', '-1 hour')"""
+                     AND started_at < ?""",
+                (_utc_ago_str(hours=1),)
             )
             out['stuck_in_progress'] = int(cur.fetchone()[0] or 0)
         except Exception as e:
@@ -47141,8 +47231,8 @@ def admin_camp_milestone_provenance():
                     "SELECT event_id, title, start_time, source_email_id "
                     "FROM pending_events "
                     "WHERE user_id = ? "
-                    "  AND created_at >= datetime('now', ?)",
-                    (user_id, f'-{days} days')).fetchall()
+                    "  AND created_at >= ?",
+                    (user_id, _utc_ago_str(days=days))).fetchall()
             rows = [dict(r) for r in rows]
         except Exception as e:
             skipped.append({'user': user_email, 'reason': f'db: {e}'})
