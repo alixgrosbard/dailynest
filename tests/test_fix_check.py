@@ -35,7 +35,7 @@ class DB:
 
 
 def _page(pid, title, summary="Parents saw it.", when="2026-09-30", status="Live",
-          kind="Fix shipped", edited="2026-09-30T12:00:00.000Z"):
+          kind="Fix shipped", edited="2026-09-29T12:00:00.000Z"):
     return {"id": pid, "title": title, "last_edited_time": edited,
             "properties": {"What": title, "AI Summary": summary, "Date": when,
                            "Status": status, "Type": kind}}
@@ -102,6 +102,10 @@ def test_checklist_keeps_only_live_fixes_in_the_window_and_marks_new_vs_older():
         _page("l", "Dated after the report day", when="2026-10-01"),
         _page("m", "Went live after those letters", when="2026-09-28",
               edited="2026-10-01T06:00:00.000Z"),
+        # Flipped to Live by the deploy partway through the report day: that
+        # morning's letters may predate it, so it waits for the next night.
+        _page("n", "Went live during the report day", when="2026-09-28",
+              edited="2026-09-30T20:44:00.000Z"),
     ]
     items = fc.build_checklist(pages, REPORT_DAY)
     assert [i["title"] for i in items] == ["Fixed A", "Fixed B", "Fixed C", "Fixed D"]

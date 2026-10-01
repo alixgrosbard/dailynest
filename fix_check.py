@@ -282,9 +282,10 @@ def build_checklist(pages, report_day: date) -> List[Dict[str, Any]]:
     returns them. A row only counts when its Type is "Fix shipped" and its
     Status says it is live or done (``Live``, ``Verified``, ``Shipped``).
     A fix merged after the report day cannot be in that day's letters, and
-    one whose row was last edited after that day ended may have gone live
-    after those letters were sent (deploys are batched), so neither is on
-    the list yet. They join the next night's check.
+    one whose row was edited during or after that day may have gone live
+    partway through it (deploys are batched and the board sweep flips the
+    row to Live at deploy time), so the morning's letters could predate it.
+    Neither is on the list yet; they join the next night's check.
     """
     first = report_day - timedelta(days=CHECKLIST_DAYS)
     new_from = report_day - timedelta(days=NEW_DAYS)
@@ -302,7 +303,7 @@ def build_checklist(pages, report_day: date) -> List[Dict[str, Any]]:
         if not (first <= when <= report_day):
             continue
         edited = trends._et_day(page.get("last_edited_time")) if isinstance(page, Mapping) else None
-        if edited is not None and edited > report_day:
+        if edited is not None and edited >= report_day:
             continue
         page_id = str(page.get("id") or "") if isinstance(page, Mapping) else ""
         title = trends._prop(page, "What") or " ".join(str(page.get("title") or "").split())
