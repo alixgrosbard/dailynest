@@ -240,6 +240,40 @@ class TestDroppedColumnsAreNotClean:
         assert 'MISSING IN' in combined.upper() or 'DROPPED' in combined.upper()
 
 
+class TestSqliteOnlyTablesAreNotClean:
+    def _run(self, sqlite_path):
+        return subprocess.run(
+            [sys.executable, os.path.join(os.path.dirname(__file__), '..', 'scripts',
+                                           'postgres_backfill.py'),
+             '--execute', '--sqlite-path', sqlite_path, '--database-url', PG_TEST_URL,
+             '--expect-db-name', _db_name_from_url(PG_TEST_URL),
+             '--no-snapshot', '--report-dir', '/tmp/dailynest_backfill_reports_test'],
+            capture_output=True, text=True,
+        )
+
+    def test_table_missing_in_postgres_flips_exit_code(self, pg_conn, sqlite_path):
+        # A table created only on SQLite (the business_report_* class that
+        # 0058 closed): none of its rows are copied, so the run is not clean.
+        conn = sqlite3.connect(sqlite_path)
+        conn.execute("CREATE TABLE runtime_only (id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO runtime_only VALUES ('r1')")
+        conn.commit()
+        conn.close()
+        result = self._run(sqlite_path)
+        combined = result.stdout + result.stderr
+        assert result.returncode == 1, combined
+        assert 'TABLES PRESENT IN SQLITE BUT MISSING IN POSTGRES' in combined.upper()
+        assert 'runtime_only' in combined
+
+    def test_skip_listed_table_is_still_clean(self, pg_conn, sqlite_path):
+        conn = sqlite3.connect(sqlite_path)
+        conn.execute("CREATE TABLE sms_debug_capture (id INTEGER PRIMARY KEY, payload TEXT)")
+        conn.commit()
+        conn.close()
+        result = self._run(sqlite_path)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
 class TestSnapshot:
     def test_snapshot_is_independent_readable_copy(self, sqlite_path):
         snap_path = pb.snapshot_sqlite(sqlite_path)

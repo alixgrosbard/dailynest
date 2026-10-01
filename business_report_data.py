@@ -18,6 +18,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
+import db_portable
+
 
 ET = ZoneInfo("America/New_York")
 UTC = timezone.utc
@@ -180,6 +182,15 @@ def _read_query(db, sql: str, params: Sequence[Any] = ()) -> List[Dict[str, Any]
             else dict(zip(names, row)) for row in rows]
 
 
+def _bound_text(value: datetime) -> str:
+    """A UTC, offset-free 'YYYY-MM-DD HH:MM:SS' bound. SQLite's datetime() and
+    Postgres's CAST both read it the same way; an offset suffix would be
+    honoured by one and silently dropped by the other."""
+    if value.tzinfo is not None:
+        value = value.astimezone(UTC).replace(tzinfo=None)
+    return value.strftime(db_portable.STAMP_FORMAT)
+
+
 def _read_table_bounded(db, table: str, column: str, start: datetime, end: datetime) -> List[Dict[str, Any]]:
     """Use a bounded SQL read, with a safe fallback for old test schemas."""
     try:
@@ -187,12 +198,15 @@ def _read_table_bounded(db, table: str, column: str, start: datetime, end: datet
             "digest_history": "id,user_id,sent_at,resend_message_id,subject",
             "email_events": "id,resend_event_id,resend_message_id,event_type,recipient_email,occurred_at,received_at",
         }.get(table, "*")
-        # SQLite's datetime() understands both the deployed legacy format and
-        # ISO fixture values, while keeping the query bounded on large tables.
+        # The timestamp normalizer (SQLite datetime() / Postgres CAST) reads
+        # both the deployed legacy format and ISO fixture values, while
+        # keeping the query bounded on large tables.
+        col, lo, hi = (db_portable.ts(column, db), db_portable.ts("?", db),
+                       db_portable.ts("?", db))
         rows = _read_table(
             db, table, columns=columns,
-            where=f"datetime({column}) >= datetime(?) AND datetime({column}) < datetime(?)",
-            params=(start.isoformat(), end.isoformat()),
+            where=f"{col} >= {lo} AND {col} < {hi}",
+            params=(_bound_text(start), _bound_text(end)),
         )
         return [row for row in rows
                 if (stamp := _as_datetime(row.get(column))) is not None and start <= stamp < end]
@@ -385,13 +399,15 @@ def _alert_health(db, now: Any = None) -> Dict[str, Any]:
                                   'founder_business_report')
                  AND send_status IN ('failed', 'unknown', 'suppressed',
                                      'needs_attention', 'queued', 'claimed', 'sent')
-                 AND datetime(created_at) >= datetime(?)
-                 AND datetime(created_at) < datetime(?)
+                 AND {created} >= {lo}
+                 AND {created} < {hi}
                ORDER BY CASE WHEN send_status IN
                                       ('failed', 'unknown', 'suppressed', 'needs_attention')
                                   THEN 0 ELSE 1 END,
-                        datetime(created_at) DESC
-               LIMIT ?""",
+                        {created} DESC
+               LIMIT ?""".format(created=db_portable.ts("created_at", db),
+                                 lo=db_portable.ts("?", db),
+                                 hi=db_portable.ts("?", db)),
             (lower_bound, upper_bound, MAX_ALERT_HEALTH_ROWS + 1),
         )
     except Exception:
@@ -572,8 +588,9 @@ def _activation(db, report_start: datetime, report_end: datetime,
              WHERE h.resend_message_id IS NOT NULL
                AND e.event_type IN ('email.delivered','email.opened','email.clicked','email.complained',
                                     'delivered','opened','clicked','complained')
-               AND datetime(h.sent_at) < datetime(?)
-        """, (report_end.isoformat(),))
+               AND {sent} < {hi}
+        """.format(sent=db_portable.ts("h.sent_at", db),
+                   hi=db_portable.ts("?", db)), (_bound_text(report_end),))
     except Exception:
         return {"status": "unavailable", "new_households": None,
                 "first_deliveries": None, "stuck": [], "recovered": []}

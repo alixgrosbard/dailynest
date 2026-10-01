@@ -30,6 +30,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 from zoneinfo import ZoneInfo
 
+import db_portable
+
 ET = ZoneInfo("America/New_York")
 WEEK_DAYS = 7
 
@@ -108,10 +110,7 @@ def _fact_check_by_day(db, first: date, last: date) -> Dict[date, Dict[str, Any]
     start = datetime.combine(first, datetime.min.time(), ET).astimezone(timezone.utc)
     end = datetime.combine(last + timedelta(days=1), datetime.min.time(), ET).astimezone(timezone.utc)
     with db._connection() as conn:
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='business_report_quality_reviews'").fetchone()
-        if not exists:
+        if not db_portable.table_exists(conn, "business_report_quality_reviews"):
             return {}
         # sent_at is stored as ISO with an offset; the window is widened by a
         # day on each side and the exact Eastern day is decided in Python.
@@ -290,10 +289,7 @@ def list_fact_mistakes(db, kind: str = "wrong_date", days: int = 7,
     now = now or datetime.now(timezone.utc)
     first = now.astimezone(ET).date() - timedelta(days=max(1, int(days)))
     with db._connection() as conn:
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='business_report_quality_reviews'").fetchone()
-        if not exists:
+        if not db_portable.table_exists(conn, "business_report_quality_reviews"):
             return []
         rows = conn.execute(
             "SELECT email, sent_at, rubric_version, findings_json "

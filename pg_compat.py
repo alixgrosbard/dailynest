@@ -167,8 +167,20 @@ class CompatCursor:
     """Wraps a psycopg2 cursor: SQLite-style placeholders in, `CompatRow`
     out. Dict-style cursors (RealDictCursor etc.) keep their own rows."""
 
-    def __init__(self, raw):
+    def __init__(self, raw, trace=None):
         self._raw = raw
+        # sqlite3 `conn.set_trace_callback(fn)` equivalent: fn(sql) is called
+        # with each statement (after placeholder translation) just before it
+        # runs. A one-item list so the connection can change it later.
+        self._trace = trace if trace is not None else [None]
+
+    def _emit(self, sql):
+        fn = self._trace[0]
+        if fn is not None:
+            try:
+                fn(sql)
+            except Exception:
+                pass
 
     def _wrap(self, row):
         if row is not None and type(row) is tuple:
@@ -179,6 +191,7 @@ class CompatCursor:
 
     def execute(self, sql, params=_NOARGS):
         sql, params = prepare(sql, params)
+        self._emit(sql)
         if params is None:
             self._raw.execute(sql)
         else:
@@ -189,6 +202,7 @@ class CompatCursor:
         seq = list(seq_of_params)
         if seq:
             sql, _ = prepare(sql, seq[0] if len(seq[0]) else _NOARGS)
+        self._emit(sql)
         self._raw.executemany(sql, seq)
         return self
 
@@ -222,9 +236,15 @@ class CompatConnection:
     def __init__(self, raw):
         object.__setattr__(self, '_raw', raw)
         object.__setattr__(self, 'row_factory', None)
+        object.__setattr__(self, '_trace', [None])
+
+    def set_trace_callback(self, callback):
+        """sqlite3's `set_trace_callback`: call `callback(sql)` for every
+        statement run through this connection (None turns it off)."""
+        self._trace[0] = callback
 
     def cursor(self, *args, **kwargs):
-        return CompatCursor(self._raw.cursor(*args, **kwargs))
+        return CompatCursor(self._raw.cursor(*args, **kwargs), self._trace)
 
     def execute(self, sql, params=_NOARGS):
         return self.cursor().execute(sql, params)

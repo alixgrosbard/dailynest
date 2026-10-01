@@ -14,6 +14,7 @@ import time
 import uuid
 from typing import Callable, Optional
 
+import db_portable
 from letter_ledger_journal import Journal
 from delivery_guard import forbid_delivery
 from letter_ledger_renderer import render_journal_letter
@@ -214,7 +215,7 @@ def _household_children(reader, household_id):
     for member in reader.household_members(household_id):
         try:
             member_children = reader.children(member["id"])
-        except (AttributeError, sqlite3.Error):
+        except (AttributeError,) + db_portable.db_errors():
             member_children = []
         for child in member_children:
             identity = (("id", str(child["id"])) if child.get("id") is not None

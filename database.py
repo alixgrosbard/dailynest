@@ -478,7 +478,17 @@ _GRADE_LABEL_BY_INT = {
 
 def grade_label_for(n) -> str:
     """Display label for a grade int (empty string when unknown)."""
-    return _GRADE_LABEL_BY_INT.get(n, '') if n is not None else ''
+    if n is None:
+        return ''
+    try:
+        from grade_utils import coerce_stored_grade
+        n = coerce_stored_grade(n)
+    except Exception:
+        pass
+    try:
+        return _GRADE_LABEL_BY_INT.get(n, '')
+    except TypeError:
+        return ''
 
 
 def _named_kid_hide_floor_enabled() -> bool:
@@ -5751,6 +5761,33 @@ class Database:
                     "DELETE FROM parent_decision_targets WHERE decision_id IN "
                     "(SELECT decision_id FROM parent_item_decisions WHERE user_id = ?)",
                     (user_id,))
+
+            # Rows that point at this user's rows through a reference with no
+            # user_id of their own. SQLite does not enforce them, but they
+            # would be left dangling, and database_pg.delete_user has to clear
+            # them (Postgres enforces the foreign keys), so both backends end
+            # in the same state.
+            if {'item_assignments', 'digest_parents'} <= existing:
+                cursor.execute(
+                    "DELETE FROM item_assignments WHERE user_id = ?", (user_id,))
+                cursor.execute(
+                    "UPDATE item_assignments SET parent_id = NULL WHERE parent_id IN "
+                    "(SELECT parent_id FROM digest_parents WHERE user_id = ?)",
+                    (user_id,))
+                cursor.execute(
+                    "UPDATE item_assignments SET assigned_by = NULL WHERE assigned_by IN "
+                    "(SELECT parent_id FROM digest_parents WHERE user_id = ?)",
+                    (user_id,))
+                cursor.execute(
+                    "UPDATE digest_parents SET user_account_id = NULL "
+                    "WHERE user_account_id = ? AND user_id <> ?",
+                    (user_id, user_id))
+            if {'obs_links', 'observations', 'radar_items'} <= existing:
+                cursor.execute(
+                    "DELETE FROM obs_links WHERE obs_id IN "
+                    "(SELECT obs_id FROM observations WHERE user_id = ?) "
+                    "OR item_id IN (SELECT item_id FROM radar_items WHERE user_id = ?)",
+                    (user_id, user_id))
 
             for table in user_id_tables:
                 if table not in existing:

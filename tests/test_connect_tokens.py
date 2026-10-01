@@ -82,6 +82,13 @@ class TestVerification:
         """A token whose lifetime we can't read is one we can't vouch for.
         Fails CLOSED, unlike the pair-invite path which treats an unparseable
         expiry as non-expiring."""
+        if type(temp_db).__name__ == 'PostgresDatabase':
+            # expires_at is a TIMESTAMP column there: the database itself
+            # refuses text it cannot read ("whenever"), which is a stronger
+            # form of the same guarantee, and nothing in the app writes the
+            # column except mint_connect_token with a computed datetime.
+            pytest.skip('a Postgres timestamp column cannot hold an '
+                        'unparseable expiry')
         uid = _mk_user(temp_db)
         raw = temp_db.mint_connect_token(uid)
         with temp_db._connection() as conn:

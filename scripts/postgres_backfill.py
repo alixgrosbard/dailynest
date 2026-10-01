@@ -1213,6 +1213,19 @@ def main():
                   "NOT orphan-FK skips -- see skip_log entries with 'unexpected': "
                   "true for the exact error per row. NOT treating this run as clean.")
             exit_code = 1
+        sqlite_only_tables = report.get('tables_in_sqlite_only') or []
+        if sqlite_only_tables:
+            # The table-level twin of the dropped-column check below: a
+            # table in SQLite with no Postgres counterpart (and not in
+            # SKIP_TABLES) was never copied at all, which used to be a
+            # line in the summary and a clean exit code. Found 2026-10-01:
+            # three Business Report tables created at runtime on SQLite had
+            # no Alembic migration (0058).
+            print(f"[postgres_backfill] ⚠️  TABLES PRESENT IN SQLITE BUT MISSING IN "
+                  f"POSTGRES: {sqlite_only_tables}. None of their rows were copied "
+                  "-- a schema-drift gap (no Alembic migration), or a table that "
+                  "should be in SKIP_TABLES. NOT treating this run as clean.")
+            exit_code = 1
         if dropped_col_tables:
             print(f"[postgres_backfill] ⚠️  COLUMNS PRESENT IN SQLITE BUT MISSING IN "
                   f"POSTGRES for {len(dropped_col_tables)} table(s): "

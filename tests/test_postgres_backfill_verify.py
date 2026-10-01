@@ -102,6 +102,38 @@ class TestCleanRunVerifiesClean:
         assert result['bad_sequences'] == {}
 
 
+class TestCatchesSchemaGaps:
+    def test_table_that_never_reached_postgres_is_not_clean(self, pg_conn, sqlite_path, tmp_path):
+        report_path = _run_backfill_for_real(sqlite_path, tmp_path)
+        conn = sqlite3.connect(sqlite_path)
+        conn.execute("CREATE TABLE runtime_only (id TEXT PRIMARY KEY)")
+        conn.commit()
+        conn.close()
+        result = verify.run_verify(sqlite_path, PG_TEST_URL, _db_name(), report_path)
+        assert result['clean'] is False
+        assert result['tables_missing_in_postgres'] == ['runtime_only']
+
+    def test_skip_listed_table_is_not_a_gap(self, pg_conn, sqlite_path, tmp_path):
+        report_path = _run_backfill_for_real(sqlite_path, tmp_path)
+        conn = sqlite3.connect(sqlite_path)
+        conn.execute("CREATE TABLE sms_debug_capture (id INTEGER PRIMARY KEY, payload TEXT)")
+        conn.commit()
+        conn.close()
+        result = verify.run_verify(sqlite_path, PG_TEST_URL, _db_name(), report_path)
+        assert result['clean'] is True, result
+        assert result['tables_missing_in_postgres'] == []
+
+    def test_column_missing_in_postgres_is_not_clean(self, pg_conn, sqlite_path, tmp_path):
+        report_path = _run_backfill_for_real(sqlite_path, tmp_path)
+        conn = sqlite3.connect(sqlite_path)
+        conn.execute("ALTER TABLE users ADD COLUMN phone TEXT")
+        conn.commit()
+        conn.close()
+        result = verify.run_verify(sqlite_path, PG_TEST_URL, _db_name(), report_path)
+        assert result['clean'] is False
+        assert result['columns_missing_in_postgres'] == {'users': ['phone']}
+
+
 class TestCatchesContentMismatch:
     def test_value_level_corruption_is_caught(self, pg_conn, sqlite_path, tmp_path):
         report_path = _run_backfill_for_real(sqlite_path, tmp_path)

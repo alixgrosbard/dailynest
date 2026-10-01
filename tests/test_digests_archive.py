@@ -40,7 +40,10 @@ def _seed_digest(temp_db, user_id, sent_at, subject, content='<p>d</p>',
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (user_id, sent_at, 3, 2, content, subject, opened_at, opens_count))
         conn.commit()
-        return cur.lastrowid
+        # cursor.lastrowid is a SQLite-ism (0 on Postgres): read the id back.
+        cur.execute("SELECT max(id) FROM digest_history WHERE user_id = ?",
+                    (user_id,))
+        return cur.fetchone()[0]
 
 
 # --------------------------------------------------------------- render + order

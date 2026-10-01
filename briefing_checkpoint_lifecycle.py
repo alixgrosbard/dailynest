@@ -1,6 +1,5 @@
 """Bind durable checkpoint leases to existing digest job attempts."""
 
-import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -16,7 +15,7 @@ def context_for_claim(db, claim, *, lease_seconds=LEASE_SECONDS):
     if not claim.acquired or not claim.build_id or not claim.lease_token:
         return None
     return CheckpointContext(
-        Checkpoints(str(db.db_path), enabled=True, lease_seconds=lease_seconds),
+        Checkpoints(db, enabled=True, lease_seconds=lease_seconds),
         claim.build_id, claim.lease_token)
 
 
@@ -48,21 +47,18 @@ def _slot_instant(user, trigger_source, now):
     return slot.astimezone(timezone.utc)
 
 
-def _heartbeat(db_path, job_id, build_id, lease_token, lease_seconds):
+def _heartbeat(db, job_id, build_id, lease_token, lease_seconds):
     interval = max(1.0, min(60.0, lease_seconds / 3.0))
     while True:
         threading.Event().wait(interval)
         try:
-            conn = sqlite3.connect(db_path, timeout=10)
-            try:
+            with db._connection() as conn:
                 row = conn.execute(
                     "SELECT status, checkpoint_build_id, checkpoint_lease_token "
                     "FROM digest_jobs WHERE id = ?", (job_id,)).fetchone()
-            finally:
-                conn.close()
-            if not row or row != ("running", build_id, lease_token):
+            if not row or tuple(row) != ("running", build_id, lease_token):
                 return
-            if not Checkpoints(db_path, enabled=True,
+            if not Checkpoints(db, enabled=True,
                                lease_seconds=lease_seconds).renew(build_id, lease_token):
                 return
         except Exception as exc:
@@ -75,7 +71,7 @@ def begin_digest_checkpoint(db, user, job_id, trigger_source, *, now=None,
                             generation=1, enabled=None, start_heartbeat=True,
                             lease_seconds=LEASE_SECONDS) -> ClaimResult:
     """Claim the family/slot build and bind the winning lease to this job."""
-    store = Checkpoints(str(db.db_path), enabled=enabled,
+    store = Checkpoints(db, enabled=enabled,
                         lease_seconds=lease_seconds)
     if not store.enabled:
         return ClaimResult(False, None, None, "disabled")
@@ -97,7 +93,7 @@ def begin_digest_checkpoint(db, user, job_id, trigger_source, *, now=None,
         if start_heartbeat:
             threading.Thread(
                 target=_heartbeat,
-                args=(str(db.db_path), str(job_id), result.build_id,
+                args=(db, str(job_id), result.build_id,
                       result.lease_token, lease_seconds),
                 daemon=True,
             ).start()

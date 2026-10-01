@@ -68,6 +68,139 @@ os.environ.setdefault('ACCOUNT_DIAG_DISABLED', '1')
 # sets it.
 os.environ.setdefault('SCHOOL_CALENDAR_LOOKUP', '0')
 
+# ============ Opt-in: run the whole suite against Postgres ============
+# Postgres cutover item 4 (docs/postgres/CUTOVER_PLAN.md). Set PG_SUITE_URL to
+# an ADMIN DSN on a local Postgres (e.g. postgresql://postgres@localhost:55432/
+# postgres) and every `Database()` in the suite becomes the Postgres backend,
+# pointed at a per-xdist-worker database cloned from a template that
+# `alembic upgrade head` built. Unset = none of this runs and the SQLite suite
+# is untouched. Driver: scripts/pg_suite_report.py. SUNSET: delete with the
+# SQLite backend (or once the suite is green on Postgres and runs in CI).
+PG_SUITE_URL = os.environ.get('PG_SUITE_URL', '').strip()
+_PG_SUITE_STATE = {}
+_PG_TEMPLATE_DB = 'dn_suite_template'
+_PG_SEED_TABLE = '_pg_suite_seed'
+
+
+def _pg_suite_dsn(admin_url, dbname):
+    from urllib.parse import urlsplit, urlunsplit
+    parts = urlsplit(admin_url)
+    return urlunsplit((parts.scheme, parts.netloc, '/' + dbname, parts.query, ''))
+
+
+def _pg_suite_alembic_head():
+    root = os.path.join(os.path.dirname(__file__), '..')
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    cfg = Config(os.path.join(root, 'alembic.ini'))
+    cfg.set_main_option('script_location', os.path.join(root, 'migrations'))
+    return ScriptDirectory.from_config(cfg).get_current_head()
+
+
+def _pg_suite_build_template(admin_url):
+    """(Re)build dn_suite_template at alembic head if missing or stale, then
+    snapshot any rows the migrations seeded into _pg_suite_seed. Caller holds
+    the file lock."""
+    import subprocess
+    import psycopg2
+    head = _pg_suite_alembic_head()
+    admin = psycopg2.connect(_pg_suite_dsn(admin_url, 'postgres'))
+    admin.autocommit = True
+    try:
+        cur = admin.cursor()
+        cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (_PG_TEMPLATE_DB,))
+        exists = cur.fetchone() is not None
+        current = None
+        if exists:
+            try:
+                c = psycopg2.connect(_pg_suite_dsn(admin_url, _PG_TEMPLATE_DB))
+                try:
+                    k = c.cursor()
+                    k.execute("SELECT version_num FROM alembic_version")
+                    row = k.fetchone()
+                    current = row[0] if row else None
+                    k.execute("SELECT to_regclass(%s)", (_PG_SEED_TABLE,))
+                    if k.fetchone()[0] is None:
+                        current = None
+                finally:
+                    c.close()
+            except Exception:
+                current = None
+        if current == head:
+            return
+        if exists:
+            cur.execute("DROP DATABASE %s WITH (FORCE)" % _PG_TEMPLATE_DB)
+        # UTF8 explicitly: this cluster's default is SQL_ASCII, which makes
+        # psycopg2 reject every non-ASCII string (curly quotes, middle dots),
+        # an artifact production's UTF8 database does not have.
+        cur.execute("CREATE DATABASE %s ENCODING 'UTF8' LC_COLLATE 'C' "
+                    "LC_CTYPE 'C' TEMPLATE template0" % _PG_TEMPLATE_DB)
+    finally:
+        admin.close()
+    url = _pg_suite_dsn(admin_url, _PG_TEMPLATE_DB)
+    root = os.path.join(os.path.dirname(__file__), '..')
+    env = dict(os.environ, DATABASE_URL=url)
+    res = subprocess.run([sys.executable, '-m', 'alembic', '-c', 'alembic.ini',
+                          'upgrade', 'head'], cwd=root, env=env,
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError('alembic upgrade head failed for the PG suite '
+                           'template:\n' + res.stdout[-2000:] + res.stderr[-4000:])
+    c = psycopg2.connect(url)
+    try:
+        k = c.cursor()
+        k.execute("CREATE TABLE %s (tbl text PRIMARY KEY, rows jsonb NOT NULL)" % _PG_SEED_TABLE)
+        k.execute("SELECT table_name FROM information_schema.tables "
+                  "WHERE table_schema='public' AND table_type='BASE TABLE' "
+                  "AND table_name NOT IN ('alembic_version', %s)", (_PG_SEED_TABLE,))
+        for (t,) in k.fetchall():
+            k.execute('SELECT count(*) FROM "%s"' % t)
+            if k.fetchone()[0]:
+                k.execute('INSERT INTO %s SELECT %%s, jsonb_agg(to_jsonb(x)) FROM "%s" x'
+                          % (_PG_SEED_TABLE, t), (t,))
+        c.commit()
+    finally:
+        c.close()
+
+
+def _pg_suite_setup():
+    import fcntl
+    import tempfile
+    import psycopg2
+    worker = os.environ.get('PYTEST_XDIST_WORKER', 'master')
+    dbname = 'dn_suite_%s' % worker
+    lock_path = os.path.join(tempfile.gettempdir(), 'dn_suite_template.lock')
+    with open(lock_path, 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            _pg_suite_build_template(PG_SUITE_URL)
+            admin = psycopg2.connect(_pg_suite_dsn(PG_SUITE_URL, 'postgres'))
+            admin.autocommit = True
+            try:
+                cur = admin.cursor()
+                cur.execute("DROP DATABASE IF EXISTS %s WITH (FORCE)" % dbname)
+                cur.execute("CREATE DATABASE %s TEMPLATE %s" % (dbname, _PG_TEMPLATE_DB))
+                # The dual-backend and migration-tooling tests drop and
+                # rebuild tables in whatever PG_TEST_URL names. Give them a
+                # scratch database of their own, or they would wipe the
+                # suite database out from under every later test.
+                cur.execute("DROP DATABASE IF EXISTS %s_scratch WITH (FORCE)" % dbname)
+                cur.execute("CREATE DATABASE %s_scratch TEMPLATE %s"
+                            % (dbname, _PG_TEMPLATE_DB))
+            finally:
+                admin.close()
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    url = _pg_suite_dsn(PG_SUITE_URL, dbname)
+    _PG_SUITE_STATE.update(dbname=dbname, url=url)
+    os.environ['DATABASE_BACKEND'] = 'postgres'
+    os.environ['DATABASE_URL'] = url
+    os.environ['PG_TEST_URL'] = _pg_suite_dsn(PG_SUITE_URL, dbname + '_scratch')
+
+
+if PG_SUITE_URL:
+    _pg_suite_setup()
+
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.
 
@@ -367,3 +500,260 @@ def sample_parsed_data():
             },
         ],
     }
+
+
+# ============ Postgres suite: clean slate per test (opt-in) ============
+
+if PG_SUITE_URL:
+    import psycopg2 as _pg2
+
+    @pytest.fixture(scope='session', autouse=True)
+    def _pg_suite_session():
+        yield
+        try:
+            import database_pg
+            for pool in list(database_pg._POOLS.values()):
+                try:
+                    pool.closeall()
+                except Exception:
+                    pass
+            database_pg._POOLS.clear()
+        except Exception:
+            pass
+        if os.environ.get('PG_SUITE_KEEP') == '1':
+            return
+        try:
+            admin = _pg2.connect(_pg_suite_dsn(PG_SUITE_URL, 'postgres'))
+            admin.autocommit = True
+            for name in (_PG_SUITE_STATE['dbname'],
+                         _PG_SUITE_STATE['dbname'] + '_scratch'):
+                admin.cursor().execute("DROP DATABASE IF EXISTS %s WITH (FORCE)"
+                                       % name)
+            admin.close()
+        except Exception:
+            pass
+
+    def _pg_suite_connect():
+        conn = _PG_SUITE_STATE.get('conn')
+        if conn is None or conn.closed:
+            conn = _pg2.connect(_PG_SUITE_STATE['url'])
+            conn.autocommit = True
+            cur = conn.cursor()
+            cur.execute("SELECT table_name FROM information_schema.tables "
+                        "WHERE table_schema='public' AND table_type='BASE TABLE' "
+                        "AND table_name NOT IN ('alembic_version', %s)",
+                        (_PG_SEED_TABLE,))
+            tables = sorted(r[0] for r in cur.fetchall())
+            cur.execute('SELECT tbl FROM %s' % _PG_SEED_TABLE)
+            seeded = sorted(r[0] for r in cur.fetchall())
+            # table -> sequences it owns (identity / serial), so a table that
+            # was filled and emptied inside a test still gets its ids reset.
+            cur.execute("SELECT t.relname, s.relname FROM pg_depend d "
+                        "JOIN pg_class t ON t.oid = d.refobjid "
+                        "JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S' "
+                        "WHERE d.deptype IN ('a', 'i')")
+            seq_owner = {}
+            for t, sq in cur.fetchall():
+                seq_owner[sq] = t
+            _PG_SUITE_STATE.update(
+                conn=conn, tables=tables, seeded=seeded, seq_owner=seq_owner,
+                exists_sql=' UNION ALL '.join(
+                    'SELECT \'%s\' WHERE EXISTS (SELECT 1 FROM "%s")' % (t, t)
+                    for t in tables if t not in seeded))
+        return conn
+
+    def _pg_suite_dirty(cur):
+        """Tables with rows, or whose id sequence has been used. One cheap
+        round trip instead of a 0.4s TRUNCATE of all ~100 tables per test."""
+        dirty = set()
+        cur.execute(_PG_SUITE_STATE['exists_sql'])
+        dirty.update(r[0] for r in cur.fetchall())
+        cur.execute("SELECT sequencename FROM pg_sequences "
+                    "WHERE schemaname = 'public' AND last_value IS NOT NULL")
+        owner = _PG_SUITE_STATE['seq_owner']
+        for (sq,) in cur.fetchall():
+            if sq in owner:
+                dirty.add(owner[sq])
+        # seeded tables are handled by delete + re-insert, not truncate
+        return sorted(dirty - set(_PG_SUITE_STATE['seeded']))
+
+    def _pg_suite_reset():
+        conn = _pg_suite_connect()
+        cur = conn.cursor()
+        dirty = _pg_suite_dirty(cur)
+        if dirty:
+            sql = ('TRUNCATE ' + ', '.join('"%s"' % t for t in dirty)
+                   + ' RESTART IDENTITY CASCADE')
+            try:
+                cur.execute("SET lock_timeout = '15s'")
+                cur.execute(sql)
+            except Exception:
+                # A leaked thread / pooled connection still holds a lock: kill
+                # every other session on this worker DB and start the pool over.
+                cur.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                            "WHERE datname = current_database() AND pid <> pg_backend_pid()")
+                try:
+                    import database_pg
+                    database_pg._POOLS.clear()
+                except Exception:
+                    pass
+                cur.execute(sql)
+        for t in _PG_SUITE_STATE['seeded']:
+            cur.execute('DELETE FROM "%s"' % t)
+            cur.execute('INSERT INTO "%s" SELECT * FROM jsonb_populate_recordset('
+                        'NULL::"%s", (SELECT rows FROM %s WHERE tbl = %%s))'
+                        % (t, t, _PG_SEED_TABLE), (t,))
+
+    def _pg_suite_install_db_path_isolation():
+        """A SQLite test that opens `Database(db_path=a)` and then
+        `Database(db_path=b)` gets two EMPTY databases. Under Postgres every
+        Database() lands on the worker database, so the second one saw the
+        first one's users (`users_email_key` / `users_google_id_key`
+        violations). Keep that observable behaviour: the first distinct path
+        in a test is the worker database, every further distinct path is a
+        fresh clone of the template, dropped when the test ends. Re-opening
+        a path already seen returns the same database, like a file would."""
+        import database
+        if getattr(database.Database, '_pg_suite_isolated', False):
+            return
+        orig_new = database.Database.__new__
+
+        def _new(cls, *args, **kwargs):
+            if cls is database.Database:
+                path = kwargs.get('db_path', args[0] if args else None)
+                if path is not None:
+                    seen = _PG_SUITE_STATE.setdefault('paths', {})
+                    key = os.fspath(path)
+                    if key not in seen:
+                        if not seen:
+                            seen[key] = _PG_SUITE_STATE['url']
+                        else:
+                            name = '%s_alt%d' % (_PG_SUITE_STATE['dbname'],
+                                                 len(seen))
+                            admin = _pg2.connect(
+                                _pg_suite_dsn(PG_SUITE_URL, 'postgres'))
+                            admin.autocommit = True
+                            try:
+                                cur = admin.cursor()
+                                cur.execute('DROP DATABASE IF EXISTS %s '
+                                            'WITH (FORCE)' % name)
+                                cur.execute('CREATE DATABASE %s TEMPLATE %s'
+                                            % (name, _PG_TEMPLATE_DB))
+                            finally:
+                                admin.close()
+                            seen[key] = _pg_suite_dsn(PG_SUITE_URL, name)
+                            _PG_SUITE_STATE.setdefault('clones', []).append(name)
+                    if seen[key] != _PG_SUITE_STATE['url']:
+                        from database_pg import PostgresDatabase
+                        return PostgresDatabase(dsn=seen[key])
+            return orig_new(cls, *args, **kwargs)
+
+        database.Database.__new__ = staticmethod(_new)
+        database.Database._pg_suite_isolated = True
+
+    # SQLite does not enforce foreign keys, so a fixture can write a child row
+    # for a user id it never created ('u1', 'uid-mkt-footer', ...). Postgres
+    # does. For the entry points those fixtures use, create a bare users row
+    # first (only when it is missing), which is what SQLite effectively let
+    # them get away with. Test-only: the app's own writes are untouched.
+    _FK_STUB_USER_METHODS = ('add_pending_event', 'add_action_item',
+                             'upsert_user_tokens', 'log_digest')
+
+    def _pg_suite_install_user_stubs():
+        import functools
+        import inspect
+        from database_pg import PostgresDatabase
+        if getattr(PostgresDatabase, '_pg_suite_user_stubs', False):
+            return
+
+        def wrap(name):
+            orig = getattr(PostgresDatabase, name)
+            sig = inspect.signature(orig)
+
+            @functools.wraps(orig)
+            def method(self, *args, **kwargs):
+                try:
+                    uid = sig.bind(self, *args, **kwargs).arguments.get('user_id')
+                except TypeError:
+                    uid = None
+                if uid:
+                    with self._connection() as conn:
+                        conn.cursor().execute(
+                            'INSERT INTO users (id, email, google_id) '
+                            'VALUES (%s, %s, %s) ON CONFLICT DO NOTHING',
+                            (uid, '%s@pg-suite-stub.test' % uid, 'pg-stub-' + uid))
+                return orig(self, *args, **kwargs)
+            setattr(PostgresDatabase, name, method)
+
+        for name in _FK_STUB_USER_METHODS:
+            wrap(name)
+        PostgresDatabase._pg_suite_user_stubs = True
+
+    def _pg_suite_drop_clones():
+        names = _PG_SUITE_STATE.pop('clones', [])
+        _PG_SUITE_STATE.pop('paths', None)
+        if not names:
+            return
+        try:
+            import database_pg
+            for dsn in [d for d in list(database_pg._POOLS)
+                        if any(d.rstrip('/').endswith('/' + n) for n in names)]:
+                try:
+                    database_pg._POOLS.pop(dsn).closeall()
+                except Exception:
+                    pass
+            admin = _pg2.connect(_pg_suite_dsn(PG_SUITE_URL, 'postgres'))
+            admin.autocommit = True
+            for n in names:
+                admin.cursor().execute('DROP DATABASE IF EXISTS %s WITH (FORCE)' % n)
+            admin.close()
+        except Exception:
+            pass
+
+    # SQLite boot migrations that were deliberately never ported to
+    # PostgresDatabase (docs/postgres/TRANSLATION_INVENTORY_2026-09-09.md):
+    # Alembic owns the schema and create_user already files a new user into
+    # its household. A test that calls one of these directly (in its body, its
+    # class, or a fixture it uses) is testing the SQLite boot path.
+    _SQLITE_BOOT_CALLS = ('.backfill_households(',
+                          '.backfill_household_schedules(',
+                          '._init_db(')
+
+    def _pg_suite_calls_sqlite_boot(item):
+        import inspect
+        funcs = [getattr(item, 'function', None), getattr(item, 'cls', None)]
+        info = getattr(item, '_fixtureinfo', None)
+        for defs in (getattr(info, 'name2fixturedefs', None) or {}).values():
+            funcs.extend(getattr(d, 'func', None) for d in defs)
+        for fn in funcs:
+            if fn is None:
+                continue
+            try:
+                src = inspect.getsource(fn)
+            except (OSError, TypeError):
+                continue
+            if any(call in src for call in _SQLITE_BOOT_CALLS):
+                return True
+        return False
+
+    def pytest_collection_modifyitems(config, items):
+        skip = pytest.mark.skip(
+            reason='SQLite boot migration (backfill_households / '
+                   'backfill_household_schedules / _init_db) is intentionally '
+                   'not ported to Postgres; Alembic owns the schema')
+        for item in items:
+            if _pg_suite_calls_sqlite_boot(item):
+                item.add_marker(skip)
+
+    @pytest.fixture(autouse=True)
+    def _pg_suite_clean_slate():
+        # Tests may monkeypatch/delete these; make sure the next Database()
+        # still lands on this worker's Postgres.
+        os.environ['DATABASE_BACKEND'] = 'postgres'
+        os.environ['DATABASE_URL'] = _PG_SUITE_STATE['url']
+        _pg_suite_install_db_path_isolation()
+        _pg_suite_install_user_stubs()
+        _PG_SUITE_STATE.pop('paths', None)
+        _pg_suite_reset()
+        yield
+        _pg_suite_drop_clones()

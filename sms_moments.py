@@ -118,14 +118,37 @@ def is_schedule_shift(title: str) -> bool:
     return bool(_SCHEDULE_SHIFT_PATTERNS.search(title or ''))
 
 
+def _ts_str(value) -> str:
+    """A stored timestamp as 'YYYY-MM-DD HH:MM:SS' text ('' when empty).
+
+    SQLite hands back the text it stored; Postgres hands back a datetime for
+    a TIMESTAMP column, and `datetime < str` raises. Normalising both sides to
+    SQLite's CURRENT_TIMESTAMP format keeps the string compare below exact on
+    either engine. Timezone-aware values are taken as UTC wall clock (the
+    columns are UTC)."""
+    if value is None:
+        return ''
+    if hasattr(value, 'strftime'):
+        try:
+            if getattr(value, 'tzinfo', None) is not None:
+                from datetime import timezone as _tz
+                value = value.astimezone(_tz.utc).replace(tzinfo=None)
+            return value.strftime('%Y-%m-%d %H:%M:%S')
+        except (ValueError, OverflowError):
+            return ''
+    text = str(value).strip().replace('T', ' ')
+    return text
+
+
 def _surfaced(item: dict, last_digest_sent_at: str) -> bool:
     """Already-surfaced rule: the item must have existed before the user's
     latest sent digest (so she has already seen it on a page where an
     extraction error is cheap). String compare works — both timestamps are
     SQLite CURRENT_TIMESTAMP format. No sent digest = nothing is surfaced."""
+    last_digest_sent_at = _ts_str(last_digest_sent_at)
     if not last_digest_sent_at:
         return False
-    created = item.get('created_at') or ''
+    created = _ts_str(item.get('created_at'))
     return bool(created) and created < last_digest_sent_at
 
 
@@ -531,6 +554,7 @@ def evaluate_user(db, user: dict, now: datetime = None) -> dict:
         db.get_sms_moment(user['id'], local_today, PURPOSE))
 
     last_sent = db.get_last_digest_sent_at(user['id'])
+    last_sent = _ts_str(last_sent) or None
     out['last_digest_sent_at'] = last_sent
     events = db.get_moment_candidate_events(user['id'], tomorrow)
     actions = db.get_moment_candidate_actions(user['id'], tomorrow)

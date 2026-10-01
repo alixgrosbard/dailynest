@@ -8,6 +8,7 @@ import html as _html
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional
 
+import db_portable
 from database import Database
 from drip_emails import get_drip_email, DRIP_SCHEDULE
 from token_manager import TokenManager
@@ -135,15 +136,18 @@ def expire_backlog(db: Database = None) -> dict:
     db = db or Database()
     with db._connection() as conn:
         cursor = conn.cursor()
+        now_utc = db_portable.utc_stamp()
         cursor.execute(
             """SELECT drip_number, count(*) FROM user_drips
-               WHERE status = 'pending' AND scheduled_at <= datetime('now')
-               GROUP BY drip_number ORDER BY drip_number"""
+               WHERE status = 'pending' AND scheduled_at <= ?
+               GROUP BY drip_number ORDER BY drip_number""",
+            (now_utc,)
         )
         by_drip = {int(r[0]): int(r[1]) for r in cursor.fetchall()}
         cursor.execute(
             """UPDATE user_drips SET status = 'skipped'
-               WHERE status = 'pending' AND scheduled_at <= datetime('now')"""
+               WHERE status = 'pending' AND scheduled_at <= ?""",
+            (now_utc,)
         )
         expired = cursor.rowcount
         conn.commit()

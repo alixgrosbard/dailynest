@@ -35,6 +35,7 @@ import re
 from datetime import datetime, timedelta
 
 import date_provenance
+import db_portable
 import sms_moments
 import sms_service
 import llm_client
@@ -149,6 +150,12 @@ def freetext_correction_enabled() -> bool:
 # Small helpers
 # ---------------------------------------------------------------------------
 
+def _tie(db, pk: str) -> str:
+    """Insert-order tie-break column for a created_at tie: SQLite's rowid,
+    or the table's own key on Postgres (db_portable.insertion_order_column)."""
+    return db_portable.insertion_order_column(db, pk)
+
+
 def _texts_today(db, user_id: str) -> int:
     """Count SMS ingests this user accepted in the last 24h (processed_emails
     rows carrying SMS_PREFIX). Mirrors forward_in._forwards_today but scoped to
@@ -159,8 +166,8 @@ def _texts_today(db, user_id: str) -> int:
             cur.execute(
                 "SELECT COUNT(*) FROM processed_emails "
                 "WHERE user_id = ? AND email_id LIKE ? "
-                "AND processed_at >= datetime('now', '-1 day')",
-                (user_id, SMS_PREFIX + '%'))
+                "AND processed_at >= ?",
+                (user_id, SMS_PREFIX + '%', db_portable.utc_stamp(days=1)))
             row = cur.fetchone()
             return int(row[0]) if row else 0
     except Exception:
@@ -1158,23 +1165,24 @@ def _other_kidless_sms_source(db, owner_uid, exclude_source):
         with db._connection() as conn:
             q = ("SELECT source_email_id, title FROM ("
                  "  SELECT source_email_id, task AS title, created_at,"
-                 "         rowid AS rid, child_name"
+                 f"         {_tie(db, 'item_id')} AS rid, child_name"
                  "    FROM action_items"
                  "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
                  "     AND hidden_at IS NULL AND dismissed_at IS NULL"
-                 "     AND created_at >= datetime('now', '-2 days')"
+                 "     AND created_at >= ?"
                  "  UNION ALL"
                  "  SELECT source_email_id, title, created_at,"
-                 "         rowid AS rid, child_name"
+                 f"         {_tie(db, 'event_id')} AS rid, child_name"
                  "    FROM pending_events"
                  "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
                  "     AND hidden_at IS NULL AND dismissed_at IS NULL"
-                 "     AND created_at >= datetime('now', '-2 days')"
-                 ") WHERE (child_name IS NULL OR child_name = ''"
+                 "     AND created_at >= ?"
+                 ") AS sms_rows WHERE (child_name IS NULL OR child_name = ''"
                  "         OR lower(child_name) IN ('family','unknown','both'))"
                  "  AND (? IS NULL OR source_email_id != ?)"
                  " ORDER BY created_at DESC, rid DESC LIMIT 1")
-            row = conn.execute(q, (owner_uid, owner_uid,
+            since = db_portable.utc_stamp(days=2)
+            row = conn.execute(q, (owner_uid, since, owner_uid, since,
                                    exclude_source, exclude_source)).fetchone()
         return (row[0], row[1]) if row else (None, None)
     except Exception:
@@ -1194,14 +1202,14 @@ def _latest_sms_source(db, owner_uid):
             # getting "latest" right.
             row = conn.execute(
                 "SELECT source_email_id FROM ("
-                "  SELECT source_email_id, created_at, rowid AS rid"
+                f"  SELECT source_email_id, created_at, {_tie(db, 'item_id')} AS rid"
                 "    FROM action_items"
                 "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
                 "  UNION ALL"
-                "  SELECT source_email_id, created_at, rowid AS rid"
+                f"  SELECT source_email_id, created_at, {_tie(db, 'event_id')} AS rid"
                 "    FROM pending_events"
                 "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
-                ") ORDER BY created_at DESC, rid DESC LIMIT 1",
+                ") AS sms_rows ORDER BY created_at DESC, rid DESC LIMIT 1",
                 (owner_uid, owner_uid)).fetchone()
         return row[0] if row else None
     except Exception:
@@ -1218,14 +1226,14 @@ def _latest_sms_source_with_age(db, owner_uid):
         with db._connection() as conn:
             row = conn.execute(
                 "SELECT source_email_id, created_at FROM ("
-                "  SELECT source_email_id, created_at, rowid AS rid"
+                f"  SELECT source_email_id, created_at, {_tie(db, 'item_id')} AS rid"
                 "    FROM action_items"
                 "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
                 "  UNION ALL"
-                "  SELECT source_email_id, created_at, rowid AS rid"
+                f"  SELECT source_email_id, created_at, {_tie(db, 'event_id')} AS rid"
                 "    FROM pending_events"
                 "   WHERE user_id = ? AND source_email_id LIKE 'sms-%'"
-                ") ORDER BY created_at DESC, rid DESC LIMIT 1",
+                ") AS sms_rows ORDER BY created_at DESC, rid DESC LIMIT 1",
                 (owner_uid, owner_uid)).fetchone()
         if not row:
             return None, None
@@ -2923,7 +2931,7 @@ def _debug_capture(db, user, email_for_parser, parsed):
         with db._connection() as conn:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS sms_debug_capture ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                f"id {db_portable.autoincrement_pk(conn)}, "
                 "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
                 "payload TEXT)")
             conn.execute(

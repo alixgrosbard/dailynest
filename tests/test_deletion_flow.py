@@ -387,7 +387,8 @@ def test_retention_stale_sub_falls_through_to_trial_extension(temp_db, monkeypat
     assert alerts == {}
     # The year was granted as a trial extension.
     user = temp_db.get_user(uid)
-    new_end = datetime.fromisoformat(user['trial_ends_at'])
+    raw_end = user['trial_ends_at']  # str on SQLite, datetime on Postgres
+    new_end = raw_end if isinstance(raw_end, datetime) else datetime.fromisoformat(raw_end)
     assert new_end >= before + timedelta(days=364)
     detail = json.loads(_accept_rows(temp_db, uid)[0][0])
     assert detail['coupon_applied'] is True
@@ -409,7 +410,8 @@ def test_retention_trial_user_extends_trial_365d(temp_db, monkeypatch):
     deletion_flow.apply_retention_coupon(uid, db=temp_db)
 
     user = temp_db.get_user(uid)
-    new_end = datetime.fromisoformat(user['trial_ends_at'])
+    raw_end = user['trial_ends_at']  # str on SQLite, datetime on Postgres
+    new_end = raw_end if isinstance(raw_end, datetime) else datetime.fromisoformat(raw_end)
     assert abs((new_end - (base + timedelta(days=365))).total_seconds()) < 2
     detail = json.loads(_accept_rows(temp_db, uid)[0][0])
     assert detail['coupon_applied'] is True

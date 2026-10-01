@@ -1276,6 +1276,92 @@ def test_complete_digest_job_records_error(db):
     assert job['error'] == "boom"
 
 
+def _claimed_job(db_):
+    """A running digest job holding a live briefing-build lease, built the
+    way briefing_checkpoint_lifecycle does it."""
+    from briefing_checkpoints import Checkpoints
+    user_id = _make_user(db_)
+    job_id = db_.create_digest_job(user_id, trigger_source="scheduled")
+    store = Checkpoints(db_, enabled=True)
+    claim = store.claim(user_id, "2026-10-01T11:00:00Z", "daily", 1, "worker-1")
+    assert claim.acquired
+    db_.attach_digest_job_checkpoint(job_id, claim.build_id, claim.lease_token)
+    return user_id, job_id, claim
+
+
+def _build_row(db_, build_id):
+    return _fetch_one_dict(db_, 'briefing_builds', 'build_id', build_id)
+
+
+def test_complete_digest_job_finishes_the_checkpoint_lease(db):
+    """database.py releases the briefing-build lease when its job ends; the
+    Postgres twin used to skip that and leave the build 'active' forever."""
+    user_id, job_id, claim = _claimed_job(db)
+    try:
+        assert _build_row(db, claim.build_id)['status'] == 'active'
+        db.complete_digest_job(job_id, status='success')
+        build = _build_row(db, claim.build_id)
+        assert build['status'] == 'completed'
+        assert build['lease_token'] is None
+        assert build['finished_at']
+        assert db.get_digest_job(job_id)['status'] == 'success'
+    finally:
+        _fetch_delete_build(db, claim.build_id)
+
+
+def test_complete_digest_job_failed_marks_the_build_failed(db):
+    user_id, job_id, claim = _claimed_job(db)
+    try:
+        db.complete_digest_job(job_id, status='failed', error='boom')
+        assert _build_row(db, claim.build_id)['status'] == 'failed'
+    finally:
+        _fetch_delete_build(db, claim.build_id)
+
+
+def test_complete_digest_job_survives_a_lost_checkpoint_lease(db):
+    """A lease that already expired or moved on must not stop the job from
+    being marked complete (LeaseLostError is swallowed, as on SQLite)."""
+    from briefing_checkpoints import Checkpoints
+    user_id, job_id, claim = _claimed_job(db)
+    try:
+        Checkpoints(db, enabled=True).finish(
+            claim.build_id, claim.lease_token, 'abandoned')
+        db.complete_digest_job(job_id, status='success')
+        job = db.get_digest_job(job_id)
+        assert job['status'] == 'success'
+        assert _build_row(db, claim.build_id)['status'] == 'abandoned'
+    finally:
+        _fetch_delete_build(db, claim.build_id)
+
+
+def test_renew_digest_job_checkpoint_extends_the_live_lease(db):
+    user_id, job_id, claim = _claimed_job(db)
+    try:
+        before = _build_row(db, claim.build_id)['lease_expires_at']
+        assert db.renew_digest_job_checkpoint(job_id) is True
+        after = _build_row(db, claim.build_id)['lease_expires_at']
+        assert after > before   # renew uses the 4-hour lease, claim used 5 min
+        db.complete_digest_job(job_id, status='success')
+        # A finished job has no live lease to renew.
+        assert db.renew_digest_job_checkpoint(job_id) is False
+    finally:
+        _fetch_delete_build(db, claim.build_id)
+
+
+def test_renew_digest_job_checkpoint_without_a_lease_is_false(db):
+    job_id = db.create_digest_job(_make_user(db))
+    assert db.renew_digest_job_checkpoint(job_id) is False
+    assert db.renew_digest_job_checkpoint('no-such-job') is False
+
+
+def _fetch_delete_build(db_, build_id):
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    with db_._connection() as conn:
+        conn.cursor().execute(
+            f"DELETE FROM briefing_builds WHERE build_id = {placeholder}",
+            (build_id,))
+
+
 def test_get_latest_digest_job_returns_most_recent(db):
     user_id = _make_user(db)
     older = db.create_digest_job(user_id)
@@ -5219,7 +5305,7 @@ def test_advance_child_grade_increments_and_stamps_confirmed(db):
     assert new_grade == 4
 
     row = _fetch_one_dict(db, 'children', 'id', child_id)
-    assert row['grade'] == 4
+    assert int(row['grade']) == 4     # raw column: TEXT on Postgres (0059)
     assert row['current_grade'] is not None
     assert row['grade_confirmed_at'] is not None
 
@@ -5762,9 +5848,15 @@ def test_delete_user_cancels_own_open_household_invite(db):
     assert deleted is True
 
     after = db.fetch_household_invite_by_token(invite['token'])
-    assert after is not None            # row itself survives (audit trail)
-    assert after['cancelled_at'] is not None
-    assert after['accepted_at'] is None
+    if isinstance(db, Database):
+        assert after is not None        # row itself survives (audit trail)
+        assert after['cancelled_at'] is not None
+        assert after['accepted_at'] is None
+    else:
+        # Postgres: inviter_user_id / household_id are enforced foreign
+        # keys, so a row naming a deleted inviter cannot survive. What
+        # matters is the same: the link is not left open and clickable.
+        assert after is None or after['cancelled_at'] is not None
 
 
 def test_delete_user_leaves_accepted_household_invite_untouched(db):
@@ -5781,9 +5873,94 @@ def test_delete_user_leaves_accepted_household_invite_untouched(db):
     db.delete_user(inviter_id)
 
     after = db.fetch_household_invite_by_token(invite['token'])
-    assert after is not None
-    assert after['accepted_at'] is not None
-    assert after['cancelled_at'] is None    # untouched
+    if isinstance(db, Database):
+        assert after is not None
+        assert after['accepted_at'] is not None
+        assert after['cancelled_at'] is None    # untouched
+    else:
+        # Postgres cannot keep a row whose inviter_user_id is gone; the
+        # partner's account and membership never depended on it.
+        assert after is None or after['accepted_at'] is not None
+    assert db.get_user(partner_id) is not None
+
+
+def test_delete_solo_user_with_open_invite_removes_the_household_too(db):
+    """Deleting the last member of a household deletes the household row.
+    On Postgres household_invites.household_id is an enforced FK, so the
+    household's invites must be cleared first or the DELETE is refused."""
+    uid = _make_user(db)
+    household_id = db.get_user(uid)['household_id']
+    db.create_household_invite(household_id, uid, 'friend@example.com', 'Friend')
+    db.create_household_invite(household_id, uid, 'other@example.com', 'Other')
+
+    assert db.delete_user(uid) is True
+    assert db.get_user(uid) is None
+    assert db.fetch_household(household_id) is None
+
+
+def test_delete_primary_keeps_household_and_partners_other_references(db):
+    """Paired primary deleted: the partner is promoted and keeps the
+    household. Rows in the partner's own lists that point at the deleted
+    account (a co-parent row linked to it, an assignment to its parent row)
+    must not block the delete."""
+    owner = _make_user(db)
+    partner = _make_user(db)
+    hh = db.get_user(owner)['household_id']
+    db.update_user(partner, household_id=hh, role='partner')
+    owner_parent = _insert_digest_parent(db, owner, display_name='Owner')
+    # partner's own list names the owner's ACCOUNT as a recipient
+    partner_parent = _insert_digest_parent(db, partner, display_name='Owner too',
+                                           user_account_id=owner)
+    db.set_item_assignment(owner, 'event', 'e-owner', owner_parent)
+    # an assignment the partner made TO the owner's parent row
+    db.set_item_assignment(partner, 'event', 'e-partner', owner_parent,
+                           assigned_by=partner_parent)
+    invite = db.create_household_invite(hh, owner, 'x@example.com', 'X')
+    db.mark_household_invite_accepted(invite['id'], partner)
+
+    assert db.delete_user(owner) is True
+    assert db.get_user(owner) is None
+    survivor = db.get_user(partner)
+    assert survivor['role'] == 'primary'
+    assert db.fetch_household(hh)['primary_user_id'] == partner
+    with db._connection() as conn:
+        cur = conn.cursor()
+        marker = '?' if isinstance(db, Database) else '%s'
+        # the partner's assignment row survives, unassigned (raw read: the
+        # public getter joins digest_parents, so it hides a parentless row)
+        cur.execute("SELECT parent_id, assigned_by FROM item_assignments "
+                    "WHERE item_id = 'e-partner'")
+        assert tuple(cur.fetchone()) == (None, partner_parent)
+        cur.execute("SELECT count(*) FROM item_assignments "
+                    "WHERE item_id = 'e-owner'")
+        assert cur.fetchone()[0] == 0
+        cur.execute(f"SELECT user_account_id FROM digest_parents "
+                    f"WHERE parent_id = {marker}", (partner_parent,))
+        assert cur.fetchone()[0] is None
+
+
+def test_delete_user_clears_observation_links(db):
+    """obs_links has no user_id of its own and FKs both observations and
+    radar_items, so it has to go before them."""
+    uid = _make_user(db)
+    marker = '?' if isinstance(db, Database) else '%s'
+    with db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute(f"INSERT INTO radar_items (item_id, user_id, kind, title, status) "
+                    f"VALUES ({marker},{marker},'event','Picnic','open')",
+                    ('ri-1', uid))
+        cur.execute(f"INSERT INTO observations (obs_id, user_id) "
+                    f"VALUES ({marker},{marker})", ('ob-1', uid))
+        cur.execute(f"INSERT INTO obs_links (link_id, obs_id, item_id, decision) "
+                    f"VALUES ({marker},{marker},{marker},'match')",
+                    ('ol-1', 'ob-1', 'ri-1'))
+
+    assert db.delete_user(uid) is True
+    with db._connection() as conn:
+        cur = conn.cursor()
+        for table in ('radar_items', 'observations', 'obs_links'):
+            cur.execute(f"SELECT count(*) FROM {table}")
+            assert cur.fetchone()[0] == 0, table
 
 
 def _make_orphaned_household(db_, with_other_member=False):
@@ -5799,6 +5976,12 @@ def _make_orphaned_household(db_, with_other_member=False):
         other_id = _make_user(db_)
         db_.update_user(other_id, household_id=household_id, role='partner')
     placeholder = '?' if isinstance(db_, Database) else '%s'
+    if not isinstance(db_, Database):
+        # households.primary_user_id REFERENCES users(id) is enforced on
+        # Postgres, so an orphaned household cannot be created there at all
+        # (this scan can only ever come back empty). SQLite-only scenario.
+        pytest.skip('Postgres enforces households.primary_user_id; '
+                    'orphaned households cannot exist')
     with db_._connection() as conn:
         cursor = conn.cursor()
         cursor.execute(f"DELETE FROM users WHERE id = {placeholder}", (primary_id,))
@@ -6632,3 +6815,48 @@ def test_detected_camps_restore_dry_run_and_execute(db):
 def test_detected_camps_restore_not_callable_returns_empty(db):
     out = db.detected_camps_restore("not-a-function")
     assert out == {'matched': [], 'count': 0, 'executed': False}
+
+
+def test_update_user_accepts_the_same_columns_on_both_backends(db):
+    """update_user silently drops any column not in its allow-list, so a
+    column missing from one backend's list is a write that vanishes only
+    there (onboarding_completed_at was missing from Postgres)."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+
+    def allowed(src):
+        m = re.search(r"def update_user\(self.*?allowed_fields = \[(.*?)\]",
+                      (root / src).read_text(), re.S)
+        return set(re.findall(r"'([^']+)'", m.group(1)))
+
+    assert allowed('database.py') == allowed('database_pg.py')
+
+    uid = _make_user(db)
+    assert db.update_user(uid, onboarding_complete=1,
+                          onboarding_completed_at='2026-08-15T10:00:00') is True
+    stamped = db.get_user(uid)['onboarding_completed_at']
+    assert stamped is not None and str(stamped).startswith('2026-08-15')
+
+
+def test_machine_hidden_row_is_resurrected_by_its_rearrival_on_both_backends(
+        db, monkeypatch):
+    """DEDUP_RESURRECT_MACHINE_HIDES: a re-arrival that dedups onto a
+    machine-hidden row makes it visible again (events and actions); a parent's
+    dismissal still wins. Postgres had none of the seven call sites."""
+    monkeypatch.setenv('DEDUP_RESURRECT_MACHINE_HIDES', '1')
+    uid = _make_user(db)
+    eid = db.add_pending_event('ev-1', 'Visiting Day', '2099-08-02 00:00:00',
+                               user_id=uid, source_email_id='em-1')
+    assert db.mark_event_hidden(uid, eid, 'judge_relevance')
+    again = db.add_pending_event('ev-2', 'Visiting Day', '2099-08-02 00:00:00',
+                                 user_id=uid, source_email_id='em-2')
+    assert again == eid
+    assert db.get_pending_event(eid)['hidden_at'] is None
+
+    aid = db.add_action_item('ai-1', 'Return the form', uid,
+                             source_email_id='em-1', item_type='action')
+    assert db.mark_action_hidden(uid, aid, 'judge_relevance')
+    assert db.add_action_item('ai-2', 'Return the form', uid,
+                              source_email_id='em-1', item_type='action') == aid
+    assert db.get_action_item(aid)['hidden_at'] is None

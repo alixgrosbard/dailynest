@@ -41,6 +41,7 @@ import job_liveness as _job_liveness
 # The SQLite class itself, for class-level constants (caps, budgets,
 # column lists) that must be ONE definition across both backends.
 from database import Database as _SQLiteDatabase
+from grade_utils import coerce_stored_grade
 from database import (
     _normalize_digest_history_sent_at,
     _normalize_event_title,
@@ -105,6 +106,7 @@ from database import (
     STALE_DIGEST_JOB_MINUTES,
     _held_release_requeue_status,
 )
+import database as _database_module
 # The entitlement predicate is dialect-parameterized in ONE place so the
 # SQLite and Postgres backends can't drift on "who is entitled".
 from entitlement import entitled_sql as _entitled_sql
@@ -131,6 +133,52 @@ def _get_pool(dsn: str):
         pool = psycopg2.pool.ThreadedConnectionPool(minconn, maxconn, dsn)
         _POOLS[dsn] = pool
     return pool
+
+
+def _maybe_resurrect_hidden_row(cursor, table: str, id_col: str, row_id) -> bool:
+    """Postgres twin of database._maybe_resurrect_hidden_row (the tombstone
+    fix): at a storage-time dedup hit, a MACHINE-hidden survivor under a
+    resurrectable reason is made visible again because the re-arrival is
+    evidence the hide was wrong. Same gate (DEDUP_RESURRECT_MACHINE_HIDES,
+    default OFF) and the same two predicates, imported from database.py so the
+    backends cannot disagree on what is resurrectable. Fully fail-open; the
+    work runs in a SAVEPOINT so a failed statement cannot poison the caller's
+    transaction (SQLite had no such hazard)."""
+    if not _database_module._dedup_resurrect_machine_hides_enabled():
+        return False
+    try:
+        cursor.execute('SAVEPOINT dedup_resurrect')
+        try:
+            cursor.execute(
+                f"SELECT hidden_at, hidden_reason, dismissed_at, user_unhidden_at "
+                f"FROM {table} WHERE {id_col} = %s", (row_id,))
+            r = cursor.fetchone()
+            if not r:
+                cursor.execute('RELEASE SAVEPOINT dedup_resurrect')
+                return False
+            hidden_at, hidden_reason, dismissed_at, user_unhidden_at = (
+                list(r.values()) if hasattr(r, 'values') else list(r))
+            if (hidden_at is None or dismissed_at is not None
+                    or user_unhidden_at is not None
+                    or not _database_module._hide_reason_is_resurrectable(hidden_reason)):
+                cursor.execute('RELEASE SAVEPOINT dedup_resurrect')
+                return False
+            cursor.execute(
+                f"UPDATE {table} SET hidden_at = NULL, hidden_reason = NULL, "
+                f"resurrected_from = %s WHERE {id_col} = %s",
+                (hidden_reason, row_id))
+            cursor.execute('RELEASE SAVEPOINT dedup_resurrect')
+        except Exception:
+            cursor.execute('ROLLBACK TO SAVEPOINT dedup_resurrect')
+            raise
+        print(f"[dedup] resurrected hidden row {row_id} "
+              f"(was hidden_reason={hidden_reason}) on re-arrival")
+        return True
+    except Exception as e:
+        print(f"[dedup] resurrect check failed for {table}.{row_id} "
+              f"(non-fatal, keeping current state): "
+              f"exc_type={type(e).__name__} exc={e!r}")
+        return False
 
 
 class PostgresDatabase:
@@ -324,7 +372,7 @@ class PostgresDatabase:
                            'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at',
                            'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at',
                            'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at',
-                           'zip_code', 'zip_code_source']
+                           'onboarding_completed_at', 'zip_code', 'zip_code_source']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -470,18 +518,26 @@ class PostgresDatabase:
                 if other_member:
                     self._promote_household_member(cursor, household_id, other_member[0])
                 else:
+                    # POSTGRES ONLY: household_invites.household_id is a real
+                    # foreign key here (SQLite never enforced it), so the
+                    # household's invites have to go before the household.
+                    cursor.execute(
+                        "DELETE FROM household_invites WHERE household_id = %s",
+                        (household_id,))
                     cursor.execute(
                         "DELETE FROM households WHERE id = %s", (household_id,))
 
-            # Mirrors database.py: cancel any still-open household_invites
-            # this user sent as inviter (2026-07-31 fix). Accepted invites
-            # are left alone — resolved historical audit trail.
+            # database.py cancels this user's open invites (cancelled_at)
+            # and keeps every invite row as an audit trail with a dangling
+            # inviter_user_id. On Postgres household_invites.inviter_user_id
+            # is NOT NULL REFERENCES users(id), so a row that names a deleted
+            # inviter cannot exist: the user DELETE below would be refused.
+            # Delete the invites this user sent (open, cancelled or accepted;
+            # an accepted invite's partner keeps their account and household
+            # membership, which never depended on the invite row). The end
+            # state differs from SQLite only by those invite rows being gone.
             cursor.execute(
-                """UPDATE household_invites
-                      SET cancelled_at = CURRENT_TIMESTAMP
-                    WHERE inviter_user_id = %s
-                      AND accepted_at IS NULL
-                      AND cancelled_at IS NULL""",
+                "DELETE FROM household_invites WHERE inviter_user_id = %s",
                 (user_id,))
 
             cursor.execute(
@@ -496,11 +552,51 @@ class PostgresDatabase:
                     "(SELECT decision_id FROM parent_item_decisions WHERE user_id = %s)",
                     (user_id,))
 
+            # POSTGRES ONLY: rows that point at this user's rows through a
+            # foreign key SQLite never enforced. Cleared before the generic
+            # per-table sweep, because that sweep deletes digest_parents ahead
+            # of item_assignments and observations/radar_items ahead of
+            # obs_links, and obs_links / item_assignments carry no user_id of
+            # their own to be swept.
+            if {'item_assignments', 'digest_parents'} <= existing:
+                cursor.execute(
+                    "DELETE FROM item_assignments WHERE user_id = %s", (user_id,))
+                # Another account's assignment may name one of this user's
+                # parent rows; unassign it rather than leave it dangling.
+                cursor.execute(
+                    "UPDATE item_assignments SET parent_id = NULL WHERE parent_id IN "
+                    "(SELECT parent_id FROM digest_parents WHERE user_id = %s)",
+                    (user_id,))
+                cursor.execute(
+                    "UPDATE item_assignments SET assigned_by = NULL WHERE assigned_by IN "
+                    "(SELECT parent_id FROM digest_parents WHERE user_id = %s)",
+                    (user_id,))
+                # A co-parent row in someone else's list that was linked to
+                # this account: keep the recipient, drop the link.
+                cursor.execute(
+                    "UPDATE digest_parents SET user_account_id = NULL "
+                    "WHERE user_account_id = %s AND user_id <> %s",
+                    (user_id, user_id))
+            if {'obs_links', 'observations', 'radar_items'} <= existing:
+                cursor.execute(
+                    "DELETE FROM obs_links WHERE obs_id IN "
+                    "(SELECT obs_id FROM observations WHERE user_id = %s) "
+                    "OR item_id IN (SELECT item_id FROM radar_items WHERE user_id = %s)",
+                    (user_id, user_id))
+
             for table in user_id_tables:
                 if table not in existing:
                     print(f"[delete_user] Warning: table '{table}' does not exist, skipping")
                     continue
                 cursor.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
+
+            if 'uploaded_sources' in existing:
+                cursor.execute('DELETE FROM uploaded_sources WHERE submitting_user_id = %s',
+                               (user_id,))
+            if 'partner_rewards' in existing:
+                cursor.execute(
+                    "DELETE FROM partner_rewards WHERE referred_user_id = %s",
+                    (user_id,))
 
             if 'referrals' in existing:
                 cursor.execute(
@@ -1260,6 +1356,9 @@ class PostgresDatabase:
             children = []
             for row in cursor.fetchall():
                 child = dict(row)
+                # children.grade is TEXT here (migration 0059); SQLite's
+                # INTEGER affinity handed readers an int for a digit grade.
+                child['grade'] = coerce_stored_grade(child.get('grade'))
                 for json_field in ('keywords', 'allergies', 'activities', 'nicknames', 'programs'):
                     if child.get(json_field):
                         try:
@@ -1370,7 +1469,8 @@ class PostgresDatabase:
                 )
                 row = cursor.fetchone()
                 if row is not None:
-                    if 'grade' in updates and updates['grade'] != row['grade']:
+                    if ('grade' in updates and updates['grade']
+                            != coerce_stored_grade(row['grade'])):
                         stamp = True
                     if ('current_grade' in updates
                             and updates['current_grade'] != row['current_grade']):
@@ -1892,6 +1992,9 @@ class PostgresDatabase:
                             f"dropped drifted copy dated {date_part} "
                             f"(email={source_email_id})"
                         )
+                        _maybe_resurrect_hidden_row(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'])
                         # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
                         # database.py's rescan-drift fold.
                         _maybe_unconfirm_blank_survivor(
@@ -1943,6 +2046,9 @@ class PostgresDatabase:
                                 f"UPDATE pending_events SET {set_clause} WHERE event_id = %s",
                                 list(updates.values()) + [row['event_id']]
                             )
+                        _maybe_resurrect_hidden_row(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'])
                         # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
                         # database.py's same-date fold.
                         _maybe_unconfirm_blank_survivor(
@@ -2030,6 +2136,8 @@ class PostgresDatabase:
                     f"date={(start_time or '')[:10]} title={(title or '')!r}"
                 )
                 if existing and existing[0]:
+                    _maybe_resurrect_hidden_row(
+                        cursor, 'pending_events', 'event_id', existing[0])
                     return existing[0]
             return event_id
 
@@ -2756,21 +2864,27 @@ class PostgresDatabase:
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
 
-            # Stage 1 — exact email dedup.
+            # Stage 1 — exact email dedup, scoped to the same normalized
+            # task text (database.py, 2026-07-27): a second DIFFERENT task from
+            # one email is a real second item. A re-parse of the same email
+            # still dedupes; reworded drift is caught by the later stages.
             if source_email_id:
+                _stage1_norm = _normalize_event_title(task or '')
                 if _briefing_pilot:
-                    cursor.execute("""SELECT item_id FROM action_items
+                    cursor.execute("""SELECT item_id, task FROM action_items
                        WHERE user_id = %s AND source_email_id = %s AND item_type = %s
                          AND COALESCE(lower(trim(child_name)),'')=COALESCE(lower(trim(%s)),'')
                          AND COALESCE(deadline,'')=COALESCE(%s,'')""",
                         (user_id,source_email_id,item_type,child_name,deadline))
                 else:
-                    cursor.execute("""SELECT item_id FROM action_items
+                    cursor.execute("""SELECT item_id, task FROM action_items
                         WHERE user_id=%s AND source_email_id=%s AND item_type=%s""",
                         (user_id,source_email_id,item_type))
-                existing = cursor.fetchone()
-                if existing:
-                    return existing['item_id']
+                for _row in cursor.fetchall():
+                    if _normalize_event_title(_row['task'] or '') == _stage1_norm:
+                        _maybe_resurrect_hidden_row(
+                            cursor, 'action_items', 'item_id', _row['item_id'])
+                        return _row['item_id']
 
             # Stage 2b — exact-text twin dedup across source emails.
             if user_id and task:
@@ -2813,6 +2927,8 @@ class PostgresDatabase:
                             f"item_id={row['item_id']} - returning "
                             f"existing to prevent reminder-spam dups"
                         )
+                        _maybe_resurrect_hidden_row(
+                            cursor, 'action_items', 'item_id', row['item_id'])
                         # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
                         # database.py's exact-twin stage.
                         _maybe_unconfirm_blank_survivor(
@@ -2861,6 +2977,8 @@ class PostgresDatabase:
                                 f"existing item_id={row['item_id']} "
                                 f"(task={row['task']!r}) - returning existing"
                             )
+                            _maybe_resurrect_hidden_row(
+                                cursor, 'action_items', 'item_id', row['item_id'])
                             # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
                             # database.py's exact-twin stage.
                             _maybe_unconfirm_blank_survivor(
@@ -2913,6 +3031,8 @@ class PostgresDatabase:
                                 f"{existing_task!r}, deadline={date_part}) "
                                 f"- returning existing to preserve dismiss"
                             )
+                            _maybe_resurrect_hidden_row(
+                                cursor, 'action_items', 'item_id', row['item_id'])
                             # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
                             # database.py's exact-twin stage.
                             _maybe_unconfirm_blank_survivor(
@@ -3869,27 +3989,38 @@ class PostgresDatabase:
     def complete_digest_job(self, job_id: str, status: str = 'success', error: str = None):
         """Mark a digest job as completed (success or failed).
 
-        Deliberately does NOT call briefing_checkpoints.Checkpoints.finish()
-        the way database.py's twin does: Checkpoints is a raw sqlite3 file
-        store keyed on `self.db_path`, which this backend has no equivalent
-        of (it holds a Postgres `dsn`, not a filesystem path) -- it is not a
-        `database.py` method to translate, it is a second, SQLite-hardwired
-        side-store. See attach_digest_job_checkpoint / renew_digest_job_checkpoint
-        below for the same limit on the other two checkpoint-lease methods."""
+        Same as database.py's twin, including releasing the briefing-build
+        checkpoint lease the job holds (`Checkpoints.finish`).
+        `briefing_checkpoints.Checkpoints` accepts a database object, so it
+        runs on this backend's own connection (briefing_builds /
+        briefing_checkpoints are Alembic 0046 tables)."""
         with self._connection() as conn:
             cursor = conn.cursor()
+            cursor.execute(
+                "SELECT checkpoint_build_id, checkpoint_lease_token "
+                "FROM digest_jobs WHERE id = %s", (job_id,))
+            checkpoint = cursor.fetchone()
             cursor.execute(
                 "UPDATE digest_jobs SET status = %s, error = %s, completed_at = %s WHERE id = %s",
                 (status, error, datetime.now(), job_id)
             )
+        if checkpoint and checkpoint[0] and checkpoint[1]:
+            try:
+                from briefing_checkpoints import Checkpoints, LeaseLostError
+                terminal = ('completed' if status in {
+                    'success', 'skipped', 'skipped_duplicate',
+                    'duplicate_blocked'} else 'failed')
+                Checkpoints(self, enabled=True).finish(
+                    checkpoint[0], checkpoint[1], terminal)
+            except LeaseLostError:
+                pass
+            except Exception as checkpoint_error:
+                print(f"[briefing-checkpoint] finish failed for job {job_id}: "
+                      f"{checkpoint_error}")
 
     def attach_digest_job_checkpoint(self, job_id: str, build_id: str,
                                      lease_token: str) -> None:
-        """Persist the checkpoint lease owned by a running digest job.
-
-        This part IS a plain column write (portable); only the SQLite-file
-        `Checkpoints` renew/finish calls in the sibling methods are not --
-        see complete_digest_job's docstring above."""
+        """Persist the checkpoint lease owned by a running digest job."""
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -3902,16 +4033,7 @@ class PostgresDatabase:
             raise RuntimeError("digest job is no longer running")
 
     def renew_digest_job_checkpoint(self, job_id: str) -> bool:
-        """Renew the live checkpoint lease attached to this digest job.
-
-        No-ops to False: briefing_checkpoints.Checkpoints is a raw sqlite3
-        file store keyed on a filesystem db_path, which this Postgres
-        backend has none of (see complete_digest_job's docstring). Not
-        currently called from any live send path (only attach_digest_job_
-        checkpoint is, from briefing_checkpoint_lifecycle.py) -- returning
-        False here reads the same as "no live lease to renew" and never
-        raises, so a caller checking the return value fails safe rather
-        than crashing with AttributeError on a Postgres-backed job."""
+        """Renew the live checkpoint lease attached to this digest job."""
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -3921,9 +4043,9 @@ class PostgresDatabase:
             row = cursor.fetchone()
         if not row or not row[0] or not row[1]:
             return False
-        print(f"[briefing-checkpoint] renew skipped for job {job_id}: "
-              "no Postgres-backed checkpoint store yet")
-        return False
+        from briefing_checkpoints import Checkpoints
+        return Checkpoints(self, enabled=True,
+                           lease_seconds=4 * 60 * 60).renew(row[0], row[1])
 
     def get_digest_job(self, job_id: str) -> Optional[Dict]:
         """Get a digest job by ID."""
@@ -11985,8 +12107,8 @@ class PostgresDatabase:
             row = cursor.fetchone()
             if row is None:
                 return None
-            cur = row['grade']
-            if cur is None or cur < 0 or cur >= 12:
+            cur = coerce_stored_grade(row['grade'])
+            if not isinstance(cur, int) or cur < 0 or cur >= 12:
                 return None
             new_grade = cur + 1
             new_text = _grade_int_to_current_grade_text(new_grade)
@@ -12008,7 +12130,7 @@ class PostgresDatabase:
         now = now or datetime.now()
         name = (child.get('name') or '').strip()
         first = name.split()[0] if name else ''
-        grade = child.get('grade')
+        grade = coerce_stored_grade(child.get('grade'))
         school = (child.get('school') or '').strip()
         base = {
             'child_id': child.get('id'),

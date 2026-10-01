@@ -45,13 +45,15 @@ from __future__ import annotations
 
 import hashlib
 import os
-import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
+
+import db_portable
 
 TABLE = 'attachment_transcripts'
 
@@ -122,15 +124,20 @@ def default_db_path() -> str:
         str(Path(__file__).parent / 'data' / 'dailynest.db'))
 
 
+def _main_database(db_path: Optional[str] = None):
+    """The main database, whichever engine this process runs on: SQLite at
+    `db_path` (default DATABASE_PATH), or Postgres when the backend switch
+    says so (the path is then ignored)."""
+    from database import Database
+    return Database(db_path or default_db_path())
+
+
 def _user_email(user_id: str, db_path: Optional[str] = None) -> str:
     try:
-        conn = sqlite3.connect(db_path or default_db_path(), timeout=5)
-        try:
+        with _main_database(db_path)._connection() as conn:
             row = conn.execute(
                 'SELECT email FROM users WHERE id = ?', (str(user_id),)
             ).fetchone()
-        finally:
-            conn.close()
     except Exception:
         return ''
     return (row[0] or '').strip().lower() if row else ''
@@ -210,14 +217,17 @@ def _default_decrypt(blob: str) -> str:
 
 
 class TranscriptStore:
-    """Short-connection SQLite store; every method is its own transaction."""
+    """Short-connection store on the main database (SQLite or Postgres);
+    every method is its own transaction."""
 
     def __init__(self, db_path: Optional[str] = None, *,
+                 db=None,
                  clock: Optional[Callable[[], datetime]] = None,
                  encrypt: Optional[Callable[[str], str]] = None,
                  decrypt: Optional[Callable[[str], str]] = None,
                  claim_seconds: int = CLAIM_SECONDS):
         self.db_path = str(db_path or default_db_path())
+        self._db = db
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._encrypt = encrypt or _default_encrypt
         self._decrypt = decrypt or _default_decrypt
@@ -244,14 +254,25 @@ class TranscriptStore:
             parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        if not self._schema_ready:
-            conn.execute(SCHEMA_SQL)
-            conn.execute(INDEX_SQL)
-            conn.commit()
-            self._schema_ready = True
-        return conn
+    def _database(self):
+        if self._db is None:
+            self._db = _main_database(self.db_path)
+        return self._db
+
+    @contextmanager
+    def _conn(self):
+        """One transaction on the main database: commits on success, rolls
+        back on error, always released."""
+        db = self._database()
+        with db._connection() as conn:
+            if not self._schema_ready:
+                # Postgres schema comes from Alembic (0052); SQLite makes it
+                # here as well as at boot, as it always has.
+                if not db_portable.is_postgres(db):
+                    conn.execute(SCHEMA_SQL)
+                    conn.execute(INDEX_SQL)
+                self._schema_ready = True
+            yield conn
 
     @staticmethod
     def _text_sha(text: str) -> str:
@@ -284,9 +305,8 @@ class TranscriptStore:
         token = hashlib.sha256(
             f'{worker or worker_id()}|{time.monotonic_ns()}|{os.urandom(8).hex()}'
             .encode('utf-8')).hexdigest()[:32]
-        conn = self._connect()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
+        with self._conn() as conn:
+            db_portable.begin_write(conn, TABLE)
             now = self._clock()
             stamp = self._stamp(now)
             row = conn.execute(
@@ -301,13 +321,11 @@ class TranscriptStore:
                         f"""UPDATE {TABLE} SET last_used_at = ?, use_count = use_count + 1
                             WHERE user_id = ? AND content_key = ? AND extractor_version = ?""",
                         (stamp, str(user_id), key, version))
-                    conn.commit()
                     return Begin('hit', text=text)
                 # Unreadable stored text: treat as absent and re-claim below.
             if row is not None and row[0] == STATUS_PENDING:
                 expires = self._parse(row[3])
                 if expires is not None and expires > now:
-                    conn.commit()
                     return Begin('busy')
             expires_at = self._stamp(now + timedelta(seconds=self.claim_seconds))
             conn.execute(
@@ -326,24 +344,15 @@ class TranscriptStore:
                                   last_used_at = excluded.last_used_at""",
                 (str(user_id), key, version, STATUS_PENDING,
                  token, expires_at, stamp, stamp))
-            conn.commit()
             return Begin('claimed', token=token)
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def lookup(self, user_id: str, key: str, version: str) -> Optional[str]:
         """Read-only: the stored complete text, or None."""
-        conn = self._connect()
-        try:
+        with self._conn() as conn:
             row = conn.execute(
                 f"""SELECT status, text_encrypted, text_sha256 FROM {TABLE}
                     WHERE user_id = ? AND content_key = ? AND extractor_version = ?""",
                 (str(user_id), key, version)).fetchone()
-        finally:
-            conn.close()
         if row is None or row[0] != STATUS_COMPLETE:
             return None
         return self._open((row[1], row[2]))
@@ -377,9 +386,8 @@ class TranscriptStore:
                   f'not storing')
             return False
         digest = self._text_sha(text)
-        conn = self._connect()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
+        with self._conn() as conn:
+            db_portable.begin_write(conn, TABLE)
             stamp = self._stamp(self._clock())
             cur = conn.execute(
                 f"""INSERT INTO {TABLE}
@@ -403,33 +411,20 @@ class TranscriptStore:
                 (str(user_id), key, version, STATUS_COMPLETE, blob, digest,
                  len(text), caller or None, message_id or None,
                  stamp, stamp, stamp))
-            conn.commit()
             return int(cur.rowcount or 0) > 0
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def release(self, user_id: str, key: str, version: str, token: str) -> None:
         """Give up a claim whose read produced nothing reusable, so the
         next build can ask straight away instead of waiting it out."""
         if not token:
             return
-        conn = self._connect()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
+        with self._conn() as conn:
+            db_portable.begin_write(conn, TABLE)
             conn.execute(
                 f"""DELETE FROM {TABLE}
                     WHERE user_id = ? AND content_key = ? AND extractor_version = ?
                           AND status = '{STATUS_PENDING}' AND claim_token = ?""",
                 (str(user_id), key, version, token))
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     # -- hygiene -----------------------------------------------------------
 
@@ -440,48 +435,31 @@ class TranscriptStore:
         current = now or self._clock()
         cutoff = self._stamp(current - timedelta(days=max(1, int(retention_days))))
         stale_claim = self._stamp(current - timedelta(days=1))
-        conn = self._connect()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
+        with self._conn() as conn:
+            db_portable.begin_write(conn, TABLE)
             a = conn.execute(
                 f"DELETE FROM {TABLE} WHERE last_used_at < ?", (cutoff,))
             b = conn.execute(
                 f"""DELETE FROM {TABLE} WHERE status = '{STATUS_PENDING}'
                     AND claim_expires_at IS NOT NULL AND claim_expires_at < ?""",
                 (stale_claim,))
-            conn.commit()
             return int(a.rowcount or 0) + int(b.rowcount or 0)
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def delete_user(self, user_id: str) -> int:
-        conn = self._connect()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
+        with self._conn() as conn:
+            db_portable.begin_write(conn, TABLE)
             cur = conn.execute(f"DELETE FROM {TABLE} WHERE user_id = ?",
                                (str(user_id),))
-            conn.commit()
             return int(cur.rowcount or 0)
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def count(self, user_id: Optional[str] = None) -> int:
-        conn = self._connect()
-        try:
+        with self._conn() as conn:
             if user_id:
                 row = conn.execute(
                     f"SELECT COUNT(*) FROM {TABLE} WHERE user_id = ?",
                     (str(user_id),)).fetchone()
             else:
                 row = conn.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()
-        finally:
-            conn.close()
         return int(row[0] or 0)
 
 
