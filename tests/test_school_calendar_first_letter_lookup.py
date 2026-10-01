@@ -286,6 +286,10 @@ def test_failed_calendar_write_cannot_reuse_inherited_or_fallback_id(
 
 
 def test_scope_migration_preserves_old_rows_and_dedup_behavior(family):
+    import db_backend
+    if db_backend.is_postgres():
+        pytest.skip('rebuilds an old SQLite schema in place; the Postgres '
+                    'side of this migration is tests/test_migration_chain_repair.py')
     db, uid = family
     old = db.add_pending_event('ordinary-event', DATES[0]['title'], '2026-09-21',
                                 description='Existing newsletter text', user_id=uid,
