@@ -11841,6 +11841,23 @@ def done_action(item_id):
     )
 
 
+@app.route('/reminder-memory/undo/<item_id>')
+def reminder_memory_undo(item_id):
+    """Undo from a letter's "Already done" list (reminder_memory, 2026-10-01).
+    Reopens the to-do and marks it so the letter never closes it again.
+    Unauthenticated like /undone: item ids are UUIDs, the action reopens."""
+    db = Database()
+    item = db.get_action_item(item_id)
+    if not item:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    try:
+        import reminder_memory as _reminder_memory
+        _reminder_memory.reopen(db, item_id)
+    except Exception as exc:
+        print(f'[reminder-memory] undo failed for {item_id}: {exc}')
+    return undone_action(item_id)
+
+
 @app.route('/undone/<item_id>')
 def undone_action(item_id):
     """Undo marking an action item as done.

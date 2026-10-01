@@ -14231,7 +14231,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         db, user_id, parsed, emails or [], today_iso,
                         children=children,
                         persist=persist and not strict_shadow,
-                        live_fetch=not emails_injected)
+                        live_fetch=(persist and not strict_shadow
+                                    and not emails_injected))
             except Exception as _reminder_e:
                 print(f'[reminder-memory] skipped (fail-open): {_reminder_e}')
             parsed = _prove_one_brain_dates(

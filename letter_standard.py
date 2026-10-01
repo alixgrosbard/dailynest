@@ -1251,7 +1251,7 @@ def _clean_orphan_headings(html: str) -> str:
     cut = []
     for i, m in enumerate(marks):
         name = _text(m.group(1)).lower()
-        if name in ('before you head out', 'worth knowing'):
+        if name in ('before you head out', 'worth knowing', 'already done'):
             continue
         end = marks[i + 1].start() if i + 1 < len(marks) else len(html)
         if html.find(_ROW_OPEN, m.end(), end) < 0:

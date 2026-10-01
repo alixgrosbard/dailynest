@@ -102,6 +102,10 @@ _LEADING_TODO_RE = re.compile(r'^\s*to do:\s*', re.I)
 
 
 def is_real_ask(item):
+    # Asked about again (reminder_memory): always its own To do row, never
+    # folded into an event's prep line where its tag would be lost.
+    if (item or {}).get('_asked_again'):
+        return True
     task = str((item or {}).get('task') or '')
     return bool(_REAL_ASK_RE.search(task))
 
@@ -135,7 +139,10 @@ def most_urgent_v2(rows, today, count=None):
     def key(i):
         item = rows[i][1]
         due = _day(item.get('deadline'))
-        return ((0, due) if due else (1, date.max),) + urgency_key(item, i)
+        # Asked about again leads the list, ahead of the due-date order.
+        asked_again = 0 if item.get('_asked_again') else 1
+        return ((asked_again, 0, due) if due
+                else (asked_again, 1, date.max),) + urgency_key(item, i)
 
     ranked = sorted(range(len(rows)), key=key)
     keep = []
