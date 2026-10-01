@@ -33,6 +33,7 @@ would mean two parked holds for the same morning.
 import inspect
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 import database
 from database import STALE_DIGEST_JOB_MINUTES, Database
@@ -77,7 +78,7 @@ def test_a_freeze_build_survives_past_the_default_cutoff(
         tmp_path, minutes_ago, should_expire):
     db = Database(db_path=str(tmp_path / "slow.db"))
     uid = db.create_user("mimi@example.com", "g-mimi", "Mimi")
-    with db._connection() as _c:
+    with neutral_session(db) as _c:
         for _days in (30, 15):
             _c.execute(
                 "INSERT INTO digest_history (user_id, email_count, "
@@ -85,7 +86,7 @@ def test_a_freeze_build_survives_past_the_default_cutoff(
                 f"VALUES (?, 1, 1, 'x', datetime('now', '-{_days} days'))",
                 (uid,))
     job = db.create_digest_job(uid, trigger_source='freeze_build')
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE digest_jobs SET created_at = "
             "datetime('now', ?) WHERE id = ?",
@@ -102,7 +103,7 @@ def test_a_scheduled_job_is_still_expired_at_the_default(tmp_path):
     ordinary sends."""
     db = Database(db_path=str(tmp_path / "fast.db"))
     uid = db.create_user("mom@example.com", "g-mom", "Mom")
-    with db._connection() as _c:
+    with neutral_session(db) as _c:
         for _days in (30, 15):
             _c.execute(
                 "INSERT INTO digest_history (user_id, email_count, "
@@ -110,7 +111,7 @@ def test_a_scheduled_job_is_still_expired_at_the_default(tmp_path):
                 f"VALUES (?, 1, 1, 'x', datetime('now', '-{_days} days'))",
                 (uid,))
     job = db.create_digest_job(uid, trigger_source='scheduled')
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE digest_jobs SET created_at = "
             "datetime('now', '-50 minutes') WHERE id = ?", (job,))

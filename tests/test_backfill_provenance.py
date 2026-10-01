@@ -16,6 +16,7 @@ STILL MINTED (a provenance defect must never become a silent miss).
 """
 
 import os
+from tests.neutral_db import table_columns as neutral_table_columns
 import sqlite3
 import sys
 import uuid
@@ -204,8 +205,7 @@ class TestSourceSubjectMigration:
 
     def test_child_history_has_source_subject_column(self, temp_db):
         with temp_db._connection() as conn:
-            cols = [r[1] for r in
-                    conn.execute("PRAGMA table_info(child_history)").fetchall()]
+            cols = neutral_table_columns(conn, 'child_history')
         assert 'source_subject' in cols
         assert 'source_sender' in cols
 
@@ -217,8 +217,7 @@ class TestSourceSubjectMigration:
         Database(db_path=db_path)
         db2 = Database(db_path=db_path)
         with db2._connection() as conn:
-            cols = [r[1] for r in
-                    conn.execute("PRAGMA table_info(child_history)").fetchall()]
+            cols = neutral_table_columns(conn, 'child_history')
         assert cols.count('source_subject') == 1
 
     def test_save_history_items_populates_source_subject(self, temp_db):

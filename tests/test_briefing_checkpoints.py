@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -57,12 +58,13 @@ def test_saved_payload_survives_reopen_and_load_is_a_deep_copy(store):
     assert reopened.load(lease.build_id, "gather", "inputs-a", 1) == payload
 
 
+@pytest.mark.sqlite_only("depends on SQLite's BEGIN IMMEDIATE write lock / a SQLite RAISE(ABORT) trigger and sqlite3.IntegrityError")
 def test_failed_checkpoint_update_rolls_back_to_last_complete_payload(store):
     checkpoints, _ = store
     lease = claim(checkpoints)
     checkpoints.save(lease.build_id, lease.lease_token, "writer", "inputs-a", 1,
                      {"subject": "Original"})
-    with sqlite3.connect(checkpoints.db_path) as conn:
+    with neutral_connect(checkpoints) as conn:
         conn.execute("""
             CREATE TRIGGER interrupt_checkpoint_update
             BEFORE UPDATE ON briefing_checkpoints
@@ -83,7 +85,7 @@ def test_corrupt_payload_checksum_is_a_cache_miss(store):
     lease = claim(checkpoints)
     checkpoints.save(lease.build_id, lease.lease_token, "review", "inputs-a", 1,
                      {"approved": True})
-    with sqlite3.connect(checkpoints.db_path) as conn:
+    with neutral_connect(checkpoints) as conn:
         conn.execute("UPDATE briefing_checkpoints SET payload = ? WHERE build_id = ?",
                      (json.dumps({"approved": False}), lease.build_id))
 
@@ -122,7 +124,7 @@ def test_build_identity_includes_manifest_and_pipeline_version(store):
 
     assert len({first.build_id, changed_inputs.build_id,
                 changed_pipeline.build_id}) == 3
-    with sqlite3.connect(checkpoints.db_path) as conn:
+    with neutral_connect(checkpoints) as conn:
         row = conn.execute(
             "SELECT input_manifest, input_digest, pipeline_version "
             "FROM briefing_builds WHERE build_id = ?", (first.build_id,),
@@ -253,10 +255,11 @@ def test_default_off_switch_refuses_claim(tmp_path, monkeypatch):
     assert result.reason == "disabled"
 
 
+@pytest.mark.sqlite_only("depends on SQLite's BEGIN IMMEDIATE write lock / a SQLite RAISE(ABORT) trigger and sqlite3.IntegrityError")
 def test_clock_is_read_after_waiting_for_the_write_lock(store):
     checkpoints, clock = store
     first = claim(checkpoints)
-    blocker = sqlite3.connect(checkpoints.db_path)
+    blocker = neutral_connect(checkpoints)
     blocker.execute("BEGIN IMMEDIATE")
     started = threading.Event()
 
@@ -283,10 +286,11 @@ def test_clock_is_read_after_waiting_for_the_write_lock(store):
     assert result.build_id == first.build_id
 
 
+@pytest.mark.sqlite_only("depends on SQLite's BEGIN IMMEDIATE write lock / a SQLite RAISE(ABORT) trigger and sqlite3.IntegrityError")
 def test_save_waiting_on_a_lock_cannot_write_after_lease_expiry(store):
     checkpoints, clock = store
     lease = claim(checkpoints)
-    blocker = sqlite3.connect(checkpoints.db_path)
+    blocker = neutral_connect(checkpoints)
     blocker.execute("BEGIN IMMEDIATE")
     clock_read = threading.Event()
 
@@ -319,7 +323,7 @@ def test_foreign_key_cascade_removes_checkpoints_with_the_build(store):
 
     with checkpoints._connect() as conn:
         conn.execute("DELETE FROM briefing_builds WHERE build_id = ?", (lease.build_id,))
-    with sqlite3.connect(checkpoints.db_path) as conn:
+    with neutral_connect(checkpoints) as conn:
         count = conn.execute(
             "SELECT COUNT(*) FROM briefing_checkpoints WHERE build_id = ?",
             (lease.build_id,),

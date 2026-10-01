@@ -27,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import pytest
+from tests.neutral_db import connect as neutral_connect
 
 import llm_client
 import sms_media
@@ -519,7 +520,7 @@ def test_deliberate_recovery_after_cooldown_gets_a_fresh_budget(tmp_path):
     # Age the failure past the cooldown.
     stage_prefix = 'gmail-extraction:m1:image:'
     import json, sqlite3
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         rows = conn.execute(
             'SELECT stage_key, payload FROM briefing_checkpoints '
             'WHERE stage_key LIKE ?', (stage_prefix + '%',)).fetchall()
@@ -551,7 +552,7 @@ def test_provider_rejected_part_is_terminal_and_not_no_text(tmp_path):
     text, complete = client._extract_image_parts_checkpointed(PAYLOAD, 'm1')
     assert (text, complete) == ('', True), 'the build must not wait on it'
     import json, sqlite3
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         payload = conn.execute(
             'SELECT payload FROM briefing_checkpoints WHERE stage_key LIKE ?',
             ('gmail-extraction:m1:image:%',)).fetchone()[0]
@@ -587,7 +588,7 @@ def test_truncated_read_stays_pending_and_keeps_its_text(tmp_path):
     assert 'Picture Day' in text
     assert complete is False
     import json, sqlite3
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         payload = conn.execute(
             'SELECT payload FROM briefing_checkpoints WHERE stage_key LIKE ?',
             ('gmail-extraction:m1:image:%',)).fetchone()[0]
@@ -605,7 +606,7 @@ def test_truncated_read_stays_pending_and_keeps_its_text(tmp_path):
     assert scripted2.requests[0]['max_tokens'] == sms_media.MAX_OCR_TOKENS_RETRY
     assert complete2 is True
     assert 'full flyer text' in text2
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         payload2 = conn.execute(
             'SELECT payload FROM briefing_checkpoints WHERE stage_key LIKE ?',
             ('gmail-extraction:m1:image:%',)).fetchone()[0]
@@ -653,7 +654,7 @@ def test_kill_during_retry_does_not_reset_attempt_budget(tmp_path, monkeypatch):
         client._extract_image_parts_checkpointed(PAYLOAD, 'm1')
     assert scripted.calls == 1
     import json, sqlite3
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         row = conn.execute(
             'SELECT payload FROM briefing_checkpoints WHERE stage_key LIKE ?',
             ('gmail-extraction:m1:image:%',)).fetchone()
@@ -674,7 +675,7 @@ def test_reservation_is_on_disk_before_the_provider_is_called(tmp_path):
 
     def _check_reservation_then_fail(**kw):
         import json, sqlite3
-        with sqlite3.connect(ctx.store.db_path) as conn:
+        with neutral_connect(ctx.store) as conn:
             row = conn.execute(
                 'SELECT payload FROM briefing_checkpoints '
                 'WHERE stage_key LIKE ?',

@@ -14,6 +14,7 @@ spelling refuses and explains, because muscle memory is the actual risk here.
 from pathlib import Path
 
 import yaml
+from tests.neutral_db import session as neutral_session
 
 
 def _key(monkeypatch, value='secret'):
@@ -27,7 +28,7 @@ def _customer(db, email='parent@example.com'):
 
 
 def _jobs(db, uid):
-    with db._connection() as c:
+    with neutral_session(db) as c:
         return c.execute("SELECT id FROM digest_jobs WHERE user_id = ?",
                          (uid,)).fetchall()
 
@@ -210,7 +211,7 @@ def test_stale_admin_worker_cannot_release_new_workers_claim():
     db = Database()
     key = f'admin-send-active:{uuid.uuid4().hex}'
     assert db.claim_code_test_send_ttl(key, 'worker-one', ttl_seconds=600)
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE code_test_sends "
             "SET done_at = datetime('now', '-601 seconds') "

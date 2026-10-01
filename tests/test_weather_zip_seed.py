@@ -67,6 +67,7 @@ def test_runs_twice_without_change(db):
     assert db.get_user(uid)['zip_code'] == '75034'
 
 
+@pytest.mark.sqlite_only("re-runs the SQLite boot (_initialized_dbs) to prove the seed applies on restart")
 def test_boot_applies_the_seed(tmp_path):
     path = str(tmp_path / 'boot.db')
     db = Database(db_path=path)

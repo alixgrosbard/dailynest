@@ -15,6 +15,7 @@ import os
 import sys
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 os.environ.setdefault('SECRET_KEY', 'test')
@@ -26,7 +27,7 @@ import web_server as ws
 
 def test_log_onboarding_step_inserts_a_row(temp_db):
     temp_db.log_onboarding_step('u1', 'children')
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         cur = conn.cursor()
         cur.execute(
             "SELECT user_id, step FROM onboarding_step_events WHERE user_id = ?",
@@ -38,7 +39,7 @@ def test_log_onboarding_step_inserts_a_row(temp_db):
 
 def test_log_onboarding_step_rejects_unknown_step(temp_db):
     temp_db.log_onboarding_step('u1', 'not_a_real_step')
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         cur = conn.cursor()
         cur.execute("SELECT COUNT(*) FROM onboarding_step_events WHERE user_id = 'u1'")
         count = cur.fetchone()[0]
@@ -48,7 +49,7 @@ def test_log_onboarding_step_rejects_unknown_step(temp_db):
 def test_log_onboarding_step_allows_repeat_visits(temp_db):
     temp_db.log_onboarding_step('u1', 'children')
     temp_db.log_onboarding_step('u1', 'children')
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         cur = conn.cursor()
         cur.execute("SELECT COUNT(*) FROM onboarding_step_events WHERE user_id = 'u1'")
         count = cur.fetchone()[0]
@@ -68,7 +69,7 @@ def test_funnel_by_step_counts_distinct_users(temp_db):
 
 
 def test_funnel_by_step_excludes_rows_outside_window(temp_db):
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         cur = conn.cursor()
         cur.execute(
             "INSERT INTO onboarding_step_events (user_id, step, created_at) "
@@ -166,7 +167,7 @@ def test_homepage_logs_landing_and_sets_cookie(client, temp_db):
     funnel = temp_db.get_onboarding_funnel_by_step(days=14)
     assert funnel['landing'] == 1
     assert funnel['kids'] == 0
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         cur = conn.cursor()
         cur.execute(
             "SELECT user_id, step FROM onboarding_step_events")
@@ -185,7 +186,7 @@ def test_kids_then_gmail_keep_the_same_visitor(client, temp_db):
     assert funnel['landing'] == 1
     assert funnel['kids'] == 1
     assert funnel['gmail'] == 1
-    with temp_db._connection() as conn:
+    with neutral_session(temp_db) as conn:
         cur = conn.cursor()
         cur.execute("SELECT DISTINCT user_id FROM onboarding_step_events")
         ids = [r[0] for r in cur.fetchall()]

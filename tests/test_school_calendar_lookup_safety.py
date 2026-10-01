@@ -675,6 +675,7 @@ def test_blank_feed_source_url_does_not_trigger_refresh(tmp_path):
     assert calls == []
 
 
+@pytest.mark.sqlite_only("checks the SQLite boot migration (PRAGMA table_info); Alembic owns the Postgres schema")
 def test_source_url_migration_preserves_existing_calendar_events(tmp_path):
     import sqlite3
 

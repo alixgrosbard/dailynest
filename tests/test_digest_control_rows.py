@@ -169,9 +169,10 @@ def test_same_source_siblings_times_and_recurring_dates_are_distinct(account):
     assert len({r['event_id'] for r in rows}) == 4
     assert [db.get_pending_event(r['event_id'])['start_time'] for r in rows] == [
         '2026-09-17 16:00', '2026-09-17 16:00', '2026-09-17 17:00', '2026-09-24 16:00']
-    Database._initialized_dbs.discard(str(db.db_path.resolve()))
-    again = Database(db.db_path)
-    assert all(again.get_pending_event(r['event_id']) for r in rows)
+    if hasattr(db, 'db_path'):      # SQLite boot migration; Alembic owns Postgres
+        Database._initialized_dbs.discard(str(db.db_path.resolve()))
+        again = Database(db.db_path)
+        assert all(again.get_pending_event(r['event_id']) for r in rows)
 
 
 @pytest.mark.parametrize('kind', ['event', 'action'])
@@ -317,6 +318,7 @@ def test_concurrent_persistence_is_idempotent(account):
     assert len({row['event_id'] for row in rows}) == 1
 
 
+@pytest.mark.sqlite_only("drops and recreates idx_pending_events_dedup to test the SQLite boot migration (and would leave the shared Postgres schema altered)")
 def test_old_index_migrates_without_changing_existing_row(account):
     db, uid = account
     first = persist(db, uid)

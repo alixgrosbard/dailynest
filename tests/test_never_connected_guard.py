@@ -111,7 +111,8 @@ def test_guard_fails_open(env, monkeypatch):
     def boom(*a, **kw):
         raise RuntimeError('db is unhappy')
 
-    monkeypatch.setattr(Database, 'get_user_tokens', boom)
+    # type(db): on Postgres `Database()` is a PostgresDatabase.
+    monkeypatch.setattr(type(db), 'get_user_tokens', boom)
 
     with pytest.raises(_CredsCalled):
         main.run_digest_for_user(uid)

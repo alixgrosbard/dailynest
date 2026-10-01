@@ -16,6 +16,7 @@ import sys
 import importlib
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -112,7 +113,7 @@ def _paying_user(db, email, name='X', sub='sub_1'):
 def _insert_digest(db, user_id, sent_days_ago=1, opened=False):
     n = int(sent_days_ago)
     opened_expr = (f"datetime('now', '-{n} days')" if opened else 'NULL')
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             f"""INSERT INTO digest_history
                 (user_id, email_count, items_extracted, digest_content,

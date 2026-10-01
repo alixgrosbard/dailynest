@@ -3,6 +3,8 @@ Confirms the interlock excludes a school sender and a marketing sender is flagge
 and that the AI verdict drives the active/cleared write."""
 import os, tempfile, uuid
 import pytest
+from tests.neutral_db import session as neutral_session
+from tests.neutral_db import ensure_user as neutral_ensure_user
 
 
 @pytest.fixture()
@@ -11,7 +13,8 @@ def db():
     from database import Database
     d = Database()
     uid = str(uuid.uuid4())
-    with d._connection() as c:
+    with neutral_session(d) as c:
+        neutral_ensure_user(c, uid)   # Postgres enforces the users foreign key
         # (no users row needed — aggregate_sender_stats reads pending_events only)
         # Marketing venue: 4 Family events, all from ONE email (newsletter signature).
         for i in range(4):

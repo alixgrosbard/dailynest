@@ -3,6 +3,8 @@
 import sqlite3
 
 import pytest
+from tests.neutral_db import is_pg
+from tests.neutral_db import session as neutral_session
 
 from classroom_opening import receipt_marker
 from database import Database
@@ -35,7 +37,7 @@ def test_duplicate_delivery_receipts_are_idempotent(db):
     _log(db, "parent-a", KEY_A)
 
     assert db.get_classroom_opening_receipts("parent-a", [KEY_A]) == {KEY_A}
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         count = conn.execute(
             "SELECT COUNT(*) FROM classroom_opening_receipts"
         ).fetchone()[0]
@@ -44,7 +46,7 @@ def test_duplicate_delivery_receipts_are_idempotent(db):
 
 def test_history_cleanup_does_not_remove_delivery_receipts(db):
     history_id = _log(db, "parent-a", KEY_A)
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE digest_history SET sent_at = datetime('now', '-60 days') "
             "WHERE id = ?", (history_id,))
@@ -56,16 +58,38 @@ def test_history_cleanup_does_not_remove_delivery_receipts(db):
 
 
 def test_receipt_failure_rolls_back_digest_history(db):
-    with db._connection() as conn:
-        conn.execute(
-            "CREATE TRIGGER reject_classroom_receipt BEFORE INSERT ON "
-            "classroom_opening_receipts BEGIN SELECT RAISE(ABORT, 'receipt failed'); END"
-        )
+    import psycopg2
+    on_pg = is_pg(db)
+    with neutral_session(db) as conn:
+        if on_pg:
+            # Postgres triggers call a function (and, unlike SQLite's, live in
+            # the schema until dropped: removed in the finally below).
+            conn.execute(
+                "CREATE OR REPLACE FUNCTION reject_classroom_receipt() "
+                "RETURNS trigger AS $$ BEGIN "
+                "RAISE EXCEPTION 'receipt failed'; END $$ LANGUAGE plpgsql")
+            conn.execute(
+                "CREATE TRIGGER reject_classroom_receipt BEFORE INSERT ON "
+                "classroom_opening_receipts FOR EACH ROW "
+                "EXECUTE FUNCTION reject_classroom_receipt()")
+        else:
+            conn.execute(
+                "CREATE TRIGGER reject_classroom_receipt BEFORE INSERT ON "
+                "classroom_opening_receipts BEGIN SELECT RAISE(ABORT, 'receipt failed'); END"
+            )
 
-    with pytest.raises(sqlite3.IntegrityError, match="receipt failed"):
-        _log(db, "parent-a", KEY_A)
+    try:
+        with pytest.raises((sqlite3.IntegrityError, psycopg2.Error),
+                           match="receipt failed"):
+            _log(db, "parent-a", KEY_A)
+    finally:
+        if on_pg:
+            with neutral_session(db) as conn:
+                conn.execute("DROP TRIGGER IF EXISTS reject_classroom_receipt "
+                             "ON classroom_opening_receipts")
+                conn.execute("DROP FUNCTION IF EXISTS reject_classroom_receipt()")
 
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         count = conn.execute("SELECT COUNT(*) FROM digest_history").fetchone()[0]
     assert count == 0
 

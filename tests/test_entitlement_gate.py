@@ -25,6 +25,7 @@ pins a calendar date or compares against the real wall clock; synthetic
 
 import os
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
 import sys
 import uuid
 from datetime import datetime, time, timedelta
@@ -76,7 +77,7 @@ def _mk_user(db, email=None, **overrides):
     # scheduler/watchdog skip them before the entitlement gate is ever reached.
     db.upsert_user_tokens(uid, 'access-tok', 'refresh-tok')
     if overrides:
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         sets = ', '.join(f"{k} = ?" for k in overrides)
         conn.execute(f"UPDATE users SET {sets} WHERE id = ?",
                      (*overrides.values(), uid))
@@ -114,7 +115,7 @@ def _richard(db):
 
 
 def _quality_events(db, uid, kind=entitlement.SKIP_KIND):
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     rows = conn.execute(
         "SELECT kind, detail, severity FROM digest_quality_events "
         "WHERE user_id = ? AND kind = ?", (uid, kind)).fetchall()
@@ -123,7 +124,7 @@ def _quality_events(db, uid, kind=entitlement.SKIP_KIND):
 
 
 def _digest_jobs(db, uid):
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     rows = conn.execute(
         "SELECT status, trigger_source FROM digest_jobs WHERE user_id = ?",
         (uid,)).fetchall()
@@ -249,7 +250,7 @@ class TestIsHouseholdEntitled:
         """backfill_households mirrors a member's sub onto households; an
         admin merge can leave it there alone. Widest signal wins."""
         uid, hh = _richard(db)
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         conn.execute("UPDATE households SET stripe_subscription_id = 'sub_hh' "
                      "WHERE id = ?", (hh,))
         conn.commit()
@@ -258,7 +259,7 @@ class TestIsHouseholdEntitled:
 
     def test_inactive_entitled_member_does_not_keep_it_alive(self, db):
         primary, partner, hh = self._pair(db)
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         conn.execute("UPDATE users SET is_active = 0, "
                      "stripe_subscription_id = 'sub_old' WHERE id = ?",
                      (partner,))
@@ -331,7 +332,7 @@ class TestShouldSkipSend:
         uid, hh = _richard(db)
         assert entitlement.should_skip_send(db, uid, household_id=hh) is True
         # A subscription anywhere in the household keeps the send.
-        conn = sqlite3.connect(str(db.db_path))
+        conn = neutral_connect(db)
         conn.execute("UPDATE households SET stripe_subscription_id = 'sub_hh' "
                      "WHERE id = ?", (hh,))
         conn.commit()
@@ -575,7 +576,7 @@ def _no_stripe_in_watchdog(monkeypatch):
 
 
 def _shape_household(db, hh, digest_time='07:00', tz='America/New_York'):
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     conn.execute(
         "UPDATE households SET digest_time = ?, timezone = ?, "
         "digest_frequency = 'daily', digest_days = 'everyday', "

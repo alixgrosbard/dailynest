@@ -825,15 +825,12 @@ def _handle_pair_callback(pair_token: str, user_info: dict, credentials) -> dict
         raise ValueError("This DailyNest invite is no longer active. Ask the inviter to send a new one.")
 
     # Expiry check (defensive — accept route also blocks expired before redirecting)
-    try:
-        expires_at = datetime.strptime(invite['expires_at'], '%Y-%m-%d %H:%M:%S')
-        if expires_at < datetime.utcnow():
-            raise ValueError("This DailyNest invite expired. Ask the inviter to send a new one.")
-    except (ValueError, TypeError) as e:
-        # If it's the explicit "expired" ValueError above, re-raise; otherwise
-        # treat unparseable expiry as non-expiring.
-        if "expired" in str(e):
-            raise
+    # (Text on SQLite, a datetime on Postgres; an unreadable expiry is treated
+    # as non-expiring, as before.)
+    from time_utils import as_naive_datetime
+    expires_at = as_naive_datetime(invite.get('expires_at'))
+    if expires_at and expires_at < datetime.utcnow():
+        raise ValueError("This DailyNest invite expired. Ask the inviter to send a new one.")
 
     partner_email = (user_info.get('email') or '').strip().lower()
     if not partner_email:

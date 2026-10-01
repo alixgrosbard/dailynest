@@ -10,6 +10,7 @@ dismissed_at IS NULL AND hidden_at IS NULL, same as the digest render.
 """
 
 import os
+from tests.neutral_db import session as neutral_session
 import sys
 from datetime import datetime, timedelta
 
@@ -39,7 +40,7 @@ def _seed_event(temp_db, uid, title, hidden_reason=None, dismissed=False,
     if hidden_reason:
         temp_db.mark_event_hidden(uid, event_id, hidden_reason)
     if dismissed:
-        with temp_db._connection() as conn:
+        with neutral_session(temp_db) as conn:
             conn.cursor().execute(
                 "UPDATE pending_events SET dismissed_at = datetime('now') "
                 "WHERE event_id = ?", (event_id,))
@@ -103,7 +104,7 @@ def test_family_timeline_suppresses_hidden_twins(temp_db):
     uid = _make_user(temp_db, email='timeline@example.com', gid='g-tl-1')
 
     def _history_row(title):
-        with temp_db._connection() as conn:
+        with neutral_session(temp_db) as conn:
             conn.cursor().execute(
                 "INSERT INTO child_history (id, user_id, child_name, item_type,"
                 " title, item_date) VALUES (?, ?, 'Family', 'event', ?, '2026-07-18')",

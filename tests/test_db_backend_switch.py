@@ -105,6 +105,7 @@ def test_postgres_returns_the_postgres_backend_and_skips_sqlite(monkeypatch, tmp
 
 
 @needs_pg
+@pytest.mark.sqlite_only("asserts which engine Database() builds from DATABASE_BACKEND; the Postgres suite forces every Database() onto Postgres")
 def test_backend_is_read_at_construction_time(monkeypatch, tmp_path):
     from database_pg import PostgresDatabase
     monkeypatch.setenv('DATABASE_URL', PG_TEST_DSN)

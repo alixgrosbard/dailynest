@@ -26,6 +26,7 @@ import threading as _threading_mod
 from datetime import datetime, time as dtime, timedelta, timezone
 
 import pytest
+from tests.neutral_db import session as neutral_session
 import pytz
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -64,14 +65,14 @@ class _CaptureThread:
 
 
 def _mint_tokens(db, uid):
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "INSERT INTO user_tokens (user_id, access_token, refresh_token) "
             "VALUES (?, ?, ?)", (uid, 'a', 'r'))
 
 
 def _job_rows(db, uid):
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT * FROM digest_jobs WHERE user_id = ? ORDER BY created_at",
@@ -79,14 +80,24 @@ def _job_rows(db, uid):
         return [dict(r) for r in rows]
 
 
-def _add_job(db, uid, trigger_source, status, minutes_ago=0):
+def _add_job(db, uid, trigger_source, status, minutes_ago=0, anchor=None):
+    """`anchor` (a UTC datetime) stamps created_at relative to a SIMULATED
+    clock instead of the real one. The watchdog tests run the check at a
+    simulated local noon, so a job stamped 'minutes_ago' from the REAL clock
+    lands before that day's slot window whenever the suite runs overnight UTC
+    (a clock-of-day flake that has nothing to do with the engine)."""
     jid = db.create_digest_job(uid, trigger_source=trigger_source)
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         if status != 'running':
             conn.execute(
                 "UPDATE digest_jobs SET status = ?, completed_at = "
                 "CURRENT_TIMESTAMP WHERE id = ?", (status, jid))
-        if minutes_ago:
+        if anchor is not None:
+            conn.execute(
+                "UPDATE digest_jobs SET created_at = ? WHERE id = ?",
+                ((anchor - timedelta(minutes=int(minutes_ago))).strftime(
+                    '%Y-%m-%d %H:%M:%S'), jid))
+        elif minutes_ago:
             conn.execute(
                 "UPDATE digest_jobs SET created_at = "
                 f"datetime('now', '-{int(minutes_ago)} minutes') WHERE id = ?",
@@ -455,7 +466,7 @@ class TestCatchUpDeliveredCheck:
         temp_db.update_user(uid, onboarding_complete=1)
         hh_id = temp_db.get_user(uid)['household_id']
         tz = _safe_tz()
-        with temp_db._connection() as conn:
+        with neutral_session(temp_db) as conn:
             conn.execute(
                 "UPDATE households SET digest_time = '00:00', timezone = ? "
                 "WHERE id = ?", (tz, hh_id))
@@ -672,7 +683,7 @@ class TestWatchdogFirstDigestPending:
         uid = db.create_user(email, gid, 'WD')
         _mint_tokens(db, uid)
         hh_id = db.get_user(uid)['household_id']
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             conn.execute(
                 "UPDATE users SET onboarding_complete = 1, trial_ends_at = ? "
                 "WHERE id = ?",
@@ -708,8 +719,10 @@ class TestWatchdogFirstDigestPending:
         import missed_digest_watchdog as mdw
         uid, _hh = self._mk_household(temp_db, 'wd1@example.com', 'g-wd1')
         # The gap shape: backfill done, scheduled run gate-skipped.
-        _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=90)
-        jid = _add_job(temp_db, uid, 'scheduled', 'running', minutes_ago=60)
+        _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=90,
+                 anchor=self._noon())
+        jid = _add_job(temp_db, uid, 'scheduled', 'running', minutes_ago=60,
+                       anchor=self._noon())
         temp_db.complete_digest_job(jid, status='skipped',
                                     error='first_digest_backfill_pending')
         alerts = []
@@ -743,7 +756,8 @@ class TestWatchdogFirstDigestPending:
         uid, _hh = self._mk_household(temp_db, 'wd3@example.com', 'g-wd3')
         temp_db.log_digest(email_count=1, items_extracted=1,
                            content='<html>d</html>', user_id=uid)
-        _add_job(temp_db, uid, 'initial_scan', 'failed', minutes_ago=90)
+        _add_job(temp_db, uid, 'initial_scan', 'failed', minutes_ago=90,
+                 anchor=self._noon())
         out = mdw.check_missed_digests(
             temp_db, now_utc=self._noon(), enabled=True,
             send_alert_fn=lambda s, b: None)
@@ -758,7 +772,8 @@ class TestWatchdogFirstDigestPending:
         monkeypatch.delenv(FLAG, raising=False)
         import missed_digest_watchdog as mdw
         uid, _hh = self._mk_household(temp_db, 'wd4@example.com', 'g-wd4')
-        _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=90)
+        _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=90,
+                 anchor=self._noon())
         out = mdw.check_missed_digests(
             temp_db, now_utc=self._noon(), enabled=True,
             send_alert_fn=lambda s, b: None)

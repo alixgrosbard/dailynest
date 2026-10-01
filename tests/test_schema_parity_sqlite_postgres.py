@@ -279,6 +279,7 @@ def test_expected_sqlite_only_sets_are_not_stale(sqlite_schema, pg_schema):
         f'columns={stale_cols}')
 
 
+@pytest.mark.sqlite_only("statically scans database.py's SQLite CREATE TABLE statements")
 def test_every_runtime_created_table_is_covered(sqlite_schema):
     """Guard on the enumeration itself: any module that does
     `CREATE TABLE IF NOT EXISTS <name> (` must show up in the SQLite schema

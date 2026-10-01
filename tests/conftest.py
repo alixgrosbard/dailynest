@@ -201,6 +201,17 @@ def _pg_suite_setup():
 if PG_SUITE_URL:
     _pg_suite_setup()
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        'markers',
+        "sqlite_only(reason): the test's whole point is a SQLite internal "
+        "(a db_path file, PRAGMA / sqlite_master, the _init_db boot "
+        "migrations, sqlite3 date functions in the SQL under test). It is "
+        "skipped when the suite runs against Postgres (PG_SUITE_URL set) and "
+        "runs as always otherwise. A test that merely uses SQLite to seed a "
+        "row should use tests/neutral_db.py instead, not this marker.")
+
+
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.
 
@@ -533,17 +544,47 @@ if PG_SUITE_URL:
         except Exception:
             pass
 
+    _PG_TABLE_COUNT_SQL = ("SELECT count(*) FROM information_schema.tables "
+                           "WHERE table_schema='public' "
+                           "AND table_type='BASE TABLE'")
+
     def _pg_suite_connect():
         conn = _PG_SUITE_STATE.get('conn')
+        if conn is not None and not conn.closed:
+            # Some modules create their own tables at runtime (judge_restore_log,
+            # the business report ones, ...). They exist only on the SQLite
+            # database of the test that made them; left in the shared worker
+            # database they would leak into every later test (one test counts
+            # every table with a user_id column). One cheap count per test
+            # notices a stray table and puts the schema back to the template's.
+            cur = conn.cursor()
+            cur.execute(_PG_TABLE_COUNT_SQL)
+            if cur.fetchone()[0] != _PG_SUITE_STATE.get('table_count'):
+                base = _PG_SUITE_STATE['template_tables']
+                cur.execute("SELECT table_name FROM information_schema.tables "
+                            "WHERE table_schema='public' "
+                            "AND table_type='BASE TABLE'")
+                for (t,) in cur.fetchall():
+                    if t not in base:
+                        cur.execute('DROP TABLE IF EXISTS "%s" CASCADE' % t)
+                cur.execute(_PG_TABLE_COUNT_SQL)
+                if cur.fetchone()[0] != _PG_SUITE_STATE.get('table_count'):
+                    conn.close()          # still different: rebuild the lists
+                    conn = None
         if conn is None or conn.closed:
             conn = _pg2.connect(_PG_SUITE_STATE['url'])
             conn.autocommit = True
             cur = conn.cursor()
+            cur.execute(_PG_TABLE_COUNT_SQL)
+            _PG_SUITE_STATE['table_count'] = cur.fetchone()[0]
             cur.execute("SELECT table_name FROM information_schema.tables "
                         "WHERE table_schema='public' AND table_type='BASE TABLE' "
                         "AND table_name NOT IN ('alembic_version', %s)",
                         (_PG_SEED_TABLE,))
             tables = sorted(r[0] for r in cur.fetchall())
+            if 'template_tables' not in _PG_SUITE_STATE:
+                _PG_SUITE_STATE['template_tables'] = set(tables) | {
+                    'alembic_version', _PG_SEED_TABLE}
             cur.execute('SELECT tbl FROM %s' % _PG_SEED_TABLE)
             seeded = sorted(r[0] for r in cur.fetchall())
             # table -> sequences it owns (identity / serial), so a table that
@@ -742,7 +783,13 @@ if PG_SUITE_URL:
                    'backfill_household_schedules / _init_db) is intentionally '
                    'not ported to Postgres; Alembic owns the schema')
         for item in items:
-            if _pg_suite_calls_sqlite_boot(item):
+            marker = item.get_closest_marker('sqlite_only')
+            if marker is not None:
+                why = (marker.args[0] if marker.args
+                       else marker.kwargs.get('reason', 'SQLite internals'))
+                item.add_marker(pytest.mark.skip(
+                    reason='SQLite-only by design: %s' % why))
+            elif _pg_suite_calls_sqlite_boot(item):
                 item.add_marker(skip)
 
     @pytest.fixture(autouse=True)

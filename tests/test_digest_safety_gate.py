@@ -22,6 +22,7 @@ import tempfile
 from datetime import datetime, timedelta
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -517,7 +518,7 @@ def test_stale_hold_triggers_one_rerun(tmp, monkeypatch, sent_emails):
         reasons=json.dumps(['broken']), html='<html>x</html>',
         subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
     # Backdate past the 2h threshold.
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
             "WHERE id = ?", (hold_id,))
@@ -545,7 +546,7 @@ def test_hold_rearms_one_rerun_after_new_deploy(tmp, monkeypatch, sent_emails):
         user_id=uid, user_email='parent@example.com',
         reasons=json.dumps(['broken']), html='<html>x</html>',
         subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
             "WHERE id = ?", (hold_id,))
@@ -580,7 +581,7 @@ def test_legacy_hold_with_null_commit_rearms_once_after_deploy(
         user_id=uid, user_email='parent@example.com',
         reasons=json.dumps(['broken']), html='<html>x</html>',
         subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET created_at = datetime('now', '-3 hours'), "
             "rerun_attempted_at = datetime('now', '-2 hours'), "
@@ -609,7 +610,7 @@ def test_still_held_reminder_from_sweep_includes_bytes_and_reasons(
         reasons=json.dumps(['Final HTML is 120,013 bytes — past the clip.']),
         html=held_html, subject='s', text_body='t',
         recipients=json.dumps(['parent@example.com']))
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
             "WHERE id = ?", (hold_id,))
@@ -618,7 +619,7 @@ def test_still_held_reminder_from_sweep_includes_bytes_and_reasons(
     # window (2026-07-07) so the reminder is not deferred as an imminent retry —
     # this test asserts reminder CONTENT, not the race-defer timing.
     db.mark_hold_rerun_attempted(hold_id, commit='dddddddddddd')
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET rerun_attempted_at = datetime('now', '-1 hour') "
             "WHERE id = ?", (hold_id,))
@@ -664,7 +665,7 @@ def test_freeze_hold_with_future_release_is_never_still_held(
         subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
     # Backdate well past both the 2h stale threshold and the 48h expiry
     # threshold — old enough that a non-freeze hold would have expired.
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
             "WHERE id = ?", (hold_id,))
@@ -696,7 +697,7 @@ def test_freeze_hold_past_release_falls_back_to_normal_stale_handling(
         user_id=uid, user_email='parent@example.com',
         reasons=reasons, html='<html>frozen letter</html>',
         subject='s', text_body='t', recipients=json.dumps(['parent@example.com']))
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET created_at = datetime('now', '-3 hours') "
             "WHERE id = ?", (hold_id,))
@@ -780,7 +781,7 @@ def test_deploy_rearm_rerun_with_tier4_compact_sends_and_releases(
         reasons=json.dumps(['Final HTML is 145,376 bytes — past the clip.']),
         html='<html>held-snapshot</html>', subject='s', text_body='t',
         recipients=json.dumps(['parent@example.com']))
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET created_at = datetime('now', '-3 hours'), "
             "reminder_sent_at = datetime('now', '-2 hours') WHERE id = ?",

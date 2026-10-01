@@ -1,3 +1,4 @@
+import pytest
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
@@ -419,6 +420,7 @@ def test_malformed_source_url_is_ignored_and_plain_text_keeps_child():
     assert "Areef" in text
 
 
+@pytest.mark.sqlite_only("the Ledger shadow reads a standalone SQLite customer file named by DATABASE_PATH")
 def test_end_to_end_shadow_writes_only_shadow_artifacts(tmp_path, monkeypatch):
     customer = tmp_path / "dailynest.db"
     connection = sqlite3.connect(customer)
@@ -465,6 +467,7 @@ def test_end_to_end_shadow_writes_only_shadow_artifacts(tmp_path, monkeypatch):
             f"{_household_key('hh1')}.sqlite").exists()
 
 
+@pytest.mark.sqlite_only("the Ledger shadow reads a standalone SQLite customer file named by DATABASE_PATH")
 def test_corrupt_application_journal_skips_day_and_records_one_admin_failure(
         tmp_path, monkeypatch):
     customer = tmp_path / "dailynest.db"
@@ -487,6 +490,7 @@ def test_corrupt_application_journal_skips_day_and_records_one_admin_failure(
     assert len(list((tmp_path / "letter_ledger" / "runs").glob("*.json"))) == 1
 
 
+@pytest.mark.sqlite_only("the Ledger shadow reads a standalone SQLite customer file named by DATABASE_PATH")
 def test_application_report_has_explicit_claim_contract(tmp_path, monkeypatch):
     customer = tmp_path / "dailynest.db"
     connection = sqlite3.connect(customer)
@@ -552,6 +556,7 @@ def test_interrupted_household_day_claim_can_resume_after_writer_lock_recovers(t
         "resumed", "hh", "2026-09-07", now, allow_interrupted=True) is True
 
 
+@pytest.mark.sqlite_only("the Ledger shadow reads a standalone SQLite customer file named by DATABASE_PATH")
 def test_journals_are_keyed_by_household_not_email_local_part(tmp_path, monkeypatch):
     customer = tmp_path / "dailynest.db"
     connection = sqlite3.connect(customer)

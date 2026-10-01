@@ -3,6 +3,8 @@ VISIBLE (audit) but NEVER consumed (only 'active' suppresses), and activate
 promotes it WITHOUT clobbering its accrued stats."""
 import os, tempfile
 import pytest
+from tests.neutral_db import session as neutral_session
+from tests.neutral_db import ensure_user as neutral_ensure_user
 
 
 @pytest.fixture()
@@ -63,7 +65,8 @@ def test_dismiss_count_is_distinct_users_not_rows(db):
     import uuid
     from marketing_learner import aggregate_sender_stats
     uid = str(uuid.uuid4())
-    with db._connection() as c:
+    with neutral_session(db) as c:
+        neutral_ensure_user(c, uid)   # Postgres enforces the users foreign key
         # the sender must appear in pending_events to get a stats slot at all
         for i in range(4):
             c.execute(

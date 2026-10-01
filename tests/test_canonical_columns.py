@@ -4,13 +4,12 @@ These columns are inert in Phase 1 (nothing reads them); the tests assert the
 schema migration ran and the two write helpers persist thread_id/event_group_id.
 """
 import uuid
+from tests.neutral_db import table_columns as neutral_table_columns
 
 
 def _columns(temp_db, table):
     with temp_db._connection() as conn:
-        cur = conn.cursor()
-        cur.execute(f"PRAGMA table_info({table})")
-        return {row[1] for row in cur.fetchall()}
+        return set(neutral_table_columns(conn, table))
 
 
 _CANON_COLS = {"thread_id", "event_group_id", "canonical_key", "canonical_id"}

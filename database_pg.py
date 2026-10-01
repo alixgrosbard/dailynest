@@ -91,6 +91,7 @@ from database import (
     _grade_int_to_current_grade_text_full,
     grade_label_for,
     _row_signals,
+    _camp_row_protected,
     undated_event_persist_enabled,
     _hidden_footer_marketing_sql,
     # Keep-stamp provenance (2026-08-07): one definition of the two values,
@@ -1849,6 +1850,30 @@ class PostgresDatabase:
                 elif d and d['decision_action']=='correct':
                     _series_correction_id=d['decision_id']; child_name=d['new_child']
 
+        # A reparse of the exact source occurrence cannot mint a second row
+        # merely because the parser repeated the old date or kid. The saved
+        # parent decision owns that row until undone (mirror of
+        # database.py's add_pending_event).
+        if user_id and source_email_id and title:
+            with self._connection() as conn:
+                cur = self._dict_cursor(conn)
+                cur.execute(
+                    """SELECT d.item_id FROM parent_item_decisions d
+                       JOIN pending_events e ON e.event_id=d.item_id
+                       WHERE d.user_id=%s AND d.item_kind='event'
+                         AND d.source_email_id=%s AND d.title_normalized=%s
+                         AND ((COALESCE(lower(trim(d.old_child)), '') = COALESCE(lower(trim(%s)), '')
+                               AND substr(COALESCE(d.old_date,''),1,10)=substr(COALESCE(%s,''),1,10))
+                              OR (COALESCE(lower(trim(d.new_child)), '') = COALESCE(lower(trim(%s)), '')
+                                  AND substr(COALESCE(d.new_date,''),1,10)=substr(COALESCE(%s,''),1,10)))
+                         AND d.undone_at IS NULL
+                       ORDER BY d.sequence_id DESC LIMIT 1""",
+                    (user_id, source_email_id, _normalize_event_title(title),
+                     child_name, start_time, child_name, start_time))
+                decided = cur.fetchone()
+                if decided:
+                    return decided['item_id']
+
         if user_id and source_email_id and (not source_subject or not source_sender):
             try:
                 with self._connection() as conn:
@@ -2008,13 +2033,23 @@ class PostgresDatabase:
             normalized_new = _normalize_event_title(title)
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
-                cursor.execute(
-                    """SELECT event_id, title, description, date_authority, source_subject, source_sender
-                       FROM pending_events
-                       WHERE user_id = %s AND substr(start_time, 1, 10) = %s
-                         AND school_calendar_key IS NULL""",
-                    (user_id, date_part)
-                )
+                if _briefing_pilot:
+                    cursor.execute(
+                        """SELECT event_id, title, description, date_authority, source_subject, source_sender
+                           FROM pending_events
+                           WHERE user_id = %s AND substr(start_time, 1, 10) = %s
+                             AND school_calendar_key IS NULL
+                             AND COALESCE(lower(trim(child_name)),'')=COALESCE(lower(trim(%s)),'')""",
+                        (user_id, date_part, child_name)
+                    )
+                else:
+                    cursor.execute(
+                        """SELECT event_id, title, description, date_authority, source_subject, source_sender
+                           FROM pending_events
+                           WHERE user_id = %s AND substr(start_time, 1, 10) = %s
+                             AND school_calendar_key IS NULL""",
+                        (user_id, date_part)
+                    )
                 for row in cursor.fetchall():
                     if _events_are_similar(
                         _normalize_event_title(row['title']),
@@ -4096,7 +4131,8 @@ class PostgresDatabase:
             # look "live" to an older original in the same sweep.
             cursor.execute(
                 f"""SELECT dj.id, dj.user_id, u.email, dj.trigger_source,
-                          dj.created_at, dj.retry_count, dj.parent_job_id
+                          dj.created_at, dj.retry_count, dj.parent_job_id,
+                          dj.checkpoint_build_id, dj.checkpoint_lease_token
                    FROM digest_jobs dj
                    LEFT JOIN users u ON u.id = dj.user_id
                    WHERE dj.status = 'running'
@@ -4122,9 +4158,29 @@ class PostgresDatabase:
                 _send_admin_alert = None
 
             for job in stale_jobs:
-                job_id, user_id, email, trigger_source, created_at, retry_count, parent_job_id = job
+                (job_id, user_id, email, trigger_source, created_at, retry_count,
+                 parent_job_id, checkpoint_build_id, checkpoint_lease_token) = job
                 retry_count = retry_count or 0
                 threshold = slow_age_minutes if trigger_source in SLOW_TRIGGERS else max_age_minutes
+
+                # Durable briefing lease (same check as the SQLite twin): a
+                # build that still holds a live, unexpired lease is working,
+                # whatever its age. lease_expires_at is ISO text with a +00:00
+                # suffix on both engines, compared as text.
+                if checkpoint_build_id and checkpoint_lease_token:
+                    cursor.execute(
+                        """SELECT 1 FROM briefing_builds
+                           WHERE build_id = %s AND status = 'active'
+                             AND lease_token = %s
+                             AND lease_expires_at > to_char(
+                                 NOW() AT TIME ZONE 'UTC',
+                                 'YYYY-MM-DD"T"HH24:MI:SS.US') || '+00:00'""",
+                        (checkpoint_build_id, checkpoint_lease_token),
+                    )
+                    if cursor.fetchone():
+                        print(f"[Watchdog] Job {job_id} left running: "
+                              "durable briefing lease is live")
+                        continue
 
                 # In-process liveness (2026-09-13, Maisie): the build thread
                 # that owns this row is usually still alive on this very
@@ -4387,12 +4443,15 @@ class PostgresDatabase:
             return dict(row) if row else None
 
     def get_latest_sending_digest_job(self, user_id: str) -> Optional[Dict]:
-        """Mirror of database.py's get_latest_sending_digest_job."""
+        """Mirror of database.py's get_latest_sending_digest_job: excludes
+        the signup backfill ('initial_scan'), the exact-slot no-email proof
+        ('horizon_empty') and the first-send readiness gate's 'skipped'."""
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
                 "SELECT * FROM digest_jobs WHERE user_id = %s "
-                "AND trigger_source != 'initial_scan' AND status != 'skipped' "
+                "AND trigger_source NOT IN ('initial_scan', 'horizon_empty') "
+                "AND status != 'skipped' "
                 "ORDER BY created_at DESC LIMIT 1",
                 (user_id,))
             row = cursor.fetchone()
@@ -7366,8 +7425,10 @@ class PostgresDatabase:
     def clear_reauth(self, user_id: str, keep_email_stamp: bool = False):
         """Clear the reauth pause. keep_email_stamp=True is the ADMIN unpause
         (does not re-arm the one-per-episode customer email — see the SQLite
-        twin for the 2026-08-03 4-emails-in-30-minutes incident). Idempotent;
-        never raises."""
+        twin for the 2026-08-03 4-emails-in-30-minutes incident). A REAL
+        reconnect (the default) also clears reconnect_episode_id so a future
+        revocation starts a fresh episode, exactly as the SQLite twin does.
+        Idempotent; never raises."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
@@ -7378,7 +7439,8 @@ class PostgresDatabase:
                 else:
                     cursor.execute(
                         "UPDATE users SET reauth_required_at = NULL, "
-                        "reauth_email_sent_at = NULL WHERE id = %s",
+                        "reauth_email_sent_at = NULL, "
+                        "reconnect_episode_id = NULL WHERE id = %s",
                         (user_id,))
         except Exception as e:
             print(f"[DB] clear_reauth failed: {e}")
@@ -7634,7 +7696,10 @@ class PostgresDatabase:
     def get_users_with_dead_tokens(self) -> List[Dict]:
         """Active, not-yet-paused users in the dead-token state. Dead = no
         user_tokens row, OR their LATEST digest_jobs row failed with the
-        re-auth error class. Fail-safe -> []."""
+        re-auth error class. Email-first accounts whose Google identity is
+        still a ``pending:`` placeholder have never connected a mailbox, so
+        they are unfinished signups, not re-auth candidates (same as the
+        SQLite twin). Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
@@ -7642,6 +7707,9 @@ class PostgresDatabase:
                     SELECT u.id, u.email, u.display_name FROM users u
                     WHERE u.is_active = 1
                       AND u.reauth_required_at IS NULL
+                      AND u.google_id IS NOT NULL
+                      AND u.google_id != ''
+                      AND u.google_id NOT LIKE 'pending:%'
                       AND (
                         NOT EXISTS (SELECT 1 FROM user_tokens t WHERE t.user_id = u.id)
                         OR EXISTS (
@@ -8358,6 +8426,7 @@ class PostgresDatabase:
 
     def get_school_calendar_events_for_user(self, user_id: str, start: str = None,
                                             end: str = None, kinds=None):
+        import school_calendar as _sc
         cals = self.list_school_calendars_for_user(user_id)
         out = []
         for cal in cals:
@@ -8367,12 +8436,9 @@ class PostgresDatabase:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
-                feed_url = str(cal.get('feed_url') or '').strip()
-                source = str(cal.get('source') or '').strip()
-                r['source_url'] = (
-                    feed_url if feed_url.startswith(('http://', 'https://'))
-                    else source if source.startswith(('http://', 'https://'))
-                    else '')
+                # One resolver for both engines (the verified source_url
+                # column, then the feed / source fallbacks).
+                r['source_url'] = _sc.published_source_url(cal, r)
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))
         return out
@@ -9679,13 +9745,19 @@ class PostgresDatabase:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute(
-                    "SELECT user_id, domain, camp_name FROM detected_camps "
+                    "SELECT user_id, domain, camp_name, signals FROM detected_camps "
                     "WHERE dismissed_at IS NULL")
                 rows = cursor.fetchall()
                 for r in rows:
                     try:
                         hit = denylist_fn(r['domain'])
                     except Exception:
+                        hit = False
+                    # PROTECT (2026-07-24 incident): an unmistakable camp is
+                    # never dismissed by a hygiene sweep, whatever the
+                    # denylist says (same rule as the SQLite twin).
+                    if hit and _camp_row_protected(
+                            r['domain'], r['camp_name'], _row_signals(r)):
                         hit = False
                     if hit:
                         out['matched'].append(
@@ -9755,7 +9827,7 @@ class PostgresDatabase:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute(
-                    "SELECT user_id, domain, camp_name FROM detected_camps "
+                    "SELECT user_id, domain, camp_name, signals FROM detected_camps "
                     "WHERE dismissed_at IS NULL")
                 rows = cursor.fetchall()
                 plan = []
@@ -9766,6 +9838,23 @@ class PostgresDatabase:
                         action, value = ('keep', r['camp_name'])
                     if action == 'keep':
                         continue
+                    # PROTECT (2026-07-24 incident). A row headed for
+                    # DISMISSAL that is really a camp keeps its protection and
+                    # loses only the fabricated person name (rewritten to a
+                    # domain-derived label). Same rule as the SQLite twin.
+                    if (action != 'normalize' or not value) and \
+                            _camp_row_protected(
+                                r['domain'], r['camp_name'], _row_signals(r)):
+                        derived = ''
+                        try:
+                            from camp_detection import _clean_camp_name
+                            derived = _clean_camp_name('', r['domain']) or ''
+                        except Exception:
+                            derived = ''
+                        if derived and derived != r['camp_name']:
+                            action, value = 'normalize', derived
+                        else:
+                            continue
                     plan.append({
                         'user_id': r['user_id'], 'domain': r['domain'],
                         'camp_name': r['camp_name'], 'action': action,
@@ -14598,12 +14687,15 @@ class PostgresDatabase:
     # ---- reconnect episodes, onboarding stamp, household count (lifecycle) ----
 
     def get_reauth_paused_users(self) -> List[Dict]:
-        """Every currently-paused active user. Fail-safe -> []."""
+        """Every currently-paused active user, including those who already
+        received reconnect email 1 (the 3-email money-protection sequence
+        sends 2 and 3). Carries `timezone`: the sequence only mails inside the
+        customer's own local window. Fail-safe -> []."""
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute("""
-                    SELECT id, email, display_name, household_id, is_active,
+                    SELECT id, email, display_name, timezone, household_id, is_active,
                            google_id,
                            reconnect_episode_id, reauth_required_at,
                            reauth_email_sent_at
@@ -14970,7 +15062,7 @@ class PostgresDatabase:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute("""
-                    SELECT id, email, display_name, household_id, is_active,
+                    SELECT id, email, display_name, timezone, household_id, is_active,
                            payment_dunning_episode_id,
                            payment_dunning_started_at,
                            stripe_subscription_id, stripe_customer_id

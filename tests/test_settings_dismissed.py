@@ -13,6 +13,7 @@ on http://localhost.
 """
 
 import pytest
+from tests.neutral_db import session as neutral_session
 from flask import session
 
 
@@ -110,7 +111,7 @@ class TestGetDismissedItemsDetailed:
         uid = _make_onboarded_user(temp_db)
         eid = _seed_dismissed_event(temp_db, uid, "Old Dismiss")
         # Backdate the dismiss to 90 days ago — outside the 60-day window.
-        with temp_db._connection() as conn:
+        with neutral_session(temp_db) as conn:
             conn.execute(
                 "UPDATE pending_events SET dismissed_at = datetime('now', '-90 days') "
                 "WHERE event_id = ?", (eid,))
@@ -187,7 +188,7 @@ class TestRestore:
         assert "/settings/dismissed" in resp.headers["Location"]
 
         # Row is undismissed in the DB.
-        with temp_db._connection() as conn:
+        with neutral_session(temp_db) as conn:
             cur = conn.execute(
                 "SELECT dismissed_at FROM pending_events WHERE event_id = ?", (eid,))
             assert cur.fetchone()[0] is None
@@ -208,7 +209,7 @@ class TestRestore:
             session["user_id"] = uid
             resp = settings_dismissed_restore("action", aid)
         assert resp.status_code == 302
-        with temp_db._connection() as conn:
+        with neutral_session(temp_db) as conn:
             cur = conn.execute(
                 "SELECT dismissed_at FROM action_items WHERE item_id = ?", (aid,))
             assert cur.fetchone()[0] is None
@@ -227,7 +228,7 @@ class TestRestore:
             resp = settings_dismissed_restore("event", eid)
         assert resp.status_code == 302
         # B's event stays dismissed.
-        with temp_db._connection() as conn:
+        with neutral_session(temp_db) as conn:
             cur = conn.execute(
                 "SELECT dismissed_at FROM pending_events WHERE event_id = ?", (eid,))
             assert cur.fetchone()[0] is not None
@@ -241,7 +242,7 @@ class TestRestore:
         ):
             session["user_id"] = uid
             settings_dismissed_restore("event", eid)
-        with temp_db._connection() as conn:
+        with neutral_session(temp_db) as conn:
             cur = conn.execute(
                 "SELECT event_type, item_kind, item_id FROM engagement_events "
                 "WHERE user_id = ? AND event_type = 'restored'", (uid,))

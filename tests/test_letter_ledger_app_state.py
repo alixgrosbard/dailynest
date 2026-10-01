@@ -12,6 +12,7 @@ import json
 import threading
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 import app_state
 import letter_ledger_engine as engine
@@ -124,7 +125,7 @@ def test_corrupt_stored_value_is_quarantined_prev_restored_and_raises(
         engine.load_state(FOUNDER)
 
     assert len(alerts) == 1
-    with app_state._db()._connection() as conn:
+    with neutral_session(app_state._db()) as conn:
         quarantined = conn.execute(
             "SELECT value FROM app_state WHERE key LIKE ?",
             ('ledger_quarantine:alixgrosbard.json:%',)).fetchall()
@@ -202,7 +203,7 @@ def test_a_lease_left_by_a_dead_build_expires(monkeypatch):
     with pytest.raises(live.LedgerBusyError):
         with live._build_lock(FOUNDER):
             pass
-    with app_state._db()._connection() as conn:
+    with neutral_session(app_state._db()) as conn:
         conn.execute(
             "UPDATE app_state SET updated_at = datetime('now', '-2 hours') "
             "WHERE key = ?", (key,))

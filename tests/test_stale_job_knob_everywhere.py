@@ -30,6 +30,7 @@ behaviour and a drift here is invisible until it costs somebody a letter.
 import re
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 import database
 from database import Database, stale_job_minutes
@@ -72,7 +73,7 @@ class TestTheKnobIsHonoured:
         monkeypatch.setenv(ENV, '75')
         uid = db.create_user('becky@x.com', 'g1', 'Becky')
         job_id = db.create_digest_job(uid, trigger_source='catch_up')
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             conn.execute(
                 "UPDATE digest_jobs SET created_at = "
                 "datetime('now', '-45 minutes') WHERE id = ?", (job_id,))
@@ -82,7 +83,7 @@ class TestTheKnobIsHonoured:
         monkeypatch.setenv(ENV, '75')
         uid = db.create_user('becky@x.com', 'g2', 'Becky')
         job_id = db.create_digest_job(uid, trigger_source='catch_up')
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             conn.execute(
                 "UPDATE digest_jobs SET created_at = "
                 "datetime('now', '-200 minutes') WHERE id = ?", (job_id,))
@@ -95,7 +96,7 @@ class TestTheKnobIsHonoured:
         assert stale_job_minutes() == database.STALE_DIGEST_JOB_MINUTES
         uid = db.create_user('becky@x.com', 'g3', 'Becky')
         job_id = db.create_digest_job(uid, trigger_source='catch_up')
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             # Becky is an established family (two letters weeks ago);
             # a family inside their first two letters gets 180 minutes.
             for days in (30, 15):
@@ -113,7 +114,7 @@ class TestTheKnobIsHonoured:
         monkeypatch.setenv(ENV, '75')
         uid = db.create_user('becky@x.com', 'g4', 'Becky')
         job_id = db.create_digest_job(uid, trigger_source='catch_up')
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             conn.execute(
                 "UPDATE digest_jobs SET created_at = "
                 "datetime('now', '-45 minutes') WHERE id = ?", (job_id,))

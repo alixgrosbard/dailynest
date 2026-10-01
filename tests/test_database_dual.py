@@ -5372,7 +5372,9 @@ def test_execute_grade_advance_for_child_applies_plan(db):
     assert ok is True
 
     row = _fetch_one_dict(db, 'children', 'id', child_id)
-    assert row['grade'] == 4
+    # children.grade is INTEGER on SQLite and TEXT on Postgres (migration
+    # 0059): a raw read returns 4 and '4'. The app coerces on its own reads.
+    assert str(row['grade']) == '4'
     assert row['grade_advanced_at'] is not None
 
 

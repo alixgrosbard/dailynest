@@ -73,6 +73,12 @@ def _reset_pg(instance):
 ])
 def db(request, tmp_path):
     if request.param == 'sqlite':
+        if os.environ.get('PG_SUITE_URL'):
+            pytest.skip(
+                'SQLite-only by design: under PG_SUITE_URL every Database() is '
+                'Postgres, so this param would only rerun [postgres] on the '
+                'shared worker database, which keeps the runtime-created '
+                'tables these tests expect to be absent')
         yield Database(db_path=str(tmp_path / 'portable.db'))
     else:
         instance = PostgresDatabase(dsn=PG_TEST_DSN)
