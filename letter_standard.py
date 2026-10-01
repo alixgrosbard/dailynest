@@ -742,6 +742,12 @@ def check_right_day_heading(letter, roster) -> list:
             continue
         if r['kind'] == 'action' and d <= day + timedelta(days=want):
             continue   # an overdue or due-today to-do belongs in Today
+        # A break that started earlier and is still running on the heading's
+        # day belongs under it (Hamilton's Fall Break, Sep 28 to Oct 2, under
+        # Today on Oct 1; the renderer files it there since 2026-09-30).
+        target = (day + timedelta(days=want)).isoformat()
+        if r.get('end_date') and r['date'] <= target <= r['end_date']:
+            continue
         if d != day + timedelta(days=want):
             out.append(_f('right_day_heading', "'%s' (%s) sits under %s"
                           % (r['title'][:70], r['day_label'], r['section']), r))
