@@ -45347,6 +45347,11 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: widen after two clean founder
     #     weeks; delete when it is the only way a letter carries yesterday.
     ('CARRY_FORWARD_ENABLED', 'bool', None),
+    #   CARRY_FORWARD_FLEET (2026-10-01, default OFF) — with
+    #     CARRY_FORWARD_ENABLED on, every family, not just the founder.
+    #     Only dated events carry. SUNSET: delete with the founder list
+    #     once fleet-wide is the default.
+    ('CARRY_FORWARD_FLEET', 'bool', None),
     #   WEATHER_LINE_ENABLED (2026-09-20) — one line under the headline
     #     saying the morning and afternoon temperature and what to put
     #     the kids in. Digest 2.0 only, default OFF, founder allowlist;
