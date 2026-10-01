@@ -230,22 +230,29 @@ def _kid_labels(child):
                 'family', 'unknown', 'both', 'all')}
 
 
-def topic_covered(title, child, existing, children=None):
+def topic_covered(title, child, existing, children=None, kind=None):
     """True when the letter already says something about this row.
 
-    `existing` is a list of (title, child) for every row the letter
-    shows, events and to-dos alike. Covered means the strict
-    same-homework test (`_store_already_covers`), or a row naming the
-    same kid or no kid that shares at least two of this row's topic
+    `existing` lists every row the letter shows, events and to-dos
+    alike, as (title, child) or (title, child, kind). Covered means the
+    strict same-homework test (`_store_already_covers`), or a row naming
+    the same kid or no kid that shares at least two of this row's topic
     words and at least half of them ("Club of Riverdale session
     booking" is covered by "Club of Riverdale tennis session"). Two
     different named kids are never the same row. Cursor's second
     replay, 2026-10-01: nine of the 21 rows carry-forward would have
     wrongly brought back were already in the next letter in other
-    words."""
+    words.
+
+    An event and a to-do are only the same row when their topic words
+    differ by one word at most ("Add Support: JG to the calendar" and
+    "Support: JG"). A to-do ABOUT an event is its own row: Cursor's
+    third replay found "Confirm Open School Night childcare with Missy's
+    office" skipped because the letter still showed Open School Night."""
     from oneshot_digest import _store_already_covers
-    titles = [t for t, _ in existing]
-    kids_of = [c for _, c in existing]
+    rows = [(r[0], r[1], r[2] if len(r) > 2 else None) for r in existing]
+    titles = [t for t, _, _ in rows]
+    kids_of = [c for _, c, _ in rows]
     if _store_already_covers(title, titles, children=children,
                              stored_child=child, existing_children=kids_of):
         return True
@@ -257,12 +264,19 @@ def topic_covered(title, child, existing, children=None):
     words = _topic_words(title, all_kids)
     if len(words) < 2:
         return False
-    for other_title, other_child in existing:
+    for other_title, other_child, other_kind in rows:
         theirs = _kid_labels(other_child)
         if mine and theirs and mine.isdisjoint(theirs):
             continue
-        shared = words & _topic_words(other_title, all_kids | theirs)
-        if len(shared) >= 2 and len(shared) * 2 >= len(words):
+        other = _topic_words(other_title, all_kids | theirs)
+        shared = words & other
+        if len(shared) < 2:
+            continue
+        if kind and other_kind and kind != other_kind:
+            if len(words ^ other) <= 1:
+                return True
+            continue
+        if len(shared) * 2 >= len(words):
             return True
     return False
 
@@ -352,10 +366,12 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
         counts = {'shipped': len(event_ids) + len(action_ids), 'carried': 0,
                   'already_written': 0}
         existing = (
-            list(zip(_visible_titles(events, 'event'),
-                     _visible_kids(events, 'event')))
-            + list(zip(_visible_titles(actions, 'action'),
-                       _visible_kids(actions, 'action'))))
+            [(t, c, 'event') for t, c in zip(
+                _visible_titles(events, 'event'),
+                _visible_kids(events, 'event'))]
+            + [(t, c, 'action') for t, c in zip(
+                _visible_titles(actions, 'action'),
+                _visible_kids(actions, 'action'))])
         for kind, ids, rows, key in (
                 ('event', event_ids, events, 'title'),
                 ('action', action_ids, actions, 'task')):
@@ -376,11 +392,11 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
                 if not row.get(key):
                     continue
                 if topic_covered(row[key], row.get('child'), existing,
-                                 children=children):
+                                 children=children, kind=kind):
                     counts['already_written'] += 1
                     continue
                 rows.append(row)
-                existing.append((row[key], row.get('child')))
+                existing.append((row[key], row.get('child'), kind))
                 counts['carried'] += 1
                 print(f'[carry-forward] kept {kind} {row[key][:80]!r}')
         parsed['events'] = events
@@ -427,8 +443,9 @@ def replay_report(db, user_id, days=7, household_id=None):
         # published school day, a calendar notice).
         next_rows = []
         try:
-            from digest_qa_checks import parse_rendered_rows
-            next_rows = [(r.get('title') or '', r.get('child') or '')
+            from digest_qa_checks import _qa_row_kind, parse_rendered_rows
+            next_rows = [(r.get('title') or '', r.get('child') or '',
+                          _qa_row_kind(r))
                          for r in parse_rendered_rows(html_b)]
         except Exception:
             next_rows = []
@@ -437,7 +454,7 @@ def replay_report(db, user_id, days=7, household_id=None):
                 row = _load(db, kind, item_id) or {}
                 next_rows.append(
                     (row.get('title' if kind == 'event' else 'task') or '',
-                     row.get('child_name') or ''))
+                     row.get('child_name') or '', kind))
         night = {'from': sent_a, 'to': sent_b, 'shown': 0, 'still_shown': 0,
                  'reworded': 0, 'closed': {}, 'left_out': [],
                  'vanished_open': []}
@@ -454,7 +471,8 @@ def replay_report(db, user_id, days=7, household_id=None):
                         'not_owned', 0) + 1
                     continue
                 title = row.get('title' if kind == 'event' else 'task') or ''
-                if topic_covered(title, row.get('child_name'), next_rows):
+                if topic_covered(title, row.get('child_name'), next_rows,
+                                 kind=kind):
                     night['reworded'] += 1
                     continue
                 date = _day(row.get('start_time') if kind == 'event'
