@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import tempfile
 import time
 import uuid
 from typing import Callable, Optional
@@ -96,6 +97,100 @@ def journal_shadow_enabled_for(email):
 def _root_dir():
     database_path = os.environ.get("DATABASE_PATH") or "/var/data/dailynest.db"
     return Path(database_path).resolve().parent / "letter_ledger"
+
+
+def _journal_dir():
+    """Where the working copy of a household journal lives while a run uses it.
+
+    Deliberately NOT the persistent disk: the journal is a SQLite file, and a
+    file on the disk ties the web service to one instance. The working copy
+    is rebuilt from ``report_store`` when it is missing (see
+    ``_restore_journal``) and copied back after every run (``_upload_journal``).
+    ``LETTER_LEDGER_JOURNAL_DIR`` overrides the folder (tests, a bigger temp
+    volume).
+    """
+    override = (os.environ.get("LETTER_LEDGER_JOURNAL_DIR") or "").strip()
+    if override:
+        return Path(override)
+    return Path(tempfile.gettempdir()) / "dailynest_ledger_journal"
+
+
+JOURNAL_REPORT_NAMESPACE = "letter_ledger_journal"
+RUNS_REPORT_NAMESPACE = "letter_ledger_runs"
+
+
+def _journal_fallback_dir():
+    """Local stand-in for the report store's journal copies when R2 is not
+    configured. Only used until the R2 env vars exist."""
+    return _root_dir() / "journal_store"
+
+
+def _restore_journal(journal_path):
+    """If the working copy is missing, fetch the last uploaded one.
+
+    Returns True when a copy was restored. Never raises: a missing or
+    unreadable copy simply means the journal starts over, which is the
+    accepted cost of keeping it off the disk."""
+    import report_store
+    try:
+        if journal_path.exists():
+            return False
+        data = report_store.get(
+            f"{JOURNAL_REPORT_NAMESPACE}/{journal_path.name}",
+            fallback_dir=_journal_fallback_dir())
+        if not data:
+            return False
+        journal_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = journal_path.with_name(journal_path.name + ".restore.tmp")
+        temporary.write_bytes(data)
+        os.replace(temporary, journal_path)
+        print(f"[ledger-journal] restored {journal_path.name} "
+              f"({len(data)} bytes) from the report store")
+        return True
+    except Exception as error:
+        print(f"[ledger-journal] restore skipped: "
+              f"{type(error).__name__}: {error}")
+        return False
+
+
+def _upload_journal(journal_path):
+    """Copy a consistent snapshot of the journal to the report store.
+
+    Uses SQLite's online backup so the upload is never a half-written WAL
+    file. Never raises; a failed upload is logged and the next run tries
+    again."""
+    import report_store
+    snapshot = None
+    try:
+        if not journal_path.exists():
+            return None
+        snapshot = journal_path.with_name(journal_path.name + ".upload.tmp")
+        source = sqlite3.connect(str(journal_path), timeout=30)
+        try:
+            target = sqlite3.connect(str(snapshot), timeout=30)
+            try:
+                source.backup(target)
+            finally:
+                target.close()
+        finally:
+            source.close()
+        where = report_store.put(
+            f"{JOURNAL_REPORT_NAMESPACE}/{journal_path.name}",
+            snapshot.read_bytes(), "application/vnd.sqlite3",
+            fallback_dir=_journal_fallback_dir())
+        if not where:
+            print(f"[ledger-journal] upload of {journal_path.name} failed")
+        return where
+    except Exception as error:
+        print(f"[ledger-journal] upload skipped: "
+              f"{type(error).__name__}: {error}")
+        return None
+    finally:
+        if snapshot is not None:
+            try:
+                snapshot.unlink()
+            except OSError:
+                pass
 
 
 def _local(email):
@@ -261,18 +356,28 @@ def _processing_complete(progress, intake_unsupported, capacity_errors,
                 intake_unsupported or capacity_errors or not intake_complete)
 
 
+_ARTIFACT_TYPES = {"html": "text/html; charset=utf-8",
+                   "txt": "text/plain; charset=utf-8",
+                   "json": "application/json"}
+
+
 def _artifact(email, day, suffix, body):
-    folder = _root_dir() / "runs"
-    folder.mkdir(parents=True, exist_ok=True)
+    """Store one run artifact through the report store. Returns where it
+    landed (a local path in the fallback) and raises OSError when it could
+    not be stored, as the disk write did."""
+    import report_store
     clock = datetime.now().strftime("%H%M%S%f")
     email_digest = hashlib.sha256(email.casefold().encode("utf-8")).hexdigest()[:10]
     unique = uuid.uuid4().hex[:12]
-    path = folder / (f"{day}_{clock}_{_local(email)}_{email_digest}_{unique}"
-                     f".plain.{suffix}")
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(body, encoding="utf-8")
-    os.replace(temporary, path)
-    return str(path)
+    name = (f"{day}_{clock}_{_local(email)}_{email_digest}_{unique}"
+            f".plain.{suffix}")
+    where = report_store.put(
+        f"{RUNS_REPORT_NAMESPACE}/{name}", body,
+        _ARTIFACT_TYPES.get(suffix, "application/octet-stream"),
+        fallback_dir=_root_dir() / "runs")
+    if not where:
+        raise OSError(f"could not store ledger run artifact {name}")
+    return where
 
 
 def run_application_shadow(user_id, user_email, day=None, rebuild=False,
@@ -297,7 +402,7 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                     "status": "refused", "error": "target user unavailable",
                     "source_completeness_verified": False}
         household_id = str(target.get("household_id") or user_id)
-    journal_path = (_root_dir() / "journal" /
+    journal_path = (_journal_dir() /
                     f"{_household_key(household_id)}.sqlite")
     lock_path = Path(f"{journal_path}.writer.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -314,6 +419,7 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
                           "customer_tables_written": False}}
     journal = None
     try:
+        _restore_journal(journal_path)
         journal_existed = journal_path.exists()
         opened = Journal.open_checked(journal_path, now=now,
                                       allow_rebuild=rebuild,
@@ -573,4 +679,7 @@ def run_application_shadow(user_id, user_email, day=None, rebuild=False,
     finally:
         delivery_guard.__exit__(None, None, None)
         journal.close()
+        # Off the disk: the working copy is in a temp folder, so every run
+        # leaves a consistent copy in the report store for the next one.
+        _upload_journal(journal_path)
         writer_lock.close()

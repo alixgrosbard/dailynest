@@ -199,6 +199,31 @@ def _deterministic_check_vendor(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _ledger_journal_beside_test_db(request, monkeypatch):
+    """The ledger journal's working copy lives in a shared temp folder in
+    production (it is off the persistent disk). Tests that exercise it set
+    DATABASE_PATH to a per-test folder, so point the working copy at that
+    folder instead, or parallel workers would share one journal file.
+    Only test_letter_ledger* files get this; the production default is
+    pinned in tests/test_report_store.py."""
+    name = os.path.basename(str(getattr(request.node, 'fspath', '')))
+    if not name.startswith('test_letter_ledger'):
+        return
+    import importlib
+    from pathlib import Path
+    mod = importlib.import_module('letter_ledger_shadow')
+
+    def _beside_db():
+        override = (os.environ.get('LETTER_LEDGER_JOURNAL_DIR') or '').strip()
+        if override:
+            return Path(override)
+        db = os.environ.get('DATABASE_PATH') or '/var/data/dailynest.db'
+        return Path(db).resolve().parent / 'letter_ledger' / 'journal'
+
+    monkeypatch.setattr(mod, '_journal_dir', _beside_db)
+
+
 @pytest.fixture
 def temp_dir():
     """Create a temporary directory that is cleaned up after the test.

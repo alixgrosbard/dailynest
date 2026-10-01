@@ -24066,7 +24066,7 @@ def admin_letter_ledger():
                 for h in recent)) or 'none')
             + '</li>')
         plain_path = lle.plain_state_path(em)
-        if os.path.exists(plain_path):
+        if lle.state_exists(plain_path, em):
             try:
                 pst = lle.load_state(em, path=plain_path)
             except lle.LedgerStateCorrupt:
@@ -24217,7 +24217,7 @@ def admin_letter_ledger_run():
 
 @app.route('/admin/oneshot-shadows')
 def admin_oneshot_shadows():
-    """Digest 2.0 shadow copies: list disk backups + fire a founder-only
+    """Digest 2.0 shadow copies: list saved copies + fire a founder-only
     run without waiting on a friendly's real send.
 
     Usage: /admin/oneshot-shadows?key=$ADMIN_KEY
@@ -24298,7 +24298,7 @@ trial of that one copy — it does not change the live digest.</p>
 <a href="/admin/oneshot-shadows/run?key={key_q}&amp;user=all&amp;execute=1">
 run now</a></li>
 </ul>
-<h2>Saved on disk</h2>
+<h2>Saved reports</h2>
 {table}
 </body></html>"""
     return html_page
@@ -24311,11 +24311,9 @@ def admin_oneshot_shadows_view():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     import oneshot_digest
-    path = oneshot_digest.resolve_shadow_artifact(request.args.get('file'))
-    if not path:
+    body = oneshot_digest.read_shadow_artifact(request.args.get('file'))
+    if body is None:
         return {'error': 'not found'}, 404
-    with open(path, encoding='utf-8') as f:
-        body = f.read()
     return body, 200, {'Content-Type': 'text/html; charset=utf-8'}
 
 

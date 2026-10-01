@@ -802,14 +802,40 @@ def gate_root(root=None):
                         'digest_policy_gate')
 
 
+REPORT_NAMESPACE = 'digest_policy_gate'
+
+
+def _where(root=None):
+    """(key prefix, local fallback folder, sub-folder) for a report root.
+
+    Reports go through ``report_store`` under ``digest_policy_gate/``. The
+    manual runs' root is a ``manual`` folder inside the gate's own root, which
+    becomes the ``digest_policy_gate/manual/`` key prefix. A root outside the
+    gate's folder (a test's temp folder) is just a different local fallback.
+    """
+    base = gate_root()
+    if root is None:
+        return REPORT_NAMESPACE, base, ''
+    root = os.fspath(root)
+    rel = os.path.relpath(root, base)
+    if rel != '.' and not rel.startswith('..') and not os.path.isabs(rel):
+        return REPORT_NAMESPACE, base, rel.replace(os.sep, '/')
+    return REPORT_NAMESPACE, root, ''
+
+
+def _join_key(namespace, sub, *parts):
+    return '/'.join([namespace] + ([sub] if sub else []) + list(parts))
+
+
 def save_night(report, root=None):
-    """Atomically publish one night's report."""
+    """Publish one night's report (and each policy's letter as its own
+    HTML file) through the report store. Returns where the JSON landed and
+    raises OSError if a file could not be stored, as the disk write did."""
+    import report_store
     day_value = str((report or {}).get('day') or '')[:10]
     date.fromisoformat(day_value)
-    folder = gate_root(root)
-    os.makedirs(folder, exist_ok=True)
+    namespace, fallback, sub = _where(root)
     published = copy.deepcopy(report or {})
-    artifact_folder = os.path.join(folder, 'artifacts', day_value)
     for family_index, family in enumerate(published.get('results') or []):
         safe_email = re.sub(
             r'[^a-z0-9.-]+', '_',
@@ -817,38 +843,51 @@ def save_night(report, root=None):
         for policy, data in ((family or {}).get('policies') or {}).items():
             if not isinstance(data, dict) or 'html' not in data:
                 continue
-            os.makedirs(artifact_folder, exist_ok=True)
             filename = f'{family_index:02d}_{safe_email}_{policy}.html'
-            artifact_path = os.path.join(artifact_folder, filename)
-            artifact_tmp = artifact_path + '.tmp'
-            with open(artifact_tmp, 'w', encoding='utf-8') as handle:
-                handle.write(str(data.pop('html') or ''))
-            os.replace(artifact_tmp, artifact_path)
-            data['artifact'] = os.path.relpath(artifact_path, folder)
-    path = os.path.join(folder, f'{day_value}.json')
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as handle:
-        json.dump(published, handle, indent=1, sort_keys=True)
-    os.replace(tmp, path)
-    return path
+            relative = f'artifacts/{day_value}/{filename}'
+            where = report_store.put(
+                _join_key(namespace, sub, relative),
+                str(data.pop('html') or ''), 'text/html; charset=utf-8',
+                fallback_dir=fallback)
+            if not where:
+                raise OSError(f'could not store gate artifact {relative}')
+            data['artifact'] = relative
+    where = report_store.put(
+        _join_key(namespace, sub, f'{day_value}.json'),
+        json.dumps(published, indent=1, sort_keys=True),
+        'application/json', fallback_dir=fallback)
+    if not where:
+        raise OSError(f'could not store gate report {day_value}.json')
+    return where
 
 
 def load_nights(root=None, limit=30):
     """Read saved nights oldest first; unreadable evidence stays visible."""
-    folder = gate_root(root)
-    try:
-        names = sorted(name for name in os.listdir(folder)
-                       if _NIGHT_FILE_RE.fullmatch(name))
-    except OSError:
-        return []
+    import report_store
+    namespace, fallback, sub = _where(root)
+    prefix = _join_key(namespace, sub) + '/'
+    items = report_store.list(prefix, limit=5000, fallback_dir=fallback,
+                              recursive=False)
+    names = sorted(
+        name for name in (i['key'].rsplit('/', 1)[-1] for i in items)
+        if _NIGHT_FILE_RE.fullmatch(name))
     if limit is not None:
         names = names[-max(0, int(limit)):] if int(limit) else []
     nights = []
     for name in names:
         day_value = _NIGHT_FILE_RE.fullmatch(name).group(1)
+        raw = report_store.get(_join_key(namespace, sub, name),
+                               fallback_dir=fallback)
+        if raw is None:
+            nights.append({
+                'day': day_value,
+                'conclusive': False,
+                'night_status': 'unreadable',
+                'error': 'OSError: could not read the saved report',
+            })
+            continue
         try:
-            with open(os.path.join(folder, name), encoding='utf-8') as handle:
-                value = json.load(handle)
+            value = json.loads(raw.decode('utf-8'))
             if not isinstance(value, dict):
                 raise ValueError('not an object')
             nights.append(value)
@@ -859,7 +898,7 @@ def load_nights(root=None, limit=30):
                 'night_status': 'unreadable',
                 'error': 'invalid JSON',
             })
-        except (OSError, ValueError) as exc:
+        except (UnicodeDecodeError, ValueError) as exc:
             nights.append({
                 'day': day_value,
                 'conclusive': False,
