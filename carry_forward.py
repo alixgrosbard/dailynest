@@ -176,10 +176,14 @@ def closed_reason(row, kind, today_iso):
 def skip_reason(row, kind, today_iso):
     """Why an open row still would not come back, or '' if it would.
 
-    The same two rules the letter already applies to saved to-dos, so a
-    carried row is never something the rest of the letter would hide:
-    an everyday rule ("return the folder each morning") and an undated
-    to-do older than the fresh window the MEMORY block uses."""
+    An everyday rule ("return the folder each morning") never comes
+    back: the letter already hides it as a to-do. Age alone is not a
+    reason. The row was in the letter the family got yesterday, so an
+    undated to-do the letter was still showing is still live, however
+    long ago its email came (Cursor's second replay, 2026-10-01: the
+    age rule threw out Jack's dismissal form, Lucie's change of
+    clothes, the 2S intake, the 2S survey and asking Ben's mom, all
+    still in Tuesday's letter)."""
     if kind != 'action' or not isinstance(row, dict):
         return ''
     task = str(row.get('task') or '')
@@ -191,22 +195,76 @@ def skip_reason(row, kind, today_iso):
             return 'standing_rule'
     except Exception:
         pass
-    if not deadline:
-        try:
-            from oneshot_digest import _undated_todo_fresh_days
-            days = _undated_todo_fresh_days()
-        except Exception:
-            days = 0
-        made = _day(row.get('created_at'))
-        if days and made:
-            try:
-                age = (datetime.strptime(today_iso, '%Y-%m-%d')
-                       - datetime.strptime(made, '%Y-%m-%d')).days
-            except ValueError:
-                age = 0
-            if age > days:
-                return 'stale_undated'
     return ''
+
+
+# Words that say nothing about WHICH thing a row is about.
+_TOPIC_STOP = frozenset("""
+a an the and or of to for in on at by with from about as is are be your our
+my their his her its this that these those next before after due until up out
+off into over all any some new please need needs today tomorrow tonight week
+day days morning afternoon evening pm am re vs via per one two
+rsvp register sign submit send bring pay complete fill confirm reply respond
+return order schedule review download upload add update tell email call
+pack wear drop pick meet join watch follow buy renew approve create make
+arrange enroll contact read check apply keep ask get give share post plan
+finish set note remind reminder see let know find look go take have do
+""".split())
+
+
+def _topic_words(text, kids=()):
+    words = set()
+    for word in re.findall(r'[a-z0-9]+', str(text or '').lower()):
+        if len(word) > 3 and word.endswith('s') and not word.endswith('ss'):
+            word = word[:-1]
+        if len(word) < 2 or word in _TOPIC_STOP or word in kids:
+            continue
+        words.add(word)
+    return words
+
+
+def _kid_labels(child):
+    return {part.strip().lower().split(' ')[0]
+            for part in re.split(r'[,&/+]|\band\b', str(child or ''))
+            if part.strip() and part.strip().lower() not in (
+                'family', 'unknown', 'both', 'all')}
+
+
+def topic_covered(title, child, existing, children=None):
+    """True when the letter already says something about this row.
+
+    `existing` is a list of (title, child) for every row the letter
+    shows, events and to-dos alike. Covered means the strict
+    same-homework test (`_store_already_covers`), or a row naming the
+    same kid or no kid that shares at least two of this row's topic
+    words and at least half of them ("Club of Riverdale session
+    booking" is covered by "Club of Riverdale tennis session"). Two
+    different named kids are never the same row. Cursor's second
+    replay, 2026-10-01: nine of the 21 rows carry-forward would have
+    wrongly brought back were already in the next letter in other
+    words."""
+    from oneshot_digest import _store_already_covers
+    titles = [t for t, _ in existing]
+    kids_of = [c for _, c in existing]
+    if _store_already_covers(title, titles, children=children,
+                             stored_child=child, existing_children=kids_of):
+        return True
+    roster = {str((c or {}).get('name') or '').strip().lower().split(' ')[0]
+              for c in (children or []) if isinstance(c, dict)}
+    roster.discard('')
+    mine = _kid_labels(child)
+    all_kids = roster | mine
+    words = _topic_words(title, all_kids)
+    if len(words) < 2:
+        return False
+    for other_title, other_child in existing:
+        theirs = _kid_labels(other_child)
+        if mine and theirs and mine.isdisjoint(theirs):
+            continue
+        shared = words & _topic_words(other_title, all_kids | theirs)
+        if len(shared) >= 2 and len(shared) * 2 >= len(words):
+            return True
+    return False
 
 
 def _letter_row(row, kind):
@@ -282,8 +340,7 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
     returns the letter unchanged."""
     parsed = parsed if isinstance(parsed, dict) else {}
     try:
-        from oneshot_digest import (_store_already_covers, _visible_titles,
-                                    _visible_kids)
+        from oneshot_digest import _visible_titles, _visible_kids
         if letter_html is None:
             _, letter_html = last_letter(db, user_id, today_iso)
         event_ids, action_ids = shipped_ids(letter_html)
@@ -294,11 +351,14 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
         actions = list(parsed.get('action_items') or [])
         counts = {'shipped': len(event_ids) + len(action_ids), 'carried': 0,
                   'already_written': 0}
+        existing = (
+            list(zip(_visible_titles(events, 'event'),
+                     _visible_kids(events, 'event')))
+            + list(zip(_visible_titles(actions, 'action'),
+                       _visible_kids(actions, 'action'))))
         for kind, ids, rows, key in (
                 ('event', event_ids, events, 'title'),
                 ('action', action_ids, actions, 'task')):
-            titles = _visible_titles(rows, kind)
-            kids = _visible_kids(rows, kind)
             for item_id in ids:
                 stored = _load(db, kind, item_id)
                 if not _owned(stored, user_id, household_id):
@@ -315,15 +375,12 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
                 row['_carried_id'] = str(item_id)
                 if not row.get(key):
                     continue
-                if _store_already_covers(
-                        row[key], titles, children=children,
-                        stored_child=row.get('child'),
-                        existing_children=kids):
+                if topic_covered(row[key], row.get('child'), existing,
+                                 children=children):
                     counts['already_written'] += 1
                     continue
                 rows.append(row)
-                titles.append(row[key])
-                kids.append(row.get('child'))
+                existing.append((row[key], row.get('child')))
                 counts['carried'] += 1
                 print(f'[carry-forward] kept {kind} {row[key][:80]!r}')
         parsed['events'] = events
@@ -344,10 +401,8 @@ def replay_report(db, user_id, days=7, household_id=None):
     the store (not done, hidden or past) that the next letter did not
     show under any wording; carry-forward would bring each one back.
     `left_out` names every dropped row carry-forward would also leave
-    out, with the reason (its day passed, an everyday rule, a stale
-    undated to-do), so a grader can check both lists against the letter.
+    out, with the reason (its day passed, an everyday rule), so a grader can check both lists against the letter.
     No model call, no Gmail read, no write."""
-    from oneshot_digest import _store_already_covers
     try:
         history = db.get_user_digest_history(user_id, limit=max(2, days * 3))
     except Exception as exc:
@@ -367,14 +422,22 @@ def replay_report(db, user_id, days=7, household_id=None):
         day_b = sent_b[:10]
         ev_a, ac_a = shipped_ids(html_a)
         ev_b, ac_b = shipped_ids(html_b)
-        next_titles = {'event': [], 'action': []}
-        next_kids = {'event': [], 'action': []}
+        # Everything a reader could see in the next letter, events and
+        # to-dos alike, including rows that carry no store id (a
+        # published school day, a calendar notice).
+        next_rows = []
+        try:
+            from digest_qa_checks import parse_rendered_rows
+            next_rows = [(r.get('title') or '', r.get('child') or '')
+                         for r in parse_rendered_rows(html_b)]
+        except Exception:
+            next_rows = []
         for kind, ids in (('event', ev_b), ('action', ac_b)):
             for item_id in ids:
                 row = _load(db, kind, item_id) or {}
-                next_titles[kind].append(
-                    row.get('title' if kind == 'event' else 'task') or '')
-                next_kids[kind].append(row.get('child_name') or '')
+                next_rows.append(
+                    (row.get('title' if kind == 'event' else 'task') or '',
+                     row.get('child_name') or ''))
         night = {'from': sent_a, 'to': sent_b, 'shown': 0, 'still_shown': 0,
                  'reworded': 0, 'closed': {}, 'left_out': [],
                  'vanished_open': []}
@@ -391,10 +454,7 @@ def replay_report(db, user_id, days=7, household_id=None):
                         'not_owned', 0) + 1
                     continue
                 title = row.get('title' if kind == 'event' else 'task') or ''
-                if _store_already_covers(
-                        title, next_titles[kind],
-                        stored_child=row.get('child_name'),
-                        existing_children=next_kids[kind]):
+                if topic_covered(title, row.get('child_name'), next_rows):
                     night['reworded'] += 1
                     continue
                 date = _day(row.get('start_time') if kind == 'event'
@@ -438,7 +498,7 @@ def replay_report(db, user_id, days=7, household_id=None):
         'kept_with_carry_forward_pct': 100.0 if should_keep else None,
         'note': ('kept_today_pct = of the rows that should still show '
                  '(open, not done, not hidden, not past, not an everyday '
-                 'rule, not a stale undated to-do), how many the next '
+                 'rule), how many the next '
                  'letter really showed. Carry-forward brings back every '
                  'vanished_open row and none of the left_out rows.'),
     }
