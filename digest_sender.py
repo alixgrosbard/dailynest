@@ -6443,6 +6443,23 @@ class DigestSender:
             if self._one_brain_sunday_planning_active():
                 _first = self._v2_first_name() or 'there'
                 return f"The week ahead, {_first}."
+            # A cancellation or schedule change in the next week IS the
+            # subject (Jen Himmel 2026-10-01). Same rows the letter's top
+            # section shows.
+            try:
+                import schedule_change_lead as _change_lead
+                try:
+                    _evening = bool(self._evening_letter_active())
+                except Exception:
+                    _evening = False
+                _change = _change_lead.subject_lead(
+                    [item for item in (parsed_data.get('events') or [])
+                     if self._one_brain_row_is_visible(item)],
+                    self._v2_now_local().date(), skip_today=_evening)
+                if _change:
+                    return 'DailyNest: ' + _change[:90]
+            except Exception as _change_error:
+                print(f'[schedule-change] subject skipped (non-fatal): {_change_error}')
             must = []
             for kind, key in (('event', 'events'),
                               ('action', 'action_items')):
@@ -7451,11 +7468,16 @@ class DigestSender:
             _tonight = bool(self._evening_letter_active())
         except Exception:
             _tonight = False
-        return [('Tonight' if (_tonight and heading == 'Today') else heading,
-                 grouped[heading]) for heading in (
+        ordered = [('Tonight' if (_tonight and heading == 'Today') else heading,
+                    grouped[heading]) for heading in (
             'Earlier', 'Today', 'Tomorrow', 'Later',
             _letter_fit.FURTHER_OUT_HEADING,
             'Date to confirm', 'To do') if grouped.get(heading)]
+        # A cancellation or schedule change in the next week is the first
+        # thing in the letter (Jen Himmel 2026-10-01: Ari's canceled
+        # after-school sat second under Today). Same rows, printed once.
+        import schedule_change_lead as _change_lead
+        return _change_lead.pull_to_top(ordered, today, _clock_rank)
 
     # ---- SUNDAY WEEK VIEW (2026-09-06) ---------------------------------
     # Founder, reviewing Astra's plan: "I like the Sunday week view - let's
@@ -7855,27 +7877,37 @@ class DigestSender:
                    else 'YOUR DAILY BRIEFING.')
         lines = ['DAILYNEST', today, '', heading, '']
         lines.extend(self._one_brain_weather_text())
+        sections = self._one_brain_chronological_sections(parsed_data)
+        # A schedule-change section prints first, as in the HTML.
+        import schedule_change_lead as _change_lead
+        change_sections = []
+        if sections and _change_lead.is_heading(sections[0][0]):
+            change_sections, sections = sections[:1], sections[1:]
+        change_lines = []
+        lines.append('')  # placeholder, replaced below
+        change_at = len(lines) - 1
         lines.extend(self._one_brain_day_highlights_text(parsed_data))
         opening_text = self._classroom_opening_parts(parsed_data).get('text', '')
         if opening_text:
             lines.extend([opening_text, ''])
-        sections = self._one_brain_chronological_sections(parsed_data)
         lines.extend(self._one_brain_sunday_planning_text(parsed_data))
         lines.extend(self._one_brain_week_view_text(parsed_data))
         empty_explanation = ''
-        if not sections and (parsed_data or {}).get('_empty_proven'):
+        if (not sections and not change_sections
+                and (parsed_data or {}).get('_empty_proven')):
             empty_explanation = str(
                 (parsed_data or {}).get('_empty_explanation') or '').strip()
         if empty_explanation:
             lines.extend([empty_explanation, ''])
-        _item_n = 0
-        for heading, rows in sections:
+        counter = [0]
+
+        def _emit(heading, rows, lines):
             label = heading.upper()
             if heading == 'To do' and not _todo_cap_on():
                 label += f' · {len(rows)} OPEN'
             lines.append(label)
             for kind, item in rows:
-                _item_n += 1
+                counter[0] += 1
                 title = strip_title_html(item.get(
                     'title' if kind == 'event' else 'task'))
                 lines.append(title)
@@ -7917,7 +7949,7 @@ class DigestSender:
                     lines.append('  ' + str(item.get('_context_line')))
                 if kind == 'event':
                     for action in item.get('_context_actions') or []:
-                        _item_n += 1
+                        counter[0] += 1
                         task = str(action.get('task') or '').strip()
                         lines.append('  To do: ' + task)
                         deadline = str(action.get('deadline') or '').strip()
@@ -7940,6 +7972,13 @@ class DigestSender:
                     int(getattr(self, '_one_brain_fit_deferred', 0) or 0))
                 if deferred_line:
                     lines.extend([deferred_line, ''])
+
+        for heading, rows in sections:
+            _emit(heading, rows, lines)
+        for heading, rows in change_sections:
+            _emit(heading, rows, change_lines)
+        lines[change_at:change_at + 1] = change_lines
+        _item_n = counter[0]
         if (not any(heading == _letter_fit.FURTHER_OUT_HEADING
                     for heading, _rows in sections)):
             deferred_line = _letter_fit.deferred_line(
@@ -26984,6 +27023,13 @@ class DigestSender:
                 f'{heading}</div>{rendered}')
 
         chronological = self._one_brain_chronological_sections(parsed_data)
+        # A schedule-change section sits above everything else in the body,
+        # day highlights and the Sunday blocks included.
+        import schedule_change_lead as _change_lead
+        changes_html = ''
+        if chronological and _change_lead.is_heading(chronological[0][0]):
+            changes_html = _section(*chronological[0])
+            chronological = chronological[1:]
         sections = ''.join(
             _section(title, rows) for title, rows in chronological)
         if (not any(title == _letter_fit.FURTHER_OUT_HEADING
@@ -27037,7 +27083,7 @@ class DigestSender:
                 f'Hidden by a safety check ({len(hidden_rows)})</summary>'
                 + ''.join(hidden_lines) + '</details>')
         empty_explanation = ''
-        if not sections and (parsed_data or {}).get('_empty_proven'):
+        if not sections and not changes_html and (parsed_data or {}).get('_empty_proven'):
             empty_explanation = str(
                 (parsed_data or {}).get('_empty_explanation') or '').strip()
         explanation_html = (
@@ -27144,6 +27190,7 @@ class DigestSender:
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
             f'</div>{self._one_brain_weather_html()}'
+            f'{changes_html}'
             f'{self._one_brain_day_highlights_html(parsed_data)}'
             f'{self._classroom_opening_parts(parsed_data).get("html", "")}'
             f'{explanation_html}{sections}{hidden_html}'
