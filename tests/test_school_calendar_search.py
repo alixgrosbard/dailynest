@@ -421,14 +421,11 @@ class TestFetchAndStore:
         result = scs.fetch_and_store(
             db, 'Riverside Elementary', _good_verified(), execute=True,
             as_of=TODAY, http_get=_no_ics_anywhere, claude_call=claude_call)
-        assert result['outcome'] == 'saved'
+        assert result['outcome'] == 'needs_confirm'
+        assert result['stored'] is False
         assert result['n_structure'] == 3
-        cal = db.get_school_calendar_by_key('riverside')
-        assert cal['status'] == 'active'
-        events = db.get_school_calendar_events(cal['id'])
-        assert len(events) == 3
-        assert {'2026-09-21', '2026-10-12', '2026-11-25'} <= {
-            e['date'] for e in events}
+        assert result['source_url'] == 'https://riverside.org/calendar'
+        assert db.get_school_calendar_by_key('riverside') is None
 
     def test_last_years_calendar_fails_check_and_stores_nothing(self, tmp, monkeypatch):
         db = _db(tmp)
@@ -601,11 +598,14 @@ class TestRunNightly:
         summary = scs.run_nightly(
             db, now_utc=datetime(2026, 9, 27), execute=True,
             http_get=_no_ics_anywhere, claude_call=claude_call)
-        assert summary['saved'] == 1
-        cal = db.get_school_calendar_by_key('riverside')
-        assert cal is not None and cal['status'] == 'active'
+        assert summary['saved'] == 0
+        assert summary['to_confirm'] == 1
+        assert db.get_school_calendar_by_key('riverside') is None
         subject, body = scs.report_email(summary)
-        assert 'Saved' in body
+        assert 'Please confirm' in body
+        assert 'Saved (now in their letters)' not in body
+        assert 'Calendar: https://riverside.org/calendar' in body
+        assert '/school-calendar/review/' in body
         assert '1 famil' in body
 
     def test_ambiguous_end_to_end_reports_needs_you(self, tmp, monkeypatch):
@@ -936,3 +936,194 @@ class TestChatGPTSearch:
         parsed, _seen, err = scs.web_search(
             'Riverside Elementary', {}, client=client, model='gpt-test')
         assert parsed is None and err is None
+
+
+# ---------------------------------------------------------------------------
+# she confirms the school before any calendar is saved
+# ---------------------------------------------------------------------------
+
+_THREE_DAYS = [
+    {'date': '2026-09-21', 'title': 'Yom Kippur - school closed',
+     'kind': 'no_school'},
+    {'date': '2026-10-12', 'title': 'Indigenous Peoples Day - school closed',
+     'kind': 'no_school'},
+    {'date': '2026-11-25', 'end_date': '2026-11-27',
+     'title': 'Thanksgiving recess - school closed', 'kind': 'no_school'},
+]
+
+
+def _confirm_target(db, email='parent@example.com'):
+    uid = _family(db, 'Riverside Elementary', email=email)
+    return {
+        'school_key': 'riverside',
+        'school': 'Riverside Elementary',
+        'user_ids': [uid],
+        'family_count': 1,
+    }
+
+
+class TestFounderConfirms:
+    def test_right_school_saves_exactly_the_days_she_saw(self, tmp, monkeypatch):
+        db = _db(tmp)
+        target = _confirm_target(db)
+        stored = {
+            'found_name': 'Riverside Elementary School',
+            'domain': 'riverside.org',
+            'city': 'Scarsdale', 'state': 'NY', 'zip': '',
+            'zip_ok': False,
+            'source_url': 'https://riverside.org/calendar',
+            'dates': list(_THREE_DAYS),
+        }
+        review = scs.queue_confirm_review(db, target, stored)
+        page = scs.review_page(review, review['token'])
+        assert 'parent@example.com typed Riverside Elementary' in page
+        assert 'Riverside Elementary School' in page
+        assert 'https://riverside.org/calendar' in page
+        assert 'Yom Kippur - school closed' in page
+        assert 'Right school' in page
+        assert db.get_school_calendar_by_key('riverside') is None
+
+        # Opening the page does not save.
+        again = scs.review_page(scs.get_review(review['token']), review['token'])
+        assert 'Right school' in again
+        assert db.get_school_calendar_by_key('riverside') is None
+
+        done = scs.act_on_review(db, review['token'], 'right')
+        assert done['status'] == 'saved'
+        cal = db.get_school_calendar_by_key('riverside')
+        assert cal['status'] == 'active'
+        events = db.get_school_calendar_events(cal['id'])
+        assert {e['date'] for e in events} == {
+            '2026-09-21', '2026-10-12', '2026-11-25'}
+        titles = {e['title'] for e in events}
+        assert 'Yom Kippur - school closed' in titles
+        # A second tap does not write a second copy.
+        scs.act_on_review(db, review['token'], 'right')
+        assert len(db.get_school_calendar_events(cal['id'])) == 3
+
+    def test_wrong_school_is_not_suggested_again_this_year(self, tmp, monkeypatch):
+        db = _db(tmp)
+        target = _confirm_target(db)
+        review = scs.queue_confirm_review(db, target, {
+            'found_name': 'Riverside Elementary of Ohio',
+            'domain': 'riverside-ohio.org',
+            'source_url': 'https://riverside-ohio.org/calendar',
+            'dates': list(_THREE_DAYS),
+        })
+        done = scs.act_on_review(db, review['token'], 'wrong')
+        assert done['status'] == 'wrong'
+        assert db.get_school_calendar_by_key('riverside') is None
+        page = scs.review_page(done, review['token'])
+        assert 'Marked wrong' in page
+
+        parsed = {'candidates': [{
+            'name': 'Riverside Elementary of Ohio',
+            'official_website': 'https://riverside-ohio.org',
+            'state': 'NY',
+            'calendar_urls': ['https://riverside-ohio.org/calendar'],
+        }]}
+        monkeypatch.setattr(
+            scs, 'web_search',
+            lambda *a, **k: (parsed, ['https://riverside-ohio.org/'], None))
+        summary = scs.run_nightly(
+            db, now_utc=datetime(2026, 9, 27), execute=True,
+            schools=[{
+                'school_key': 'riverside',
+                'school': 'Riverside Elementary',
+                'user_ids': target['user_ids'],
+                'family_count': 1,
+                'timezones': ['America/New_York'],
+                'grades': [],
+                'sender_domains': ['riverside-ohio.org'],
+            }])
+        assert summary['to_confirm'] == 0
+        assert summary['schools'][0]['outcome'] == 'already_wrong'
+        built = scs.report_email(summary)
+        body = '' if not built else built[1]
+        assert 'riverside-ohio.org' not in body
+        assert db.get_school_calendar_by_key('riverside') is None
+
+    def test_pick_is_checked_the_next_night_and_still_not_saved(
+            self, tmp, monkeypatch):
+        db = _db(tmp)
+        _family(db, 'Riverside Elementary', email='parent@example.com',
+                tz='America/New_York')
+        parsed = {'candidates': [
+            {'name': 'Riverside Elementary (A)',
+             'official_website': 'https://riverside-a.k12.ny.us',
+             'state': 'NY',
+             'calendar_urls': ['https://riverside-a.k12.ny.us/calendar']},
+            {'name': 'Riverside Elementary (B)',
+             'official_website': 'https://riverside-b.k12.ny.us',
+             'state': 'NY'},
+        ]}
+        monkeypatch.setattr(scs, 'web_search', lambda *a, **k: (parsed, [], None))
+        orig = scs.search_targets
+
+        def _targets(db_, today, include_skipped=False):
+            base = orig(db_, today, include_skipped=include_skipped)
+            for t in base:
+                t['sender_domains'] = ['riverside-a.k12.ny.us',
+                                       'riverside-b.k12.ny.us']
+            return base
+        monkeypatch.setattr(scs, 'search_targets', _targets)
+        summary = scs.run_nightly(db, now_utc=datetime(2026, 9, 27),
+                                  execute=True)
+        row = summary['schools'][0]
+        assert row['outcome'] == 'ambiguous'
+        assert '/school-calendar/review/' in (row.get('review_url') or '')
+        token = row['review_url'].split('/school-calendar/review/')[1].split('?')[0]
+        picked = scs.act_on_review(db, token, 'pick', 0)
+        assert picked['status'] == 'picked'
+        assert db.get_school_calendar_by_key('riverside') is None
+
+        def _no_search(*a, **k):
+            raise AssertionError('the picked school is checked, not searched again')
+        monkeypatch.setattr(scs, 'web_search', _no_search)
+
+        def _checked(db_, school, verified, execute, as_of, **k):
+            assert verified.get('domain') == 'riverside-a.k12.ny.us'
+            return {
+                'outcome': 'needs_confirm', 'stored': False,
+                'n': 1, 'n_structure': 1,
+                'source_url': 'https://riverside-a.k12.ny.us/calendar',
+                'dates': [{'date': '2026-10-12', 'title': 'No school',
+                           'kind': 'no_school'}],
+                'found_name': verified.get('name') or '',
+                'domain': verified.get('domain') or '',
+                'city': '', 'state': 'NY', 'zip': '', 'zip_ok': False,
+            }
+        monkeypatch.setattr(scs, 'fetch_and_store', _checked)
+        nxt = scs.run_nightly(db, now_utc=datetime(2026, 9, 28), execute=True)
+        assert nxt['to_confirm'] == 1
+        assert nxt['schools'][0]['source_url'] == 'https://riverside-a.k12.ny.us/calendar'
+        assert db.get_school_calendar_by_key('riverside') is None
+
+    def test_review_link_is_the_only_way_in(self, tmp):
+        import web_server
+        db = Database(db_path=os.environ['DATABASE_PATH'])
+        review = scs.queue_confirm_review(db, _confirm_target(db), {
+            'found_name': 'Riverside Elementary School',
+            'domain': 'riverside.org',
+            'source_url': 'https://riverside.org/calendar',
+            'dates': list(_THREE_DAYS),
+        })
+        web_server.app.config['TESTING'] = True
+        client = web_server.app.test_client()
+        url = '/school-calendar/review/%s' % review['token']
+        assert client.get(url).status_code == 404
+        assert client.get(url + '?t=nope').status_code == 404
+        page = client.get(url + '?t=' + scs.review_sig(review['token']))
+        assert page.status_code == 200
+        body = page.get_data(as_text=True)
+        assert 'parent@example.com typed Riverside Elementary' in body
+        assert 'Open the calendar' in body
+        assert db.get_school_calendar_by_key('riverside') is None
+        saved = client.post(url, data={
+            't': scs.review_sig(review['token']),
+            'action': 'right',
+        })
+        assert saved.status_code == 200
+        assert 'Saved' in saved.get_data(as_text=True)
+        cal = db.get_school_calendar_by_key('riverside')
+        assert cal is not None and cal['status'] == 'active'

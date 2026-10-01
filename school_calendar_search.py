@@ -21,17 +21,28 @@ puts it back on Anthropic's web search. Only the finding step changed;
 every check on what gets saved is the same.
 
 Default OFF (`SCHOOL_CALENDAR_WEB_SEARCH`). A second switch
-(`SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE`) has to be on too before anything is
-stored -- with it off the whole run is a dry rehearsal: it searches,
-verifies, and reports what it WOULD save, and touches no table, no
-location overlay, and no search-memory cooldown, so the real run still
-happens once someone flips it.
+(`SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE`) has to be on too before a review
+is queued. The nightly run never saves a calendar on its own (founder
+2026-09-30: she confirms the school is right, and the email includes
+the calendar link). With the switch on, each calendar that passes the
+checks is parked for her: the nightly email links to a page that shows
+who typed the school, what was found, the calendar link, and the days.
+Right school saves exactly those days. Wrong means that website is not
+suggested again this school year. More than one match: she picks, and
+that one is checked the next night (still not saved until she says
+Right). With the switch off the whole run is a dry rehearsal: it
+searches, verifies, and reports what it WOULD ask her to confirm, and
+touches no table, no location overlay, and no search-memory cooldown.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import html
 import json
 import os
 import re
+import secrets
 import sqlite3
 import time
 from datetime import datetime, date as date_cls
@@ -360,6 +371,12 @@ def search_targets(db, today, include_skipped=False):
                 reason = 'not_thin'
             elif _recently_searched(memory.get(key), today_iso):
                 reason = 'recently_searched'
+        entry = memory.get(key) if isinstance(memory.get(key), dict) else {}
+        pending = _fresh_check_next(entry, today_iso)
+        # She already picked a school. Check that one even inside the
+        # two-week cooldown. A school that is no longer thin still waits.
+        if pending and reason == 'recently_searched':
+            reason = ''
         row = {
             'school_key': key,
             'school': name,
@@ -369,6 +386,8 @@ def search_targets(db, today, include_skipped=False):
             'grades': sorted(g['grades']),
             'skip_reason': reason,
         }
+        if pending and not reason:
+            row['check_next'] = pending
         if not reason:
             row['sender_domains'] = sorted(
                 _sender_domains_for_group(db, g['user_ids']))
@@ -899,6 +918,26 @@ def _same_site(host, domain):
     return bool(h) and h.count('.') >= 1 and d.endswith('.' + h)
 
 
+def _urls_on_site(urls, domain):
+    kept = []
+    for u in urls or []:
+        if isinstance(u, str) and u.strip() and _same_site(_hostname(u), domain):
+            kept.append(u.strip())
+    return kept
+
+
+def _search_choice(cand, domain, label):
+    """One school a founder can pick when the search found more than one."""
+    cand = cand or {}
+    return {
+        'name': label or cand.get('name') or domain,
+        'domain': domain or '',
+        'website': cand.get('official_website') or '',
+        'state': (cand.get('state') or '').strip().upper(),
+        'calendar_urls': _urls_on_site(cand.get('calendar_urls'), domain),
+    }
+
+
 def verify(school, hints, parsed, seen_urls):
     """Decide whether a web-search reply proves ONE right school.
 
@@ -941,13 +980,20 @@ def verify(school, hints, parsed, seen_urls):
 
     if not campus_pass:
         names = []
+        choices = []
         for c, d in state_pass:
             for camp in (c.get('campuses') or []):
-                names.append('%s: %s' % (c.get('name') or d, camp))
-        return {'outcome': 'ambiguous', 'candidates': names}
+                label = '%s: %s' % (c.get('name') or d, camp)
+                names.append(label)
+                choices.append(_search_choice(c, d, label))
+        return {'outcome': 'ambiguous', 'candidates': names,
+                'choices': choices}
     if len(campus_pass) > 1:
+        choices = [_search_choice(c, d, c.get('name') or d)
+                   for c, d in campus_pass]
         return {'outcome': 'ambiguous',
-                'candidates': [c.get('name') or d for c, d in campus_pass]}
+                'candidates': [c.get('name') or d for c, d in campus_pass],
+                'choices': choices}
 
     cand, domain = campus_pass[0]
     calendar_urls, dropped = [], 0
@@ -1029,16 +1075,40 @@ def _feed_trustworthy(dates, as_of):
     return n >= MIN_FEED_STRUCTURE
 
 
+def _public_dates(dates):
+    """The days the review page shows and Right school writes back.
+    Nothing else from the crawl rides along."""
+    out = []
+    for d in dates or []:
+        if not isinstance(d, dict):
+            continue
+        day = str(d.get('date') or '')[:10]
+        if not day:
+            continue
+        row = {
+            'date': day,
+            'title': str(d.get('title') or '')[:180],
+            'kind': str(d.get('kind') or '')[:40],
+        }
+        end = str(d.get('end_date') or '')[:10]
+        if end and end != day:
+            row['end_date'] = end
+        out.append(row)
+        if len(out) >= 120:
+            break
+    return out
+
+
 def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
                     pdf_http_get=None, claude_call=None):
-    """Follow the verified domain/URLs through discover_school, and
-    store only what passes the same trust floor a scraped page already
-    has to. Thinness is re-checked BOTH before doing any of this work
-    (a school that gained upcoming dates since the nightly list was
-    built needs no search at all) AND again right before storing (a
-    slow discovery run must not overwrite a calendar another job filled
-    in the meantime) -- a calendar with upcoming structure dates is
-    never overwritten either way."""
+    """Follow the verified domain/URLs through discover_school. A
+    passing calendar is NOT stored here, even when execute is on: the
+    founder confirms it first. Thinness is re-checked BOTH before doing
+    any of this work (a school that gained upcoming dates since the
+    nightly list was built needs no search at all) AND again right
+    before the result is offered (a slow discovery run must not offer a
+    calendar another job already filled) -- a calendar with upcoming
+    structure dates is never overwritten either way."""
     verified = verified or {}
     today_iso = _as_iso(as_of) if as_of else _as_iso(datetime.utcnow().date())
 
@@ -1065,53 +1135,583 @@ def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
     if not _still_thin():
         return {'outcome': 'skipped_no_longer_thin', 'stored': False}
 
-    if execute:
-        zip_code = verified.get('zip')
-        if zip_code and domain and zip_verified(zip_code, domain, http_get=http_get):
-            try:
-                import school_location
-                remember = getattr(school_location, 'remember_school_location', None)
-                if remember:
-                    remember(school, zip_code, city=verified.get('city') or '',
-                            state=verified.get('state') or '', source='search')
-            except Exception as e:
-                print('[school-calendar-search] location save skipped: %s' % e)
-
+    ready_dates = None
+    source_url = ''
+    n_structure = 0
     if outcome == 'found_feed' and winner:
         dates = winner.get('dates') or []
         if not _feed_trustworthy(dates, as_of):
             return {'outcome': 'failed_check', 'stored': False,
                     'reason': 'feed_year_or_count',
                     'source_url': winner.get('url')}
-        if execute:
-            school_calendar._apply_discovery_candidate(
-                db, result, apply_pages=True, as_of=as_of)
-            return {'outcome': 'saved', 'stored': True, 'n': len(dates),
-                    'n_structure': winner.get('n_structure') or 0,
-                    'source_url': winner.get('url')}
-        return {'outcome': 'would_save', 'stored': False, 'n': len(dates),
-                'n_structure': winner.get('n_structure') or 0,
-                'source_url': winner.get('url')}
-
-    if outcome in ('found_pdf', 'found_html') and winner:
+        ready_dates = dates
+        source_url = winner.get('url') or ''
+        n_structure = winner.get('n_structure') or 0
+    elif outcome in ('found_pdf', 'found_html') and winner:
         cleaned = school_calendar.clean_page_dates(winner.get('dates'))
         if not school_calendar.page_dates_trustworthy(cleaned, as_of):
             return {'outcome': 'failed_check', 'stored': False,
                     'reason': 'page_year_or_count',
                     'source_url': winner.get('url')}
-        if execute:
-            school_calendar._apply_discovery_candidate(
-                db, result, apply_pages=True, as_of=as_of)
-            return {'outcome': 'saved', 'stored': True, 'n': len(cleaned),
-                    'n_structure': school_calendar._n_structure(cleaned),
-                    'source_url': winner.get('url')}
-        return {'outcome': 'would_save', 'stored': False, 'n': len(cleaned),
-                'n_structure': school_calendar._n_structure(cleaned),
-                'source_url': winner.get('url')}
-
-    if outcome in ('found_pdf', 'found_html', 'found_pdf_unparsed'):
+        ready_dates = cleaned
+        source_url = winner.get('url') or ''
+        n_structure = school_calendar._n_structure(cleaned)
+    elif outcome in ('found_pdf', 'found_html', 'found_pdf_unparsed'):
         return {'outcome': 'no_dates_on_page', 'stored': False}
-    return {'outcome': 'nothing', 'stored': False}
+    else:
+        return {'outcome': 'nothing', 'stored': False}
+
+    # A passing calendar is never written here. Execute only means the
+    # founder can be asked; Right school on the review page is the save.
+    payload = {
+        'stored': False,
+        'n': len(ready_dates),
+        'n_structure': n_structure,
+        'source_url': source_url,
+        'dates': _public_dates(ready_dates),
+        'found_name': verified.get('name') or '',
+        'domain': domain,
+        'city': verified.get('city') or '',
+        'state': verified.get('state') or '',
+        'zip': verified.get('zip') or '',
+        'zip_ok': False,
+    }
+    if not execute:
+        payload['outcome'] = 'would_save'
+        return payload
+    zip_code = verified.get('zip')
+    if zip_code and domain and zip_verified(zip_code, domain, http_get=http_get):
+        payload['zip_ok'] = True
+    payload['outcome'] = 'needs_confirm'
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# founder confirms before anything is saved
+# ---------------------------------------------------------------------------
+
+_REVIEWS_KEY = 'reviews:school_calendar_confirm'
+
+
+def _season_end_iso(today):
+    start = school_calendar.academic_year_start(_as_date(today))
+    return date_cls(start.year + 1, 7, 31).strftime('%Y-%m-%d')
+
+
+def _load_reviews():
+    try:
+        import app_state
+        data = app_state.get_json(_REVIEWS_KEY, {})
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_reviews(reviews):
+    try:
+        import app_state
+        app_state.set_json(_REVIEWS_KEY, reviews)
+    except Exception as e:
+        print('[school-calendar-search] review not saved (non-fatal): %s' % e)
+
+
+def _prune_reviews(reviews):
+    """Drop finished reviews after 30 days and pending ones after 90,
+    so a nightly queue cannot grow without a bound."""
+    today = datetime.utcnow().date()
+    for tok in list(reviews.keys()):
+        row = reviews.get(tok)
+        if not isinstance(row, dict):
+            reviews.pop(tok, None)
+            continue
+        try:
+            created = datetime.strptime(
+                str(row.get('created_at') or '')[:10], '%Y-%m-%d').date()
+        except ValueError:
+            continue
+        age = (today - created).days
+        pending = (row.get('status') or '') == 'pending'
+        if (pending and age > 90) or (not pending and age > 30):
+            reviews.pop(tok, None)
+
+
+def _review_secret():
+    return os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+
+
+def review_sig(token):
+    payload = ('school_cal_review:%s' % (token or '')).encode('utf-8')
+    return hmac.new(_review_secret(), payload, hashlib.sha256).hexdigest()[:32]
+
+
+def verify_review_token(token, sig):
+    if not token or not sig:
+        return False
+    return hmac.compare_digest(review_sig(token), str(sig))
+
+
+def signed_review_url(token, base_url=None):
+    if not token:
+        return ''
+    base = (base_url or os.environ.get('BASE_URL') or 'https://dailynest.io').rstrip('/')
+    return '%s/school-calendar/review/%s?t=%s' % (base, token, review_sig(token))
+
+
+def _put_review(review):
+    reviews = _load_reviews()
+    token = review.get('token') or ''
+    key = review.get('school_key') or ''
+    kind = review.get('kind') or ''
+    if review.get('status') == 'pending':
+        for tok, old in list(reviews.items()):
+            if (tok != token and isinstance(old, dict)
+                    and old.get('school_key') == key
+                    and old.get('kind') == kind
+                    and old.get('status') == 'pending'):
+                old['status'] = 'replaced'
+    reviews[token] = review
+    _prune_reviews(reviews)
+    _save_reviews(reviews)
+    return review
+
+
+def get_review(token):
+    row = _load_reviews().get(token or '')
+    return row if isinstance(row, dict) else None
+
+
+def families_who_typed(db, user_ids, school_key):
+    """Who typed this school, so the review page can say which family."""
+    out = []
+    seen = set()
+    for uid in user_ids or ():
+        try:
+            user = db.get_user(uid) or {}
+        except Exception:
+            user = {}
+        email = (user.get('email') or '').strip()
+        spellings = []
+        try:
+            kids = db.get_user_children(uid) or []
+        except Exception:
+            kids = []
+        for kid in kids:
+            if not isinstance(kid, dict):
+                continue
+            school = (kid.get('school') or '').strip()
+            if not school:
+                continue
+            try:
+                kid_key = school_calendar.school_key(school)
+            except Exception:
+                kid_key = ''
+            if school_key and kid_key != school_key:
+                continue
+            if school not in spellings:
+                spellings.append(school)
+        mark = (email, tuple(spellings))
+        if mark in seen:
+            continue
+        seen.add(mark)
+        if email or spellings:
+            out.append({'email': email, 'schools': spellings})
+    return out
+
+
+def _active_rejected_domains(entry, today):
+    today_iso = _as_iso(today)
+    out = set()
+    if not isinstance(entry, dict):
+        return out
+    for row in entry.get('rejected') or []:
+        if not isinstance(row, dict):
+            continue
+        domain = (row.get('domain') or '').strip().lower()
+        until = str(row.get('until') or '')
+        if domain and until and today_iso <= until:
+            out.add(domain)
+    return out
+
+
+def _check_next_payload(choice):
+    choice = choice or {}
+    return {
+        'domain': choice.get('domain') or '',
+        'name': choice.get('name') or '',
+        'website': choice.get('website') or '',
+        'state': choice.get('state') or '',
+        'calendar_urls': list(choice.get('calendar_urls') or []),
+        'picked_at': datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S'),
+    }
+
+
+def _fresh_check_next(entry, today_iso):
+    """A pick older than 7 days is dropped. She can be asked again."""
+    if not isinstance(entry, dict):
+        return None
+    pending = entry.get('check_next')
+    if not isinstance(pending, dict) or not pending.get('domain'):
+        return None
+    picked = str(pending.get('picked_at') or '')[:10]
+    try:
+        age = (datetime.strptime(today_iso, '%Y-%m-%d').date()
+               - datetime.strptime(picked, '%Y-%m-%d').date()).days
+    except ValueError:
+        return pending
+    if age > 7:
+        return None
+    return pending
+
+
+def _without_rejected(school_key, found, today):
+    """A website she already called wrong is not offered again this year."""
+    found = found or {}
+    entry = _load_memory().get(school_key)
+    rejected = _active_rejected_domains(entry, today)
+    if not rejected:
+        return found
+    outcome = found.get('outcome')
+    if outcome == 'verified':
+        domain = (found.get('domain') or '').strip().lower()
+        if domain in rejected:
+            return {'outcome': 'already_wrong', 'domain': domain}
+        return found
+    if outcome != 'ambiguous':
+        return found
+    choices = [c for c in (found.get('choices') or [])
+               if (c.get('domain') or '').strip().lower() not in rejected]
+    if not choices:
+        return {'outcome': 'already_wrong'}
+    if len(choices) == 1:
+        return {'outcome': 'check_remaining', 'choice': choices[0]}
+    return {
+        'outcome': 'ambiguous',
+        'candidates': [c.get('name') or '' for c in choices],
+        'choices': choices,
+    }
+
+
+def queue_confirm_review(db, target, stored):
+    target = target or {}
+    stored = stored or {}
+    token = secrets.token_urlsafe(18)
+    review = {
+        'token': token,
+        'kind': 'confirm',
+        'status': 'pending',
+        'created_at': datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S'),
+        'school_key': target.get('school_key') or '',
+        'typed_school': target.get('school') or '',
+        'found_name': stored.get('found_name') or '',
+        'domain': stored.get('domain') or '',
+        'city': stored.get('city') or '',
+        'state': stored.get('state') or '',
+        'zip': stored.get('zip') or '',
+        'zip_ok': bool(stored.get('zip_ok')),
+        'source_url': stored.get('source_url') or '',
+        'dates': list(stored.get('dates') or []),
+        'families': families_who_typed(
+            db, target.get('user_ids') or [], target.get('school_key') or ''),
+        'url': signed_review_url(token),
+    }
+    return _put_review(review)
+
+
+def queue_pick_review(db, target, choices):
+    target = target or {}
+    token = secrets.token_urlsafe(18)
+    review = {
+        'token': token,
+        'kind': 'pick',
+        'status': 'pending',
+        'created_at': datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S'),
+        'school_key': target.get('school_key') or '',
+        'typed_school': target.get('school') or '',
+        'choices': list(choices or []),
+        'families': families_who_typed(
+            db, target.get('user_ids') or [], target.get('school_key') or ''),
+        'url': signed_review_url(token),
+    }
+    return _put_review(review)
+
+
+def _record_checked(target, found, today, execute, row, summary, db,
+                    http_get, pdf_http_get, claude_call):
+    """Read the calendar for one already-chosen school. Never saves it."""
+    target = target or {}
+    found = found or {}
+    school = target.get('school') or found.get('name') or ''
+    stored = fetch_and_store(
+        db, school, found, execute, today,
+        http_get=http_get, pdf_http_get=pdf_http_get,
+        claude_call=claude_call)
+    row.update(stored)
+    row['domain'] = found.get('domain') or stored.get('domain') or ''
+    row['city'] = found.get('city') or stored.get('city') or ''
+    row['state'] = found.get('state') or stored.get('state') or ''
+    row['zip'] = found.get('zip') or stored.get('zip') or ''
+    outcome = stored.get('outcome')
+    if outcome == 'needs_confirm':
+        review = queue_confirm_review(db, target, stored)
+        row['review_url'] = review.get('url') or ''
+        summary['to_confirm'] = summary.get('to_confirm', 0) + 1
+    elif outcome == 'saved':
+        summary['saved'] += 1
+    elif outcome == 'failed_check':
+        summary['failed_check'] += 1
+    elif outcome in (
+            'login_only', 'not_found', 'no_official_site',
+            'wrong_state', 'nothing', 'no_dates_on_page'):
+        summary['no_public_calendar'] += 1
+
+
+def _reject_domain(school_key, domain, name, today):
+    domain = (domain or '').strip().lower()
+    if not school_key or not domain:
+        return
+    memory = _load_memory()
+    entry = memory.get(school_key)
+    if not isinstance(entry, dict):
+        entry = {}
+    rejected = [r for r in (entry.get('rejected') or [])
+                if isinstance(r, dict) and (r.get('domain') or '') != domain]
+    rejected.append({
+        'domain': domain,
+        'name': name or domain,
+        'until': _season_end_iso(today),
+    })
+    entry['rejected'] = rejected
+    memory[school_key] = entry
+    _save_memory(memory)
+
+
+def _save_confirmed_calendar(db, review):
+    """Write exactly the days on the review. No second crawl."""
+    typed = review.get('typed_school') or review.get('school_key') or ''
+    today = datetime.utcnow().date()
+    try:
+        existing = school_calendar.find_calendar(
+            db, typed, user_ctx=school_calendar.ANY_FAMILY)
+    except Exception:
+        existing = None
+    if not school_needs_search(db, existing, today):
+        review['status'] = 'skipped'
+        return 'This school already has dates, so nothing new was saved.'
+    dates = review.get('dates') or []
+    if not dates:
+        review['status'] = 'skipped'
+        return 'There were no days to save.'
+    school_calendar.apply_dates(
+        db, typed, review.get('found_name') or typed, dates,
+        source='web', feed_url=review.get('source_url') or '')
+    if review.get('zip_ok') and review.get('zip') and review.get('domain'):
+        try:
+            import school_location
+            school_location.remember_school_location(
+                typed, review.get('zip'),
+                city=review.get('city') or '',
+                state=review.get('state') or '',
+                source='search')
+        except Exception as e:
+            print('[school-calendar-search] location save skipped: %s' % e)
+    review['status'] = 'saved'
+    return 'Saved. These days will show up in their letters.'
+
+
+def _mark_wrong(review):
+    _reject_domain(
+        review.get('school_key') or '',
+        review.get('domain') or '',
+        review.get('found_name') or review.get('typed_school') or '',
+        datetime.utcnow().date())
+    review['status'] = 'wrong'
+    return "Got it. That school won't be suggested again this school year."
+
+
+def _pick_for_tomorrow(review, choice_index):
+    choices = review.get('choices') or []
+    try:
+        index = int(choice_index)
+    except (TypeError, ValueError):
+        index = -1
+    if index < 0 or index >= len(choices):
+        return ''
+    choice = choices[index]
+    memory = _load_memory()
+    key = review.get('school_key') or ''
+    entry = memory.get(key) if isinstance(memory.get(key), dict) else {}
+    entry['check_next'] = _check_next_payload(choice)
+    if key:
+        memory[key] = entry
+        _save_memory(memory)
+    review['status'] = 'picked'
+    review['picked_name'] = choice.get('name') or ''
+    return 'I will check %s tomorrow night. Nothing is saved yet.' % (
+        choice.get('name') or 'that school')
+
+
+def act_on_review(db, token, action, choice_index=None):
+    """Right school saves the snapshot. Wrong suppresses that website.
+    A pick is checked the next night. A second tap does not save twice."""
+    review = get_review(token)
+    if not review:
+        return None
+    status = review.get('status') or ''
+    if status != 'pending':
+        return review
+    action = (action or '').strip().lower()
+    message = ''
+    if review.get('kind') == 'confirm' and action == 'right':
+        message = _save_confirmed_calendar(db, review)
+    elif review.get('kind') == 'confirm' and action == 'wrong':
+        message = _mark_wrong(review)
+    elif review.get('kind') == 'pick' and action == 'pick':
+        message = _pick_for_tomorrow(review, choice_index)
+        if not message:
+            return review
+    else:
+        return review
+    review['message'] = message
+    _put_review(review)
+    return review
+
+
+def _esc(value):
+    return html.escape(str(value or ''), quote=True)
+
+
+def _day_line(row):
+    day = str((row or {}).get('date') or '')
+    end = str((row or {}).get('end_date') or '')
+    title = str((row or {}).get('title') or '').strip()
+    when = day
+    if end:
+        when = '%s to %s' % (day, end)
+    if title:
+        return '%s - %s' % (when, title)
+    return when
+
+
+def review_page(review, token):
+    """The page behind the nightly email's link. GET shows it.
+    The buttons post; opening the link does not save anything."""
+    review = review or {}
+    token_e = _esc(token)
+    sig = _esc(review_sig(token))
+    status = review.get('status') or 'pending'
+    kind = review.get('kind') or 'confirm'
+    headline = 'Is this the right school?'
+    if status == 'saved':
+        headline = 'Saved.'
+    elif status == 'wrong':
+        headline = 'Marked wrong.'
+    elif status == 'picked':
+        headline = 'I will check that one tomorrow night.'
+    elif status == 'skipped':
+        headline = 'Nothing new was saved.'
+    elif status == 'replaced':
+        headline = 'A newer review replaced this one.'
+    elif kind == 'pick':
+        headline = 'Which school is it?'
+
+    parts = [
+        '<!DOCTYPE html><html><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<title>DailyNest</title></head>',
+        '<body style="margin:0;background:#FDF8F3;color:#1A1A1F;',
+        'font-family:Nunito,Helvetica,sans-serif">',
+        '<div style="max-width:560px;margin:48px auto;padding:0 24px">',
+        '<div style="font-family:Fraunces,Georgia,serif;font-size:28px;',
+        'color:#E8726A;margin-bottom:16px">%s</div>' % _esc(headline),
+    ]
+    if review.get('message') and status != 'pending':
+        parts.append('<p style="font-size:16px;line-height:1.5">%s</p>'
+                     % _esc(review.get('message')))
+
+    families = review.get('families') or []
+    if families:
+        parts.append('<p style="font-size:15px;line-height:1.5"><b>Who typed it</b></p><ul>')
+        for fam in families:
+            email = fam.get('email') or 'a family'
+            schools = fam.get('schools') or []
+            typed = ', '.join(schools) if schools else (review.get('typed_school') or '')
+            line = email
+            if typed:
+                line = '%s typed %s' % (email, typed)
+            parts.append('<li>%s</li>' % _esc(line))
+        parts.append('</ul>')
+    elif review.get('typed_school'):
+        parts.append('<p>Typed school: %s</p>' % _esc(review.get('typed_school')))
+
+    if kind == 'confirm':
+        found = review.get('found_name') or review.get('domain') or ''
+        where = ', '.join(p for p in (
+            review.get('city') or '', review.get('state') or '') if p)
+        parts.append('<p style="font-size:15px;line-height:1.5"><b>School found</b><br>%s'
+                     % _esc(found))
+        if where:
+            parts.append('<br>%s' % _esc(where))
+        parts.append('</p>')
+        url = review.get('source_url') or ''
+        if url:
+            parts.append(
+                '<p><a href="%s" style="color:#4A7AE5">Open the calendar</a></p>'
+                % _esc(url))
+        days = review.get('dates') or []
+        parts.append('<p style="font-size:15px"><b>Days off</b></p>')
+        if days:
+            parts.append('<ul>')
+            for row in days:
+                parts.append('<li>%s</li>' % _esc(_day_line(row)))
+            parts.append('</ul>')
+        else:
+            parts.append('<p>No days were read.</p>')
+        if status == 'pending':
+            parts.append(
+                '<form method="POST" action="/school-calendar/review/%s" '
+                'style="margin:20px 0">' % token_e)
+            parts.append('<input type="hidden" name="t" value="%s">' % sig)
+            parts.append('<input type="hidden" name="action" value="right">')
+            parts.append(
+                '<button type="submit" style="background:#4A7AE5;color:#fff;'
+                'border:0;border-radius:100px;padding:12px 22px;font-weight:700;'
+                'font-size:15px">Right school</button></form>')
+            parts.append(
+                '<form method="POST" action="/school-calendar/review/%s">' % token_e)
+            parts.append('<input type="hidden" name="t" value="%s">' % sig)
+            parts.append('<input type="hidden" name="action" value="wrong">')
+            parts.append(
+                '<button type="submit" style="background:transparent;color:#1A1A1F;'
+                'border:1px solid #E4DCD0;border-radius:100px;padding:10px 18px;'
+                'font-size:15px">Wrong school</button></form>')
+    else:
+        parts.append(
+            '<p>More than one match. Pick the right one and it is checked '
+            'tomorrow night. Nothing is saved yet.</p>')
+        if status == 'pending':
+            for i, choice in enumerate(review.get('choices') or []):
+                label = choice.get('name') or choice.get('domain') or 'This school'
+                site = choice.get('website') or ''
+                parts.append(
+                    '<form method="POST" action="/school-calendar/review/%s" '
+                    'style="margin:16px 0">' % token_e)
+                parts.append('<input type="hidden" name="t" value="%s">' % sig)
+                parts.append('<input type="hidden" name="action" value="pick">')
+                parts.append('<input type="hidden" name="choice" value="%s">' % i)
+                parts.append('<div style="margin-bottom:8px"><b>%s</b>' % _esc(label))
+                if site:
+                    parts.append('<br><a href="%s" style="color:#4A7AE5">%s</a>'
+                                 % (_esc(site), _esc(site)))
+                parts.append('</div>')
+                parts.append(
+                    '<button type="submit" style="background:#4A7AE5;color:#fff;'
+                    'border:0;border-radius:100px;padding:10px 18px;font-weight:700">'
+                    'This is the one</button></form>')
+        elif review.get('picked_name'):
+            parts.append('<p>%s</p>' % _esc(review.get('picked_name')))
+
+    parts.append('</div></body></html>')
+    return ''.join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -1143,8 +1743,9 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
 
     summary = {
         'dry_run': not execute, 'season': _season_label(today),
-        'schools': [], 'saved': 0, 'ambiguous': 0, 'failed_check': 0,
-        'no_public_calendar': 0, 'provider_errors': 0, 'stopped_by': '',
+        'schools': [], 'saved': 0, 'to_confirm': 0, 'ambiguous': 0,
+        'failed_check': 0, 'no_public_calendar': 0, 'provider_errors': 0,
+        'stopped_by': '',
     }
 
     started = time.monotonic()
@@ -1166,45 +1767,66 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
                 'grades': target.get('grades') or (),
                 'sender_domains': target.get('sender_domains') or (),
             }
-            parsed, seen_urls, err = web_search(
-                school, hints, client=client, model=model, as_of=today)
-            if err:
-                row.update(outcome='provider_error', detail=err)
-                failures += 1
-                consecutive_errors += 1
-                summary['provider_errors'] += 1
-            else:
+            pending = target.get('check_next')
+            if pending:
+                # She picked this one last night. Read its calendar.
+                # Do not search the web again, and do not save it.
                 failures = 0
                 consecutive_errors = 0
-                found = verify(school, hints, parsed, seen_urls)
-                outcome = found.get('outcome')
-                if outcome == 'verified':
-                    stored = fetch_and_store(
-                        db, school, found, execute, today,
-                        http_get=http_get, pdf_http_get=pdf_http_get,
-                        claude_call=claude_call)
-                    row.update(stored)
-                    row['domain'] = found.get('domain')
-                    row['city'] = found.get('city')
-                    row['state'] = found.get('state')
-                    row['zip'] = found.get('zip')
-                    if stored.get('outcome') == 'saved':
-                        summary['saved'] += 1
-                    elif stored.get('outcome') == 'failed_check':
-                        summary['failed_check'] += 1
-                    elif stored.get('outcome') in (
-                            'login_only', 'not_found', 'no_official_site',
-                            'wrong_state', 'nothing', 'no_dates_on_page'):
-                        summary['no_public_calendar'] += 1
+                found = {
+                    'outcome': 'verified',
+                    'domain': pending.get('domain') or '',
+                    'name': pending.get('name') or school,
+                    'city': '',
+                    'state': pending.get('state') or '',
+                    'zip': '',
+                    'calendar_urls': list(pending.get('calendar_urls') or []),
+                }
+                _record_checked(target, found, today, execute, row, summary,
+                                db, http_get, pdf_http_get, claude_call)
+            else:
+                parsed, seen_urls, err = web_search(
+                    school, hints, client=client, model=model, as_of=today)
+                if err:
+                    row.update(outcome='provider_error', detail=err)
+                    failures += 1
+                    consecutive_errors += 1
+                    summary['provider_errors'] += 1
                 else:
-                    row.update(outcome=outcome,
-                               candidates=found.get('candidates') or [])
-                    if outcome == 'ambiguous':
-                        summary['ambiguous'] += 1
-                    elif outcome == 'wrong_state':
-                        summary['failed_check'] += 1
+                    failures = 0
+                    consecutive_errors = 0
+                    found = _without_rejected(
+                        key, verify(school, hints, parsed, seen_urls), today)
+                    outcome = found.get('outcome')
+                    if outcome == 'verified':
+                        _record_checked(
+                            target, found, today, execute, row, summary,
+                            db, http_get, pdf_http_get, claude_call)
+                    elif outcome == 'check_remaining':
+                        if execute:
+                            entry = memory.get(key) if isinstance(
+                                memory.get(key), dict) else {}
+                            entry['check_next'] = _check_next_payload(
+                                found.get('choice') or {})
+                            memory[key] = entry
+                        row.update(outcome='check_tomorrow',
+                                   detail=(found.get('choice') or {}).get('name') or '')
+                    elif outcome == 'already_wrong':
+                        row.update(outcome='already_wrong',
+                                   domain=found.get('domain') or '')
                     else:
-                        summary['no_public_calendar'] += 1
+                        if outcome == 'ambiguous' and execute and found.get('choices'):
+                            review = queue_pick_review(
+                                db, target, found.get('choices') or [])
+                            row['review_url'] = review.get('url') or ''
+                        row.update(outcome=outcome,
+                                   candidates=found.get('candidates') or [])
+                        if outcome == 'ambiguous':
+                            summary['ambiguous'] += 1
+                        elif outcome == 'wrong_state':
+                            summary['failed_check'] += 1
+                        else:
+                            summary['no_public_calendar'] += 1
         except Exception as e:
             row.update(outcome='error',
                        detail='%s: %s' % (type(e).__name__, e))
@@ -1215,7 +1837,12 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
         # A night the AI account was down is not a search: no cooldown,
         # so the school is tried again tomorrow.
         if execute and row.get('outcome') not in ('provider_error', 'error'):
-            memory[key] = {
+            # Merge. A plain replace would forget a "wrong school" mark
+            # and a pick she just made for tomorrow night.
+            entry = memory.get(key) if isinstance(memory.get(key), dict) else {}
+            if row.get('outcome') != 'check_tomorrow':
+                entry.pop('check_next', None)
+            entry.update({
                 'searched_at': now.strftime('%Y-%m-%dT%H:%M:%S'),
                 'outcome': row.get('outcome') or '',
                 'detail': row.get('detail') or '',
@@ -1225,7 +1852,8 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
                 'zip': row.get('zip') or '',
                 'source_url': row.get('source_url') or '',
                 'season': summary['season'],
-            }
+            })
+            memory[key] = entry
         if consecutive_errors >= 2:
             summary['stopped_by'] = 'provider_errors'
             break
@@ -1246,8 +1874,10 @@ def report_email(summary):
     schools = summary.get('schools') or []
     dry_run = bool(summary.get('dry_run', True))
 
-    saved = [s for s in schools
-            if s.get('outcome') in ('saved', 'would_save')]
+    saved = [s for s in schools if s.get('outcome') == 'saved']
+    to_confirm = [s for s in schools if s.get('outcome') == 'needs_confirm']
+    would = [s for s in schools if s.get('outcome') == 'would_save']
+    check_tomorrow = [s for s in schools if s.get('outcome') == 'check_tomorrow']
     ambiguous = [s for s in schools if s.get('outcome') == 'ambiguous']
     failed_check = [s for s in schools
                     if s.get('outcome') in ('failed_check', 'wrong_state')]
@@ -1278,6 +1908,37 @@ def report_email(summary):
                 (' -- ' + s['source_url']) if s.get('source_url') else ''))
         lines.append('')
 
+    def _confirm_lines(heading, rows):
+        lines.append(heading)
+        for s in rows:
+            n = s.get('n_structure') or s.get('n') or 0
+            families = s.get('family_count') or 0
+            lines.append('- %s -- %s famil%s, %s day%s off' % (
+                s.get('school') or '?', families,
+                'y' if families == 1 else 'ies', n, '' if n == 1 else 's'))
+            if s.get('source_url'):
+                lines.append('  Calendar: %s' % s['source_url'])
+            if s.get('review_url'):
+                lines.append('  Review: %s' % s['review_url'])
+        lines.append('')
+
+    if to_confirm:
+        _confirm_lines(
+            'Please confirm (nothing is saved until you say so):', to_confirm)
+    if would:
+        _confirm_lines('Would ask you to confirm:', would)
+
+    if check_tomorrow:
+        if dry_run:
+            lines.append('Would check the one remaining match tomorrow night:')
+        else:
+            lines.append('One match left. It is checked tomorrow night:')
+        for s in check_tomorrow:
+            lines.append('- %s%s' % (
+                s.get('school') or '?',
+                (' -- ' + s['detail']) if s.get('detail') else ''))
+        lines.append('')
+
     if ambiguous:
         lines.append('Needs you: which school is it?')
         for s in ambiguous:
@@ -1285,6 +1946,9 @@ def report_email(summary):
             lines.append('- %s -- found more than one%s' % (
                 s.get('school') or '?',
                 (': ' + ', '.join(names)) if names else ''))
+            if s.get('review_url'):
+                lines.append('  Pick one (checked tomorrow night): %s'
+                             % s['review_url'])
         lines.append('')
 
     if failed_check:
@@ -1331,7 +1995,8 @@ def report_email(summary):
     if not lines:
         return None
     body = '\n'.join(lines).strip()
-    subject = 'School calendar search: %s saved' % len(saved)
+    ask = len(to_confirm) + len(would) + len(saved)
+    subject = 'School calendar search: %s to confirm' % ask
     if ambiguous:
         subject += ', %s needs you' % len(ambiguous)
     return subject, body

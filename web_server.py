@@ -24758,6 +24758,33 @@ def admin_school_calendar_ingest_pdf():
     return jsonify(payload)
 
 
+@app.route('/school-calendar/review/<token>', methods=['GET', 'POST'])
+def school_calendar_review(token):
+    """Founder page from the nightly school-calendar email.
+
+    No admin key in the mail. The link carries an HMAC. GET only shows
+    the family, the school that was found, the calendar link, and the
+    days. POST is Right school (saves exactly those days), Wrong school
+    (not suggested again this year), or a pick when more than one
+    matched (checked the next night). A link prefetcher cannot save.
+    """
+    import school_calendar_search as scs
+    sig = (request.args.get('t') or request.form.get('t') or '').strip()
+    if not scs.verify_review_token(token, sig):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    review = scs.get_review(token)
+    if not review:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    if request.method == 'POST':
+        updated = scs.act_on_review(
+            Database(), token,
+            request.form.get('action') or '',
+            request.form.get('choice'))
+        if updated:
+            review = updated
+    return scs.review_page(review, token)
+
+
 @app.route('/admin/school-calendar/web-search')
 def admin_school_calendar_web_search():
     """The nightly per-school web search, readable and runnable on demand.
@@ -24767,7 +24794,8 @@ def admin_school_calendar_web_search():
                why) -- no model call, no network.
            &school=NAME   restrict the list/run to one school
            &run=1         actually search (at most &limit=N, default 3)
-           &execute=1     store what verifies (still needs &run=1)
+           &execute=1     queue a confirm page (still needs &run=1;
+                          does not save the calendar)
            &email=1       also send the founder the combined report
            &force=1       ignore the quiet-window refusal
            &last=1        read the most recent run's result
@@ -24800,7 +24828,8 @@ def admin_school_calendar_web_search():
             'execute_flag_on_now': scs.web_search_execute_enabled(),
             'targets': targets,
             'note': ('add &run=1 to actually search tonight\'s (or the '
-                     'named) school now; &execute=1 stores what verifies, '
+                     'named) school now; &execute=1 queues a page for you '
+                     'to confirm (it does not save the calendar), '
                      '&limit=N changes how many (default 3), &email=1 also '
                      'sends the founder report, &force=1 ignores the '
                      'quiet-window refusal'),
@@ -24830,9 +24859,9 @@ def admin_school_calendar_web_search():
                 schools=actionable)
             summary['emailed'] = bool(scs.send_report(summary)) if send_email else False
             scs.save_last_run(summary)
-            print('[school-calendar-search] on-demand run done: saved=%s '
-                  'ambiguous=%s failed_check=%s' % (
-                      summary.get('saved'), summary.get('ambiguous'),
+            print('[school-calendar-search] on-demand run done: '
+                  'to_confirm=%s ambiguous=%s failed_check=%s' % (
+                      summary.get('to_confirm'), summary.get('ambiguous'),
                       summary.get('failed_check')))
         except Exception as e:
             print('[school-calendar-search] on-demand run failed: %s' % e)
@@ -45147,14 +45176,16 @@ _KNOWN_FLAGS = (
     #     unconditional) once ON two clean fleet weeks with no wrongly
     #     saved calendar found in the daily report; keep the report.
     ('SCHOOL_CALENDAR_WEB_SEARCH', 'bool', None),
-    #   SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE — the run may actually STORE a
-    #     verified calendar (and remember a verified ZIP for weather).
-    #     Deliberately NOT chained to SCHOOL_CALENDAR_WEB_SEARCH: the
-    #     on-demand admin route honours this alone, same idiom as
-    #     COVERAGE_SWEEP_EXECUTE. Default OFF = the night's report says
-    #     what it WOULD have saved and changes nothing — no calendar row,
-    #     no location overlay, no search-memory cooldown — so the real
-    #     run still happens once this is flipped. SUNSET: dies with
+    #   SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE — the run may queue a review
+    #     for the founder. It does NOT save the calendar. Right school
+    #     on the signed review page saves exactly the days she was shown
+    #     (and remembers a verified ZIP for weather). Wrong school is not
+    #     suggested again this school year. Deliberately NOT chained to
+    #     SCHOOL_CALENDAR_WEB_SEARCH: the on-demand admin route honours
+    #     this alone, same idiom as COVERAGE_SWEEP_EXECUTE. Default OFF =
+    #     the night's report says what it WOULD have asked her to confirm
+    #     and changes nothing — no review, no calendar row, no location
+    #     overlay, no search-memory cooldown. SUNSET: dies with
     #     SCHOOL_CALENDAR_WEB_SEARCH.
     ('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'bool', None),
     # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
