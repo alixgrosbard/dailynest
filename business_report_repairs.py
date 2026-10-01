@@ -12,9 +12,10 @@ import html
 import json
 import os
 import re
-import sqlite3
 import time
 from datetime import datetime, timezone
+
+import db_portable
 
 
 _CATEGORIES = frozenset({
@@ -126,12 +127,17 @@ def _active_class_key(conn, class_key):
 def ensure_schema(db):
     """Add durable Business Report metadata to the existing QA worklist."""
     with db._connection() as conn:
-        conn.execute("""CREATE TABLE IF NOT EXISTS qa_findings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, run_date TEXT NOT NULL,
+        pg = db_portable.is_postgres(conn)
+        # Postgres already has qa_findings (Alembic 0001); this only matters
+        # on SQLite, and the key column is spelled per engine.
+        key = db_portable.autoincrement_pk(conn)
+        conn.execute(f"""CREATE TABLE IF NOT EXISTS qa_findings (
+            id {key}, run_date TEXT NOT NULL,
             user_email TEXT, bucket TEXT, severity TEXT, check_id TEXT,
             message TEXT, digest_date TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
-        existing = {row[1] for row in conn.execute("PRAGMA table_info(qa_findings)")}
+        existing = db_portable.table_columns(conn, "qa_findings")
+        add_column = "ADD COLUMN IF NOT EXISTS" if pg else "ADD COLUMN"
         for name, definition in (
             ("origin", "TEXT NOT NULL DEFAULT 'digest_qa'"),
             ("finding_key", "TEXT"), ("receipt_id", "TEXT"),
@@ -141,8 +147,8 @@ def ensure_schema(db):
         ):
             if name not in existing:
                 try:
-                    conn.execute(f"ALTER TABLE qa_findings ADD COLUMN {name} {definition}")
-                except sqlite3.OperationalError as exc:
+                    conn.execute(f"ALTER TABLE qa_findings {add_column} {name} {definition}")
+                except db_portable.operational_errors() as exc:
                     if "duplicate column" not in str(exc).lower():
                         raise
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_business_finding_key "
@@ -203,8 +209,8 @@ def sync_quality_reviews(db, since=None, receipt_id=None):
                 sql += " AND receipt_id = ?"
                 args.append(receipt_id)
             reviews = _rows(conn.execute(sql, args))
-    except sqlite3.OperationalError as exc:
-        if "no such table" in str(exc).lower():
+    except db_portable.db_errors() as exc:
+        if db_portable.is_missing_table_error(exc):
             return {"status": "unavailable", "inserted": 0, "reason": "review cache unavailable"}
         raise
     inserted = 0
@@ -238,13 +244,14 @@ def sync_quality_reviews(db, since=None, receipt_id=None):
                 "source_quote_sha256": evidence["source_quote_sha256"],
             }
             with db._connection() as conn:
-                conn.execute("BEGIN IMMEDIATE")
+                db_portable.begin_write(conn, "business_repair_classes")
                 class_key = _active_class_key(conn, class_key)
                 cursor = conn.execute(
-                    """INSERT OR IGNORE INTO qa_findings
+                    """INSERT INTO qa_findings
                     (run_date,user_email,bucket,severity,check_id,message,digest_date,
                      origin,finding_key,receipt_id,user_id,category,evidence_json,class_key,delivered_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(finding_key) DO NOTHING""",
                     (seen_at[:10], review.get("email"), "novel",
                      "high" if category in _URGENT_CATEGORIES else "medium",
                      "business_report", summary, seen_at[:10], "business_report",
@@ -255,10 +262,11 @@ def sync_quality_reviews(db, since=None, receipt_id=None):
                 if not cursor.rowcount:
                     continue
                 inserted += 1
-                conn.execute("""INSERT OR IGNORE INTO business_repair_classes
+                conn.execute("""INSERT INTO business_repair_classes
                     (class_key,category,title,correction_recommended,
                      correction_status,first_seen,last_seen)
-                    VALUES (?,?,?,?,?,?,?)""",
+                    VALUES (?,?,?,?,?,?,?)
+                    ON CONFLICT(class_key) DO NOTHING""",
                     (class_key, category, summary,
                      int(category in _URGENT_CATEGORIES),
                      "needs_review" if category in _URGENT_CATEGORIES else "none",
@@ -304,12 +312,15 @@ def sync_quality_reviews(db, since=None, receipt_id=None):
                 else:
                     conn.execute("""UPDATE business_repair_classes SET
                         first_seen=?,last_seen=?,
-                        correction_recommended=MAX(correction_recommended,?),
+                        correction_recommended=CASE
+                            WHEN correction_recommended>=? THEN correction_recommended
+                            ELSE ? END,
                         correction_status=CASE
                             WHEN ?=1 AND correction_status='none' THEN 'needs_review'
                             ELSE correction_status END
                         WHERE class_key=?""",
                         (min(first_seen, seen_at), max(last_seen, seen_at),
+                         int(category in _URGENT_CATEGORIES),
                          int(category in _URGENT_CATEGORIES),
                          int(category in _URGENT_CATEGORIES), class_key),
                     )
@@ -443,7 +454,7 @@ def request_correction_approval(db, class_key, sender=None):
     if not email_id:
         raise RuntimeError("parent correction approval email has no provider receipt")
     with db._connection() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        db_portable.begin_write(conn, "business_repair_classes")
         current = conn.execute(
             "SELECT correction_status,correction_draft FROM business_repair_classes "
             "WHERE class_key=?", (class_key,),
@@ -514,7 +525,7 @@ def propose_fix(db, class_key, cause, change, sender=None):
     if not email_id:
         raise RuntimeError("founder proposal email has no provider receipt")
     with db._connection() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        db_portable.begin_write(conn, "business_repair_classes")
         if _class_counts(conn, class_key) != (
                 counts["finding_count"], counts["affected_count"]):
             raise ValueError("repair scope changed during email; send a fresh proposal")
@@ -536,7 +547,7 @@ def approve_fix(db, class_key, approval_ref):
     if not repair["proposal_email_id"] or repair["status"] != "awaiting_approval":
         raise ValueError("proposal email must be sent before approval")
     with db._connection() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        db_portable.begin_write(conn, "business_repair_classes")
         counts = _class_counts(conn, class_key)
         expected_hash = _proposal_hash(
             class_key, repair["cause"], repair["proposed_fix"],
@@ -687,7 +698,7 @@ def verify_repair(db, class_key, receipt_id, source_id, delivered_quote,
     if common_fact not in delivered_quote or common_fact not in source_quote:
         raise ValueError("delivered and source quotes do not share the checked fact")
     with db._connection() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        db_portable.begin_write(conn, "business_repair_classes")
         current = conn.execute(
             "SELECT status,live_at,live_sha FROM business_repair_classes WHERE class_key=?",
             (class_key,),
@@ -728,9 +739,7 @@ def repair_snapshot(db, quality=None):
     """Read the four founder-facing repair counts without changing state."""
     try:
         with db._connection() as conn:
-            table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                                 "AND name='business_repair_classes'").fetchone()
-            if not table:
+            if not db_portable.table_exists(conn, "business_repair_classes"):
                 return {"status": "unavailable"}
             rows = _rows(conn.execute(
                 "SELECT class_key,status,correction_status FROM business_repair_classes "

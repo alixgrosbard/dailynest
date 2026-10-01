@@ -194,6 +194,17 @@ def run_backup() -> dict:
     summary = {'ok': False, 'key': key, 'bytes': 0, 'duration_s': 0.0,
                'deleted_old': [], 'error': None}
 
+    # This backs up the SQLite FILE. With the Postgres backend that file is a
+    # stale copy of the pre-cutover data, so a "successful" upload would be a
+    # false comfort: say so instead (Postgres has its own backups; an
+    # off-site Postgres dump is a separate piece, CUTOVER_PLAN.md "After").
+    import db_backend
+    if db_backend.is_postgres():
+        summary['error'] = ('database backend is Postgres; the SQLite-file '
+                            'backup does not apply')
+        summary['duration_s'] = round(time.time() - started, 3)
+        return summary
+
     missing = missing_config()
     if missing:
         summary['error'] = 'missing config: ' + ', '.join(missing)

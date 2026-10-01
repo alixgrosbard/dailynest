@@ -35,6 +35,7 @@ import time
 from html.parser import HTMLParser
 from datetime import datetime, timedelta, date as date_cls
 from urllib.parse import parse_qsl, urlencode, urlparse, urljoin, urlunparse
+import db_portable
 import llm_client
 
 FOUNDER_ALLOWLIST = frozenset({
@@ -4077,13 +4078,13 @@ def _email_blobs_for_user(db, user_id, days=90):
     except Exception as e:
         print('[school-calendar] census scan skipped: %s' % e)
     try:
-        cutoff = '-%s days' % max(1, min(int(days or 90), 365))
+        cutoff = db_portable.utc_stamp(days=max(1, min(int(days or 90), 365)))
         with db._connection() as conn:
             cur = conn.cursor()
             cur.execute(
                 """SELECT subject, sender FROM processed_emails
                     WHERE user_id = ?
-                      AND processed_at >= datetime('now', ?)
+                      AND processed_at >= ?
                     ORDER BY processed_at DESC LIMIT 400""",
                 (user_id, cutoff))
             for subj, sender in cur.fetchall():

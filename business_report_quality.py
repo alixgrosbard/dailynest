@@ -24,6 +24,8 @@ from html.parser import HTMLParser
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
+import db_portable
+
 
 RUBRIC_VERSION = "business-delivered-digest-v1"
 REVIEW_MODEL = "claude-sonnet-4-6"
@@ -212,11 +214,8 @@ def _ensure_schema(db):
 def _table_exists(db):
     try:
         with db._connection() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' "
-                "AND name='business_report_quality_reviews'"
-            ).fetchone()
-            return bool(row)
+            return db_portable.table_exists(
+                conn, 'business_report_quality_reviews')
     except Exception:
         return False
 
@@ -251,12 +250,13 @@ def _persist_review(db, record):
         with db._connection() as conn:
             stored_findings = _stored_findings(record.get("findings", []))
             cur = conn.execute(
-                """INSERT OR IGNORE INTO business_report_quality_reviews
+                """INSERT INTO business_report_quality_reviews
                    (receipt_id,user_id,email,sent_at,html_sha256,rubric_version,
                     delivery_facts_json,source_ids_json,source_hashes_json,
                     source_scope_complete,review_status,grade,findings_json,
                     notes_json,reviewed_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(receipt_id) DO NOTHING""",
                 (
                     record["receipt_id"], record.get("user_id"), record.get("email"),
                     record.get("sent_at"), record["html_sha256"], RUBRIC_VERSION,

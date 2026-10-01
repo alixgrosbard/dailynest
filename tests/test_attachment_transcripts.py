@@ -78,13 +78,11 @@ def test_reuse_is_off_by_default(monkeypatch, tmp_path):
 
 
 def test_reuse_accounts_narrow_to_named_families(monkeypatch, tmp_path):
+    from database import Database
     db = tmp_path / 'users.db'
-    conn = sqlite3.connect(str(db))
-    conn.execute('CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT)')
-    conn.execute("INSERT INTO users VALUES ('u1', 'Alix@Example.com')")
-    conn.execute("INSERT INTO users VALUES ('u2', 'other@example.com')")
-    conn.commit()
-    conn.close()
+    with Database(db_path=str(db))._connection() as conn:
+        conn.execute("INSERT INTO users (id, email, google_id) VALUES ('u1', 'Alix@Example.com', 'g1')")
+        conn.execute("INSERT INTO users (id, email, google_id) VALUES ('u2', 'other@example.com', 'g2')")
     monkeypatch.setenv('ATTACHMENT_TRANSCRIPT_REUSE_ENABLED', '1')
     monkeypatch.setenv('ATTACHMENT_TRANSCRIPT_REUSE_ACCOUNTS', 'alix@example.com')
     assert att.reuse_enabled_for('u1', str(db)) is True

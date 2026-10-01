@@ -79,6 +79,8 @@ import os
 import time
 from datetime import datetime
 
+import db_portable
+
 # Measured on the first live pass (2026-09-05): 600 reads covered 8
 # families of 89, which is eleven nights of drip. Founder the same night:
 # "i dont want to review it. i want you to fix it." So the nightly budget
@@ -373,7 +375,7 @@ def linked_rows(db, user_id, days=LOOKBACK_DAYS):
     check stopped counting a row's own kid pill as evidence on
     2026-09-04 -- a class-wide reminder never says the kid's name.
     """
-    cutoff = f'-{int(max(1, days))} days'
+    cutoff = db_portable.utc_stamp(days=int(max(1, days)))
     rows = []
     try:
         import sqlite3 as _sqlite3
@@ -384,14 +386,14 @@ def linked_rows(db, user_id, days=LOOKBACK_DAYS):
                 """SELECT event_id AS id, title AS label, child_name,
                           source_email_id, source_subject
                      FROM pending_events
-                    WHERE user_id = ? AND created_at >= datetime('now', ?)""",
+                    WHERE user_id = ? AND created_at >= ?""",
                 (user_id, cutoff))
             rows += [dict(r, kind='event') for r in cur.fetchall()]
             cur.execute(
                 """SELECT item_id AS id, task AS label, child_name,
                           source_email_id, source_subject
                      FROM action_items
-                    WHERE user_id = ? AND created_at >= datetime('now', ?)""",
+                    WHERE user_id = ? AND created_at >= ?""",
                 (user_id, cutoff))
             rows += [dict(r, kind='action') for r in cur.fetchall()]
     except Exception as e:                                # noqa: BLE001

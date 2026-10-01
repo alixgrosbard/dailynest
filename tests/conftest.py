@@ -68,6 +68,127 @@ os.environ.setdefault('ACCOUNT_DIAG_DISABLED', '1')
 # sets it.
 os.environ.setdefault('SCHOOL_CALENDAR_LOOKUP', '0')
 
+# ============ Opt-in: run the whole suite against Postgres ============
+# Postgres cutover item 4 (docs/postgres/CUTOVER_PLAN.md). Set PG_SUITE_URL to
+# an ADMIN DSN on a local Postgres (e.g. postgresql://postgres@localhost:55432/
+# postgres) and every `Database()` in the suite becomes the Postgres backend,
+# pointed at a per-xdist-worker database cloned from a template that
+# `alembic upgrade head` built. Unset = none of this runs and the SQLite suite
+# is untouched. Driver: scripts/pg_suite_report.py. SUNSET: delete with the
+# SQLite backend (or once the suite is green on Postgres and runs in CI).
+PG_SUITE_URL = os.environ.get('PG_SUITE_URL', '').strip()
+_PG_SUITE_STATE = {}
+_PG_TEMPLATE_DB = 'dn_suite_template'
+_PG_SEED_TABLE = '_pg_suite_seed'
+
+
+def _pg_suite_dsn(admin_url, dbname):
+    from urllib.parse import urlsplit, urlunsplit
+    parts = urlsplit(admin_url)
+    return urlunsplit((parts.scheme, parts.netloc, '/' + dbname, parts.query, ''))
+
+
+def _pg_suite_alembic_head():
+    root = os.path.join(os.path.dirname(__file__), '..')
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    cfg = Config(os.path.join(root, 'alembic.ini'))
+    cfg.set_main_option('script_location', os.path.join(root, 'migrations'))
+    return ScriptDirectory.from_config(cfg).get_current_head()
+
+
+def _pg_suite_build_template(admin_url):
+    """(Re)build dn_suite_template at alembic head if missing or stale, then
+    snapshot any rows the migrations seeded into _pg_suite_seed. Caller holds
+    the file lock."""
+    import subprocess
+    import psycopg2
+    head = _pg_suite_alembic_head()
+    admin = psycopg2.connect(_pg_suite_dsn(admin_url, 'postgres'))
+    admin.autocommit = True
+    try:
+        cur = admin.cursor()
+        cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (_PG_TEMPLATE_DB,))
+        exists = cur.fetchone() is not None
+        current = None
+        if exists:
+            try:
+                c = psycopg2.connect(_pg_suite_dsn(admin_url, _PG_TEMPLATE_DB))
+                try:
+                    k = c.cursor()
+                    k.execute("SELECT version_num FROM alembic_version")
+                    row = k.fetchone()
+                    current = row[0] if row else None
+                    k.execute("SELECT to_regclass(%s)", (_PG_SEED_TABLE,))
+                    if k.fetchone()[0] is None:
+                        current = None
+                finally:
+                    c.close()
+            except Exception:
+                current = None
+        if current == head:
+            return
+        if exists:
+            cur.execute("DROP DATABASE %s WITH (FORCE)" % _PG_TEMPLATE_DB)
+        cur.execute("CREATE DATABASE %s" % _PG_TEMPLATE_DB)
+    finally:
+        admin.close()
+    url = _pg_suite_dsn(admin_url, _PG_TEMPLATE_DB)
+    root = os.path.join(os.path.dirname(__file__), '..')
+    env = dict(os.environ, DATABASE_URL=url)
+    res = subprocess.run([sys.executable, '-m', 'alembic', '-c', 'alembic.ini',
+                          'upgrade', 'head'], cwd=root, env=env,
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError('alembic upgrade head failed for the PG suite '
+                           'template:\n' + res.stdout[-2000:] + res.stderr[-4000:])
+    c = psycopg2.connect(url)
+    try:
+        k = c.cursor()
+        k.execute("CREATE TABLE %s (tbl text PRIMARY KEY, rows jsonb NOT NULL)" % _PG_SEED_TABLE)
+        k.execute("SELECT table_name FROM information_schema.tables "
+                  "WHERE table_schema='public' AND table_type='BASE TABLE' "
+                  "AND table_name NOT IN ('alembic_version', %s)", (_PG_SEED_TABLE,))
+        for (t,) in k.fetchall():
+            k.execute('SELECT count(*) FROM "%s"' % t)
+            if k.fetchone()[0]:
+                k.execute('INSERT INTO %s SELECT %%s, jsonb_agg(to_jsonb(x)) FROM "%s" x'
+                          % (_PG_SEED_TABLE, t), (t,))
+        c.commit()
+    finally:
+        c.close()
+
+
+def _pg_suite_setup():
+    import fcntl
+    import tempfile
+    import psycopg2
+    worker = os.environ.get('PYTEST_XDIST_WORKER', 'master')
+    dbname = 'dn_suite_%s' % worker
+    lock_path = os.path.join(tempfile.gettempdir(), 'dn_suite_template.lock')
+    with open(lock_path, 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            _pg_suite_build_template(PG_SUITE_URL)
+            admin = psycopg2.connect(_pg_suite_dsn(PG_SUITE_URL, 'postgres'))
+            admin.autocommit = True
+            try:
+                cur = admin.cursor()
+                cur.execute("DROP DATABASE IF EXISTS %s WITH (FORCE)" % dbname)
+                cur.execute("CREATE DATABASE %s TEMPLATE %s" % (dbname, _PG_TEMPLATE_DB))
+            finally:
+                admin.close()
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    url = _pg_suite_dsn(PG_SUITE_URL, dbname)
+    _PG_SUITE_STATE.update(dbname=dbname, url=url)
+    os.environ['DATABASE_BACKEND'] = 'postgres'
+    os.environ['DATABASE_URL'] = url
+
+
+if PG_SUITE_URL:
+    _pg_suite_setup()
+
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.
 
@@ -367,3 +488,113 @@ def sample_parsed_data():
             },
         ],
     }
+
+
+# ============ Postgres suite: clean slate per test (opt-in) ============
+
+if PG_SUITE_URL:
+    import psycopg2 as _pg2
+
+    @pytest.fixture(scope='session', autouse=True)
+    def _pg_suite_session():
+        yield
+        try:
+            import database_pg
+            for pool in list(database_pg._POOLS.values()):
+                try:
+                    pool.closeall()
+                except Exception:
+                    pass
+            database_pg._POOLS.clear()
+        except Exception:
+            pass
+        if os.environ.get('PG_SUITE_KEEP') == '1':
+            return
+        try:
+            admin = _pg2.connect(_pg_suite_dsn(PG_SUITE_URL, 'postgres'))
+            admin.autocommit = True
+            admin.cursor().execute("DROP DATABASE IF EXISTS %s WITH (FORCE)"
+                                   % _PG_SUITE_STATE['dbname'])
+            admin.close()
+        except Exception:
+            pass
+
+    def _pg_suite_connect():
+        conn = _PG_SUITE_STATE.get('conn')
+        if conn is None or conn.closed:
+            conn = _pg2.connect(_PG_SUITE_STATE['url'])
+            conn.autocommit = True
+            cur = conn.cursor()
+            cur.execute("SELECT table_name FROM information_schema.tables "
+                        "WHERE table_schema='public' AND table_type='BASE TABLE' "
+                        "AND table_name NOT IN ('alembic_version', %s)",
+                        (_PG_SEED_TABLE,))
+            tables = sorted(r[0] for r in cur.fetchall())
+            cur.execute('SELECT tbl FROM %s' % _PG_SEED_TABLE)
+            seeded = sorted(r[0] for r in cur.fetchall())
+            # table -> sequences it owns (identity / serial), so a table that
+            # was filled and emptied inside a test still gets its ids reset.
+            cur.execute("SELECT t.relname, s.relname FROM pg_depend d "
+                        "JOIN pg_class t ON t.oid = d.refobjid "
+                        "JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S' "
+                        "WHERE d.deptype IN ('a', 'i')")
+            seq_owner = {}
+            for t, sq in cur.fetchall():
+                seq_owner[sq] = t
+            _PG_SUITE_STATE.update(
+                conn=conn, tables=tables, seeded=seeded, seq_owner=seq_owner,
+                exists_sql=' UNION ALL '.join(
+                    'SELECT \'%s\' WHERE EXISTS (SELECT 1 FROM "%s")' % (t, t)
+                    for t in tables if t not in seeded))
+        return conn
+
+    def _pg_suite_dirty(cur):
+        """Tables with rows, or whose id sequence has been used. One cheap
+        round trip instead of a 0.4s TRUNCATE of all ~100 tables per test."""
+        dirty = set()
+        cur.execute(_PG_SUITE_STATE['exists_sql'])
+        dirty.update(r[0] for r in cur.fetchall())
+        cur.execute("SELECT sequencename FROM pg_sequences "
+                    "WHERE schemaname = 'public' AND last_value IS NOT NULL")
+        owner = _PG_SUITE_STATE['seq_owner']
+        for (sq,) in cur.fetchall():
+            if sq in owner:
+                dirty.add(owner[sq])
+        # seeded tables are handled by delete + re-insert, not truncate
+        return sorted(dirty - set(_PG_SUITE_STATE['seeded']))
+
+    def _pg_suite_reset():
+        conn = _pg_suite_connect()
+        cur = conn.cursor()
+        dirty = _pg_suite_dirty(cur)
+        if dirty:
+            sql = ('TRUNCATE ' + ', '.join('"%s"' % t for t in dirty)
+                   + ' RESTART IDENTITY CASCADE')
+            try:
+                cur.execute("SET lock_timeout = '15s'")
+                cur.execute(sql)
+            except Exception:
+                # A leaked thread / pooled connection still holds a lock: kill
+                # every other session on this worker DB and start the pool over.
+                cur.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                            "WHERE datname = current_database() AND pid <> pg_backend_pid()")
+                try:
+                    import database_pg
+                    database_pg._POOLS.clear()
+                except Exception:
+                    pass
+                cur.execute(sql)
+        for t in _PG_SUITE_STATE['seeded']:
+            cur.execute('DELETE FROM "%s"' % t)
+            cur.execute('INSERT INTO "%s" SELECT * FROM jsonb_populate_recordset('
+                        'NULL::"%s", (SELECT rows FROM %s WHERE tbl = %%s))'
+                        % (t, t, _PG_SEED_TABLE), (t,))
+
+    @pytest.fixture(autouse=True)
+    def _pg_suite_clean_slate():
+        # Tests may monkeypatch/delete these; make sure the next Database()
+        # still lands on this worker's Postgres.
+        os.environ['DATABASE_BACKEND'] = 'postgres'
+        os.environ['DATABASE_URL'] = _PG_SUITE_STATE['url']
+        _pg_suite_reset()
+        yield

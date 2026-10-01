@@ -14,6 +14,7 @@ from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import business_report_quality as quality
+import db_portable
 
 
 ET = ZoneInfo("America/New_York")
@@ -78,7 +79,7 @@ def _claim_lease(db, report_date, owner, now):
     now_s, expiry_s = now.isoformat(), expires.isoformat()
     try:
         with db._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            db_portable.begin_write(conn, "business_report_quality_leases")
             row = conn.execute(
                 "SELECT expires_at FROM business_report_quality_leases "
                 "WHERE report_date=?", (report_date,)

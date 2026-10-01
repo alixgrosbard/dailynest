@@ -1,17 +1,18 @@
 """Narrow, query-only access to customer data for Ledger shadows."""
 
 from pathlib import Path
-import sqlite3
-from urllib.parse import quote
+
+import db_portable
 
 
 class ShadowCustomerReader:
+    """Read-only on whichever engine the process runs: the SQLite file at
+    `database_path`, or (DATABASE_BACKEND=postgres) a read-only Postgres
+    session, in which case the path is not used."""
+
     def __init__(self, database_path):
         self.database_path = Path(database_path).resolve()
-        uri = "file:" + quote(str(self.database_path)) + "?mode=ro"
-        self.connection = sqlite3.connect(uri, uri=True)
-        self.connection.row_factory = sqlite3.Row
-        self.connection.execute("PRAGMA query_only=ON")
+        self.connection = db_portable.open_readonly_main(self.database_path)
 
     def __enter__(self):
         return self

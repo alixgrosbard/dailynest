@@ -756,7 +756,7 @@ def digest_health_section(db, today_iso=None):
             with db._connection() as conn:
                 return conn.execute(
                     "SELECT COUNT(*) FROM digest_history "
-                    "WHERE date(sent_at) >= ? AND date(sent_at) < ?",
+                    "WHERE sent_at >= ? AND sent_at < ?",
                     (s, e)).fetchone()[0]
         except Exception:
             return 0

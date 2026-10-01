@@ -720,10 +720,11 @@ def apply_state_updates(conn, user_id, updates, current_sources,
             accepted_row['changes'] = []
             for field, old_value, new_value, field_quote, change_id in \
                     accepted_schedule:
-                conn.execute('''INSERT OR IGNORE INTO briefing_schedule_changes
+                conn.execute('''INSERT INTO briefing_schedule_changes
                     (change_id,user_id,event_id,field,old_value,new_value,
                      source_email_id,source_timestamp,evidence_quote,accepted_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)''',
+                    VALUES (?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(change_id) DO NOTHING''',
                     (change_id, user_id, item_id, field, old_value, new_value,
                      source_id, source_timestamp, field_quote,
                      datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')))
