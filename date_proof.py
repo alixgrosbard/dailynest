@@ -757,8 +757,9 @@ REPAIRS_2026_09_30 = (
     ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'action',
      'Register for the RSS Central Park Fun Run', '2026-10-24', None, '2026-10-09'),
     ('626d9056-1ec0-4723-8466-7157fb6b2d5d', 'action',
-     "Follow up with Dave's Cast of Characters about the Color War",
-     '2026-11-21', None, '2026-09-30'),
+     # The stored row's own words differ from the letter's; matched by the
+     # two names any wording of it carries (a '%' title is a LIKE pattern).
+     '%Cast of Characters%Color War%', '2026-11-21', None, '2026-09-30'),
     ('1ce2798e-6493-42ea-a214-0f08d95b3e27', 'action',
      'Complete the Fathers & Special Friends Day Google Form',
      '2026-10-07', None, '2026-09-30'),
@@ -790,7 +791,8 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
                 else:
                     cur.execute(
                         "SELECT item_id, deadline FROM action_items "
-                        "WHERE user_id = ? AND task = ? "
+                        "WHERE user_id = ? AND task "
+                        + ("LIKE ? " if '%' in title else "= ? ") +
                         "AND substr(deadline, 1, 10) = ? "
                         "AND dismissed_at IS NULL",
                         (uid, title, wrong))
@@ -804,7 +806,8 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
                         ('action_items', 'deadline', 'item_id', 'task'))
                     cur.execute(
                         f"SELECT {id_col}, {col}, dismissed_at FROM {table} "
-                        f"WHERE user_id = ? AND {title_col} = ?",
+                        f"WHERE user_id = ? AND {title_col} "
+                        + ("LIKE ?" if '%' in title else "= ?"),
                         (uid, title))
                     print(f'[date-proof] repair no match uid={uid} {kind} '
                           f'{title!r} wrong={wrong} stored={cur.fetchall()!r}')
