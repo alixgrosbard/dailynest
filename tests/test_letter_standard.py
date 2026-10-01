@@ -171,6 +171,21 @@ class TestDates:
             '', KIDS, sent_at=SENT)
         assert 'right_day_heading' in _rules(result)
 
+    def test_a_break_still_running_belongs_under_today(self):
+        # Allison Hamilton, delivered Oct 1: Fall Break Sep 28 to Oct 2.
+        running = ls.grade(_letter(
+            _section('Today'), _row('Fall Break - no school', 'Thu, Sep 24 to Sep 28')),
+            '', KIDS, sent_at=SENT)
+        over = ls.grade(_letter(
+            _section('Today'), _row('Fall Break - no school', 'Mon, Sep 21 to Sep 25')),
+            '', KIDS, sent_at=SENT)
+        later = ls.grade(_letter(
+            _section('Tomorrow'), _row('Fall Break - no school', 'Thu, Sep 24 to Sep 28')),
+            '', KIDS, sent_at=SENT)
+        assert 'right_day_heading' not in _rules(running)
+        assert 'right_day_heading' in _rules(over)
+        assert 'right_day_heading' not in _rules(later)
+
     def test_an_evening_letter_does_not_list_this_mornings_event(self):
         html = _letter(_section('Today'),
                        _row('Assembly', 'Sat, Sep 26', '9:00 AM'),
