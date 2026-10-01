@@ -751,6 +751,24 @@ back, the fix is the same: open that board in Notion, ... menu,
 Connections, add the DailyNest integration.
 See `tests/test_board_sweep_shallow.py`.
 
+**It still moved almost nothing after that fix (2026-10-01).** The Sept 30
+deploy of `03821fe` logged `moved 1 (1 cards, 0 log rows), left 697 alone`
+with ~690 rows already in the deploy. GITHUB_TOKEN was set (the one card
+moved through it); the per-question budget was the wall: one compare per
+SHA, plus one resolve per short SHA for the revert guard, against 60 calls,
+so about thirty rows were placed and the rest read `unknown`. Now, on a
+shallow checkout, the sweep reads the deployed commit's WHOLE history once
+(`board_sweep_github.deploy_history`: paged `commits?sha=<deployed>`, ~42
+pages for ~4,100 commits, its own 120-page cap, outside the 60-call
+budget, cached once complete) and places every row, card (first-parent
+spine) and revert from it with no further calls. A SHA found there is live;
+a SHA missing from a COMPLETE listing is `not_in_history` and left for a
+person (merged after the deploy, never on main, or not a commit); a miss in
+a partial listing or an ambiguous short SHA is still `unknown` and falls
+back to the per-question path. Comma-separated `Commit` fields were always
+read correctly. The result carries `left_by_verdict` so a backlog run reads
+as a short list. See `tests/test_board_sweep_history.py`.
+
 **And every night it tidies the rest (2026-09-26).** The deploy sweep only
 ever looks at cards somebody already marked `Merged`, so a card nobody
 updated at merge time was invisible to it, and on 2026-09-26 the founder

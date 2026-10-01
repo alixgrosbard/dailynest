@@ -72,17 +72,20 @@ def _spend_call():
     return True
 
 
-def _get(path):
+def _get(path, budgeted=True):
     """GET one GitHub path -> (json, None) or (None, why).
 
     Every failure is a reason string, never an exception and never a
     partial answer: the caller must be able to tell "GitHub says no" from
     "we could not ask", because only the first is safe to act on.
+
+    `budgeted=False` is for `deploy_history` only, which has its own page
+    cap and must not starve (or be starved by) the per-question budget.
     """
     tok = token()
     if not tok:
         return None, 'no GITHUB_TOKEN on this service'
-    if not _spend_call():
+    if budgeted and not _spend_call():
         return None, f'call budget spent ({MAX_CALLS_PER_SWEEP} this sweep)'
     try:
         resp = requests.get(
@@ -259,3 +262,70 @@ def recent_commits(deployed, pages=REVERT_SCAN_PAGES):
             break
     _CACHE[key] = out
     return out
+
+
+# The whole history of the deployed commit, read ONCE per deploy.
+#
+# The per-question budget above (60 calls) was the reason the sweep moved
+# almost nothing on 2026-09-30: one compare per SHA, plus one more to
+# expand a short SHA for the revert guard, and ~700 rows waiting. The
+# budget ran out about thirty rows in and everything after read "unknown".
+# One paged listing of `commits?sha=<deployed>` answers the same question
+# for every row at once: a commit is in the deploy exactly when it is in
+# that list. ~4,100 commits today is ~42 calls, once per deploy, cached
+# for the life of the process.
+HISTORY_PER_PAGE = 100
+HISTORY_MAX_PAGES = 120
+
+
+def deploy_history(deployed, max_pages=HISTORY_MAX_PAGES):
+    """Everything reachable from `deployed`, or None if we cannot ask.
+
+    Returns {'commits': [(sha, first_parent, message), ...] newest first,
+    'complete': bool, 'pages': n, 'why': reason-or-None}.
+
+    `complete` is True only when the listing reached the root commit. A
+    commit FOUND in the list is in the deploy whether or not the list is
+    complete; a commit NOT found is only provably absent when it is. The
+    caller must keep those two apart. Only a complete answer is cached --
+    a partial one is retried by the next sweep.
+    """
+    deployed = (deployed or '').lower()
+    if not deployed:
+        return None
+    key = ('history', deployed)
+    if key in _CACHE:
+        return _CACHE[key]
+    commits, complete, why, pages = [], False, None, 0
+    for page in range(1, int(max_pages) + 1):
+        data, why = _get(
+            f'/repos/{GITHUB_REPO}/commits?sha={deployed}'
+            f'&per_page={HISTORY_PER_PAGE}&page={page}', budgeted=False)
+        pages = page
+        if data is None:
+            break
+        if not isinstance(data, list):
+            why = 'unreadable response'
+            break
+        for item in data:
+            item = item or {}
+            sha = str(item.get('sha') or '').lower()
+            if not sha:
+                continue
+            parents = item.get('parents') or []
+            first = str(((parents[0] if parents else {}) or {})
+                        .get('sha') or '').lower()
+            message = str(((item.get('commit') or {}).get('message')) or '')
+            commits.append((sha, first, message))
+        if len(data) < HISTORY_PER_PAGE:
+            complete, why = True, None
+            break
+    else:
+        why = f'stopped at the {max_pages}-page cap'
+    if not commits:
+        return None
+    answer = {'commits': commits, 'complete': complete, 'pages': pages,
+              'why': why}
+    if complete:
+        _CACHE[key] = answer
+    return answer
