@@ -1,0 +1,79 @@
+"""The 2026-09-30 one-time store repair: exact-match only, no-op once done."""
+import os
+import tempfile
+
+import date_proof
+from database import Database
+
+
+UID = 'u-repair-1'
+
+
+def _db():
+    tmp = tempfile.mkdtemp()
+    return Database(db_path=os.path.join(tmp, 't.db'))
+
+
+def _event_start(db, event_id):
+    with db._connection() as conn:
+        row = conn.execute(
+            "SELECT start_time, hidden_at FROM pending_events WHERE event_id = ?",
+            (event_id,)).fetchone()
+    return row
+
+
+def _deadline(db, item_id):
+    with db._connection() as conn:
+        return conn.execute(
+            "SELECT deadline FROM action_items WHERE item_id = ?",
+            (item_id,)).fetchone()[0]
+
+
+REPAIRS = (
+    (UID, 'event', 'Show', '2026-10-08', '14:00', '2026-10-09'),
+    (UID, 'action', 'Fill the form', '2026-10-07', None, '2026-09-30'),
+    (UID, 'event', 'Knights Day', '2026-10-03', None, 'hide'),
+)
+
+
+def test_moves_only_the_exact_wrong_rows_and_keeps_the_clock():
+    db = _db()
+    db.add_pending_event('e-2pm', 'Show', '2026-10-08 14:00', user_id=UID,
+                         source_email_id='m1')
+    # The store's own dedup would fold a same-title twin on insert, so the
+    # real 7pm show is copied in directly.
+    with db._connection() as conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(pending_events)")]
+        sel = ', '.join("'e-7pm'" if c == 'event_id' else
+                        "'2026-10-08 19:00'" if c == 'start_time' else c
+                        for c in cols)
+        conn.execute(f"INSERT INTO pending_events ({', '.join(cols)}) "
+                     f"SELECT {sel} FROM pending_events WHERE event_id = 'e-2pm'")
+        conn.commit()
+    db.add_pending_event('e-knights', 'Knights Day', '2026-10-03', user_id=UID,
+                         source_email_id='m3')
+    db.add_action_item('a-form', 'Fill the form', UID, deadline='2026-10-07',
+                       source_email_id='m4')
+    db.add_action_item('a-other', 'Fill the form', 'someone-else',
+                       deadline='2026-10-07', source_email_id='m5')
+
+    assert date_proof.run_store_repairs(db, REPAIRS) == 3
+
+    assert _event_start(db, 'e-2pm')[0].startswith('2026-10-09')
+    assert _event_start(db, 'e-2pm')[0][11:16] == '14:00'
+    # The 7pm show shares the title and the day; it must not move.
+    assert _event_start(db, 'e-7pm')[0].startswith('2026-10-08')
+    assert _event_start(db, 'e-knights')[1] is not None
+    assert _deadline(db, 'a-form') == '2026-09-30'
+    # Another family's row with the same words is never touched.
+    assert _deadline(db, 'a-other') == '2026-10-07'
+
+    # Second boot: nothing left that still holds the wrong value.
+    assert date_proof.run_store_repairs(db, REPAIRS) == 0
+
+
+def test_a_broken_store_never_stops_boot():
+    class Broken:
+        def _connection(self):
+            raise RuntimeError('disk gone')
+    assert date_proof.run_store_repairs(Broken(), REPAIRS) == 0
