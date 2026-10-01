@@ -90,6 +90,12 @@ def run_pytest(args, workdir):
 FRAME_RE = re.compile(r'^(\S+?\.py):(\d+): ', re.M)
 PG_ERR_RE = re.compile(r'(psycopg2\.(?:errors\.)?[A-Za-z_]+(?:Error|Violation|Failed|Function|Table|Column|Object|Syntax|Exception)?)'
                        r'\s*:\s*([^\n]+)')
+# A Postgres message that reached the test only as text (an error response body,
+# a logged line) rather than as a raised psycopg2 exception.
+PG_PHRASE_RE = re.compile(
+    r'((?:function|operator|column|relation|type) [^\n"\\]{0,80}? does not exist'
+    r'|syntax error at or near [^\n\\]{0,30}'
+    r'|invalid input syntax for type \w+[^\n\\]{0,40})')
 SQLITE_ERR_RE = re.compile(r'(sqlite3\.[A-Za-z]+Error)\s*:\s*([^\n]+)')
 SITE_MARKERS = ('site-packages', 'dist-packages', '/usr/lib/', '/lib/python', '<frozen')
 
@@ -142,6 +148,10 @@ def analyse(case_text, message):
     head = e_lines[0] if e_lines else (message or '').splitlines()[0] if message else ''
     pg = PG_ERR_RE.search(text)
     sq = SQLITE_ERR_RE.search(text)
+    if not pg:
+        ph = PG_PHRASE_RE.search(text)
+        if ph:
+            pg = re.match(r'(psycopg2\.Error)\s*:\s*(.*)', 'psycopg2.Error: ' + ph.group(1))
 
     if 'Timeout' in head and ('pytest-timeout' in text or 'Timeout >' in head):
         return TIMEOUT, 'Timeout (test exceeded the per-test limit)', origin, first_app
