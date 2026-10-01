@@ -7718,6 +7718,17 @@ class DigestSender:
                     print('[weather] %s for %s (location: %s)' % (
                         'line rendered' if sentence else 'no line',
                         email or self.user_id, source or 'unknown'))
+                    # WEATHER_CITY_DISPLAY (Alix 2026-10-01): name the town
+                    # under the line, with a small Change link to a ZIP box.
+                    # Same ZIP the numbers came from, so the two can never
+                    # disagree. Off = nothing stored, byte-identical letter.
+                    if sentence and zip_code and self.user_id:
+                        import weather_location
+                        if weather_location.enabled():
+                            self._one_brain_weather_place = (
+                                weather_location._place_string(zip_code, True),
+                                weather_location.change_url(
+                                    self.user_id, self.base_url))
         except Exception as e:                          # noqa: BLE001
             print(f'[weather] sentence skipped (non-fatal): {e}')
             sentence = ''
@@ -7727,7 +7738,12 @@ class DigestSender:
     def _one_brain_weather_html(self) -> str:
         try:
             import weather_line
-            return weather_line.render_html(self._one_brain_weather_sentence())
+            html = weather_line.render_html(self._one_brain_weather_sentence())
+            place = getattr(self, '_one_brain_weather_place', None)
+            if html and place:
+                import weather_location
+                html += weather_location.letter_place_html(*place)
+            return html
         except Exception as e:                          # noqa: BLE001
             print(f'[weather] HTML skipped (non-fatal): {e}')
             return ''
@@ -7735,7 +7751,14 @@ class DigestSender:
     def _one_brain_weather_text(self) -> list:
         try:
             import weather_line
-            return weather_line.render_text(self._one_brain_weather_sentence())
+            lines = weather_line.render_text(self._one_brain_weather_sentence())
+            place = getattr(self, '_one_brain_weather_place', None)
+            if lines and place:
+                import weather_location
+                extra = weather_location.letter_place_text(*place)
+                if extra:
+                    lines = lines[:-1] + extra
+            return lines
         except Exception as e:                          # noqa: BLE001
             print(f'[weather] text skipped (non-fatal): {e}')
             return []

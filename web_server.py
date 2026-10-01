@@ -25100,6 +25100,64 @@ _SCHOOL_REVIEW_BTN_QUIET = (
     'padding:10px 22px;font-weight:700;font-size:15px;cursor:pointer')
 
 
+@app.route('/weather/zip/<user_id>', methods=['GET', 'POST'])
+def weather_zip_signed(user_id):
+    """The Change link under the letter's weather line (Alix 2026-10-01:
+    "a small button to change the city. It should lead to a place to
+    enter a zip"). Signed per account, no login, so it works straight
+    from Gmail on a phone. GET only shows; POST saves the ZIP as her own
+    (zip_code_source='typed'). Any token mismatch is a plain 404."""
+    import weather_line
+    import weather_location as _wloc
+    from markupsafe import escape as _esc
+    token = (request.args.get('t') or request.form.get('t') or '').strip()
+    if not _wloc.verify_change_token(user_id, token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    db = Database()
+    user = db.get_user(user_id)
+    if not user:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+
+    if request.method == 'POST':
+        cleaned = weather_line.normalize_zip(request.form.get('zip_code'))
+        if not cleaned:
+            msg = ('That didn\'t look like a five-digit ZIP code, so we kept '
+                   'the one you had.')
+            return _school_review_page('Nothing changed.',
+                                       f'<p style="font-size:15px;line-height:1.6">{_esc(msg)}</p>')
+        db.update_user(user_id, zip_code=cleaned, zip_code_source='typed')
+        place = _wloc._place_string(cleaned, True)
+        print(f'[weather] ZIP changed from letter link user={user_id} zip={cleaned}')
+        msg = f'Saved. Your next briefing will have the weather for {place}.'
+        return _school_review_page('Done.',
+                                   f'<p style="font-size:15px;line-height:1.6">{_esc(msg)}</p>')
+
+    current = ''
+    try:
+        children = db.get_user_children(user_id) or []
+        label = _wloc.weather_location_label(user, children, allow_network=True)
+        if label:
+            current = label.get('place') or ''
+    except Exception as e:                                # noqa: BLE001
+        print(f'[weather] change page label skipped (non-fatal): {e}')
+    now_line = (f'<p style="font-size:15px;line-height:1.6;margin:0 0 16px">'
+                f'Right now the weather is for <strong>{_esc(current)}</strong>.</p>'
+                if current else '')
+    body = (
+        now_line
+        + '<form method="post" style="margin:0">'
+        + f'<input type="hidden" name="t" value="{_esc(token)}">'
+        + '<label for="zip_code" style="display:block;font-size:14px;'
+          'font-weight:700;margin-bottom:6px">Your ZIP code</label>'
+        + '<input id="zip_code" name="zip_code" inputmode="numeric" '
+          'autocomplete="postal-code" maxlength="10" placeholder="10024" '
+          'style="font-size:18px;padding:10px 14px;border:1px solid #E4DCD0;'
+          'border-radius:12px;width:140px;margin-right:10px">'
+        + f'<button type="submit" style="{_SCHOOL_REVIEW_BTN}">Save</button>'
+        + '</form>')
+    return _school_review_page('Where should the weather be for?', body)
+
+
 @app.route('/school-calendar/review/<pid>', methods=['GET', 'POST'])
 def school_calendar_review_signed(pid):
     """Alix confirms a school calendar the nightly web search found
