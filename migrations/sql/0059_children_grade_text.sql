@@ -1,0 +1,16 @@
+-- 0059: children.grade INTEGER -> TEXT
+--
+-- Schema parity with how the app actually uses the column
+-- (docs/postgres/CUTOVER_PLAN.md). SQLite declares children.grade INTEGER but
+-- gives it INTEGER *affinity*, not a type: a stored 3 stays an integer, and a
+-- stored "1st" or "Pre-K" stays text. The app and its tests have always
+-- relied on that (add_child(grade='1st'), the onboarding form, admin fixes),
+-- so production SQLite holds a mix. Postgres INTEGER rejects every text
+-- value, and psycopg2 raised "invalid input syntax for type integer" on
+-- the first one.
+--
+-- TEXT is the only type that holds both. Existing integers convert to their
+-- decimal text ('3', '0', '-1'), which the app reads back through
+-- grade_utils.coerce_stored_grade (digits -> int, anything else -> the
+-- stripped string), i.e. exactly what SQLite handed the app before.
+ALTER TABLE children ALTER COLUMN grade TYPE TEXT USING grade::TEXT;
