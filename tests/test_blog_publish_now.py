@@ -3,6 +3,9 @@ import json
 import os
 from datetime import date
 
+import pytest
+
+import app_state
 import blog_live
 import blog_publisher as bp
 import content_engine as ce
@@ -48,7 +51,10 @@ def test_overlay_roundtrip(tmp_path, monkeypatch):
     }
     saved = blog_live.save_overlay_entry(entry)
     assert saved["slug"] == "milo-shut-down"
-    assert (tmp_path / "blog_overlay.json").exists()
+    assert saved["key"] == "state:blog_overlay"
+    assert saved["count"] == 1
+    assert len(app_state.get_json("state:blog_overlay")) == 1
+    assert not (tmp_path / "blog_overlay.json").exists()
     loaded = blog_live.load_overlay()
     assert loaded[0]["title"] == "Milo shut down"
     merged = blog_live.merge_overlay([{"slug": "what-dailynest-is", "title": "What DailyNest is", "date": "2026-08-23", "content": "<p>x</p>"}])
@@ -292,7 +298,7 @@ def test_preview_publish_writes_nothing(monkeypatch, tmp_path):
     assert out["is_approved"] is True
     assert out["entry"]["slug"] == "milo-shut-down"
     assert out["github_token_set"] is False
-    assert not (tmp_path / "blog_overlay.json").exists()
+    assert app_state.get("state:blog_overlay") is None
     assert out["placeholders"] == []
 
 
@@ -320,7 +326,7 @@ def test_publish_post_missing_token_writes_nothing(monkeypatch, tmp_path):
     out = bp.publish_post("milo", notion=Notion(), db=FakeDB(), force=True)
     assert out["status"] == "error"
     assert out["github_token_set"] is False
-    assert not (tmp_path / "blog_overlay.json").exists()
+    assert app_state.get("state:blog_overlay") is None
 
 
 def test_publish_post_overlay_then_notion(monkeypatch, tmp_path):
@@ -400,3 +406,57 @@ def test_overlay_failure_does_not_flip_notion(monkeypatch, tmp_path):
     assert out["status"] == "committed_not_live"
     assert out["live_url"] is None
     assert wrote == []
+
+
+def _overlay_row(slug="milo-shut-down"):
+    return {"slug": slug, "title": "Milo shut down", "date": "2026-08-25",
+            "meta_description": "", "content": "<p>x</p>"}
+
+
+def test_legacy_overlay_file_is_carried_across_once_then_ignored(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "dailynest.db"))
+    legacy = tmp_path / "blog_overlay.json"
+    legacy.write_text(json.dumps([_overlay_row("old-post")]))
+    assert [r["slug"] for r in blog_live.load_overlay()] == ["old-post"]
+    assert json.loads(app_state.get("state:blog_overlay"))[0]["slug"] == "old-post"
+    # The file is never written again, and once carried it is never re-read.
+    legacy.write_text(json.dumps([_overlay_row("changed-on-disk")]))
+    blog_live.save_overlay_entry(_overlay_row("new-post"))
+    slugs = [r["slug"] for r in blog_live.load_overlay()]
+    assert slugs == ["new-post", "old-post"]
+    assert json.loads(legacy.read_text())[0]["slug"] == "changed-on-disk"
+
+
+def test_load_overlay_is_empty_when_the_database_raises(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(app_state, "get_json", boom)
+    assert blog_live.load_overlay() == []
+    assert blog_live.overlay_has_slug("anything") is False
+    assert blog_live.merge_overlay([{"slug": "a", "title": "t"}])[0]["slug"] == "a"
+    assert "overlay read failed" in capsys.readouterr().out
+
+
+def test_save_overlay_entry_raises_when_the_write_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "dailynest.db"))
+    blog_live.save_overlay_entry(_overlay_row("kept"))
+
+    def boom(*a, **k):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(app_state, "set_json", boom)
+    with pytest.raises(RuntimeError):
+        blog_live.save_overlay_entry(_overlay_row("lost"))
+    monkeypatch.undo()
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "dailynest.db"))
+    assert [r["slug"] for r in blog_live.load_overlay()] == ["kept"]
+
+
+def test_save_overlay_entry_does_not_build_on_an_unreadable_list(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "dailynest.db"))
+    blog_live.save_overlay_entry(_overlay_row("kept"))
+
+    def boom(*a, **k):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(app_state, "get_json", boom)
+    with pytest.raises(RuntimeError):
+        blog_live.save_overlay_entry(_overlay_row("second"))

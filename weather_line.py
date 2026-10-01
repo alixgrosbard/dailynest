@@ -33,13 +33,14 @@ Where the numbers come from:
 - FORECAST: the National Weather Service (api.weather.gov). Free, no
   account, US only, which is every family we have. Two calls: the ZIP's
   point gives an hourly-forecast URL (that mapping never changes for a
-  point, so it is cached on disk forever), then the hourly forecast
+  point, so it is cached in the database forever), then the hourly forecast
   itself (cached in process for an hour, so a paired household and a
   fleet of families in one town are one call).
 - ZIP -> lat/lon: the Census Bureau geocoder, then zippopotam.us as a
   fallback. Both free and keyless. A ZIP centroid never moves, so the
-  answer is written to a small JSON file on the persistent disk and that
-  ZIP is never geocoded again.
+  answer is written to one JSON row in the `app_state` table
+  (`cache:weather_zip_points`) and that ZIP is never geocoded again. The
+  old `weather_zip_points.json` file is read once to carry it across.
 
 Fail-open everywhere, and loudly in the log, never in the letter: a
 timeout, a 500, an unparseable payload or a missing ZIP all mean the
@@ -160,12 +161,13 @@ def normalize_zip(value):
     return raw if _ZIP_RE.match(raw) else None
 
 
-def _disk_cache_path():
-    """Where the ZIP -> point map lives between restarts.
+ZIP_POINTS_KEY = 'cache:weather_zip_points'
 
-    The persistent disk when we are on Render, the system temp dir
-    otherwise (tests and local runs), so importing this module never
-    depends on a directory existing."""
+
+def _legacy_disk_cache_path():
+    """Where the ZIP -> point map used to live between restarts: the
+    persistent disk on Render, the system temp dir otherwise. Read once to
+    carry an old file into the database; never written."""
     base = os.environ.get('DATABASE_PATH') or ''
     folder = os.path.dirname(base) if base else ''
     if not folder or not os.path.isdir(folder):
@@ -175,9 +177,16 @@ def _disk_cache_path():
 
 
 def _load_disk_cache():
+    """The ZIP -> point map (one `app_state` row). It is only a cache, so
+    anything unreadable is an empty cache. An old file is carried across the
+    first time the row is absent."""
     try:
-        with open(_disk_cache_path(), 'r') as fh:
-            data = json.load(fh)
+        import app_state
+        data = app_state.get_json(ZIP_POINTS_KEY, None)
+        if data is None:
+            app_state.migrate_legacy_json_file(ZIP_POINTS_KEY,
+                                               _legacy_disk_cache_path())
+            data = app_state.get_json(ZIP_POINTS_KEY, None)
         return data if isinstance(data, dict) else {}
     except Exception:                                   # noqa: BLE001
         return {}
@@ -185,11 +194,8 @@ def _load_disk_cache():
 
 def _save_disk_cache(cache):
     try:
-        path = _disk_cache_path()
-        tmp = path + '.tmp'
-        with open(tmp, 'w') as fh:
-            json.dump(cache, fh)
-        os.replace(tmp, path)
+        import app_state
+        app_state.set_json(ZIP_POINTS_KEY, cache)
     except Exception as e:                              # noqa: BLE001
         print(f'[weather] point cache not saved (non-fatal): {e}')
 
@@ -285,9 +291,9 @@ def hourly_forecast_url(lat, lon, http_get=None):
 def point_for_zip(zip_code, http_get=None):
     """{'lat','lon','hourly_url'} for a ZIP, or None. Cached forever.
 
-    In-process memo first, then the JSON file on the persistent disk,
+    In-process memo first, then the database cache row,
     then the two network calls. A ZIP that cannot be resolved is memoed
-    as a miss for this process only -- never written to disk, so a
+    as a miss for this process only -- never cached, so a
     transient outage does not poison the cache for good.
 
     A cache entry that carries only 'city'/'state' (2026-09-27,

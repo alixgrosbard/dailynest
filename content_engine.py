@@ -16,7 +16,7 @@ We never paste an old scout body.
 
 Alix's Blog board is the decision, same handshake as Cursor Tasks.
 Drag to Draft this → we write that row. Drag to Publish this → we
-put it on the site within minutes (GitHub commit plus a disk overlay
+put it on the site within minutes (GitHub commit plus a database overlay
 so we do not wait for a batched ship). Drag to Publish on schedule →
 Sunday / midweek nudge only; nothing goes live until you drag it to
 Publish this.

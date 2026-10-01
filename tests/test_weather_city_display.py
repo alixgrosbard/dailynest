@@ -43,13 +43,13 @@ def _zippopotam(city='Greenwich', state='CT', lat='41.0', lon='-73.6'):
 
 def test_overlay_reads_legacy_string_and_dict(tmpdir):
     _scratch(tmpdir)
-    with open(sl._overlay_path(), 'w') as fh:
-        json.dump({
-            'legacy school': '10024',
-            'new school': {'zip': '10025', 'city': 'New York',
-                           'state': 'NY', 'source': 'search',
-                           'school': 'New School'},
-        }, fh)
+    import app_state
+    app_state.set_json(sl.OVERLAY_KEY, {
+        'legacy school': '10024',
+        'new school': {'zip': '10025', 'city': 'New York',
+                       'state': 'NY', 'source': 'search',
+                       'school': 'New School'},
+    })
     sl._OVERLAY_MEMO['loaded'] = False
     overlay = sl._load_overlay()
     assert sl._entry_zip(overlay['legacy school']) == '10024'
@@ -65,8 +65,8 @@ def test_overlay_reads_legacy_string_and_dict(tmpdir):
 
 def test_a_junk_dict_entry_in_the_overlay_is_dropped(tmpdir):
     _scratch(tmpdir)
-    with open(sl._overlay_path(), 'w') as fh:
-        json.dump({'bad school': {'zip': 'not a zip', 'city': 'X'}}, fh)
+    import app_state
+    app_state.set_json(sl.OVERLAY_KEY, {'bad school': {'zip': 'not a zip', 'city': 'X'}})
     sl._OVERLAY_MEMO['loaded'] = False
     assert sl.zip_for_school('Bad School') is None
 
