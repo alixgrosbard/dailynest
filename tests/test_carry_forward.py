@@ -247,21 +247,40 @@ def test_everyday_rules_stay_out_but_age_alone_never_drops_a_row():
 
 
 # Pairs from Cursor's second replay: the next letter already said it.
-@pytest.mark.parametrize('stored, written', [
+@pytest.mark.parametrize('stored, written, written_kind', [
     ('Club of Riverdale session booking',
-     'Club of Riverdale tennis session'),
+     'Club of Riverdale tennis session', 'event'),
     ('Return library book before the next F day',
-     'Return library books to the 3rd floor library'),
-    ('Add Support: JG to the calendar', 'Support: JG morning session'),
+     'Return library books to the 3rd floor library', 'action'),
+    ('Add Support: JG to the calendar', 'Support: JG', 'event'),
 ])
 def test_a_row_the_letter_already_says_in_other_words_is_not_added(
-        stored, written):
+        stored, written, written_kind):
     db = _db_with_yesterday([], [_ac('ac-1', stored, None)])
-    parsed = {'events': [{'title': written, 'date': '2026-10-09',
-                          'child': 'Lucie'}], 'action_items': []}
+    if written_kind == 'event':
+        parsed = {'events': [{'title': written, 'date': '2026-10-09',
+                              'child': 'Lucie'}], 'action_items': []}
+    else:
+        parsed = {'events': [], 'action_items': [
+            {'task': written, 'child': 'Lucie'}]}
     out = cf.carry_forward(db, 'u1', parsed, TODAY)
-    assert out['action_items'] == []
+    assert [a['task'] for a in out['action_items']] == (
+        [written] if written_kind == 'action' else [])
     assert out['_carry_forward']['already_written'] == 1
+
+
+def test_a_todo_about_an_event_is_not_swallowed_by_the_event():
+    """Cursor's third replay, 2026-10-01: the childcare confirm was
+    skipped because the letter still showed Open School Night."""
+    db = _db_with_yesterday([], [_ac(
+        'ac-1', "Confirm Open School Night childcare with Missy's office",
+        None, child_name='')])
+    parsed = {'events': [{'title': 'Open School Night',
+                          'date': '2026-10-08', 'child': ''}],
+              'action_items': []}
+    out = cf.carry_forward(db, 'u1', parsed, TODAY)
+    assert [a['task'] for a in out['action_items']] == [
+        "Confirm Open School Night childcare with Missy's office"]
 
 
 @pytest.mark.parametrize('stored, child, written, written_child', [
