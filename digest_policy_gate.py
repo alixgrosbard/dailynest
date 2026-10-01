@@ -794,12 +794,20 @@ def experiment_fingerprint(emails):
     return digest.hexdigest()[:24]
 
 
-def gate_root(root=None):
-    if root is not None:
-        return os.fspath(root)
+def _legacy_gate_dir():
+    """Where the gate's files used to live on the persistent disk. Reports now
+    go through ``report_store`` (this folder is only its local fallback and
+    where older reports are still read from); the once-a-night claim files
+    that used to sit under ``claims/`` are read from here once."""
     db_path = os.environ.get('DATABASE_PATH') or '/var/data/dailynest.db'
     return os.path.join(os.path.dirname(db_path) or '/var/data',
                         'digest_policy_gate')
+
+
+def gate_root(root=None):
+    if root is not None:
+        return os.fspath(root)
+    return _legacy_gate_dir()
 
 
 REPORT_NAMESPACE = 'digest_policy_gate'
@@ -924,41 +932,77 @@ def _scope():
 MAX_ATTEMPTS_PER_NIGHT = 2
 
 
+CLAIM_KEY = 'policy_gate_claim'
+
+
+def _claim_scope(root=None):
+    """Key part that keeps one root's claims apart from another's.
+
+    The gate's own folder (``root`` omitted, or equal to it) is the live
+    scope and adds nothing to the key; any other root (a test's temp folder)
+    gets a stable hash of its real path, so two roots never share a night."""
+    if root is None:
+        return ''
+    resolved = os.path.realpath(os.fspath(root))
+    if resolved == os.path.realpath(_legacy_gate_dir()):
+        return ''
+    return hashlib.sha256(resolved.encode('utf-8')).hexdigest()[:12] + ':'
+
+
+def _claim_key(day_value, root, suffix):
+    return f'{CLAIM_KEY}:{_claim_scope(root)}{day_value}:{suffix}'
+
+
+def _legacy_claim_exists(day_value, root, suffix):
+    """A claim file written to the disk before claims moved to the database.
+    Honored so the deploy night cannot run twice."""
+    return os.path.exists(os.path.join(
+        gate_root(root), 'claims', f'{day_value}.{suffix}'))
+
+
 def _claim_day(day_value, root=None, max_attempts=MAX_ATTEMPTS_PER_NIGHT):
     """Claim one ATTEMPT at tonight, atomically.
 
-    A single claim file written before the run and never released meant a
+    A single claim written before the run and never released meant a
     timeout, a killed worker or an exception all read as 'already claimed':
     that night produced no artifact and did not try again, which for a gate
     that needs three CONSECUTIVE nights is not a lost run, it is a lost
     streak. So the night gets a small, bounded number of tries. A run that
     fails the same way every tick until 08:00 is a model bill, not a retry.
 
-    Returns the attempt number, or None when the night is spoken for.
+    Each attempt is one ``app_state`` row (``policy_gate_claim:<day>:attempt<N>``)
+    taken with ``app_state.claim``, one statement in the database, so the
+    in-process scheduler and a cron asking at once cannot both get it. The
+    finished-night marker is ``policy_gate_claim:<day>:done``.
+
+    Returns the attempt number, or None when the night is spoken for. Raises
+    when the database cannot be reached: a night that cannot be recorded must
+    not run.
     """
-    claims = os.path.join(gate_root(root), 'claims')
-    os.makedirs(claims, exist_ok=True)
-    if os.path.exists(os.path.join(claims, f'{day_value}.done')):
+    import app_state
+    if (app_state.get(_claim_key(day_value, root, 'done')) is not None
+            or _legacy_claim_exists(day_value, root, 'done')):
         return None
     for attempt in range(1, max(1, int(max_attempts)) + 1):
-        path = os.path.join(claims, f'{day_value}.attempt{attempt}')
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
+        if _legacy_claim_exists(day_value, root, f'attempt{attempt}'):
             continue
-        os.close(fd)
-        return attempt
+        if app_state.claim(_claim_key(day_value, root, f'attempt{attempt}'),
+                           '1'):
+            try:
+                app_state.prune(f'{CLAIM_KEY}:', 14)
+            except Exception:                           # noqa: BLE001
+                pass
+            return attempt
     return None
 
 
 def _mark_day_done(day_value, root=None):
     """Terminal marker. Only a completed run may write it."""
     try:
-        claims = os.path.join(gate_root(root), 'claims')
-        os.makedirs(claims, exist_ok=True)
-        with open(os.path.join(claims, f'{day_value}.done'), 'w') as handle:
-            handle.write(datetime.utcnow().isoformat())
-    except OSError as exc:
+        import app_state
+        app_state.set(_claim_key(day_value, root, 'done'),
+                      datetime.utcnow().isoformat())
+    except Exception as exc:                            # noqa: BLE001
         print(f'[digest-policy-gate] could not mark night done: {exc}')
 
 
@@ -991,7 +1035,7 @@ def daily_tick(db, now_utc=None, *, root=None, roster=None, spawn=None):
         if attempt is None:
             out['skipped'] = 'already claimed'
             return out
-    except OSError as exc:
+    except Exception as exc:                            # noqa: BLE001
         out['skipped'] = f'claim failed: {type(exc).__name__}: {exc}'
         return out
     out['attempt'] = attempt

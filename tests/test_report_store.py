@@ -117,7 +117,7 @@ def r2(monkeypatch):
     monkeypatch.setattr(backup_service, '_r2_config', lambda: {
         'endpoint_url': 'https://r2.example', 'bucket': 'bkt',
         'access_key_id': 'id', 'secret_access_key': 'secret'})
-    monkeypatch.setattr(backup_service, '_s3_client', lambda: fake)
+    monkeypatch.setattr(report_store, '_s3_client', lambda: fake)
     return fake
 
 

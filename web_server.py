@@ -24118,7 +24118,7 @@ list; every morning after that is one question — what changed.</p>
 <ul>{''.join(state_rows) or '<li>no ledger yet</li>'}</ul>
 <h2>Run a day</h2>
 <ul>{''.join(run_links) or '<li>nobody in scope</li>'}</ul>
-<h2>Saved on disk</h2>
+<h2>Saved reports</h2>
 {table}
 </body></html>"""
 
@@ -24130,12 +24130,12 @@ def admin_letter_ledger_view():
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     import letter_ledger_engine as lle
-    path = lle.resolve_artifact(request.args.get('file'))
-    if not path:
+    name = os.path.basename(request.args.get('file') or '')
+    data = lle.read_artifact(name)
+    if data is None:
         return {'error': 'not found'}, 404
-    with open(path, encoding='utf-8') as f:
-        body = f.read()
-    ctype = ('application/json' if path.endswith('.json')
+    body = data.decode('utf-8', errors='replace')
+    ctype = ('application/json' if name.endswith('.json')
              else 'text/html; charset=utf-8')
     return body, 200, {'Content-Type': ctype}
 

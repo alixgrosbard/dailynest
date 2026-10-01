@@ -193,7 +193,7 @@ def test_plain_artifacts_carry_the_label_and_resolve():
     assert saved is not None
     name = os.path.basename(saved)
     assert 'plain' in name
-    assert e.resolve_artifact(name) == saved
+    assert e.read_artifact(name) == b'{}'
     assert any(a['name'] == name for a in e.list_artifacts())
 
 
@@ -207,7 +207,7 @@ def test_journal_shadow_artifacts_are_listed_and_resolve(tmp_path, monkeypatch):
     saved = journal_shadow._artifact(ALIX, DAY, 'html', '<p>Digest</p>')
     name = os.path.basename(saved)
 
-    assert e.resolve_artifact(name) == saved
+    assert e.read_artifact(name) == b'<p>Digest</p>'
     assert any(a['name'] == name for a in e.list_artifacts())
 
 

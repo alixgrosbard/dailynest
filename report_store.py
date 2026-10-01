@@ -10,8 +10,9 @@ downtime or run a second instance.
 
 Backend
   * Cloudflare R2, the same bucket the off-site database backup uses. The
-    connection settings and the S3 client come from ``backup_service``
-    (``_r2_config`` / ``_s3_client``); nothing is copied here.
+    connection settings come from ``backup_service._r2_config``; the client
+    is built here with short timeouts so a slow R2 cannot hold an admin
+    request for minutes.
   * When the R2 env vars are not all set (dev, tests, or prod before they
     exist) each call falls back to a local folder the CALLER passes as
     ``fallback_dir``. Production passes the folder it uses today, so it keeps
@@ -87,12 +88,37 @@ def _note_backend(name: str) -> None:
               'set); reports use the caller\'s local folder')
 
 
+# A report read happens inside an admin page request on the one web worker,
+# so a slow R2 must not hold it for minutes (boto's defaults are 60s connect,
+# 60s read, plus retries). The backup keeps its own patient client.
+CONNECT_TIMEOUT_S = 5
+READ_TIMEOUT_S = 20
+
+
+def _s3_client():
+    """An R2 client for reports: same bucket and keys as the backup, short
+    timeouts, one retry."""
+    import boto3
+    from botocore.config import Config as _BotoConfig
+    cfg = backup_service._r2_config()
+    return boto3.client(
+        's3',
+        endpoint_url=cfg['endpoint_url'],
+        aws_access_key_id=cfg['access_key_id'],
+        aws_secret_access_key=cfg['secret_access_key'],
+        config=_BotoConfig(signature_version='s3v4',
+                           connect_timeout=CONNECT_TIMEOUT_S,
+                           read_timeout=READ_TIMEOUT_S,
+                           retries={'max_attempts': 2, 'mode': 'standard'}),
+    )
+
+
 def _client():
     cfg = backup_service._r2_config()
-    ident = (backup_service._s3_client, tuple(sorted(cfg.items())))
+    ident = (_s3_client, tuple(sorted(cfg.items())))
     if _client_cache['key'] == ident and _client_cache['client'] is not None:
         return _client_cache['client']
-    client = backup_service._s3_client()
+    client = _s3_client()
     _client_cache['key'] = ident
     _client_cache['client'] = client
     return client

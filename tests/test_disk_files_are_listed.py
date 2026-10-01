@@ -62,8 +62,13 @@ ALLOWLIST = {
         'them has run',
     'web_server.py':
         '/tmp/dailynest_scheduler.lock (inventory: scheduler lock)',
-    'letter_ledger_engine.py': 'letter_ledger/ JSON per family (inventory: letter ledger)',
-    'letter_ledger_shadow.py': 'letter ledger shadow files (inventory: letter ledger)',
+    'letter_ledger_engine.py':
+        'ledger memory moved to app_state (old files read once); run '
+        'reports go to R2 via report_store; this folder is only the fallback when the R2 env vars are not set, and the legacy read (inventory: letter ledger)',
+    'letter_ledger_shadow.py':
+        'journal SQLite works in the temp folder and is snapshotted to R2 '
+        'after each run; run reports go to R2 via report_store; this folder is only the fallback when the R2 env vars are not set, and the legacy read; also opens the database read-only by '
+        'path (inventory: letter ledger)',
     # -- moved to app_state; the old dot-file is read once to carry it in ----
     'board_sweep.py':
         'reads the old board_sweep_state.json once to migrate it into '
@@ -112,8 +117,13 @@ ALLOWLIST = {
         'app_state; delete after the deploy that moved it has run '
         '(inventory: weather forecast points)',
     # -- reports and caches (inventory: "Reports Alix reads", "Caches") ------
-    'oneshot_digest.py': 'oneshot_shadows/ folder (inventory: Digest 2.0 shadow copies)',
-    'digest_policy_gate.py': 'JSON + HTML reports (inventory: four-policy nightly gate)',
+    'oneshot_digest.py':
+        'shadow copies: reports go to R2 via report_store; this folder is only the fallback when the R2 env vars are not set, and the legacy read; shadow_artifact_dir() also names the folder '
+        'other modules read their old dot-files from once (inventory: '
+        'Digest 2.0 shadow copies)',
+    'digest_policy_gate.py':
+        'reports: reports go to R2 via report_store; this folder is only the fallback when the R2 env vars are not set, and the legacy read; nightly claims moved to app_state (old claim files '
+        'read once) (inventory: four-policy nightly gate)',
 }
 
 

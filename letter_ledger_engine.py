@@ -3293,64 +3293,75 @@ _ARTIFACT_RE = re.compile(
     r')$')
 
 
+RUNS_REPORT_NAMESPACE = 'letter_ledger_runs'
+
+_ARTIFACT_TYPES = {'html': 'text/html; charset=utf-8',
+                   'txt': 'text/plain; charset=utf-8',
+                   'json': 'application/json'}
+
+
 def artifact_dir():
-    return os.path.join(ledger_dir(), 'runs')
+    """The local folder the run files used to live in on the persistent disk.
+
+    Run files now go through `report_store` under `letter_ledger_runs/` (the
+    same namespace `letter_ledger_shadow` writes to). This folder is only the
+    report store's local fallback, used until R2 is configured, and the place
+    older files are still read from."""
+    return os.path.join(_legacy_ledger_dir(), 'runs')
 
 
 def save_artifact(email, suffix, body, day=None, label=None):
-    """Write one run file. Returns the path, or None if the disk said no.
+    """Store one run file. Returns where it landed (an `r2://` URL, or a local
+    path in the fallback), or None if the store said no.
 
-    A missing or full disk is a report problem, not a ledger problem --
+    A failed store is a report problem, not a ledger problem --
     yesterday's list still advanced. The caller must not treat a failed
-    write as a failed day, or a glitch in /var/data/letter_ledger/runs
-    would throw away the one turn we already spent.
+    write as a failed day, or a glitch in the report store
+    would throw away the one turn we already spent. Never raises.
 
     `label` overrides the filename's email part (e.g. `alixgrosbard.plain`
     for a plain-mode run) so the two shadows never share an artifact.
     """
     try:
-        folder = artifact_dir()
-        os.makedirs(folder, exist_ok=True)
+        import report_store
         stamp = _day(day) or datetime.now().strftime('%Y-%m-%d')
         clock = datetime.now().strftime('%H%M%S')
-        name = label or _local(email)
-        path = os.path.join(folder, f'{stamp}_{clock}_{name}.{suffix}')
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(body or '')
-        print(f'[letter-ledger] saved {path}')
-        return path
-    except OSError as err:
+        name = f'{stamp}_{clock}_{label or _local(email)}.{suffix}'
+        where = report_store.put(
+            f'{RUNS_REPORT_NAMESPACE}/{name}', body or '',
+            _ARTIFACT_TYPES.get(suffix, 'application/octet-stream'),
+            fallback_dir=artifact_dir())
+        if not where:
+            print(f'[letter-ledger] could not save {suffix} for {email}')
+            return None
+        print(f'[letter-ledger] saved {where}')
+        return where
+    except Exception as err:
         print(f'[letter-ledger] could not save {suffix} for {email}: {err}')
         return None
 
 
-def resolve_artifact(name):
-    """The real path for a listed artifact, or None. Refuses anything
-    that is not a basename we wrote ourselves."""
+def read_artifact(name):
+    """The bytes of a listed artifact, or None. Refuses anything that is not
+    a basename we wrote ourselves."""
+    import report_store
     base = os.path.basename(name or '')
     if not _ARTIFACT_RE.fullmatch(base):
         return None
-    folder = os.path.realpath(artifact_dir())
-    path = os.path.realpath(os.path.join(folder, base))
-    if path != folder and not path.startswith(folder + os.sep):
-        return None
-    return path if os.path.isfile(path) else None
+    return report_store.get(f'{RUNS_REPORT_NAMESPACE}/{base}',
+                            fallback_dir=artifact_dir())
 
 
 def list_artifacts(limit=60):
-    folder = artifact_dir()
-    if not os.path.isdir(folder):
-        return []
-    names = sorted((n for n in os.listdir(folder) if _ARTIFACT_RE.fullmatch(n)),
-                   reverse=True)
-    out = []
-    for name in names[:limit]:
-        try:
-            st = os.stat(os.path.join(folder, name))
-        except OSError:
-            continue
-        out.append({'name': name, 'bytes': st.st_size, 'mtime': int(st.st_mtime)})
-    return out
+    import report_store
+    items = report_store.list(
+        f'{RUNS_REPORT_NAMESPACE}/', limit=1000, fallback_dir=artifact_dir(),
+        recursive=False)
+    items = [i for i in items
+             if _ARTIFACT_RE.fullmatch(i['key'].split('/', 1)[1])]
+    items.sort(key=lambda i: i['key'], reverse=True)
+    return [{'name': i['key'].split('/', 1)[1], 'bytes': i['bytes'],
+             'mtime': i['mtime']} for i in items[:limit]]
 
 
 # ---------------------------------------------------------------------------

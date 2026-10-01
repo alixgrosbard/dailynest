@@ -763,9 +763,9 @@ def test_no_ledger_file_is_written_any_more(tmp_path):
 
 
 def test_artifact_names_outside_our_own_are_refused():
-    assert e.resolve_artifact('../../etc/passwd') is None
-    assert e.resolve_artifact('run.html') is None
-    assert e.resolve_artifact('2026-09-03_070000_alixgrosbard.html.evil') is None
+    assert e.read_artifact('../../etc/passwd') is None
+    assert e.read_artifact('run.html') is None
+    assert e.read_artifact('2026-09-03_070000_alixgrosbard.html.evil') is None
 
 
 def test_two_runs_of_one_day_do_not_overwrite_each_other(tmp_path, monkeypatch):
@@ -775,7 +775,35 @@ def test_two_runs_of_one_day_do_not_overwrite_each_other(tmp_path, monkeypatch):
                         '2026-09-04')
     assert a != b
     assert os.path.basename(a).startswith(DAY + '_')
-    assert e.resolve_artifact(os.path.basename(a)) == a
+    assert e.read_artifact(os.path.basename(a)) == b'{"run": 1}'
+    listed = {x['name']: x for x in e.list_artifacts()}
+    assert os.path.basename(a) in listed and os.path.basename(b) in listed
+    assert listed[os.path.basename(a)]['bytes'] == len(b'{"run": 1}')
+
+
+def test_artifacts_go_through_the_report_store(monkeypatch):
+    import report_store
+    calls = []
+    monkeypatch.setattr(
+        report_store, 'put',
+        lambda key, body, ctype='x', *, fallback_dir=None:
+        calls.append((key, ctype, fallback_dir)) or 'r2://b/reports/' + key)
+    out = e.save_artifact('alixgrosbard@gmail.com', 'html', '<p/>', DAY)
+    assert out.startswith('r2://b/reports/letter_ledger_runs/')
+    assert calls[0][0].startswith('letter_ledger_runs/')
+    assert calls[0][1].startswith('text/html')
+    assert calls[0][2] == e.artifact_dir()
+
+
+def test_a_failed_artifact_store_returns_none_and_never_raises(monkeypatch):
+    import report_store
+    monkeypatch.setattr(report_store, 'put', lambda *a, **k: None)
+    assert e.save_artifact('alixgrosbard@gmail.com', 'json', '{}', DAY) is None
+
+    def boom(*a, **k):
+        raise RuntimeError('store down')
+    monkeypatch.setattr(report_store, 'put', boom)
+    assert e.save_artifact('alixgrosbard@gmail.com', 'json', '{}', DAY) is None
 
 
 def test_a_full_disk_does_not_throw_away_the_days_list(tmp_path, monkeypatch):
