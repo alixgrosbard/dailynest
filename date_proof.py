@@ -794,7 +794,21 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
                         "AND substr(deadline, 1, 10) = ? "
                         "AND dismissed_at IS NULL",
                         (uid, title, wrong))
-                for item_id, stored in cur.fetchall():
+                rows = cur.fetchall()
+                if not rows:
+                    # Say what IS stored under these words, so a miss can
+                    # be told apart from a repair already done.
+                    table, col, id_col, title_col = (
+                        ('pending_events', 'start_time', 'event_id', 'title')
+                        if kind == 'event' else
+                        ('action_items', 'deadline', 'item_id', 'task'))
+                    cur.execute(
+                        f"SELECT {id_col}, {col}, dismissed_at FROM {table} "
+                        f"WHERE user_id = ? AND {title_col} = ?",
+                        (uid, title))
+                    print(f'[date-proof] repair no match uid={uid} {kind} '
+                          f'{title!r} wrong={wrong} stored={cur.fetchall()!r}')
+                for item_id, stored in rows:
                     stored = str(stored or '')
                     if clock and stored[11:16] != clock:
                         continue
@@ -806,8 +820,17 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
                           if kind == 'event' else
                           db.mark_action_hidden(uid, item_id, 'date_wrong'))
                 else:
-                    ok = db.update_item_attribution_and_date(
-                        uid, kind, item_id, new_date=right + stored[10:])
+                    try:
+                        ok = db.update_item_attribution_and_date(
+                            uid, kind, item_id, new_date=right + stored[10:])
+                    except Exception as exc:
+                        # The right-dated copy is already stored (the store
+                        # refuses two identical rows): the wrong copy is the
+                        # duplicate, so it goes to the Hidden footer instead.
+                        if kind != 'event' or 'UNIQUE' not in str(exc):
+                            raise
+                        ok = db.mark_event_hidden(uid, item_id, 'date_wrong')
+                        right = 'hide (right date already stored)'
                 if ok:
                     changed += 1
                     print(f'[date-proof] repair uid={uid} {kind} {title!r} '
