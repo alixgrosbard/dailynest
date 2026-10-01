@@ -72,6 +72,34 @@ def test_moves_only_the_exact_wrong_rows_and_keeps_the_clock():
     assert date_proof.run_store_repairs(db, REPAIRS) == 0
 
 
+def test_wrong_copy_is_hidden_when_the_right_date_is_already_stored():
+    db = _db()
+    db.add_pending_event('e-right', 'Show', '2026-10-09 14:00', user_id=UID,
+                         source_email_id='m1')
+    with db._connection() as conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(pending_events)")]
+        sel = ', '.join("'e-wrong'" if c == 'event_id' else
+                        "'2026-10-08 14:00'" if c == 'start_time' else c
+                        for c in cols)
+        conn.execute(f"INSERT INTO pending_events ({', '.join(cols)}) "
+                     f"SELECT {sel} FROM pending_events WHERE event_id = 'e-right'")
+        conn.commit()
+
+    class Twin:
+        """The live store refuses the move with its dedup index."""
+        def __init__(self, inner):
+            self._inner = inner
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+        def update_item_attribution_and_date(self, *a, **k):
+            raise RuntimeError(
+                "UNIQUE constraint failed: index 'idx_pending_events_dedup'")
+
+    assert date_proof.run_store_repairs(Twin(db), REPAIRS[:1]) == 1
+    assert _event_start(db, 'e-wrong')[1] is not None
+    assert _event_start(db, 'e-right')[1] is None
+
+
 def test_a_broken_store_never_stops_boot():
     class Broken:
         def _connection(self):
