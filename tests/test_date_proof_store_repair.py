@@ -104,8 +104,15 @@ def test_a_pattern_title_matches_other_wordings_of_the_same_row():
     db = _db()
     db.add_action_item('a-cw', "Email Dave's Cast of Characters re: Color War",
                        UID, deadline='2026-11-21', source_email_id='m9')
-    db.add_action_item('a-keep', 'Color War T-shirt', UID,
-                       deadline='2026-11-21', source_email_id='m10')
+    # Copied in directly: the store's own fuzzy dedup would fold it on insert.
+    with db._connection() as conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(action_items)")]
+        sel = ', '.join("'a-keep'" if c == 'item_id' else
+                        "'Color War T-shirt'" if c == 'task' else c
+                        for c in cols)
+        conn.execute(f"INSERT INTO action_items ({', '.join(cols)}) "
+                     f"SELECT {sel} FROM action_items WHERE item_id = 'a-cw'")
+        conn.commit()
     repairs = ((UID, 'action', '%Cast of Characters%Color War%',
                 '2026-11-21', None, '2026-09-30'),)
     assert date_proof.run_store_repairs(db, repairs) == 1
