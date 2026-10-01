@@ -3,6 +3,7 @@
 The stored event/action lists remain independent.  This helper returns copies
 for rendering only, so a task keeps its own deadline, source and controls.
 """
+import re
 from datetime import datetime
 
 
@@ -166,6 +167,33 @@ def _one_word_event_named_whole(event_tokens, action_tokens, task):
     return bool(verbs) and set(action_tokens) - verbs == set(event_tokens)
 
 
+# A school or program written in capitals ("SNP 2nd grade", "PS 87") and
+# the place a to-do happens ("Pick up kids' holds at St. Agnes Library")
+# say who or where, not what. On 2026-09-30 Karyn's letter tucked the
+# library-holds pickup under "PS 87: St. Agnes Library field trip" and
+# "Introduce yourself to SNP 2nd grade families" under "SNP 2nd Grade
+# Young Scientists" on those words alone.
+_INITIALS_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,}\b")
+_AT_PLACE_RE = re.compile(
+    r"\bat\s+(?:the\s+)?((?:[A-Z][\w.'\u2019-]*\s*)+)")
+
+
+def _who_or_where_words(task, event, kid_names, org_names):
+    """Stems in a to-do or its event that name a group or a place."""
+    raw = [str(task or '')]
+    raw.append(str(event.get('title') or ''))
+    aliases = event.get('_context_event_titles') or []
+    raw.extend([aliases] if isinstance(aliases, str) else list(aliases))
+    words = set()
+    for text in raw:
+        for initials in _INITIALS_RE.findall(str(text or '')):
+            if not initials.isdigit():
+                words |= _named_tokens(initials, kid_names, org_names)
+    for place in _AT_PLACE_RE.findall(str(task or '')):
+        words |= _named_tokens(place, kid_names, org_names)
+    return words
+
+
 def _compatible_or_unlabelled(event, action):
     """The explicit rule needs the kids to agree exactly. For an inferred
     link a school-wide event (blank / Family) may carry one kid's to-do
@@ -223,6 +251,7 @@ def _named_event_target(action, events, kid_names=(), org_names=()):
         if not _compatible_or_unlabelled(event, action):
             continue
         best = 0.0
+        who_or_where = _who_or_where_words(task, event, kid_names, org_names)
         for title in _event_titles(event):
             if _rh.status_conflict(title, task):
                 continue
@@ -236,7 +265,7 @@ def _named_event_target(action, events, kid_names=(), org_names=()):
             if len(shared) < NAMED_MIN_SHARED:
                 continue
             if all(word in _AUDIENCE_STEMS or word.isdigit()
-                   for word in shared):
+                   or word in who_or_where for word in shared):
                 continue
             best = max(best, len(shared) / float(len(event_tokens)))
         if best >= NAMED_MIN_COVERAGE:

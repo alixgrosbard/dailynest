@@ -41,3 +41,30 @@ def test_named_trip_still_owns_its_gear_to_do():
     shoes = {'task': 'Send Eddie in athletic shoes for Green Chimneys',
              'deadline': '2026-09-24', 'child': 'Eddie'}
     assert ec._named_event_target(shoes, [trip], ['Eddie'], []) is trip
+
+
+# Karyn's letter, 2026-09-30: a shared school's initials or a shared place
+# is not what a to-do is about.
+
+def test_a_shared_place_does_not_nest():
+    trip = {'title': 'PS 87: St. Agnes Library field trip',
+            'date': '2026-10-06', 'child': ''}
+    holds = {'task': "Pick up kids' holds at St. Agnes Library",
+             'deadline': '2026-10-01', 'child': ''}
+    assert ec._named_event_target(holds, [trip]) is None
+
+
+def test_shared_program_initials_and_grade_do_not_nest():
+    science = {'title': 'SNP 2nd Grade Young Scientists',
+               'date': '2026-10-09', 'child': ''}
+    intro = {'task': 'Introduce yourself to SNP 2nd grade families',
+             'deadline': '', 'child': ''}
+    assert ec._named_event_target(intro, [science]) is None
+
+
+def test_to_do_that_names_the_event_still_nests():
+    night = {'title': 'ECFS: 2L Open School Night', 'date': '2026-10-01',
+             'child': ''}
+    deck = {'task': "Watch for Liz's 2L slide deck for Open School Night",
+            'deadline': '', 'child': ''}
+    assert ec._named_event_target(deck, [night]) is night
