@@ -68,30 +68,24 @@ CONSTRUCTS = {
 CONNECT = 'sqlite3.connect('
 
 # {module: number of hits}. Today's backlog; it may only go down.
+# Modules that keep SQLite on purpose after the cutover. They are not
+# backlog: each opens its OWN SQLite file (or is the dialect shim), never
+# the main database. Listed here, with why, instead of hidden in a count.
+SEPARATE_SQLITE = {
+    'db_portable.py': 'the dialect shim itself: PRAGMA / sqlite_master '
+                      'behind an engine check',
+    'letter_ledger_journal.py': 'the ledger journal is its own SQLite file '
+                                '(founder 2026-10-01: may restart)',
+    'letter_ledger_writer.py': 'writes that journal file',
+    'letter_ledger_shadow.py': 'snapshots that journal file to R2',
+    'backup_service.py': 'snapshots the SQLite file; reports an error on '
+                         'Postgres. Repoint at Postgres after cutover',
+}
+
+# The backlog: SQLite-only SQL against the MAIN database still to port.
 ALLOWLIST = {
-    'account_diagnostics.py': 2,
-    'attachment_transcripts.py': 2,
-    'backup_service.py': 4,
-    'briefing_checkpoint_lifecycle.py': 1,
-    'briefing_checkpoints.py': 2,
-    'briefing_state.py': 1,
-    'business_report_data.py': 7,
-    'business_report_quality.py': 2,
-    'business_report_repairs.py': 4,
-    'business_report_trends.py': 2,
-    'digest_qa.py': 2,
-    'drip_scheduler.py': 2,
-    'forward_in.py': 1,
-    'letter_ledger_journal.py': 14,
-    'letter_ledger_shadow.py': 2,
-    'letter_ledger_shadow_reader.py': 2,
-    'letter_ledger_writer.py': 6,
-    'recovery_delivery.py': 1,
-    'school_calendar.py': 1,
-    'sms_inbound.py': 9,
-    'source_link_cleanup.py': 2,
-    'source_link_release_audit.py': 1,
-    'web_server.py': 37,
+    'source_link_release_audit.py': 1,  # operator tool on an explicit SQLite
+                                        # file path; port or retire at cutover
 }
 
 
@@ -186,7 +180,7 @@ def _scan():
             if not name.endswith('.py'):
                 continue
             rel = os.path.relpath(os.path.join(dirpath, name), ROOT).replace(os.sep, '/')
-            if rel in SKIP_FILES:
+            if rel in SKIP_FILES or rel in SEPARATE_SQLITE:
                 continue
             with open(os.path.join(dirpath, name), encoding='utf-8') as f:
                 hits = _hits_in_source(f.read(), rel)
@@ -279,3 +273,15 @@ if __name__ == '__main__':
     for rel, c in sorted(_scan().items()):
         print("    %r: %d," % (rel, sum(c.values())))
     print('}')
+
+
+def test_separate_sqlite_modules_still_exist_and_still_use_sqlite():
+    """An entry here must stay true: if a listed module stops using SQLite
+    (or is deleted), remove it from SEPARATE_SQLITE."""
+    for rel in SEPARATE_SQLITE:
+        path = os.path.join(ROOT, rel)
+        assert os.path.exists(path), f'{rel} is listed but gone'
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+        assert 'sqlite' in text.lower(), (
+            f'{rel} no longer mentions sqlite; drop it from SEPARATE_SQLITE')
