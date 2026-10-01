@@ -1276,6 +1276,92 @@ def test_complete_digest_job_records_error(db):
     assert job['error'] == "boom"
 
 
+def _claimed_job(db_):
+    """A running digest job holding a live briefing-build lease, built the
+    way briefing_checkpoint_lifecycle does it."""
+    from briefing_checkpoints import Checkpoints
+    user_id = _make_user(db_)
+    job_id = db_.create_digest_job(user_id, trigger_source="scheduled")
+    store = Checkpoints(db_, enabled=True)
+    claim = store.claim(user_id, "2026-10-01T11:00:00Z", "daily", 1, "worker-1")
+    assert claim.acquired
+    db_.attach_digest_job_checkpoint(job_id, claim.build_id, claim.lease_token)
+    return user_id, job_id, claim
+
+
+def _build_row(db_, build_id):
+    return _fetch_one_dict(db_, 'briefing_builds', 'build_id', build_id)
+
+
+def test_complete_digest_job_finishes_the_checkpoint_lease(db):
+    """database.py releases the briefing-build lease when its job ends; the
+    Postgres twin used to skip that and leave the build 'active' forever."""
+    user_id, job_id, claim = _claimed_job(db)
+    try:
+        assert _build_row(db, claim.build_id)['status'] == 'active'
+        db.complete_digest_job(job_id, status='success')
+        build = _build_row(db, claim.build_id)
+        assert build['status'] == 'completed'
+        assert build['lease_token'] is None
+        assert build['finished_at']
+        assert db.get_digest_job(job_id)['status'] == 'success'
+    finally:
+        _fetch_delete_build(db, claim.build_id)
+
+
+def test_complete_digest_job_failed_marks_the_build_failed(db):
+    user_id, job_id, claim = _claimed_job(db)
+    try:
+        db.complete_digest_job(job_id, status='failed', error='boom')
+        assert _build_row(db, claim.build_id)['status'] == 'failed'
+    finally:
+        _fetch_delete_build(db, claim.build_id)
+
+
+def test_complete_digest_job_survives_a_lost_checkpoint_lease(db):
+    """A lease that already expired or moved on must not stop the job from
+    being marked complete (LeaseLostError is swallowed, as on SQLite)."""
+    from briefing_checkpoints import Checkpoints
+    user_id, job_id, claim = _claimed_job(db)
+    try:
+        Checkpoints(db, enabled=True).finish(
+            claim.build_id, claim.lease_token, 'abandoned')
+        db.complete_digest_job(job_id, status='success')
+        job = db.get_digest_job(job_id)
+        assert job['status'] == 'success'
+        assert _build_row(db, claim.build_id)['status'] == 'abandoned'
+    finally:
+        _fetch_delete_build(db, claim.build_id)
+
+
+def test_renew_digest_job_checkpoint_extends_the_live_lease(db):
+    user_id, job_id, claim = _claimed_job(db)
+    try:
+        before = _build_row(db, claim.build_id)['lease_expires_at']
+        assert db.renew_digest_job_checkpoint(job_id) is True
+        after = _build_row(db, claim.build_id)['lease_expires_at']
+        assert after > before   # renew uses the 4-hour lease, claim used 5 min
+        db.complete_digest_job(job_id, status='success')
+        # A finished job has no live lease to renew.
+        assert db.renew_digest_job_checkpoint(job_id) is False
+    finally:
+        _fetch_delete_build(db, claim.build_id)
+
+
+def test_renew_digest_job_checkpoint_without_a_lease_is_false(db):
+    job_id = db.create_digest_job(_make_user(db))
+    assert db.renew_digest_job_checkpoint(job_id) is False
+    assert db.renew_digest_job_checkpoint('no-such-job') is False
+
+
+def _fetch_delete_build(db_, build_id):
+    placeholder = '?' if isinstance(db_, Database) else '%s'
+    with db_._connection() as conn:
+        conn.cursor().execute(
+            f"DELETE FROM briefing_builds WHERE build_id = {placeholder}",
+            (build_id,))
+
+
 def test_get_latest_digest_job_returns_most_recent(db):
     user_id = _make_user(db)
     older = db.create_digest_job(user_id)

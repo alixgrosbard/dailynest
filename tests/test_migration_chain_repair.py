@@ -29,7 +29,7 @@ def _alembic_config(url=None):
 
 # The newest revision.  Bump this when a migration is added; the chain test
 # below then proves it hangs off the repaired 0051 in a straight line.
-HEAD = "0057"
+HEAD = "0058"
 
 
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
@@ -60,6 +60,9 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     # app_state: run-now tokens and day claims off the disk
     # (docs/postgres/DISK_FILES_INVENTORY.md step 2).
     assert script.get_revision("0057").down_revision == "0056"
+    # Business Report tables + qa_findings worklist columns that SQLite only
+    # ever created at runtime (schema parity ahead of the cutover).
+    assert script.get_revision("0058").down_revision == "0057"
 
 
 def test_rehearsal_reset_paste_expects_the_real_head():

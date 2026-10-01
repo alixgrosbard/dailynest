@@ -3869,27 +3869,38 @@ class PostgresDatabase:
     def complete_digest_job(self, job_id: str, status: str = 'success', error: str = None):
         """Mark a digest job as completed (success or failed).
 
-        Deliberately does NOT call briefing_checkpoints.Checkpoints.finish()
-        the way database.py's twin does: Checkpoints is a raw sqlite3 file
-        store keyed on `self.db_path`, which this backend has no equivalent
-        of (it holds a Postgres `dsn`, not a filesystem path) -- it is not a
-        `database.py` method to translate, it is a second, SQLite-hardwired
-        side-store. See attach_digest_job_checkpoint / renew_digest_job_checkpoint
-        below for the same limit on the other two checkpoint-lease methods."""
+        Same as database.py's twin, including releasing the briefing-build
+        checkpoint lease the job holds (`Checkpoints.finish`).
+        `briefing_checkpoints.Checkpoints` accepts a database object, so it
+        runs on this backend's own connection (briefing_builds /
+        briefing_checkpoints are Alembic 0046 tables)."""
         with self._connection() as conn:
             cursor = conn.cursor()
+            cursor.execute(
+                "SELECT checkpoint_build_id, checkpoint_lease_token "
+                "FROM digest_jobs WHERE id = %s", (job_id,))
+            checkpoint = cursor.fetchone()
             cursor.execute(
                 "UPDATE digest_jobs SET status = %s, error = %s, completed_at = %s WHERE id = %s",
                 (status, error, datetime.now(), job_id)
             )
+        if checkpoint and checkpoint[0] and checkpoint[1]:
+            try:
+                from briefing_checkpoints import Checkpoints, LeaseLostError
+                terminal = ('completed' if status in {
+                    'success', 'skipped', 'skipped_duplicate',
+                    'duplicate_blocked'} else 'failed')
+                Checkpoints(self, enabled=True).finish(
+                    checkpoint[0], checkpoint[1], terminal)
+            except LeaseLostError:
+                pass
+            except Exception as checkpoint_error:
+                print(f"[briefing-checkpoint] finish failed for job {job_id}: "
+                      f"{checkpoint_error}")
 
     def attach_digest_job_checkpoint(self, job_id: str, build_id: str,
                                      lease_token: str) -> None:
-        """Persist the checkpoint lease owned by a running digest job.
-
-        This part IS a plain column write (portable); only the SQLite-file
-        `Checkpoints` renew/finish calls in the sibling methods are not --
-        see complete_digest_job's docstring above."""
+        """Persist the checkpoint lease owned by a running digest job."""
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -3902,16 +3913,7 @@ class PostgresDatabase:
             raise RuntimeError("digest job is no longer running")
 
     def renew_digest_job_checkpoint(self, job_id: str) -> bool:
-        """Renew the live checkpoint lease attached to this digest job.
-
-        No-ops to False: briefing_checkpoints.Checkpoints is a raw sqlite3
-        file store keyed on a filesystem db_path, which this Postgres
-        backend has none of (see complete_digest_job's docstring). Not
-        currently called from any live send path (only attach_digest_job_
-        checkpoint is, from briefing_checkpoint_lifecycle.py) -- returning
-        False here reads the same as "no live lease to renew" and never
-        raises, so a caller checking the return value fails safe rather
-        than crashing with AttributeError on a Postgres-backed job."""
+        """Renew the live checkpoint lease attached to this digest job."""
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -3921,9 +3923,9 @@ class PostgresDatabase:
             row = cursor.fetchone()
         if not row or not row[0] or not row[1]:
             return False
-        print(f"[briefing-checkpoint] renew skipped for job {job_id}: "
-              "no Postgres-backed checkpoint store yet")
-        return False
+        from briefing_checkpoints import Checkpoints
+        return Checkpoints(self, enabled=True,
+                           lease_seconds=4 * 60 * 60).renew(row[0], row[1])
 
     def get_digest_job(self, job_id: str) -> Optional[Dict]:
         """Get a digest job by ID."""
