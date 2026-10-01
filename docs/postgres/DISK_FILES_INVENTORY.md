@@ -79,13 +79,18 @@ where that is true.
 
 - **The database itself.** The Postgres migration.
 - **The off-site backup** (`backup_service.py`) snapshots the SQLite file.
-  After cutover it must back up Postgres instead, or be replaced by Render's
-  own Postgres backups. Not in any plan yet; noted here so it is not missed.
+  **Done 2026-10-01:** on Postgres it exports the database into a SQLite
+  file with the app's own schema (`pg_export.py`, one read-only snapshot
+  transaction) and sends that through the same encryption, upload and
+  restore drill. The object name is unchanged.
 - **Modules that only open the database itself by path**, such as
   `attachment_transcripts.py` (a user-email lookup). They go with the
   database cutover and need nothing of their own.
 - **The scheduler lock** (`/tmp/dailynest_scheduler.lock` in `web_server.py`).
-  `WORKER_SPLIT_DESIGN.md` Part 2 replaces it with a Postgres lease.
+  **Done 2026-10-01:** the file lock still picks the worker on one box; a
+  database lease (`scheduler_lease.py`, key `lease:scheduler`, 90s TTL,
+  renewed every 20s, given back on shutdown) picks the box, so a no-downtime
+  deploy never runs two schedulers. Kill switch `SCHEDULER_LEASE=0`.
 
 ### Not on the disk, but also breaks with a second web instance
 

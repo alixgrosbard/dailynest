@@ -41,6 +41,7 @@ from zoneinfo import ZoneInfo
 import business_report_prepare as prepare
 import business_report_quality as quality
 import business_report_trends as trends
+import db_portable
 
 ET = ZoneInfo("America/New_York")
 
@@ -138,7 +139,7 @@ def _claim_lease(db, report_date: str, owner: str, now: datetime) -> bool:
     expires = now + timedelta(seconds=LEASE_SECONDS)
     try:
         with db._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            db_portable.begin_write(conn, "fix_check_leases")
             row = conn.execute(
                 "SELECT expires_at FROM fix_check_leases WHERE report_date=?",
                 (report_date,)).fetchone()
@@ -179,9 +180,7 @@ def _release_lease(db, report_date: str, owner: str) -> None:
 def _table_exists(db, name: str) -> bool:
     try:
         with db._connection() as conn:
-            return bool(conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                (name,)).fetchone())
+            return db_portable.table_exists(conn, name)
     except Exception:  # noqa: BLE001
         return False
 
@@ -209,9 +208,9 @@ def _store_checklist(db, report_date: str, checklist: Mapping[str, Any]) -> bool
     try:
         with db._connection() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO fix_check_checklists"
+                "INSERT INTO fix_check_checklists"
                 "(report_date, checklist_hash, items_json, letters_total, created_at) "
-                "VALUES (?,?,?,?,?)",
+                "VALUES (?,?,?,?,?) ON CONFLICT(report_date) DO NOTHING",
                 (report_date, checklist["hash"],
                  json.dumps(checklist["items"], ensure_ascii=False, sort_keys=True),
                  None, datetime.now(timezone.utc).isoformat()))

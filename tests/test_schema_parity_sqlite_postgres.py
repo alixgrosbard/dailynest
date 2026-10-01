@@ -100,6 +100,9 @@ def ensure_runtime_schemas(db):
     business_report_quality._ensure_schema(db)
     business_report_repairs.ensure_schema(db)  # qa_findings columns + classes
 
+    import fix_check
+    fix_check._ensure_schema(db)
+
 
 @pytest.fixture(scope='module')
 def sqlite_schema(tmp_path_factory):
