@@ -737,3 +737,83 @@ def store_corrections(db, user_id, parsed):
     if n:
         print(f'[date-proof] stored {n} corrected date(s) uid={user_id}')
     return n
+
+
+# ------------------------------------------------ 2026-09-30 store repair
+
+# The first live morning of this check (2026-09-30) moved three stored dates
+# on "another row agrees" evidence, and all three were wrong; that rule is
+# gone. These put those stored rows back, and fix the rows the Business Report
+# for 2026-09-28 proved wrong in two families' letters. Founder approved the
+# write 2026-09-30. Every repair names the family, the exact stored words AND
+# the exact wrong date (plus clock, where two shows share a title), so it
+# changes nothing unless the row still holds that wrong value: safe on every
+# boot, a no-op once done. SUNSET: delete after 2026-10-23, when every date
+# here has passed.
+REPAIRS_2026_09_30 = (
+    # (user_id, kind, title, wrong date, wrong clock or None, right date or 'hide')
+    ('1ce2798e-6493-42ea-a214-0f08d95b3e27', 'event',
+     'Pace Academy: The Rules of Comedy', '2026-10-08', '14:00', '2026-10-09'),
+    ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'action',
+     'Register for the RSS Central Park Fun Run', '2026-10-24', None, '2026-10-09'),
+    ('626d9056-1ec0-4723-8466-7157fb6b2d5d', 'action',
+     "Follow up with Dave's Cast of Characters about the Color War",
+     '2026-11-21', None, '2026-09-30'),
+    ('1ce2798e-6493-42ea-a214-0f08d95b3e27', 'action',
+     'Complete the Fathers & Special Friends Day Google Form',
+     '2026-10-07', None, '2026-09-30'),
+    ('e57c4c34-0fd3-4a99-a6cd-5d6bab72a6f0', 'event',
+     "Pace Academy: Noble Knights' Day", '2026-10-03', None, 'hide'),
+    ('e57c4c34-0fd3-4a99-a6cd-5d6bab72a6f0', 'action',
+     "Wear Noble Knights T-shirts for LS Noble Knights' Day",
+     '2026-10-03', None, '2026-10-22'),
+)
+
+
+def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
+    """Apply REPAIRS to the store. Returns the number of rows changed.
+    Only the date part moves; a stored clock is kept. Fail-open: any error is
+    logged and the boot carries on."""
+    changed = 0
+    try:
+        found = []
+        with db._connection() as conn:
+            cur = conn.cursor()
+            for uid, kind, title, wrong, clock, right in repairs:
+                if kind == 'event':
+                    cur.execute(
+                        "SELECT event_id, start_time FROM pending_events "
+                        "WHERE user_id = ? AND title = ? "
+                        "AND substr(start_time, 1, 10) = ? "
+                        "AND dismissed_at IS NULL AND hidden_at IS NULL",
+                        (uid, title, wrong))
+                else:
+                    cur.execute(
+                        "SELECT item_id, deadline FROM action_items "
+                        "WHERE user_id = ? AND task = ? "
+                        "AND substr(deadline, 1, 10) = ? "
+                        "AND dismissed_at IS NULL",
+                        (uid, title, wrong))
+                for item_id, stored in cur.fetchall():
+                    stored = str(stored or '')
+                    if clock and stored[11:16] != clock:
+                        continue
+                    found.append((uid, kind, item_id, title, stored, right))
+        for uid, kind, item_id, title, stored, right in found:
+            try:
+                if right == 'hide':
+                    ok = (db.mark_event_hidden(uid, item_id, 'date_wrong')
+                          if kind == 'event' else
+                          db.mark_action_hidden(uid, item_id, 'date_wrong'))
+                else:
+                    ok = db.update_item_attribution_and_date(
+                        uid, kind, item_id, new_date=right + stored[10:])
+                if ok:
+                    changed += 1
+                    print(f'[date-proof] repair uid={uid} {kind} {title!r} '
+                          f'{stored} -> {right}')
+            except Exception as exc:
+                print(f'[date-proof] repair failed {kind} {item_id}: {exc}')
+    except Exception as exc:
+        print(f'[date-proof] store repair skipped: {exc}')
+    return changed

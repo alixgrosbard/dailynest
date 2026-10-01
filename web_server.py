@@ -1028,6 +1028,13 @@ def _start_scheduler():
         # Store reference globally so debug endpoint can inspect it
         app._scheduler = scheduler
         print("[Scheduler] Multi-user digest scheduler started")
+        # Put back the stored dates the date check's first live morning got
+        # wrong (2026-09-30, founder approved). Exact-match, no-op once done.
+        try:
+            import date_proof as _date_proof
+            _date_proof.run_store_repairs(Database())
+        except Exception as _dp_e:
+            print(f"[date-proof] store repair skipped: {_dp_e}")
 
         # Code-queued founder/test-bed validation sends (exactly-once via a
         # durable DB claim; see code_test_sends.py). Daemon thread + fail-open
