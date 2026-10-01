@@ -1,6 +1,6 @@
 # Postgres suite report
 
-Generated 2026-10-01 05:09 by `scripts/pg_suite_report.py` (junit: `/var/tmp/dn_pg/suite/junit.xml`). Measurement only: no application code was changed to produce this.
+Generated 2026-10-01 05:41 by `scripts/pg_suite_report.py` (junit: `/var/tmp/dn_pg/suite/junit.xml`). Measurement only: no application code was changed to produce this.
 
 ## How to run
 
@@ -22,21 +22,21 @@ PG_SUITE_URL=postgresql://postgres@localhost:55432/postgres python -m pytest tes
 
 | | count |
 |---|---|
-| tests | 18401 |
-| passed | 17791 |
-| failed | 387 |
+| tests | 18403 |
+| passed | 17811 |
+| failed | 369 |
 | error | 2 |
 | skipped | 221 |
 
-| Category (of 389 failing/erroring) | tests |
+| Category (of 371 failing/erroring) | tests |
 |---|---|
 | App breaks on Postgres | 3 |
-| Test itself is SQLite-specific | 293 |
+| Test itself is SQLite-specific | 292 |
 | Foreign-key violation (test fixture inserts rows SQLite never checked) | 0 |
 | Timeouts / hangs | 0 |
-| Assertion or other failure, no Postgres error seen (needs triage) | 93 |
+| Assertion or other failure, no Postgres error seen (needs triage) | 76 |
 
-261 of the failures are in test files that import/open `sqlite3` themselves (221 of those classified as SQLite-specific tests; the rest started inside app code and stay in the app bucket). 88 test files use sqlite3 directly in total.
+251 of the failures are in test files that import/open `sqlite3` themselves (220 of those classified as SQLite-specific tests; the rest started inside app code and stay in the app bucket). 88 test files use sqlite3 directly in total.
 
 How a failure is classified: the traceback is read for the innermost frame that is application code (not `tests/`, not site-packages, not `pg_compat.py`). If a Postgres error is raised or was swallowed by the app (it shows in the captured output) the signature is that Postgres error. A failure with no app frame whose error mentions sqlite / PRAGMA / `db_path`, or that is a `sqlite3` error, is a SQLite-specific test.
 
@@ -63,14 +63,14 @@ How a failure is classified: the traceback is read for the innermost frame that 
 
 ## Test itself is SQLite-specific
 
-19 signatures across 293 tests. These are not app bugs: the test reads a SQLite file directly, or uses `db.db_path` / `sqlite_master` / `PRAGMA`.
+19 signatures across 292 tests. These are not app bugs: the test reads a SQLite file directly, or uses `db.db_path` / `sqlite_master` / `PRAGMA`.
 
 1. **164 tests** in 16 files: `AttributeError: 'PostgresDatabase' object has no attribute 'db_path'`
    - starts at: `(test body)` x164
    - e.g. `tests/test_digest_policy_gate.py::test_strict_renderer_never_starts_the_nested_digest_editor`
    - e.g. `tests/test_entitlement_gate.py::TestIsUserEntitled::test_paying_subscriber_is_entitled`
-2. **55 tests** in 19 files: `psycopg2.UndefinedFunction: function datetime(unknown, unknown) does not exist`
-   - starts at: `(test body)` x55
+2. **54 tests** in 18 files: `psycopg2.UndefinedFunction: function datetime(unknown, unknown) does not exist`
+   - starts at: `(test body)` x54
    - e.g. `tests/test_first_letter_freeze.py::TestReleaser::test_atomic_horizon_proof_never_enters_generic_stale_job_retry`
    - e.g. `tests/test_digest_safety_gate.py::test_stale_hold_triggers_one_rerun`
 3. **29 tests** in 4 files: `sqlite3.OperationalError: no such table: pending_events`
@@ -131,7 +131,6 @@ Files that use sqlite3 directly (88); failures in each:
 | `tests/test_admin_unforge_keeps.py` | yes | 16 |
 | `tests/test_grade_regrade_sweep.py` | yes | 14 |
 | `tests/test_first_digest_on_schedule.py` | imports only | 11 |
-| `tests/test_dedup_resurrect_machine_hides.py` | imports only | 10 |
 | `tests/test_business_report_data.py` | yes | 7 |
 | `tests/test_dup_send_guard_slot_window.py` | yes | 7 |
 | `tests/test_briefing_checkpoints.py` | yes | 6 |
@@ -183,6 +182,7 @@ Files that use sqlite3 directly (88); failures in each:
 | `tests/test_business_report_quality.py` | yes | 0 |
 | `tests/test_classroom_sandbox_safety.py` | yes | 0 |
 | `tests/test_critic_demote_reversible.py` | imports only | 0 |
+| `tests/test_dedup_resurrect_machine_hides.py` | imports only | 0 |
 | `tests/test_door_kid_restamp.py` | imports only | 0 |
 | `tests/test_drip_backlog_expire.py` | yes | 0 |
 | `tests/test_dual_write_parity_check.py` | yes | 0 |
@@ -221,7 +221,7 @@ Files that use sqlite3 directly (88); failures in each:
 
 ## Needs triage (no Postgres error visible)
 
-53 signatures across 93 tests. Usually a behaviour difference (ordering, case, timestamp type, boolean vs int) that does not raise.
+45 signatures across 76 tests. Usually a behaviour difference (ordering, case, timestamp type, boolean vs int) that does not raise.
 
 1. **8 tests** in 1 files: `AssertionError: assert 'missing_source_baseline' == 'unproven_sel...ned_amendment'`
    - starts at: `(test body)` x8
@@ -243,61 +243,56 @@ Files that use sqlite3 directly (88); failures in each:
    - starts at: `(test body)` x4
    - e.g. `tests/test_portable_modules_dual.py::test_shadow_reader_is_read_only_on_either_engine[sqlite]`
    - e.g. `tests/test_lifecycle_money_protection.py::TestStaleReclaimIsAtomic::test_two_concurrent_stale_reclaims_only_one_wins`
-6. **4 tests** in 1 files: `AssertionError: assert '…' == 4`
-   - starts at: `(test body)` x4
-   - e.g. `tests/test_database_dual.py::test_advance_child_grade_increments_and_stamps_confirmed[sqlite]`
-   - e.g. `tests/test_database_dual.py::test_advance_child_grade_increments_and_stamps_confirmed[postgres]`
-7. **3 tests** in 3 files: `AssertionError: assert False is True`
+6. **3 tests** in 3 files: `AssertionError: assert False is True`
    - starts at: `(test body)` x3
    - e.g. `tests/test_admin_judge_replay_hidden_actions.py::test_row_dismissed_mid_job_is_not_unhidden`
    - e.g. `tests/test_letter_ledger_journal_renderer.py::test_application_report_has_explicit_claim_contract`
-8. **3 tests** in 2 files: `AssertionError: assert '…' in '<!DOCTYPE html>\n<html lang="en">\n<head>\n <meta charset="UTF-8">\n <meta name="viewport" content="width=devic...8,0.5); margin-top: 1`
-   - starts at: `(test body)` x3
-   - e.g. `tests/test_recipient_removed_notice.py::TestSettingsSurface::test_shows_removed_themselves_with_the_date`
-   - e.g. `tests/test_digests_archive.py::test_archive_renders_rows_newest_first`
-9. **3 tests** in 1 files: `AssertionError: assert datetime.datetime(N, 10, 1, 5, 4, 4, N) is None`
-   - starts at: `(test body)` x3
-   - e.g. `tests/test_dedup_resurrect_machine_hides.py::TestJudgeHideResurrects::test_hidden_judge_event_resurrects_on_rearrival`
-   - e.g. `tests/test_dedup_resurrect_machine_hides.py::TestJudgeHideResurrects::test_topic_rematch_child_reason_resurrects`
-10. **3 tests** in 2 files: `AssertionError: assert 0 == 1`
+7. **3 tests** in 2 files: `AssertionError: assert 0 == 1`
    - starts at: `(test body)` x3
    - e.g. `tests/test_digests_stopped.py::TestMigration::test_migration_is_idempotent`
    - e.g. `tests/test_business_report_data.py::test_delivery_requires_exact_id_and_expected_recipient_and_ignores_opened_at`
-11. **2 tests** in 1 files: `AssertionError: assert '…' != '…'`
-   - starts at: `(test body)` x2
-   - e.g. `tests/test_database_dual.py::test_add_action_item_stage1_dedup_same_email[sqlite]`
-   - e.g. `tests/test_database_dual.py::test_add_action_item_stage1_dedup_same_email[postgres]`
-12. **2 tests** in 2 files: `AssertionError: assert N == N`
+8. **2 tests** in 2 files: `AssertionError: assert N == N`
    - starts at: `(test body)` x2
    - e.g. `tests/test_item_email_links.py::test_retained_forward_is_escaped_and_never_looked_up_in_gmail`
    - e.g. `tests/test_hand_send.py::test_send_letter_delivered_but_unrecorded_is_a_500`
-13. **2 tests** in 2 files: `AssertionError: {'claim_consumed': False, 'day': '…', 'email': '…', 'error': '…', ...}`
+9. **2 tests** in 2 files: `AssertionError: {'claim_consumed': False, 'day': '…', 'email': '…', 'error': '…', ...}`
    - starts at: `(test body)` x2
    - e.g. `tests/test_report_store.py::test_a_full_shadow_run_survives_a_wiped_temp_folder`
    - e.g. `tests/test_letter_ledger_journal_renderer.py::test_end_to_end_shadow_writes_only_shadow_artifacts`
-14. **2 tests** in 1 files: `AssertionError: assert datetime.datetime(N, 10, 1, 5, 4, 5, N) is None`
+10. **2 tests** in 1 files: `AssertionError: assert '…' == 4`
    - starts at: `(test body)` x2
-   - e.g. `tests/test_dedup_resurrect_machine_hides.py::TestActionStagesResurrect::test_stage1_same_email_reparse`
-   - e.g. `tests/test_dedup_resurrect_machine_hides.py::TestActionStagesResurrect::test_stage2b_exact_twin_across_emails`
-15. **2 tests** in 1 files: `AssertionError: assert datetime.datetime(N, 10, 1, 5, 4, 6, N) is None`
-   - starts at: `(test body)` x2
-   - e.g. `tests/test_dedup_resurrect_machine_hides.py::TestActionStagesResurrect::test_stage2c_amount_signature`
-   - e.g. `tests/test_dedup_resurrect_machine_hides.py::TestActionStagesResurrect::test_stage2_fuzzy_followup`
-16. **1 tests** in 1 files: `AssertionError: assert [] == [('…', '…')]`
+   - e.g. `tests/test_database_dual.py::test_execute_grade_advance_for_child_applies_plan[sqlite]`
+   - e.g. `tests/test_database_dual.py::test_execute_grade_advance_for_child_applies_plan[postgres]`
+11. **1 tests** in 1 files: `AssertionError: assert [] == [('…', '…')]`
    - starts at: `(test body)` x1
    - e.g. `tests/test_item_email_links.py::test_forward_lookup_is_exact_owner_and_missing_original_is_unavailable`
-17. **1 tests** in 1 files: `AssertionError: assert <class 'database_pg.PostgresDatabase'> is Database`
+12. **1 tests** in 1 files: `AssertionError: assert <class 'database_pg.PostgresDatabase'> is Database`
    - starts at: `(test body)` x1
    - e.g. `tests/test_db_backend_switch.py::test_backend_is_read_at_construction_time`
-18. **1 tests** in 1 files: `AssertionError: assert True is False`
+13. **1 tests** in 1 files: `AssertionError: assert True is False`
    - starts at: `(test body)` x1
    - e.g. `tests/test_portable_modules_dual.py::test_business_report_quality_cache_roundtrip[sqlite]`
-19. **1 tests** in 1 files: `AssertionError: assert {'active': 0,...'new': 0, ...} == {'status': 'unavailable'}`
+14. **1 tests** in 1 files: `AssertionError: assert {'active': 0,...'new': 0, ...} == {'status': 'unavailable'}`
    - starts at: `(test body)` x1
    - e.g. `tests/test_portable_modules_dual.py::test_business_report_repairs_worklist[sqlite]`
-20. **1 tests** in 1 files: `AssertionError: assert 1 == 2`
+15. **1 tests** in 1 files: `AssertionError: assert 1 == 2`
    - starts at: `(test body)` x1
    - e.g. `tests/test_image_ocr_outcomes.py::test_reservation_is_on_disk_before_the_provider_is_called`
+16. **1 tests** in 1 files: `AssertionError: assert [False, False] == [False, True]`
+   - starts at: `(test body)` x1
+   - e.g. `tests/test_lifecycle_money_protection.py::TestStaleReclaimIsAtomic::test_two_concurrent_failed_retries_only_one_wins`
+17. **1 tests** in 1 files: `AssertionError: assert not '…'`
+   - starts at: `(test body)` x1
+   - e.g. `tests/test_lifecycle_money_protection.py::test_new_disconnect_after_reconnect_starts_a_new_episode`
+18. **1 tests** in 1 files: `AssertionError: assert '…' in '<!DOCTYPE html>\n<html lang="en">\n<head>\n <meta charset="UTF-8">\n <meta name="viewport" content="width=devic...8,0.5); margin-top: 1`
+   - starts at: `(test body)` x1
+   - e.g. `tests/test_recipient_removed_notice.py::TestSettingsSurface::test_shows_removed_themselves_with_the_date`
+19. **1 tests** in 1 files: `TypeError: '…' not supported between instances of 'datetime.datetime' and 'str'`
+   - starts at: `(test body)` x1
+   - e.g. `tests/test_school_calendar_always_looks.py::test_a_missed_refresh_waits_before_trying_the_page_again`
+20. **1 tests** in 1 files: `AssertionError: assert {'content_key..._sha256', ...} <= set()`
+   - starts at: `(test body)` x1
+   - e.g. `tests/test_attachment_transcripts.py::test_table_is_created_at_boot_and_leaves_with_the_account`
 
 ## Full failure list
 
