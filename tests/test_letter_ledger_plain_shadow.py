@@ -27,6 +27,8 @@ ALIX = 'alixgrosbard@gmail.com'
 
 @pytest.fixture(autouse=True)
 def _on(monkeypatch, tmp_path):
+    # The ledger and its claims live in app_state, i.e. this temp database.
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     monkeypatch.setenv('LETTER_LEDGER_SHADOW_ENABLED', '1')
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path / 'letter_ledger'))
 
@@ -211,6 +213,10 @@ def test_journal_shadow_artifacts_are_listed_and_resolve(tmp_path, monkeypatch):
 
 def test_plain_and_gated_spawns_do_not_collide_the_same_day(monkeypatch):
     import database
+    import app_state
+    _real_db = database.Database()
+    # app_state still needs the real (temp) database.
+    monkeypatch.setattr(app_state, '_db', lambda: _real_db)
     monkeypatch.setattr(database, 'Database', lambda: object())
     calls = []
 
@@ -382,16 +388,17 @@ def test_admin_page_survives_a_corrupt_plain_file(client, monkeypatch, tmp_path)
         'first_letter_freeze.alert_advance_failure',
         lambda subject, body: True)
 
+    import app_state
     plain_path = e.plain_state_path(ALIX)
-    os.makedirs(os.path.dirname(plain_path), exist_ok=True)
-    with open(plain_path, 'w', encoding='utf-8') as f:
-        f.write('{"rows":')
+    app_state.set(e.path_key(plain_path), '{"rows":')
 
     r = client.get(f'/admin/letter-ledger?key={key}')
     assert r.status_code == 200
     assert f'{ALIX} (plain): ledger quarantined'.encode() in r.data
-    quarantined = [p for p in os.listdir(os.path.dirname(plain_path))
-                   if '.corrupt-' in p]
+    with app_state._db()._connection() as conn:
+        quarantined = conn.execute(
+            "SELECT key FROM app_state WHERE key LIKE ?",
+            (f'{e.LEDGER_QUARANTINE_KEY}:%',)).fetchall()
     assert len(quarantined) == 1
 
 

@@ -28,6 +28,8 @@ DAY = '2026-09-03'
 
 @pytest.fixture(autouse=True)
 def _on(monkeypatch, tmp_path):
+    # The ledger and its claims live in app_state, i.e. this temp database.
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     monkeypatch.setenv('LETTER_LEDGER_SHADOW_ENABLED', '1')
     # Artifacts and claims live under ledger_dir(), which otherwise
     # writes to /var/data. A missing prod disk must not make a test
@@ -652,21 +654,95 @@ def test_day_seventy_five_twins_do_not_mutate_durable_floor_state():
 # State on disk
 # ---------------------------------------------------------------------------
 
-def test_an_unreadable_ledger_never_reads_as_a_fresh_start(
-        tmp_path, monkeypatch):
-    p = tmp_path / 'broken.json'
-    p.write_text('{not json')
+def _stored(path, prefix='ledger'):
+    import app_state
+    return app_state.get(e.path_key(path, prefix))
+
+
+def _alerts(monkeypatch):
     alerts = []
     monkeypatch.setattr(
         'first_letter_freeze.alert_advance_failure',
         lambda subject, body: alerts.append((subject, body)) or True)
+    return alerts
+
+
+def _quarantined(path):
+    import app_state
+    prefix = f'{e.LEDGER_QUARANTINE_KEY}:{e._path_suffix(path)}:'
+    with app_state._db()._connection() as conn:
+        rows = conn.execute(
+            "SELECT key, value FROM app_state WHERE key LIKE ?",
+            (prefix + '%',)).fetchall()
+    return [(r[0], r[1]) for r in rows]
+
+
+def test_an_unreadable_ledger_never_reads_as_a_fresh_start(
+        tmp_path, monkeypatch):
+    import app_state
+    p = str(tmp_path / 'broken.json')
+    app_state.set(e.path_key(p), '{not json')
+    alerts = _alerts(monkeypatch)
 
     with pytest.raises(e.LedgerStateCorrupt):
-        e.load_state('alixgrosbard@gmail.com', path=str(p))
+        e.load_state('alixgrosbard@gmail.com', path=p)
 
-    assert not p.exists()
-    assert len(list(tmp_path.glob('broken.json.corrupt-*'))) == 1
+    assert _stored(p) is None
+    quarantined = _quarantined(p)
+    assert len(quarantined) == 1 and quarantined[0][1] == '{not json'
     assert len(alerts) == 1
+
+
+def test_a_database_that_cannot_be_read_never_reads_as_a_blank_ledger(
+        tmp_path, monkeypatch):
+    import app_state
+
+    def broken(key):
+        raise RuntimeError('database unreachable')
+
+    monkeypatch.setattr(app_state, 'get', broken)
+    with pytest.raises(RuntimeError):
+        e.load_state('alixgrosbard@gmail.com', path=str(tmp_path / 's.json'))
+
+
+def test_a_ledger_file_from_before_the_move_is_carried_across_once(tmp_path):
+    import app_state
+    p = tmp_path / 'old.json'
+    state = seeded([{'kind': 'event', 'title': 'Picnic', 'child': 'Lucie'}])
+    p.write_text(json.dumps(state))
+    got = e.load_state('alixgrosbard@gmail.com', path=str(p))
+    assert got['rows']['r1']['title'] == 'Picnic'
+    assert _stored(str(p)) is not None
+    # The file is not read again: setting the row aside (a rebuild) must not
+    # bring the old file back from the dead.
+    app_state.delete(e.path_key(str(p)))
+    assert e.load_state('alixgrosbard@gmail.com',
+                        path=str(p))['rows'] == {}
+    p.write_text(json.dumps(seeded([{'kind': 'event', 'title': 'Other'}])))
+    assert e.load_state('alixgrosbard@gmail.com',
+                        path=str(p))['rows'] == {}
+
+
+def test_a_corrupt_ledger_file_from_before_the_move_is_quarantined_not_blanked(
+        tmp_path, monkeypatch):
+    p = tmp_path / 'old.json'
+    p.write_text('{"rows":')
+    alerts = _alerts(monkeypatch)
+    with pytest.raises(e.LedgerStateCorrupt):
+        e.load_state('alixgrosbard@gmail.com', path=str(p))
+    assert _quarantined(str(p))[0][1] == '{"rows":'
+    assert len(alerts) == 1
+
+
+def test_different_paths_are_different_ledgers(tmp_path):
+    a = str(tmp_path / 'a.json')
+    b = str(tmp_path / 'b.json')
+    e.save_state(seeded([{'kind': 'event', 'title': 'A'}]),
+                 'x@example.com', path=a)
+    assert e.load_state('x@example.com', path=b)['rows'] == {}
+    inside = os.path.join(e.ledger_dir(), 'fam.json')
+    assert e.path_key(inside) == 'ledger:fam.json'
+    assert e.path_key(a).startswith('ledger:abs:')
 
 
 def test_state_round_trips(tmp_path):
@@ -677,25 +753,12 @@ def test_state_round_trips(tmp_path):
         == 'Picnic'
 
 
-def test_state_save_flushes_before_atomic_replace(tmp_path, monkeypatch):
-    p = str(tmp_path / 'durable.json')
+def test_no_ledger_file_is_written_any_more(tmp_path):
+    p = tmp_path / 'durable.json'
     state = seeded([{'kind': 'event', 'title': 'Picnic'}])
-    events = []
-    real_replace = e.os.replace
-
-    monkeypatch.setattr(
-        e.os, 'fsync', lambda _fd: events.append('fsync'))
-    monkeypatch.setattr(
-        e.os, 'replace',
-        lambda source, target: (
-            events.append('replace'), real_replace(source, target))[1])
-
-    e.save_state(state, 'alixgrosbard@gmail.com', path=p)
-
-    assert events[0] == 'fsync'
-    assert 'replace' in events
-    assert events.index('fsync') < events.index('replace')
-    assert e.load_state('alixgrosbard@gmail.com', path=p)['rows']['r1'][
+    e.save_state(state, 'alixgrosbard@gmail.com', path=str(p))
+    assert list(tmp_path.glob('durable.json*')) == []
+    assert e.load_state('alixgrosbard@gmail.com', path=str(p))['rows']['r1'][
         'title'] == 'Picnic'
 
 
@@ -1488,17 +1551,15 @@ def test_the_read_receipt_list_is_bounded(monkeypatch):
 
 def test_corrupt_state_is_quarantined_alerted_and_skips_the_day(
         tmp_path, monkeypatch):
+    import app_state
     path = tmp_path / 'family.json'
     previous = seeded([{
         'kind': 'event', 'title': 'Field Day', 'date': '2026-09-18',
     }])
-    (tmp_path / 'family.json.prev').write_text(
-        json.dumps(previous), encoding='utf-8')
-    path.write_text('{"rows":', encoding='utf-8')
-    alerts = []
-    monkeypatch.setattr(
-        'first_letter_freeze.alert_advance_failure',
-        lambda subject, body: alerts.append((subject, body)) or True)
+    app_state.set(e.path_key(str(path), e.LEDGER_PREV_KEY),
+                  json.dumps(previous))
+    app_state.set(e.path_key(str(path)), '{"rows":')
+    alerts = _alerts(monkeypatch)
 
     report = e.run_shadow_day(
         None, 'u1', 'alixgrosbard@gmail.com', day=DAY, emails=[],
@@ -1509,11 +1570,14 @@ def test_corrupt_state_is_quarantined_alerted_and_skips_the_day(
 
     assert report['state_corrupt'] is True
     assert report['ok'] is False
-    assert json.loads(path.read_text(encoding='utf-8')) == previous
-    quarantined = list(tmp_path.glob('family.json.corrupt-*'))
+    assert json.loads(_stored(str(path))) == previous
+    quarantined = _quarantined(str(path))
     assert len(quarantined) == 1
-    assert quarantined[0].read_text(encoding='utf-8') == '{"rows":'
+    assert quarantined[0][1] == '{"rows":'
     assert len(alerts) == 1
+    # The ledger the next run reads is the restored previous one.
+    assert e.load_state('alixgrosbard@gmail.com',
+                        path=str(path)) == previous
 
 
 def test_save_state_keeps_the_previous_file(tmp_path):
@@ -1525,8 +1589,7 @@ def test_save_state_keeps_the_previous_file(tmp_path):
     e.save_state(second, 'parent@example.com', path=str(path))
 
     assert e.load_state('parent@example.com', path=str(path)) == second
-    assert json.loads((tmp_path / 'family.json.prev').read_text(
-        encoding='utf-8')) == first
+    assert json.loads(_stored(str(path), e.LEDGER_PREV_KEY)) == first
 
 
 def test_the_report_carries_what_was_applied_not_only_what_was_refused(tmp_path):
@@ -1907,6 +1970,10 @@ def test_shadow_families_run_serially(monkeypatch, tmp_path):
     import time
 
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    import app_state
+    _real_db = database.Database()
+    # app_state still needs the real (temp) database.
+    monkeypatch.setattr(app_state, '_db', lambda: _real_db)
     monkeypatch.setattr(database, 'Database', lambda: object())
     gate = threading.Event()
     first_started = threading.Event()
@@ -2159,10 +2226,25 @@ def test_the_claim_is_per_day_so_tomorrow_still_runs(tmp_path, monkeypatch):
     assert e.claim_day('alixgrosbard@gmail.com', '2026-09-04')
 
 
-def test_an_unwritable_disk_refuses_the_run_rather_than_doubling_it(
+def test_an_unreadable_store_refuses_the_run_rather_than_doubling_it(
         monkeypatch):
-    monkeypatch.setattr(e, 'ledger_dir', lambda: '/proc/nope/nowhere')
+    import app_state
+
+    def broken(*a, **k):
+        raise RuntimeError('database unreachable')
+
+    monkeypatch.setattr(app_state, 'claim', broken)
     assert not e.claim_day('alixgrosbard@gmail.com', '2026-09-03')
+
+
+def test_a_claim_spent_on_the_old_disk_file_still_counts(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    folder = tmp_path / 'letter_ledger' / 'claims'
+    folder.mkdir(parents=True)
+    (folder / 'alixgrosbard_2026-09-03').write_text('')
+    assert not e.claim_day('alixgrosbard@gmail.com', '2026-09-03')
+    assert e.claim_day('alixgrosbard@gmail.com', '2026-09-04')
 
 
 def test_a_run_that_died_before_asking_anything_hands_the_day_back(
@@ -2309,6 +2391,10 @@ def test_a_run_that_fails_on_missing_tokens_does_not_hand_the_day_back(
     missing token, so the claim stays until tomorrow."""
     import database
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    import app_state
+    _real_db = database.Database()
+    # app_state still needs the real (temp) database.
+    monkeypatch.setattr(app_state, '_db', lambda: _real_db)
     monkeypatch.setattr(database, 'Database', lambda: object())
     monkeypatch.setattr(
         e, 'run_shadow_day',
@@ -2326,6 +2412,10 @@ def test_a_run_that_fails_on_a_gmail_hiccup_still_hands_the_day_back(
         monkeypatch, tmp_path):
     import database
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    import app_state
+    _real_db = database.Database()
+    # app_state still needs the real (temp) database.
+    monkeypatch.setattr(app_state, '_db', lambda: _real_db)
     monkeypatch.setattr(database, 'Database', lambda: object())
     monkeypatch.setattr(
         e, 'run_shadow_day',
