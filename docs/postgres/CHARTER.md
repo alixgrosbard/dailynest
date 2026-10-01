@@ -73,7 +73,12 @@ means fix and re-submit the same checkpoint.
 - CHECKPOINT 2 — after backfill runs: row-count + content parity report,
   skipped-row log, both databases enumerated by the same queries. Hub
   re-runs parity spot-checks against prod.
-- CHECKPOINT 3 — before dual-write enables (not before October): shim merged
+- **2026-10-01: Checkpoint 3 below is replaced.** Founder chose one short
+  planned pause on a quiet night over dual-write. See `CUTOVER_PLAN.md`;
+  the new Checkpoint 3 is "every database call works on Postgres, the
+  backend switch and the pause switch are merged, and the full test suite
+  passes with the backend set to Postgres."
+- CHECKPOINT 3 (superseded) — before dual-write enables (not before October): shim merged
   dark, kill switch registered in /admin/flags, divergence logging designed,
   hub confirms fall capture is green.
 - CHECKPOINT 4 — cutover: burn-in divergence report clean, rollback path
