@@ -960,7 +960,8 @@ def _infer_party_kid(title, children_list):
         gv = c.get('current_grade')
         if gv is None or (isinstance(gv, str) and not gv.strip()):
             gv = c.get('grade')
-        rng = _grade_to_age_range(gv)
+        from grade_utils import coerce_stored_grade
+        rng = _grade_to_age_range(coerce_stored_grade(gv))
         if not rng:
             continue
         lo, hi = rng
@@ -1017,7 +1018,8 @@ def _is_early_childhood_kid(c) -> bool:
     g = c.get('current_grade')
     if isinstance(g, str) and _EARLY_GRADE_TEXT_RE.search(g):
         return True
-    gi = c.get('grade')
+    from grade_utils import coerce_stored_grade
+    gi = coerce_stored_grade(c.get('grade'))
     return isinstance(gi, int) and not isinstance(gi, bool) and gi in (-1, -2)
 
 

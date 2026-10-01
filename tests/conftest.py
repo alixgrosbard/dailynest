@@ -604,11 +604,156 @@ if PG_SUITE_URL:
                         'NULL::"%s", (SELECT rows FROM %s WHERE tbl = %%s))'
                         % (t, t, _PG_SEED_TABLE), (t,))
 
+    def _pg_suite_install_db_path_isolation():
+        """A SQLite test that opens `Database(db_path=a)` and then
+        `Database(db_path=b)` gets two EMPTY databases. Under Postgres every
+        Database() lands on the worker database, so the second one saw the
+        first one's users (`users_email_key` / `users_google_id_key`
+        violations). Keep that observable behaviour: the first distinct path
+        in a test is the worker database, every further distinct path is a
+        fresh clone of the template, dropped when the test ends. Re-opening
+        a path already seen returns the same database, like a file would."""
+        import database
+        if getattr(database.Database, '_pg_suite_isolated', False):
+            return
+        orig_new = database.Database.__new__
+
+        def _new(cls, *args, **kwargs):
+            if cls is database.Database:
+                path = kwargs.get('db_path', args[0] if args else None)
+                if path is not None:
+                    seen = _PG_SUITE_STATE.setdefault('paths', {})
+                    key = os.fspath(path)
+                    if key not in seen:
+                        if not seen:
+                            seen[key] = _PG_SUITE_STATE['url']
+                        else:
+                            name = '%s_alt%d' % (_PG_SUITE_STATE['dbname'],
+                                                 len(seen))
+                            admin = _pg2.connect(
+                                _pg_suite_dsn(PG_SUITE_URL, 'postgres'))
+                            admin.autocommit = True
+                            try:
+                                cur = admin.cursor()
+                                cur.execute('DROP DATABASE IF EXISTS %s '
+                                            'WITH (FORCE)' % name)
+                                cur.execute('CREATE DATABASE %s TEMPLATE %s'
+                                            % (name, _PG_TEMPLATE_DB))
+                            finally:
+                                admin.close()
+                            seen[key] = _pg_suite_dsn(PG_SUITE_URL, name)
+                            _PG_SUITE_STATE.setdefault('clones', []).append(name)
+                    if seen[key] != _PG_SUITE_STATE['url']:
+                        from database_pg import PostgresDatabase
+                        return PostgresDatabase(dsn=seen[key])
+            return orig_new(cls, *args, **kwargs)
+
+        database.Database.__new__ = staticmethod(_new)
+        database.Database._pg_suite_isolated = True
+
+    # SQLite does not enforce foreign keys, so a fixture can write a child row
+    # for a user id it never created ('u1', 'uid-mkt-footer', ...). Postgres
+    # does. For the entry points those fixtures use, create a bare users row
+    # first (only when it is missing), which is what SQLite effectively let
+    # them get away with. Test-only: the app's own writes are untouched.
+    _FK_STUB_USER_METHODS = ('add_pending_event', 'add_action_item',
+                             'upsert_user_tokens', 'log_digest')
+
+    def _pg_suite_install_user_stubs():
+        import functools
+        import inspect
+        from database_pg import PostgresDatabase
+        if getattr(PostgresDatabase, '_pg_suite_user_stubs', False):
+            return
+
+        def wrap(name):
+            orig = getattr(PostgresDatabase, name)
+            sig = inspect.signature(orig)
+
+            @functools.wraps(orig)
+            def method(self, *args, **kwargs):
+                try:
+                    uid = sig.bind(self, *args, **kwargs).arguments.get('user_id')
+                except TypeError:
+                    uid = None
+                if uid:
+                    with self._connection() as conn:
+                        conn.cursor().execute(
+                            'INSERT INTO users (id, email, google_id) '
+                            'VALUES (%s, %s, %s) ON CONFLICT DO NOTHING',
+                            (uid, '%s@pg-suite-stub.test' % uid, 'pg-stub-' + uid))
+                return orig(self, *args, **kwargs)
+            setattr(PostgresDatabase, name, method)
+
+        for name in _FK_STUB_USER_METHODS:
+            wrap(name)
+        PostgresDatabase._pg_suite_user_stubs = True
+
+    def _pg_suite_drop_clones():
+        names = _PG_SUITE_STATE.pop('clones', [])
+        _PG_SUITE_STATE.pop('paths', None)
+        if not names:
+            return
+        try:
+            import database_pg
+            for dsn in [d for d in list(database_pg._POOLS)
+                        if any(d.rstrip('/').endswith('/' + n) for n in names)]:
+                try:
+                    database_pg._POOLS.pop(dsn).closeall()
+                except Exception:
+                    pass
+            admin = _pg2.connect(_pg_suite_dsn(PG_SUITE_URL, 'postgres'))
+            admin.autocommit = True
+            for n in names:
+                admin.cursor().execute('DROP DATABASE IF EXISTS %s WITH (FORCE)' % n)
+            admin.close()
+        except Exception:
+            pass
+
+    # SQLite boot migrations that were deliberately never ported to
+    # PostgresDatabase (docs/postgres/TRANSLATION_INVENTORY_2026-09-09.md):
+    # Alembic owns the schema and create_user already files a new user into
+    # its household. A test that calls one of these directly (in its body, its
+    # class, or a fixture it uses) is testing the SQLite boot path.
+    _SQLITE_BOOT_CALLS = ('.backfill_households(',
+                          '.backfill_household_schedules(',
+                          '._init_db(')
+
+    def _pg_suite_calls_sqlite_boot(item):
+        import inspect
+        funcs = [getattr(item, 'function', None), getattr(item, 'cls', None)]
+        info = getattr(item, '_fixtureinfo', None)
+        for defs in (getattr(info, 'name2fixturedefs', None) or {}).values():
+            funcs.extend(getattr(d, 'func', None) for d in defs)
+        for fn in funcs:
+            if fn is None:
+                continue
+            try:
+                src = inspect.getsource(fn)
+            except (OSError, TypeError):
+                continue
+            if any(call in src for call in _SQLITE_BOOT_CALLS):
+                return True
+        return False
+
+    def pytest_collection_modifyitems(config, items):
+        skip = pytest.mark.skip(
+            reason='SQLite boot migration (backfill_households / '
+                   'backfill_household_schedules / _init_db) is intentionally '
+                   'not ported to Postgres; Alembic owns the schema')
+        for item in items:
+            if _pg_suite_calls_sqlite_boot(item):
+                item.add_marker(skip)
+
     @pytest.fixture(autouse=True)
     def _pg_suite_clean_slate():
         # Tests may monkeypatch/delete these; make sure the next Database()
         # still lands on this worker's Postgres.
         os.environ['DATABASE_BACKEND'] = 'postgres'
         os.environ['DATABASE_URL'] = _PG_SUITE_STATE['url']
+        _pg_suite_install_db_path_isolation()
+        _pg_suite_install_user_stubs()
+        _PG_SUITE_STATE.pop('paths', None)
         _pg_suite_reset()
         yield
+        _pg_suite_drop_clones()

@@ -2981,7 +2981,43 @@ GRADE_LABELS = [
     ( 7, "7th grade"),  ( 8, "8th grade"),  ( 9, "9th grade"),
     (10, "10th grade"), (11, "11th grade"), (12, "12th grade"),
 ]
-GRADE_LABEL_BY_INT = dict(GRADE_LABELS)
+
+
+class _GradeLabelMap(dict):
+    """grade int -> label that also accepts what Postgres hands back.
+
+    children.grade is TEXT on Postgres (migration 0059), so a stored 3 reads
+    as '3'. Keys are coerced with grade_utils.coerce_stored_grade; text labels
+    like '1st' simply miss, exactly as they did on SQLite.
+    """
+
+    @staticmethod
+    def _k(key):
+        from grade_utils import coerce_stored_grade
+        return coerce_stored_grade(key)
+
+    def get(self, key, default=None):
+        try:
+            return dict.get(self, self._k(key), default)
+        except TypeError:
+            return default
+
+    def __getitem__(self, key):
+        return dict.__getitem__(self, self._k(key))
+
+    def __contains__(self, key):
+        try:
+            return dict.__contains__(self, self._k(key))
+        except TypeError:
+            return False
+
+
+GRADE_LABEL_BY_INT = _GradeLabelMap(GRADE_LABELS)
+
+
+def _coerce_grade(raw):
+    from grade_utils import coerce_stored_grade
+    return coerce_stored_grade(raw)
 
 
 def _parse_grade_field(raw: str):
@@ -3386,7 +3422,8 @@ def _grade_advance_prompts(children, now=None):
                                second=0, microsecond=0)
     prompts = []
     for c in (children or []):
-        grade = c.get('grade')
+        from grade_utils import coerce_stored_grade
+        grade = coerce_stored_grade(c.get('grade'))
         if not isinstance(grade, int) or grade < 0 or grade >= 12:
             continue
         confirmed = (c.get('grade_confirmed_at') or '').strip()
@@ -5358,7 +5395,8 @@ def _grade_ask_fixup_rows(db, user_id: str, base_url: str, child_id: str,
     cname = (c.get('name') or '').strip()
     if not cname:
         return []
-    gint = c.get('grade')
+    from grade_utils import coerce_stored_grade
+    gint = coerce_stored_grade(c.get('grade'))
     return [{
         # Display-cased: stored names carry whatever casing the parent
         # typed ("Scarlett jablow"); the stored value is never touched.
@@ -5462,7 +5500,7 @@ def _grade_set_resolve(child_id):
         'grade_key': grade_key, 'gint': gint, 'gtext': gtext,
         'token': token, 'ts': ts,
         'child_first': ga.display_first_name(child.get('name')) or 'Your kid',
-        'existing': child.get('grade'),
+        'existing': _coerce_grade(child.get('grade')),
     }, None
 
 
@@ -31324,7 +31362,7 @@ def admin_customer(email):
     children = [{
         'name': c['name'],
         'school': c.get('school'),
-        'grade': c.get('grade'),
+        'grade': _coerce_grade(c.get('grade')),
         'grade_label': GRADE_LABEL_BY_INT.get(c.get('grade')) if c.get('grade') is not None else None,
         'current_grade': c.get('current_grade'),
         'camp': c.get('camp'),
@@ -33546,7 +33584,7 @@ def admin_household_schedule_drift():
         rows = conn.execute(
             """
             SELECT u.email                                            AS email,
-                   substr(u.created_at, 1, 10)                        AS signed_up,
+                   substr(CAST(u.created_at AS TEXT), 1, 10)          AS signed_up,
                    COALESCE(NULLIF(u.timezone,''),'America/New_York') AS u_tz,
                    h.timezone                                         AS h_tz,
                    COALESCE(NULLIF(u.digest_time,''),'07:00')         AS u_time,
@@ -35279,7 +35317,10 @@ def _unforge_keeps_enabled() -> bool:
 def _unforge_bucket_expr(alias: str) -> str:
     """The bucket key, as SQL. One definition, used by the count query, the
     candidate query and the execute WHERE, so the three can never disagree."""
-    return f"substr(replace({alias}.user_unhidden_at, 'T', ' '), 1, 19)"
+    # CAST first: user_unhidden_at is TIMESTAMP on Postgres (replace()/substr()
+    # are text functions there) and TEXT on SQLite (CAST is a no-op).
+    return (f"substr(replace(CAST({alias}.user_unhidden_at AS TEXT), 'T', ' '),"
+            f" 1, 19)")
 
 
 @app.route('/admin/unforge-keeps')
@@ -37231,7 +37272,7 @@ def admin_child_grades(email):
     children = db.get_user_children(user['id']) or []
     out = []
     for c in children:
-        gint = c.get('grade')
+        gint = _coerce_grade(c.get('grade'))
         out.append({
             'name': c.get('name'),
             # current_grade (TEXT) is what the guard reads FIRST.

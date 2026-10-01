@@ -728,6 +728,32 @@ def program_level_rank(text: Optional[str]) -> Optional[int]:
 NOT_ENROLLED = 'not_enrolled'
 
 
+_STORED_INT_RE = re.compile(r'-?\d+')
+
+
+def coerce_stored_grade(raw):
+    """Normalise a raw children.grade value to what the app has always seen.
+
+    The column holds a mix: an integer (-3..12) or free text ('1st', 'Pre-K').
+    SQLite's INTEGER affinity returned an int for the first and a str for the
+    second. On Postgres the column is TEXT (migration 0059), so a stored 3
+    comes back as '3' and '-1' as '-1' -- and several readers branch on
+    isinstance(x, int) (and one regex once read str(-1) as grade 1). This
+    maps digit-shaped values back to int and leaves every other value alone
+    (None stays None, '' stays '', '1st' stays '1st'), so both backends hand
+    readers identical values.
+    """
+    if raw is None or isinstance(raw, bool) or isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw) if raw == int(raw) else raw
+    if isinstance(raw, str):
+        s = raw.strip()
+        if _STORED_INT_RE.fullmatch(s):
+            return int(s)
+    return raw
+
+
 def kid_grade_rank(raw):
     """Rank of a registered kid's stored grade, matching program_level_rank's
     integer scale (so the two are directly comparable in the veto).

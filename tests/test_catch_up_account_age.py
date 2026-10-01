@@ -148,8 +148,13 @@ def test_slot_after_signup_same_day_still_catches_up(temp_db, monkeypatch):
 def test_unreadable_created_at_fails_open(temp_db, monkeypatch):
     """A created_at the guard cannot parse behaves exactly as before the
     guard existed (catch-up fires) rather than silently withholding."""
+    # SQLite will store any text; a Postgres TIMESTAMP column cannot hold
+    # "not-a-timestamp", so the unreadable state there is a missing value.
+    # The guard must fail open on both.
+    unreadable = ("NULL" if type(temp_db).__name__ == 'PostgresDatabase'
+                  else "'not-a-timestamp'")
     uid, hh = _household(temp_db, monkeypatch, 'weird@example.com', 'g-wrd',
-                         created_at_sql="'not-a-timestamp'")
+                         created_at_sql=unreadable)
 
     dispatched = _run(temp_db, monkeypatch, hh)
     assert len(dispatched) == 1

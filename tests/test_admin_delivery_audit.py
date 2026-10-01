@@ -101,8 +101,8 @@ def seeded_db(db_path, monkeypatch):
 
     with db._connection() as conn:
         # 1. healthy: sent yesterday
-        _mk_household(conn, 'hh-ok', 'u-ok')
         _mk_user(conn, 'u-ok', 'ok@example.com', household_id='hh-ok')
+        _mk_household(conn, 'hh-ok', 'u-ok')
         _mk_history(conn, 'u-ok', days_ago=1)
         _mk_job(conn, 'u-ok', 'success', created_days_ago=1)
 
@@ -110,33 +110,33 @@ def seeded_db(db_path, monkeypatch):
         _mk_user(conn, 'u-nohh', 'nohh@example.com', household_id=None)
 
         # 3. not_onboarded: household primary has onboarding_complete=0
-        _mk_household(conn, 'hh-noonb', 'u-noonb')
         _mk_user(conn, 'u-noonb', 'noonb@example.com', household_id='hh-noonb',
                  onboarding_complete=0)
+        _mk_household(conn, 'hh-noonb', 'u-noonb')
 
         # 4. unpaid_canceled
-        _mk_household(conn, 'hh-cxl', 'u-cxl')
         _mk_user(conn, 'u-cxl', 'cxl@example.com', household_id='hh-cxl')
+        _mk_household(conn, 'hh-cxl', 'u-cxl')
         _mk_history(conn, 'u-cxl', days_ago=20)
         _mk_job(conn, 'u-cxl', 'success', created_days_ago=20)
         billing_map['cxl@example.com'] = 'canceled'
 
         # 5. errored: last job failed
-        _mk_household(conn, 'hh-err', 'u-err')
         _mk_user(conn, 'u-err', 'err@example.com', household_id='hh-err')
+        _mk_household(conn, 'hh-err', 'u-err')
         _mk_history(conn, 'u-err', days_ago=10)
         _mk_job(conn, 'u-err', 'failed', created_days_ago=2,
                 error='Anthropic timeout')
 
         # 6. wedged: last job running, old
-        _mk_household(conn, 'hh-wedge', 'u-wedge')
         _mk_user(conn, 'u-wedge', 'wedge@example.com', household_id='hh-wedge')
+        _mk_household(conn, 'hh-wedge', 'u-wedge')
         _mk_history(conn, 'u-wedge', days_ago=15)
         _mk_job(conn, 'u-wedge', 'running', created_days_ago=3)
 
         # 7. signup_stalled: onboarded + scheduled but NEVER a job or history
-        _mk_household(conn, 'hh-stall', 'u-stall')
         _mk_user(conn, 'u-stall', 'stall@example.com', household_id='hh-stall')
+        _mk_household(conn, 'hh-stall', 'u-stall')
 
         conn.commit()
 

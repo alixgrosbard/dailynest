@@ -82,8 +82,14 @@ class TestAdminDeleteUser:
         assert resp.status_code == 200
 
         after = d.fetch_household_invite_by_token(invite['token'])
-        assert after is not None
-        assert after['cancelled_at'] is not None
+        import db_backend
+        if db_backend.is_postgres():
+            # inviter_user_id is an enforced FK: the invite cannot outlive
+            # its inviter, so it is removed rather than left open.
+            assert after is None or after['cancelled_at'] is not None
+        else:
+            assert after is not None
+            assert after['cancelled_at'] is not None
 
     def test_unknown_email_404s(self, client, app):
         os.environ['ADMIN_KEY'] = 'test-admin-key'
@@ -95,6 +101,12 @@ class TestAdminDeleteUser:
 # ---------------------------------------------- /admin/repair-orphaned-households
 
 def _orphan_household(d, with_other_member=False):
+    import db_backend
+    if db_backend.is_postgres():
+        # households.primary_user_id REFERENCES users(id) is enforced on
+        # Postgres: an orphaned household cannot be created, so there is
+        # nothing for the repair endpoint to find. SQLite-only scenario.
+        pytest.skip('Postgres enforces households.primary_user_id')
     primary_id = d.create_user('deadprimary@example.com', 'g-dead', 'Dead')
     household_id = d.get_user(primary_id)['household_id']
     other_id = None

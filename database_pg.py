@@ -324,7 +324,7 @@ class PostgresDatabase:
                            'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at',
                            'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at',
                            'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at',
-                           'zip_code', 'zip_code_source']
+                           'onboarding_completed_at', 'zip_code', 'zip_code_source']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -470,18 +470,26 @@ class PostgresDatabase:
                 if other_member:
                     self._promote_household_member(cursor, household_id, other_member[0])
                 else:
+                    # POSTGRES ONLY: household_invites.household_id is a real
+                    # foreign key here (SQLite never enforced it), so the
+                    # household's invites have to go before the household.
+                    cursor.execute(
+                        "DELETE FROM household_invites WHERE household_id = %s",
+                        (household_id,))
                     cursor.execute(
                         "DELETE FROM households WHERE id = %s", (household_id,))
 
-            # Mirrors database.py: cancel any still-open household_invites
-            # this user sent as inviter (2026-07-31 fix). Accepted invites
-            # are left alone — resolved historical audit trail.
+            # database.py cancels this user's open invites (cancelled_at)
+            # and keeps every invite row as an audit trail with a dangling
+            # inviter_user_id. On Postgres household_invites.inviter_user_id
+            # is NOT NULL REFERENCES users(id), so a row that names a deleted
+            # inviter cannot exist: the user DELETE below would be refused.
+            # Delete the invites this user sent (open, cancelled or accepted;
+            # an accepted invite's partner keeps their account and household
+            # membership, which never depended on the invite row). The end
+            # state differs from SQLite only by those invite rows being gone.
             cursor.execute(
-                """UPDATE household_invites
-                      SET cancelled_at = CURRENT_TIMESTAMP
-                    WHERE inviter_user_id = %s
-                      AND accepted_at IS NULL
-                      AND cancelled_at IS NULL""",
+                "DELETE FROM household_invites WHERE inviter_user_id = %s",
                 (user_id,))
 
             cursor.execute(
@@ -496,11 +504,51 @@ class PostgresDatabase:
                     "(SELECT decision_id FROM parent_item_decisions WHERE user_id = %s)",
                     (user_id,))
 
+            # POSTGRES ONLY: rows that point at this user's rows through a
+            # foreign key SQLite never enforced. Cleared before the generic
+            # per-table sweep, because that sweep deletes digest_parents ahead
+            # of item_assignments and observations/radar_items ahead of
+            # obs_links, and obs_links / item_assignments carry no user_id of
+            # their own to be swept.
+            if {'item_assignments', 'digest_parents'} <= existing:
+                cursor.execute(
+                    "DELETE FROM item_assignments WHERE user_id = %s", (user_id,))
+                # Another account's assignment may name one of this user's
+                # parent rows; unassign it rather than leave it dangling.
+                cursor.execute(
+                    "UPDATE item_assignments SET parent_id = NULL WHERE parent_id IN "
+                    "(SELECT parent_id FROM digest_parents WHERE user_id = %s)",
+                    (user_id,))
+                cursor.execute(
+                    "UPDATE item_assignments SET assigned_by = NULL WHERE assigned_by IN "
+                    "(SELECT parent_id FROM digest_parents WHERE user_id = %s)",
+                    (user_id,))
+                # A co-parent row in someone else's list that was linked to
+                # this account: keep the recipient, drop the link.
+                cursor.execute(
+                    "UPDATE digest_parents SET user_account_id = NULL "
+                    "WHERE user_account_id = %s AND user_id <> %s",
+                    (user_id, user_id))
+            if {'obs_links', 'observations', 'radar_items'} <= existing:
+                cursor.execute(
+                    "DELETE FROM obs_links WHERE obs_id IN "
+                    "(SELECT obs_id FROM observations WHERE user_id = %s) "
+                    "OR item_id IN (SELECT item_id FROM radar_items WHERE user_id = %s)",
+                    (user_id, user_id))
+
             for table in user_id_tables:
                 if table not in existing:
                     print(f"[delete_user] Warning: table '{table}' does not exist, skipping")
                     continue
                 cursor.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
+
+            if 'uploaded_sources' in existing:
+                cursor.execute('DELETE FROM uploaded_sources WHERE submitting_user_id = %s',
+                               (user_id,))
+            if 'partner_rewards' in existing:
+                cursor.execute(
+                    "DELETE FROM partner_rewards WHERE referred_user_id = %s",
+                    (user_id,))
 
             if 'referrals' in existing:
                 cursor.execute(
