@@ -29,7 +29,7 @@ def _alembic_config(url=None):
 
 # The newest revision.  Bump this when a migration is added; the chain test
 # below then proves it hangs off the repaired 0051 in a straight line.
-HEAD = "0059"
+HEAD = "0060"
 
 
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
@@ -65,6 +65,7 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     assert script.get_revision("0058").down_revision == "0057"
     # children.grade INTEGER -> TEXT (mixed "1st" / 3 values in production).
     assert script.get_revision("0059").down_revision == "0058"
+    assert script.get_revision("0060").down_revision == "0059"
 
 
 def test_rehearsal_reset_paste_expects_the_real_head():

@@ -152,13 +152,6 @@ SKIP_TABLES = {
     # debug buffer (sms_inbound.py) with no durable value to migrate.
     'judge_restore_log',
     'sms_debug_capture',
-    # fix_check.py's overnight scratch (2026-10-01): one frozen checklist,
-    # one result row per letter read, and a run lease, all keyed to a single
-    # report night and rebuilt the next night. Nothing to carry across a
-    # cutover; the module creates them on first use.
-    'fix_check_checklists',
-    'fix_check_results',
-    'fix_check_leases',
 }
 
 # Columns production SQLite still carries from a feature that was reverted,

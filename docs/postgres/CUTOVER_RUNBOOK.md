@@ -19,9 +19,11 @@ the bottom closed first, and Alix picks the night.
 - [ ] The target only accepts connections from Render's private network
       (today its allow list is "everywhere"). Use the **Internal** database
       URL for the web service.
-- [ ] Off-site backup: decide whether it keeps snapshotting SQLite for the
-      two weeks after (yes, as the rollback copy) and when it starts backing
-      up Postgres instead.
+- [ ] Off-site backup: it follows the switch on its own. Once the backend
+      is Postgres, the 07:30 UTC backup exports Postgres (`pg_export.py`)
+      under the same object name. Take one manual SQLite backup just before
+      step 2 as the rollback copy, and run the restore drill the morning
+      after.
 
 ## The night (inside 02:00-08:00 UTC, about 10pm-4am ET; avoid 07:15-07:50 UTC)
 
@@ -41,7 +43,9 @@ All times below in UTC; ET = UTC minus 4 until Nov 1.
 5. **Flip.** In Render, set on the web service (one save = one restart):
    `DATABASE_BACKEND=postgres` and `DATABASE_URL=<internal URL of the
    target>`. The box comes back still paused, because the pause row was
-   copied into Postgres in step 3.
+   copied into Postgres in step 3. The scheduler waits up to 90 seconds
+   for the copied scheduler lease to go stale before it starts; `/admin/health`
+   shows the holder.
 6. **Smoke check while paused** (admin pages stay readable with the key):
    `/health` ok and says maintenance; `/admin?key=…` loads with the right
    family count; `/admin/flags` loads; one letter preview for the founder's
