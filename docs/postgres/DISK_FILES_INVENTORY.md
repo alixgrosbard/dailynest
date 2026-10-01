@@ -30,7 +30,18 @@ cannot both start a paid agent or both email the founder holds across more
 than one box. **Fourth batch (2026-09-30):** the parked letter rows (one
 row per hold, `parked_rows:<hold>`, pruned after 30 days), the blog overlay,
 the hand-placed school ZIPs and the weather point cache moved too. That is
-every item of steps 2 and 3. Rows below say "moved" where that is true.
+every item of steps 2 and 3. **Fifth batch (2026-10-01):** the letter
+ledger's memory, its parent action queue and its build lock moved to
+`app_state` (the locks became leases); the reports Alix reads moved to the R2
+bucket the backup uses (`report_store.py`, every key under `reports/`, so
+backup retention can never touch them); the four-policy gate's nightly claims
+moved to `app_state`; and the ledger journal (its own SQLite file) now works
+in a temp folder and is snapshotted to R2 after each run, so a deploy
+restores it instead of losing it (founder 2026-10-01: reports to cloud
+storage, the journal may restart once). **Reports reach R2 only once the
+four R2 env vars are set in Render** (the same ones the backup needs);
+until then they fall back to today's disk folders. Rows below say "moved"
+where that is true.
 
 ## What is on the disk today
 
@@ -48,15 +59,15 @@ every item of steps 2 and 3. Rows below say "moved" where that is true.
 | Waitlist launch email | `web_server.py` (two waitlist launch routes), `waitlist_launch_state.py` | **Moved to `app_state` (2026-09-30):** one row per address, claimed before the send and given back if the send fails. The old `waitlist_launch_sent.json` is read once. | Forgets who already got the launch email: **could email them twice.** Now in the database. |
 | Run-now tokens and once-a-day claims | `digest_recovery.py`, `coverage_sweep.py`, `dress_rehearsal.py`, `source_link_cleanup.py`, `drip_scheduler.py` (backlog expire), `school_calendar_search.py` | **Moved to `app_state` (2026-09-30).** Each module reads its old dot-file in the shadow folder once, to carry a value across, and never writes it again. The rehearsal claims are one row per send, and rows older than 14 days are pruned once a day. | A token Alix already spent fires again after a restart; a daily job runs twice. Now they live in the database. |
 | Source link cleanup | `source_link_cleanup.py` | **Moved to `app_state` (2026-09-30):** the cursor (`cursor:source_link_cleanup`) as well as its token and day claim. The old dot-files are read once. | A stopped run starts over from the top instead of resuming. Now in the database. |
-| Letter ledger (shadow and live, founder-only) | `letter_ledger_engine.py`, `letter_ledger_shadow.py` | one JSON per family, `letter_ledger/runs`, and a **separate SQLite journal database** | The founder's ledger shadow loses its memory and reopens from scratch. The journal is a second SQLite database the backfill does not copy. |
+| Letter ledger (shadow and live, founder-only) | `letter_ledger_engine.py`, `letter_ledger_live.py`, `letter_ledger_shadow.py` | **Moved (2026-10-01):** each family's ledger, its previous copy, quarantined copies and the live parent action queue are `app_state` rows (`ledger:…`, `ledger_prev:…`, `ledger_actions:…`); the build and queue locks are leases. Run reports go to R2 (`reports/letter_ledger_runs/`). The journal SQLite works in the temp folder and is uploaded to R2 after each run and downloaded when missing. Old files are read once. | The founder's ledger shadow loses its memory and reopens from scratch. The journal is a second SQLite database the backfill does not copy. |
 
 ### Reports Alix reads: fine to lose, but she would notice
 
 | Feature | Module | File(s) |
 |---|---|---|
-| Digest 2.0 shadow copies | `oneshot_digest.py` | `oneshot_shadows/` (also the folder the dot-files above live in) |
-| Four-policy nightly gate | `digest_policy_gate.py` | JSON + HTML reports |
-| Prompt cache and picture-reading benches | `prompt_cache_bench.py`, `image_effort_bench.py` | one JSON each, in the shadow folder |
+| Digest 2.0 shadow copies | `oneshot_digest.py` | **Moved to R2 (2026-10-01)**, `reports/oneshot_shadows/`. The disk folder is only the fallback while the R2 env vars are unset, and is still read for older copies. |
+| Four-policy nightly gate | `digest_policy_gate.py` | **Moved to R2 (2026-10-01)**, `reports/digest_policy_gate/`; its nightly claims moved to `app_state`. |
+| Prompt cache and picture-reading benches | `prompt_cache_bench.py`, `image_effort_bench.py` | **Moved to R2 (2026-10-01)** with the shadow copies they are saved beside. |
 
 ### Caches: safe to lose, they rebuild
 
@@ -106,10 +117,12 @@ instance. They do not block the zero-downtime deploy on one instance.
 3. **Parked rows and the blog overlay. Done 2026-09-30**, both as
    `app_state` rows (parked rows one per hold id, the blog overlay one list),
    along with the weather point cache.
-4. **Reports** go to the R2 bucket the backup already uses, or to a table.
-   Losing them on a deploy is acceptable only if Alix agrees.
-5. **The letter ledger journal** (its own SQLite file) needs a decision:
-   copy it into Postgres, or accept that the founder-only shadow restarts.
+4. **Reports. Done 2026-10-01**: R2, the bucket the backup already uses
+   (founder's choice), under `reports/`. They reach R2 once the R2 env vars
+   are set; until then they fall back to the disk.
+5. **The letter ledger journal. Done 2026-10-01**: founder accepted a
+   restart; it is snapshotted to R2 after each run, so in practice it only
+   restarts if R2 is unset or a snapshot is missing.
 6. **Then** drop the disk from the web service in `render.yaml`. That is the
    step that actually ends deploy downtime.
 

@@ -26,6 +26,8 @@ DAY = '2026-09-01'
 
 @pytest.fixture(autouse=True)
 def _scope(monkeypatch, tmp_path):
+    # The ledger and its claims live in app_state, i.e. this temp database.
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     monkeypatch.setenv('LETTER_LEDGER_LIVE_ENABLED', '1')
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
@@ -227,8 +229,7 @@ def test_parent_action_busy_during_build_is_durable_and_applies_next_build(
     saved = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
     assert saved['rows']['r1']['status'] == 'dismissed'
     assert saved['rows']['r1']['dismissed_by'] == 'parent'
-    assert not __import__('pathlib').Path(
-        live.parent_action_path(FOUNDER)).read_text(encoding='utf-8').strip()
+    assert live._read_parent_actions(live.parent_action_path(FOUNDER)) == []
 
 
 def test_undo_after_queued_hide_preserves_parent_order(monkeypatch):
@@ -257,8 +258,7 @@ def test_undo_after_queued_hide_preserves_parent_order(monkeypatch):
     assert saved['rows']['r1']['status'] == 'open'
     assert [row['mode'] for row in saved['history']] == [
         'parent_dismiss', 'parent_undismiss']
-    assert not __import__('pathlib').Path(
-        live.parent_action_path(FOUNDER)).read_text(encoding='utf-8').strip()
+    assert live._read_parent_actions(live.parent_action_path(FOUNDER)) == []
 
 
 def test_first_build_seeds_once_then_later_build_uses_ops(db):
@@ -464,9 +464,9 @@ def test_structurally_valid_but_unproved_op_does_not_consume_mail(db):
 
 def test_corrupt_live_memory_fails_closed_instead_of_starting_over(db):
     store, uid = db
+    import app_state
     path = live.state_path(FOUNDER)
-    __import__('pathlib').Path(path).parent.mkdir(parents=True, exist_ok=True)
-    __import__('pathlib').Path(path).write_text('{broken', encoding='utf-8')
+    app_state.set(engine.path_key(path), '{broken')
 
     failed = live.build_letter(
         store, uid, FOUNDER, day=DAY, emails=[],
@@ -474,8 +474,7 @@ def test_corrupt_live_memory_fails_closed_instead_of_starting_over(db):
             AssertionError('corrupt memory triggered a replacement seed')))
 
     assert 'live ledger state is unreadable' in failed['error']
-    assert __import__('pathlib').Path(path).read_text(
-        encoding='utf-8') == '{broken'
+    assert app_state.get(engine.path_key(path)) == '{broken'
 
 
 def test_published_source_failure_does_not_overwrite_prior_state(
@@ -551,7 +550,7 @@ def test_mapped_source_refresh_failure_cannot_build_a_partial_letter(
             AssertionError('writer ran after a source failed')))
 
     assert 'published source refresh failed' in parsed.get('error', '')
-    assert not __import__('pathlib').Path(live.state_path(FOUNDER)).exists()
+    assert not engine.state_exists(live.state_path(FOUNDER))
 
 
 def test_opening_writer_is_the_only_editor_for_complete_school_source(
@@ -710,7 +709,7 @@ def test_live_build_fails_closed_when_roundup_detection_is_unavailable(
         })
 
     assert 'roundup detector unavailable' in parsed['error']
-    assert not __import__('pathlib').Path(live.state_path(FOUNDER)).exists()
+    assert not engine.state_exists(live.state_path(FOUNDER))
 
 
 def test_first_ledger_build_uses_the_full_opening_lookback(db, monkeypatch):

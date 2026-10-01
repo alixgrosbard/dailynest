@@ -16,6 +16,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import digest_policy_gate as gate
 
 
+@pytest.fixture(autouse=True)
+def _own_database(tmp_path, monkeypatch):
+    """The once-a-night claims live in the database now; give each test its
+    own."""
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'gate.db'))
+
+
 def _event(title, child='', date='', **extra):
     return {'title': title, 'child': child, 'date': date, **extra}
 
@@ -847,6 +854,65 @@ def test_a_finished_night_is_not_reattempted(tmp_path):
     assert gate._claim_day('2026-08-29', root=root) == 1
     gate._mark_day_done('2026-08-29', root=root)
     assert gate._claim_day('2026-08-29', root=root) is None
+
+
+def test_claims_are_app_state_rows_and_write_no_files(tmp_path):
+    import app_state
+    root = str(tmp_path / 'elsewhere')
+    scope = gate._claim_scope(root)
+    assert gate._claim_day('2026-08-29', root=root) == 1
+    assert app_state.get(
+        f'policy_gate_claim:{scope}2026-08-29:attempt1') == '1'
+    gate._mark_day_done('2026-08-29', root=root)
+    assert app_state.get(
+        f'policy_gate_claim:{scope}2026-08-29:done') is not None
+    assert not os.path.exists(root)
+
+
+def test_the_live_scope_uses_the_plain_key_and_roots_stay_apart(
+        tmp_path, monkeypatch):
+    import app_state
+    assert gate._claim_scope() == ''
+    assert gate._claim_scope(gate.gate_root()) == ''
+    assert gate._claim_scope(tmp_path / 'a') != gate._claim_scope(tmp_path / 'b')
+    assert gate._claim_day('2026-08-29') == 1
+    assert app_state.get('policy_gate_claim:2026-08-29:attempt1') == '1'
+    # A different root has its own night.
+    assert gate._claim_day('2026-08-29', root=str(tmp_path / 'a')) == 1
+
+
+def test_a_done_file_on_the_disk_still_means_done(tmp_path):
+    claims = tmp_path / 'claims'
+    claims.mkdir()
+    (claims / '2026-08-29.done').write_text('x')
+    assert gate._claim_day('2026-08-29', root=str(tmp_path)) is None
+
+
+def test_an_attempt_file_on_the_disk_still_counts_as_spent(tmp_path):
+    claims = tmp_path / 'claims'
+    claims.mkdir()
+    (claims / '2026-08-29.attempt1').write_text('')
+    root = str(tmp_path)
+    assert gate._claim_day('2026-08-29', root=root) == 2
+    assert gate._claim_day('2026-08-29', root=root) is None
+
+
+def test_an_unreachable_database_refuses_the_night(tmp_path, monkeypatch):
+    import app_state
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ENABLED', '1')
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ACCOUNTS', 'a@example.com')
+    monkeypatch.setattr(
+        'digest_qa.quiet_window_state', lambda now: (True, 'quiet'))
+
+    def boom(*a, **k):
+        raise RuntimeError('db down')
+    monkeypatch.setattr(app_state, 'claim', boom)
+    monkeypatch.setattr(app_state, 'get', boom)
+    out = gate.daily_tick(
+        object(), now_utc=__import__('datetime').datetime(2026, 8, 28, 2),
+        root=tmp_path, roster=['a@example.com'], spawn=lambda t: t())
+    assert out['skipped'].startswith('claim failed')
+    assert out['started'] == []
 
 
 # --- whole-kid coverage, from Cursor's three review rounds on PR #226 ------

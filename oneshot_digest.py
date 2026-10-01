@@ -14698,85 +14698,93 @@ def _shadow_banner_html(source_email, model=None):
 
 
 def shadow_artifact_dir():
+    """The folder the shadow copies used to live in on the persistent disk.
+
+    Shadow copies themselves now go through ``report_store`` (R2 when it is
+    configured; this folder only as the local fallback and for legacy reads).
+    Other modules still call this to find their old dot-files once, to carry
+    a value into ``app_state``."""
     db_path = os.environ.get('DATABASE_PATH') or '/var/data/dailynest.db'
     root = os.path.dirname(db_path) or '/var/data'
     return os.path.join(root, 'oneshot_shadows')
 
 
+SHADOW_REPORT_NAMESPACE = 'oneshot_shadows'
+
+
 def save_shadow_artifact(source_email, subject, html):
-    """Write the shadow HTML onto the persistent disk so the founder can
-    read it even if the email is buried. Not a customer-state write."""
-    folder = shadow_artifact_dir()
-    os.makedirs(folder, exist_ok=True)
+    """Store the shadow HTML in the report store so the founder can read it
+    even if the email is buried. Not a customer-state write. Returns where it
+    landed (a local path in the fallback, an r2:// URL otherwise) and raises
+    OSError if it could not be stored, as the disk write used to."""
+    import report_store
     local = re.sub(r'[^a-z0-9._-]+', '',
                    (_norm_email(source_email).split('@')[0] or 'user'))[:40]
     stamp = datetime.now().strftime('%Y-%m-%dT%H%M%S')
-    path = os.path.join(folder, f'{stamp}_{local}.html')
+    name = f'{stamp}_{local}.html'
     header = (
         f'<!-- subject: {subject} -->\n'
         f'<!-- source: {_norm_email(source_email)} -->\n'
         f'<!-- saved: {stamp} -->\n'
     )
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write(header + (html or ''))
-    print(f'[oneshot-shadow] saved {path}')
-    return path
+    where = report_store.put(
+        f'{SHADOW_REPORT_NAMESPACE}/{name}', header + (html or ''),
+        'text/html; charset=utf-8', fallback_dir=shadow_artifact_dir())
+    if not where:
+        raise OSError(f'could not store shadow artifact {name}')
+    print(f'[oneshot-shadow] saved {where}')
+    return where
 
 
 _ARTIFACT_NAME_RE = re.compile(
     r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}_[a-z0-9._-]+\.html$')
 
 
-def resolve_shadow_artifact(name):
-    """Return the real path for a listed artifact, or None. Refuses
-    anything that is not a basename we ourselves wrote."""
+def read_shadow_artifact(name):
+    """The text of a listed artifact, or None. Refuses anything that is not a
+    basename we ourselves wrote."""
+    import report_store
     base = os.path.basename(name or '')
     if not _ARTIFACT_NAME_RE.fullmatch(base):
         return None
-    folder = os.path.realpath(shadow_artifact_dir())
-    path = os.path.realpath(os.path.join(folder, base))
-    if path != folder and not path.startswith(folder + os.sep):
+    data = report_store.get(f'{SHADOW_REPORT_NAMESPACE}/{base}',
+                            fallback_dir=shadow_artifact_dir())
+    if data is None:
         return None
-    if not os.path.isfile(path):
-        return None
-    return path
+    return data.decode('utf-8', errors='replace')
 
 
-def _peek_artifact_headers(path):
+def _peek_artifact_headers(head):
+    """Subject and source from the first lines of an artifact (bytes or str)."""
     subject = source = ''
-    try:
-        with open(path, encoding='utf-8') as f:
-            for _ in range(4):
-                line = f.readline()
-                if not line:
-                    break
-                if line.startswith('<!-- subject:'):
-                    subject = line[len('<!-- subject:'):].rstrip(' -->\n').strip()
-                elif line.startswith('<!-- source:'):
-                    source = line[len('<!-- source:'):].rstrip(' -->\n').strip()
-    except OSError:
-        pass
+    if isinstance(head, bytes):
+        head = head.decode('utf-8', errors='replace')
+    for line in (head or '').split('\n')[:4]:
+        if line.startswith('<!-- subject:'):
+            subject = line[len('<!-- subject:'):].rstrip(' -->\n').strip()
+        elif line.startswith('<!-- source:'):
+            source = line[len('<!-- source:'):].rstrip(' -->\n').strip()
     return subject, source
 
 
 def list_shadow_artifacts(limit=40):
+    import report_store
     folder = shadow_artifact_dir()
-    if not os.path.isdir(folder):
-        return []
-    names = sorted(
-        (n for n in os.listdir(folder) if _ARTIFACT_NAME_RE.fullmatch(n)),
-        reverse=True)
+    items = report_store.list(
+        f'{SHADOW_REPORT_NAMESPACE}/', limit=1000, fallback_dir=folder,
+        recursive=False)
+    items = [i for i in items
+             if _ARTIFACT_NAME_RE.fullmatch(i['key'].split('/', 1)[1])]
+    items.sort(key=lambda i: i['key'], reverse=True)
     out = []
-    for name in names[:limit]:
-        path = os.path.join(folder, name)
-        try:
-            st = os.stat(path)
-            subject, source = _peek_artifact_headers(path)
-            out.append({'name': name, 'bytes': st.st_size,
-                        'mtime': int(st.st_mtime),
-                        'subject': subject, 'source': source})
-        except OSError:
-            continue
+    for item in items[:limit]:
+        name = item['key'].split('/', 1)[1]
+        head = report_store.get(item['key'], fallback_dir=folder,
+                                max_bytes=4096)
+        subject, source = _peek_artifact_headers(head)
+        out.append({'name': name, 'bytes': item['bytes'],
+                    'mtime': item['mtime'],
+                    'subject': subject, 'source': source})
     return out
 
 
