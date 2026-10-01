@@ -180,6 +180,13 @@ def _pg_suite_setup():
                 cur = admin.cursor()
                 cur.execute("DROP DATABASE IF EXISTS %s WITH (FORCE)" % dbname)
                 cur.execute("CREATE DATABASE %s TEMPLATE %s" % (dbname, _PG_TEMPLATE_DB))
+                # The dual-backend and migration-tooling tests drop and
+                # rebuild tables in whatever PG_TEST_URL names. Give them a
+                # scratch database of their own, or they would wipe the
+                # suite database out from under every later test.
+                cur.execute("DROP DATABASE IF EXISTS %s_scratch WITH (FORCE)" % dbname)
+                cur.execute("CREATE DATABASE %s_scratch TEMPLATE %s"
+                            % (dbname, _PG_TEMPLATE_DB))
             finally:
                 admin.close()
         finally:
@@ -188,6 +195,7 @@ def _pg_suite_setup():
     _PG_SUITE_STATE.update(dbname=dbname, url=url)
     os.environ['DATABASE_BACKEND'] = 'postgres'
     os.environ['DATABASE_URL'] = url
+    os.environ['PG_TEST_URL'] = _pg_suite_dsn(PG_SUITE_URL, dbname + '_scratch')
 
 
 if PG_SUITE_URL:
@@ -517,8 +525,10 @@ if PG_SUITE_URL:
         try:
             admin = _pg2.connect(_pg_suite_dsn(PG_SUITE_URL, 'postgres'))
             admin.autocommit = True
-            admin.cursor().execute("DROP DATABASE IF EXISTS %s WITH (FORCE)"
-                                   % _PG_SUITE_STATE['dbname'])
+            for name in (_PG_SUITE_STATE['dbname'],
+                         _PG_SUITE_STATE['dbname'] + '_scratch'):
+                admin.cursor().execute("DROP DATABASE IF EXISTS %s WITH (FORCE)"
+                                       % name)
             admin.close()
         except Exception:
             pass
