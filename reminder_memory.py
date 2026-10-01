@@ -103,29 +103,47 @@ _ASK_AGAIN_RE = re.compile(
 # Past tense, nothing in between: something already happened.
 _CONFIRM_RE = re.compile(
     r"\b(?:(?:rsvp|registration|sign[\s-]?up|signup|enrol+ment|reservation|"
-    r"booking|submission|payment|form|order)\s+(?:has\s+been|is|was)\s+"
-    r"(?:confirmed|received|completed|complete|submitted|processed|"
-    r"successful)|"
+    r"booking|submission|payment|form)\s+(?:has\s+been|is|was)\s+"
+    r"(?:confirmed|received|submitted|processed|successful)|"
     r"(?:rsvp|registration|enrol+ment|reservation|booking|payment)\s+"
     r"confirm(?:ation|ed)|"
-    r"you(?:'ve|\s+have)?\s+(?:successfully\s+)?(?:replied|responded|"
-    r"rsvp'?d|registered|signed\s+up|enrolled|submitted)|"
+    r"(?:payment|rsvp|registration|submission|form|enrol+ment)\s+"
+    r"(?:received|confirmed)\b(?!\s+(?:by|before|no\s+later))|"
+    r"you(?:'ve|\s+have)\s+(?:successfully\s+)?(?:replied|rsvp'?d|"
+    r"registered|signed\s+up|enrolled|submitted)|"
+    r"you\s+(?:successfully\s+)?(?:registered|signed\s+up|enrolled)\s+"
+    r"(?:for|in)|"
     r"you\s+replied\s+(?:yes|no|maybe)|"
     r"thanks?(?:\s+you)?\s+for\s+(?:your\s+)?(?:rsvp|responding|replying|"
     r"signing\s+up|registering|registration|submission|payment|enrolling)|"
-    r"you(?:'re|\s+are)\s+(?:all\s+set|signed\s+up|registered|enrolled|"
-    r"confirmed|going)|"
+    r"you(?:'re|\s+are)\s+(?:all\s+set|confirmed)|"
     r"(?:successfully|is\s+now)\s+(?:registered|enrolled|submitted|"
     r"signed\s+up)|"
     r"(?:have|has)\s+reserved\s+(?:your|the)\s+spot|"
     r"receipt\s+for\s+your\s+payment|payment\s+receipt)\b",
     re.IGNORECASE)
+# A sentence that is a question, a condition or an instruction is not a
+# receipt, whatever past-tense words it carries ("Have you responded?",
+# "If you registered, you are all set", "Make sure you are registered").
+_NOT_A_RECEIPT_RE = re.compile(
+    r"\?|\b(?:if|once|after|when|unless|whether|make\s+sure|ensure|"
+    r"have\s+you|did\s+you|has\s+your|yet|whose|everyone\s+who|"
+    r"families\s+who|those\s+who|anyone\s+who|parents\s+who|too)\b",
+    re.IGNORECASE)
+# A different event than the one asked about ("information session",
+# "tryouts"): a receipt for it settles nothing else.
+_OTHER_EVENT_RE = re.compile(
+    r"\b(?:info(?:rmation)?\s+session|tryouts?|open\s+house|orientation|"
+    r"tour|preview|interest\s+meeting|waitlist|wait\s+list|webinar|"
+    r"teams?\s+have\s+been\s+formed)\b", re.IGNORECASE)
 # A confirmation that is not one.
 _NOT_DONE_RE = re.compile(
     r"\b(?:waitlist(?:ed)?|wait\s+list|pending|provisional|incomplete|"
     r"not\s+(?:yet\s+)?(?:confirmed|complete[d]?|registered|received)|"
     r"action\s+required|still\s+(?:need|requires?)|failed|declined|"
-    r"unsuccessful|could\s+not|couldn'?t|expired|cancell?ed)\b",
+    r"unsuccessful|could\s+not|couldn'?t|expired|cancell?ed|"
+    r"(?:will\s+be|being|under)\s+review(?:ed)?|not\s+guaranteed|"
+    r"placed\s+on)\b",
     re.IGNORECASE)
 # Ask wording: a sentence that still asks is not a receipt.
 _ASKING_RE = re.compile(
@@ -169,15 +187,14 @@ _ASK_WORDS = frozenset({
 _ASK_FAMILIES = (
     ('answer', re.compile(r"\b(?:rsvp|r\.s\.v\.p|reply|replied|respond|"
                           r"responded|responding|confirm|let\s+\w+\s+know|"
-                          r"going|attending)\b", re.IGNORECASE)),
+                          r"attending)\b", re.IGNORECASE)),
     ('enroll', re.compile(r"\b(?:register|registered|registering|"
                           r"registration|sign(?:ed|ing)?[\s-]?up|signup|"
                           r"enrol+(?:ed|ing|ment)?)\b", re.IGNORECASE)),
     ('pay', re.compile(r"\b(?:pay|paid|payment|fee|deposit|tuition)\b",
                        re.IGNORECASE)),
-    ('form', re.compile(r"\b(?:submit|submitted|submission|complete|"
-                        r"completed|fill\s+out|form|permission|waiver)\b",
-                        re.IGNORECASE)),
+    ('form', re.compile(r"\b(?:submit|submitted|submission|fill\s+out|"
+                        r"form|permission|waiver)\b", re.IGNORECASE)),
     ('book', re.compile(r"\b(?:book|booked|booking|reserve|reserved|"
                         r"reservation|schedule)\b", re.IGNORECASE)),
     ('bring', re.compile(r"\b(?:bring|wear|pack|return|buy|purchase|"
@@ -243,13 +260,23 @@ def todo_kids(todo, children=None):
 
 
 def kid_conflict(todo, text, children=None):
-    """True when the email names another registered kid and not this
+    """True when the text names another registered kid and not this
     to-do's kid: Jack's picnic RSVP never settles Lucie's."""
     mine = todo_kids(todo, children)
     if not mine:
         return False
     named = _words(text) & _roster(children)
     return bool(named) and not (named & mine)
+
+
+def kid_unproven(todo, text, children=None):
+    """When a sibling has the same to-do open, proof that CLOSES one of
+    them has to name the kid: "Thanks for your RSVP to the class picnic"
+    could be either child's. (`plan` sets `_sibling_twin`.)"""
+    if not todo.get('_sibling_twin'):
+        return False
+    mine = todo_kids(todo, children)
+    return bool(mine) and not (_words(text) & mine)
 
 
 def topic_tokens(task, child='', children=None):
@@ -270,14 +297,19 @@ def _haystack(text):
     return ' %s ' % ' '.join(w.strip("'") for w in words)
 
 
-def mentions_text(task, text, child='', children=None):
+def mentions_text(task, text, child='', children=None, every=False):
     """Does `text` name the same thing as the to-do? At least two of its
-    own words, all of them when it has three or fewer, 70% otherwise."""
+    own words; all of them when it has three or fewer, 70% otherwise.
+    `every`: all of them, always. Closing a to-do takes every word, so a
+    receipt for the soccer registration never settles the soccer
+    tournament fee."""
     tokens = topic_tokens(task, child, children)
     if len(tokens) < 2:
         return False
     hay = _haystack(text)
     found = [t for t in tokens if (' %s ' % t) in hay]
+    if every:
+        return len(found) == len(tokens)
     need = len(tokens) if len(tokens) <= 3 else math.ceil(0.7 * len(tokens))
     return len(found) >= max(2, need)
 
@@ -349,9 +381,23 @@ def _reply_text(snippet):
     return text[:cut.start()] if cut else text
 
 
-def find_asked_again(todo, emails, children=None, asked_day=''):
+# The ask itself has to be in the reminding sentence ("sign-ups close
+# Friday"), and a closed or started thing is not being asked about.
+_ASK_VERB_RE = re.compile(
+    r"\b(?:rsvp|r\.s\.v\.p|reply|respond|register|registration|"
+    r"sign[\s-]?ups?|signup|enrol+|book|reserve|submit|complete|fill\s+out|"
+    r"pay|payment|return|let\s+us\s+know|confirm)\b", re.IGNORECASE)
+_NOT_ASKING_RE = re.compile(
+    r"\b(?:(?:is|are|now)\s+(?:closed|full)|sold\s+out|no\s+longer|"
+    r"0\s+spots?|starts?|begins?|began|started|cancell?ed|waitlist|"
+    r"thank\s+you\s+(?:to|for)|recap|results?)\b", re.IGNORECASE)
+
+
+def find_asked_again(todo, emails, children=None, asked_day='',
+                     asked_ms=0):
     """The emails, newer than the ask, that re-ask about this to-do: the
-    ask words and the to-do's words in the subject, or in one sentence."""
+    ask-again words, an ask verb and the to-do's words together in the
+    subject or in one sentence."""
     task = str(todo.get('task') or '')
     child = str(todo.get('child_name') or todo.get('child') or '')
     source = str(todo.get('source_email_id') or '').strip()
@@ -362,13 +408,15 @@ def find_asked_again(todo, emails, children=None, asked_day=''):
         if not gid or gid == source:
             continue
         day = email_day(email)
-        if asked and (not day or day <= asked):
+        if not _after(email, day, asked, asked_ms, strict_day=True):
             continue
         subject, sentences = _sentences(email)
         if _CONFIRM_RE.search(subject):
             continue
         places = [subject] + sentences
         if not any(_ASK_AGAIN_RE.search(place)
+                   and _ASK_VERB_RE.search(place)
+                   and not _NOT_ASKING_RE.search(place)
                    and mentions_text(task, place, child, children)
                    and not kid_conflict(todo, place, children)
                    for place in places):
@@ -377,31 +425,67 @@ def find_asked_again(todo, emails, children=None, asked_day=''):
     return sorted(hits, key=lambda h: h['day'])
 
 
+def _ms(email):
+    raw = str((email or {}).get('internalDate') or (email or {}).get(
+        'received_at') or '').strip()
+    return int(raw) if raw.isdigit() else 0
+
+
+def _after(email, day, asked_day, asked_ms, strict_day=False):
+    """Newer than the ask: by the clock when both sides have one, else by
+    the day (a same-day email only counts when we can see the clock)."""
+    ms = _ms(email)
+    if asked_ms and ms:
+        return ms > asked_ms
+    if not asked_day:
+        return True
+    if not day:
+        return False
+    return day > asked_day if (strict_day or not asked_ms) else day >= asked_day
+
+
 def _confirming_sentence(todo, email, children=None):
-    """The one sentence (the subject counts) that proves it was done."""
+    """The one sentence (the subject counts) that proves it was done. The
+    whole email is refused when its subject or opening asks or questions,
+    or when anywhere in it says the thing is not settled."""
     task = str(todo.get('task') or '')
     child = str(todo.get('child_name') or todo.get('child') or '')
     subject, sentences = _sentences(email, limit=1500)
-    if _ASK_AGAIN_RE.search(subject) or _NOT_DONE_RE.search(subject):
+    body = str((email or {}).get('body') or (email or {}).get('snippet')
+               or '')
+    head = subject + '\n' + body[:600]
+    if ('?' in subject or _ASK_AGAIN_RE.search(head)
+            or _ASKING_RE.search(subject)
+            or _NOT_DONE_RE.search(subject + '\n' + body)):
         return None
     wanted = ask_kind(task) - {'bring'}
+    task_words = _words(task)
     for place in [subject] + sentences:
         if not _CONFIRM_RE.search(place):
             continue
-        if _NOT_DONE_RE.search(place) or _ASKING_RE.search(place):
+        if _NOT_A_RECEIPT_RE.search(place) or _ASKING_RE.search(place):
             continue
         if not (wanted & ask_kind(place)):
             continue
         scope = place if place == subject else subject + ' ' + place
-        if (mentions_text(task, scope, child, children)
-                and not kid_conflict(todo, scope, children)):
+        other = _OTHER_EVENT_RE.search(scope)
+        if other and not (_words(other.group(0)) <= task_words):
+            continue
+        if (mentions_text(task, scope, child, children, every=True)
+                and not kid_conflict(todo, scope, children)
+                and not kid_unproven(todo, scope, children)):
             return place
     return None
 
 
+_REPLY_NOT_ANSWER_RE = re.compile(
+    r"\b(?:got\s+it|received|thanks\s+for|thank\s+you\s+for|interested|"
+    r"send\s+(?:me\s+)?(?:details|more|info)|more\s+info|on\s+the)\b",
+    re.IGNORECASE)
+
+
 def find_done_proof(todo, confirmations, sent, children=None,
-                    asked_day='', thread_id='', asker='',
-                    thread_todos=1):
+                    asked_day='', thread_id='', asker='', asked_ms=0):
     """Proof she already did this to-do, or None."""
     task = str(todo.get('task') or '')
     if not is_closable(task):
@@ -413,7 +497,7 @@ def find_done_proof(todo, confirmations, sent, children=None,
         if not gid or gid == source:
             continue
         day = email_day(email)
-        if asked and (not day or day < asked):
+        if not _after(email, day, asked, asked_ms):
             continue
         sentence = _confirming_sentence(todo, email, children)
         if sentence:
@@ -422,30 +506,32 @@ def find_done_proof(todo, confirmations, sent, children=None,
                     'quote': sentence[:200]}
     if thread_id and _REPLY_CLOSABLE_RE.search(task):
         child = str(todo.get('child_name') or todo.get('child') or '')
-        for message in sent or []:
-            if str(message.get('threadId') or message.get('thread_id')
-                   or '') != thread_id:
-                continue
+        # Only her FIRST message back in the thread after the ask answers
+        # it; a later one is about something else.
+        mine = sorted(
+            (m for m in sent or []
+             if str(m.get('threadId') or m.get('thread_id') or '')
+             == thread_id
+             and _after(m, email_day(m), asked, asked_ms)),
+            key=lambda m: (_ms(m), email_day(m)))
+        if mine:
+            message = mine[0]
             day = email_day(message)
-            if asked and (not day or day < asked):
-                continue
-            # Sent back to whoever asked, not forwarded to someone else.
-            if asker and asker not in _addresses(message.get('to')):
-                continue
             reply = _reply_text(message.get('snippet') or message.get('body'))
-            if ('?' in reply or _HEDGE_RE.search(reply)
-                    or not _ANSWER_RE.search(reply)):
-                continue
-            # One "yes" settles one thing: the thread asked only this, or
-            # the reply names it.
-            if thread_todos > 1 and not mentions_text(
-                    task, reply, child, children):
-                continue
-            if kid_conflict(todo, reply, children):
-                continue
-            return {'how': 'reply', 'gmail_id': _email_id(message),
-                    'subject': str(message.get('subject') or ''), 'day': day,
-                    'quote': reply.strip()[:200]}
+            answered = (
+                (not asker or asker in _addresses(message.get('to')))
+                and '?' not in reply
+                and not _HEDGE_RE.search(reply)
+                and not _REPLY_NOT_ANSWER_RE.search(reply)
+                and _ANSWER_RE.search(reply)
+                # The reply has to name what it answers, every time.
+                and mentions_text(task, reply, child, children)
+                and not kid_conflict(todo, reply, children)
+                and not kid_unproven(todo, reply, children))
+            if answered:
+                return {'how': 'reply', 'gmail_id': _email_id(message),
+                        'subject': str(message.get('subject') or ''),
+                        'day': day, 'quote': reply.strip()[:200]}
     return None
 
 
@@ -545,8 +631,8 @@ def _unescape(text):
 
 
 CONFIRMATION_QUERY = (
-    '-in:sent -in:chats (confirmed OR confirmation OR registered OR '
-    '"you replied" OR "you responded" OR "thank you for signing up" OR '
+    '-in:sent -in:chats (confirmed OR confirmation OR "successfully registered" OR '
+    '"you replied" OR "thank you for signing up" OR '
     '"thanks for signing up" OR "thank you for registering" OR '
     '"thanks for your rsvp" OR "you\'re all set" OR "you are all set" OR '
     '"payment received" OR "submission received")')
@@ -599,10 +685,24 @@ def _kid_label(value):
     return '' if label in ('', 'family', 'unknown', 'both', 'all') else label
 
 
+_ROW_STOP = frozenset({
+    'a', 'an', 'the', 'to', 'for', 'of', 'at', 'in', 'on', 'and', 'with',
+    'by', 'your', 'our', 'his', 'her', 'their', 'from', 'this', 'that',
+})
+
+
+def _row_words(text, children=None):
+    """Every word that says WHICH thing, short names and numbers kept:
+    "Ian" and "Aiden" are the whole difference between two parties."""
+    kids = _roster(children)
+    return {w for w in _words(re.sub(r'^\s*to do:\s*', '', str(text or ''),
+                                     flags=re.I))
+            if w not in _ROW_STOP and w not in _ASK_WORDS and w not in kids}
+
+
 def _same_row(todo, row, children=None):
     """The letter row IS this stored to-do: its id, or the same words for
-    the same kid (or its words a subset of the to-do's, same ask, same
-    kid). Never a row for a different kid, never a row that says more."""
+    the same kid. Never a row that says anything more or less."""
     item_id = str(todo.get('item_id') or '')
     if item_id and item_id in _row_ids(row):
         return True
@@ -616,9 +716,8 @@ def _same_row(todo, row, children=None):
         return True
     if ask_kind(title) != ask_kind(task):
         return False
-    mine = set(topic_tokens(task, todo.get('child_name'), children))
-    theirs = set(topic_tokens(title, row.get('child'), children))
-    return len(theirs) >= 2 and theirs <= mine
+    mine = _row_words(task, children)
+    return len(mine) >= 2 and _row_words(title, children) == mine
 
 
 def _similar_row(todo, row, children=None):
@@ -644,33 +743,47 @@ def asked_again_line(first_day, again_day):
     return f'Asked again {again}' if again else 'Asked again'
 
 
+def _has_sibling_twin(todo, todos, children=None):
+    """Another open to-do, for a different named kid, about the same
+    thing ("RSVP for the class picnic" for Jack and for Lucie)."""
+    mine = _kid_label(todo.get('child_name'))
+    words = _row_words(todo.get('task'), children)
+    for other in todos:
+        if other is todo or other.get('item_id') == todo.get('item_id'):
+            continue
+        theirs = _kid_label(other.get('child_name'))
+        if not theirs or theirs == mine:
+            continue
+        shared = words & _row_words(other.get('task'), children)
+        if len(shared) >= 2 and len(shared) * 2 >= len(words):
+            return True
+    return False
+
+
 def plan(todos, emails, sources, sent, confirmations, children=None,
          reopened=frozenset()):
     """Pure: what to tag and what to show as done. Each names its proof."""
     asked, done = [], []
-    per_thread = {}
-    for todo in todos:
-        if _REPLY_CLOSABLE_RE.search(str(todo.get('task') or '')):
-            source = str(todo.get('source_email_id') or '').strip()
-            per_thread[source] = per_thread.get(source, 0) + 1
+    todos = [dict(t, _sibling_twin=_has_sibling_twin(t, todos, children))
+             for t in todos]
     for todo in todos:
         item_id = str(todo.get('item_id') or '')
         source = str(todo.get('source_email_id') or '').strip()
         meta = sources.get(source) or {}
         asked_day = email_day(meta) or _day(todo.get('created_at'))
+        asked_ms = _ms(meta)
         proof = None
         if item_id not in reopened:
             asker = sorted(_addresses(meta.get('sender')))
             proof = find_done_proof(
                 todo, confirmations, sent, children=children,
                 asked_day=asked_day, thread_id=meta.get('threadId') or '',
-                asker=asker[0] if asker else '',
-                thread_todos=per_thread.get(source, 1))
+                asker=asker[0] if asker else '', asked_ms=asked_ms)
         if proof:
             done.append({'todo': todo, 'proof': proof})
             continue
         hits = find_asked_again(todo, emails, children=children,
-                                asked_day=asked_day)
+                                asked_day=asked_day, asked_ms=asked_ms)
         if hits:
             asked.append({'todo': todo, 'hits': hits,
                           'first_day': asked_day,
@@ -790,8 +903,14 @@ def apply(db, user_id, parsed, emails, today_iso, children=None,
                 'subject': proof.get('subject') or ''})
             print(f"[reminder-memory] done ({proof['how']}): "
                   f"{str(todo.get('task'))[:80]!r}")
-        actions = [row for index, row in enumerate(actions)
-                   if index not in removed]
+        kept = [row for index, row in enumerate(actions)
+                if index not in removed]
+        if removed and not kept and not (parsed.get('events') or []):
+            # Never empty a letter: an empty letter is held, not sent.
+            print('[reminder-memory] would empty the letter; nothing removed')
+            already_done = []
+            kept = actions
+        actions = kept
         tagged = restored = 0
         from carry_forward import _letter_row
         for entry in result['asked_again']:
