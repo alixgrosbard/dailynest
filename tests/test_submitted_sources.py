@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import pytest
+from tests.neutral_db import reopen as neutral_reopen
 
 import forward_in
 from database import Database
@@ -32,7 +33,7 @@ def test_exact_owner_immutable_content_idempotency_and_restart(source_account):
     assert save(db, uid) == 'fwd-original'
     assert db.get_submitted_source(stranger, 'fwd-original') is None
     assert db.get_submitted_source(uid, 'sms-original') is None
-    source = Database(str(db.db_path)).get_submitted_source(uid, 'fwd-original')
+    source = neutral_reopen(db).get_submitted_source(uid, 'fwd-original')
     assert source['source_kind'] == 'forwarded_email'
     assert source['body'] == 'Original body'
     assert source['submitting_user_id'] == uid

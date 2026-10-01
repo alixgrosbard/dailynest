@@ -12,6 +12,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 import first_letter_freeze as flf
 from database import Database
@@ -38,7 +39,7 @@ def _mk_user(db, email='frozen@example.com', gid='g-frozen',
              digest_time='07:00', tz='America/New_York'):
     uid = db.create_user(email, gid, 'Frozen Parent')
     db.update_user(uid, onboarding_complete=1)
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute("INSERT INTO user_tokens (user_id, access_token, "
                      "refresh_token) VALUES (?, ?, ?)", (uid, 'a', 'r'))
         conn.execute("UPDATE users SET digest_time = ?, timezone = ? "
@@ -79,7 +80,7 @@ def _current_horizon_marker(db, uid, *, founder_test=False):
     local_now = now.astimezone(pytz.timezone(tz))
     slot_local = (local_now - timedelta(minutes=1)).replace(
         second=0, microsecond=0)
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             'UPDATE users SET digest_time = ?, timezone = ? WHERE id = ?',
             (slot_local.strftime('%H:%M'), tz, uid))
@@ -749,7 +750,7 @@ class TestReleaser:
         hold = db.get_held_digest(hid)
         assert hold['status'] == 'released'
         # The release wrote the same history row a normal send writes.
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             row = conn.execute(
                 "SELECT COUNT(*) FROM digest_history WHERE user_id = ?",
                 (uid,)).fetchone()
@@ -817,7 +818,7 @@ class TestReleaser:
         assert db.get_held_digest(hid)['status'] == 'superseded'
         assert alerts == []
         assert founder_alerts == []
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
                 (uid,)).fetchone()[0] == 0
@@ -865,7 +866,7 @@ class TestReleaser:
         assert self._run_releaser(db, monkeypatch) == []
 
         assert db.get_held_digest(hid)['status'] == 'expired'
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 "SELECT COUNT(*) FROM digest_jobs "
                 "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
@@ -889,7 +890,7 @@ class TestReleaser:
         assert self._run_releaser(db, monkeypatch) == []
 
         assert db.get_held_digest(hid)['status'] == 'expired'
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 "SELECT COUNT(*) FROM digest_jobs "
                 "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
@@ -912,7 +913,7 @@ class TestReleaser:
 
         assert self._run_releaser(db, monkeypatch) == []
         assert db.get_held_digest(hid)['status'] == 'held'
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 "SELECT COUNT(*) FROM digest_jobs "
                 "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
@@ -929,7 +930,7 @@ class TestReleaser:
         assert db.update_held_digest_status(hid, 'held') is True
         assert self._run_releaser(db, monkeypatch) == []
 
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             rows = conn.execute(
                 "SELECT id, status, error FROM digest_jobs "
                 "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
@@ -946,7 +947,7 @@ class TestReleaser:
             uid, proof_key='hold-77',
             intended_slot='2026-09-18T11:00:00+00:00',
             parent_job_id='held_digest:77')
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             conn.execute(
                 "UPDATE digest_jobs SET created_at = datetime('now', '-1 day'), "
                 "completed_at = datetime('now', '-1 day') WHERE id = ?",
@@ -957,7 +958,7 @@ class TestReleaser:
         assert expired == []
         proof = db.get_digest_job(proof_id)
         assert proof['status'] == 'success'
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 'SELECT COUNT(*) FROM digest_jobs WHERE user_id = ?',
                 (uid,)).fetchone()[0] == 1
@@ -985,7 +986,7 @@ class TestReleaser:
         assert self._run_releaser(db, monkeypatch) == []
 
         assert db.get_held_digest(hid)['status'] == 'superseded'
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             assert conn.execute(
                 "SELECT COUNT(*) FROM digest_jobs "
                 "WHERE user_id = ? AND trigger_source = 'horizon_empty'",
@@ -1553,7 +1554,7 @@ class TestPrebuild:
         self._on(monkeypatch)
         uid = _mk_user(db, email='kept@example.com', gid='g-kept')
         legacy = db.create_user('legacy@example.com', 'g-leg', 'Legacy')
-        with db._connection() as conn:
+        with neutral_session(db) as conn:
             conn.execute("UPDATE users SET household_id = NULL WHERE id = ?",
                          (legacy,))
         orig = db.get_user

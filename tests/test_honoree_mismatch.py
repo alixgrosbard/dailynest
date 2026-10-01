@@ -21,6 +21,7 @@ often names its honoree ONLY in the description (the cross-bin fold case).
 """
 
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
 
 import pytest
 
@@ -71,7 +72,7 @@ def test_no_conflict_on_empty_inputs():
 # ---- durable chokepoint 1: add_pending_event same-date update branch ---------
 
 def _fetch_event(temp_db, event_id):
-    conn = sqlite3.connect(temp_db.db_path)
+    conn = neutral_connect(temp_db)
     conn.row_factory = sqlite3.Row
     row = conn.execute(
         "SELECT * FROM pending_events WHERE event_id = ?", (event_id,)
@@ -146,7 +147,7 @@ def test_rescan_drift_refuses_conflicting_description(temp_db):
         start_time="2026-06-20 14:00", description="Join us to celebrate!",
         user_id=uid, source_email_id="em-1")
     # Backdate created_at so the drift branch's >5min gate passes.
-    conn = sqlite3.connect(temp_db.db_path)
+    conn = neutral_connect(temp_db)
     conn.execute(
         "UPDATE pending_events SET created_at = datetime('now', '-1 hour') "
         "WHERE event_id = ?", (first,))
@@ -168,7 +169,7 @@ def test_rescan_drift_still_adopts_same_honoree_description(temp_db):
         event_id="ev-d3", title=AINSLEY_TITLE,
         start_time="2026-06-20 14:00", description="Join us!", user_id=uid,
         source_email_id="em-2")
-    conn = sqlite3.connect(temp_db.db_path)
+    conn = neutral_connect(temp_db)
     conn.execute(
         "UPDATE pending_events SET created_at = datetime('now', '-1 hour') "
         "WHERE event_id = ?", (first,))

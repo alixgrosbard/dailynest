@@ -6,6 +6,7 @@ events, and done / dismissed items.
 """
 import tempfile, shutil
 from database import Database
+from tests.neutral_db import session as neutral_session
 
 
 def _db():
@@ -27,7 +28,7 @@ def test_deletes_unprotected_keeps_protected():
                              user_id=uid, source_email_id=gid)
         db.add_pending_event(event_id='e-dis', title='Dismissed thing', start_time='2026-06-12',
                              user_id=uid, source_email_id=gid)
-        with db._connection() as c:
+        with neutral_session(db) as c:
             cur = c.cursor()
             cur.execute("UPDATE pending_events SET confirmed=1 WHERE event_id='e-conf'")
             cur.execute("UPDATE pending_events SET calendar_event_id='cal123' WHERE event_id='e-cal'")
@@ -36,13 +37,13 @@ def test_deletes_unprotected_keeps_protected():
         # an action item on the same email (un-done) + one done
         db.add_action_item(item_id='a-plain', task='Pack towels', user_id=uid, source_email_id=gid)
         db.add_action_item(item_id='a-done', task='Already did', user_id=uid, source_email_id=gid)
-        with db._connection() as c:
+        with neutral_session(db) as c:
             c.execute("UPDATE action_items SET done=1 WHERE item_id='a-done'"); c.commit()
 
         ev_del, ac_del = db.delete_reparse_targets(uid, gid)
         assert ev_del == 1 and ac_del == 1     # only the plain, un-acted rows
 
-        with db._connection() as c:
+        with neutral_session(db) as c:
             ids = {r[0] for r in c.execute(
                 "SELECT event_id FROM pending_events WHERE user_id=?", (uid,)).fetchall()}
         assert ids == {'e-conf', 'e-cal', 'e-dis'}   # protected survive; plain gone
@@ -57,7 +58,7 @@ def test_other_emails_untouched():
         db.add_pending_event(event_id='keep', title='Other email event', start_time='2026-06-09',
                              user_id=uid, source_email_id='other-mail')
         db.delete_reparse_targets(uid, 'mail-1')   # different email
-        with db._connection() as c:
+        with neutral_session(db) as c:
             n = c.execute("SELECT COUNT(*) FROM pending_events WHERE user_id=?", (uid,)).fetchone()[0]
         assert n == 1
     finally:

@@ -504,6 +504,7 @@ def test_journal_uses_the_local_fallback_folder_without_r2(tmp_path,
     assert shadow._restore_journal(path) is True
 
 
+@pytest.mark.sqlite_only("the Ledger shadow reads a standalone SQLite customer file named by DATABASE_PATH")
 def test_a_full_shadow_run_survives_a_wiped_temp_folder(r2, tmp_path,
                                                         monkeypatch):
     import shutil

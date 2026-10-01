@@ -8315,6 +8315,11 @@ def settings_dismissed():
         # Fail open: an empty list renders the empty state, never a 500.
         print(f"[/settings/dismissed] load failed (non-fatal): {e}")
         items = []
+    # Postgres hands back datetimes where SQLite stored text; the template
+    # slices dismissed_at, so give it the same text on both engines.
+    for _it in items:
+        if isinstance(_it, dict) and isinstance(_it.get('dismissed_at'), datetime):
+            _it['dismissed_at'] = _ts_text(_it['dismissed_at']) or ''
 
     return render_template('settings_dismissed.html', items=items)
 
@@ -8699,7 +8704,8 @@ def _self_removed_recipients(db, user_id):
         for r in rows:
             row = dict(r)
             row['removed_on_display'] = ''
-            raw = (row.get('unsubscribed_at') or '').strip()
+            _stamp = row.get('unsubscribed_at')
+            raw = ((_ts_text(_stamp) if isinstance(_stamp, datetime) else _stamp) or '').strip()
             if raw:
                 try:
                     # SQLite CURRENT_TIMESTAMP is UTC, no tz suffix.
@@ -8897,10 +8903,9 @@ def pair_landing(token):
         return render_template('pair_invalid.html', reason='used',
                                inviter_name=_resolve_inviter_name(db, invite))
 
-    try:
-        expires_at = datetime.strptime(invite['expires_at'], '%Y-%m-%d %H:%M:%S')
-    except (ValueError, TypeError):
-        expires_at = None
+    # Text on SQLite, a datetime on Postgres: one reader for both.
+    from time_utils import as_naive_datetime
+    expires_at = as_naive_datetime(invite.get('expires_at'))
     if expires_at and expires_at < datetime.utcnow():
         return render_template('pair_invalid.html', reason='expired',
                                inviter_name=_resolve_inviter_name(db, invite))
@@ -8927,12 +8932,10 @@ def pair_accept(token):
     invite = db.fetch_household_invite_by_token(token)
     if not invite or invite.get('accepted_at') or invite.get('cancelled_at'):
         return redirect(url_for('pair_landing', token=token))
-    try:
-        expires_at = datetime.strptime(invite['expires_at'], '%Y-%m-%d %H:%M:%S')
-        if expires_at < datetime.utcnow():
-            return redirect(url_for('pair_landing', token=token))
-    except (ValueError, TypeError):
-        pass
+    from time_utils import as_naive_datetime
+    expires_at = as_naive_datetime(invite.get('expires_at'))
+    if expires_at and expires_at < datetime.utcnow():
+        return redirect(url_for('pair_landing', token=token))
 
     session['pair_token'] = token
     return redirect(url_for('auth_login'))
@@ -21150,7 +21153,7 @@ def admin_lifecycle_send_welcome():
     from datetime import date as _date
     age_days = None
     try:
-        created = (user.get('created_at') or '')[:10]
+        created = str(user.get('created_at') or '')[:10]
         if created:
             age_days = (_date.today() - _date.fromisoformat(created)).days
     except Exception:
@@ -35531,6 +35534,12 @@ def admin_unforge_keeps():
                         f"ORDER BY t.user_unhidden_at, t.{idcol} "
                         f"LIMIT ?", buckets + [limit]).fetchall():
                     row = dict(r)
+                    # Postgres returns datetimes where SQLite stored text;
+                    # str() keeps SQLite's 'YYYY-MM-DD HH:MM:SS[.ffffff]' shape
+                    # (microseconds included -- from_value below IS the undo).
+                    for _k, _v in list(row.items()):
+                        if isinstance(_v, datetime):
+                            row[_k] = str(_v)
                     row['kind'] = kind
                     row['user'] = row.pop('email', None) or ''
                     row['legal_boilerplate'] = (
@@ -35702,21 +35711,26 @@ def admin_unforge_keeps():
         're-run. cleared counts only rows whose clear AND undo record both '
         'committed.')
     resp['run_started_utc'] = run_started
+    # editor_actions.from_value is text on both engines; user_unhidden_at is
+    # TEXT on SQLite (assign as is) and TIMESTAMP on Postgres (needs a cast).
+    from db_backend import is_postgres as _undo_is_pg
+    _undo_open = 'CAST((' if _undo_is_pg() else '('
+    _undo_close = ') AS TIMESTAMP)' if _undo_is_pg() else ')'
     resp['undo'] = {
         'audit_table': "editor_actions WHERE action = 'unforge_keep_stamp'",
         'events': (
-            "UPDATE pending_events SET user_unhidden_at = ("
+            f"UPDATE pending_events SET user_unhidden_at = {_undo_open}"
             "SELECT from_value FROM editor_actions e WHERE "
             "e.action='unforge_keep_stamp' AND e.item_kind='event' AND "
-            "e.item_id = pending_events.event_id ORDER BY e.id DESC LIMIT 1) "
+            f"e.item_id = pending_events.event_id ORDER BY e.id DESC LIMIT 1{_undo_close} "
             "WHERE event_id IN (SELECT item_id FROM editor_actions WHERE "
             "action='unforge_keep_stamp' AND item_kind='event' AND "
             f"created_at >= '{run_started}');"),
         'actions': (
-            "UPDATE action_items SET user_unhidden_at = ("
+            f"UPDATE action_items SET user_unhidden_at = {_undo_open}"
             "SELECT from_value FROM editor_actions e WHERE "
             "e.action='unforge_keep_stamp' AND e.item_kind='action' AND "
-            "e.item_id = action_items.item_id ORDER BY e.id DESC LIMIT 1) "
+            f"e.item_id = action_items.item_id ORDER BY e.id DESC LIMIT 1{_undo_close} "
             "WHERE item_id IN (SELECT item_id FROM editor_actions WHERE "
             "action='unforge_keep_stamp' AND item_kind='action' AND "
             f"created_at >= '{run_started}');"),
@@ -36128,7 +36142,7 @@ def admin_render_digest(email):
         from datetime import datetime as _dt2
 
         def _age(a):
-            c = (a.get('created_at') or '')[:10]
+            c = str(a.get('created_at') or '')[:10]
             try:
                 return (_dt2.now() - _dt2.strptime(c, '%Y-%m-%d')).days
             except Exception:
@@ -36141,7 +36155,7 @@ def admin_render_digest(email):
                 'deadline': (a.get('deadline') or '')[:10],
                 'sender': (a.get('source_sender') or '')[:45],
                 'subject': (a.get('source_subject') or '')[:55],
-                'created': (a.get('created_at') or '')[:10],
+                'created': str(a.get('created_at') or '')[:10],
                 'age_days': _age(a),
             } for a in acts],
         }
@@ -40884,9 +40898,10 @@ def admin_demo_funnel():
             by_briefing_converted[cv] += 1
         if ld.get('converted_at') and ld.get('signup_at'):
             try:
-                from datetime import datetime as _dt
-                signed = _dt.fromisoformat(ld['signup_at'].replace('Z', '').split('.')[0])
-                converted = _dt.fromisoformat(ld['converted_at'].replace('Z', '').split('.')[0])
+                # Text on SQLite, datetimes on Postgres.
+                from time_utils import as_naive_datetime
+                signed = as_naive_datetime(ld['signup_at'])
+                converted = as_naive_datetime(ld['converted_at'])
                 hrs = (converted - signed).total_seconds() / 3600.0
                 if hrs >= 0:
                     convert_times_hrs.append(hrs)
@@ -40904,7 +40919,7 @@ def admin_demo_funnel():
 
     rows_html = []
     for ld in leads:
-        signup = (ld.get('signup_at') or '')[:16]
+        signup = str(ld.get('signup_at') or '')[:16]
         email = (ld.get('email') or '')
         status = ld.get('status') or 'demo_funnel'
         sent_marks = ''.join(
@@ -46685,7 +46700,7 @@ def kid_timeline(name):
     upcoming_items.sort(key=lambda h: (h.get('item_date') or ''))
     # Past: descending (most recent past first)
     past_items.sort(
-        key=lambda h: (h.get('item_date') or h.get('created_at') or ''),
+        key=lambda h: str(h.get('item_date') or h.get('created_at') or ''),
         reverse=True,
     )
 
@@ -46695,9 +46710,9 @@ def kid_timeline(name):
         from collections import OrderedDict
         by_month = OrderedDict()
         for h in items:
-            d = (h.get('item_date') or '')[:7]
+            d = str(h.get('item_date') or '')[:7]
             if not d:
-                d = (h.get('created_at') or '')[:7]
+                d = str(h.get('created_at') or '')[:7]
             if not d:
                 d = 'undated'
             by_month.setdefault(d, []).append(h)
@@ -47143,7 +47158,7 @@ def calendar_feed(user_id):
             lines.append(f'DESCRIPTION:{_ics_escape(description)}')
 
         # Add created timestamp
-        created_at = event.get('created_at', '')
+        created_at = str(event.get('created_at') or '')
         if created_at:
             try:
                 created_dt = datetime.strptime(created_at[:19], '%Y-%m-%d %H:%M:%S')

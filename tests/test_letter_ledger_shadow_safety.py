@@ -31,6 +31,7 @@ def test_shadow_modules_do_not_import_delivery_dependencies():
         assert not imported & forbidden, (filename, imported & forbidden)
 
 
+@pytest.mark.sqlite_only("opens a standalone SQLite customer file read-only and expects sqlite3's 'readonly database' error")
 def test_customer_reader_is_query_only(tmp_path):
     path = tmp_path / "customer.db"
     connection = sqlite3.connect(path)

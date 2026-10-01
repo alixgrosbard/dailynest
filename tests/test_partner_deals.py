@@ -267,7 +267,9 @@ def test_full_walk_from_her_link_stamps_the_account_and_credits_her(
     assert user['utm_campaign'] == 'lindsay'
     assert user['utm_source'] == 'referral'
     # 30 usual + her extra 30.
-    trial_ends = datetime.fromisoformat(user['trial_ends_at'])
+    trial_ends = user['trial_ends_at']      # text on SQLite, datetime on Postgres
+    if not isinstance(trial_ends, datetime):
+        trial_ends = datetime.fromisoformat(trial_ends)
     days = (trial_ends - datetime.now()).days
     assert 58 <= days <= 60, f'expected ~60 trial days, got {days}'
     # And she was credited exactly once for this person.

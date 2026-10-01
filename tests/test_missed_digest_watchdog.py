@@ -12,6 +12,7 @@ sees the injected clock and the explicitly-written timestamps.
 """
 
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
 from datetime import datetime, time, timedelta
 
 import pytest
@@ -64,7 +65,7 @@ def _mk_household(db, email, digest_time='07:00', tz='America/New_York',
     created_at_utc (an aware datetime) to control it explicitly for tests
     that exercise that check."""
     uid = db.create_user(email, 'g-' + email, 'Test Parent')
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     conn.execute(
         "UPDATE users SET trial_ends_at = ? WHERE id = ?",
         ((datetime.now() + timedelta(days=30)).isoformat(), uid))
@@ -96,7 +97,7 @@ def _add_job(db, uid, status, created_local_dt):
     """digest_jobs row with an explicitly-written created_at (UTC string,
     the CURRENT_TIMESTAMP format) relative to the test's anchor."""
     jid = db.create_digest_job(uid, trigger_source='scheduled')
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     conn.execute("UPDATE digest_jobs SET status = ?, created_at = ? WHERE id = ?",
                  (status, _utc_str(created_local_dt), jid))
     conn.commit()
@@ -105,7 +106,7 @@ def _add_job(db, uid, status, created_local_dt):
 
 
 def _marker_count(db, uid):
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     n = conn.execute(
         "SELECT COUNT(*) FROM digest_quality_events "
         "WHERE user_id = ? AND kind = ?", (uid, mdw.ALERT_KIND)).fetchone()[0]
@@ -408,7 +409,7 @@ class TestPartnerRole:
         keys on primary_user_id, so a covered household stays quiet."""
         uid_p, hh_id = _mk_household(temp_db, 'primary@example.com')
         uid_partner = temp_db.create_user('partner@example.com', 'g-partner', 'Partner')
-        conn = sqlite3.connect(str(temp_db.db_path))
+        conn = neutral_connect(temp_db)
         partner_auto_hh = conn.execute(
             "SELECT household_id FROM users WHERE id = ?",
             (uid_partner,)).fetchone()[0]

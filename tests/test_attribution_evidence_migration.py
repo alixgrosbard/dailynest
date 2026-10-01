@@ -2,6 +2,7 @@
 + persistence round-trip through add_pending_event / add_action_item.
 """
 import os
+from tests.neutral_db import table_columns as neutral_table_columns
 import sys
 import tempfile
 import shutil
@@ -22,9 +23,7 @@ def temp_dir():
 
 def _column_names(db, table):
     with db._connection() as conn:
-        cur = conn.cursor()
-        cur.execute(f"PRAGMA table_info({table})")
-        return {r[1] for r in cur.fetchall()}
+        return set(neutral_table_columns(conn, table))
 
 
 def test_column_exists_on_both_tables(temp_dir):

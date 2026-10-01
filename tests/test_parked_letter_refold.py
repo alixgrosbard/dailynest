@@ -94,7 +94,10 @@ def test_execute_preserves_hold_metadata_and_saves_recoverable_rows(db):
         assert updated[field] == saved[field]
     backup = json.loads(app_state.get(result['backup_key']))
     assert result['backup_key'].startswith(f'parked_rows_backup:{hid}:')
-    assert backup['hold'] == before and backup['saved'] == saved
+    # The backup is JSON: Postgres timestamps come back as datetimes, which
+    # serialise to the same 'YYYY-MM-DD HH:MM:SS.ffffff' text SQLite stored.
+    assert backup['hold'] == json.loads(json.dumps(before, default=str))
+    assert backup['saved'] == saved
     with db._connection() as conn:
         assert conn.execute('SELECT count(*) FROM digest_history WHERE user_id=?', (uid,)).fetchone()[0] == 0
 

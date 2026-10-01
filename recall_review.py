@@ -211,21 +211,34 @@ def _events_for_coverage(db, user_id: str) -> List[Dict]:
                 out.append({'title': r['title'], 'kid_name': r['child_name'],
                             'source_sender': r['source_sender'],
                             'source_subject': r['source_subject']})
-            # action_items may or may not carry source columns; read defensively.
-            try:
+        # action_items may or may not carry source columns; read defensively.
+        # The probe and the fallback each get their own connection: on
+        # Postgres a failed statement aborts the whole transaction, so a
+        # fallback issued on the same connection would die with it (and take
+        # the events read above with it).
+        actions: List[Dict] = []
+        try:
+            with db._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
                 cur.execute(
                     "SELECT task, child_name, source_sender, source_subject "
                     "FROM action_items WHERE user_id = ?", (user_id,))
                 for r in cur.fetchall():
-                    out.append({'task': r['task'], 'kid_name': r['child_name'],
-                                'source_sender': r['source_sender'],
-                                'source_subject': r['source_subject']})
-            except Exception:
+                    actions.append({'task': r['task'], 'kid_name': r['child_name'],
+                                    'source_sender': r['source_sender'],
+                                    'source_subject': r['source_subject']})
+        except Exception:
+            actions = []
+            with db._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
                 cur.execute(
                     "SELECT task, child_name FROM action_items WHERE user_id = ?",
                     (user_id,))
                 for r in cur.fetchall():
-                    out.append({'task': r['task'], 'kid_name': r['child_name']})
+                    actions.append({'task': r['task'], 'kid_name': r['child_name']})
+        out.extend(actions)
     except Exception:
         return []
     return out

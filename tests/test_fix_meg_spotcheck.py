@@ -138,7 +138,11 @@ def _row(db_path, event_id):
         r = conn.execute(
             "SELECT child_name, hidden_at, hidden_reason, dismissed_at "
             "FROM pending_events WHERE event_id=?", (event_id,)).fetchone()
-    return dict(r) if r else None
+    if not r:
+        return None
+    # Postgres hands back datetimes where SQLite stored text.
+    return {k: (str(v) if hasattr(v, 'isoformat') else v)
+            for k, v in dict(r).items()}
 
 
 # ----- auth -----

@@ -266,6 +266,7 @@ class TestInFlightClaimBlocks:
         assert self._claim(db, user, datetime.utcnow().isoformat()) is True
 
 
+@pytest.mark.sqlite_only("the race harness swaps Database._connection for a sqlite3.Connection subclass that pauses threads on a barrier")
 class TestStaleReclaimIsAtomic:
     """Cursor Bugbot review of PR 57 (2026-08-17): the fresh-claim fix above
     only closes the race during the send window. The RECLAIM of a stale

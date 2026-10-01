@@ -1,6 +1,6 @@
 # Postgres suite report
 
-Generated 2026-10-01 05:41 by `scripts/pg_suite_report.py` (junit: `/var/tmp/dn_pg/suite/junit.xml`). Measurement only: no application code was changed to produce this.
+Generated 2026-10-01 07:14 by `scripts/pg_suite_report.py` (junit: `/var/tmp/dn_pg/suite/junit.xml`). The script only runs and reads the suite; it changes no code.
 
 ## How to run
 
@@ -16,186 +16,168 @@ python scripts/pg_suite_report.py --parse-only
 PG_SUITE_URL=postgresql://postgres@localhost:55432/postgres python -m pytest tests/test_foo.py -x
 ```
 
+### How a test that touches SQLite is handled
+
+* A test whose only SQLite use is seeding or reading back a row (`sqlite3.connect(db.db_path)`, `datetime('now', ..)`, `PRAGMA table_info`, reopening the file) goes through `tests/neutral_db.py` and runs on both engines.
+* A test whose whole point is a SQLite internal (the `_init_db` boot migrations, `sqlite_master` / `PRAGMA` schema checks, the SQLite file backup, patching `sqlite3.connect`, `BEGIN IMMEDIATE` locks, a standalone SQLite customer file) carries `@pytest.mark.sqlite_only("reason")` and is skipped when `PG_SUITE_URL` is set. The reason is on the marker, and the skip count is in the totals below.
+* The `_init_db()` / `backfill_households()` boot-migration tests are skipped automatically (`tests/conftest.py` detects the call in the test, its class or its fixtures).
+
 `PG_SUITE_URL` is an admin DSN. `tests/conftest.py` (only when it is set) builds `dn_suite_template` with `alembic upgrade head`, clones one database per xdist worker (`dn_suite_gw0`, ...), exports `DATABASE_BACKEND=postgres` + `DATABASE_URL`, and empties every table before each test (re-seeding rows a migration inserts, e.g. `trial_experiment_meta`). `PG_SUITE_KEEP=1` keeps the worker databases for inspection. Unset = the normal SQLite suite, unchanged.
 
 ## Totals
 
 | | count |
 |---|---|
-| tests | 18403 |
-| passed | 17811 |
-| failed | 369 |
-| error | 2 |
-| skipped | 221 |
+| tests | 18417 |
+| passed | 18144 |
+| failed | 0 |
+| error | 0 |
+| skipped | 273 |
+| of the skipped: SQLite-only by design (`@pytest.mark.sqlite_only`) | 52 |
+| of the skipped: SQLite boot migration (`_init_db` / `backfill_*`, auto-detected) | 87 |
 
-| Category (of 371 failing/erroring) | tests |
+Tests skipped as SQLite-only by design, by file (the reason is on the marker in the test; a test that merely seeds a row through SQLite uses `tests/neutral_db.py` and runs on both engines instead):
+
+| tests | file |
 |---|---|
-| App breaks on Postgres | 3 |
-| Test itself is SQLite-specific | 292 |
+| 21 | `tests/test_portable_modules_dual.py` |
+| 4 | `tests/test_letter_ledger_journal_renderer.py` |
+| 3 | `tests/test_admin_unforge_keeps.py` |
+| 3 | `tests/test_backup_service.py` |
+| 3 | `tests/test_briefing_checkpoints.py` |
+| 2 | `tests/test_user_local_as_of.py` |
+| 2 | `tests/test_lifecycle_money_protection.py.TestStaleReclaimIsAtomic` |
+| 1 | `tests/test_digest_policy_gate.py` |
+| 1 | `tests/test_school_calendar_lookup_safety.py` |
+| 1 | `tests/test_digest_control_rows.py` |
+| 1 | `tests/test_db_backend_switch.py` |
+| 1 | `tests/test_entitlement_warn_interlock.py.TestAStampIsNotAutomaticallyEvidence` |
+| 1 | `tests/test_report_store.py` |
+| 1 | `tests/test_send_hold_review.py` |
+| 1 | `tests/test_admin_retro_replay.py` |
+| 1 | `tests/test_letter_ledger_source_capacity.py` |
+| 1 | `tests/test_weather_zip_seed.py` |
+| 1 | `tests/test_source_calendar_merge.py` |
+| 1 | `tests/test_schema_drift.py` |
+| 1 | `tests/test_schema_parity_sqlite_postgres.py` |
+| 1 | `tests/test_letter_ledger_shadow_safety.py` |
+
+| Category (of 0 failing/erroring) | tests |
+|---|---|
+| App breaks on Postgres | 0 |
+| Test itself is SQLite-specific | 0 |
 | Foreign-key violation (test fixture inserts rows SQLite never checked) | 0 |
 | Timeouts / hangs | 0 |
-| Assertion or other failure, no Postgres error seen (needs triage) | 76 |
+| Assertion or other failure, no Postgres error seen (needs triage) | 0 |
 
-251 of the failures are in test files that import/open `sqlite3` themselves (220 of those classified as SQLite-specific tests; the rest started inside app code and stay in the app bucket). 88 test files use sqlite3 directly in total.
+0 of the failures are in test files that import/open `sqlite3` themselves (0 of those classified as SQLite-specific tests; the rest started inside app code and stay in the app bucket). 88 test files use sqlite3 directly in total.
 
 How a failure is classified: the traceback is read for the innermost frame that is application code (not `tests/`, not site-packages, not `pg_compat.py`). If a Postgres error is raised or was swallowed by the app (it shows in the captured output) the signature is that Postgres error. A failure with no app frame whose error mentions sqlite / PRAGMA / `db_path`, or that is a `sqlite3` error, is a SQLite-specific test.
 
+## App bugs this suite found, fixed in the 2026-10-01 triage pass
+
+Each was an app difference between the engines, not a test problem; each now has a test that runs on Postgres.
+
+* `web_server.py`: pair-invite expiry compared `datetime.strptime(invite["expires_at"], ...)`; a Postgres datetime raised, the except swallowed it, and an EXPIRED invite was treated as never expiring (`/pair/<token>`, `/pair/<token>/accept`, and `auth._handle_pair_callback`). One reader now: `time_utils.as_naive_datetime`.
+* `web_server.py`: `/settings/dismissed` and the "Removed themselves" recipients section sliced/stripped datetimes as text; `/admin/unforge-keeps` returned RFC-822 timestamps and printed undo SQL that Postgres rejects (text into a TIMESTAMP column); the kid timeline month grouping/sort, the ICS DTSTAMP, the demo-funnel conversion-hours stat, the admin welcome-age check and the open-to-do age all assumed text timestamps.
+* `briefing_state_pg.py`: was a hand-translated copy that had fallen behind (no self-contained source-backed amendments). It is now a 40-line adapter running `briefing_state.py` itself.
+* `database_pg.py`: `add_pending_event` lacked the parent-decision reparse guard and the kid-scoped same-date fold (a sibling's event could fold into another kid's); `get_school_calendar_events_for_user` ignored the verified `source_url`; `clear_reauth` did not clear `reconnect_episode_id`; `get_reauth_paused_users` / `list_open_payment_dunning` omitted `timezone` (the reconnect and dunning mail windows are customer-local); `get_users_with_dead_tokens` counted unfinished `pending:` signups as dead Gmail; `get_latest_sending_digest_job` did not exclude `horizon_empty` proofs; `expire_stale_digest_jobs` ignored a live durable briefing lease; the detected-camps cleanup sweeps lacked the "an unmistakable camp is never dismissed" protection.
+* `recall_review._events_for_coverage`: a probe query that fails aborts the whole Postgres transaction, which silently emptied the event list; the probe now has its own connection.
+* `digest_qa.build_repair_queue`: compared a second-precision repair stamp with a microsecond Postgres timestamp, so a finding repaired in the same second stayed open.
+
 ## App breaks on Postgres: top signatures
 
-1 distinct signatures across 3 tests.
+0 distinct signatures across 0 tests.
 
-1. **3 tests** in 1 files: `TypeError: 'datetime.datetime' object is not subscriptable`
-   - starts at: `web_server.py:8319` x3
-   - e.g. `tests/test_settings_dismissed.py::TestDismissedPageAuth::test_renders_when_authed`
-   - e.g. `tests/test_settings_dismissed.py::TestDismissedPageAuth::test_lists_only_own_items`
+
 
 ### Hotspots: app file:line where failures start
 
 | count | location |
 |---|---|
-| 3 | `web_server.py:8319` |
 
 ### App files by failing tests
 
 | count | file |
 |---|---|
-| 3 | `web_server.py` |
 
 ## Test itself is SQLite-specific
 
-19 signatures across 292 tests. These are not app bugs: the test reads a SQLite file directly, or uses `db.db_path` / `sqlite_master` / `PRAGMA`.
+0 signatures across 0 tests. These are not app bugs: the test reads a SQLite file directly, or uses `db.db_path` / `sqlite_master` / `PRAGMA`.
 
-1. **164 tests** in 16 files: `AttributeError: 'PostgresDatabase' object has no attribute 'db_path'`
-   - starts at: `(test body)` x164
-   - e.g. `tests/test_digest_policy_gate.py::test_strict_renderer_never_starts_the_nested_digest_editor`
-   - e.g. `tests/test_entitlement_gate.py::TestIsUserEntitled::test_paying_subscriber_is_entitled`
-2. **54 tests** in 18 files: `psycopg2.UndefinedFunction: function datetime(unknown, unknown) does not exist`
-   - starts at: `(test body)` x54
-   - e.g. `tests/test_first_letter_freeze.py::TestReleaser::test_atomic_horizon_proof_never_enters_generic_stale_job_retry`
-   - e.g. `tests/test_digest_safety_gate.py::test_stale_hold_triggers_one_rerun`
-3. **29 tests** in 4 files: `sqlite3.OperationalError: no such table: pending_events`
-   - starts at: `(test body)` x29
-   - e.g. `tests/test_admin_unforge_keeps.py::test_a_row_one_second_outside_a_bucket_is_rejected`
-   - e.g. `tests/test_admin_unforge_keeps.py::test_a_real_keep_on_the_same_day_survives`
-4. **13 tests** in 7 files: `psycopg2.SyntaxError: syntax error at or near "PRAGMA"`
-   - starts at: `(test body)` x13
-   - e.g. `tests/test_school_calendar_lookup_safety.py::test_source_url_migration_preserves_existing_calendar_events`
-   - e.g. `tests/test_grade_advance_batch.py::test_grade_advanced_at_column_exists`
-5. **8 tests** in 3 files: `sqlite3.OperationalError: no such table: briefing_checkpoints`
-   - starts at: `(test body)` x8
-   - e.g. `tests/test_image_ocr_outcomes.py::test_deliberate_recovery_after_cooldown_gets_a_fresh_budget`
-   - e.g. `tests/test_image_ocr_outcomes.py::test_provider_rejected_part_is_terminal_and_not_no_text`
-6. **6 tests** in 5 files: `psycopg2.UndefinedFunction: function datetime(unknown) does not exist`
-   - starts at: `(test body)` x6
-   - e.g. `tests/test_spend_telemetry.py::test_count_letters_sent_by_day`
-   - e.g. `tests/test_marketing_shadow_activate.py::test_dismiss_count_is_distinct_users_not_rows`
-7. **4 tests** in 1 files: `sqlite3.OperationalError: no such table: attachment_transcripts`
-   - starts at: `(test body)` x4
-   - e.g. `tests/test_attachment_transcripts.py::test_miss_then_complete_then_hit_counts_uses`
-   - e.g. `tests/test_attachment_transcripts.py::test_stored_text_is_not_plaintext_on_disk`
-8. **2 tests** in 2 files: `sqlite3.OperationalError: no such table: action_items`
-   - starts at: `(test body)` x2
-   - e.g. `tests/test_admin_unforge_keeps.py::test_clearing_a_boilerplate_keep_drops_it_from_the_next_send`
-   - e.g. `tests/test_judge_replay_redteam.py::test_dry_run_writes_absolutely_nothing`
-9. **2 tests** in 1 files: `AssertionError: {'bytes': 0, 'deleted_old': [], 'duration_s': 0.0, 'error': '…', ...}`
-   - starts at: `(test body)` x2
-   - e.g. `tests/test_backup_service.py::test_gzip_then_encrypt_then_reverse_matches_snapshot`
-   - e.g. `tests/test_backup_service.py::test_run_backup_applies_retention`
-10. **1 tests** in 1 files: `psycopg2.UndefinedFunction: operator does not exist: text >= date`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_user_local_as_of.py::test_events_default_as_of_matches_legacy_sql`
-11. **1 tests** in 1 files: `psycopg2.UndefinedFunction: function date(unknown, unknown) does not exist`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_user_local_as_of.py::test_actions_default_as_of_matches_legacy_sql`
-12. **1 tests** in 1 files: `sqlite3.OperationalError: no such table: editor_actions`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_admin_unforge_keeps.py::test_every_clear_writes_a_reversible_editor_actions_row`
-13. **1 tests** in 1 files: `sqlite3.OperationalError: no such table: children`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_grade_regrade_sweep.py::test_candidate_set_is_recomputed_from_CURRENT_grades`
-14. **1 tests** in 1 files: `AssertionError: assert '…' in '…'`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_backup_service.py::test_missing_config_short_circuits`
-15. **1 tests** in 1 files: `sqlite3.OperationalError: no such table: main.briefing_checkpoints`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_briefing_checkpoints.py::test_failed_checkpoint_update_rolls_back_to_last_complete_payload`
+
 
 Files that use sqlite3 directly (88); failures in each:
 
 | file | opens sqlite3.connect | failing tests |
 |---|---|---|
-| `tests/test_entitlement_gate.py` | yes | 40 |
-| `tests/test_entitlement_warn_interlock.py` | yes | 33 |
-| `tests/test_digest_recovery.py` | yes | 29 |
-| `tests/test_missed_digest_watchdog.py` | yes | 27 |
-| `tests/test_admin_unforge_keeps.py` | yes | 16 |
-| `tests/test_grade_regrade_sweep.py` | yes | 14 |
-| `tests/test_first_digest_on_schedule.py` | imports only | 11 |
-| `tests/test_business_report_data.py` | yes | 7 |
-| `tests/test_dup_send_guard_slot_window.py` | yes | 7 |
-| `tests/test_briefing_checkpoints.py` | yes | 6 |
-| `tests/test_honoree_mismatch.py` | yes | 6 |
-| `tests/test_attachment_transcripts.py` | yes | 5 |
-| `tests/test_image_ocr_outcomes.py` | yes | 5 |
-| `tests/test_school_calendar_lookup_safety.py` | yes | 5 |
-| `tests/test_digests_stopped.py` | yes | 4 |
-| `tests/test_letter_ledger_journal_renderer.py` | yes | 4 |
-| `tests/test_backup_service.py` | yes | 3 |
-| `tests/test_lifecycle_money_protection.py` | yes | 3 |
-| `tests/test_admin_retro_replay.py` | yes | 2 |
-| `tests/test_admin_unhide_reason.py` | yes | 2 |
-| `tests/test_backfill_provenance.py` | imports only | 2 |
-| `tests/test_briefing_source_checkpoints.py` | yes | 2 |
-| `tests/test_classroom_opening_receipts.py` | imports only | 2 |
-| `tests/test_date_authority.py` | yes | 2 |
-| `tests/test_user_local_as_of.py` | imports only | 2 |
-| `tests/test_admin_judge_replay_hidden_actions.py` | yes | 1 |
-| `tests/test_db_backend_switch.py` | imports only | 1 |
-| `tests/test_digest_policy_gate.py` | yes | 1 |
-| `tests/test_fix_meg_spotcheck.py` | imports only | 1 |
-| `tests/test_freeze_skipped_attempts.py` | yes | 1 |
-| `tests/test_households.py` | imports only | 1 |
-| `tests/test_judge_replay_redteam.py` | yes | 1 |
-| `tests/test_letter_ledger_shadow_safety.py` | yes | 1 |
-| `tests/test_letter_ledger_source_capacity.py` | yes | 1 |
-| `tests/test_report_store.py` | yes | 1 |
-| `tests/test_schema_drift.py` | yes | 1 |
-| `tests/test_schema_parity_sqlite_postgres.py` | yes | 1 |
+| `tests/neutral_db.py` | yes | 0 |
 | `tests/test_admin_attribution_retro_sweep.py` | imports only | 0 |
 | `tests/test_admin_clue_cleanup.py` | imports only | 0 |
 | `tests/test_admin_grade_attr_sweep.py` | imports only | 0 |
 | `tests/test_admin_hide_item.py` | imports only | 0 |
+| `tests/test_admin_judge_replay_hidden_actions.py` | imports only | 0 |
 | `tests/test_admin_reattribute_named_kid.py` | imports only | 0 |
+| `tests/test_admin_retro_replay.py` | yes | 0 |
 | `tests/test_admin_review_wrong_date_orphans.py` | imports only | 0 |
+| `tests/test_admin_unforge_keeps.py` | yes | 0 |
 | `tests/test_admin_unhide_critic_falsepos.py` | imports only | 0 |
 | `tests/test_admin_unhide_judge_fulfill.py` | imports only | 0 |
 | `tests/test_admin_unhide_judge_participant.py` | imports only | 0 |
 | `tests/test_admin_unhide_named_kid_floor.py` | imports only | 0 |
+| `tests/test_admin_unhide_reason.py` | imports only | 0 |
 | `tests/test_apply_discovered_kids_cleanup.py` | yes | 0 |
 | `tests/test_apply_phase2_consolidation.py` | yes | 0 |
 | `tests/test_assembly_contract.py` | imports only | 0 |
+| `tests/test_attachment_transcripts.py` | imports only | 0 |
+| `tests/test_backfill_provenance.py` | imports only | 0 |
 | `tests/test_backfill_title_parity.py` | imports only | 0 |
 | `tests/test_backfill_todo_not_event.py` | imports only | 0 |
+| `tests/test_backup_service.py` | yes | 0 |
 | `tests/test_briefing_changes.py` | yes | 0 |
+| `tests/test_briefing_checkpoints.py` | yes | 0 |
+| `tests/test_briefing_source_checkpoints.py` | imports only | 0 |
 | `tests/test_briefing_state.py` | yes | 0 |
+| `tests/test_business_report_data.py` | yes | 0 |
 | `tests/test_business_report_prepare.py` | yes | 0 |
 | `tests/test_business_report_quality.py` | yes | 0 |
+| `tests/test_classroom_opening_receipts.py` | imports only | 0 |
 | `tests/test_classroom_sandbox_safety.py` | yes | 0 |
 | `tests/test_critic_demote_reversible.py` | imports only | 0 |
+| `tests/test_date_authority.py` | imports only | 0 |
+| `tests/test_db_backend_switch.py` | imports only | 0 |
 | `tests/test_dedup_resurrect_machine_hides.py` | imports only | 0 |
+| `tests/test_digest_policy_gate.py` | imports only | 0 |
+| `tests/test_digest_recovery.py` | imports only | 0 |
+| `tests/test_digests_stopped.py` | imports only | 0 |
 | `tests/test_door_kid_restamp.py` | imports only | 0 |
 | `tests/test_drip_backlog_expire.py` | yes | 0 |
 | `tests/test_dual_write_parity_check.py` | yes | 0 |
+| `tests/test_dup_send_guard_slot_window.py` | imports only | 0 |
+| `tests/test_entitlement_gate.py` | imports only | 0 |
+| `tests/test_entitlement_warn_interlock.py` | imports only | 0 |
 | `tests/test_event_reconcile.py` | imports only | 0 |
+| `tests/test_first_digest_on_schedule.py` | imports only | 0 |
+| `tests/test_fix_meg_spotcheck.py` | imports only | 0 |
+| `tests/test_freeze_skipped_attempts.py` | imports only | 0 |
 | `tests/test_grade_confirmed_stamp.py` | imports only | 0 |
+| `tests/test_grade_regrade_sweep.py` | imports only | 0 |
+| `tests/test_honoree_mismatch.py` | imports only | 0 |
+| `tests/test_households.py` | imports only | 0 |
 | `tests/test_judge_dryrun_gate.py` | imports only | 0 |
 | `tests/test_judge_render_reconcile.py` | imports only | 0 |
+| `tests/test_judge_replay_redteam.py` | imports only | 0 |
 | `tests/test_keep_provenance.py` | imports only | 0 |
+| `tests/test_letter_ledger_journal_renderer.py` | yes | 0 |
 | `tests/test_letter_ledger_legacy_backlog.py` | yes | 0 |
+| `tests/test_letter_ledger_shadow_safety.py` | yes | 0 |
+| `tests/test_letter_ledger_source_capacity.py` | yes | 0 |
 | `tests/test_letter_ledger_source_journal.py` | imports only | 0 |
+| `tests/test_lifecycle_money_protection.py` | yes | 0 |
 | `tests/test_log_digest_after_first_recipient.py` | imports only | 0 |
 | `tests/test_main_action_persist.py` | imports only | 0 |
 | `tests/test_manifest_rerender_parity.py` | imports only | 0 |
+| `tests/test_missed_digest_watchdog.py` | imports only | 0 |
 | `tests/test_named_kid_hide_floor.py` | imports only | 0 |
 | `tests/test_pairing_flow.py` | imports only | 0 |
 | `tests/test_pg_app_breakages_dual.py` | yes | 0 |
@@ -206,12 +188,17 @@ Files that use sqlite3 directly (88); failures in each:
 | `tests/test_postgres_portable_sql.py` | yes | 0 |
 | `tests/test_reattribute_camp_corrections.py` | imports only | 0 |
 | `tests/test_render_manifest.py` | imports only | 0 |
+| `tests/test_report_store.py` | yes | 0 |
 | `tests/test_retro_cleanup.py` | imports only | 0 |
+| `tests/test_schema_drift.py` | yes | 0 |
+| `tests/test_schema_parity_sqlite_postgres.py` | yes | 0 |
+| `tests/test_school_calendar_lookup_safety.py` | yes | 0 |
 | `tests/test_signup_v2.py` | imports only | 0 |
 | `tests/test_source_link_audit_apply.py` | yes | 0 |
 | `tests/test_source_link_release_audit.py` | yes | 0 |
 | `tests/test_source_link_repair.py` | imports only | 0 |
 | `tests/test_todo_hygiene.py` | imports only | 0 |
+| `tests/test_user_local_as_of.py` | imports only | 0 |
 
 ## Foreign-key violations
 
@@ -221,78 +208,9 @@ Files that use sqlite3 directly (88); failures in each:
 
 ## Needs triage (no Postgres error visible)
 
-45 signatures across 76 tests. Usually a behaviour difference (ordering, case, timestamp type, boolean vs int) that does not raise.
+0 signatures across 0 tests. Usually a behaviour difference (ordering, case, timestamp type, boolean vs int) that does not raise.
 
-1. **8 tests** in 1 files: `AssertionError: assert 'missing_source_baseline' == 'unproven_sel...ned_amendment'`
-   - starts at: `(test body)` x8
-   - e.g. `tests/test_source_backed_schedule_amendments.py::test_other_event_amendment_cannot_project_or_write_target_schedule[Springfield varsity football game remains at 6 PM. Riverdale varsity soccer game amended kickoff to 5pm - instead of 6pm. Tuesday September 22. Activities start at 4:30pm.]`
-   - e.g. `tests/test_source_backed_schedule_amendments.py::test_other_event_amendment_cannot_project_or_write_target_schedule[Springfield varsity football game remains at 6 PM / Riverdale varsity soccer game amended kickoff to 5 PM - instead of 6 PM on September 22.]`
-2. **7 tests** in 3 files: `AssertionError: assert '…' == '…'`
-   - starts at: `(test body)` x7
-   - e.g. `tests/test_school_calendar_lookup_safety.py::test_verified_preset_source_resolves_from_stored_row_and_renders_exact_href[mps-2026-27-Keewaydin Elementary-https://resources.finalsite.net/images/v1773169079/mplsk12mnus/ge5clwh0shgydwvthwbs/SYCalendar-English-2026-27.pdf]`
-   - e.g. `tests/test_school_calendar_lookup_safety.py::test_verified_preset_source_resolves_from_stored_row_and_renders_exact_href[fwisd-waverly-park-2026-27-Waverly Park-https://resources.finalsite.net/images/v1789593116/fwisdorg/jucfh8l7efkl4n1nio8g/Calendar-2026-2027_Traditional-English.pdf]`
-3. **5 tests** in 3 files: `IndexError: list index out of range`
-   - starts at: `(test body)` x5
-   - e.g. `tests/test_source_backed_schedule_amendments.py::test_live_accepts_self_contained_amendment_without_legacy_baseline`
-   - e.g. `tests/test_source_backed_schedule_amendments.py::test_bound_alias_context_survives_multi_row_projection_and_durable_replay`
-4. **5 tests** in 1 files: `KeyError: 'event_id'`
-   - starts at: `(test body)` x5
-   - e.g. `tests/test_school_calendar_first_letter_lookup.py::test_school_calendar_controls_keep_distinct_durable_school_identity[False]`
-   - e.g. `tests/test_school_calendar_first_letter_lookup.py::test_school_calendar_controls_keep_distinct_durable_school_identity[True]`
-5. **4 tests** in 3 files: `TypeError: 'NoneType' object is not subscriptable`
-   - starts at: `(test body)` x4
-   - e.g. `tests/test_portable_modules_dual.py::test_shadow_reader_is_read_only_on_either_engine[sqlite]`
-   - e.g. `tests/test_lifecycle_money_protection.py::TestStaleReclaimIsAtomic::test_two_concurrent_stale_reclaims_only_one_wins`
-6. **3 tests** in 3 files: `AssertionError: assert False is True`
-   - starts at: `(test body)` x3
-   - e.g. `tests/test_admin_judge_replay_hidden_actions.py::test_row_dismissed_mid_job_is_not_unhidden`
-   - e.g. `tests/test_letter_ledger_journal_renderer.py::test_application_report_has_explicit_claim_contract`
-7. **3 tests** in 2 files: `AssertionError: assert 0 == 1`
-   - starts at: `(test body)` x3
-   - e.g. `tests/test_digests_stopped.py::TestMigration::test_migration_is_idempotent`
-   - e.g. `tests/test_business_report_data.py::test_delivery_requires_exact_id_and_expected_recipient_and_ignores_opened_at`
-8. **2 tests** in 2 files: `AssertionError: assert N == N`
-   - starts at: `(test body)` x2
-   - e.g. `tests/test_item_email_links.py::test_retained_forward_is_escaped_and_never_looked_up_in_gmail`
-   - e.g. `tests/test_hand_send.py::test_send_letter_delivered_but_unrecorded_is_a_500`
-9. **2 tests** in 2 files: `AssertionError: {'claim_consumed': False, 'day': '…', 'email': '…', 'error': '…', ...}`
-   - starts at: `(test body)` x2
-   - e.g. `tests/test_report_store.py::test_a_full_shadow_run_survives_a_wiped_temp_folder`
-   - e.g. `tests/test_letter_ledger_journal_renderer.py::test_end_to_end_shadow_writes_only_shadow_artifacts`
-10. **2 tests** in 1 files: `AssertionError: assert '…' == 4`
-   - starts at: `(test body)` x2
-   - e.g. `tests/test_database_dual.py::test_execute_grade_advance_for_child_applies_plan[sqlite]`
-   - e.g. `tests/test_database_dual.py::test_execute_grade_advance_for_child_applies_plan[postgres]`
-11. **1 tests** in 1 files: `AssertionError: assert [] == [('…', '…')]`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_item_email_links.py::test_forward_lookup_is_exact_owner_and_missing_original_is_unavailable`
-12. **1 tests** in 1 files: `AssertionError: assert <class 'database_pg.PostgresDatabase'> is Database`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_db_backend_switch.py::test_backend_is_read_at_construction_time`
-13. **1 tests** in 1 files: `AssertionError: assert True is False`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_portable_modules_dual.py::test_business_report_quality_cache_roundtrip[sqlite]`
-14. **1 tests** in 1 files: `AssertionError: assert {'active': 0,...'new': 0, ...} == {'status': 'unavailable'}`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_portable_modules_dual.py::test_business_report_repairs_worklist[sqlite]`
-15. **1 tests** in 1 files: `AssertionError: assert 1 == 2`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_image_ocr_outcomes.py::test_reservation_is_on_disk_before_the_provider_is_called`
-16. **1 tests** in 1 files: `AssertionError: assert [False, False] == [False, True]`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_lifecycle_money_protection.py::TestStaleReclaimIsAtomic::test_two_concurrent_failed_retries_only_one_wins`
-17. **1 tests** in 1 files: `AssertionError: assert not '…'`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_lifecycle_money_protection.py::test_new_disconnect_after_reconnect_starts_a_new_episode`
-18. **1 tests** in 1 files: `AssertionError: assert '…' in '<!DOCTYPE html>\n<html lang="en">\n<head>\n <meta charset="UTF-8">\n <meta name="viewport" content="width=devic...8,0.5); margin-top: 1`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_recipient_removed_notice.py::TestSettingsSurface::test_shows_removed_themselves_with_the_date`
-19. **1 tests** in 1 files: `TypeError: '…' not supported between instances of 'datetime.datetime' and 'str'`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_school_calendar_always_looks.py::test_a_missed_refresh_waits_before_trying_the_page_again`
-20. **1 tests** in 1 files: `AssertionError: assert {'content_key..._sha256', ...} <= set()`
-   - starts at: `(test body)` x1
-   - e.g. `tests/test_attachment_transcripts.py::test_table_is_created_at_boot_and_leaves_with_the_account`
+
 
 ## Full failure list
 

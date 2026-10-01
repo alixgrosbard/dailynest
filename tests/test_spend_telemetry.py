@@ -18,6 +18,7 @@ import threading
 import time
 
 import pytest
+from tests.neutral_db import session as neutral_session
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -696,7 +697,7 @@ def test_rollup_and_daily_expose_unknown_and_unbilled_columns(db):
 
 
 def test_count_letters_sent_by_day(db):
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         cur = conn.cursor()
         cur.execute("INSERT INTO digest_history (user_id, sent_at) "
                     "VALUES (NULL, datetime('now'))")

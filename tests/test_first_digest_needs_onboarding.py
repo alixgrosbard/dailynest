@@ -156,15 +156,16 @@ class TestTheGuardAtTheSeam:
         _finished(d, uid)
         _tokens(d, uid)
 
-        real_get_user = Database.get_user
+        # type(d), not Database: on Postgres `Database()` is a PostgresDatabase.
+        real_get_user = type(d).get_user
 
         def _boom(self, _uid):
             raise RuntimeError('users read blew up')
 
-        monkeypatch.setattr(Database, 'get_user', _boom)
+        monkeypatch.setattr(type(d), 'get_user', _boom)
         with app.app_context():
             web_server._fire_first_digest_async(uid, source='connect_attach')
-        monkeypatch.setattr(Database, 'get_user', real_get_user)
+        monkeypatch.setattr(type(d), 'get_user', real_get_user)
 
         assert work == []
         assert _claim_available(d, uid)

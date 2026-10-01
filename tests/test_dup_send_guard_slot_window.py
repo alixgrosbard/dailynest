@@ -14,6 +14,7 @@ signature, so every caller benefits.
 """
 import os
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
 import sys
 from datetime import datetime, timedelta
 
@@ -35,7 +36,7 @@ def db(tmp_path):
 
 def _mk_user(db, email, digest_time, tz='America/New_York'):
     uid = db.create_user(email, 'g-' + email, 'Test Parent')
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     conn.execute(
         "UPDATE users SET digest_time = ?, timezone = ? WHERE id = ?",
         (digest_time, tz, uid))
@@ -49,7 +50,7 @@ def _local(y, m, d, hh, mm):
 
 
 def _add_history(db, uid, when_local):
-    conn = sqlite3.connect(str(db.db_path))
+    conn = neutral_connect(db)
     conn.execute(
         "INSERT INTO digest_history (user_id, sent_at, subject) "
         "VALUES (?, ?, ?)",

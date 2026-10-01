@@ -568,7 +568,7 @@ def test_a_missed_refresh_waits_before_trying_the_page_again():
         assert first['errors'] == 1 and len(calls) == 1
         cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
         assert cal['status'] == 'active'
-        assert cal['last_fetched_at'] >= '2026-09-09'
+        assert str(cal['last_fetched_at']) >= '2026-09-09'   # text or datetime
         second = sc.refresh_for_user(db, uid, http_get=_get, as_of=TODAY)
         assert second['skipped'] == 1 and len(calls) == 1
         # The stored year is untouched by the miss.

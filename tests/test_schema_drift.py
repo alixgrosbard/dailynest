@@ -15,6 +15,7 @@ service, see .github/workflows/tests.yml) exactly the same as anywhere
 else.
 """
 
+import pytest
 import glob
 import os
 import re
@@ -248,6 +249,7 @@ def test_every_sqlite_table_has_an_alembic_migration():
     )
 
 
+@pytest.mark.sqlite_only("compares Alembic against the live SQLite schema built by database.py (PRAGMA / sqlite_master)")
 def test_no_orphaned_migrations():
     """The other direction, for completeness — a migration creating a table
     database.py no longer has (e.g. after a SQLite table gets dropped/renamed

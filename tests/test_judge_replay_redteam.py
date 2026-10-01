@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sqlite3
+from tests.neutral_db import connect_path as neutral_connect_path
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -135,7 +136,7 @@ def test_guard_validates_against_the_shared_relevance_tuple():
 
 def _snap(db_path):
     """Full state of every row that could possibly be written."""
-    conn = sqlite3.connect(db_path)
+    conn = neutral_connect_path(db_path)
     conn.row_factory = sqlite3.Row
     a = [dict(r) for r in conn.execute(
         "SELECT item_id,hidden_at,hidden_reason,dismissed_at,done,"

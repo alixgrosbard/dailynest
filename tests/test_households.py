@@ -1,6 +1,7 @@
 """Tests for the household model (Phase 1: schema)."""
 
 import sqlite3
+from tests.neutral_db import table_columns as neutral_table_columns
 
 import pytest
 
@@ -184,11 +185,9 @@ class TestStateTableHouseholdColumn:
     ]
 
     def test_all_state_tables_have_household_id_column(self, temp_db):
-        import sqlite3 as _sqlite3
         with temp_db._connection() as conn:
-            conn.row_factory = _sqlite3.Row
             for table in self.STATE_TABLES:
-                cols = [row['name'] for row in conn.execute(f"PRAGMA table_info({table})")]
+                cols = neutral_table_columns(conn, table)
                 assert 'household_id' in cols, f"{table} missing household_id"
 
 

@@ -48,6 +48,33 @@ CATEGORY_TITLES = {
 }
 
 
+FIXED_BY_THIS_SUITE = [
+    '`web_server.py`: pair-invite expiry compared `datetime.strptime(invite["expires_at"], ...)`; a Postgres '
+    'datetime raised, the except swallowed it, and an EXPIRED invite was treated as never expiring '
+    '(`/pair/<token>`, `/pair/<token>/accept`, and `auth._handle_pair_callback`). One reader now: '
+    '`time_utils.as_naive_datetime`.',
+    '`web_server.py`: `/settings/dismissed` and the "Removed themselves" recipients section sliced/stripped '
+    'datetimes as text; `/admin/unforge-keeps` returned RFC-822 timestamps and printed undo SQL that '
+    'Postgres rejects (text into a TIMESTAMP column); the kid timeline month grouping/sort, the ICS DTSTAMP, '
+    'the demo-funnel conversion-hours stat, the admin welcome-age check and the open-to-do age all '
+    'assumed text timestamps.',
+    '`briefing_state_pg.py`: was a hand-translated copy that had fallen behind (no self-contained '
+    'source-backed amendments). It is now a 40-line adapter running `briefing_state.py` itself.',
+    '`database_pg.py`: `add_pending_event` lacked the parent-decision reparse guard and the kid-scoped '
+    'same-date fold (a sibling\'s event could fold into another kid\'s); `get_school_calendar_events_for_user` '
+    'ignored the verified `source_url`; `clear_reauth` did not clear `reconnect_episode_id`; '
+    '`get_reauth_paused_users` / `list_open_payment_dunning` omitted `timezone` (the reconnect and '
+    'dunning mail windows are customer-local); `get_users_with_dead_tokens` counted unfinished '
+    '`pending:` signups as dead Gmail; `get_latest_sending_digest_job` did not exclude `horizon_empty` '
+    'proofs; `expire_stale_digest_jobs` ignored a live durable briefing lease; the detected-camps '
+    'cleanup sweeps lacked the "an unmistakable camp is never dismissed" protection.',
+    '`recall_review._events_for_coverage`: a probe query that fails aborts the whole Postgres transaction, '
+    'which silently emptied the event list; the probe now has its own connection.',
+    '`digest_qa.build_repair_queue`: compared a second-precision repair stamp with a microsecond '
+    'Postgres timestamp, so a finding repaired in the same second stayed open.',
+]
+
+
 # --------------------------------------------------------------- collection
 
 def sqlite_direct_files():
@@ -199,7 +226,11 @@ def analyse(case_text, message):
     return UNCLASSIFIED, sig, origin, first_app
 
 
+sqlite_only_skips = collections.Counter()
+
+
 def parse(xml_path, sqlite_files):
+    sqlite_only_skips.clear()
     tree = ET.parse(xml_path)
     suites = [tree.getroot()] if tree.getroot().tag == 'testsuite' else list(tree.getroot())
     totals = collections.Counter()
@@ -213,6 +244,12 @@ def parse(xml_path, sqlite_files):
             bad = kids.get('failure') if kids.get('failure') is not None else kids.get('error')
             if kids.get('skipped') is not None:
                 totals['skipped'] += 1
+                why = kids['skipped'].get('message') or ''
+                if why.startswith('SQLite-only by design'):
+                    totals['skipped_sqlite_only'] += 1
+                    sqlite_only_skips[case.get('classname', '')] += 1
+                elif why.startswith('SQLite boot migration'):
+                    totals['skipped_sqlite_boot'] += 1
                 continue
             if bad is None:
                 totals['passed'] += 1
@@ -270,8 +307,8 @@ def write_report(totals, rows, sqlite_files, workdir, path):
     w = lines.append
     w('# Postgres suite report')
     w('')
-    w('Generated %s by `scripts/pg_suite_report.py` (junit: `%s`). Measurement only: '
-      'no application code was changed to produce this.'
+    w('Generated %s by `scripts/pg_suite_report.py` (junit: `%s`). The script only runs and '
+      'reads the suite; it changes no code.'
       % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), os.path.join(workdir, 'junit.xml')))
     w('')
     w('## How to run')
@@ -288,6 +325,19 @@ def write_report(totals, rows, sqlite_files, workdir, path):
     w('PG_SUITE_URL=postgresql://postgres@localhost:55432/postgres python -m pytest tests/test_foo.py -x')
     w('```')
     w('')
+    w('### How a test that touches SQLite is handled')
+    w('')
+    w('* A test whose only SQLite use is seeding or reading back a row (`sqlite3.connect(db.db_path)`, '
+      '`datetime(\'now\', ..)`, `PRAGMA table_info`, reopening the file) goes through '
+      '`tests/neutral_db.py` and runs on both engines.')
+    w('* A test whose whole point is a SQLite internal (the `_init_db` boot migrations, `sqlite_master` / '
+      '`PRAGMA` schema checks, the SQLite file backup, patching `sqlite3.connect`, `BEGIN IMMEDIATE` '
+      'locks, a standalone SQLite customer file) carries `@pytest.mark.sqlite_only("reason")` and is '
+      'skipped when `PG_SUITE_URL` is set. The reason is on the marker, and the skip count is in '
+      'the totals below.')
+    w('* The `_init_db()` / `backfill_households()` boot-migration tests are skipped automatically '
+      '(`tests/conftest.py` detects the call in the test, its class or its fixtures).')
+    w('')
     w('`PG_SUITE_URL` is an admin DSN. `tests/conftest.py` (only when it is set) builds '
       '`dn_suite_template` with `alembic upgrade head`, clones one database per xdist worker '
       '(`dn_suite_gw0`, ...), exports `DATABASE_BACKEND=postgres` + `DATABASE_URL`, and empties '
@@ -301,7 +351,21 @@ def write_report(totals, rows, sqlite_files, workdir, path):
     w('|---|---|')
     for k in ('tests', 'passed', 'failed', 'error', 'skipped'):
         w('| %s | %d |' % (k, totals.get(k, 0)))
+    w('| of the skipped: SQLite-only by design (`@pytest.mark.sqlite_only`) | %d |'
+      % totals.get('skipped_sqlite_only', 0))
+    w('| of the skipped: SQLite boot migration (`_init_db` / `backfill_*`, auto-detected) | %d |'
+      % totals.get('skipped_sqlite_boot', 0))
     w('')
+    if sqlite_only_skips:
+        w('Tests skipped as SQLite-only by design, by file (the reason is on the marker in the '
+          'test; a test that merely seeds a row through SQLite uses `tests/neutral_db.py` and '
+          'runs on both engines instead):')
+        w('')
+        w('| tests | file |')
+        w('|---|---|')
+        for cls, n in sqlite_only_skips.most_common():
+            w('| %d | `%s` |' % (n, re.sub(r'^tests\.(test_\w+)', r'tests/\1.py', cls)))
+        w('')
     w('| Category (of %d failing/erroring) | tests |' % failing)
     w('|---|---|')
     for cat in (APP, TESTSQL, FKVIOL, TIMEOUT, UNCLASSIFIED):
@@ -317,6 +381,13 @@ def write_report(totals, rows, sqlite_files, workdir, path):
       'error is raised or was swallowed by the app (it shows in the captured output) the '
       'signature is that Postgres error. A failure with no app frame whose error mentions '
       'sqlite / PRAGMA / `db_path`, or that is a `sqlite3` error, is a SQLite-specific test.')
+    w('')
+    w('## App bugs this suite found, fixed in the 2026-10-01 triage pass')
+    w('')
+    w('Each was an app difference between the engines, not a test problem; each now has a test that runs on Postgres.')
+    w('')
+    for item in FIXED_BY_THIS_SUITE:
+        w('* ' + item)
     w('')
     w('## App breaks on Postgres: top signatures')
     w('')

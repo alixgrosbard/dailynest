@@ -118,6 +118,7 @@ def test_encrypt_decrypt_roundtrip(tmp_path):
     assert restored == payload
 
 
+@pytest.mark.sqlite_only("backs up the SQLite database file; on Postgres the backup path is a different job (pg_dump) and short-circuits")
 def test_gzip_then_encrypt_then_reverse_matches_snapshot(tmp_path, r2):
     """End-to-end of the transform chain WITHOUT the network: the object we
     upload must, once decrypted + gunzipped, be a byte-identical sqlite file
@@ -181,6 +182,7 @@ def test_key_date_parsing():
     assert bk._key_date('dailynest/dailynest-nope.db.gz.enc') is None
 
 
+@pytest.mark.sqlite_only("backs up the SQLite database file; on Postgres the backup path is a different job (pg_dump) and short-circuits")
 def test_run_backup_applies_retention(tmp_path, r2, monkeypatch):
     src = str(tmp_path / 'live.db')
     _make_db(src)
@@ -199,6 +201,7 @@ def test_run_backup_applies_retention(tmp_path, r2, monkeypatch):
 # Config gating: missing env is reported, not raised.
 # --------------------------------------------------------------------------
 
+@pytest.mark.sqlite_only("backs up the SQLite database file; on Postgres the backup path is a different job (pg_dump) and short-circuits")
 def test_missing_config_short_circuits(tmp_path, monkeypatch):
     for v in ('BACKUP_ENCRYPTION_KEY', 'R2_ENDPOINT_URL', 'R2_BUCKET',
               'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'):

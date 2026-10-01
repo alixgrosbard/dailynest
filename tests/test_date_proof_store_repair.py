@@ -1,5 +1,6 @@
 """The 2026-09-30 one-time store repair: exact-match only, no-op once done."""
 import os
+from tests.neutral_db import table_columns as neutral_table_columns
 import tempfile
 
 import date_proof
@@ -43,7 +44,7 @@ def test_moves_only_the_exact_wrong_rows_and_keeps_the_clock():
     # The store's own dedup would fold a same-title twin on insert, so the
     # real 7pm show is copied in directly.
     with db._connection() as conn:
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(pending_events)")]
+        cols = neutral_table_columns(conn, "pending_events")
         sel = ', '.join("'e-7pm'" if c == 'event_id' else
                         "'2026-10-08 19:00'" if c == 'start_time' else c
                         for c in cols)
@@ -77,7 +78,7 @@ def test_wrong_copy_is_hidden_when_the_right_date_is_already_stored():
     db.add_pending_event('e-right', 'Show', '2026-10-09 14:00', user_id=UID,
                          source_email_id='m1')
     with db._connection() as conn:
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(pending_events)")]
+        cols = neutral_table_columns(conn, "pending_events")
         sel = ', '.join("'e-wrong'" if c == 'event_id' else
                         "'2026-10-08 14:00'" if c == 'start_time' else c
                         for c in cols)
@@ -106,7 +107,7 @@ def test_a_pattern_title_matches_other_wordings_of_the_same_row():
                        UID, deadline='2026-11-21', source_email_id='m9')
     # Copied in directly: the store's own fuzzy dedup would fold it on insert.
     with db._connection() as conn:
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(action_items)")]
+        cols = neutral_table_columns(conn, "action_items")
         sel = ', '.join("'a-keep'" if c == 'item_id' else
                         "'Color War T-shirt'" if c == 'task' else c
                         for c in cols)

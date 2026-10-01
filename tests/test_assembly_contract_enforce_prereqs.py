@@ -23,6 +23,7 @@ from datetime import datetime
 
 import pytz
 import pytest
+from tests.neutral_db import session as neutral_session
 
 from digest_sender import DigestSender, _esc
 from database import Database
@@ -200,7 +201,7 @@ def test_suppressed_count_batches_into_next_alert(db, capture_alerts):
     # Simulate the calendar rolling over: backdate today's SENT marker so the
     # daily throttle opens again but the two suppressed markers still postdate
     # it (so they batch into the next alert).
-    with db._connection() as conn:
+    with neutral_session(db) as conn:
         conn.execute(
             "UPDATE held_digests SET created_at = datetime('now','-1 day') "
             "WHERE status = 'contract_alert'")

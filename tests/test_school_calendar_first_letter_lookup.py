@@ -240,7 +240,9 @@ def test_school_calendar_controls_keep_distinct_durable_school_identity(
     assert not south.get('dismissed_at')
     assert not db.get_pending_event(ids['south-academy'])['dismissed_at']
     # Reinitializing the store is idempotent and retains both scoped rows.
-    Database(db_path=db.db_path)
+    # (SQLite boot migration; on Postgres the schema belongs to Alembic.)
+    if hasattr(db, 'db_path'):
+        Database(db_path=db.db_path)
     assert all(db.get_pending_event(event_id) for event_id in ids.values())
 
 

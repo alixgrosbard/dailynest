@@ -125,6 +125,7 @@ def _seed_actions(db, uid):
     return ids
 
 
+@pytest.mark.sqlite_only("runs the legacy SQLite date('now', ..) SQL as the oracle for the new query")
 def test_events_default_as_of_matches_legacy_sql(temp_db):
     uid = _mk_user(temp_db)
     _seed_events(temp_db, uid)
@@ -142,6 +143,7 @@ def test_events_explicit_none_is_the_same_as_omitting_it(temp_db):
             == [e['event_id'] for e in temp_db.get_week_ahead_events(uid, as_of=None)])
 
 
+@pytest.mark.sqlite_only("runs the legacy SQLite date('now', ..) SQL as the oracle for the new query")
 def test_actions_default_as_of_matches_legacy_sql(temp_db):
     uid = _mk_user(temp_db)
     _seed_actions(temp_db, uid)

@@ -1,4 +1,5 @@
 """Published school controls and exact email controls coexist after main integration."""
+import pytest
 import copy
 
 from tests.test_database_dual import db, _make_user
@@ -65,6 +66,7 @@ def test_email_siblings_and_clocks_survive_separate_school_index(db):
     assert db.persist_digest_control_row(uid, 'event', base, 'repeat')['event_id'] == '0'
 
 
+@pytest.mark.sqlite_only("tests the SQLite boot upgrade of the partial index (_initialized_dbs, db_path)")
 def test_sqlite_upgrades_main_partial_index_without_losing_school_rows(temp_db):
     from database import Database, _pending_events_date_sql, _pending_events_title_sql
     uid = _make_user(temp_db)

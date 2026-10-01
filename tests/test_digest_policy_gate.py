@@ -9,6 +9,7 @@ import os
 import sys
 
 import pytest
+from tests.neutral_db import connect as neutral_connect
 
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -586,6 +587,7 @@ def test_swallowed_customer_write_attempt_makes_family_inconclusive():
     assert 'write attempt' in result['error']
 
 
+@pytest.mark.sqlite_only("proves 'nothing was written' by diffing sqlite3's iterdump() of the database file")
 def test_strict_renderer_never_starts_the_nested_digest_editor(
         temp_db, monkeypatch):
     import sqlite3
@@ -602,7 +604,7 @@ def test_strict_renderer_never_starts_the_nested_digest_editor(
         quality_os, 'note_size_emergency',
         lambda *args, **kwargs: calls.append('size telemetry'))
     def snapshot():
-        with sqlite3.connect(str(temp_db.db_path)) as conn:
+        with neutral_connect(temp_db) as conn:
             return '\n'.join(conn.iterdump())
     before = snapshot()
 

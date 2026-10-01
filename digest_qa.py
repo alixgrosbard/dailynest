@@ -593,10 +593,14 @@ def build_repair_queue(db, lookback_days=14):
             'message': r.get('message') or '',
             'severity': r.get('severity'),
             'nights': set(),
-            'first_seen': str(r.get('created_at') or ''),
-            'last_seen': str(r.get('created_at') or ''),
+            'first_seen': str(r.get('created_at') or '')[:19],
+            'last_seen': str(r.get('created_at') or '')[:19],
         })
-        ts = str(r.get('created_at') or '')
+        # Second precision on both engines: SQLite stores 'YYYY-MM-DD HH:MM:SS'
+        # text, Postgres returns a datetime whose text carries microseconds,
+        # and the repair stamp it is compared with below has none (a repair
+        # logged inside the same second must still close the finding).
+        ts = str(r.get('created_at') or '')[:19]
         if ts and ts < g['first_seen']:
             g['first_seen'] = ts
         if ts and ts > g['last_seen']:

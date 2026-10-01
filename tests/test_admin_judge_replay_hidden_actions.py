@@ -39,6 +39,7 @@ import json
 import os
 import re
 import sqlite3
+from tests.neutral_db import connect_path as neutral_connect_path
 import sys
 import tempfile
 import time
@@ -204,7 +205,7 @@ def fake_judge(monkeypatch, db_path):
         if 'BOOM' in title:
             raise RuntimeError('simulated API failure')
         if 'MIDDISMISS' in title and os.environ.get('TEST_MID_DISMISS') == '1':
-            conn = sqlite3.connect(os.environ['DATABASE_PATH'])
+            conn = neutral_connect_path(os.environ['DATABASE_PATH'])
             conn.execute(
                 "UPDATE action_items SET dismissed_at='2026-08-03 00:00:00' "
                 "WHERE item_id='mid'")

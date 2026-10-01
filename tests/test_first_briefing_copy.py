@@ -29,6 +29,7 @@ import html as _html
 import re
 
 import pytest
+from tests.neutral_db import reopen as neutral_reopen
 import pytz
 
 import email_service
@@ -393,7 +394,7 @@ class TestQuietStartSubstitution:
         assert QUIET_SUBJECT not in mail.subjects
         assert mail.sent, 'the empty digest should go out as it did before'
         # and the claim is unburned, so flipping back on still works
-        assert Database(db_path=db.db_path).claim_quiet_start_email(uid) is True
+        assert neutral_reopen(db).claim_quiet_start_email(uid) is True
 
     def test_an_admin_test_send_elsewhere_is_never_hijacked(self, db, mail):
         uid = _user(db)

@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sqlite3
+from tests.neutral_db import connect as neutral_connect
 import time
 from unittest.mock import MagicMock
 
@@ -130,7 +131,7 @@ def test_restart_after_source_commit_skips_completed_provider_call_and_keeps_ord
     with pytest.raises(RuntimeError, match="attachment interrupted"):
         fetch(first, ctx)
     assert set(first.detail_calls) == {"new", "old", "oldest"}
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         statuses = {
             row[0].removeprefix("gmail-source-status:"): json.loads(row[1])["status"]
             for row in conn.execute(
@@ -147,7 +148,7 @@ def test_restart_after_source_commit_skips_completed_provider_call_and_keeps_ord
     assert second.list_calls == []
     assert second.detail_calls == ["old"]
     assert [item["gmail_id"] for item in result] == ["new", "old", "oldest"]
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         failed_status = json.loads(conn.execute(
             "SELECT payload FROM briefing_checkpoints "
             "WHERE stage_key = 'gmail-source-status:old'").fetchone()[0])
@@ -469,7 +470,7 @@ def test_source_cache_hit_repairs_missing_complete_status(tmp_path):
         {None: {"messages": [{"id": "source", "version": "1"}]}},
         {"source": details("source")})
     fetch(gmail, ctx)
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         conn.execute(
             "DELETE FROM briefing_checkpoints WHERE stage_key = ?",
             ("gmail-source-status:source",))
@@ -478,7 +479,7 @@ def test_source_cache_hit_repairs_missing_complete_status(tmp_path):
     fetch(restarted, reopen(ctx))
 
     assert restarted.detail_calls == []
-    with sqlite3.connect(ctx.store.db_path) as conn:
+    with neutral_connect(ctx.store) as conn:
         payload = json.loads(conn.execute(
             "SELECT payload FROM briefing_checkpoints WHERE stage_key = ?",
             ("gmail-source-status:source",)).fetchone()[0])

@@ -7,6 +7,7 @@ blank-school + sentinel variants, no em-dashes), and the admin endpoint
 (key-gated, dry-run mutates nothing, execute advances, send_email gating).
 """
 import os
+from tests.neutral_db import table_columns as neutral_table_columns
 import sys
 from datetime import datetime, timedelta
 
@@ -138,9 +139,7 @@ class TestExecutor:
 
 def test_grade_advanced_at_column_exists(temp_db):
     with temp_db._connection() as conn:
-        cur = conn.cursor()
-        cur.execute("PRAGMA table_info(children)")
-        cols = {r[1] for r in cur.fetchall()}
+        cols = set(neutral_table_columns(conn, 'children'))
     assert 'grade_advanced_at' in cols
 
 
@@ -150,9 +149,7 @@ def test_migration_idempotent(temp_dir):
     Database(db_path=path)
     db2 = Database(db_path=path)  # second init must not raise
     with db2._connection() as conn:
-        cur = conn.cursor()
-        cur.execute("PRAGMA table_info(children)")
-        cols = {r[1] for r in cur.fetchall()}
+        cols = set(neutral_table_columns(conn, 'children'))
     assert 'grade_advanced_at' in cols
 
 
