@@ -38,10 +38,11 @@ DEFAULT_URL = 'postgresql://postgres@localhost:55432/postgres'
 DEFAULT_WORKDIR = '/var/tmp/dn_pg/suite'
 REPORT = os.path.join(ROOT, 'docs', 'postgres', 'PG_SUITE_REPORT.md')
 
-APP, TESTSQL, UNCLASSIFIED, TIMEOUT = 'app', 'test_sqlite', 'unclassified', 'timeout'
+APP, TESTSQL, UNCLASSIFIED, TIMEOUT, FKVIOL = 'app', 'test_sqlite', 'unclassified', 'timeout', 'fk'
 CATEGORY_TITLES = {
     APP: 'App breaks on Postgres',
     TESTSQL: 'Test itself is SQLite-specific',
+    FKVIOL: 'Foreign-key violation (test fixture inserts rows SQLite never checked)',
     TIMEOUT: 'Timeouts / hangs',
     UNCLASSIFIED: 'Assertion or other failure, no Postgres error seen (needs triage)',
 }
@@ -165,6 +166,8 @@ def analyse(case_text, message):
     if swallowed:
         sig += '  [swallowed by app; test failed on the fallout]'
 
+    if 'ForeignKeyViolation' in exc_type:
+        return FKVIOL, sig, origin, first_app
     test_origin = origin is None
     sqlite_words = re.compile(r'sqlite|PRAGMA|db_path|rowid', re.I)
     if test_origin and not swallowed:
@@ -291,7 +294,7 @@ def write_report(totals, rows, sqlite_files, workdir, path):
     w('')
     w('| Category (of %d failing/erroring) | tests |' % failing)
     w('|---|---|')
-    for cat in (APP, TESTSQL, TIMEOUT, UNCLASSIFIED):
+    for cat in (APP, TESTSQL, FKVIOL, TIMEOUT, UNCLASSIFIED):
         w('| %s | %d |' % (CATEGORY_TITLES[cat], by_cat.get(cat, 0)))
     w('')
     w('%d of the failures are in test files that import/open `sqlite3` themselves '
@@ -343,6 +346,17 @@ def write_report(totals, rows, sqlite_files, workdir, path):
     w('|---|---|---|')
     for f, conn in sorted(sqlite_files.items(), key=lambda kv: -per_file.get(kv[0], 0)):
         w('| `%s` | %s | %d |' % (f, 'yes' if conn else 'imports only', per_file.get(f, 0)))
+    w('')
+    w('## Foreign-key violations')
+    w('')
+    fk_items = group(rows, FKVIOL)
+    w('%d signatures across %d tests. SQLite never enforced the foreign keys the Postgres '
+      'schema has, so a test (or a fixture) that writes a child row for a user that does not '
+      'exist, or deletes a parent first, passes on SQLite and fails here. Mostly fixtures; '
+      'check the app-side ones (delete order) before dismissing.'
+      % (len(fk_items), by_cat.get(FKVIOL, 0)))
+    w('')
+    w(md_group(fk_items, 15))
     w('')
     if by_cat.get(TIMEOUT):
         w('## Timeouts / hangs')

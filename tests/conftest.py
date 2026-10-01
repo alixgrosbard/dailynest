@@ -130,7 +130,11 @@ def _pg_suite_build_template(admin_url):
             return
         if exists:
             cur.execute("DROP DATABASE %s WITH (FORCE)" % _PG_TEMPLATE_DB)
-        cur.execute("CREATE DATABASE %s" % _PG_TEMPLATE_DB)
+        # UTF8 explicitly: this cluster's default is SQL_ASCII, which makes
+        # psycopg2 reject every non-ASCII string (curly quotes, middle dots),
+        # an artifact production's UTF8 database does not have.
+        cur.execute("CREATE DATABASE %s ENCODING 'UTF8' LC_COLLATE 'C' "
+                    "LC_CTYPE 'C' TEMPLATE template0" % _PG_TEMPLATE_DB)
     finally:
         admin.close()
     url = _pg_suite_dsn(admin_url, _PG_TEMPLATE_DB)
