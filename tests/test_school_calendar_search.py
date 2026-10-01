@@ -538,7 +538,7 @@ class TestRunNightly:
         built = scs.report_email(summary)
         assert built is not None
         subject, body = built
-        assert 'DRY RUN' in body
+        assert '(practice run)' in subject
         assert 'Search is not working' in body
         assert 'API key is missing' in body
 
@@ -601,12 +601,40 @@ class TestRunNightly:
         summary = scs.run_nightly(
             db, now_utc=datetime(2026, 9, 27), execute=True,
             http_get=_no_ics_anywhere, claude_call=claude_call)
-        assert summary['saved'] == 1
+        # Alix confirms every calendar: the night itself saves nothing.
+        assert summary['saved'] == 0
+        assert summary['to_confirm'] == 1
+        cal = db.get_school_calendar_by_key('riverside')
+        assert cal is None or cal.get('status') != 'active'
+        subject, body = scs.report_email(summary)
+        assert '1 to confirm' in subject
+        assert '1 famil' in body
+        assert 'Calendar: https://riverside.org/calendar' in body
+        assert '/school-calendar/review/' in body
+
+        import school_calendar_review as review
+        [proposal] = review.list_all()
+        assert proposal['kind'] == 'calendar'
+        assert len(proposal['families']) == 1
+        assert proposal['source_url'] == 'https://riverside.org/calendar'
+        assert [d['date'] for d in proposal['days_off']][:2] == [
+            '2026-09-21', '2026-10-12']
+        assert review.verify_token(
+            proposal['id'], review.review_url(proposal['id']).split('t=')[1])
+
+        # Right school saves exactly those dates, no new crawl.
+        monkeypatch.setattr(sc, 'fetch_document_text',
+                            lambda *a, **k: (_ for _ in ()).throw(
+                                AssertionError('no crawl on approve')))
+        ok, msg = review.approve(db, proposal['id'], as_of=date(2026, 9, 27))
+        assert ok, msg
         cal = db.get_school_calendar_by_key('riverside')
         assert cal is not None and cal['status'] == 'active'
-        subject, body = scs.report_email(summary)
-        assert 'Saved' in body
-        assert '1 famil' in body
+        assert review.load(proposal['id'])['status'] == 'approved'
+
+        # Answered: tomorrow night leaves this school alone.
+        assert scs._review_block('riverside', date(2026, 9, 28)) == \
+            'answered_by_alix'
 
     def test_ambiguous_end_to_end_reports_needs_you(self, tmp, monkeypatch):
         db = _db(tmp)
@@ -635,7 +663,39 @@ class TestRunNightly:
                                   execute=False)
         assert summary['ambiguous'] == 1
         subject, body = scs.report_email(summary)
-        assert 'Needs you' in body
+        assert 'Which school is it?' in body
+        assert 'Pick one: ' in body
+        assert '1 to pick' in subject
+
+        import school_calendar_review as review
+        [proposal] = review.list_all()
+        assert proposal['kind'] == 'pick'
+        assert [c['domain'] for c in proposal['choices']] == [
+            'riverside-a.k12.ny.us', 'riverside-b.k12.ny.us']
+        # Waiting on her: the next night does not search it again.
+        assert scs._review_block('riverside', date(2026, 9, 28)) == \
+            'waiting_on_alix'
+
+        ok, _ = review.pick(proposal['id'], 1)
+        assert ok
+        assert scs._review_block('riverside', date(2026, 9, 28)) == ''
+
+        # The next night starts from her pick and never calls the search.
+        calls = []
+        monkeypatch.setattr(scs, 'web_search',
+                            lambda *a, **k: calls.append(1) or (None, [], None))
+        seen = {}
+
+        def _fetch(db_, school, verified, execute, as_of, **k):
+            seen.update(verified)
+            seen['execute'] = execute
+            return {'outcome': 'nothing', 'stored': False}
+        monkeypatch.setattr(scs, 'fetch_and_store', _fetch)
+        scs.run_nightly(db, now_utc=datetime(2026, 9, 28), execute=False)
+        assert calls == []
+        assert seen['domain'] == 'riverside-b.k12.ny.us'
+        assert seen['execute'] is False
+        assert review.load(proposal['id'])['status'] == 'used'
 
     def test_execute_writes_per_school_memory_but_dry_run_does_not(
             self, tmp, monkeypatch):
