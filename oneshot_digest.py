@@ -610,7 +610,41 @@ ONESHOT_TRIAL_MODELS = frozenset({
     'claude-sonnet-5',
     'claude-opus-4-7',
     'claude-opus-4-8',
+    # Writer bake-off (founder 2026-10-02: "try sol and the latest grok
+    # to see if we can make it smarter"). Shadows only; the live writer
+    # is unchanged.
+    'grok-4.6',
+    'grok-4.7',
+    'gpt-5.6-sol',
+    'gpt-6.1-sol',
 })
+
+# Writer bake-off thinking (founder 2026-10-02: "I want Sol and grok4.7 to
+# really use its reasoning to make the best possible digests"). These
+# models are asked for their highest reasoning setting and get a bigger
+# output allowance, because thinking is spent out of the same budget as
+# the letter. Only these names; today's live writer (grok-4.6) is
+# untouched. If a provider refuses the setting, _messages_create strips
+# it and asks again at the provider's default, so a refusal never costs
+# the letter. SUNSET: delete with the bake-off once a writer is picked;
+# keep the winner's entry if it becomes the live writer.
+WRITER_TRIAL_REASONING = {
+    'grok-4.7': 'high',
+    'gpt-6.1-sol': 'high',
+    'gpt-5.6-sol': 'high',
+}
+WRITER_TRIAL_MAX_TOKENS = 40000
+WRITER_TRIAL_TIMEOUT = 1200.0
+
+
+def writer_trial_reasoning(model):
+    return WRITER_TRIAL_REASONING.get((model or '').strip().lower())
+
+
+# The three letters the writer bake-off writes, in this order: today's
+# live writer, the newest Grok, ChatGPT Sol 6.1 (founder 2026-10-02:
+# "Sol6.1 pls").
+WRITER_BAKEOFF_MODELS = ('grok-4.6', 'grok-4.7', 'gpt-6.1-sol')
 _ONESHOT_MODEL_ALIASES = {
     'sonnet-5': 'claude-sonnet-5',
     'sonnet5': 'claude-sonnet-5',
@@ -618,6 +652,15 @@ _ONESHOT_MODEL_ALIASES = {
     'sonnet-4.6': 'claude-sonnet-4-6',
     'opus-4-7': 'claude-opus-4-7',
     'opus-4-8': 'claude-opus-4-8',
+    'sol': 'gpt-6.1-sol',
+    'gpt-sol': 'gpt-6.1-sol',
+    'sol-6.1': 'gpt-6.1-sol',
+    'sol6.1': 'gpt-6.1-sol',
+    'sol-5.6': 'gpt-5.6-sol',
+    'grok': 'grok-4.6',
+    'grok-latest': 'grok-4.7',
+    'grok-4-6': 'grok-4.6',
+    'grok-4-7': 'grok-4.7',
 }
 
 
@@ -643,6 +686,11 @@ def _shadow_model_tag(model):
     return re.sub(r'^claude-', '', name)
 
 
+def llm_client_is_reasoning(name):
+    from llm_client import _is_reasoning_model
+    return _is_reasoning_model(name)
+
+
 def _model_rejects_temperature(model):
     """Sonnet 5 (and newer) reject `temperature`. 4.6 still wants it."""
     name = (model or '').strip().lower()
@@ -651,6 +699,7 @@ def _model_rejects_temperature(model):
         or name.startswith('claude-opus-4-8')
         or 'fable-5' in name
         or name.startswith('grok-')
+        or llm_client_is_reasoning(name)
     )
 
 
@@ -738,6 +787,15 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
         else:
             kw['system'] = [{'type': 'text', 'text': stable,
                              'cache_control': {'type': 'ephemeral'}}]
+    effort = writer_trial_reasoning(model)
+    if effort:
+        from llm_client import is_openai_model
+        if is_openai_model(model):
+            kw['reasoning_effort'] = effort
+        else:
+            kw['extra_body'] = {'reasoning_effort': effort}
+        kw['max_tokens'] = max(int(max_tokens or 0), WRITER_TRIAL_MAX_TOKENS)
+        return kw
     if not _model_rejects_temperature(model):
         kw['temperature'] = 0
     elif max_tokens == MAX_OUTPUT_TOKENS:
@@ -812,8 +870,21 @@ def _messages_create(client, **kw):
     def _create_once(kwargs):
         try:
             return client.messages.create(**kwargs)
-        except TypeError as e:
-            if 'temperature' in str(e) and 'temperature' in kwargs:
+        except Exception as e:
+            # A bake-off model that refuses the thinking setting writes
+            # at its own default instead of failing the letter.
+            has_effort = ('reasoning_effort' in kwargs or 'reasoning_effort'
+                          in (kwargs.get('extra_body') or {}))
+            if has_effort and 'reasoning' in str(e).lower():
+                kwargs = dict(kwargs)
+                kwargs.pop('reasoning_effort', None)
+                kwargs.pop('extra_body', None)
+                print(f'[oneshot] provider refused the thinking setting for '
+                      f'{kwargs.get("model")}; writing at its default: '
+                      f'{str(e)[:160]}')
+                return client.messages.create(**kwargs)
+            if (isinstance(e, TypeError) and 'temperature' in str(e)
+                    and 'temperature' in kwargs):
                 kwargs = dict(kwargs)
                 kwargs.pop('temperature', None)
                 print('[oneshot] SDK rejected temperature; retrying without it')
@@ -3939,7 +4010,10 @@ def _config_model():
 
 def _oneshot_model(model=None):
     """Config model, remapped to Grok only when ONESHOT_XAI_ENABLED is on."""
-    from llm_client import resolve_model
+    from llm_client import is_openai_model, resolve_model
+    if model and is_openai_model(model):
+        # A bake-off trial id. resolve_model would remap it to Grok.
+        return model
     return resolve_model(model or _config_model())
 
 
@@ -3958,7 +4032,14 @@ def _oneshot_client(model):
     and re-spawned into a duplicate send (Lauren F got two identical
     letters that way this morning).
     """
-    from llm_client import make_client
+    from llm_client import is_openai_model, make_client
+    if is_openai_model(model):
+        from llm_client import make_openai_writer_client
+        return make_openai_writer_client(
+            model, timeout=(WRITER_TRIAL_TIMEOUT
+                            if writer_trial_reasoning(model) else 600.0))
+    if writer_trial_reasoning(model):
+        return make_client(timeout=WRITER_TRIAL_TIMEOUT, max_retries=0)
     if _model_rejects_temperature(model):
         return make_client(timeout=600.0, max_retries=0)
     return make_client(timeout=180.0)
@@ -14843,7 +14924,8 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
 
 
 def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
-                       days=2, base_url='https://dailynest.io', model=None):
+                       days=2, base_url='https://dailynest.io', model=None,
+                       send=True):
     """Generate a 2.0 briefing of `user_email` and send it ONLY to the
     founder. Persists nothing to the source account. Never raises.
     `model` is a trial override (admin shadows); None uses config.yaml."""
@@ -14883,6 +14965,11 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
                 user_email, shadow_subject, html)
         except Exception as e:
             print(f'[oneshot-shadow] disk save skipped: {e}')
+        parsed['_shadow_html'] = html
+        parsed['_shadow_subject'] = shadow_subject
+        if not send:
+            # Writer bake-off: saved and scored, never mailed to anyone.
+            return parsed
         to = shadow_recipient()
         from email_service import send_email
         send_email(to, shadow_subject, html, text_body=text or None)
@@ -14917,6 +15004,184 @@ def spawn_shadow(user_id, user_email, model=None):
                          daemon=True)
     t.start()
     print(f'[oneshot-shadow] spawned for {user_email} model={model or "config"}')
+    return t
+
+
+def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
+                       base_url='https://dailynest.io', emails=None):
+    """One family, one inbox read, one letter per writer model.
+
+    Founder 2026-10-02: try Sol and the newest Grok against today's
+    writer. Every letter goes ONLY to the founder (send_shadow_digest,
+    persist=False), so no family sees it and nothing in the store moves.
+    The inbox is read once and handed to every model, so the only thing
+    that differs between the letters is who wrote them. Models run one
+    after another, never side by side, so the one web worker is never
+    holding three giant model calls at once. Never raises."""
+    models = [m for m in (models or WRITER_BAKEOFF_MODELS) if m]
+    results = []
+    if emails is None:
+        try:
+            emails = _fetch_window_emails(
+                user_id, days,
+                exclude_email=lambda email: _is_roundup_email(
+                    email, user_email))
+            children = [c for c in (db.get_user_children(user_id) or [])
+                        if c.get('name')]
+            emails = _augment_gathered_emails(
+                emails, children=children, one_brain=True)
+        except Exception as e:
+            print(f'[writer-bakeoff] inbox read failed for {user_email}: '
+                  f'{type(e).__name__}: {e}')
+            return [{'model': m, 'error': f'inbox read failed: {e}'}
+                    for m in models]
+    print(f'[writer-bakeoff] start {user_email} models={models} '
+          f'emails={len(emails or [])}')
+    try:
+        children = [c for c in (db.get_user_children(user_id) or [])
+                    if c.get('name')]
+    except Exception:
+        children = []
+    # Founder 2026-10-02: "You should look at the unsent letters for the
+    # other families. Just don't send them to me or them." Every family's
+    # row titles go in the log for Claude to read; nothing is mailed.
+    show_titles = True
+    delivered = []
+    try:
+        history = db.get_user_digest_history(user_id, limit=1) or []
+        if history:
+            delivered = bakeoff_rows(history[0].get('digest_content') or '')
+    except Exception as e:
+        print(f'[writer-bakeoff] delivered letter unreadable: {e}')
+    if delivered:
+        print('[writer-bakeoff] ' + json.dumps(bakeoff_letter_report(
+            user_email, 'delivered', delivered, [], children,
+            show_titles=show_titles), separators=(',', ':')))
+    for model in models:
+        started = time.time()
+        parsed = send_shadow_digest(
+            db, user_id, user_email, emails=list(emails or []), days=days,
+            base_url=base_url, model=model, send=False)
+        rows = bakeoff_rows(parsed.get('_shadow_html') or '')
+        report = bakeoff_letter_report(
+            user_email, model, rows, delivered, children,
+            show_titles=show_titles)
+        report['seconds'] = round(time.time() - started, 1)
+        report['error'] = (str(parsed.get('error'))[:300]
+                           if parsed.get('error') else None)
+        report['emails_read'] = parsed.get('_email_count')
+        print('[writer-bakeoff] ' + json.dumps(report, separators=(',', ':')))
+        results.append(report)
+    return results
+
+
+def bakeoff_rows(html):
+    """The rows a reader would see in a rendered letter, with the day
+    label each one printed under (so two letters can be compared)."""
+    try:
+        from digest_qa_checks import _qa_row_kind, parse_rendered_rows
+        rows = parse_rendered_rows(html or '')
+    except Exception:
+        return []
+    out = []
+    for r in rows:
+        out.append({'title': r.get('title') or '', 'child': r.get('child') or '',
+                    'time': r.get('time') or '', 'kind': _qa_row_kind(r),
+                    'dated': bool(r.get('date')), '_raw': r})
+    return out
+
+
+def _bakeoff_words(title):
+    stop = {'the', 'a', 'an', 'and', 'or', 'for', 'to', 'of', 'at', 'on',
+            'in', 'by', 'with', 'is', 'day', 'your'}
+    return {w for w in re.findall(r'[a-z0-9]+', (title or '').lower())
+            if w not in stop and len(w) > 1}
+
+
+def _bakeoff_same(a, b):
+    wa, wb = _bakeoff_words(a), _bakeoff_words(b)
+    if not wa or not wb:
+        return False
+    return len(wa & wb) / min(len(wa), len(wb)) >= 0.6
+
+
+def bakeoff_letter_report(user_email, writer, rows, delivered, children,
+                          show_titles=False):
+    """Numbers (and, for the founder's own letter, titles) Claude reads
+    back out of the logs to compare writers. Never mailed."""
+    repeats = 0
+    try:
+        # Same comparator the nightly repeat check uses, same-kind only.
+        import row_hygiene as _rh
+        from digest_qa_checks import _qa_roster
+        kids, orgs = _qa_roster(children)
+        for i, a in enumerate(rows):
+            for b in rows[i + 1:]:
+                if a['kind'] != b['kind'] or b['_raw'].get('_parent') == i:
+                    continue
+                try:
+                    if _rh.are_duplicates(a['_raw'], b['_raw'], 'event',
+                                          kids, orgs):
+                        repeats += 1
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    only_here = [r for r in rows
+                 if not any(_bakeoff_same(r['title'], d['title'])
+                            for d in delivered)] if delivered else []
+    missing = [d for d in delivered
+               if not any(_bakeoff_same(d['title'], r['title'])
+                          for r in rows)] if delivered else []
+    report = {
+        'user': (user_email or '').split('@')[0],
+        'writer': writer,
+        'rows': len(rows),
+        'events': sum(1 for r in rows if r['kind'] == 'event'),
+        'todos': sum(1 for r in rows if r['kind'] == 'action'),
+        'dated': sum(1 for r in rows if r['dated']),
+        'with_kid': sum(1 for r in rows if r['child']),
+        'with_time': sum(1 for r in rows if r['time']),
+        'repeats': repeats,
+        'not_in_delivered': len(only_here),
+        'delivered_missing_here': len(missing),
+    }
+    if show_titles:
+        def _t(r):
+            bits = [r['title']]
+            if r['child']:
+                bits.append('[' + r['child'] + ']')
+            if r['time']:
+                bits.append(r['time'])
+            return ' '.join(bits)[:120]
+        report['titles'] = [_t(r) for r in rows]
+        report['not_in_delivered_titles'] = [_t(r) for r in only_here]
+        report['delivered_missing_titles'] = [_t(r) for r in missing]
+    return report
+
+
+def spawn_writer_bakeoff(user_id, user_email, models=None, days=2,
+                         families=None):
+    """Background thread for run_writer_bakeoff (an admin click must not
+    hold the web worker for three letters). `families` is a list of
+    (user_id, email) run ONE AFTER ANOTHER in the same thread, never side
+    by side, so the one web worker never holds several families' mail."""
+    import threading
+    todo = list(families or [(user_id, user_email)])
+
+    def _run():
+        from database import Database
+        for uid, email in todo:
+            try:
+                run_writer_bakeoff(Database(), uid, email,
+                                   models=models, days=days)
+            except Exception as e:
+                print(f'[writer-bakeoff] family failed {email}: {e}')
+        print(f'[writer-bakeoff] done families={len(todo)}')
+
+    t = threading.Thread(target=_run, name='writer-bakeoff',
+                         daemon=True)
+    t.start()
     return t
 
 
