@@ -414,10 +414,9 @@ class TestTheLetterPrintsTheBreakOnceUnderToday:
                                  location='First Baptist Cumming Weekday Preschool')],
                   'action_items': []}
         out = _sections(parsed, kids, datetime(2026, 9, 30, 7, 0))
-        # Once, never under Earlier. A day off leads the letter
-        # (schedule_change_lead, Alix 2026-10-02), so its heading is the
-        # schedule-change section rather than Today.
-        assert out == [('Schedule change', 'Fall Break - no school')]
+        # Once, never under Earlier. A break already under way stays under
+        # Today; it led the letter on its first day (schedule_change_lead).
+        assert out == [('Today', 'Fall Break - no school')]
 
 
 class TestADayThatSaysMoreThanTheBreakStays:

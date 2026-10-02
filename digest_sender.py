@@ -6439,6 +6439,13 @@ class DigestSender:
 
     def _generate_subject_impl(self, parsed_data: Dict) -> str:
         if (parsed_data or {}).get('_one_brain_two_layer'):
+            try:
+                import schedule_change_lead as _change_lead_past
+                _past_breaks = _change_lead_past.past_break_topics(
+                    (parsed_data or {}).get('events') or [],
+                    self._v2_now_local().date())
+            except Exception:
+                _past_breaks = set()
             parsed_data = self._one_brain_render_projection(parsed_data)
             if self._one_brain_sunday_planning_active():
                 _first = self._v2_first_name() or 'there'
@@ -6455,7 +6462,8 @@ class DigestSender:
                 _change = _change_lead.subject_lead(
                     [item for item in (parsed_data.get('events') or [])
                      if self._one_brain_row_is_visible(item)],
-                    self._v2_now_local().date(), skip_today=_evening)
+                    self._v2_now_local().date(), skip_today=_evening,
+                    past_topics=_past_breaks)
                 if _change:
                     return 'DailyNest: ' + _change[:90]
             except Exception as _change_error:
@@ -7224,8 +7232,16 @@ class DigestSender:
 
     def _one_brain_chronological_sections(self, parsed_data: Dict):
         """Group every horizon-eligible writer row by time."""
-        parsed_data = self._one_brain_render_projection(parsed_data)
         today = self._v2_now_local().date()
+        # A break already under way (yesterday's day-off row, before render
+        # drops past days) must not lead the letter again today.
+        try:
+            import schedule_change_lead as _change_lead_past
+            _past_breaks = _change_lead_past.past_break_topics(
+                (parsed_data or {}).get('events') or [], today)
+        except Exception:
+            _past_breaks = set()
+        parsed_data = self._one_brain_render_projection(parsed_data)
         tomorrow = today + timedelta(days=1)
         grouped = {
             'Earlier': [], 'Today': [], 'Tomorrow': [], 'Later': [],
@@ -7459,7 +7475,8 @@ class DigestSender:
         # thing in the letter (Jen Himmel 2026-10-01: Ari's canceled
         # after-school sat second under Today). Same rows, printed once.
         import schedule_change_lead as _change_lead
-        return _change_lead.pull_to_top(ordered, today, _clock_rank)
+        return _change_lead.pull_to_top(ordered, today, _clock_rank,
+                                        past_topics=_past_breaks)
 
     # ---- SUNDAY WEEK VIEW (2026-09-06) ---------------------------------
     # Founder, reviewing Astra's plan: "I like the Sunday week view - let's
