@@ -45638,7 +45638,8 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
-    #   CARRY_FORWARD_ENABLED (2026-09-29, default OFF, founder-only,
+    #   CARRY_FORWARD_ENABLED (2026-09-29; unset = ON for the founder only
+    #     since 2026-10-02, 0 = off; founder-only,
     #     carry_forward.enabled_for) — every row in the family's last
     #     delivered letter comes back in the next one, word for word,
     #     unless done, hidden or past; the writer no longer has to retype
@@ -45646,7 +45647,7 @@ _KNOWN_FLAGS = (
     #     /admin/carry-forward/replay?key=...&user=EMAIL[&days=7].
     #     OFF = byte-identical. SUNSET: widen after two clean founder
     #     weeks; delete when it is the only way a letter carries yesterday.
-    ('CARRY_FORWARD_ENABLED', 'bool', None),
+    ('CARRY_FORWARD_ENABLED', 'killsw', None),
     #   CARRY_FORWARD_FLEET (2026-10-01, default OFF) — with
     #     CARRY_FORWARD_ENABLED on, every family, not just the founder.
     #     Only dated events carry. SUNSET: delete with the founder list
