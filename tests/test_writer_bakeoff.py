@@ -94,7 +94,7 @@ def test_bakeoff_reads_the_inbox_once_and_writes_one_letter_per_model(
     # Founder 2026-10-02: nothing from the bake-off is ever mailed.
     assert all(send is False for _, _, send in seen)
     assert [r['error'] for r in rows] == [None, None, None]
-    assert all('titles' not in r for r in rows)  # not the founder
+    assert all('titles' in r for r in rows)
 
 
 def test_report_compares_against_what_she_actually_got():
@@ -192,3 +192,25 @@ def test_other_errors_are_not_swallowed():
         assert '500' in str(e)
     else:
         raise AssertionError('should have raised')
+
+
+def test_route_all_runs_every_test_family_one_after_another(client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    import web_server
+
+    class _DB:
+        def get_user_by_email(self, addr):
+            return {'id': 'id-' + addr}
+
+    monkeypatch.setattr(web_server, 'Database', lambda: _DB())
+    with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
+        r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
+                       '&user=all&execute=1')
+    d = r.get_json()
+    assert d['emailed'] is False
+    assert 'alixgrosbard@gmail.com' in d['families']
+    assert len(d['families']) > 1
+    spawn.assert_called_once()
+    assert len(spawn.call_args.kwargs['families']) == len(d['families'])

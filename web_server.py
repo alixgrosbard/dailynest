@@ -24693,12 +24693,13 @@ def admin_writer_bakeoff():
       /admin/writer-bakeoff?key=...&user=EMAIL&execute=1
       &models=grok-4.6,grok-4.7,sol  (default: today's Grok, newest
       Grok, ChatGPT Sol)
+      user=all runs every shadow-allowlist family, one after another.
 
     persist=False. Nothing is saved to the family and nothing is mailed to
     anyone (founder 2026-10-02: "I dont want customers digests sent to
     me"). Each letter is saved under /admin/oneshot-shadows and scored in
-    one `[writer-bakeoff]` log line per writer (counts for every family;
-    row titles only for the founder's own letter) for Claude to read."""
+    one `[writer-bakeoff]` log line per writer, row titles included, for
+    Claude to read."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
@@ -24708,9 +24709,14 @@ def admin_writer_bakeoff():
     from llm_client import is_grok_model, is_openai_model, oneshot_xai_enabled
     em = (request.args.get('user') or '').strip().lower()
     if not em:
-        return {'error': "missing 'user' (email)"}, 400
-    if not oneshot_digest.in_shadow_allowlist(em):
+        return {'error': "missing 'user' (email or all)"}, 400
+    if em == 'all':
+        wanted = sorted(e for e in oneshot_digest.SHADOW_ALLOWLIST
+                        if oneshot_digest.in_shadow_allowlist(e))
+    elif not oneshot_digest.in_shadow_allowlist(em):
         return {'error': 'not on the shadow allowlist', 'user': em}, 400
+    else:
+        wanted = [em]
     raw_models = (request.args.get('models') or '').strip()
     models = []
     try:
@@ -24730,21 +24736,29 @@ def admin_writer_bakeoff():
                 os.environ.get('OPENAI_API_KEY') or '').strip():
             problems.append(f'{m} needs the ChatGPT key')
     db = Database()
-    user = db.get_user_by_email(em)
+    families = []
+    missing = []
+    for addr in wanted:
+        user = db.get_user_by_email(addr)
+        if user:
+            families.append((user['id'], addr))
+        else:
+            missing.append(addr)
     payload = {
         'execute': request.args.get('execute', '') == '1',
-        'user': em,
-        'user_found': bool(user),
+        'families': [addr for _, addr in families],
+        'not_found': missing,
         'models': models,
         'emailed': False,
         'persist': False,
         'problems': problems,
     }
-    if not user or problems or not payload['execute']:
+    if not families or problems or not payload['execute']:
         payload['note'] = ('dry run, add &execute=1 to write the letters'
-                           if user and not problems else 'cannot run')
+                           if families and not problems else 'cannot run')
         return jsonify(payload)
-    oneshot_digest.spawn_writer_bakeoff(user['id'], em, models=models)
+    oneshot_digest.spawn_writer_bakeoff(
+        None, None, models=models, families=families)
     payload['note'] = ('started; nothing is emailed. Each letter is saved '
                        'and scored in the logs as it finishes, one after '
                        'another')

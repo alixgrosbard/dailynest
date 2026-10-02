@@ -15042,7 +15042,10 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
                     if c.get('name')]
     except Exception:
         children = []
-    show_titles = _norm_email(user_email) == FOUNDER_SHADOW_TO
+    # Founder 2026-10-02: "You should look at the unsent letters for the
+    # other families. Just don't send them to me or them." Every family's
+    # row titles go in the log for Claude to read; nothing is mailed.
+    show_titles = True
     delivered = []
     try:
         history = db.get_user_digest_history(user_id, limit=1) or []
@@ -15157,20 +15160,26 @@ def bakeoff_letter_report(user_email, writer, rows, delivered, children,
     return report
 
 
-def spawn_writer_bakeoff(user_id, user_email, models=None, days=2):
+def spawn_writer_bakeoff(user_id, user_email, models=None, days=2,
+                         families=None):
     """Background thread for run_writer_bakeoff (an admin click must not
-    hold the web worker for three letters)."""
+    hold the web worker for three letters). `families` is a list of
+    (user_id, email) run ONE AFTER ANOTHER in the same thread, never side
+    by side, so the one web worker never holds several families' mail."""
     import threading
+    todo = list(families or [(user_id, user_email)])
 
     def _run():
-        try:
-            from database import Database
-            run_writer_bakeoff(Database(), user_id, user_email,
-                               models=models, days=days)
-        except Exception as e:
-            print(f'[writer-bakeoff] thread failed for {user_email}: {e}')
+        from database import Database
+        for uid, email in todo:
+            try:
+                run_writer_bakeoff(Database(), uid, email,
+                                   models=models, days=days)
+            except Exception as e:
+                print(f'[writer-bakeoff] family failed {email}: {e}')
+        print(f'[writer-bakeoff] done families={len(todo)}')
 
-    t = threading.Thread(target=_run, name=f'writer-bakeoff-{user_email}',
+    t = threading.Thread(target=_run, name='writer-bakeoff',
                          daemon=True)
     t.start()
     return t
