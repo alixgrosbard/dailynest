@@ -124,3 +124,23 @@ def test_a_bad_zip_keeps_the_old_one(account):
         done = c.post(f'/weather/zip/{uid}', data={'t': token, 'zip_code': 'abc'})
     assert b'Nothing changed' in done.data
     assert db.get_user(uid)['zip_code'] == '75033'
+
+
+# ---- her account first ---------------------------------------------------
+
+def test_accounts_list_narrows_to_named_families(monkeypatch):
+    monkeypatch.setenv(wloc.FLAG, '1')
+    monkeypatch.setenv(wloc.ACCOUNTS_ENV, 'Alixgrosbard@gmail.com')
+    assert wloc.enabled_for('alixgrosbard@gmail.com')
+    assert not wloc.enabled_for('someone@example.com')
+    monkeypatch.delenv(wloc.ACCOUNTS_ENV)
+    assert wloc.enabled_for('someone@example.com')
+    monkeypatch.delenv(wloc.FLAG)
+    assert not wloc.enabled_for('alixgrosbard@gmail.com')
+
+
+def test_letter_for_a_family_off_the_list_has_no_town_line(tmp_path, monkeypatch, forecast):
+    monkeypatch.setenv(wloc.FLAG, '1')
+    monkeypatch.setenv(wloc.ACCOUNTS_ENV, 'nobody-else@example.com')
+    sender, parsed = _letter(tmp_path)
+    assert 'Weather for' not in sender._generate_html_v2_one_brain(dict(parsed), 1)

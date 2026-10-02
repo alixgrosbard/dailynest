@@ -7746,7 +7746,7 @@ class DigestSender:
                     # disagree. Off = nothing stored, byte-identical letter.
                     if sentence and zip_code and self.user_id:
                         import weather_location
-                        if weather_location.enabled():
+                        if weather_location.enabled_for(email):
                             self._one_brain_weather_place = (
                                 weather_location._place_string(zip_code, True),
                                 weather_location.change_url(
