@@ -1524,3 +1524,34 @@ def fold_same_fact(rows, kind, kid_names=(), org_names=()):
             pairs.append((gone, keep))
     kept = [r for r in (rows or []) if id(r) not in dropped_ids]
     return kept, pairs
+
+
+def one_fact_one_row(events, actions, kid_names=(), org_names=()):
+    """Every render-time "say it once" pass, in the order the one-brain
+    renderer runs them, on exactly the rows about to print. Returns
+    ``(events, actions, dropped_pairs)``, each pair ``(gone, kept)``.
+
+    ONE place, used by the renderer and by the answer key
+    (tests/test_letter_answer_key.py), so the key always tests what parents
+    get: a new pass added here is checked against every saved letter the
+    next time anyone changes the code."""
+    import row_hygiene as rh
+    events = list(events or [])
+    actions = list(actions or [])
+    events, canceled = rh.drop_canceled_originals(events, kid_names, org_names)
+    events, copies = rh.drop_calendar_copies(events, kid_names)
+    events, span_days = rh.drop_days_inside_published_span(
+        events, kid_names, org_names)
+    events, stale_times = rh.drop_superseded_times(events, kid_names, org_names)
+    dropped = list(canceled) + list(copies) + list(span_days) + list(stale_times)
+    try:
+        if enforce_enabled():
+            folded_events, ev_twins = fold_same_fact(
+                events, 'event', kid_names, org_names)
+            folded_actions, ac_twins = fold_same_fact(
+                actions, 'action', kid_names, org_names)
+            events, actions = folded_events, folded_actions
+            dropped += list(ev_twins) + list(ac_twins)
+    except Exception as e:  # noqa: BLE001  the earlier passes still stand
+        print(f'[one-brain] standard fold skipped (non-fatal): {e}')
+    return events, actions, dropped
