@@ -25,7 +25,7 @@ Nothing here calls a model, reads Gmail or writes a row. Carried rows
 still pass every floor and fold in `finalize_one_brain_letter`, so a
 writer paraphrase folds into one row and a parent-life row still hides.
 
-Switch: CARRY_FORWARD_ENABLED (default OFF), founder-only allowlist;
+Switch: CARRY_FORWARD_ENABLED (unset = ON for the founder only, 0 = off), founder-only allowlist;
 CARRY_FORWARD_ACCOUNTS may only narrow. OFF = byte-identical.
 SUNSET: widen after two clean founder weeks graded off delivered Resend
 HTML with no row wrongly kept; delete the flag once it is the only way
@@ -74,11 +74,21 @@ def _truthy(value):
 
 def enabled_for(email):
     """Flag on AND on the founder list (or every family once
-    CARRY_FORWARD_FLEET is on); the env list can only narrow."""
-    if not _truthy(os.environ.get('CARRY_FORWARD_ENABLED')):
-        return False
+    CARRY_FORWARD_FLEET is on); the env list can only narrow.
+
+    Unset means ON for the founder list only (2026-10-02: Alix approved
+    it for her account, and Render's web service is at its 300-variable
+    cap, so the switch could not be added). Set it to 0 to turn it off.
+    Every other family still needs CARRY_FORWARD_ENABLED=1 plus
+    CARRY_FORWARD_FLEET."""
     addr = (email or '').strip().lower()
     if not addr:
+        return False
+    switch = os.environ.get('CARRY_FORWARD_ENABLED')
+    if switch is None or not str(switch).strip():
+        if addr not in CARRY_FORWARD_ALLOWLIST:
+            return False
+    elif not _truthy(switch):
         return False
     if (addr not in CARRY_FORWARD_ALLOWLIST
             and not _truthy(os.environ.get('CARRY_FORWARD_FLEET'))):

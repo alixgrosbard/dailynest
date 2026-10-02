@@ -73,9 +73,17 @@ def _letter_html(event_ids=(), action_ids=()):
 
 # ---- switch -------------------------------------------------------------
 
-def test_off_by_default(monkeypatch):
+def test_unset_is_on_for_the_founder_only(monkeypatch):
+    # 2026-10-02: Render is at its 300-variable cap, so unset means ON
+    # for the founder list and nobody else; 0 turns it off.
     monkeypatch.delenv('CARRY_FORWARD_ENABLED', raising=False)
     monkeypatch.delenv('CARRY_FORWARD_ACCOUNTS', raising=False)
+    monkeypatch.delenv('CARRY_FORWARD_FLEET', raising=False)
+    assert cf.enabled_for(FOUNDER)
+    assert not cf.enabled_for('parent@example.com')
+    monkeypatch.setenv('CARRY_FORWARD_FLEET', '1')
+    assert not cf.enabled_for('parent@example.com')
+    monkeypatch.setenv('CARRY_FORWARD_ENABLED', '0')
     assert not cf.enabled_for(FOUNDER)
 
 
@@ -379,6 +387,7 @@ def test_carried_rows_survive_the_finalizer_and_fold_with_a_reworded_twin():
 def test_admin_replay_route_is_keyed_and_read_only(monkeypatch):
     import web_server
     monkeypatch.setenv('ADMIN_KEY', 'k')
+    monkeypatch.setenv('CARRY_FORWARD_ENABLED', '0')
     db = FakeDb([_ev('ev-1', 'Kept', '2099-01-01')], [], history=[
         {'sent_at': '2099-01-01 11:00:00', 'digest_content': _letter_html(['ev-1'])},
     ])
