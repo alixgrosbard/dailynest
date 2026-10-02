@@ -6247,7 +6247,7 @@ def dashboard():
     try:
         import weather_location as _weather_location
         import weather_line as _weather_line_for_dashboard
-        if (_weather_location.enabled()
+        if (_weather_location.enabled_for(user.get('email'))
                 and _weather_line_for_dashboard.enabled_for(user.get('email'))):
             weather_location_ctx = _weather_location.weather_location_label(
                 user, children, allow_network=False)
@@ -7586,7 +7586,7 @@ def settings_schedule():
         import weather_location as _weather_location
         import weather_line as _weather_line_for_settings
         weather_city_display_on = (
-            _weather_location.enabled()
+            _weather_location.enabled_for(user.get('email'))
             and _weather_line_for_settings.enabled_for(user.get('email')))
         if weather_city_display_on:
             children = db.get_user_children(user['id']) or []

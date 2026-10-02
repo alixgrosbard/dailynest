@@ -47,6 +47,23 @@ def enabled():
     return _truthy(os.environ.get(FLAG))
 
 
+ACCOUNTS_ENV = 'WEATHER_CITY_DISPLAY_ACCOUNTS'
+
+
+def enabled_for(email):
+    """The switch, narrowed to named accounts when the list is set.
+    Alix 2026-10-01: "I want to see it on my account before going live",
+    so the first flip is the switch plus her address alone. An empty list
+    means every family. The list can only narrow, never widen."""
+    if not enabled():
+        return False
+    raw = os.environ.get(ACCOUNTS_ENV) or ''
+    allowed = {a.strip().lower() for a in raw.split(',') if a.strip()}
+    if not allowed:
+        return True
+    return (email or '').strip().lower() in allowed
+
+
 # One template per source. `{place}` is always filled; `{school}` only
 # matters for the 'school' template.
 _SENTENCES = {
