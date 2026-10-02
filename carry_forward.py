@@ -21,9 +21,18 @@ The ids are read back out of the letter we actually delivered
 (`digest_history`), so a row counts only if it really shipped. Store
 junk the writer never showed stays out.
 
-Nothing here calls a model, reads Gmail or writes a row. Carried rows
-still pass every floor and fold in `finalize_one_brain_letter`, so a
-writer paraphrase folds into one row and a parent-life row still hides.
+Nothing here reads Gmail or writes a row. Carried rows still pass
+every floor and fold in `finalize_one_brain_letter`, so a writer
+paraphrase folds into one row and a parent-life row still hides.
+
+One model call, only when something would come back (`ai_filter`,
+founder 2026-10-02 after the friends' replay: Rachel's open school night
+came back, and so did a shop closing, a studio phone notice and the same
+school night under a class code). The careful second reader (the letter
+checker's house, `deep_review_model`) sees just the rows memory wants to
+add plus the lines the letter already has, and drops business notices,
+non-kid rows and repeats. It only ever removes a carried row; a failed
+call keeps them all. Mornings with nothing to carry make no call.
 
 Switch: CARRY_FORWARD_ENABLED (unset = ON for the founder only, 0 = off), founder-only allowlist;
 CARRY_FORWARD_ACCOUNTS may only narrow. OFF = byte-identical.
@@ -288,6 +297,139 @@ def topic_covered(title, child, existing, children=None, kind=None):
     return False
 
 
+# The second reader drops a carried row only when it says so by index;
+# anything it leaves unnamed comes back. More than this many candidates
+# in one morning is a store problem, not a letter, so the extra rows are
+# judged in order and the rest kept.
+AI_FILTER_MAX_ROWS = 25
+
+_AI_FILTER_PROMPT = """You check a family's daily kid briefing before it is sent.
+
+Yesterday's briefing showed the CANDIDATE events below. Today's draft left
+them out, but they are still open and dated today or later, so the app
+wants to put them back. Decide, for each one, whether it belongs back in
+a briefing whose job is to help a parent take care of these kids.
+
+KEEP a candidate when it is something this family's kids or their parent
+need to be at or plan around: a school day, class, school night or
+parent meeting, a closure or early dismissal, a field trip, a game,
+practice, lesson or performance, a camp day, a doctor or dentist
+appointment, a birthday party or playdate, a deadline tied to an event.
+
+DROP a candidate when it is:
+- business news: a shop, studio or venue's hours, closing for a day,
+  an app, phone, portal or feature change, a sale or promotion;
+- adult-only life with no kid in it;
+- a repeat of a line the letter ALREADY HAS, or of another candidate,
+  in any wording (a class code, a school abbreviation, a reworded title
+  on the same day is the same event).
+
+When you are unsure whether a real-looking kid event belongs, KEEP it.
+Missing a real school night is far worse than one extra line.
+
+Kids: {kids}
+Today: {today}
+
+ALREADY IN THE LETTER:
+{letter}
+
+CANDIDATES:
+{candidates}
+
+Return STRICT JSON, nothing else:
+{{"drop": [{{"idx": <candidate number>, "why": "<a few words>"}}]}}
+An empty drop list means every candidate comes back."""
+
+
+def _candidate_line(idx, row):
+    parts = [f'#{idx}', str(row.get('title') or row.get('task') or '')[:140]]
+    when = ' '.join(x for x in (row.get('date') or row.get('deadline') or '',
+                                row.get('time') or '') if x)
+    if when:
+        parts.append(f'when: {when}')
+    if row.get('child'):
+        parts.append(f'kid: {row.get("child")}')
+    if row.get('location'):
+        parts.append(f'where: {str(row.get("location"))[:80]}')
+    if row.get('description'):
+        parts.append(f'detail: {str(row.get("description"))[:200]}')
+    if row.get('source_subject'):
+        parts.append(f'email subject: {str(row.get("source_subject"))[:140]}')
+    if row.get('source_sender'):
+        parts.append(f'from: {str(row.get("source_sender"))[:80]}')
+    return ' | '.join(parts)
+
+
+def ai_filter(candidates, letter_rows, children=None, today_iso='',
+              user_id=None, client=None, model=None):
+    """Ask the careful second reader which carried rows are noise.
+
+    `candidates` is a list of letter-shaped rows memory wants to put
+    back; `letter_rows` is what the letter already shows, as (title,
+    child[, kind]). Returns (kept, dropped) where dropped is a list of
+    {'title', 'why'}. Fail-open: no client, a failed call or an
+    unreadable answer keeps every candidate, which is exactly what
+    carry-forward did before this reader existed."""
+    candidates = list(candidates or [])
+    if not candidates:
+        return candidates, []
+    judged = candidates[:AI_FILTER_MAX_ROWS]
+    try:
+        import json as _json
+        from oneshot_digest import (_extract_json, _log_oneshot_call,
+                                    _messages_create, _oneshot_create_kwargs,
+                                    _response_text, deep_review_model)
+        if client is None:
+            from llm_client import make_check_client
+            client = make_check_client(timeout=90.0)
+        model = model or deep_review_model()
+        kids = ', '.join(
+            str((c or {}).get('name') or '').strip()
+            for c in (children or []) if isinstance(c, dict)
+            and str((c or {}).get('name') or '').strip()) or '(none on file)'
+        letter = '\n'.join(
+            f'- {str(r[0])[:120]}' + (f' ({r[1]})' if len(r) > 1 and r[1]
+                                      else '')
+            for r in list(letter_rows or [])[:80] if r and r[0]) or '(empty)'
+        lines = '\n'.join(_candidate_line(i, row)
+                           for i, row in enumerate(judged))
+        prompt = _AI_FILTER_PROMPT.format(
+            kids=kids, today=today_iso or '(unknown)', letter=letter,
+            candidates=lines)
+        resp = _messages_create(
+            client, **_oneshot_create_kwargs(model, prompt, max_tokens=2048))
+        _log_oneshot_call(resp, 'carry_forward.ai_filter', model, user_id)
+        data = _extract_json(_response_text(resp))
+        if not isinstance(data, dict) or not isinstance(
+                data.get('drop'), list):
+            print('[carry-forward] ai filter: unreadable answer, '
+                  'keeping every row (fail-open)')
+            return candidates, []
+    except Exception as exc:
+        print(f'[carry-forward] ai filter skipped (fail-open): {exc}')
+        return candidates, []
+    why_by_idx = {}
+    for item in data.get('drop') or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            idx = int(item.get('idx'))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= idx < len(judged):
+            why_by_idx[idx] = str(item.get('why') or '').strip()[:120]
+    kept, dropped = [], []
+    for idx, row in enumerate(candidates):
+        if idx in why_by_idx:
+            title = str(row.get('title') or row.get('task') or '')
+            dropped.append({'title': title, 'why': why_by_idx[idx]})
+            print(f'[carry-forward] ai filter dropped {title[:80]!r}: '
+                  f'{why_by_idx[idx]}')
+        else:
+            kept.append(row)
+    return kept, dropped
+
+
 def _letter_row(row, kind):
     """The stored row in the writer's shape, its own words and source."""
     source = {
@@ -355,7 +497,8 @@ def _load(db, kind, item_id):
 
 
 def carry_forward(db, user_id, parsed, today_iso, children=None,
-                  household_id=None, letter_html=None):
+                  household_id=None, letter_html=None, client=None,
+                  model=None):
     """Put back every row from the last letter that is still open and
     that the writer did not already write today. Fail-open: any error
     returns the letter unchanged."""
@@ -372,6 +515,7 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
         actions = list(parsed.get('action_items') or [])
         counts = {'shipped': len(event_ids) + len(action_ids), 'carried': 0,
                   'already_written': 0}
+        candidates = []
         existing = (
             [(t, c, 'event') for t, c in zip(
                 _visible_titles(events, 'event'),
@@ -402,8 +546,21 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
                                  children=children, kind=kind):
                     counts['already_written'] += 1
                     continue
-                rows.append(row)
+                candidates.append((kind, rows, key, row))
                 existing.append((row[key], row.get('child'), kind))
+        if candidates:
+            letter_now = existing[:len(existing) - len(candidates)]
+            kept, dropped = ai_filter(
+                [row for _, _, _, row in candidates], letter_now,
+                children=children, today_iso=today_iso, user_id=user_id,
+                client=client, model=model)
+            kept_ids = {id(row) for row in kept}
+            if dropped:
+                counts['ai_dropped'] = len(dropped)
+            for kind, rows, key, row in candidates:
+                if id(row) not in kept_ids:
+                    continue
+                rows.append(row)
                 counts['carried'] += 1
                 print(f'[carry-forward] kept {kind} {row[key][:80]!r}')
         parsed['events'] = events
@@ -416,7 +573,8 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
     return parsed
 
 
-def replay_report(db, user_id, days=7, household_id=None):
+def replay_report(db, user_id, days=7, household_id=None, ai=False,
+                  children=None, client=None, model=None):
     """Free check over the family's real delivered letters: of the rows
     each letter showed, which were gone from the next letter, and why.
 
@@ -425,7 +583,11 @@ def replay_report(db, user_id, days=7, household_id=None):
     show under any wording; carry-forward would bring each one back.
     `left_out` names every dropped row carry-forward would also leave
     out, with the reason (its day passed, an everyday rule), so a grader can check both lists against the letter.
-    No model call, no Gmail read, no write."""
+    `ai=True` also runs each night's would-come-back rows past the same
+    second reader the live letter uses (`ai_filter`), marking each one
+    `ai: keep` or `ai: drop` with its reason: one model call per night
+    that has anything to bring back, nothing else. No Gmail read, no
+    write."""
     try:
         history = db.get_user_digest_history(user_id, limit=max(2, days * 3))
     except Exception as exc:
@@ -441,6 +603,8 @@ def replay_report(db, user_id, days=7, household_id=None):
     nights = []
     totals = {'shown': 0, 'still_shown': 0, 'reworded': 0,
               'closed': 0, 'left_out': 0, 'vanished_open': 0}
+    if ai:
+        totals.update({'ai_kept': 0, 'ai_dropped': 0})
     for (sent_a, html_a), (sent_b, html_b) in zip(letters, letters[1:]):
         day_b = sent_b[:10]
         ev_a, ac_a = shipped_ids(html_a)
@@ -504,6 +668,29 @@ def replay_report(db, user_id, days=7, household_id=None):
                     'date': _day(row.get('start_time') if kind == 'event'
                                  else row.get('deadline')),
                     'kid': row.get('child_name') or ''})
+                # The live letter checks each row it brings back against
+                # the ones it already brought back; so does the replay.
+                next_rows.append((title, row.get('child_name') or '', kind))
+                if ai:
+                    night.setdefault('_rows', []).append(
+                        _letter_row(row, kind))
+        if ai and night.get('_rows'):
+            letter_rows = next_rows[:len(next_rows)
+                                    - len(night['vanished_open'])]
+            kept, dropped = ai_filter(
+                night['_rows'], letter_rows, children=children,
+                today_iso=day_b, user_id=user_id, client=client, model=model)
+            kept_ids = {id(r) for r in kept}
+            why = {d['title']: d['why'] for d in dropped}
+            for entry, row in zip(night['vanished_open'], night['_rows']):
+                if id(row) in kept_ids:
+                    entry['ai'] = 'keep'
+                    totals['ai_kept'] += 1
+                else:
+                    entry['ai'] = 'drop'
+                    entry['ai_why'] = why.get(entry['title'], '')
+                    totals['ai_dropped'] += 1
+        night.pop('_rows', None)
         totals['shown'] += night['shown']
         totals['still_shown'] += night['still_shown']
         totals['reworded'] += night['reworded']
@@ -525,5 +712,6 @@ def replay_report(db, user_id, days=7, household_id=None):
                  '(open, not done, not hidden, not past, not an everyday '
                  'rule), how many the next '
                  'letter really showed. Carry-forward brings back every '
-                 'vanished_open row and none of the left_out rows.'),
+                 'vanished_open row the second reader keeps (ai: keep '
+                 'when run with ai=1) and none of the left_out rows.'),
     }

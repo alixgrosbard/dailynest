@@ -23787,7 +23787,10 @@ def admin_carry_forward_replay():
     read, no model call, no write, no send.
 
     Usage: /admin/carry-forward/replay?key=$ADMIN_KEY&user=EMAIL[&days=7]
-    Does not check the flag: it measures the letters that already shipped.
+    [&ai=1]. Does not check the flag: it measures the letters that already
+    shipped. `ai=1` also asks the second reader about each row that would
+    come back (one model call per night with anything to bring back) and
+    marks it keep or drop, the same filter the live letter runs.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -23805,8 +23808,18 @@ def admin_carry_forward_replay():
     if not user:
         return {'error': f'no user found for {target_email}'}, 404
     from carry_forward import enabled_for, replay_report
+    use_ai = str(request.args.get('ai') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    children = []
+    if use_ai:
+        try:
+            children = db.get_user_children(user['id']) or []
+        except Exception:
+            children = []
     report = replay_report(db, user['id'], days=days,
-                           household_id=user.get('household_id'))
+                           household_id=user.get('household_id'),
+                           ai=use_ai, children=children)
+    report['ai'] = use_ai
     report['user'] = target_email
     report['days'] = days
     report['carry_forward_on_for_user'] = enabled_for(target_email)
@@ -23840,7 +23853,7 @@ def admin_reminder_memory_replay():
     if not user:
         return {'error': f'no user found for {target_email}'}, 404
     try:
-        children = db.get_user_children(user["id"]) or []
+        children = db.get_user_children(user['id']) or []
     except Exception:
         children = []
     import reminder_memory as _reminder_memory
