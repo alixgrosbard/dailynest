@@ -86,7 +86,12 @@ def test_her_changes_are_changes(item):
     'Hoops 101: practice canceled', 'Game postponed',
     'Swim moved to 5pm', 'Early dismissal', 'School closed for snow',
     'Soccer: new location', 'Picture day rescheduled',
-    'No Hebrew school this week'])
+    'No Hebrew school this week',
+    # Planned days off count too (Alix 2026-10-02).
+    'Fall Break (no school)', 'Edgemont Elementary: Fall Break',
+    "Ethical Culture Fieldston School: Indigenous Peoples' Day "
+    '— school closed', 'Professional development - no classes',
+    'Columbus Day (No School)'])
 def test_change_words(title):
     assert scl.is_schedule_change({'title': title, 'date': '2026-10-01'})
 
@@ -96,11 +101,10 @@ def test_change_words(title):
     {'title': 'Soccer: practice', 'description':
      'Cancellation policy: 24 hours notice.'},
     {'title': 'Ari: new classroom tour'},
-    {'title': 'Fall Break (no school)'},
-    {'title': "Ethical Culture Fieldston School: Indigenous Peoples' Day "
-              '— school closed'},
-    {'title': 'FBCWP: Fall Break - no school',
-     'description': 'No school through October 2.'},
+    # Something that only happens during a break is not the break.
+    {'title': 'Winter Break Camp'}, {'title': 'Holiday party'},
+    {'title': 'Holiday concert'}, {'title': 'Break the fast'},
+    {'title': 'Closed-toe shoes required'},
 ])
 def test_ordinary_rows_are_not_changes(item):
     assert not scl.is_schedule_change(item)
@@ -109,6 +113,24 @@ def test_ordinary_rows_are_not_changes(item):
 def test_a_todo_is_never_the_change():
     assert not scl.is_schedule_change(
         {'task': 'Reply about the canceled game'}, 'action')
+
+
+def test_published_calendar_day_off_counts():
+    assert scl.is_schedule_change(
+        {'title': 'Rosh Hashanah', '_school_calendar_kind': 'no_school'})
+    assert not scl.is_schedule_change(
+        {'title': 'First day', '_school_calendar_kind': 'first_last_day'})
+
+
+def test_a_break_running_through_today_leads():
+    data = _letter()
+    data['events'] = [dict(MULTI_SPORT), {
+        'title': 'FBCWP: Fall Break - no school', 'date': '2026-09-28',
+        'end_date': '2026-10-02',
+        'description': 'No school through October 2.'}]
+    sections = _sender()._one_brain_chronological_sections(data)
+    assert sections[0][0] == 'Schedule change'
+    assert _titles(sections[0][1]) == ['FBCWP: Fall Break - no school']
 
 
 def test_writer_status_counts():

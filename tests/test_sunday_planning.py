@@ -198,6 +198,9 @@ def test_validator_uses_subject_proof_not_a_chunk_local_index():
 
 
 def test_active_sunday_adds_only_top_section_and_preserves_regular_rows(monkeypatch):
+    # Pins the planning panel alone. A schedule change prints above the
+    # panel (tests/test_schedule_change_lead.py), so it is switched off here.
+    monkeypatch.setenv('SCHEDULE_CHANGE_FIRST', '0')
     monkeypatch.setenv('SUNDAY_PLANNING', '0')
     parsed, emails = _letter()
     sp.validate_parsed_notes(parsed, emails, '2026-09-13')
@@ -879,7 +882,9 @@ def test_active_sunday_renders_already_handled_without_removing_event(monkeypatc
     assert html_lib.unescape(html).count(
         "Alex's Ramapo camp registration") == 1
     assert 'School closed' in html
-    assert html.count('School closed') == 1
+    # Once in the body; the inbox preview may also name it (a closure leads).
+    body = html.split('opacity:0;">', 1)[1].split('</div>', 1)[1]
+    assert body.count('School closed') == 1
     assert parsed['events'][5]['recurrence'] == 'weekly'
 
 

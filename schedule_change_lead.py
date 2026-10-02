@@ -9,9 +9,11 @@ preview led with a class that WAS happening.
 
 Rule: an event in the next week whose own words say it is canceled, moved,
 postponed, not meeting, closed, or at a new time or place is a schedule
-change. Every one of those rows moves into a "Schedule change" section at
-the very top of the letter (soonest first; each row still shows its own
-day), and the soonest one is the subject. Nothing is hidden, added or
+change, and so is a school day off: a closure, a break, a half day or an
+early dismissal, planned or not (Alix 2026-10-02). Every one of those rows
+moves into a "Schedule change" section at the very top of the letter
+(soonest first; each row still shows its own day), and the soonest one is
+the subject. Nothing is hidden, added or
 reworded: the same row prints once, just first.
 
 Kill switch ``SCHEDULE_CHANGE_FIRST`` (unset = ON, ``0`` = the old letter).
@@ -51,15 +53,20 @@ _TITLE_RE = re.compile(
     r"rehearsal|aftercare|after-?school|asp|pickup|pick-up|bus)"
     r")\b", re.I)
 
-# A school day off on the published calendar (a break, a holiday, "no
-# school") is the routine, not news: it keeps its own day. It becomes a
-# change only when something unplanned closed it.
+# A school day off is a schedule change too (Alix 2026-10-02: "yes" to
+# planned closures leading the letter, not only surprise ones). A day off,
+# a half day or an early dismissal on the school's published calendar, or a
+# title that says the school is closed or on break. A camp, party or concert
+# that merely happens during a break is not the break.
 _CLOSURE_RE = re.compile(
     r"\b(?:no\s+(?:school|class(?:es)?|camp)|school\s+(?:is\s+)?closed|"
-    r"closed|closure|break|holiday|recess)\b", re.I)
-_UNPLANNED_RE = re.compile(
-    r"\b(?:snow|storm|weather|hurricane|flood(?:ing)?|power\s+outage|"
-    r"no\s+power|heat|water\s+main|emergency|unexpected(?:ly)?)\b", re.I)
+    r"closed(?!-toe)|closure|day\s+off|school\s+holiday|half[\s-]day|"
+    r"(?:fall|winter|spring|mid-?winter|thanksgiving|holiday|february|mea|"
+    r"teacher|presidents'?|summer|october|november|april)\s+"
+    r"(?:break|recess)"
+    r"(?!\s+(?:camp|program|club|clinic|class(?:es)?|party|fair|activit\w*)))"
+    r"\b", re.I)
+_CLOSURE_KINDS = frozenset({'no_school', 'half_day', 'pd_day'})
 
 # A title that, once any "Org:" prefix is set aside, opens with "No ..."
 # ("Horace Mann: no Thursday ASP", "No Hebrew school this week").
@@ -117,8 +124,10 @@ def is_schedule_change(item, kind: str = 'event') -> bool:
         detail = str(item.get('description') or '')
         if _TITLE_RE.search(title):
             return True
+        if str(item.get('_school_calendar_kind') or '') in _CLOSURE_KINDS:
+            return True
         if _CLOSURE_RE.search(title):
-            return bool(_UNPLANNED_RE.search(title + ' ' + detail))
+            return True
         if _LEADING_NO_RE.match(_after_prefix(title)):
             return True
         return bool(_DETAIL_RE.search(detail)) and not _POLICY_RE.search(detail)
