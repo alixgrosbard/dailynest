@@ -14,8 +14,11 @@ import weather_line as wl
 import weather_location as wloc
 from tests.test_weather_line import _real_letter
 
-def _letter(tmp_path):
-    sender, parsed = _real_letter(tmp_path)
+OTHER = 'other-parent@example.com'
+
+
+def _letter(tmp_path, email=OTHER):
+    sender, parsed = _real_letter(tmp_path, email=email)
     sender._oneshot_path = True       # a live 2.0 letter
     return sender, parsed
 
@@ -130,13 +133,20 @@ def test_a_bad_zip_keeps_the_old_one(account):
 
 def test_accounts_list_narrows_to_named_families(monkeypatch):
     monkeypatch.setenv(wloc.FLAG, '1')
-    monkeypatch.setenv(wloc.ACCOUNTS_ENV, 'Alixgrosbard@gmail.com')
-    assert wloc.enabled_for('alixgrosbard@gmail.com')
+    monkeypatch.setenv(wloc.ACCOUNTS_ENV, 'Named@example.com')
+    assert wloc.enabled_for('named@example.com')
     assert not wloc.enabled_for('someone@example.com')
     monkeypatch.delenv(wloc.ACCOUNTS_ENV)
     assert wloc.enabled_for('someone@example.com')
     monkeypatch.delenv(wloc.FLAG)
-    assert not wloc.enabled_for('alixgrosbard@gmail.com')
+    assert not wloc.enabled_for('someone@example.com')
+
+
+def test_pilot_account_sees_it_with_the_switch_off(tmp_path, monkeypatch, forecast):
+    monkeypatch.delenv(wloc.FLAG, raising=False)
+    assert wloc.enabled_for('alixgrosbard@gmail.com')
+    sender, parsed = _letter(tmp_path, email='alixgrosbard@gmail.com')
+    assert 'Weather for Greenwich, CT' in sender._generate_html_v2_one_brain(dict(parsed), 1)
 
 
 def test_letter_for_a_family_off_the_list_has_no_town_line(tmp_path, monkeypatch, forecast):
