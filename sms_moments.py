@@ -185,7 +185,8 @@ def qualify_items(events: list, actions: list,
                     'kid': _sms_kid(a),
                     'key': a.get('item_id') or '',
                     'source': a.get('source_email_id') or '',
-                    'thread': a.get('thread_id') or ''})
+                    'thread': a.get('thread_id') or '',
+                    'sender': a.get('source_sender') or ''})
     for e in events or []:
         if e.get('_briefing_canceled'):
             continue
@@ -197,14 +198,16 @@ def qualify_items(events: list, actions: list,
                         'kid': _sms_kid(e),
                         'key': e.get('event_id') or '',
                         'source': e.get('source_email_id') or '',
-                        'thread': e.get('thread_id') or ''})
+                        'thread': e.get('thread_id') or '',
+                        'sender': e.get('source_sender') or ''})
         elif is_schedule_shift(title):
             out.append({'kind': 'schedule_shift', 'priority': 2,
                         'text': title,
                         'kid': _sms_kid(e),
                         'key': e.get('event_id') or '',
                         'source': e.get('source_email_id') or '',
-                        'thread': e.get('thread_id') or ''})
+                        'thread': e.get('thread_id') or '',
+                        'sender': e.get('source_sender') or ''})
     out.sort(key=lambda i: i['priority'])
     return _consolidate(out)
 
@@ -381,6 +384,151 @@ def _strip_admin_parens(title: str) -> str:
     return _ADMIN_PARENS.sub('', title or '').strip()
 
 
+# ---------------------------------------------------------------------------
+# School / program label (founder 2026-10-02: "Just don't say anything if we
+# don't know the kid. Don't write family. Name the school or program and
+# that will cover the specifics.") Only used on an item that names no kid.
+# Precision over recall: no confident name means no label at all.
+# ---------------------------------------------------------------------------
+
+# Bulk-mail labels stripped from a sender domain before matching
+# (news.ecfs.org reads as ecfs). Same idea as digest_sender's list.
+_DOMAIN_NOISE = frozenset({
+    'mg', 'mail', 'email', 'news', 'newsletter', 'updates', 'marketing',
+    'www', 'em', 'e', 'send', 'smtp', 'list', 'lists', 'reply', 'noreply',
+    'notify', 'notifications', 'bounce', 'mailer', 'campaigns', 't', 'm',
+    'k12', 'org', 'com', 'net', 'edu', 'us', 'ny', 'nyc'})
+
+# Words too generic to prove a program is already named in a title.
+_PROGRAM_GENERIC_WORDS = frozenset({
+    'school', 'schools', 'camp', 'day', 'country', 'academy', 'center',
+    'centre', 'club', 'the', 'and', 'for', 'of', 'at', 'summer', 'program',
+    'elementary', 'middle', 'high', 'lower', 'upper', 'early', 'learning',
+    'public', 'district', 'preschool', 'nursery', 'team', 'league'})
+
+
+def _squash(text: str) -> str:
+    return re.sub(r'[^a-z0-9]', '', (text or '').lower())
+
+
+def _registered_programs(children) -> list:
+    """Schools, camps and programs the family typed, in order."""
+    names, seen = [], set()
+    for c in children or []:
+        if not isinstance(c, dict):
+            continue
+        cands = []
+        for field in ('school', 'camp'):
+            v = c.get(field)
+            if isinstance(v, str):
+                cands.extend(p.strip() for p in v.split(','))
+        for prog in c.get('programs') or []:
+            if isinstance(prog, dict):
+                cands.append((prog.get('name') or '').strip())
+        for nm in cands:
+            if nm and len(_squash(nm)) >= 4 and nm.lower() not in seen:
+                seen.add(nm.lower())
+                names.append(nm)
+    return names
+
+
+def _domain_tokens(sender: str) -> set:
+    m = re.search(r'@([a-z0-9.\-]+)', (sender or '').lower())
+    if not m:
+        return set()
+    labels = [l for l in m.group(1).strip('.').split('.') if l]
+    body = [_squash(l) for l in labels[:-1] if l not in _DOMAIN_NOISE]
+    body = [b for b in body if b]
+    toks = set(body)
+    if body:
+        toks.add(''.join(body))
+    return {t for t in toks if len(t) >= 3}
+
+
+def _program_from_registered(sender: str, registered: list) -> str:
+    """The family's own typed school/camp whose name matches the sender's
+    domain (ecfs.org -> 'Ethical Culture Fieldston School' via ECFS)."""
+    toks = _domain_tokens(sender)
+    if not toks:
+        return ''
+    for name in registered:
+        sq = _squash(name)
+        words = [w for w in re.split(r'[^A-Za-z0-9]+', name) if w]
+        acro = ''.join(w[0] for w in words).lower() if len(words) >= 3 else ''
+        for t in toks:
+            if t == sq or (len(t) >= 5 and (t in sq or sq in t)) \
+                    or (acro and t == acro):
+                return name
+    return ''
+
+
+def _program_from_display_name(sender: str) -> str:
+    """'Riverside School <office@...>' -> 'Riverside School'. Only when the
+    display name carries an org word, so a person's name never prints."""
+    m = re.match(r'^\s*"?([^"<]+?)"?\s*<', sender or '')
+    if not m:
+        return ''
+    name = m.group(1).strip()
+    if not name or '@' in name or len(name) > 40:
+        return ''
+    try:
+        from digest_sender import DigestSender
+        org_words = DigestSender._ORG_NAME_TOKENS
+    except Exception:
+        return ''
+    words = {w for w in re.split(r'[^a-z0-9]+', name.lower()) if w}
+    if not any(w in org_words or w.rstrip('s') in org_words for w in words):
+        return ''
+    try:
+        from camp_detection import display_name_is_person_role
+        if display_name_is_person_role(name):
+            return ''
+    except Exception:
+        pass
+    return name
+
+
+def _text_names_program(program: str, text: str) -> bool:
+    low = ' ' + re.sub(r'[^a-z0-9]+', ' ', (text or '').lower()) + ' '
+    if f" {re.sub(r'[^a-z0-9]+', ' ', program.lower()).strip()} " in low:
+        return True
+    words = [w for w in re.split(r'[^A-Za-z0-9]+', program)
+             if len(w) >= 3 and w.lower() not in _PROGRAM_GENERIC_WORDS]
+    if any(f' {w.lower()} ' in low for w in words):
+        return True
+    words = [w for w in re.split(r'[^A-Za-z0-9]+', program) if w]
+    acro = ''.join(w[0] for w in words).lower() if len(words) >= 3 else ''
+    return bool(acro) and f' {acro} ' in low
+
+
+def program_for(item: dict, registered: list) -> str:
+    """School or program to name on an item with no kid, or ''."""
+    sender = item.get('sender') or ''
+    program = (_program_from_registered(sender, registered)
+               or _program_from_display_name(sender))
+    if not program or _text_names_program(program, item.get('text') or ''):
+        return ''
+    return program
+
+
+def attach_programs(items: list, children) -> list:
+    """Stamp item['program'] on every item that names no kid. Fail-open."""
+    try:
+        registered = _registered_programs(children)
+        for it in items or []:
+            if not _kid_names(it.get('kid')):
+                it['program'] = program_for(it, registered)
+    except Exception as e:                         # noqa: BLE001
+        print(f"[sms-moment] program label skipped (non-fatal): {e}")
+    return items
+
+
+def _label(item: dict) -> str:
+    """Who or what a line is about: the kid's name, else the school or
+    program, else nothing."""
+    return _kid_phrase(item.get('kid')) or (item.get('program') or '').strip()
+
+
 # When the theme itself names the gear, say the gear (PRD 3.2 locked
 # example: "Pack Sam's swimsuit and towel tonight."). First match wins;
 # deterministic, no guessing beyond the theme's own meaning.
@@ -417,7 +565,12 @@ def _single_line(item: dict) -> str:
         # Gear items keep their suggestion ("Pack swimsuits and towels")
         # because those are CONTENT-MATCHED per regex, not generic advice
         # attached to whatever happened to arrive.
+        program = '' if kids else (item.get('program') or '')
+        if program:
+            return f"Due tomorrow, {program}: {text}."
         return f"Due tomorrow: {text}."
+    program = '' if kids else (item.get('program') or '')
+    lead = f"{program}: " if program else ''
     if kind == 'gear':
         # NEWS FIRST (founder 2026-07-28). A lock screen truncates around
         # 100 chars, so the first words must be the thing she needs to
@@ -426,15 +579,15 @@ def _single_line(item: dict) -> str:
         for pattern, suggestion in _GEAR_SUGGESTIONS:
             if pattern.search(title):
                 who = f" for {kids}" if kids else ''
-                return f"{title} tomorrow! {suggestion}{who} tonight."
+                return f"{lead}{title} tomorrow! {suggestion}{who} tonight."
         if kids:
             verb = 'needs' if len(_kid_names(kid)) == 1 else 'need'
             return f"{title} tomorrow! Lay out what {kids} {verb} tonight."
-        return f"{title} tomorrow! Lay out what's needed tonight."
+        return f"{lead}{title} tomorrow! Lay out what's needed tonight."
     # schedule_shift
     if kids:
         return f"{text} tomorrow for {kids}."
-    return f"{text} tomorrow."
+    return f"{lead}{text} tomorrow."
 
 
 def build_moment_text(items: list, first_ever: bool = False) -> str:
@@ -482,19 +635,24 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
             parts.append(_single_line(pending_forms[0]))
             pending_forms.clear()
             return
-        # Group on the PRINTED label, so 'Unknown', 'Family' and blank
-        # are one unlabeled group instead of three.
+        # Group on the PRINTED label (the kid, else the school or program),
+        # so 'Unknown', 'Family' and blank are one unlabeled group.
         groups, by_key = [], {}
         for it in pending_forms:
-            key = _kid_phrase(it.get('kid'))
+            key = _label(it)
             if key not in by_key:
                 by_key[key] = []
                 groups.append(key)
             by_key[key].append(it)
         if len(groups) == 1:
-            # Same kid (or all unlabeled) -- no label adds anything.
+            # Same kid (or all unlabeled) -- no label adds anything. A school
+            # or program still leads, because the tasks rarely say it.
+            label = groups[0]
+            program = label if (label and not _kid_names(
+                pending_forms[0].get('kid'))) else ''
             bodies = '. '.join(_clean(it['text']) for it in pending_forms)
-            parts.append(f"Due tomorrow: {bodies}.")
+            parts.append(f"Due tomorrow, {program}: {bodies}." if program
+                         else f"Due tomorrow: {bodies}.")
         else:
             # Unlabeled items lead, straight after "Due tomorrow:", so a
             # name never seems to own the line that follows it.
@@ -600,6 +758,11 @@ def evaluate_user(db, user: dict, now: datetime = None) -> dict:
         pass
     out['raw_candidates'] = {'events': len(events), 'actions': len(actions)}
     items = qualify_items(events, actions, last_sent)
+    try:
+        children = db.get_user_children(user['id'])
+    except Exception:                              # noqa: BLE001
+        children = []
+    attach_programs(items, children)
     out['items'] = items
     if items:
         first_ever = db.count_sent_sms_moments(user['id']) == 0
@@ -637,6 +800,10 @@ def backtest_user(db, user: dict, days: int = 14) -> dict:
         days = max(1, min(int(days or 14), 30))
     except (TypeError, ValueError):
         days = 14
+    try:
+        children = db.get_user_children(user['id'])
+    except Exception:                              # noqa: BLE001
+        children = []
     evenings = []
     for n in range(days, 0, -1):
         evening = local_now - timedelta(days=n)
@@ -652,7 +819,8 @@ def backtest_user(db, user: dict, days: int = 14) -> dict:
         # Midnight-of-target cutoff stands in for "was in a digest by that
         # evening" (created_at is UTC CURRENT_TIMESTAMP; string compare).
         cutoff = f"{target} 00:00:00"
-        items = qualify_items(events, actions, cutoff)
+        items = attach_programs(qualify_items(events, actions, cutoff),
+                                children)
         evenings.append({
             'evening': evening_str,
             'covers': target,

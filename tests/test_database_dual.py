@@ -4127,6 +4127,29 @@ def test_get_moment_candidate_actions(db):
     assert actions[0]['task'] == "Sign form"
 
 
+def test_get_moment_candidate_actions_carry_the_sender(db):
+    """The 8pm text names the school or program when no kid is known;
+    action_items has no sender column, so it comes from processed_emails."""
+    user_id = _make_user(db)
+    db.mark_email_processed("em-1", "Library week", "Riverside School <office@riverside.org>",
+                            user_id=user_id)
+    _insert_action(db, user_id, task="Return library books", deadline="2026-08-01",
+                   done=0, source_email_id="em-1")
+    _insert_action(db, user_id, task="No source", deadline="2026-08-01", done=0)
+    actions = {a['task']: a for a in db.get_moment_candidate_actions(user_id, "2026-08-01")}
+    assert len(actions) == 2
+    assert actions["Return library books"]['source_sender'] == "Riverside School <office@riverside.org>"
+    assert actions["No source"]['source_sender'] is None
+
+
+def test_get_moment_candidate_events_carry_the_sender(db):
+    user_id = _make_user(db)
+    _insert_event(db, user_id, title="Pajama Day", start_time="2026-08-01 09:00:00",
+                  source_sender="Riverside School <office@riverside.org>")
+    events = db.get_moment_candidate_events(user_id, "2026-08-01")
+    assert events[0]['source_sender'] == "Riverside School <office@riverside.org>"
+
+
 def test_get_moment_candidate_actions_excludes_done(db):
     user_id = _make_user(db)
     _insert_action(db, user_id, task="Done task", deadline="2026-08-01", done=1)
