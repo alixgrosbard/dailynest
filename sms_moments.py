@@ -331,11 +331,26 @@ def _fit(body: str, limit: int) -> str:
     return cut + '...'
 
 
+def _kid_names(kid: str) -> list:
+    """The real child names in a child_name value, in order. Generic
+    labels ('Unknown', 'Family', 'Both', ...) name nobody and are dropped,
+    so they can never print as if they were a child (founder 2026-10-02:
+    the 8pm texts said "Unknown" far too often)."""
+    names = []
+    for n in (kid or '').split(','):
+        n = n.strip()
+        if n and n.lower() not in _GENERIC_KID_LABELS and n not in names:
+            names.append(n)
+    return names
+
+
 def _kid_phrase(kid: str) -> str:
     """child_name can be a raw comma-joined list ("Jack,Lucie") — never
     let that leak into a sentence (pilot night one, 2026-07-14). Two kids
-    read as 'Jack and Lucie'; three or more as 'the kids'."""
-    names = [n.strip() for n in (kid or '').split(',') if n.strip()]
+    read as 'Jack and Lucie'; three or more as 'the kids'. A generic
+    label ('Unknown', 'Family') is no name at all: the sentence simply
+    leaves the kid out."""
+    names = _kid_names(kid)
     if not names:
         return ''
     if len(names) == 1:
@@ -350,6 +365,16 @@ def _kid_phrase(kid: str) -> str:
 _ADMIN_PARENS = re.compile(
     r'\s*\((?:theme day\s*)?(?:week|session|day)\s*\d+[^)]*\)\s*$',
     re.IGNORECASE)
+
+
+def _without_trailing_kid(text: str, label: str) -> str:
+    """Under a 'Luca:' label, a task ending 'for Luca' says the name
+    twice. Drop only that exact trailing phrase."""
+    if not label:
+        return text
+    trimmed = re.sub(r'\s+for\s+' + re.escape(label) + r'\s*$', '', text,
+                     flags=re.IGNORECASE).strip()
+    return trimmed or text
 
 
 def _strip_admin_parens(title: str) -> str:
@@ -403,8 +428,7 @@ def _single_line(item: dict) -> str:
                 who = f" for {kids}" if kids else ''
                 return f"{title} tomorrow! {suggestion}{who} tonight."
         if kids:
-            verb = 'needs' if (',' not in kid and kids != 'the kids') \
-                else 'need'
+            verb = 'needs' if len(_kid_names(kid)) == 1 else 'need'
             return f"{title} tomorrow! Lay out what {kids} {verb} tonight."
         return f"{title} tomorrow! Lay out what's needed tonight."
     # schedule_shift
@@ -458,25 +482,34 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
             parts.append(_single_line(pending_forms[0]))
             pending_forms.clear()
             return
+        # Group on the PRINTED label, so 'Unknown', 'Family' and blank
+        # are one unlabeled group instead of three.
         groups, by_key = [], {}
         for it in pending_forms:
-            key = (it.get('kid') or '').strip()
+            key = _kid_phrase(it.get('kid'))
             if key not in by_key:
                 by_key[key] = []
                 groups.append(key)
             by_key[key].append(it)
         if len(groups) == 1:
-            # Same kid (or all blank) -- no label adds anything.
+            # Same kid (or all unlabeled) -- no label adds anything.
             bodies = '. '.join(_clean(it['text']) for it in pending_forms)
             parts.append(f"Due tomorrow: {bodies}.")
         else:
+            # Unlabeled items lead, straight after "Due tomorrow:", so a
+            # name never seems to own the line that follows it.
+            if '' in by_key:
+                groups.remove('')
+                groups.insert(0, '')
             sections = []
-            for key in groups:
-                bodies = '. '.join(_clean(it['text']) for it in by_key[key])
-                label = _kid_phrase(key)
+            for label in groups:
+                bodies = '. '.join(_without_trailing_kid(_clean(it['text']),
+                                                         label)
+                                   for it in by_key[label])
                 sections.append(f"{label}: {bodies}." if label
                                 else f"{bodies}.")
-            parts.append('Due tomorrow, ' + ' '.join(sections))
+            lead = 'Due tomorrow: ' if groups[0] == '' else 'Due tomorrow, '
+            parts.append(lead + ' '.join(sections))
         pending_forms.clear()
 
     for it in items:

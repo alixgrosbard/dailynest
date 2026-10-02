@@ -404,7 +404,7 @@ def test_copy_consecutive_forms_blank_kid_group_has_no_label():
     body = sms_moments.build_moment_text(items)
     assert 'None:' not in body
     assert ': :' not in body
-    assert body.startswith('Due tomorrow, Renew the parking permit. Jack: '
+    assert body.startswith('Due tomorrow: Renew the parking permit. Jack: '
                            'Sign the field trip form.')
 
 
@@ -1413,3 +1413,64 @@ def test_every_shape_still_fits_one_segment():
         for first in (False, True):
             body = sms_moments.build_moment_text([shape], first_ever=first)
             assert len(body) <= 160, (len(body), body)
+
+
+# ---------------------------------------------------------------------------
+# Founder 2026-10-02: "SMS 8pm texts say 'unknown' too often. It reads
+# clunky." A generic kid label is no name and never prints as one.
+# ---------------------------------------------------------------------------
+
+def test_generic_kid_label_never_prints_in_a_single_text():
+    for label in ('Unknown', 'unknown', 'Family', 'Both', 'Unknown,Family'):
+        gear = sms_moments.build_moment_text(
+            [{'kind': 'gear', 'priority': 1, 'kid': label,
+              'text': 'Pajama Day', 'key': 'e1'}])
+        assert gear == ('Pajama Day tomorrow! Lay out pajamas tonight.'
+                        ' - DailyNest'), label
+        shift = sms_moments.build_moment_text(
+            [{'kind': 'schedule_shift', 'priority': 2, 'kid': label,
+              'text': 'Early dismissal', 'key': 'e2'}])
+        assert shift == 'Early dismissal tomorrow. - DailyNest', label
+        plain = sms_moments.build_moment_text(
+            [{'kind': 'gear', 'priority': 1, 'kid': label,
+              'text': 'Spirit Day', 'key': 'e3'}])
+        assert plain == ("Spirit Day tomorrow! Lay out what's needed "
+                         "tonight. - DailyNest"), label
+
+
+def test_generic_label_mixed_with_a_name_keeps_only_the_name():
+    body = sms_moments.build_moment_text(
+        [{'kind': 'gear', 'priority': 1, 'kid': 'Jack,Unknown',
+          'text': 'Spirit Day', 'key': 'e1'}])
+    assert body == ('Spirit Day tomorrow! Lay out what Jack needs tonight.'
+                    ' - DailyNest')
+
+
+def test_unknown_forms_lead_unlabeled_and_never_say_unknown():
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Jack',
+         'text': 'Sign the field trip form for Jack', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Unknown',
+         'text': 'Pay the lunch balance', 'key': 'a2'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Family',
+         'text': 'RSVP for the class picnic', 'key': 'a3'},
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Lucie',
+         'text': 'Return the library book', 'key': 'a4'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert 'nknown' not in body and 'Family' not in body
+    assert body == ('Due tomorrow: Pay the lunch balance. RSVP for the class '
+                    'picnic. Jack: Sign the field trip form. Lucie: Return '
+                    'the library book. - DailyNest')
+
+
+def test_all_generic_forms_are_one_plain_list():
+    items = [
+        {'kind': 'form_due', 'priority': 0, 'kid': 'Unknown',
+         'text': 'Pay the lunch balance', 'key': 'a1'},
+        {'kind': 'form_due', 'priority': 0, 'kid': '',
+         'text': 'Sign the photo release', 'key': 'a2'},
+    ]
+    body = sms_moments.build_moment_text(items)
+    assert body == ('Due tomorrow: Pay the lunch balance. Sign the photo '
+                    'release. - DailyNest')
