@@ -18,6 +18,18 @@ FOUNDER = 'alixgrosbard@gmail.com'
 TODAY = '2026-10-06'
 
 
+@pytest.fixture(autouse=True)
+def _no_real_second_reader(monkeypatch):
+    """The second reader is a real model call. No test here may reach
+    one: without an injected client it fails open, as it does live."""
+    import llm_client
+
+    def _refuse(*a, **k):
+        raise RuntimeError('no model calls in tests')
+
+    monkeypatch.setattr(llm_client, 'make_check_client', _refuse)
+
+
 class _AnyDb:
     """Renderer stand-in: every lookup answers nothing."""
 
@@ -402,3 +414,163 @@ def test_admin_replay_route_is_keyed_and_read_only(monkeypatch):
     body = resp.get_json()
     assert body['user'] == FOUNDER and body['days'] == 3
     assert body['carry_forward_on_for_user'] is False
+
+
+# ---- the second reader (founder 2026-10-02) ------------------------------
+#
+# The friends' replay: Rachel's kindergarten open school night came back
+# (real), and so did a dance shop closing for the day and a studio phone
+# notice (noise) and the same school night under a class code (repeat).
+# Rows below are invented stand-ins for those shapes.
+
+
+class _Reply:
+    def __init__(self, text):
+        from types import SimpleNamespace
+        self.content = [SimpleNamespace(type='text', text=text)]
+        self.usage = None
+
+
+class FakeReader:
+    def __init__(self, answer):
+        self.answer = answer
+        self.prompts = []
+        self.messages = self
+
+    def create(self, **kwargs):
+        prompt = ''.join(
+            m.get('content') if isinstance(m.get('content'), str)
+            else ''.join(b.get('text', '') for b in m.get('content') or [])
+            for m in kwargs.get('messages') or [])
+        self.prompts.append(str(kwargs.get('system') or '') + prompt)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return _Reply(self.answer)
+
+
+def _friends_db():
+    return _db_with_yesterday([
+        _ev('ev-1', 'Kindergarten Open School Night', '2026-10-06 18:00',
+            child_name='Mila'),
+        _ev('ev-2', 'Dance shop closed for the day', '2026-10-08',
+            child_name='', source_subject='Store hours update'),
+        _ev('ev-3', 'K-104 Open School Night', '2026-10-06 18:00',
+            child_name='Mila'),
+    ], [])
+
+
+def test_second_reader_drops_noise_and_keeps_the_school_night():
+    reader = FakeReader('{"drop": [{"idx": 1, "why": "shop hours"}]}')
+    out = cf.carry_forward(_friends_db(), 'u1',
+                           {'events': [], 'action_items': []}, TODAY,
+                           children=[{'name': 'Mila'}], client=reader,
+                           model='gpt-test')
+    assert [e['title'] for e in out['events']] == [
+        'Kindergarten Open School Night']
+    # The class-code twin never reaches the reader: the second wording of
+    # a row already coming back counts as already written.
+    assert out['_carry_forward']['already_written'] == 1
+    assert out['_carry_forward']['carried'] == 1
+    assert out['_carry_forward']['ai_dropped'] == 1
+    (prompt,) = reader.prompts
+    assert 'K-104' not in prompt.split('CANDIDATES:')[1]
+    assert 'Mila' in prompt and 'Store hours update' in prompt
+    assert '#0 | Kindergarten Open School Night' in prompt
+
+
+@pytest.mark.parametrize('answer', [
+    RuntimeError('vendor down'),
+    'not json at all',
+    '{"keep": [0]}',
+    '{"drop": [{"idx": 7, "why": "out of range"}, {"idx": "x"}, "junk"]}',
+])
+def test_second_reader_failure_or_nonsense_keeps_every_row(answer):
+    out = cf.carry_forward(_friends_db(), 'u1',
+                           {'events': [], 'action_items': []}, TODAY,
+                           client=FakeReader(answer), model='gpt-test')
+    assert out['_carry_forward']['carried'] == 2
+    assert 'ai_dropped' not in out['_carry_forward']
+
+
+def test_no_reader_built_keeps_every_row():
+    out = cf.carry_forward(_friends_db(), 'u1',
+                           {'events': [], 'action_items': []}, TODAY)
+    assert out['_carry_forward']['carried'] == 2
+
+
+def test_nothing_to_bring_back_makes_no_model_call():
+    reader = FakeReader('{"drop": [{"idx": 0, "why": "x"}]}')
+    db = _db_with_yesterday(
+        [_ev('ev-1', 'Rising Ballers: first class', '2026-10-09 16:30')], [])
+    parsed = {'events': [{'title': 'Rising Ballers: first class',
+                          'date': '2026-10-09', 'child': 'Jack'}],
+              'action_items': []}
+    out = cf.carry_forward(db, 'u1', parsed, TODAY, client=reader,
+                           model='gpt-test')
+    assert reader.prompts == []
+    assert out['_carry_forward']['carried'] == 0
+
+
+def test_reader_sees_what_the_letter_already_has():
+    reader = FakeReader('{"drop": []}')
+    parsed = {'events': [{'title': 'Picture retake day', 'date': '2026-10-14',
+                          'child': 'Jack'}], 'action_items': []}
+    cf.carry_forward(_friends_db(), 'u1', parsed, TODAY, client=reader,
+                     model='gpt-test')
+    (prompt,) = reader.prompts
+    letter_part = prompt.split('ALREADY IN THE LETTER:')[1].split(
+        'CANDIDATES:')[0]
+    assert 'Picture retake day' in letter_part
+    assert 'Open School Night' not in letter_part
+
+
+def test_replay_with_ai_marks_keep_and_drop(monkeypatch):
+    db = FakeDb([
+        _ev('ev-1', 'Kindergarten Open School Night', '2026-10-09 18:00'),
+        _ev('ev-2', 'Dance shop closed for the day', '2026-10-09'),
+    ], [], history=[
+        {'sent_at': '2026-10-05 11:00:00',
+         'digest_content': _letter_html(['ev-1', 'ev-2'])},
+        {'sent_at': '2026-10-06 11:00:00', 'digest_content': _letter_html()},
+    ])
+    monkeypatch.setattr(cf, 'datetime', type('D', (), {
+        'utcnow': staticmethod(
+            lambda: __import__('datetime').datetime(2026, 10, 6, 12, 0)),
+        'strptime': staticmethod(__import__('datetime').datetime.strptime)}))
+    reader = FakeReader('{"drop": [{"idx": 1, "why": "shop hours"}]}')
+    report = cf.replay_report(db, 'u1', days=7, ai=True, client=reader,
+                              model='gpt-test')
+    rows = {r['title']: r for r in report['nights'][0]['vanished_open']}
+    assert rows['Kindergarten Open School Night']['ai'] == 'keep'
+    assert rows['Dance shop closed for the day']['ai'] == 'drop'
+    assert rows['Dance shop closed for the day']['ai_why'] == 'shop hours'
+    assert (report['totals']['ai_kept'], report['totals']['ai_dropped']) == (
+        1, 1)
+    assert '_rows' not in report['nights'][0]
+    plain = cf.replay_report(db, 'u1', days=7)
+    assert 'ai_kept' not in plain['totals']
+    assert all('ai' not in r for r in plain['nights'][0]['vanished_open'])
+
+
+def test_admin_replay_route_ai_flag(monkeypatch):
+    import web_server
+    monkeypatch.setenv('ADMIN_KEY', 'k')
+    db = FakeDb([], [], history=[])
+    db.get_user_by_email = lambda email: {'id': 'u1', 'email': email}
+    db.get_user_children = lambda uid: [{'name': 'Jack'}]
+    monkeypatch.setattr(web_server, 'Database', lambda: db)
+    seen = {}
+
+    def _report(db_, uid, **kw):
+        seen.update(kw)
+        return {}
+
+    monkeypatch.setattr(cf, 'replay_report', _report)
+    client = web_server.app.test_client()
+    body = client.get(
+        f'/admin/carry-forward/replay?key=k&user={FOUNDER}&ai=1').get_json()
+    assert body['ai'] is True
+    assert seen['ai'] is True and seen['children'] == [{'name': 'Jack'}]
+    body = client.get(
+        f'/admin/carry-forward/replay?key=k&user={FOUNDER}').get_json()
+    assert body['ai'] is False and seen['children'] == []
