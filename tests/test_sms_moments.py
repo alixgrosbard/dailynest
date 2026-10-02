@@ -1600,3 +1600,22 @@ def test_swim_class_end_to_end_from_the_sender():
     assert sms_moments.build_moment_text([item]) == (
         'Pack swimsuits and towels for Imagine swim class tomorrow.'
         ' - DailyNest')
+
+
+def test_loose_brand_display_names_never_name_a_program():
+    for sender in ('Target Customer Team <hello@target.com>',
+                   'Aetna Health Services <no-reply@aetna.com>',
+                   'Acme Inc <news@acme.com>'):
+        assert _prog({'kind': 'gear', 'kid': '', 'text': 'Water Day',
+                      'sender': sender}) == '', sender
+
+
+def test_morning_preview_email_never_shows_unknown():
+    ev = {'items': [{'kind': 'gear', 'text': 'Water Day', 'kid': 'Unknown'},
+                    {'kind': 'gear', 'text': 'Hat Day', 'kid': 'Jack,Family'}],
+          'body': 'x', 'would_send': True, 'tomorrow': '2026-10-03'}
+    if not sms_moments._report_shows_text(ev):
+        return
+    html = sms_moments._morning_report_html(ev)
+    assert 'Unknown' not in html and 'Family' not in html
+    assert 'Hat Day (Jack)' in html

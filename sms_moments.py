@@ -407,6 +407,12 @@ _PROGRAM_GENERIC_WORDS = frozenset({
     'public', 'district', 'preschool', 'nursery', 'team', 'league'})
 
 
+_LOOSE_ORG_WORDS = frozenset({
+    'team', 'group', 'office', 'services', 'inc', 'llc', 'co', 'corp',
+    'company', 'department', 'summer', 'health', 'medical', 'sunday',
+    'collective', 'cooperative', 'coop', 'society', 'council', 'committee'})
+
+
 def _squash(text: str) -> str:
     return re.sub(r'[^a-z0-9]', '', (text or '').lower())
 
@@ -476,6 +482,9 @@ def _program_from_display_name(sender: str) -> str:
         org_words = DigestSender._ORG_NAME_TOKENS
     except Exception:
         return ''
+    # Words too loose to prove a school or program on their own: a brand's
+    # "Customer Team" or "Health Services" must never name a kid's class.
+    org_words = org_words - _LOOSE_ORG_WORDS
     words = {w for w in re.split(r'[^a-z0-9]+', name.lower()) if w}
     if not any(w in org_words or w.rstrip('s') in org_words for w in words):
         return ''
@@ -937,7 +946,7 @@ def _morning_report_html(ev: dict) -> str:
     if _report_shows_text(ev):
         items_rows = ''.join(
             f"<li>{i['kind'].replace('_', ' ')}: {i['text']}"
-            f"{' (' + i['kid'] + ')' if i['kid'] else ''}</li>"
+            f"{' (' + _kid_phrase(i['kid']) + ')' if _kid_phrase(i['kid']) else ''}</li>"
             for i in ev['items'])
         return (
             f"<p><strong>Tonight's text (around 8pm):</strong></p>"
