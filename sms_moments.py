@@ -494,7 +494,9 @@ def _text_names_program(program: str, text: str) -> bool:
         return True
     words = [w for w in re.split(r'[^A-Za-z0-9]+', program)
              if len(w) >= 3 and w.lower() not in _PROGRAM_GENERIC_WORDS]
-    if any(f' {w.lower()} ' in low for w in words):
+    # Every distinctive word, not any: 'Swim class' does not name
+    # 'Imagine Swim' (founder's own example), 'Camp Ramapo pickup' does.
+    if words and all(f' {w.lower()} ' in low for w in words):
         return True
     words = [w for w in re.split(r'[^A-Za-z0-9]+', program) if w]
     acro = ''.join(w[0] for w in words).lower() if len(words) >= 3 else ''
@@ -523,10 +525,34 @@ def attach_programs(items: list, children) -> list:
     return items
 
 
-def _label(item: dict) -> str:
-    """Who or what a line is about: the kid's name, else the school or
-    program, else nothing."""
-    return _kid_phrase(item.get('kid')) or (item.get('program') or '').strip()
+def _program_phrase(title: str, program: str) -> str:
+    """Fold the school or program into the thing itself, the way a parent
+    says it: 'Imagine Swim' + 'Swim class' -> 'Imagine swim class'
+    (founder 2026-10-02). With no shared words: 'Water Day at Imagine
+    Swim'. No program: the title alone."""
+    title = (title or '').strip()
+    program = (program or '').strip()
+    if not program:
+        return title
+    tw, pw = title.split(), program.split()
+    for k in range(min(len(tw), len(pw)), 0, -1):
+        if [w.lower() for w in pw[-k:]] == [w.lower() for w in tw[:k]]:
+            words = pw[:-k] + [tw[0].lower()] + tw[1:] if k == 1 \
+                else pw[:-k] + tw
+            return ' '.join(words)
+    return f"{title} at {program}"
+
+
+def _with_program(item: dict) -> str:
+    """A to-do's text, with 'for <program>' when no kid is named."""
+    text = _clean(item.get('text'))
+    program = '' if _kid_names(item.get('kid')) else \
+        (item.get('program') or '').strip()
+    return f"{text} for {program}" if program else text
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:] if text else text
 
 
 # When the theme itself names the gear, say the gear (PRD 3.2 locked
@@ -565,29 +591,30 @@ def _single_line(item: dict) -> str:
         # Gear items keep their suggestion ("Pack swimsuits and towels")
         # because those are CONTENT-MATCHED per regex, not generic advice
         # attached to whatever happened to arrive.
-        program = '' if kids else (item.get('program') or '')
-        if program:
-            return f"Due tomorrow, {program}: {text}."
-        return f"Due tomorrow: {text}."
-    program = '' if kids else (item.get('program') or '')
-    lead = f"{program}: " if program else ''
+        return f"Due tomorrow: {_with_program(item)}."
     if kind == 'gear':
         # NEWS FIRST (founder 2026-07-28). A lock screen truncates around
         # 100 chars, so the first words must be the thing she needs to
         # know; the brand moves to a signature (see build_moment_text).
         title = _strip_admin_parens(text)
+        if not kids:
+            # No kid known: say nothing about who, and name the school or
+            # program inside the sentence (founder 2026-10-02: "Pack
+            # swimsuits and towels for Imagine swim class").
+            thing = _program_phrase(title, item.get('program'))
+            for pattern, suggestion in _GEAR_SUGGESTIONS:
+                if pattern.search(title):
+                    return f"{suggestion} for {thing} tomorrow."
+            return f"Lay out what's needed for {thing} tomorrow."
         for pattern, suggestion in _GEAR_SUGGESTIONS:
             if pattern.search(title):
-                who = f" for {kids}" if kids else ''
-                return f"{lead}{title} tomorrow! {suggestion}{who} tonight."
-        if kids:
-            verb = 'needs' if len(_kid_names(kid)) == 1 else 'need'
-            return f"{title} tomorrow! Lay out what {kids} {verb} tonight."
-        return f"{lead}{title} tomorrow! Lay out what's needed tonight."
+                return f"{title} tomorrow! {suggestion} for {kids} tonight."
+        verb = 'needs' if len(_kid_names(kid)) == 1 else 'need'
+        return f"{title} tomorrow! Lay out what {kids} {verb} tonight."
     # schedule_shift
     if kids:
         return f"{text} tomorrow for {kids}."
-    return f"{lead}{text} tomorrow."
+    return f"{_cap(_program_phrase(text, item.get('program')))} tomorrow."
 
 
 def build_moment_text(items: list, first_ever: bool = False) -> str:
@@ -635,24 +662,20 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
             parts.append(_single_line(pending_forms[0]))
             pending_forms.clear()
             return
-        # Group on the PRINTED label (the kid, else the school or program),
-        # so 'Unknown', 'Family' and blank are one unlabeled group.
+        # Group on the PRINTED kid label, so 'Unknown', 'Family' and blank
+        # are one unlabeled group; their school or program rides inside
+        # each line instead ("Pay the lunch balance for Riverside").
         groups, by_key = [], {}
         for it in pending_forms:
-            key = _label(it)
+            key = _kid_phrase(it.get('kid'))
             if key not in by_key:
                 by_key[key] = []
                 groups.append(key)
             by_key[key].append(it)
         if len(groups) == 1:
-            # Same kid (or all unlabeled) -- no label adds anything. A school
-            # or program still leads, because the tasks rarely say it.
-            label = groups[0]
-            program = label if (label and not _kid_names(
-                pending_forms[0].get('kid'))) else ''
-            bodies = '. '.join(_clean(it['text']) for it in pending_forms)
-            parts.append(f"Due tomorrow, {program}: {bodies}." if program
-                         else f"Due tomorrow: {bodies}.")
+            # Same kid (or all unlabeled) -- no label adds anything.
+            bodies = '. '.join(_with_program(it) for it in pending_forms)
+            parts.append(f"Due tomorrow: {bodies}.")
         else:
             # Unlabeled items lead, straight after "Due tomorrow:", so a
             # name never seems to own the line that follows it.
@@ -661,9 +684,9 @@ def build_moment_text(items: list, first_ever: bool = False) -> str:
                 groups.insert(0, '')
             sections = []
             for label in groups:
-                bodies = '. '.join(_without_trailing_kid(_clean(it['text']),
-                                                         label)
-                                   for it in by_key[label])
+                bodies = '. '.join(
+                    _without_trailing_kid(_with_program(it), label)
+                    for it in by_key[label])
                 sections.append(f"{label}: {bodies}." if label
                                 else f"{bodies}.")
             lead = 'Due tomorrow: ' if groups[0] == '' else 'Due tomorrow, '
