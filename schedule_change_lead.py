@@ -144,19 +144,41 @@ def _day(item) -> Optional[date]:
 
 
 def in_window(item, today: date) -> bool:
-    """Today through the next week. A change already past is not news; a
-    break that started earlier and runs through today still is."""
+    """Today through the next week. A change already past is not news, and
+    neither is one already under way: a two-week break leads in the week
+    before it and on its first day, then keeps its own spot (Alix
+    2026-10-02: "everyday for 2 weeks, the digest will have the subject
+    line that there's no school tomorrow")."""
     day = _day(item)
-    if day is None:
+    if day is None or day < today:
         return False
-    if day < today:
-        try:
-            end = datetime.strptime(str(item.get('end_date') or '')[:10],
-                                    '%Y-%m-%d').date()
-        except (TypeError, ValueError):
-            return False
-        return end >= today
     return day <= today + timedelta(days=NEAR_DAYS)
+
+
+def is_closure(item) -> bool:
+    """A school day off: a closure, a break, no school, a half day."""
+    try:
+        if str(item.get('_school_calendar_kind') or '') in _CLOSURE_KINDS:
+            return True
+        return bool(_CLOSURE_RE.search(str(item.get('title') or '')))
+    except Exception:
+        return False
+
+
+_TOPIC_STRIP_RE = re.compile(r"[^a-z ]+")
+_TOPIC_NOISE = frozenset({
+    'day', 'days', 'the', 'of', 'a', 'and', 'for', 'no', 'school', 'closed',
+    'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'sept',
+    'oct', 'nov', 'dec', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun',
+    'through', 'thru', 'to'})
+
+
+def _closure_topic(item) -> str:
+    """The words that name a break, dates and filler set aside, so a
+    break written as one row per day is recognised as the same break."""
+    words = _TOPIC_STRIP_RE.sub(' ', _after_prefix(
+        str(item.get('title') or '')).lower()).split()
+    return ' '.join(w for w in words if w not in _TOPIC_NOISE)
 
 
 def heading_for(n: int) -> str:
@@ -167,8 +189,26 @@ def is_heading(title: str) -> bool:
     return title in (HEADING, HEADING_PLURAL)
 
 
+def past_break_topics(items: Iterable, today: date) -> set:
+    """Breaks already under way: a day-off row dated before today. Read off
+    the writer's rows before render drops past days, so a break written as
+    one row per day still leads only on its first day."""
+    topics = set()
+    try:
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            day = _day(item)
+            if day is not None and day < today and is_closure(item):
+                topics.add(_closure_topic(item))
+    except Exception:
+        pass
+    topics.discard('')
+    return topics
+
+
 def pull_to_top(sections: List[Tuple[str, list]], today: date,
-                clock_rank=None) -> List[Tuple[str, list]]:
+                clock_rank=None, past_topics=None) -> List[Tuple[str, list]]:
     """Move every schedule-change row of the next week out of its day group
     into one section at the top. Same rows, same objects, printed once."""
     if not enabled() or not sections:
@@ -176,13 +216,29 @@ def pull_to_top(sections: List[Tuple[str, list]], today: date,
     try:
         changes = []
         out = []
+        # A break already showing as an earlier day, or written once per
+        # day, leads only on its first day (one row per break, not one a
+        # day for two weeks).
+        seen_breaks = set(past_topics or ()) | {
+            _closure_topic(item)
+            for title, rows in sections if title == 'Earlier'
+            for kind, item in rows
+            if kind == 'event' and is_closure(item)}
+        seen_breaks.discard('')
         for title, rows in sections:
             if title in ('Earlier', 'Date to confirm', 'To do'):
                 out.append((title, rows))
                 continue
             keep = []
             for kind, item in rows:
-                if is_schedule_change(item, kind) and in_window(item, today):
+                lead = is_schedule_change(item, kind) and in_window(item, today)
+                if lead and is_closure(item):
+                    topic = _closure_topic(item)
+                    if topic and topic in seen_breaks:
+                        lead = False
+                    elif topic:
+                        seen_breaks.add(topic)
+                if lead:
                     changes.append((kind, item))
                 else:
                     keep.append((kind, item))
@@ -210,14 +266,19 @@ def pull_to_top(sections: List[Tuple[str, list]], today: date,
 
 
 def subject_lead(items: Iterable, today: date,
-                 skip_today: bool = False) -> str:
+                 skip_today: bool = False, past_topics=None) -> str:
     """The title of the soonest schedule change in the next week, or ''."""
     if not enabled():
         return ''
     try:
         best = None
-        for item in items or []:
+        items = list(items or [])
+        # Same rule as the section: a break already under way never leads.
+        seen_breaks = past_break_topics(items, today) | set(past_topics or ())
+        for item in items:
             if not is_schedule_change(item, 'event') or not in_window(item, today):
+                continue
+            if is_closure(item) and _closure_topic(item) in seen_breaks:
                 continue
             day = max(_day(item) or today, today)
             # An evening letter is about tonight and tomorrow: an all-day

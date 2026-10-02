@@ -122,15 +122,46 @@ def test_published_calendar_day_off_counts():
         {'title': 'First day', '_school_calendar_kind': 'first_last_day'})
 
 
-def test_a_break_running_through_today_leads():
+def test_a_break_already_under_way_does_not_lead():
+    """Alix 2026-10-02: a two-week winter break must not be the subject
+    every day. It leads in the week before it and on its first day."""
     data = _letter()
     data['events'] = [dict(MULTI_SPORT), {
         'title': 'FBCWP: Fall Break - no school', 'date': '2026-09-28',
         'end_date': '2026-10-02',
         'description': 'No school through October 2.'}]
     sections = _sender()._one_brain_chronological_sections(data)
+    assert not scl.is_heading(sections[0][0])
+    assert _sender()._generate_subject_impl(data) != (
+        'DailyNest: FBCWP: Fall Break - no school')
+
+
+@pytest.mark.parametrize('start', ['2026-10-01', '2026-10-05'])
+def test_a_break_leads_on_its_first_day_and_the_week_before(start):
+    data = _letter()
+    data['events'] = [dict(MULTI_SPORT), {
+        'title': 'Winter Break - no school', 'date': start,
+        'end_date': '2026-10-16'}]
+    sections = _sender()._one_brain_chronological_sections(data)
     assert sections[0][0] == 'Schedule change'
-    assert _titles(sections[0][1]) == ['FBCWP: Fall Break - no school']
+    assert _sender()._generate_subject_impl(data) == (
+        'DailyNest: Winter Break - no school')
+
+
+def test_a_break_written_one_row_a_day_leads_once():
+    data = _letter()
+    data['events'] = [dict(MULTI_SPORT)] + [
+        {'title': 'Winter Break (no school)', 'date': d}
+        for d in ('2026-09-30', '2026-10-01', '2026-10-02')]
+    sections = _sender()._one_brain_chronological_sections(data)
+    assert not scl.is_heading(sections[0][0])
+    assert 'Winter Break' not in _sender()._generate_subject_impl(data)
+    data['events'] = [dict(MULTI_SPORT)] + [
+        {'title': 'Winter Break (no school)', 'date': d}
+        for d in ('2026-10-02', '2026-10-05', '2026-10-06')]
+    sections = _sender()._one_brain_chronological_sections(data)
+    assert sections[0][0] == 'Schedule change'
+    assert [i['date'] for _k, i in sections[0][1]] == ['2026-10-02']
 
 
 def test_writer_status_counts():
