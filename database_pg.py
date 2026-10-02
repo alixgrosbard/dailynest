@@ -10188,7 +10188,7 @@ class PostgresDatabase:
                 cursor = self._dict_cursor(conn)
                 cursor.execute(
                     "SELECT event_id, title, child_name, start_time, "
-                    "created_at, source_email_id, thread_id "
+                    "created_at, source_email_id, thread_id, source_sender "
                     "FROM pending_events WHERE user_id = %s "
                     "AND date(start_time) = %s "
                     "AND dismissed_at IS NULL AND hidden_at IS NULL "
@@ -10202,17 +10202,24 @@ class PostgresDatabase:
 
     def get_moment_candidate_actions(self, user_id: str,
                                      date_str: str) -> List[Dict]:
-        """Live (not done/dismissed/hidden) action items due date_str."""
+        """Live (not done/dismissed/hidden) action items due date_str.
+        action_items has no sender column, so the sender (used to name the
+        school or program on a text with no kid) comes from processed_emails."""
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute(
-                    "SELECT item_id, task, child_name, item_type, deadline, "
-                    "created_at, source_email_id, thread_id "
-                    "FROM action_items WHERE user_id = %s "
-                    "AND date(deadline) = %s AND done = 0 "
-                    "AND dismissed_at IS NULL AND hidden_at IS NULL "
-                    "ORDER BY created_at, item_id",
+                    "SELECT a.item_id, a.task, a.child_name, a.item_type, "
+                    "a.deadline, a.created_at, a.source_email_id, "
+                    "a.thread_id, pe.sender AS source_sender "
+                    "FROM action_items a "
+                    "LEFT JOIN processed_emails pe "
+                    "ON pe.email_id = a.source_email_id "
+                    "AND pe.user_id = a.user_id "
+                    "WHERE a.user_id = %s "
+                    "AND date(a.deadline) = %s AND a.done = 0 "
+                    "AND a.dismissed_at IS NULL AND a.hidden_at IS NULL "
+                    "ORDER BY a.created_at, a.item_id",
                     (user_id, date_str))
                 rows = cursor.fetchall()
             return [dict(r) for r in rows]
