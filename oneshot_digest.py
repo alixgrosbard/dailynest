@@ -616,11 +616,13 @@ ONESHOT_TRIAL_MODELS = frozenset({
     'grok-4.6',
     'grok-4.7',
     'gpt-5.6-sol',
+    'gpt-6.1-sol',
 })
 
 # The three letters the writer bake-off writes, in this order: today's
-# live writer, the newest Grok, ChatGPT Sol.
-WRITER_BAKEOFF_MODELS = ('grok-4.6', 'grok-4.7', 'gpt-5.6-sol')
+# live writer, the newest Grok, ChatGPT Sol 6.1 (founder 2026-10-02:
+# "Sol6.1 pls").
+WRITER_BAKEOFF_MODELS = ('grok-4.6', 'grok-4.7', 'gpt-6.1-sol')
 _ONESHOT_MODEL_ALIASES = {
     'sonnet-5': 'claude-sonnet-5',
     'sonnet5': 'claude-sonnet-5',
@@ -628,8 +630,11 @@ _ONESHOT_MODEL_ALIASES = {
     'sonnet-4.6': 'claude-sonnet-4-6',
     'opus-4-7': 'claude-opus-4-7',
     'opus-4-8': 'claude-opus-4-8',
-    'sol': 'gpt-5.6-sol',
-    'gpt-sol': 'gpt-5.6-sol',
+    'sol': 'gpt-6.1-sol',
+    'gpt-sol': 'gpt-6.1-sol',
+    'sol-6.1': 'gpt-6.1-sol',
+    'sol6.1': 'gpt-6.1-sol',
+    'sol-5.6': 'gpt-5.6-sol',
     'grok': 'grok-4.6',
     'grok-latest': 'grok-4.7',
     'grok-4-6': 'grok-4.6',
@@ -659,6 +664,11 @@ def _shadow_model_tag(model):
     return re.sub(r'^claude-', '', name)
 
 
+def llm_client_is_reasoning(name):
+    from llm_client import _is_reasoning_model
+    return _is_reasoning_model(name)
+
+
 def _model_rejects_temperature(model):
     """Sonnet 5 (and newer) reject `temperature`. 4.6 still wants it."""
     name = (model or '').strip().lower()
@@ -667,7 +677,7 @@ def _model_rejects_temperature(model):
         or name.startswith('claude-opus-4-8')
         or 'fable-5' in name
         or name.startswith('grok-')
-        or name.startswith('gpt-5')
+        or llm_client_is_reasoning(name)
     )
 
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 DEFAULT_GROK_MODEL = 'grok-4.6'
 DEFAULT_CHECK_OPENAI_MODEL = 'gpt-5.6-sol'
@@ -480,10 +481,13 @@ def plain_check_error(exc):
 
 
 def _is_reasoning_model(model):
-    """gpt-5 (Sol included) and the o-series think before they answer."""
+    """gpt-5 and later (Sol included) and the o-series think before they answer."""
     name = (model or '').strip().lower()
-    return (name.startswith('gpt-5') or name.startswith('o1')
-            or name.startswith('o3') or name.startswith('o4'))
+    major = re.match(r'gpt-(\d+)', name)
+    if major and int(major.group(1)) >= 5:
+        return True
+    return (name.startswith('o1') or name.startswith('o3')
+            or name.startswith('o4'))
 
 
 def _flatten_content(content):

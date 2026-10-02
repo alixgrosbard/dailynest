@@ -13,16 +13,17 @@ import oneshot_digest
 
 
 def test_trial_names_and_aliases():
-    assert oneshot_digest.resolve_oneshot_model('sol') == 'gpt-5.6-sol'
+    assert oneshot_digest.resolve_oneshot_model('sol') == 'gpt-6.1-sol'
     assert oneshot_digest.resolve_oneshot_model('grok-latest') == 'grok-4.7'
     assert oneshot_digest.resolve_oneshot_model('grok-4.6') == 'grok-4.6'
     assert oneshot_digest.WRITER_BAKEOFF_MODELS == (
-        'grok-4.6', 'grok-4.7', 'gpt-5.6-sol')
+        'grok-4.6', 'grok-4.7', 'gpt-6.1-sol')
 
 
 def test_sol_is_not_remapped_to_grok(monkeypatch):
     monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
     monkeypatch.delenv('ONESHOT_XAI_MODEL', raising=False)
+    assert oneshot_digest._oneshot_model('gpt-6.1-sol') == 'gpt-6.1-sol'
     assert oneshot_digest._oneshot_model('gpt-5.6-sol') == 'gpt-5.6-sol'
     assert oneshot_digest._oneshot_model('grok-4.7') == 'grok-4.7'
     # The live path (no trial id) is untouched.
@@ -40,7 +41,7 @@ def test_sol_writer_client_is_openai_with_room_for_a_whole_letter(
             return SimpleNamespace(
                 choices=[SimpleNamespace(
                     message=SimpleNamespace(content='{"events": []}'))],
-                model='gpt-5.6-sol', usage=None)
+                model='gpt-6.1-sol', usage=None)
 
     class _FakeOpenAI:
         def __init__(self, **kw):
@@ -49,12 +50,12 @@ def test_sol_writer_client_is_openai_with_room_for_a_whole_letter(
 
     monkeypatch.setattr(sys.modules['openai'], 'OpenAI', _FakeOpenAI,
                         raising=False)
-    client = oneshot_digest._oneshot_client('gpt-5.6-sol')
+    client = oneshot_digest._oneshot_client('gpt-6.1-sol')
     assert client._inner.init['max_retries'] == 0
-    kw = oneshot_digest._oneshot_create_kwargs('gpt-5.6-sol', 'hello')
+    kw = oneshot_digest._oneshot_create_kwargs('gpt-6.1-sol', 'hello')
     reply = client.messages.create(**kw)
     sent = calls[0]
-    assert sent['model'] == 'gpt-5.6-sol'
+    assert sent['model'] == 'gpt-6.1-sol'
     assert sent['max_completion_tokens'] >= 32000
     assert 'temperature' not in sent
     assert llm_client.response_text(reply) == '{"events": []}'
@@ -119,3 +120,10 @@ def test_route_says_what_is_missing(client, monkeypatch):
     d = r.get_json()
     assert len(d['problems']) == 3
     spawn.assert_not_called()
+
+
+def test_sol_6_1_counts_as_a_thinking_model():
+    assert llm_client._is_reasoning_model('gpt-6.1-sol')
+    assert llm_client._is_reasoning_model('gpt-5.6-sol')
+    assert not llm_client._is_reasoning_model('gpt-4o')
+    assert oneshot_digest._model_rejects_temperature('gpt-6.1-sol')
