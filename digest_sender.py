@@ -7249,7 +7249,6 @@ class DigestSender:
         # paths than the finalizer's fold sees, so the renderer is the one
         # place every printed row passes. Fail-open.
         try:
-            import row_hygiene as _rh_render
             try:
                 _family = ((self.db.get_user_children(self.user_id) or [])
                            if self.db and self.user_id else [])
@@ -7261,43 +7260,26 @@ class DigestSender:
                                  if str(c.get('school') or '').strip()})
             _events = [item for item in (parsed_data.get('events') or [])
                        if self._one_brain_row_is_visible(item)]
-            _events, _superseded = _rh_render.drop_canceled_originals(
-                _events, _kid_names, _org_names)
-            _events, _copies = _rh_render.drop_calendar_copies(
-                _events, _kid_names)
-            # A day of a published school break that says the same thing
-            # as the break, and a row whose own detail says its time was
-            # changed to the other row's (Sept 30 letters, Resend HTML).
-            _events, _span_days = _rh_render.drop_days_inside_published_span(
-                _events, _kid_names, _org_names)
-            _events, _stale_times = _rh_render.drop_superseded_times(
-                _events, _kid_names, _org_names)
-            _copies = list(_copies) + list(_span_days) + list(_stale_times)
-            # The standard's one_fact_one_row, on the same rows: a published
-            # school day beside the school's own email about it ("Keewaydin:
-            # MEA break - no school" / "MEA break (no school)", Emily
-            # Arsenault, Sept 25-27), two wordings the finalizer never saw
-            # together because one arrived after it.
             _actions = [item for item in (parsed_data.get('action_items') or [])
                         if self._one_brain_row_is_visible(item)]
-            try:
-                import letter_standard as _ls_render
-                if _ls_render.enforce_enabled():
-                    _events, _ev_twins = _ls_render.fold_same_fact(
-                        _events, 'event', _kid_names, _org_names)
-                    _actions, _ac_twins = _ls_render.fold_same_fact(
-                        _actions, 'action', _kid_names, _org_names)
-                    _copies = list(_copies) + list(_ev_twins)
-                    if _ac_twins:
-                        parsed_data = dict(parsed_data, action_items=_actions)
-                        _copies += list(_ac_twins)
-            except Exception as _fold_error:
-                print(f'[one-brain] standard fold skipped (non-fatal): {_fold_error}')
-            if _superseded or _copies:
+            # Every pass lives in one function the answer key also runs
+            # (tests/test_letter_answer_key.py): a canceled event replaces
+            # its original, a bare calendar copy and a day that repeats its
+            # published break leave, a row whose time was replaced leaves,
+            # and the standard's one_fact_one_row folds the rest.
+            import letter_standard as _ls_render
+            _events, _actions, _dropped = _ls_render.one_fact_one_row(
+                _events, _actions, _kid_names, _org_names)
+            _gone_ids = {id(_g) for _g, _k in _dropped}
+            if any(id(_a) in _gone_ids
+                   for _a in (parsed_data.get('action_items') or [])):
+                parsed_data = dict(parsed_data, action_items=_actions)
+            if any(id(_e) in _gone_ids
+                   for _e in (parsed_data.get('events') or [])):
                 # Before the context pass, so a to-do that belonged to the
                 # dropped row still finds the row that replaced it.
                 parsed_data = dict(parsed_data, events=_events)
-            for _gone, _kept in list(_superseded) + list(_copies):
+            for _gone, _kept in _dropped:
                 print(f"[one-brain] render: one fact, one row: dropped "
                       f"{str(_gone.get('title') or '')[:80]!r} beside "
                       f"{str(_kept.get('title') or '')[:80]!r}")
