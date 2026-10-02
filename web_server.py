@@ -24684,6 +24684,70 @@ def admin_oneshot_shadows_run():
     return jsonify(payload)
 
 
+@app.route('/admin/writer-bakeoff')
+def admin_writer_bakeoff():
+    """Same inbox, three writers, three letters to the founder only.
+
+    Usage:
+      /admin/writer-bakeoff?key=...&user=EMAIL            (dry)
+      /admin/writer-bakeoff?key=...&user=EMAIL&execute=1
+      &models=grok-4.6,grok-4.7,sol  (default: today's Grok, newest
+      Grok, ChatGPT Sol)
+
+    persist=False. Nothing is saved to the family and nothing goes to
+    them; each letter lands in the founder's inbox and under
+    /admin/oneshot-shadows with the writer's name in the subject."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import oneshot_digest
+    from llm_client import is_grok_model, is_openai_model, oneshot_xai_enabled
+    em = (request.args.get('user') or '').strip().lower()
+    if not em:
+        return {'error': "missing 'user' (email)"}, 400
+    if not oneshot_digest.in_shadow_allowlist(em):
+        return {'error': 'not on the shadow allowlist', 'user': em}, 400
+    raw_models = (request.args.get('models') or '').strip()
+    models = []
+    try:
+        for raw in (raw_models.split(',') if raw_models
+                    else oneshot_digest.WRITER_BAKEOFF_MODELS):
+            m = oneshot_digest.resolve_oneshot_model(raw)
+            if m and m not in models:
+                models.append(m)
+    except ValueError as e:
+        return {'error': str(e),
+                'allowed': sorted(oneshot_digest.ONESHOT_TRIAL_MODELS)}, 400
+    problems = []
+    for m in models:
+        if is_grok_model(m) and not oneshot_xai_enabled():
+            problems.append(f'{m} needs the Grok switch on')
+        if is_openai_model(m) and not (
+                os.environ.get('OPENAI_API_KEY') or '').strip():
+            problems.append(f'{m} needs the ChatGPT key')
+    db = Database()
+    user = db.get_user_by_email(em)
+    payload = {
+        'execute': request.args.get('execute', '') == '1',
+        'user': em,
+        'user_found': bool(user),
+        'models': models,
+        'to': oneshot_digest.shadow_recipient(),
+        'persist': False,
+        'problems': problems,
+    }
+    if not user or problems or not payload['execute']:
+        payload['note'] = ('dry run, add &execute=1 to write the letters'
+                           if user and not problems else 'cannot run')
+        return jsonify(payload)
+    oneshot_digest.spawn_writer_bakeoff(user['id'], em, models=models)
+    payload['note'] = ('started; each letter emails you when it finishes, '
+                       'one after another (a few minutes each)')
+    return jsonify(payload)
+
+
 @app.route('/admin/oneshot-deep-scan')
 def admin_oneshot_deep_scan():
     """One-time May 1 / 120-day-floor 2.0 sweep. Background. Dry default.

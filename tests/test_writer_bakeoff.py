@@ -1,0 +1,121 @@
+"""Writer bake-off (founder 2026-10-02): same inbox, three writers
+(today's Grok, the newest Grok, ChatGPT Sol), three letters to the
+founder only. Every test is mocked. No real API call, ever."""
+import os
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import llm_client
+import oneshot_digest
+
+
+def test_trial_names_and_aliases():
+    assert oneshot_digest.resolve_oneshot_model('sol') == 'gpt-5.6-sol'
+    assert oneshot_digest.resolve_oneshot_model('grok-latest') == 'grok-4.7'
+    assert oneshot_digest.resolve_oneshot_model('grok-4.6') == 'grok-4.6'
+    assert oneshot_digest.WRITER_BAKEOFF_MODELS == (
+        'grok-4.6', 'grok-4.7', 'gpt-5.6-sol')
+
+
+def test_sol_is_not_remapped_to_grok(monkeypatch):
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.delenv('ONESHOT_XAI_MODEL', raising=False)
+    assert oneshot_digest._oneshot_model('gpt-5.6-sol') == 'gpt-5.6-sol'
+    assert oneshot_digest._oneshot_model('grok-4.7') == 'grok-4.7'
+    # The live path (no trial id) is untouched.
+    assert oneshot_digest._oneshot_model(None) == 'grok-4.6'
+
+
+def test_sol_writer_client_is_openai_with_room_for_a_whole_letter(
+        monkeypatch):
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    calls = []
+
+    class _Completions:
+        def create(self, **kw):
+            calls.append(kw)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(
+                    message=SimpleNamespace(content='{"events": []}'))],
+                model='gpt-5.6-sol', usage=None)
+
+    class _FakeOpenAI:
+        def __init__(self, **kw):
+            self.init = kw
+            self.chat = SimpleNamespace(completions=_Completions())
+
+    monkeypatch.setattr(sys.modules['openai'], 'OpenAI', _FakeOpenAI,
+                        raising=False)
+    client = oneshot_digest._oneshot_client('gpt-5.6-sol')
+    assert client._inner.init['max_retries'] == 0
+    kw = oneshot_digest._oneshot_create_kwargs('gpt-5.6-sol', 'hello')
+    reply = client.messages.create(**kw)
+    sent = calls[0]
+    assert sent['model'] == 'gpt-5.6-sol'
+    assert sent['max_completion_tokens'] >= 32000
+    assert 'temperature' not in sent
+    assert llm_client.response_text(reply) == '{"events": []}'
+
+
+def test_bakeoff_reads_the_inbox_once_and_writes_one_letter_per_model(
+        monkeypatch):
+    fetched = []
+    monkeypatch.setattr(
+        oneshot_digest, '_fetch_window_emails',
+        lambda *a, **k: fetched.append(1) or [{'id': 'm1'}, {'id': 'm2'}])
+    monkeypatch.setattr(oneshot_digest, '_augment_gathered_emails',
+                        lambda emails, **k: emails)
+    seen = []
+
+    def _fake_send(db, uid, email, emails=None, days=2, base_url='',
+                   model=None):
+        seen.append((model, [e['id'] for e in emails]))
+        return {'_shadow_subject': f'[2.0 shadow · {model}] x',
+                'events': [1], 'action_items': []}
+
+    monkeypatch.setattr(oneshot_digest, 'send_shadow_digest', _fake_send)
+
+    class _DB:
+        def get_user_children(self, uid):
+            return [{'name': 'Jack'}]
+
+    rows = oneshot_digest.run_writer_bakeoff(_DB(), 'u1', 'a@b.com')
+    assert fetched == [1]
+    assert [m for m, _ in seen] == list(oneshot_digest.WRITER_BAKEOFF_MODELS)
+    assert all(ids == ['m1', 'm2'] for _, ids in seen)
+    assert [r['error'] for r in rows] == [None, None, None]
+
+
+def test_route_needs_key_and_dry_run_spawns_nothing(client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    assert client.get('/admin/writer-bakeoff?user=x').status_code == 404
+    r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
+                   '&user=eve@evil.com&execute=1')
+    assert r.status_code == 400
+    r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
+                   '&user=alixgrosbard@gmail.com&models=gpt-4')
+    assert r.status_code == 400
+    with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
+        r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
+                       '&user=alixgrosbard@gmail.com')
+    d = r.get_json()
+    assert d['execute'] is False and d['persist'] is False
+    assert d['models'] == list(oneshot_digest.WRITER_BAKEOFF_MODELS)
+    spawn.assert_not_called()
+
+
+def test_route_says_what_is_missing(client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.delenv('ONESHOT_XAI_ENABLED', raising=False)
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
+        r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
+                       '&user=alixgrosbard@gmail.com&execute=1')
+    d = r.get_json()
+    assert len(d['problems']) == 3
+    spawn.assert_not_called()

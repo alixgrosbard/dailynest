@@ -610,7 +610,17 @@ ONESHOT_TRIAL_MODELS = frozenset({
     'claude-sonnet-5',
     'claude-opus-4-7',
     'claude-opus-4-8',
+    # Writer bake-off (founder 2026-10-02: "try sol and the latest grok
+    # to see if we can make it smarter"). Shadows only; the live writer
+    # is unchanged.
+    'grok-4.6',
+    'grok-4.7',
+    'gpt-5.6-sol',
 })
+
+# The three letters the writer bake-off writes, in this order: today's
+# live writer, the newest Grok, ChatGPT Sol.
+WRITER_BAKEOFF_MODELS = ('grok-4.6', 'grok-4.7', 'gpt-5.6-sol')
 _ONESHOT_MODEL_ALIASES = {
     'sonnet-5': 'claude-sonnet-5',
     'sonnet5': 'claude-sonnet-5',
@@ -618,6 +628,12 @@ _ONESHOT_MODEL_ALIASES = {
     'sonnet-4.6': 'claude-sonnet-4-6',
     'opus-4-7': 'claude-opus-4-7',
     'opus-4-8': 'claude-opus-4-8',
+    'sol': 'gpt-5.6-sol',
+    'gpt-sol': 'gpt-5.6-sol',
+    'grok': 'grok-4.6',
+    'grok-latest': 'grok-4.7',
+    'grok-4-6': 'grok-4.6',
+    'grok-4-7': 'grok-4.7',
 }
 
 
@@ -651,6 +667,7 @@ def _model_rejects_temperature(model):
         or name.startswith('claude-opus-4-8')
         or 'fable-5' in name
         or name.startswith('grok-')
+        or name.startswith('gpt-5')
     )
 
 
@@ -3939,7 +3956,10 @@ def _config_model():
 
 def _oneshot_model(model=None):
     """Config model, remapped to Grok only when ONESHOT_XAI_ENABLED is on."""
-    from llm_client import resolve_model
+    from llm_client import is_openai_model, resolve_model
+    if model and is_openai_model(model):
+        # A bake-off trial id. resolve_model would remap it to Grok.
+        return model
     return resolve_model(model or _config_model())
 
 
@@ -3958,7 +3978,10 @@ def _oneshot_client(model):
     and re-spawned into a duplicate send (Lauren F got two identical
     letters that way this morning).
     """
-    from llm_client import make_client
+    from llm_client import is_openai_model, make_client
+    if is_openai_model(model):
+        from llm_client import make_openai_writer_client
+        return make_openai_writer_client(model, timeout=600.0)
     if _model_rejects_temperature(model):
         return make_client(timeout=600.0, max_retries=0)
     return make_client(timeout=180.0)
@@ -14917,6 +14940,73 @@ def spawn_shadow(user_id, user_email, model=None):
                          daemon=True)
     t.start()
     print(f'[oneshot-shadow] spawned for {user_email} model={model or "config"}')
+    return t
+
+
+def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
+                       base_url='https://dailynest.io', emails=None):
+    """One family, one inbox read, one letter per writer model.
+
+    Founder 2026-10-02: try Sol and the newest Grok against today's
+    writer. Every letter goes ONLY to the founder (send_shadow_digest,
+    persist=False), so no family sees it and nothing in the store moves.
+    The inbox is read once and handed to every model, so the only thing
+    that differs between the letters is who wrote them. Models run one
+    after another, never side by side, so the one web worker is never
+    holding three giant model calls at once. Never raises."""
+    models = [m for m in (models or WRITER_BAKEOFF_MODELS) if m]
+    results = []
+    if emails is None:
+        try:
+            emails = _fetch_window_emails(
+                user_id, days,
+                exclude_email=lambda email: _is_roundup_email(
+                    email, user_email))
+            children = [c for c in (db.get_user_children(user_id) or [])
+                        if c.get('name')]
+            emails = _augment_gathered_emails(
+                emails, children=children, one_brain=True)
+        except Exception as e:
+            print(f'[writer-bakeoff] inbox read failed for {user_email}: '
+                  f'{type(e).__name__}: {e}')
+            return [{'model': m, 'error': f'inbox read failed: {e}'}
+                    for m in models]
+    print(f'[writer-bakeoff] start {user_email} models={models} '
+          f'emails={len(emails or [])}')
+    for model in models:
+        started = time.time()
+        parsed = send_shadow_digest(
+            db, user_id, user_email, emails=list(emails or []), days=days,
+            base_url=base_url, model=model)
+        row = {
+            'model': model,
+            'seconds': round(time.time() - started, 1),
+            'error': parsed.get('error'),
+            'subject': parsed.get('_shadow_subject'),
+            'events': len(parsed.get('events') or []),
+            'todos': len(parsed.get('action_items') or []),
+        }
+        print(f'[writer-bakeoff] {user_email} {row}')
+        results.append(row)
+    return results
+
+
+def spawn_writer_bakeoff(user_id, user_email, models=None, days=2):
+    """Background thread for run_writer_bakeoff (an admin click must not
+    hold the web worker for three letters)."""
+    import threading
+
+    def _run():
+        try:
+            from database import Database
+            run_writer_bakeoff(Database(), user_id, user_email,
+                               models=models, days=days)
+        except Exception as e:
+            print(f'[writer-bakeoff] thread failed for {user_email}: {e}')
+
+    t = threading.Thread(target=_run, name=f'writer-bakeoff-{user_email}',
+                         daemon=True)
+    t.start()
     return t
 
 

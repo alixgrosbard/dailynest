@@ -638,6 +638,41 @@ class _OpenAICheckClient:
         return getattr(self._inner, name)
 
 
+def is_openai_model(model):
+    """gpt-* and the o-series. Used only by the writer bake-off, so a
+    trial letter written by ChatGPT never goes through the xAI remap."""
+    name = (model or '').strip().lower()
+    return (name.startswith('gpt-') or name.startswith('o1')
+            or name.startswith('o3') or name.startswith('o4'))
+
+
+class _OpenAIWriterMessages(_OpenAIMessages):
+    """A whole letter can be 16-19k output tokens, and a reasoning model
+    spends its thinking out of the same allowance. The checker's 8k floor
+    would cut a writer off mid-letter."""
+
+    _REASONING_FLOOR = 32000
+
+
+def make_openai_writer_client(model, timeout=600.0, api_key=None, **kwargs):
+    """ChatGPT as a TRIAL letter writer (writer bake-off only).
+
+    Never used on a live send: the live writer is still whatever
+    ONESHOT_XAI_ENABLED picks. SDK retries are 0 for the same reason the
+    Grok writer runs with none (a slow giant request retried is 20
+    wasted minutes)."""
+    import openai
+    key = (api_key or os.environ.get('OPENAI_API_KEY') or '').strip()
+    if not key:
+        raise RuntimeError('a ChatGPT-written letter needs OPENAI_API_KEY')
+    kw = {'api_key': key, 'timeout': timeout, 'max_retries': 0}
+    kw.update(kwargs)
+    inner = openai.OpenAI(**kw)
+    client = _OpenAICheckClient(inner, model)
+    client.messages = _OpenAIWriterMessages(inner, model)
+    return client
+
+
 def make_openai_check_client(timeout=180.0, api_key=None, **kwargs):
     """ChatGPT as the second reader. Missing key raises so the caller
     fails open and the letter still sends."""
