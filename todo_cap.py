@@ -59,7 +59,11 @@ def urgency_key(item, position):
     must_know = 0 if item.get('_editorial_layer') == 'must_know' else 1
     task = str(item.get('task') or item.get('title') or '')
     real_ask = 0 if _REAL_ASK_RE.search(task) else 1
-    return (urgency, must_know, real_ask, position)
+    # Asked about again (reminder_memory, founder-only): the school
+    # asking twice outranks the writer's own urgency guess.
+    asked_again = (0 if item.get('_asked_again')
+                   else 2 if item.get('_looks_done') else 1)
+    return (asked_again, urgency, must_know, real_ask, position)
 
 
 def most_urgent(rows, count=None):
@@ -99,6 +103,10 @@ _LEADING_TODO_RE = re.compile(r'^\s*to do:\s*', re.I)
 
 
 def is_real_ask(item):
+    # Asked about again (reminder_memory): always its own To do row, never
+    # folded into an event's prep line where its tag would be lost.
+    if (item or {}).get('_asked_again'):
+        return True
     task = str((item or {}).get('task') or '')
     return bool(_REAL_ASK_RE.search(task))
 
@@ -132,7 +140,12 @@ def most_urgent_v2(rows, today, count=None):
     def key(i):
         item = rows[i][1]
         due = _day(item.get('deadline'))
-        return ((0, due) if due else (1, date.max),) + urgency_key(item, i)
+        # Asked about again leads the list, ahead of the due-date order.
+        # A to-do that looks done goes last.
+        asked_again = (0 if item.get('_asked_again')
+                       else 2 if item.get('_looks_done') else 1)
+        return ((asked_again, 0, due) if due
+                else (asked_again, 1, date.max),) + urgency_key(item, i)
 
     ranked = sorted(range(len(rows)), key=key)
     keep = []
