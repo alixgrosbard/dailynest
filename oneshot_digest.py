@@ -619,6 +619,28 @@ ONESHOT_TRIAL_MODELS = frozenset({
     'gpt-6.1-sol',
 })
 
+# Writer bake-off thinking (founder 2026-10-02: "I want Sol and grok4.7 to
+# really use its reasoning to make the best possible digests"). These
+# models are asked for their highest reasoning setting and get a bigger
+# output allowance, because thinking is spent out of the same budget as
+# the letter. Only these names; today's live writer (grok-4.6) is
+# untouched. If a provider refuses the setting, _messages_create strips
+# it and asks again at the provider's default, so a refusal never costs
+# the letter. SUNSET: delete with the bake-off once a writer is picked;
+# keep the winner's entry if it becomes the live writer.
+WRITER_TRIAL_REASONING = {
+    'grok-4.7': 'high',
+    'gpt-6.1-sol': 'high',
+    'gpt-5.6-sol': 'high',
+}
+WRITER_TRIAL_MAX_TOKENS = 40000
+WRITER_TRIAL_TIMEOUT = 1200.0
+
+
+def writer_trial_reasoning(model):
+    return WRITER_TRIAL_REASONING.get((model or '').strip().lower())
+
+
 # The three letters the writer bake-off writes, in this order: today's
 # live writer, the newest Grok, ChatGPT Sol 6.1 (founder 2026-10-02:
 # "Sol6.1 pls").
@@ -765,6 +787,15 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
         else:
             kw['system'] = [{'type': 'text', 'text': stable,
                              'cache_control': {'type': 'ephemeral'}}]
+    effort = writer_trial_reasoning(model)
+    if effort:
+        from llm_client import is_openai_model
+        if is_openai_model(model):
+            kw['reasoning_effort'] = effort
+        else:
+            kw['extra_body'] = {'reasoning_effort': effort}
+        kw['max_tokens'] = max(int(max_tokens or 0), WRITER_TRIAL_MAX_TOKENS)
+        return kw
     if not _model_rejects_temperature(model):
         kw['temperature'] = 0
     elif max_tokens == MAX_OUTPUT_TOKENS:
@@ -839,8 +870,21 @@ def _messages_create(client, **kw):
     def _create_once(kwargs):
         try:
             return client.messages.create(**kwargs)
-        except TypeError as e:
-            if 'temperature' in str(e) and 'temperature' in kwargs:
+        except Exception as e:
+            # A bake-off model that refuses the thinking setting writes
+            # at its own default instead of failing the letter.
+            has_effort = ('reasoning_effort' in kwargs or 'reasoning_effort'
+                          in (kwargs.get('extra_body') or {}))
+            if has_effort and 'reasoning' in str(e).lower():
+                kwargs = dict(kwargs)
+                kwargs.pop('reasoning_effort', None)
+                kwargs.pop('extra_body', None)
+                print(f'[oneshot] provider refused the thinking setting for '
+                      f'{kwargs.get("model")}; writing at its default: '
+                      f'{str(e)[:160]}')
+                return client.messages.create(**kwargs)
+            if (isinstance(e, TypeError) and 'temperature' in str(e)
+                    and 'temperature' in kwargs):
                 kwargs = dict(kwargs)
                 kwargs.pop('temperature', None)
                 print('[oneshot] SDK rejected temperature; retrying without it')
@@ -3991,7 +4035,11 @@ def _oneshot_client(model):
     from llm_client import is_openai_model, make_client
     if is_openai_model(model):
         from llm_client import make_openai_writer_client
-        return make_openai_writer_client(model, timeout=600.0)
+        return make_openai_writer_client(
+            model, timeout=(WRITER_TRIAL_TIMEOUT
+                            if writer_trial_reasoning(model) else 600.0))
+    if writer_trial_reasoning(model):
+        return make_client(timeout=WRITER_TRIAL_TIMEOUT, max_retries=0)
     if _model_rejects_temperature(model):
         return make_client(timeout=600.0, max_retries=0)
     return make_client(timeout=180.0)

@@ -655,7 +655,7 @@ class _OpenAIWriterMessages(_OpenAIMessages):
     spends its thinking out of the same allowance. The checker's 8k floor
     would cut a writer off mid-letter."""
 
-    _REASONING_FLOOR = 32000
+    _REASONING_FLOOR = 40000
 
 
 def make_openai_writer_client(model, timeout=600.0, api_key=None, **kwargs):

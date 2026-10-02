@@ -58,6 +58,7 @@ def test_sol_writer_client_is_openai_with_room_for_a_whole_letter(
     assert sent['model'] == 'gpt-6.1-sol'
     assert sent['max_completion_tokens'] >= 32000
     assert 'temperature' not in sent
+    assert sent['reasoning_effort'] == 'high'
     assert llm_client.response_text(reply) == '{"events": []}'
 
 
@@ -127,3 +128,44 @@ def test_sol_6_1_counts_as_a_thinking_model():
     assert llm_client._is_reasoning_model('gpt-5.6-sol')
     assert not llm_client._is_reasoning_model('gpt-4o')
     assert oneshot_digest._model_rejects_temperature('gpt-6.1-sol')
+
+
+def test_new_writers_think_hard_and_todays_writer_is_untouched():
+    grok = oneshot_digest._oneshot_create_kwargs('grok-4.7', 'hello')
+    assert grok['extra_body'] == {'reasoning_effort': 'high'}
+    assert grok['max_tokens'] >= 40000
+    assert 'temperature' not in grok
+    sol = oneshot_digest._oneshot_create_kwargs('gpt-6.1-sol', 'hello')
+    assert sol['reasoning_effort'] == 'high'
+    today = oneshot_digest._oneshot_create_kwargs('grok-4.6', 'hello')
+    assert 'extra_body' not in today and 'reasoning_effort' not in today
+
+
+def test_a_refused_thinking_setting_still_writes_the_letter():
+    calls = []
+
+    class _Msgs:
+        def create(self, **kw):
+            calls.append(dict(kw))
+            if 'extra_body' in kw:
+                raise RuntimeError('400 unknown parameter: reasoning_effort')
+            return 'ok'
+
+    client = SimpleNamespace(messages=_Msgs())
+    kw = oneshot_digest._oneshot_create_kwargs('grok-4.7', 'hello')
+    assert oneshot_digest._messages_create(client, **kw) == 'ok'
+    assert len(calls) == 2 and 'extra_body' not in calls[1]
+
+
+def test_other_errors_are_not_swallowed():
+    class _Msgs:
+        def create(self, **kw):
+            raise RuntimeError('500 server error')
+
+    kw = oneshot_digest._oneshot_create_kwargs('grok-4.7', 'hello')
+    try:
+        oneshot_digest._messages_create(SimpleNamespace(messages=_Msgs()), **kw)
+    except RuntimeError as e:
+        assert '500' in str(e)
+    else:
+        raise AssertionError('should have raised')
