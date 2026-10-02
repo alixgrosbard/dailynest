@@ -50,11 +50,19 @@ def enabled():
 ACCOUNTS_ENV = 'WEATHER_CITY_DISPLAY_ACCOUNTS'
 
 
+# Alix's account sees the town line before anyone else (2026-10-01: "I
+# want to see it on my account before going live"). Hardcoded rather
+# than an env var because the Render service is at its 300-variable cap.
+# Turning the switch on for the fleet is what widens it past her.
+PILOT_ACCOUNTS = frozenset({'alixgrosbard@gmail.com'})
+
+
 def enabled_for(email):
-    """The switch, narrowed to named accounts when the list is set.
-    Alix 2026-10-01: "I want to see it on my account before going live",
-    so the first flip is the switch plus her address alone. An empty list
-    means every family. The list can only narrow, never widen."""
+    """On for the pilot account always; otherwise the switch, narrowed to
+    named accounts when the list is set. An empty list means every family
+    once the switch is on. The list can only narrow, never widen."""
+    if (email or '').strip().lower() in PILOT_ACCOUNTS:
+        return True
     if not enabled():
         return False
     raw = os.environ.get(ACCOUNTS_ENV) or ''
