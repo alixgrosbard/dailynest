@@ -24686,7 +24686,7 @@ def admin_oneshot_shadows_run():
 
 @app.route('/admin/writer-bakeoff')
 def admin_writer_bakeoff():
-    """Same inbox, three writers, three letters to the founder only.
+    """Same inbox, three writers, three letters. Nothing is emailed.
 
     Usage:
       /admin/writer-bakeoff?key=...&user=EMAIL            (dry)
@@ -24694,9 +24694,11 @@ def admin_writer_bakeoff():
       &models=grok-4.6,grok-4.7,sol  (default: today's Grok, newest
       Grok, ChatGPT Sol)
 
-    persist=False. Nothing is saved to the family and nothing goes to
-    them; each letter lands in the founder's inbox and under
-    /admin/oneshot-shadows with the writer's name in the subject."""
+    persist=False. Nothing is saved to the family and nothing is mailed to
+    anyone (founder 2026-10-02: "I dont want customers digests sent to
+    me"). Each letter is saved under /admin/oneshot-shadows and scored in
+    one `[writer-bakeoff]` log line per writer (counts for every family;
+    row titles only for the founder's own letter) for Claude to read."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
@@ -24734,7 +24736,7 @@ def admin_writer_bakeoff():
         'user': em,
         'user_found': bool(user),
         'models': models,
-        'to': oneshot_digest.shadow_recipient(),
+        'emailed': False,
         'persist': False,
         'problems': problems,
     }
@@ -24743,8 +24745,9 @@ def admin_writer_bakeoff():
                            if user and not problems else 'cannot run')
         return jsonify(payload)
     oneshot_digest.spawn_writer_bakeoff(user['id'], em, models=models)
-    payload['note'] = ('started; each letter emails you when it finishes, '
-                       'one after another (a few minutes each)')
+    payload['note'] = ('started; nothing is emailed. Each letter is saved '
+                       'and scored in the logs as it finishes, one after '
+                       'another')
     return jsonify(payload)
 
 

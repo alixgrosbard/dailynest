@@ -14924,7 +14924,8 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
 
 
 def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
-                       days=2, base_url='https://dailynest.io', model=None):
+                       days=2, base_url='https://dailynest.io', model=None,
+                       send=True):
     """Generate a 2.0 briefing of `user_email` and send it ONLY to the
     founder. Persists nothing to the source account. Never raises.
     `model` is a trial override (admin shadows); None uses config.yaml."""
@@ -14964,6 +14965,11 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
                 user_email, shadow_subject, html)
         except Exception as e:
             print(f'[oneshot-shadow] disk save skipped: {e}')
+        parsed['_shadow_html'] = html
+        parsed['_shadow_subject'] = shadow_subject
+        if not send:
+            # Writer bake-off: saved and scored, never mailed to anyone.
+            return parsed
         to = shadow_recipient()
         from email_service import send_email
         send_email(to, shadow_subject, html, text_body=text or None)
@@ -15031,22 +15037,124 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
                     for m in models]
     print(f'[writer-bakeoff] start {user_email} models={models} '
           f'emails={len(emails or [])}')
+    try:
+        children = [c for c in (db.get_user_children(user_id) or [])
+                    if c.get('name')]
+    except Exception:
+        children = []
+    show_titles = _norm_email(user_email) == FOUNDER_SHADOW_TO
+    delivered = []
+    try:
+        history = db.get_user_digest_history(user_id, limit=1) or []
+        if history:
+            delivered = bakeoff_rows(history[0].get('digest_content') or '')
+    except Exception as e:
+        print(f'[writer-bakeoff] delivered letter unreadable: {e}')
+    if delivered:
+        print('[writer-bakeoff] ' + json.dumps(bakeoff_letter_report(
+            user_email, 'delivered', delivered, [], children,
+            show_titles=show_titles), separators=(',', ':')))
     for model in models:
         started = time.time()
         parsed = send_shadow_digest(
             db, user_id, user_email, emails=list(emails or []), days=days,
-            base_url=base_url, model=model)
-        row = {
-            'model': model,
-            'seconds': round(time.time() - started, 1),
-            'error': parsed.get('error'),
-            'subject': parsed.get('_shadow_subject'),
-            'events': len(parsed.get('events') or []),
-            'todos': len(parsed.get('action_items') or []),
-        }
-        print(f'[writer-bakeoff] {user_email} {row}')
-        results.append(row)
+            base_url=base_url, model=model, send=False)
+        rows = bakeoff_rows(parsed.get('_shadow_html') or '')
+        report = bakeoff_letter_report(
+            user_email, model, rows, delivered, children,
+            show_titles=show_titles)
+        report['seconds'] = round(time.time() - started, 1)
+        report['error'] = (str(parsed.get('error'))[:300]
+                           if parsed.get('error') else None)
+        report['emails_read'] = parsed.get('_email_count')
+        print('[writer-bakeoff] ' + json.dumps(report, separators=(',', ':')))
+        results.append(report)
     return results
+
+
+def bakeoff_rows(html):
+    """The rows a reader would see in a rendered letter, with the day
+    label each one printed under (so two letters can be compared)."""
+    try:
+        from digest_qa_checks import _qa_row_kind, parse_rendered_rows
+        rows = parse_rendered_rows(html or '')
+    except Exception:
+        return []
+    out = []
+    for r in rows:
+        out.append({'title': r.get('title') or '', 'child': r.get('child') or '',
+                    'time': r.get('time') or '', 'kind': _qa_row_kind(r),
+                    'dated': bool(r.get('date')), '_raw': r})
+    return out
+
+
+def _bakeoff_words(title):
+    stop = {'the', 'a', 'an', 'and', 'or', 'for', 'to', 'of', 'at', 'on',
+            'in', 'by', 'with', 'is', 'day', 'your'}
+    return {w for w in re.findall(r'[a-z0-9]+', (title or '').lower())
+            if w not in stop and len(w) > 1}
+
+
+def _bakeoff_same(a, b):
+    wa, wb = _bakeoff_words(a), _bakeoff_words(b)
+    if not wa or not wb:
+        return False
+    return len(wa & wb) / min(len(wa), len(wb)) >= 0.6
+
+
+def bakeoff_letter_report(user_email, writer, rows, delivered, children,
+                          show_titles=False):
+    """Numbers (and, for the founder's own letter, titles) Claude reads
+    back out of the logs to compare writers. Never mailed."""
+    repeats = 0
+    try:
+        # Same comparator the nightly repeat check uses, same-kind only.
+        import row_hygiene as _rh
+        from digest_qa_checks import _qa_roster
+        kids, orgs = _qa_roster(children)
+        for i, a in enumerate(rows):
+            for b in rows[i + 1:]:
+                if a['kind'] != b['kind'] or b['_raw'].get('_parent') == i:
+                    continue
+                try:
+                    if _rh.are_duplicates(a['_raw'], b['_raw'], 'event',
+                                          kids, orgs):
+                        repeats += 1
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    only_here = [r for r in rows
+                 if not any(_bakeoff_same(r['title'], d['title'])
+                            for d in delivered)] if delivered else []
+    missing = [d for d in delivered
+               if not any(_bakeoff_same(d['title'], r['title'])
+                          for r in rows)] if delivered else []
+    report = {
+        'user': (user_email or '').split('@')[0],
+        'writer': writer,
+        'rows': len(rows),
+        'events': sum(1 for r in rows if r['kind'] == 'event'),
+        'todos': sum(1 for r in rows if r['kind'] == 'action'),
+        'dated': sum(1 for r in rows if r['dated']),
+        'with_kid': sum(1 for r in rows if r['child']),
+        'with_time': sum(1 for r in rows if r['time']),
+        'repeats': repeats,
+        'not_in_delivered': len(only_here),
+        'delivered_missing_here': len(missing),
+    }
+    if show_titles:
+        def _t(r):
+            bits = [r['title']]
+            if r['child']:
+                bits.append('[' + r['child'] + ']')
+            if r['time']:
+                bits.append(r['time'])
+            return ' '.join(bits)[:120]
+        report['titles'] = [_t(r) for r in rows]
+        report['not_in_delivered_titles'] = [_t(r) for r in only_here]
+        report['delivered_missing_titles'] = [_t(r) for r in missing]
+    return report
 
 
 def spawn_writer_bakeoff(user_id, user_email, models=None, days=2):

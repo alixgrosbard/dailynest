@@ -73,10 +73,9 @@ def test_bakeoff_reads_the_inbox_once_and_writes_one_letter_per_model(
     seen = []
 
     def _fake_send(db, uid, email, emails=None, days=2, base_url='',
-                   model=None):
-        seen.append((model, [e['id'] for e in emails]))
-        return {'_shadow_subject': f'[2.0 shadow · {model}] x',
-                'events': [1], 'action_items': []}
+                   model=None, send=True):
+        seen.append((model, [e['id'] for e in emails], send))
+        return {'_shadow_html': '', 'events': [], 'action_items': []}
 
     monkeypatch.setattr(oneshot_digest, 'send_shadow_digest', _fake_send)
 
@@ -84,11 +83,35 @@ def test_bakeoff_reads_the_inbox_once_and_writes_one_letter_per_model(
         def get_user_children(self, uid):
             return [{'name': 'Jack'}]
 
+        def get_user_digest_history(self, uid, limit=1):
+            return []
+
     rows = oneshot_digest.run_writer_bakeoff(_DB(), 'u1', 'a@b.com')
     assert fetched == [1]
-    assert [m for m, _ in seen] == list(oneshot_digest.WRITER_BAKEOFF_MODELS)
-    assert all(ids == ['m1', 'm2'] for _, ids in seen)
+    assert [m for m, _, _ in seen] == list(
+        oneshot_digest.WRITER_BAKEOFF_MODELS)
+    assert all(ids == ['m1', 'm2'] for _, ids, _ in seen)
+    # Founder 2026-10-02: nothing from the bake-off is ever mailed.
+    assert all(send is False for _, _, send in seen)
     assert [r['error'] for r in rows] == [None, None, None]
+    assert all('titles' not in r for r in rows)  # not the founder
+
+
+def test_report_compares_against_what_she_actually_got():
+    delivered = [{'title': 'ECFS Homecoming', 'child': '', 'time': '11:30 AM',
+                  'kind': 'event', 'dated': True, '_raw': {}},
+                 {'title': 'Return library books', 'child': 'Jack', 'time': '',
+                  'kind': 'action', 'dated': False, '_raw': {}}]
+    rows = [{'title': 'ECFS Homecoming', 'child': '', 'time': '11:30 AM',
+             'kind': 'event', 'dated': True, '_raw': {}},
+            {'title': 'Lucie picture day', 'child': 'Lucie', 'time': '',
+             'kind': 'event', 'dated': True, '_raw': {}}]
+    rep = oneshot_digest.bakeoff_letter_report(
+        'alixgrosbard@gmail.com', 'gpt-6.1-sol', rows, delivered,
+        [{'name': 'Jack'}, {'name': 'Lucie'}], show_titles=True)
+    assert rep['rows'] == 2 and rep['with_kid'] == 1
+    assert rep['not_in_delivered_titles'] == ['Lucie picture day [Lucie]']
+    assert rep['delivered_missing_titles'] == ['Return library books [Jack]']
 
 
 def test_route_needs_key_and_dry_run_spawns_nothing(client, monkeypatch):
