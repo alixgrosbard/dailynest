@@ -3,11 +3,13 @@
 **For Alix's signature. Drafted 2026-09-27, revised 2026-10-03** after the
 October 2 delivered letters were reviewed (four rules added below, and a
 section on who grades the grader). One page. It says what a correct
-DailyNest briefing is. Every rule has an id, and `letter_standard.py`
-checks that rule against the finished letter, the same way for every
-family: before it sends, and again every night on the letters Gmail
-actually received (Resend HTML). If a rule cannot be checked, it does not
-belong on this page.
+DailyNest briefing is. Every rule in the sections below has an id, and
+`letter_standard.py` checks that rule against the finished letter, the
+same way for every family: before it sends, and again every night on the
+letters Gmail actually received (Resend HTML). If a rule cannot be
+checked, it does not belong in those sections; a rule we want but cannot
+yet check sits under **Proposed, not yet checked** and does not count in
+the score until its checker lands.
 
 A **hard** rule is one a parent would notice and object to. A letter that
 breaks one does not go out as it is. A **soft** rule makes the letter worse
@@ -93,38 +95,44 @@ without making it wrong; it costs points on the daily score.
 - **not_empty** (hard). A letter has at least one row. An empty letter is
   never mailed.
 
-## Added 2026-10-03, from the October 2 delivered letters
+## Proposed, not yet checked (added 2026-10-03, from the October 2 letters)
 
 Four rules the first draft did not have. Each one names a defect read off
-a letter Gmail actually received that day. **The checkers for the first
-three are not built yet**; each rule says how it will be checked, so it
-earns its place on this page the same way as the rest. The fourth cannot
-be checked by code alone and says so.
+a letter Gmail actually received that day. **None of these counts in the
+score yet.** The first three move up into the sections above the day
+their checker lands in `letter_standard.py`; each says how it will be
+checked. The fourth is checked by people, not code, and stays here.
 
-- **dated_ask_is_todo** (hard). A to-do with a deadline is always a To do
-  row with its buttons. It never becomes a gray prep line under an event,
-  whatever verb it uses ("send in", "turn in", "upload", "drop off" count
-  as much as "RSVP" or "pay"). Check: before render, any to-do carrying a
-  deadline that is about to render as a gray line. (Oct 2: an
-  advance-submission deadline shown as small gray text with no button.)
+- **dated_ask_is_todo** (hard). A to-do that is due before its event, or
+  that asks for something to be handed in ("send in", "turn in", "upload",
+  "drop off", "hand in" count as much as "RSVP" or "pay"), never renders as
+  a gray prep line under the event. It is a To do, with its buttons, and
+  it is never cut from the To do list while it is due. A "bring X" due on
+  the day of the event is prep and stays gray. Check: before render, at
+  the point a nested to-do is sorted into prep or ask, using its deadline
+  and its words; and in the HTML once the gray line carries its deadline.
+  (Oct 2: an advance-submission deadline shown as small gray text with no
+  button, because a verb list decided.)
 - **latest_time_only** (hard). A row shows one time. When a newer email
   moves or skips a session, the row shows the new time, or says skipped,
   never the old time beside words saying it changed. Check: a row whose
-  own detail names a second clock time next to "moved", "rather than",
-  "instead of", "now at", or two rows with one title on one day at two
-  clocks. (Oct 2: an activity time printed beside text saying that
-  session was skipped.)
+  own detail names a second clock time beside "moved", "rather than",
+  "instead of", "now at", "skipped", "not this week". Two rows with one
+  title at two clocks are two sessions unless one row's own detail says
+  the other time replaced it (that half already runs at render). (Oct 2:
+  an activity time printed beside text saying that session was skipped.)
 - **prep_once** (hard). A prep note appears once: as the gray line under
   its event, or as a To do, never both, and never also repeated in the
   event's own description. Check: the same sentence, punctuation and
-  filler aside, in an event's description and in a gray line or a bottom
-  to-do. (Oct 2: one packing instruction in the event detail and in two
-  bottom to-dos.)
-- **right_event** (soft). A to-do sits under the event its email ties it
-  to, never under one that merely shares a word, a room or a class code.
-  Code cannot prove this on its own; it is checked by the weekly sample
-  read below, and a wrong parent found there counts against the week.
-  (Oct 2: obligations tucked under events that may not be theirs.)
+  filler aside, for the same event and kid, in the event's description
+  and in a gray line or a bottom to-do. Two kids with the same bring-list
+  under two events are two notes. (Oct 2: one packing instruction in the
+  event detail and in two bottom to-dos.)
+- **right_event** (soft, people only). A to-do sits under the event its
+  email ties it to, never under one that merely shares a word, a room or
+  a class code. Code cannot prove this on its own; the weekly sample read
+  below checks it, and a wrong parent found there counts against the
+  week. (Oct 2: obligations tucked under events that may not be theirs.)
 
 ## How it's scored
 
