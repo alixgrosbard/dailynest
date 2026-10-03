@@ -48,7 +48,17 @@ SUNDAY_HANDLED_SOURCE_CAP = 30
 SUNDAY_HANDLED_SOURCE_QUERY = (
     '{RSVP registration "form submitted" "submission received" confirmed '
     'confirmation pending waitlist waitlisted declined canceled cancelled revoked}')
-MAX_BODY_CHARS = 2500
+# The writer reads the WHOLE email. 2,500 characters (about 400 words) was
+# the cap from 2026-08-14 to 2026-10-03, and it cut a long school
+# newsletter at roughly paragraph three, so an end time, a deadline or a
+# changed pickup in paragraph six never reached the writer and could not
+# be remembered. Alix 2026-10-03: "that's the POINT of this product,
+# remembering something in paragraph 6 of a school email." 20,000 is a
+# guard against a pathological mail, not an editorial cut: the quoted-reply
+# tail, base64 blobs and tracking URLs are already stripped before the cap.
+# Cost moves with it; the emails ride in the uncached half of the writer
+# prompt, so watch the spend report for the first week.
+MAX_BODY_CHARS = 20000
 # 1.0 already keeps attached PDF/DOCX/XLSX whole up to 30k (no middle
 # cut). 2.0 was taking the first 2500 chars — the login prose — so a
 # Year at a Glance calendar PDF never reached the writer (Danielle /
