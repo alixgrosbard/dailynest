@@ -1,6 +1,7 @@
 """Writer bake-off (founder 2026-10-02): same inbox, three writers
 (today's Grok, the newest Grok, ChatGPT Sol), three letters to the
 founder only. Every test is mocked. No real API call, ever."""
+import json
 import os
 import sys
 from types import SimpleNamespace
@@ -138,6 +139,8 @@ def test_route_says_what_is_missing(client, monkeypatch):
     monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
     monkeypatch.delenv('ONESHOT_XAI_ENABLED', raising=False)
     monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: True)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_running', lambda: False)
     with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
         r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
                        '&user=alixgrosbard@gmail.com&execute=1')
@@ -205,6 +208,8 @@ def test_route_all_runs_every_test_family_one_after_another(client, monkeypatch)
             return {'id': 'id-' + addr}
 
     monkeypatch.setattr(web_server, 'Database', lambda: _DB())
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: True)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_running', lambda: False)
     with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
         r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
                        '&user=all&execute=1')
@@ -214,3 +219,164 @@ def test_route_all_runs_every_test_family_one_after_another(client, monkeypatch)
     assert len(d['families']) > 1
     spawn.assert_called_once()
     assert len(spawn.call_args.kwargs['families']) == len(d['families'])
+
+
+
+# --- 2026-10-03: a fair grade, one run at a time, quiet hours only -------
+
+def _row(title, day='Sat, Oct 4', kind='event', child='', time=''):
+    return {'title': title, 'day': day, 'kind': kind, 'child': child,
+            'time': time, 'dated': day != 'no date', '_raw': {}}
+
+
+class _FakeJudge:
+    def __init__(self, reply):
+        self.reply = reply
+        self.prompts = []
+        self.messages = self
+
+    def create(self, **kw):
+        self.prompts.append(kw['messages'][0]['content'])
+        block = type('B', (), {'text': self.reply})()
+        return type('R', (), {'content': [block]})()
+
+
+def test_judge_is_blind_and_maps_grades_back_to_each_writer():
+    import random
+    letters = {'delivered': [_row('Soccer game')],
+               'grok-4.6': [_row('Soccer game'), _row('Picture day')],
+               'gpt-6.1-sol': [_row('Piano 3:30 AM', day='no date')]}
+    rng = random.Random(7)
+    order = list(letters)
+    random.Random(7).shuffle(order)
+    sol_label = 'ABC'[order.index('gpt-6.1-sol')]
+    reply = json.dumps({
+        'letters': {
+            'A': {'missed': [], 'wrong': [], 'junk': [], 'repeats': [],
+                  'score': 5},
+            'B': {'missed': [], 'wrong': [], 'junk': [], 'repeats': [],
+                  'score': 6},
+            'C': {'missed': [], 'wrong': [], 'junk': [], 'repeats': [],
+                  'score': 7},
+            sol_label: {'missed': ['Picture day'], 'wrong': ['Piano 3:30 AM'],
+                        'junk': [], 'repeats': [], 'score': 2}},
+        'best': 'ABC'[order.index('grok-4.6')], 'why': 'complete'})
+    judge = _FakeJudge(reply)
+    out = oneshot_digest.bakeoff_judge(
+        'a@b.com', [{'subject': 'Picture day Oct 4', 'body': 'Picture day'}],
+        [{'name': 'Jack', 'grade': '2'}], letters, client=judge, rng=rng)
+    prompt = judge.prompts[0]
+    # Blind: no writer name reaches the grader.
+    for name in ('grok', 'sol', 'gpt', 'delivered'):
+        assert name not in prompt.lower()
+    assert 'Picture day Oct 4' in prompt and 'Jack' in prompt
+    assert out['best'] == 'grok-4.6'
+    assert out['grades']['gpt-6.1-sol']['score'] == 2
+    assert out['grades']['gpt-6.1-sol']['wrong'] == ['Piano 3:30 AM']
+    assert sorted(out['key'].values()) == sorted(letters)
+
+
+def test_judge_failure_is_reported_not_raised():
+    out = oneshot_digest.bakeoff_judge(
+        'a@b.com', [], [], {'x': [_row('a')], 'y': [_row('b')]},
+        client=_FakeJudge('no json here'))
+    assert 'error' in out and 'grades' not in out
+
+
+def test_bakeoff_runs_the_judge_on_the_letters_it_wrote(monkeypatch):
+    monkeypatch.setattr(oneshot_digest, '_fetch_window_emails',
+                        lambda *a, **k: [{'id': 'm1'}])
+    monkeypatch.setattr(oneshot_digest, '_augment_gathered_emails',
+                        lambda emails, **k: emails)
+    monkeypatch.setattr(
+        oneshot_digest, 'send_shadow_digest',
+        lambda *a, **k: {'_shadow_html': 'x', 'events': []})
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_rows',
+                        lambda html: [_row('Soccer game')] if html else [])
+    seen = {}
+    monkeypatch.setattr(
+        oneshot_digest, 'bakeoff_judge',
+        lambda email, emails, children, letters: seen.setdefault(
+            'letters', sorted(letters)) and {'ok': 1})
+
+    class _DB:
+        def get_user_children(self, uid):
+            return []
+
+        def get_user_digest_history(self, uid, limit=1):
+            return [{'digest_content': 'x'}]
+
+    oneshot_digest.run_writer_bakeoff(_DB(), 'u1', 'a@b.com')
+    assert seen['letters'] == sorted(
+        ['delivered'] + list(oneshot_digest.WRITER_BAKEOFF_MODELS))
+
+
+def test_quiet_hours_are_overnight_eastern():
+    from datetime import datetime, timezone
+    at = lambda h: datetime(2026, 10, 3, h, 30, tzinfo=timezone.utc)
+    assert oneshot_digest.bakeoff_quiet_now(at(2))      # 10:30pm EDT
+    assert oneshot_digest.bakeoff_quiet_now(at(9))      # 5:30am EDT
+    assert not oneshot_digest.bakeoff_quiet_now(at(10))  # 6:30am EDT
+    assert not oneshot_digest.bakeoff_quiet_now(at(12))  # 8:30am EDT
+    assert not oneshot_digest.bakeoff_quiet_now(at(23))  # 7:30pm EDT
+
+
+def test_only_one_bakeoff_runs_at_a_time(monkeypatch):
+    import threading
+    gate = threading.Event()
+    monkeypatch.setattr(oneshot_digest, 'run_writer_bakeoff',
+                        lambda *a, **k: gate.wait(5))
+    first = oneshot_digest.spawn_writer_bakeoff(
+        None, None, families=[('u1', 'a@b.com')], quiet_only=False)
+    try:
+        assert first is not None
+        assert oneshot_digest.bakeoff_running()
+        second = oneshot_digest.spawn_writer_bakeoff(
+            None, None, families=[('u2', 'c@d.com')], quiet_only=False)
+        assert second is None
+    finally:
+        gate.set()
+        first.join(5)
+    assert not oneshot_digest.bakeoff_running()
+
+
+def test_bakeoff_stops_before_a_family_outside_quiet_hours(monkeypatch):
+    ran = []
+    monkeypatch.setattr(oneshot_digest, 'run_writer_bakeoff',
+                        lambda db, uid, email, **k: ran.append(email))
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: False)
+    t = oneshot_digest.spawn_writer_bakeoff(
+        None, None, families=[('u1', 'a@b.com')])
+    t.join(5)
+    assert ran == []
+
+
+def test_route_refuses_outside_quiet_hours_and_takes_a_list(client,
+                                                            monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    import web_server
+
+    class _DB:
+        def get_user_by_email(self, addr):
+            return {'id': 'id-' + addr}
+
+    monkeypatch.setattr(web_server, 'Database', lambda: _DB())
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_running', lambda: False)
+    url = ('/admin/writer-bakeoff?key=test-admin-key-only&execute=1'
+           '&user=alixgrosbard@gmail.com,beckykatzdavis@gmail.com')
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: False)
+    with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
+        d = client.get(url).get_json()
+    spawn.assert_not_called()
+    assert any('10pm' in p for p in d['problems'])
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: True)
+    with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
+        d = client.get(url).get_json()
+    assert d['families'] == ['alixgrosbard@gmail.com',
+                             'beckykatzdavis@gmail.com']
+    spawn.assert_called_once()
+    r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
+                   '&user=alixgrosbard@gmail.com,eve@evil.com')
+    assert r.status_code == 400
