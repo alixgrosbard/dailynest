@@ -34,8 +34,13 @@ import re
 from datetime import datetime
 
 FLAG = 'FIRST_LETTERS_SECOND_READ'
-CHUNK = 40                 # emails per model call, same as the writer
-MAX_EMAILS = 160           # ranked by kid relevance; four calls at most
+# This reader is the CHECKER house (gpt-5.6-sol / claude-sonnet-4-6) on a
+# 180s client, not the writer's, so it takes a smaller bite than the
+# writer's 40 emails of 12,000 chars: 20 emails of at most 8,000 chars is
+# ~160k characters a call (staff review of PR #578, 2026-10-03).
+CHUNK = 20                 # emails per model call
+BODY_CHARS = 8000          # per-email cap for this reader only
+MAX_EMAILS = 160           # ranked by kid relevance; eight calls at most
 MAX_TOKENS = 4000
 ADDED_MARK = '_second_read_added'
 TWIN_REASON = 'second_read_twin'
@@ -167,7 +172,7 @@ def email_blocks(emails):
             f"From: {em.get('sender') or em.get('from') or ''}\n"
             f"Date: {em.get('date') or ''}\n"
             f"Subject: {em.get('subject') or ''}\n"
-            f"Body:\n{trim_body(em.get('body') or '')}")
+            f"Body:\n{trim_body(em.get('body') or '', max_chars=BODY_CHARS)}")
     return '\n\n'.join(blocks)
 
 

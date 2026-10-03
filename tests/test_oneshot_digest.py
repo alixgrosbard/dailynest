@@ -104,11 +104,11 @@ def test_prompt_includes_kids_date_and_rules():
 
 def test_prompt_carries_a_long_school_newsletter_whole():
     """Alix 2026-10-03: the point of the product is remembering paragraph
-    six of a school email. A 15,000-character newsletter (the old cap was
+    six of a school email. A 10,000-character newsletter (the old cap was
     2,500) reaches the writer whole, last paragraph included."""
-    body = ('Paragraph %d of the newsletter. ' % i for i in range(1, 400))
+    body = ('Paragraph %d of the newsletter. ' % i for i in range(1, 280))
     body = ''.join(body) + 'Early pickup Thursday at 1:40pm, sixth paragraph.'
-    assert 10000 < len(body) < oneshot_digest.MAX_BODY_CHARS
+    assert 8000 < len(body) < oneshot_digest.MAX_BODY_CHARS
     long_email = {'sender': 'a@b.c', 'subject': 'Long one', 'date': '',
                   'body': body}
     prompt = oneshot_digest.build_oneshot_prompt({}, [], [long_email],
@@ -1016,3 +1016,81 @@ def test_oneshot_attribution_fixes_veto_off_leaves_spencer(monkeypatch):
         parsed, _jp_live_kids(), [],
         user_email='jpkafenbaum@gmail.com')
     assert out['action_items'][0]['child'] == 'Spencer'
+
+
+# --- _scrub_noise hygiene (Alix 2026-10-03: spend the 12,000 chars on the
+# sender's words, not link syntax and the mailing-list footer) -----------
+
+def test_scrub_collapses_markdown_links_to_their_text():
+    body = ('Read the [lunch menu](https://school.org/menu?id=1) and the '
+            '[calendar](https://school.org/cal "Calendar") today. '
+            'Also [https://x.org/a](https://x.org/a) and [link].')
+    out = oneshot_digest.trim_body(body)
+    assert 'Read the lunch menu and the calendar today.' in out
+    assert '](' not in out
+    assert '[link]' in out        # the existing URL token is kept
+
+
+def test_scrub_collapses_a_very_long_markdown_link_cleanly():
+    body = 'See [the form](https://t.example.com/' + 'a' * 150 + ') now.'
+    out = oneshot_digest.trim_body(body)
+    assert out == 'See the form now.'
+
+
+def test_scrub_drops_lines_that_are_only_a_url_or_link_token():
+    body = ('Early dismissal Friday.\n'
+            'https://school.org/short\n'
+            '[link]\n'
+            '- [link]\n'
+            '• https://school.org/other\n'
+            'Pickup is at 1:40pm.')
+    out = oneshot_digest.trim_body(body)
+    assert 'https://' not in out and '[link]' not in out
+    assert 'Early dismissal Friday.' in out and 'Pickup is at 1:40pm.' in out
+
+
+def test_scrub_keeps_a_url_inside_a_sentence():
+    out = oneshot_digest.trim_body('Sign up at https://school.org/go today.')
+    assert 'https://school.org/go' in out
+
+
+def test_scrub_collapses_consecutive_identical_lines():
+    body = 'Register now\nRegister now\nRegister now\nDeadline Friday.'
+    out = oneshot_digest.trim_body(body)
+    assert out.count('Register now') == 1
+    assert 'Deadline Friday.' in out
+    # Not consecutive (a blank line between) is left alone.
+    assert oneshot_digest.trim_body('A\n\nA').count('A') == 2
+
+
+def test_scrub_cuts_the_footer_in_the_last_quarter():
+    body = (''.join(f'Picture day note number {i} is Friday.\n'
+                    for i in range(20))
+            + 'Early pickup Thursday 1:40pm.\n'
+            + 'Manage your preferences | View this email in your browser\n'
+            + 'You are receiving this because you subscribed. '
+              'Unsubscribe here.\n123 School Lane')
+    out = oneshot_digest.trim_body(body)
+    assert 'Early pickup Thursday 1:40pm.' in out
+    assert 'preferences' not in out.lower()
+    assert 'unsubscribe' not in out.lower()
+    assert '123 School Lane' not in out
+
+
+def test_scrub_keeps_an_unsubscribe_word_in_the_first_half():
+    body = ('Lunch list news: to unsubscribe from the lunch list, email '
+            'the office.\n'
+            + ''.join(f'Early pickup Thursday {i} at 1:40pm. '
+                      for i in range(30)))
+    out = oneshot_digest.trim_body(body)
+    assert 'unsubscribe from the lunch list' in out
+    assert out.rstrip().endswith('29 at 1:40pm.')
+
+
+def test_scrub_footer_and_repeat_cuts_skip_an_attachment_block():
+    pdf = (oneshot_digest._PDF_MARKER
+           + '\nNo school\nNo school\nSep 7 Labor Day\n'
+           + 'Subscribe or unsubscribe at the district office\n')
+    out = oneshot_digest.trim_body('Calendar attached.\n\n' + pdf)
+    assert out.count('No school') == 2
+    assert 'unsubscribe at the district office' in out

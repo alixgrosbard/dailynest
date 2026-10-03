@@ -53,12 +53,16 @@ SUNDAY_HANDLED_SOURCE_QUERY = (
 # newsletter at roughly paragraph three, so an end time, a deadline or a
 # changed pickup in paragraph six never reached the writer and could not
 # be remembered. Alix 2026-10-03: "that's the POINT of this product,
-# remembering something in paragraph 6 of a school email." 20,000 is a
-# guard against a pathological mail, not an editorial cut: the quoted-reply
-# tail, base64 blobs and tracking URLs are already stripped before the cap.
+# remembering something in paragraph 6 of a school email." 12,000 chars is
+# about 2,000 words after hygiene (paragraph six of any school newsletter
+# is well inside) and still a guard against a pathological mail, not an
+# editorial cut: the quoted-reply tail, base64 blobs, tracking URLs and
+# footer boilerplate are already stripped before the cap. The staff review
+# cut it from 20,000 so one email cannot eat a chunk; the per-chunk budget
+# below (CHUNK_BODY_BUDGET_CHARS) is the other half of that guard.
 # Cost moves with it; the emails ride in the uncached half of the writer
 # prompt, so watch the spend report for the first week.
-MAX_BODY_CHARS = 20000
+MAX_BODY_CHARS = 12000
 # 1.0 already keeps attached PDF/DOCX/XLSX whole up to 30k (no middle
 # cut). 2.0 was taking the first 2500 chars — the login prose — so a
 # Year at a Glance calendar PDF never reached the writer (Danielle /
@@ -1249,6 +1253,113 @@ def cap_brief_emails(emails, children, chunk_size, caller='',
     return kept
 
 
+# A WHOLE-EMAIL READ NEEDS A BUDGET (staff review of PR #578, 2026-10-03).
+# Raising MAX_BODY_CHARS to 12,000 means 40 long school newsletters can add
+# up to ~480k characters, past what one writer call (and the 180s client)
+# will take, and a "prompt is too long" 400 used to fail the letter closed.
+# So every writer call has a character budget, cut longest-first: the one
+# 12,000-char newsletter keeps its paragraph six, and the shortest mails
+# are never touched. Chunks are planned by the same budget, so a day of
+# long newsletters is split in two calls rather than squeezed into one.
+CHUNK_BODY_BUDGET_CHARS = 320_000    # about 80k tokens of email bodies
+CHUNK_BODY_FLOOR_CHARS = 4_000       # no email is cut below this
+# ' [truncated]' plus the '\n\n' that rejoins an attachment block.
+_CUT_SLACK = 14
+
+
+def _body_len(em):
+    return len((em.get('body') or '') if isinstance(em, dict) else '')
+
+
+def _total_body_chars(emails):
+    return sum(_body_len(em) for em in (emails or []))
+
+
+def _water_level(lengths, fixed, budget, floor):
+    """Largest cap L (not below `floor`) such that `fixed + sum(min(n, L))`
+    fits `budget`: cutting the longest first is exactly lowering one cap."""
+    if fixed + sum(lengths) <= budget:
+        return max(lengths or [0])
+    lo, hi = floor, max(lengths or [0])
+    if fixed + sum(min(n, lo) for n in lengths) > budget:
+        return lo
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fixed + sum(min(n, mid) for n in lengths) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def fit_emails_to_budget(emails, budget=CHUNK_BODY_BUDGET_CHARS,
+                         floor=CHUNK_BODY_FLOOR_CHARS):
+    """Copies of `emails` whose bodies total at most `budget` characters
+    where that is possible without cutting any body below `floor`.
+
+    Longest body first: only the longest are shortened, down to a common
+    cap, so a short note is never touched to pay for a long digest. An
+    email that carries an extracted attachment block (calendar PDF) gives
+    up its PROSE first and its attachment only if the prose is already at
+    the floor, because the dates live in the block. Never mutates inputs;
+    an email that needs no cut is returned as an equal copy."""
+    emails = list(emails or [])
+    out = [dict(em) if isinstance(em, dict) else em for em in emails]
+    total = _total_body_chars(out)
+    if total <= budget:
+        return out
+    parts = []
+    for em in out:
+        if isinstance(em, dict):
+            parts.append(attachment_text.split_attachment(em.get('body') or ''))
+        else:
+            parts.append(('', ''))
+    prose_lens = [len(p.strip()) if a else len(p) for p, a in parts]
+    attach_lens = [len(a.strip()) for _p, a in parts]
+    prose_cap = _water_level(prose_lens, sum(attach_lens), budget, floor)
+    attach_cap = max(attach_lens or [0])
+    if sum(min(n, prose_cap) for n in prose_lens) + sum(attach_lens) > budget:
+        attach_cap = _water_level(
+            attach_lens, sum(min(n, prose_cap) for n in prose_lens),
+            budget, floor)
+    trimmed = 0
+    for i, em in enumerate(out):
+        if not isinstance(em, dict):
+            continue
+        body = em.get('body') or ''
+        if prose_lens[i] <= prose_cap and attach_lens[i] <= attach_cap:
+            continue
+        # The block is only cut when it is itself over its cap (phase two);
+        # otherwise it keeps its own full budget.
+        a_cap = (max(1, attach_cap - _CUT_SLACK)
+                 if attach_lens[i] > attach_cap else ATTACHMENT_BODY_CHARS)
+        em['body'] = _trim_keeping_attachment(
+            body, max(1, prose_cap - _CUT_SLACK), a_cap)
+        trimmed += 1
+    print(f'[oneshot] chunk budget: emails={len(out)} chars_before={total} '
+          f'chars_after={_total_body_chars(out)} trimmed={trimmed}')
+    return out
+
+
+def plan_chunks(emails, max_count, budget=CHUNK_BODY_BUDGET_CHARS):
+    """Greedy `(start, end)` slices of `emails`, original order, each at
+    most `max_count` emails and `budget` body characters. An email longer
+    than the budget gets a chunk of its own. Pure."""
+    emails = list(emails or [])
+    max_count = max(1, int(max_count))
+    slices = []
+    start, chars = 0, 0
+    for i, em in enumerate(emails):
+        n = _body_len(em)
+        if i > start and (i - start >= max_count or chars + n > budget):
+            slices.append((start, i))
+            start, chars = i, 0
+        chars += n
+    if emails:
+        slices.append((start, len(emails)))
+    return slices
+
+
 def run_brief_chunks(keys, fn, caller='', require_all=False, workers=None):
     """Run `fn(key)` for every key, up to `workers` at a time, and return
     the results IN KEY ORDER (so the union is order-stable). A failed
@@ -1436,17 +1547,65 @@ def _trim_keeping_attachment(text, prose_cap, attach_cap=ATTACHMENT_BODY_CHARS):
             + _cap(attachment.strip(), attach_cap)).strip()
 
 
-def _scrub_noise(text: str) -> str:
-    """Drop base64 blobs and tracking URLs, collapse whitespace. Fail-open."""
+# Pure text hygiene for the writer's reading copy (Alix 2026-10-03, with the
+# 12,000-char cap: spend the characters on the sender's words, not on link
+# syntax and the mailing-list footer). None of these is a content rule.
+_MD_LINK_RE = re.compile(
+    r'!?\[([^\[\]]*)\]\(\s*[^)\s]*(?:\s+"[^"]*")?\s*\)')
+_URL_ONLY_LINE_RE = re.compile(
+    r'^(?:[-*\u2022\u2013\u2014]\s*)?(?:\[link\]|https?://\S+)$')
+_FOOTER_LINE_RE = re.compile(
+    r'unsubscribe|manage (?:your )?preferences|update (?:your )?preferences'
+    r'|view (?:this email )?in (?:your )?browser|email preferences',
+    re.IGNORECASE)
+
+
+def _drop_footer_tail(text: str) -> str:
+    """Cut from the first mailing-list footer line that sits in the LAST
+    QUARTER of the text to the end. A footer cue earlier than that (a
+    school's "unsubscribe from the lunch list" in paragraph two) is
+    content and stays."""
+    threshold = len(text) * 0.75
+    offset = 0
+    for line in text.split('\n'):
+        if offset >= threshold and _FOOTER_LINE_RE.search(line):
+            return text[:offset].rstrip()
+        offset += len(line) + 1
+    return text
+
+
+def _scrub_noise(text: str, email_prose: bool = True) -> str:
+    """Drop base64 blobs and tracking URLs, collapse whitespace. Fail-open.
+
+    `email_prose=False` (an extracted attachment block) skips the repeated-
+    line and footer cuts: a calendar table can legitimately repeat a line,
+    and a PDF has no mailing-list footer."""
     try:
+        # html2text emits [text](url); the url is already useless to the
+        # writer, so keep the words. First, before the long-URL rule below
+        # would leave "[text]([link]".
+        text = _MD_LINK_RE.sub(lambda m: m.group(1), text)
         # Long unbroken tokens are base64 blobs / tracking strings — never prose.
         text = re.sub(r'\S{200,}', ' ', text)
         # Very long URLs carry no meaning for the model; keep a marker.
         text = re.sub(r'https?://\S{80,}', '[link]', text)
         # Collapse whitespace runs but keep paragraph structure readable.
         text = re.sub(r'[ \t]+', ' ', text)
-        text = re.sub(r'\n{3,}', '\n\n', text)
-        return text.strip()
+        lines = []
+        for line in text.split('\n'):
+            bare = line.strip()
+            # A line that is only a URL / [link] (or a bullet of one) says
+            # nothing; a repeated button/header line says it once.
+            if bare and _URL_ONLY_LINE_RE.match(bare):
+                continue
+            if (email_prose and bare and lines
+                    and lines[-1].strip() == bare):
+                continue
+            lines.append(line)
+        text = re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
+        if email_prose:
+            text = _drop_footer_tail(text)
+        return text
     except Exception:
         return (text or '').strip()
 
@@ -1471,7 +1630,7 @@ def trim_body(body: str, max_chars: int = MAX_BODY_CHARS,
     if not attachment:
         return _cap(_scrub_noise(_strip_quoted_tail(prose)), max_chars)
     kept = _cap(_scrub_noise(_strip_quoted_tail(prose)), max_chars)
-    block = _cap(_scrub_noise(attachment), attach_chars)
+    block = _cap(_scrub_noise(attachment, email_prose=False), attach_chars)
     if not kept.strip():
         return block
     return (kept.rstrip() + '\n\n' + block).strip()
@@ -4120,6 +4279,28 @@ def _provider_unwell(exc):
     return type(exc).__name__ in _PROVIDER_UNWELL
 
 
+def _is_prompt_too_long(exc):
+    """The provider refused the request because the prompt is bigger than
+    the model's window (a 400, not an outage). Staff review of PR #578,
+    2026-10-03: with whole-email reads this is a real way for a heavy day
+    to fail, and the answer is a smaller ask, not a failed-closed letter.
+    Matched on the 400 class plus the message, since every vendor words it
+    differently; any other error is not this."""
+    try:
+        name = type(exc).__name__
+        status = getattr(exc, 'status_code', None)
+        if not (name == 'BadRequestError' or status == 400):
+            return False
+        msg = str(exc).lower()
+        if any(k in msg for k in (
+                'too long', 'context length', 'maximum context',
+                'prompt is too', 'max_tokens')):
+            return True
+        return 'exceeds' in msg and 'token' in msg
+    except Exception:
+        return False
+
+
 def _writer_checkpoint_inputs(user, children, emails, today_iso, model,
                               remember, one_brain, *, stage_version='v1',
                               extra=None):
@@ -4587,6 +4768,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             (user or {}).get('email'))
     source = _writer_source_emails(
         emails or [], (user or {}).get('email') or '', one_brain)
+    # Longest-first character budget BEFORE the calendar facts are stamped
+    # (they are prepended and must never be what gets cut).
+    source = fit_emails_to_budget(source)
     source = _stamp_calendar_facts(source, today_iso, children)
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, source, today_iso, model, remember, one_brain,
@@ -4614,7 +4798,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         data, resp = _extract_json_or_nudge(
             client, model, prompt, resp, user_id, caller)
     except Exception as e:
-        if (not lean_fallback_enabled() or not _provider_unwell(e)
+        if (not lean_fallback_enabled()
+                or not (_provider_unwell(e) or _is_prompt_too_long(e))
                 or _window_is_already_lean(source)):
             raise
         snippet = type(e).__name__
@@ -14072,8 +14257,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if client is None:
                 client = _oneshot_client(model)
             try:
+                # A 30-email day of long newsletters is chunked too: the
+                # count alone no longer says how big the ask is.
                 if (one_brain
-                        and len(emails or []) > ONE_BRAIN_DAILY_CHUNK):
+                        and (len(emails or []) > ONE_BRAIN_DAILY_CHUNK
+                             or _total_body_chars(emails)
+                             > CHUNK_BODY_BUDGET_CHARS)):
                     parsed = _brief_gathered(
                         user, children, emails or [], today_iso, client,
                         model, user_id, remember_block=remember,
@@ -16363,7 +16552,15 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     supplement_after = sum(
         1 for email in emails if isinstance(email, dict)
         and email.get('_sunday_handled_supplement'))
-    chunked = len(emails) > n
+    # Chunks close on a count OR a character budget (original order kept),
+    # so a day of long newsletters splits instead of one oversize call. The
+    # chunk ceiling above (MAX_BRIEF_CHUNKS) still holds: if the budget
+    # would need more chunks than that, fall back to count-only slices and
+    # let the per-chunk fit cut the longest bodies.
+    slices = plan_chunks(emails, n, CHUNK_BODY_BUDGET_CHARS)
+    if len(slices) > _max_brief_chunks():
+        slices = plan_chunks(emails, n, float('inf'))
+    chunked = len(slices) > 1
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, emails, today_iso, model, remember_block, one_brain,
         extra={'caller': caller, 'kind': 'gathered', 'chunk_size': n,
@@ -16376,6 +16573,16 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                 saved['parsed'], emails, user_id,
                 account_scope=(user or {}).get('email') or user_id)
 
+    # Fit and log every chunk up front, in order, on this thread: the
+    # chunks then run in parallel, and logging inside the workers would
+    # reorder which one reaches the model first.
+    fitted_chunks = []
+    for i, (lo, hi) in enumerate(slices):
+        fitted = fit_emails_to_budget(emails[lo:hi])
+        fitted_chunks.append(fitted)
+        print(f'[oneshot] {caller} chunk {i + 1}/{len(slices)} '
+              f'emails={len(fitted)} chars={_total_body_chars(fitted)}')
+
     def _one(i):
         # REMEMBER ONCE (Alix, delivered 2026-09-02 07:01 ET): rule 11
         # makes the writer carry every Remember / open row, so a 71-email
@@ -16387,7 +16594,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         rb = remember_block
         if chunked and i > 0 and remember_block:
             rb = _CHUNK_TAIL_REMEMBER
-        source_chunk = emails[i:i + n]
+        source_chunk = fitted_chunks[i]
         try:
             return _brief_chunk(
                 user, children, source_chunk, today_iso, client, model,
@@ -16396,7 +16603,8 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         except Exception as exc:
             recoverable = (
                 isinstance(exc, json.JSONDecodeError)
-                or type(exc).__name__ == 'APITimeoutError')
+                or type(exc).__name__ == 'APITimeoutError'
+                or _is_prompt_too_long(exc))
             if not recoverable or len(source_chunk) < 2:
                 raise
             midpoint = len(source_chunk) // 2
@@ -16418,9 +16626,9 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                 raise ValueError('split writer child returned no parsed data')
             return [left, right]
 
-    chunk_starts = list(range(0, len(emails), n))
+    chunk_keys = list(range(len(slices)))
     chunk_results = run_brief_chunks(
-        chunk_starts, _one, caller=caller,
+        chunk_keys, _one, caller=caller,
         require_all=require_all)
     if not chunk_results:
         return None
@@ -16442,7 +16650,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         parsed['_already_handled_coverage'] = {
             'status': 'unverified', 'reason': 'writer_input_cap',
             'cap': supplement_after}
-    if len(chunk_results) < len(chunk_starts):
+    if len(chunk_results) < len(chunk_keys):
         parsed['_already_handled_coverage'] = {
             'status': 'unverified', 'reason': 'writer_chunk_partial',
             'cap': len(chunk_results)}

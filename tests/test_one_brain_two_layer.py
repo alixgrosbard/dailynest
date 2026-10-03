@@ -405,7 +405,8 @@ def test_chunked_one_brain_keeps_source_decisions_by_stable_id(monkeypatch):
         [source_one, source_two], '2026-09-01', MagicMock(), 'model', 'u1',
         one_brain=True, chunk_size=1, require_all=True)
 
-    assert seen == ['direct-source:one', 'direct-source:two']
+    # Chunks run in parallel threads: call order is not chunk order.
+    assert sorted(seen) == ['direct-source:one', 'direct-source:two']
     assert parsed['_ignored_source_ids'] == [
         'direct-source:one', 'direct-source:two']
 
@@ -1046,7 +1047,8 @@ def test_one_brain_busy_inbox_fails_closed_if_any_writer_chunk_fails(
         db, 'u1', client=client, emails=emails, persist=False,
         as_of='2026-08-29', check=False)
 
-    assert 'chunk 2 failed' in out['error']
+    # Which chunk gets the failing reply depends on thread scheduling.
+    assert 'failed' in out['error'] and 'writer unavailable' in out['error']
 
 
 def test_one_brain_source_number_needs_matching_subject_proof():

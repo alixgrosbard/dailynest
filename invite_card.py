@@ -127,6 +127,7 @@ def augment_body_with_invite_card(body, sender='', raw_html='',
         return body
     if not text or text.upper() == 'NONE':
         return body
-    # Prepend so trim_body's 2500-char cap cannot drop the date.
+    # Prepend so trim_body's 12,000-char prose cap (the attachment block has
+    # its own budget) can never drop the date.
     extra = '--- INVITE CARD ---\n' + text + '\n\n'
     return extra + (body or '')

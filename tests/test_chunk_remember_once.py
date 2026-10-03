@@ -49,12 +49,14 @@ def test_only_the_first_chunk_carries_the_remember_block():
         user, kids, _emails(5), '2026-09-02', client, 'm', 'u1',
         remember_block=remember, caller='t', one_brain=True,
         chunk_size=3, require_all=True, )
+    # Chunks run in parallel threads, so call order is not chunk order.
     prompts = _prompts(client)
     assert len(prompts) == 2
-    assert 'Mattheo birthday party' in prompts[0]
-    assert 'Mattheo birthday party' not in prompts[1]
-    assert 'CONTINUATION CHUNK' in prompts[1]
-    assert 'CONTINUATION CHUNK' not in prompts[0]
+    first = [p for p in prompts if 'Mattheo birthday party' in p]
+    tail = [p for p in prompts if 'Mattheo birthday party' not in p]
+    assert len(first) == 1 and len(tail) == 1
+    assert 'CONTINUATION CHUNK' in tail[0]
+    assert 'CONTINUATION CHUNK' not in first[0]
 
 
 def test_single_chunk_keeps_the_remember_block_unchanged():
