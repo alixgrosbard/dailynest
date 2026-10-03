@@ -1,6 +1,8 @@
 # The Letter Standard
 
-**Draft for Alix's sign-off, 2026-09-27.** One page. It says what a correct
+**For Alix's signature. Drafted 2026-09-27, revised 2026-10-03** after the
+October 2 delivered letters were reviewed (four rules added below, and a
+section on who grades the grader). One page. It says what a correct
 DailyNest briefing is. Every rule has an id, and `letter_standard.py`
 checks that rule against the finished letter, the same way for every
 family: before it sends, and again every night on the letters Gmail
@@ -91,6 +93,39 @@ without making it wrong; it costs points on the daily score.
 - **not_empty** (hard). A letter has at least one row. An empty letter is
   never mailed.
 
+## Added 2026-10-03, from the October 2 delivered letters
+
+Four rules the first draft did not have. Each one names a defect read off
+a letter Gmail actually received that day. **The checkers for the first
+three are not built yet**; each rule says how it will be checked, so it
+earns its place on this page the same way as the rest. The fourth cannot
+be checked by code alone and says so.
+
+- **dated_ask_is_todo** (hard). A to-do with a deadline is always a To do
+  row with its buttons. It never becomes a gray prep line under an event,
+  whatever verb it uses ("send in", "turn in", "upload", "drop off" count
+  as much as "RSVP" or "pay"). Check: before render, any to-do carrying a
+  deadline that is about to render as a gray line. (Oct 2: an
+  advance-submission deadline shown as small gray text with no button.)
+- **latest_time_only** (hard). A row shows one time. When a newer email
+  moves or skips a session, the row shows the new time, or says skipped,
+  never the old time beside words saying it changed. Check: a row whose
+  own detail names a second clock time next to "moved", "rather than",
+  "instead of", "now at", or two rows with one title on one day at two
+  clocks. (Oct 2: an activity time printed beside text saying that
+  session was skipped.)
+- **prep_once** (hard). A prep note appears once: as the gray line under
+  its event, or as a To do, never both, and never also repeated in the
+  event's own description. Check: the same sentence, punctuation and
+  filler aside, in an event's description and in a gray line or a bottom
+  to-do. (Oct 2: one packing instruction in the event detail and in two
+  bottom to-dos.)
+- **right_event** (soft). A to-do sits under the event its email ties it
+  to, never under one that merely shares a word, a room or a class code.
+  Code cannot prove this on its own; it is checked by the weekly sample
+  read below, and a wrong parent found there counts against the week.
+  (Oct 2: obligations tucked under events that may not be theirs.)
+
 ## How it's scored
 
 Each letter starts at 100. A broken hard rule costs 20, a soft one 4 (at
@@ -112,6 +147,23 @@ the nightly grader reads every one):
   What's left is mostly size (10 letters), which the check can't fix; that
   needs the letter to be shorter at the source.
 
+## Who grades the grader
+
+The code that grades a letter against this page is the same code that
+fixes it before it sends, so it can pass its own mistakes: a repeat it
+cannot see is a repeat it will not count. Two things keep the number
+honest:
+
+- **A weekly sample read.** Ten delivered letters a week (Resend HTML),
+  read against this page by a person, or by an AI from a different vendor
+  than the writer, with no sight of the code's verdict. Its share meeting
+  every hard rule is printed beside the code's share every week. When the
+  two disagree by more than ten points, the sample is right and the
+  checker has a bug.
+- **One change at a time.** The letter-writing model and the rules on this
+  page are never changed in the same week, so the number can say which
+  one moved it.
+
 ## Same rules for everyone
 
 A rule on this page applies to every family. A setting that changes what
@@ -130,3 +182,6 @@ kids, schools, activities, timezone, send time.
    newest first; older ones wait on the dashboard.
 3. **Earlier today's events in a morning letter** are fine; yesterday's are
    not. (Already how the rules above read.)
+4. **Sign this page.** After it is signed, no new rule, filter, fold or
+   switch is added to the letter code unless the rule it serves is on
+   this page first, by id. A fix that cannot name its rule is a patch.
