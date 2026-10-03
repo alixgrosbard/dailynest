@@ -431,11 +431,18 @@ def request_correction_approval(db, class_key, sender=None):
         raise ValueError("a parent correction draft is required before email")
     recipient = (os.environ.get("NOTIFY_EMAIL") or "alixgrosbard@gmail.com").strip()
     draft = repair["correction_draft"]
+    counts = next(g for g in list_business_repair_classes(db)
+                  if g["class_key"] == class_key)
+    households = counts["affected_count"]
+    household_label = "household" if households == 1 else "households"
     text_body = (
-        f"Possible parent correction for: {repair['title']}\n"
-        f"Why: {repair['correction_reason']}\n\n"
-        f"Proposed message to the parent:\n{draft}\n\n"
-        "Please reply OK to approve this draft. No parent email will be sent automatically.\n"
+        "Decision needed: Reply OK to approve this parent correction draft.\n\n"
+        f"Mistake: {repair['title']}\n"
+        f"Why a correction is needed: {repair['correction_reason']}\n"
+        f"Affected so far: {households} {household_label}.\n\n"
+        f"Proposed message to parents:\n{draft}\n\n"
+        "Your OK approves the draft only. No parent email will be sent automatically. "
+        "We will ask for a separate OK before sending anything to parents.\n"
         "Repair queue: https://dailynest.io/admin/qa/findings\n"
     )
     html_body = "<p>" + html.escape(text_body).replace("\n\n", "</p><p>").replace("\n", "<br>") + "</p>"
@@ -446,7 +453,7 @@ def request_correction_approval(db, class_key, sender=None):
         sender = send_email
     result = sender(
         to=recipient,
-        subject=f"DailyNest parent correction for approval: {repair['title']}",
+        subject=f"DailyNest decision needed: approve parent correction draft for {repair['title']}",
         html_body=html_body, text_body=text_body,
         idempotency_key=f"business-correction-proposal-{proposal_hash}",
     )
@@ -502,13 +509,18 @@ def propose_fix(db, class_key, cause, change, sender=None):
     correction = ("A parent correction may be needed. It will need separate approval."
                   if repair["correction_recommended"] else
                   "No immediate parent correction is recommended yet.")
+    households = counts["affected_count"]
+    findings = counts["finding_count"]
     text_body = (
-        f"Problem: {repair['title']}\n"
-        f"Affected households: {counts['affected_count']}\n"
-        f"What we found: {cause}\n"
-        f"Proposed fix: {change}\n"
-        f"{correction}\n\n"
-        "Please reply OK before work starts on this Digest fix.\n"
+        "Decision needed: Reply OK to approve work on this shared Digest fix.\n\n"
+        f"Mistake: {repair['title']}\n"
+        f"Cause: {cause}\n"
+        f"Proposed shared fix: {change}\n"
+        f"Affected so far: {households} {'household' if households == 1 else 'households'} "
+        f"across {findings} {'finding' if findings == 1 else 'findings'}.\n\n"
+        "Your OK lets work start on this fix. It does not send anything to parents. "
+        "If a parent correction is needed, we will ask for your separate OK on its draft.\n"
+        f"{correction}\n"
         "Repair queue: https://dailynest.io/admin/qa/findings\n"
     )
     html_body = "<p>" + html.escape(text_body).replace("\n\n", "</p><p>").replace("\n", "<br>") + "</p>"
@@ -517,7 +529,7 @@ def propose_fix(db, class_key, cause, change, sender=None):
         sender = send_email
     result = sender(
         to=recipient,
-        subject=f"DailyNest repair approval: {repair['title']}",
+        subject=f"DailyNest decision needed: approve Digest fix for {repair['title']}",
         html_body=html_body, text_body=text_body,
         idempotency_key=f"business-repair-proposal-{proposal_hash}",
     )
@@ -781,4 +793,6 @@ def repair_snapshot(db, quality=None):
         "proven": statuses.count("verified"),
         "correction_pending": sum(row["correction_status"] in (
             "needs_review", "draft_ready", "awaiting_approval") for row in rows),
+        "correction_approval_pending": sum(
+            row["correction_status"] == "awaiting_approval" for row in rows),
     }

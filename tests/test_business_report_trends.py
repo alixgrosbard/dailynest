@@ -10,7 +10,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 
 import business_report_trends as trends
-from business_report import build_business_report
+from business_report import _render, build_business_report
 
 DAY = date(2026, 9, 28)
 
@@ -192,17 +192,22 @@ class TestReport:
         }, DAY)
         finding = {"email": "a@x.com", "category": "wrong_date",
                    "summary": "Noble Knights' Day is October 22, not October 3."}
-        subject, html, text = build_business_report(
-            object(), data=_data(),
-            quality={"status": "complete", "total": 3, "reviewed": 3,
+        subject, html, text = _render(
+            _data(), {"status": "complete", "total": 3, "reviewed": 3,
                      "needs_attention": 1, "findings": [finding]},
-            decisions={"status": "available", "items": []},
+            {"status": "available", "items": []},
+            repair={"status": "complete", "needs_ok": 0, "correction_approval_pending": 0,
+                    "correction_pending": 0, "new": 0, "active": 0, "proven": 0, "repeated": 0},
             trends=summary,
             work={"status": "complete",
                   "shipped": [{"title": "To-dos at the bottom", "live": False, "date": "2026-09-29"}],
                   "next": [{"title": "Fix wrong dates", "where": "being built"}]})
-        assert subject == "DailyNest Mon Sep 28: 2 of 3 families got a letter with a mistake (week before: 1)"
+        assert subject == "DailyNest report, Mon Sep 28: no decision needed"
         lines = text.splitlines()
+        assert lines[0] == "Your decision today"
+        assert "No decision needed in this report." in lines[1]
+        assert "A specific repair request will arrive in a separate email." in text
+        assert text.index("Your decision today") < text.index("Letter quality yesterday")
         trend_at = lines.index("Trends: kinds of mistakes, families affected")
         assert lines[trend_at + 1].startswith("• Wrong date: 1 family, up from 0 a day")
         assert "Merged, goes live at the next deploy: To-dos at the bottom" in text
@@ -212,6 +217,64 @@ class TestReport:
         assert "1 cancellations scheduled" not in text
         assert "0 cancellations scheduled, 1 took effect" in text
         assert "Waiting on you" not in text      # nothing waiting, no section
+
+    def test_a_real_decision_leads_and_subject_does_not_say_no_decision(self):
+        subject, _, text = _render(
+            _data(), {"status": "complete", "total": 57, "reviewed": 53},
+            {"status": "available", "items": [{
+                "title": "Choose a price", "request_text": "Pick the price", "url": "https://example.com/price"}]},
+            repair={"status": "complete", "needs_ok": 0, "correction_approval_pending": 0,
+                    "correction_pending": 0, "new": 0, "active": 0, "proven": 0, "repeated": 0},
+            trends={"status": "complete", "checked": 57, "with_mistake": 35,
+                    "week_avg_with_mistake": 14, "kinds": []},
+            work={"status": "complete", "shipped": [], "next": []},
+            fix_check={"status": "unavailable"})
+        assert "decision needed" in subject.lower()
+        assert text.splitlines()[1].startswith("• Choose a price: Pick the price")
+        assert "No decision needed" not in text
+
+    def test_quality_states_review_limit_and_proof_is_not_code_live(self):
+        subject, _, text = _render(
+            _data(), {"status": "partial", "total": 57, "reviewed": 53},
+            {"status": "available", "items": []},
+            repair={"status": "complete", "needs_ok": 0, "correction_approval_pending": 0,
+                    "correction_pending": 0, "new": 0, "active": 0, "proven": 0, "repeated": 0},
+            trends={"status": "complete", "checked": 57, "with_mistake": 35,
+                    "week_avg_with_mistake": 14, "kinds": []},
+            work={"status": "complete", "shipped": [
+                {"title": "Better date checks", "live": True}], "next": []},
+            fix_check={"status": "unavailable"})
+        assert "53 of 57 delivered letters were fact-checked" in text
+        assert "35 of 57 families" in text
+        assert "No repair from this queue has been proven in a later delivered letter" in text
+        assert "Live: Better date checks" in text
+        assert "Live: Better date checks" not in text.split("Proof of fixes")[1].split("Trends:")[0]
+        assert "no decision needed" in subject.lower()
+
+    def test_parent_draft_waiting_for_ok_is_a_real_decision(self):
+        subject, _, text = _render(
+            _data(), {"status": "complete", "total": 0, "reviewed": 0},
+            {"status": "available", "items": []},
+            repair={"status": "complete", "needs_ok": 0,
+                    "correction_pending": 1, "correction_approval_pending": 1,
+                    "new": 0, "active": 0, "proven": 0, "repeated": 0},
+            trends={"status": "unavailable"},
+            work={"status": "complete", "shipped": [], "next": []},
+            fix_check={"status": "unavailable"})
+        assert "decision needed" in subject.lower()
+        assert "1 parent correction draft awaits your OK" in text.split("Letter quality yesterday")[0]
+
+    def test_unavailable_repair_queue_is_not_an_all_clear(self):
+        subject, _, text = _render(
+            _data(), {"status": "unavailable"},
+            {"status": "available", "items": []},
+            repair={"status": "unavailable"},
+            trends={"status": "unavailable"},
+            work={"status": "complete", "shipped": [], "next": []},
+            fix_check={"status": "unavailable"})
+        assert "decisions need checking" in subject.lower()
+        assert "couldn't check repair approvals" in text.split("Letter quality yesterday")[0]
+        assert "No decision needed" not in text
 
 
 def test_a_fix_merged_two_weeks_ago_that_went_live_this_week_is_listed():

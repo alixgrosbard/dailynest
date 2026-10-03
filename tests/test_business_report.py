@@ -38,7 +38,7 @@ def test_report_keeps_partial_evidence_unmeasured_and_escapes_content():
             "title": "Choose <scope>", "request_text": "Pick A & B",
             "url": "https://example.com/decision?x=1&y=2"}]},
     )
-    assert subject == "DailyNest business report for 2026-09-17"
+    assert subject == "DailyNest report, Thu Sep 17: decision needed"
     # No graded letters means no quality number, never a zero.
     assert "couldn't grade yesterday's letters" in text
     assert "Opens: we couldn't measure them" in text
