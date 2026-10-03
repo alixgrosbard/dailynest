@@ -46,7 +46,15 @@ import re
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
-CARRY_FORWARD_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+# Founder first (2026-10-02); Becky, Jordan and Rachel added the same
+# night after their practice run with the second reader graded every
+# keep and drop right (Alix: "Yes").
+CARRY_FORWARD_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'jpkafenbaum@gmail.com',
+    'rachel.senio@gmail.com',
+})
 
 # A to-do that is still owed after its day (a form, a payment, a
 # signature) stays this many days past its deadline, the same grace row
