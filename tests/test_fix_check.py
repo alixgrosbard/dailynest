@@ -486,10 +486,10 @@ def _hit(title, new, families, family="alice", quote="Jack has soccer at 4pm"):
             "examples": [{"family": family, "quote": quote}]}
 
 
-def test_section_sits_right_after_fixed_this_week():
+def test_section_sits_right_after_changes_shipped_this_week():
     _html, text = _render_text(_check())
     heads = [b.splitlines()[0] for b in text.split("\n\n")]
-    assert heads.index("Are our fixes holding?") == heads.index("Fixed this week") + 1
+    assert heads.index("Are our fixes holding?") == heads.index("Changes shipped this week") + 1
 
 
 def test_came_back_wording_and_holding_line():

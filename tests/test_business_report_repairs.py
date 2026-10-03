@@ -224,6 +224,34 @@ def test_new_family_during_proposal_email_requires_fresh_proposal(db):
     assert list_business_repair_classes(db)[0]["status"] == "new"
 
 
+def test_fix_approval_email_leads_with_decision_and_separates_parent_contact(db):
+    from business_report_repairs import list_business_repair_classes, propose_fix
+
+    _review(db, "receipt-clear-fix", "parent1")
+    key = list_business_repair_classes(db)[0]["class_key"]
+    sent = []
+
+    def sender(**kwargs):
+        sent.append(kwargs)
+        return {"id": "clear-fix-email"}
+
+    propose_fix(db, key, "Writer changed the source time", "Keep the source time",
+                sender=sender)
+    message = sent[0]["text_body"]
+    assert message.startswith("Decision needed: Reply OK to approve work on this shared Digest fix.")
+    assert message.index("Mistake:") < message.index("Cause:")
+    assert message.index("Cause:") < message.index("Proposed shared fix:")
+    assert message.index("Proposed shared fix:") < message.index("Affected so far:")
+    assert "1 household" in message
+    assert "1 finding" in message
+    assert "Your OK lets work start" in message
+    assert "does not send anything to parents" in message
+    assert "separate OK" in message
+    assert "parent1@example.com" not in message
+    assert "Decision needed" in sent[0]["html_body"]
+    assert sent[0]["subject"].startswith("DailyNest decision needed:")
+
+
 def test_new_family_before_approval_requires_fresh_proposal(db):
     from business_report_repairs import (approve_fix, list_business_repair_classes,
                                          propose_fix)
@@ -471,7 +499,8 @@ def test_business_report_shows_short_repair_scoreboard_and_partial_coverage(db):
                  "needs_attention": 1, "findings": [finding]},
         decisions={"status": "available", "items": []},
     )
-    assert "Your OK needed:" in text_body
+    assert "Your decision today" in text_body
+    assert "No decision needed in this report" in text_body
     assert "1 possible parent correction" in text_body
     assert "Mistake groups tracked:" in text_body
     assert "fixed and proven" in text_body
@@ -614,8 +643,41 @@ def test_parent_correction_draft_gets_separate_founder_approval_email(db):
     assert request_correction_approval(db, key, sender=sender)["email_id"] == "correction-proposal-1"
     assert len(sent) == 1
     assert "The field trip ends at 9 AM." in sent[0]["text_body"]
-    assert "reply OK" in sent[0]["text_body"]
+    assert "Reply OK" in sent[0]["text_body"]
     assert approve_correction_draft(db, key, "reply-correction-1")["status"] == "approved"
+
+
+def test_parent_correction_email_asks_for_draft_approval_without_sending(db):
+    from business_report_repairs import (list_business_repair_classes,
+                                         record_correction_review,
+                                         request_correction_approval)
+
+    _review(db, "receipt-clear-correction", "parent1")
+    key = list_business_repair_classes(db)[0]["class_key"]
+    record_correction_review(db, key, needed=True,
+                             reason="The event is still ahead",
+                             draft="The field trip ends at 9 AM.")
+    sent = []
+
+    def sender(**kwargs):
+        sent.append(kwargs)
+        return {"id": "clear-correction-email"}
+
+    request_correction_approval(db, key, sender=sender)
+    from business_report_repairs import repair_snapshot
+    assert repair_snapshot(db)["correction_approval_pending"] == 1
+    message = sent[0]["text_body"]
+    assert message.startswith("Decision needed: Reply OK to approve this parent correction draft.")
+    assert message.index("Mistake:") < message.index("Why a correction is needed:")
+    assert message.index("Why a correction is needed:") < message.index("Affected so far:")
+    assert message.index("Affected so far:") < message.index("Proposed message to parents:")
+    assert "1 household" in message
+    assert "The field trip ends at 9 AM." in message
+    assert "Your OK approves the draft only" in message
+    assert "No parent email will be sent automatically" in message
+    assert "separate OK before sending" in message
+    assert "parent1@example.com" not in message
+    assert sent[0]["subject"].startswith("DailyNest decision needed:")
 
 
 def test_new_family_during_correction_email_requires_fresh_review(db):

@@ -174,17 +174,22 @@ def _quality_lines(trends, delivery, quality):
             line += f" {delivery['failed']} failed."
         lines.append(line)
     if isinstance(quality, Mapping) and quality.get("status") == "unavailable":
-        lines.append("The fact-check didn't run on yesterday's letters.")
+        lines.append("We couldn't confirm a fact-check result for yesterday's letters.")
+    elif isinstance(quality, Mapping) and quality.get("total"):
+        reviewed, total = int(quality.get("reviewed") or 0), int(quality.get("total") or 0)
+        if reviewed < total:
+            lines.append(f"{reviewed} of {total} delivered letters had some fact-checking; "
+                         "the rest were not checked. Checked letters may still have unchecked parts.")
+        elif quality.get("status") == "partial":
+            lines.append(f"All {total} delivered letters had some fact-checking, "
+                         "but some parts were not checked.")
     if not isinstance(trends, Mapping) or trends.get("status") != "complete":
         lines.append("We couldn't grade yesterday's letters, so there's no quality number today.")
         return lines
     lines.append(
-        f"{trends['with_mistake']} of {trends['checked']} families got a letter with a mistake "
-        f"a parent would notice ({_avg_text(trends.get('week_avg_with_mistake'))}).")
-    if isinstance(quality, Mapping) and quality.get("total"):
-        reviewed, total = int(quality.get("reviewed") or 0), int(quality.get("total") or 0)
-        if reviewed < total:
-            lines.append(f"The fact-check read {reviewed} of {total} letters; the rest were not fact-checked.")
+        f"{trends['with_mistake']} of {trends['checked']} families with graded letters had a mistake "
+        f"a parent would notice ({_avg_text(trends.get('week_avg_with_mistake'))}). "
+        "This counts families, not every letter sent.")
     if trends.get("unread"):
         lines.append("Not counted, because it couldn't be read: " + ", ".join(trends["unread"]) + ".")
     return lines
@@ -209,28 +214,31 @@ def _work_lines(work, repair):
     else:
         if work.get("shipped_unavailable"):
             fixed.append("We couldn't read the Production Log.")
-        for item in work.get("shipped") or []:
+        shipped = work.get("shipped") or []
+        for item in shipped[:3]:
             where = "Live" if item.get("live") else "Merged, goes live at the next deploy"
             fixed.append(f"{where}: {item['title']}")
-        if work.get("shipped_more"):
-            fixed.append(f"And {work['shipped_more']} more on the Production Log.")
+        shipped_more = max(0, len(shipped) - 3) + int(work.get("shipped_more") or 0)
+        if shipped_more:
+            fixed.append(f"And {shipped_more} more on the Production Log.")
         if not fixed:
             fixed.append("Nothing new merged or went live this week.")
         if work.get("next_unavailable"):
             nxt.append(f"We couldn't read the work list. {BOARD_URL}")
-        for item in work.get("next") or []:
+        next_items = work.get("next") or []
+        for item in next_items[:3]:
             nxt.append(f"{item['title']} ({item['where']})")
-        if work.get("next_more"):
-            nxt.append(f"And {work['next_more']} more in progress.")
+        next_more = max(0, len(next_items) - 3) + int(work.get("next_more") or 0)
+        if next_more:
+            nxt.append(f"And {next_more} more in progress.")
         if not nxt:
             nxt.append("Nothing is being worked on right now.")
         nxt.append(f"Full list: {BOARD_URL}")
     if isinstance(repair, Mapping) and repair.get("status") in ("complete", "partial"):
-        needs_ok = int(repair.get("needs_ok") or 0)
         corrections = int(repair.get("correction_pending") or 0)
-        if needs_ok or corrections:
-            nxt.insert(0, f"Your OK needed: {needs_ok} proposed fix(es); "
-                          f"{corrections} possible parent correction(s) to review.")
+        if corrections:
+            nxt.append(f"{corrections} possible parent correction(s) need separate review. "
+                       "No parent email will be sent without approval.")
         nxt.append(
             f"Mistake groups tracked: {repair.get('new', 0)} new, {repair.get('active', 0)} being fixed, "
             f"{repair.get('proven', 0)} fixed and proven, {repair.get('repeated', 0)} came back.")
@@ -319,6 +327,58 @@ def _alert_lines(alert_health):
     return lines
 
 
+def _decision_summary_lines(decisions, repair):
+    lines = _decision_lines(decisions)
+    repair_unavailable = (not isinstance(repair, Mapping)
+                          or repair.get("status") not in ("complete", "partial"))
+    needs_ok = (int(repair.get("needs_ok") or 0) if isinstance(repair, Mapping)
+                and repair.get("status") in ("complete", "partial") else 0)
+    correction_ok = (int(repair.get("correction_approval_pending") or 0)
+                     if isinstance(repair, Mapping)
+                     and repair.get("status") in ("complete", "partial") else 0)
+    if needs_ok:
+        proposal_word = "proposal" if needs_ok == 1 else "proposals"
+        verb = "awaits" if needs_ok == 1 else "await"
+        lines.insert(0, f"{needs_ok} specific repair {proposal_word} {verb} your OK. "
+                     "Each request comes in a separate email; approval starts the repair, not a parent send.")
+    if correction_ok:
+        draft_word = "draft" if correction_ok == 1 else "drafts"
+        verb = "awaits" if correction_ok == 1 else "await"
+        mail_word = "an email" if correction_ok == 1 else "separate emails"
+        lines.insert(0, f"{correction_ok} parent correction {draft_word} {verb} your OK in {mail_word}. "
+                     "No parent message sends automatically.")
+    if repair_unavailable:
+        lines.insert(0, "We couldn't check repair approvals today.")
+    if not lines:
+        lines = ["No decision needed in this report.",
+                 "A specific repair request will arrive in a separate email."]
+    return lines
+
+
+def _proof_lines(repair, fix_check):
+    if not isinstance(repair, Mapping) or repair.get("status") not in ("complete", "partial"):
+        lines = ["We couldn't confirm which repairs were proven in later delivered letters."]
+    else:
+        proven = int(repair.get("proven") or 0)
+        if proven:
+            group_word = "group is" if proven == 1 else "groups are"
+            lines = [f"{proven} mistake {group_word} fixed and proven in later delivered letters."]
+        else:
+            lines = ["No repair from this queue has been proven in a later delivered letter yet."]
+    if isinstance(fix_check, Mapping) and fix_check.get("status") in ("complete", "partial"):
+        checked = int(fix_check.get("letters_checked") or 0)
+        total = int(fix_check.get("letters_total") or 0)
+        checklist = fix_check.get("checklist") or {}
+        if checked and (int(checklist.get("new") or 0) + int(checklist.get("older") or 0)):
+            recurring = len(fix_check.get("came_back") or [])
+            fix_word = "fix" if recurring == 1 else "fixes"
+            lines.append(f"{recurring} earlier {fix_word} showed up again in {checked} checked letters."
+                         if recurring else f"No earlier fix showed up again in {checked} checked letters.")
+            if fix_check.get("status") == "partial" or checked < total:
+                lines.append("Not every letter was checked.")
+    return lines
+
+
 def _business_lines(engagement, activation, finances):
     lines = []
     totals = (engagement or {}).get("totals") or {}
@@ -365,14 +425,21 @@ def _business_lines(engagement, activation, finances):
     return lines
 
 
-def _subject(report_date, trends):
+def _subject(report_date, decisions, repair):
     label = _day_label(report_date)
-    if isinstance(trends, Mapping) and trends.get("status") == "complete":
-        avg = trends.get("week_avg_with_mistake")
-        tail = f" (week before: {avg:.0f})" if avg is not None else ""
-        return (f"DailyNest {label}: {trends['with_mistake']} of {trends['checked']} "
-                f"families got a letter with a mistake{tail}")
-    return f"DailyNest business report for {report_date}"
+    needs_ok = (int(repair.get("needs_ok") or 0) if isinstance(repair, Mapping)
+                and repair.get("status") in ("complete", "partial") else 0)
+    correction_ok = (int(repair.get("correction_approval_pending") or 0)
+                     if isinstance(repair, Mapping)
+                     and repair.get("status") in ("complete", "partial") else 0)
+    status = (decisions or {}).get("status") if isinstance(decisions, Mapping) else None
+    if needs_ok or correction_ok or (decisions or {}).get("items"):
+        state = "decision needed"
+    elif status != "available" or not isinstance(repair, Mapping) or repair.get("status") not in ("complete", "partial"):
+        state = "decisions need checking"
+    else:
+        state = "no decision needed"
+    return f"DailyNest report, {label}: {state}"
 
 
 _LINK_NAMES = ((BOARD_URL, "Open the work list"), (FOUNDER_WORK_RECORD_URL, "Open the work record"))
@@ -398,22 +465,21 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
 
     fixed, nxt = _work_lines(work, repair)
     sections = [
+        ("Your decision today", _decision_summary_lines(decisions, repair)),
         ("Letter quality yesterday", _quality_lines(trends, delivery, quality)),
+        ("Proof of fixes", _proof_lines(repair, fix_check)),
         ("Trends: kinds of mistakes, families affected", _trend_lines(trends)),
-        ("Fixed this week", fixed),
+        ("Changes shipped this week", fixed),
         ("Are our fixes holding?", _fix_check_lines(fix_check)),
-        ("Fixing next", nxt),
+        ("Work underway", nxt),
     ]
-    needs_you = _decision_lines(decisions)
     alerts = _alert_lines(alert_health)
     if alerts:
         sections.append(("Founder alerts", alerts))
-    if needs_you:
-        sections.append(("Waiting on you", needs_you))
     sections.append(("Business", _business_lines(engagement, activation, finances)))
 
-    subject = _subject(report_date, trends)
-    html_parts = ['<html><body style="margin:0;background:#FDF8F3;">'
+    subject = _subject(report_date, decisions, repair)
+    html_parts = ['<html lang="en" dir="ltr"><body style="margin:0;background:#FDF8F3;">'
                   '<div style="max-width:640px;margin:0 auto;padding:20px 16px;'
                   'font-family:Nunito,Arial,Helvetica,sans-serif;color:#1A1A1F;font-size:15px;line-height:1.5;">']
     html_parts.append(f'<h1 style="font-family:Georgia,serif;font-size:22px;margin:0 0 12px;">{_safe(subject)}</h1>')
