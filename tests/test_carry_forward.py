@@ -99,6 +99,17 @@ def test_unset_is_on_for_the_founder_only(monkeypatch):
     assert not cf.enabled_for(FOUNDER)
 
 
+def test_three_friends_are_on_with_the_founder(monkeypatch):
+    monkeypatch.delenv('CARRY_FORWARD_ENABLED', raising=False)
+    monkeypatch.delenv('CARRY_FORWARD_ACCOUNTS', raising=False)
+    monkeypatch.delenv('CARRY_FORWARD_FLEET', raising=False)
+    for email in ('beckykatzdavis@gmail.com', 'jpkafenbaum@gmail.com',
+                  'rachel.senio@gmail.com'):
+        assert cf.enabled_for(email)
+    monkeypatch.setenv('CARRY_FORWARD_ACCOUNTS', FOUNDER)
+    assert not cf.enabled_for('rachel.senio@gmail.com')
+
+
 def test_founder_only_and_env_list_only_narrows(monkeypatch):
     monkeypatch.setenv('CARRY_FORWARD_ENABLED', '1')
     monkeypatch.delenv('CARRY_FORWARD_ACCOUNTS', raising=False)
