@@ -244,7 +244,8 @@ class TestReport:
             work={"status": "complete", "shipped": [
                 {"title": "Better date checks", "live": True}], "next": []},
             fix_check={"status": "unavailable"})
-        assert "53 of 57 delivered letters were fact-checked" in text
+        assert "53 of 57 delivered letters had some fact-checking" in text
+        assert "Checked letters may still have unchecked parts" in text
         assert "35 of 57 families" in text
         assert "No repair from this queue has been proven in a later delivered letter" in text
         assert "Live: Better date checks" in text
@@ -275,6 +276,19 @@ class TestReport:
         assert "decisions need checking" in subject.lower()
         assert "couldn't check repair approvals" in text.split("Letter quality yesterday")[0]
         assert "No decision needed" not in text
+
+    def test_all_letters_partly_checked_does_not_sound_fully_cleared(self):
+        _, _, text = _render(
+            _data(), {"status": "partial", "total": 57, "reviewed": 57},
+            {"status": "available", "items": []},
+            repair={"status": "complete", "needs_ok": 0, "correction_approval_pending": 0,
+                    "correction_pending": 0, "new": 0, "active": 0, "proven": 0, "repeated": 0},
+            trends={"status": "complete", "checked": 57, "with_mistake": 35,
+                    "week_avg_with_mistake": None, "kinds": []},
+            work={"status": "complete", "shipped": [], "next": []},
+            fix_check={"status": "unavailable"})
+        assert "All 57 delivered letters had some fact-checking, but some parts were not checked" in text
+        assert "57 of 57 delivered letters were fact-checked" not in text
 
 
 def test_a_fix_merged_two_weeks_ago_that_went_live_this_week_is_listed():

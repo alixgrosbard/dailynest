@@ -174,12 +174,15 @@ def _quality_lines(trends, delivery, quality):
             line += f" {delivery['failed']} failed."
         lines.append(line)
     if isinstance(quality, Mapping) and quality.get("status") == "unavailable":
-        lines.append("The fact-check didn't run on yesterday's letters.")
+        lines.append("We couldn't confirm a fact-check result for yesterday's letters.")
     elif isinstance(quality, Mapping) and quality.get("total"):
         reviewed, total = int(quality.get("reviewed") or 0), int(quality.get("total") or 0)
         if reviewed < total:
-            lines.append(f"{reviewed} of {total} delivered letters were fact-checked. "
-                         "The rest have not been cleared by the fact-check.")
+            lines.append(f"{reviewed} of {total} delivered letters had some fact-checking; "
+                         "the rest were not checked. Checked letters may still have unchecked parts.")
+        elif quality.get("status") == "partial":
+            lines.append(f"All {total} delivered letters had some fact-checking, "
+                         "but some parts were not checked.")
     if not isinstance(trends, Mapping) or trends.get("status") != "complete":
         lines.append("We couldn't grade yesterday's letters, so there's no quality number today.")
         return lines
