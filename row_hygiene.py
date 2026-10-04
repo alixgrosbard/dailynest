@@ -1035,8 +1035,9 @@ def closure_copy_twin(copy_row, other, kid_names: Iterable[str] = (),
     if (bool(_HALF_DAY_RE.search(row_title(copy_row, 'event')))
             != bool(_HALF_DAY_RE.search(row_title(other, 'event')))):
         return False
-    school = _whole_school_of(copy_row, 'event', org_names)
-    if not school or school != _whole_school_of(other, 'event', org_names):
+    school = _whole_school_of(copy_row, 'event', org_names, loose=True)
+    if not school or school != _whole_school_of(other, 'event', org_names,
+                                                loose=True):
         return False
     return _kids_compatible(effective_kid(copy_row, 'event', kid_names),
                             effective_kid(other, 'event', kid_names))
@@ -1340,6 +1341,20 @@ def drop_duplicate_calendar_spans(events: List[dict], kid_names: Iterable[str] =
     return [r for r in (events or []) if id(r) not in dropped_ids], dropped
 
 
+def _common_detail(rows) -> str:
+    """The sentences every row's detail says, in the first row's words."""
+    def sentences(row):
+        text = str((row or {}).get('description') or '')
+        return [t.strip() for t in re.split(r'(?<=[.;!?])\s+', text) if t.strip()]
+
+    def key(sentence):
+        return ' '.join(re.findall(r'[a-z0-9]+', sentence.casefold()))
+
+    first, rest = sentences(rows[0]), [{key(x) for x in sentences(r)} for r in rows[1:]]
+    kept = [sent for sent in first if key(sent) and all(key(sent) in r for r in rest)]
+    return ' '.join(kept)
+
+
 def merge_consecutive_closure_days(events: List[dict], kid_names: Iterable[str] = (),
                                    org_names: Iterable[str] = ()):
     """Return ``(kept, dropped_pairs)``. The same day off printed once per
@@ -1380,8 +1395,10 @@ def merge_consecutive_closure_days(events: List[dict], kid_names: Iterable[str] 
             if not (gap == 1 or (gap == 3 and prev.weekday() == 4)):
                 continue
             # A later day that says something the first does not (the
-            # conference hours for that day) keeps its own row.
-            if _day_row_adds_detail(other, first):
+            # conference hours for that day) keeps its own row, and so does
+            # a first day whose own detail the later day lacks: the merged
+            # row prints only what was true for every day.
+            if _day_row_adds_detail(other, first) or _day_row_adds_detail(first, other):
                 continue
             if _schools_disagree(first, other) or not _kids_compatible(
                     effective_kid(first, 'event', kid_names),
@@ -1392,6 +1409,15 @@ def merge_consecutive_closure_days(events: List[dict], kid_names: Iterable[str] 
         if len(chain) < 2:
             continue
         merged = dict(first, end_date=last)
+        # Only text true for every day: a detail that two days share stays,
+        # a day-specific one ("Conferences 8-12") would now span the break.
+        merged['description'] = _common_detail([first] + chain[1:])
+        ids = [source_id(first)] + [source_id(o) for o in chain[1:]]
+        extra = [i for i in dict.fromkeys(ids) if i and i != source_id(first)]
+        if extra:
+            # Day one's link stays; the other days' emails ride along so the
+            # footer and Hide can address them too.
+            merged['_merged_source_ids'] = extra
         if not row_kid(merged):
             for other in chain[1:]:
                 if row_kid(other):
@@ -1730,7 +1756,7 @@ def _calendar_vouches(cal, other, org_names) -> bool:
     return bool(school and school == cal_school)
 
 
-def _whole_school_of(row, kind, org_names) -> str:
+def _whole_school_of(row, kind, org_names, loose=False) -> str:
     """The registered school a row is about as a whole: the one named in
     front of the colon, else the whole location. '' when it names none, or
     names a part of one ("PS 267 Band")."""
@@ -1740,7 +1766,10 @@ def _whole_school_of(row, kind, org_names) -> str:
     place = ' '.join(str((row or {}).get('location') or '').split())
     if place:
         school, scope = _school_prefix(place, org_names)
-        if school and not scope:
+        # ``loose``: a location that names the school and a program inside it
+        # ("Eisenhower / Kid Zone") is still that school, for a day the
+        # whole school is closed.
+        if school and (not scope or loose):
             return school
     return ''
 

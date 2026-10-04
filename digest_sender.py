@@ -7347,12 +7347,12 @@ class DigestSender:
                 _nested = _event.pop('_context_actions', None) or []
                 _event.pop('_context_promoted', None)
                 # A to-do the same-fact judge read as only preparing for this
-                # event (`_judged_prep`: "RSVP" on the event's own day, "pack
-                # the white jersey") is its gray line, never a To do row.
-                _prep = [a for a in _nested if a.get('_judged_prep')
-                         or not _todo_layout.is_real_ask(a)]
-                _moved.extend(a for a in _nested if not (
-                    a.get('_judged_prep') or not _todo_layout.is_real_ask(a)))
+                # event (`_judged_prep`: "pack the white jersey") nests here
+                # but is a gray line only when it is not a real ask. Belt and
+                # braces: a payment, hand-in or RSVP keeps its Done button and
+                # its date as a To do row whatever a model said.
+                _prep = [a for a in _nested if not _todo_layout.is_real_ask(a)]
+                _moved.extend(a for a in _nested if _todo_layout.is_real_ask(a))
                 _line = _todo_layout.context_line(_prep)
                 if _line:
                     _event['_context_line'] = _line

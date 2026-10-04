@@ -265,11 +265,15 @@ def _field(row, *names) -> str:
 
 
 def _row_text(label, row, kind, evidence) -> Tuple[str, List[str]]:
-    """The prompt block for one row, and the strings a quote may come from."""
+    """The prompt block for one row, and the evidence strings a quote may
+    come from (detail, subject, source excerpt; never the title)."""
     title = _title(row, kind)
     when = _field(row, 'date', 'deadline')
     parts = [f'{label}: {title}']
-    hay = [title]
+    # A quote may come from the EVIDENCE only: the row's own detail, the
+    # sender's subject or the source email excerpt. A title alone proves
+    # nothing ("Dribbl" is in both Dribbl sessions).
+    hay = []
     meta = []
     if when:
         end = _field(row, 'end_date')[:10]
@@ -280,7 +284,6 @@ def _row_text(label, row, kind, evidence) -> Tuple[str, List[str]]:
         meta.append(f'kid {_field(row, "child", "child_name")}')
     if _field(row, 'location'):
         meta.append(f'place {_field(row, "location")[:80]}')
-        hay.append(_field(row, 'location'))
     if meta:
         parts.append('   ' + '; '.join(meta))
     detail = _field(row, 'description')[:200]
@@ -332,14 +335,34 @@ def _evidence(row, kind, emails, kid_names, org_names) -> str:
     return body[start:start + EVIDENCE_CHARS]
 
 
-def _signature(kind, a, b) -> tuple:
+def _clock_supersession(texts, ca, cb) -> bool:
+    """One of the texts says one of the two clocks was replaced ("moved from
+    1:30", "rather than 10:30") or names both with a change word
+    ("rescheduled ... 2:20 ... 1:30"). The vocabulary drop_superseded_times
+    uses; a backup plan ("in case of rain") is not a change."""
+    import row_hygiene as rh
+    for text in texts:
+        text = str(text or '')
+        if not text or rh._CONDITIONAL_RE.search(text):
+            continue
+        if rh._replaced_clock(text, ca) or rh._replaced_clock(text, cb):
+            return True
+        named = rh._clocks_named(text, '')
+        if rh._CHANGE_CUE_RE.search(text) and ca in named and cb in named:
+            return True
+    return False
+
+
+def _signature(kind, a, b, scope='') -> tuple:
     def one(row):
         return tuple(' '.join(str(row.get(k) or '').casefold().split())
                      for k in ('title', 'task', 'date', 'deadline', 'time',
                                'child', 'location')) + (
             ' '.join(str(row.get('description') or '').casefold().split())[:80],
             str(row.get('gmail_id') or row.get('source_email_id') or ''))
-    return (kind,) + tuple(sorted((one(a), one(b))))
+    # The scope (user) is part of the key: the same two rows under another
+    # family come with that family's evidence and must be asked again.
+    return (str(scope or ''), kind) + tuple(sorted((one(a), one(b))))
 
 
 def judge_model() -> str:
@@ -403,6 +426,19 @@ def judge(pairs, emails, client, model, user_id=None, roster=None) -> List[dict]
         if verdict in ('same', 'prep') and not od._quote_verified(
                 quote, hays[n - 1]):
             verdict = 'unsure'
+        if verdict == 'same':
+            # Two clocks are two sessions unless a row's own detail, its
+            # sender's subject or its source email says one replaced the
+            # other. A quote proves the judge read something, not that two
+            # clocks are one session.
+            _k, row_a, row_b = pairs[n - 1]
+            import row_hygiene as rh
+            ca, cb = rh.row_clock(row_a), rh.row_clock(row_b)
+            if ca and cb and ca != cb and not _clock_supersession(
+                    hays[n - 1], ca, cb):
+                print('[same-fact] two clocks, no change wording: kept both '
+                      f'({_title(row_a, "action" if _k == "action" else "event")[:60]!r})')
+                verdict = 'unsure'
         out[n - 1] = {'verdict': verdict,
                       'quote': quote if verdict in ('same', 'prep') else ''}
     return out
@@ -475,13 +511,35 @@ def _hide_twin(parsed, kind, survivor, twin, quote, merge_kind=None) -> bool:
     return False
 
 
+_DATED_ASK_RE = re.compile(
+    r'(?i)\b(?:send in|turn in|hand in|drop off|upload|pay|sign|submit|rsvp|'
+    r'register|reply)\b')
+
+
+def _is_real_ask(todo) -> bool:
+    """A to-do that asks the parent to DO something with a hand-in, a payment
+    or a reply: never a gray prep line, which has no Done button and drops
+    the deadline. The renderer's own test (todo_cap.is_real_ask), plus the
+    dated-ask verbs when the to-do carries its own deadline."""
+    try:
+        import todo_cap
+        if todo_cap.is_real_ask(todo):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    task = str((todo or {}).get('task') or (todo or {}).get('title') or '')
+    return bool(_DATED_ASK_RE.search(task)) and bool(
+        str((todo or {}).get('deadline') or '').strip())
+
+
 def _apply_cross(parsed, event, todo, verdict, kid_names, org_names) -> int:
     """An event beside a to-do the judge read. ``same`` on one day folds the
     event into the to-do (the precedent in row_hygiene.fold_events_into_todos:
     the to-do survives and takes the clock and place); anything else that is
-    ``same`` or ``prep`` makes the to-do the event's gray prep line. A to-do
-    due BEFORE the event's day is its own ask and is never prep; a to-do the
-    parent was reminded about again keeps its own row."""
+    ``same`` or ``prep`` makes the to-do the event's gray prep line, but only
+    a pure prep (bring, wear, pack, dress; no hand-in, payment or reply). A
+    to-do due BEFORE the event's day is its own ask and is never prep; a
+    to-do the parent was reminded about again keeps its own row."""
     import row_hygiene as rh
     event_day = rh.row_date(event, 'event')
     due = rh.row_date(todo, 'action')
@@ -497,6 +555,12 @@ def _apply_cross(parsed, event, todo, verdict, kid_names, org_names) -> int:
             return 1
         return 0
     if todo.get('_asked_again') or rh.is_curated(todo):
+        return 0
+    if _is_real_ask(todo):
+        # "Pay the $50 zoo trip fee" due the trip day restates nothing: it
+        # keeps its Done button and its date as its own To do row.
+        print(f'[same-fact] kept {_title(todo, "action")[:80]!r}: a real ask '
+              'is never a gray line')
         return 0
     todo['related_event_title'] = _title(event, 'event')
     if event_day:
@@ -534,7 +598,7 @@ def apply(parsed, children, emails=None, client=None, model=None,
         verdicts = [None] * len(pairs)
         todo = []
         for i, (kind, a, b) in enumerate(pairs):
-            cached = _CACHE.get(_signature(kind, a, b))
+            cached = _CACHE.get(_signature(kind, a, b, user_id))
             if cached is not None:
                 verdicts[i] = cached
             else:
@@ -566,7 +630,7 @@ def apply(parsed, children, emails=None, client=None, model=None,
             asked = len(ask)
             for i, verdict in zip(todo, result):
                 verdicts[i] = (verdict['verdict'], verdict['quote'])
-                _remember(_signature(*pairs[i]), verdicts[i])
+                _remember(_signature(*pairs[i], user_id), verdicts[i])
         same = sum(1 for v in verdicts if v and v[0] == 'same')
         prep = sum(1 for v in verdicts if v and v[0] == 'prep')
         unsure = sum(1 for v in verdicts if v and v[0] == 'unsure')

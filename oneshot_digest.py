@@ -12208,21 +12208,67 @@ def _row_store_ids(row):
     return ids
 
 
-def _note_folded_store_twin(parsed, kind, twin, survivor):
+def _link_fold(survivor, twin):
+    """Tie a folded twin to the row that absorbed it with a plain string key
+    (it survives a checkpoint round trip, an object reference would not), so
+    persist can ask "did the survivor actually get stored?" before it hides
+    the twin's stored row."""
+    import uuid
+    key = survivor.get('_fold_key')
+    if not key:
+        key = uuid.uuid4().hex[:12]
+        survivor['_fold_key'] = key
+    if isinstance(twin, dict):
+        twin['_folded_into_key'] = key
+    return key
+
+
+def _note_folded_store_twin(parsed, kind, twin, survivor, require_persisted=False):
     """Remember a folded twin that is a STORED row (carry-forward brought it
     back), so persist can mark that stored row hidden (`duplicate_fold`) and
     tomorrow's carry-forward and Remember block stop offering it. A twin
-    that was only ever a writer row has no stored copy and needs nothing."""
+    that was only ever a writer row has no stored copy and needs nothing.
+
+    The twin's stored row is hidden ONLY if the survivor ended persist
+    stored (`_fold_survivor_stored`): hiding it when the survivor's save
+    failed would leave neither copy tomorrow. ``require_persisted`` is for a
+    survivor that IS the old stored row under a new title: its own old id
+    does not count, it must have been written under a fresh one."""
     try:
-        ids = _row_store_ids(twin) - _row_store_ids(survivor)
+        same_row = survivor is twin
+        if same_row:
+            key = _link_fold(survivor, None)
+            ids = _row_store_ids(twin)
+        else:
+            key = _link_fold(survivor, twin) if isinstance(survivor, dict) and survivor else ''
+            ids = _row_store_ids(twin) - (_row_store_ids(survivor) if isinstance(survivor, dict) else set())
         if not ids:
             return
         notes = parsed.setdefault('_folded_store_twins', [])
         for item_id in sorted(ids):
-            notes.append({'kind': kind, 'id': item_id,
+            notes.append({'kind': kind, 'id': item_id, 'survivor_key': key,
+                          'require_persisted': bool(require_persisted),
                           'title': str(twin.get('title') or twin.get('task') or '')})
     except Exception as exc:  # noqa: BLE001
         print(f'[one-brain] folded-twin note skipped (non-fatal): {exc}')
+
+
+def _fold_survivor_stored(parsed, key, require_persisted=False):
+    """True when the row carrying fold key ``key`` was stored by persist
+    (`event_id` / `_action_id`), or, unless ``require_persisted``, is itself
+    a stored row carried back under its own id. A missing key means a note
+    from before keys existed: allow."""
+    if not key:
+        return True
+    for list_key, id_key in (('events', 'event_id'), ('action_items', '_action_id')):
+        for row in parsed.get(list_key) or []:
+            if not isinstance(row, dict) or row.get('_fold_key') != key:
+                continue
+            if row.get(id_key):
+                return True
+            if not require_persisted and row.get('_carried_id'):
+                return True
+    return False
 
 
 def _merge_carried_rewrite(parsed, carried, fresh, kind, kid_names, org_names):
@@ -12236,7 +12282,8 @@ def _merge_carried_rewrite(parsed, carried, fresh, kind, kid_names, org_names):
             > _rh._specificity(carried, kind, kid_names, org_names)):
         key = 'title' if kind == 'event' else 'task'
         if fresh.get(key):
-            _note_folded_store_twin(parsed, kind, carried, {})
+            _note_folded_store_twin(parsed, kind, carried, carried,
+                                    require_persisted=True)
             carried['_carried_title_was'] = carried.get(key)
             carried[key] = fresh[key]
     _merge(carried, fresh, kind)
@@ -13637,6 +13684,11 @@ def _hide_folded_store_twins(db, user_id, parsed):
         kind, item_id = note.get('kind'), str(note.get('id') or '')
         if not item_id or item_id in printing or (kind, item_id) in done:
             continue
+        if not _fold_survivor_stored(parsed, note.get('survivor_key'),
+                                     bool(note.get('require_persisted'))):
+            print(f"[same-fact] kept store twin open: survivor not persisted "
+                  f"({kind} {item_id}: {str(note.get('title') or '')[:80]!r})")
+            continue
         done.add((kind, item_id))
         fn = getattr(db, 'mark_event_hidden' if kind == 'event'
                      else 'mark_action_hidden', None)
@@ -13693,6 +13745,11 @@ def _persist_one_brain_hidden(db, user_id, parsed):
             if not row_id:
                 continue
             if cls == 'duplicate_fold' and str(row_id) in visible_ids:
+                continue
+            if cls == 'duplicate_fold' and not _fold_survivor_stored(
+                    parsed, row.get('_folded_into_key')):
+                print(f'[same-fact] kept store twin open: survivor not '
+                      f'persisted ({kind} {row_id}: {title[:80]!r})')
                 continue
             try:
                 fn = getattr(db, marker, None)
