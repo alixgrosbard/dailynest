@@ -141,6 +141,10 @@ def test_route_says_what_is_missing(client, monkeypatch):
     monkeypatch.delenv('OPENAI_API_KEY', raising=False)
     monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: True)
     monkeypatch.setattr(oneshot_digest, 'bakeoff_running', lambda: False)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_letters_in_flight',
+                        lambda: 0)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_letters_in_flight',
+                        lambda: 0)
     with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
         r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
                        '&user=alixgrosbard@gmail.com&execute=1')
@@ -210,6 +214,8 @@ def test_route_all_runs_every_test_family_one_after_another(client, monkeypatch)
     monkeypatch.setattr(web_server, 'Database', lambda: _DB())
     monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: True)
     monkeypatch.setattr(oneshot_digest, 'bakeoff_running', lambda: False)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_letters_in_flight',
+                        lambda: 0)
     with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
         r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
                        '&user=all&execute=1')
@@ -318,6 +324,10 @@ def test_quiet_hours_are_overnight_eastern():
     assert oneshot_digest.bakeoff_quiet_now(at(9))      # 5:30am EDT
     assert not oneshot_digest.bakeoff_quiet_now(at(10))  # 6:30am EDT
     assert not oneshot_digest.bakeoff_quiet_now(at(12))  # 8:30am EDT
+    assert not oneshot_digest.bakeoff_quiet_now(at(16))  # 12:30pm EDT
+    assert oneshot_digest.bakeoff_quiet_now(at(18))     # 2:30pm EDT
+    assert oneshot_digest.bakeoff_quiet_now(at(21))     # 5:30pm EDT
+    assert not oneshot_digest.bakeoff_quiet_now(at(22))  # 6:30pm EDT
     assert not oneshot_digest.bakeoff_quiet_now(at(23))  # 7:30pm EDT
 
 
@@ -364,13 +374,15 @@ def test_route_refuses_outside_quiet_hours_and_takes_a_list(client,
 
     monkeypatch.setattr(web_server, 'Database', lambda: _DB())
     monkeypatch.setattr(oneshot_digest, 'bakeoff_running', lambda: False)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_letters_in_flight',
+                        lambda: 0)
     url = ('/admin/writer-bakeoff?key=test-admin-key-only&execute=1'
            '&user=alixgrosbard@gmail.com,beckykatzdavis@gmail.com')
     monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: False)
     with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
         d = client.get(url).get_json()
     spawn.assert_not_called()
-    assert any('10pm' in p for p in d['problems'])
+    assert any('1pm' in p for p in d['problems'])
     monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: True)
     with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
         d = client.get(url).get_json()
@@ -380,3 +392,55 @@ def test_route_refuses_outside_quiet_hours_and_takes_a_list(client,
     r = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
                    '&user=alixgrosbard@gmail.com,eve@evil.com')
     assert r.status_code == 400
+
+
+def test_route_refuses_while_a_letter_is_being_written(client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    import web_server
+
+    class _DB:
+        def get_user_by_email(self, addr):
+            return {'id': 'id-' + addr}
+
+    monkeypatch.setattr(web_server, 'Database', lambda: _DB())
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_running', lambda: False)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: True)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_letters_in_flight',
+                        lambda: 2)
+    with patch.object(oneshot_digest, 'spawn_writer_bakeoff') as spawn:
+        d = client.get('/admin/writer-bakeoff?key=test-admin-key-only'
+                       '&user=alixgrosbard@gmail.com&execute=1').get_json()
+    spawn.assert_not_called()
+    assert any('being written' in p for p in d['problems'])
+
+
+def test_bakeoff_waits_for_a_letter_to_finish(monkeypatch):
+    counts = iter([1, 1, 0])
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_letters_in_flight',
+                        lambda: next(counts, 0))
+    monkeypatch.setattr(oneshot_digest, 'BAKEOFF_WAIT_SECONDS', 0)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: True)
+    ran = []
+    monkeypatch.setattr(oneshot_digest, 'run_writer_bakeoff',
+                        lambda db, uid, email, **k: ran.append(email))
+    t = oneshot_digest.spawn_writer_bakeoff(
+        None, None, families=[('u1', 'a@b.com')])
+    t.join(5)
+    assert ran == ['a@b.com']
+
+
+def test_bakeoff_gives_up_if_letters_never_stop(monkeypatch):
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_letters_in_flight',
+                        lambda: 1)
+    monkeypatch.setattr(oneshot_digest, 'BAKEOFF_WAIT_SECONDS', 0)
+    monkeypatch.setattr(oneshot_digest, 'BAKEOFF_MAX_WAITS', 2)
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_quiet_now', lambda: True)
+    ran = []
+    monkeypatch.setattr(oneshot_digest, 'run_writer_bakeoff',
+                        lambda db, uid, email, **k: ran.append(email))
+    t = oneshot_digest.spawn_writer_bakeoff(
+        None, None, families=[('u1', 'a@b.com')])
+    t.join(5)
+    assert ran == []

@@ -24708,7 +24708,8 @@ def admin_writer_bakeoff():
       Grok, ChatGPT Sol)
       user=all runs every shadow-allowlist family, one after another;
       user=a@x.com,b@y.com runs just those.
-      Only one runs at a time, and only 10pm-6am ET (02:00-10:00 UTC).
+      Only one runs at a time, only 1pm-6pm or 10pm-6am ET, and never
+      while a real letter is being written.
 
     persist=False. Nothing is saved to the family and nothing is mailed to
     anyone (founder 2026-10-02: "I dont want customers digests sent to
@@ -24777,11 +24778,15 @@ def admin_writer_bakeoff():
         'persist': False,
         'problems': problems,
     }
+    payload_execute = request.args.get('execute', '') == '1'
     if oneshot_digest.bakeoff_running():
         problems.append('a bake-off is already running; wait for it')
     if not oneshot_digest.bakeoff_quiet_now():
-        problems.append('only runs 10pm-6am ET, when no letters are '
-                        'being written')
+        problems.append('only runs 1pm-6pm or 10pm-6am ET, away from the '
+                        'morning and evening letters')
+    elif payload_execute and oneshot_digest.bakeoff_letters_in_flight():
+        problems.append('a letter is being written right now; try again '
+                        'in a few minutes')
     if not families or problems or not payload['execute']:
         payload['note'] = ('dry run, add &execute=1 to write the letters'
                            if families and not problems else 'cannot run')
