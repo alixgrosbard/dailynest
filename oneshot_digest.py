@@ -1290,6 +1290,96 @@ def run_brief_chunks(keys, fn, caller='', require_all=False, workers=None):
     return out
 
 
+# ONE WRITER CALL STAYS THE SIZE THAT WORKS (2026-10-04). Raising the
+# per-email cap from 2,500 to 20,000 characters (2026-10-03, "the writer
+# reads the whole school email") made a 40-email chunk up to ~800k
+# characters, and the 4:30am ET pre-builds for lcfreeman, kwalsh686,
+# jacob.alissa and patryfa all timed out on the writer. The fix keeps
+# whole emails and changes how many go in one call: a chunk closes at
+# 40 emails OR WRITER_CHUNK_CHARS characters, whichever comes first.
+# If that needs more chunks than the brief allows, the longest emails
+# are cut down step by step, ending at the old 2,500, so the worst case
+# is exactly the letter we wrote before 2026-10-03.
+WRITER_CHUNK_CHARS = 100000
+_WRITER_BODY_CAP_STEPS = (MAX_BODY_CHARS, 10000, 5000, 2500)
+
+
+def _writer_chunk_chars():
+    raw = (os.environ.get('WRITER_CHUNK_CHARS') or '').strip()
+    try:
+        return max(20000, min(400000, int(raw))) if raw else WRITER_CHUNK_CHARS
+    except ValueError:
+        return WRITER_CHUNK_CHARS
+
+
+def _writer_body_cap(em):
+    try:
+        cap = int((em or {}).get('_writer_body_cap') or 0)
+    except (TypeError, ValueError, AttributeError):
+        cap = 0
+    return cap if 0 < cap < MAX_BODY_CHARS else MAX_BODY_CHARS
+
+
+def _writer_email_chars(em, cap=None):
+    if not isinstance(em, dict):
+        return 0
+    body = trim_body(em.get('body', '') or '',
+                     cap if cap else _writer_body_cap(em))
+    return (len(body) + len(str(em.get('subject') or ''))
+            + len(str(em.get('sender') or '')) + 120)
+
+
+def writer_window_chars(emails):
+    return sum(_writer_email_chars(em) for em in (emails or []))
+
+
+def _pack_bounds(sizes, n, budget):
+    bounds, start, used = [], 0, 0
+    for i, size in enumerate(sizes):
+        if i > start and (i - start >= n or used + size > budget):
+            bounds.append((start, i))
+            start, used = i, 0
+        used += size
+    if sizes:
+        bounds.append((start, len(sizes)))
+    return bounds
+
+
+def plan_writer_chunks(emails, n, max_chunks=None, budget=None,
+                       caller=''):
+    """Split the writer window into (start, end) chunks of at most `n`
+    emails and about `budget` characters. Returns (emails, bounds); an
+    email cut below the full cap carries `_writer_body_cap`."""
+    emails = list(emails or [])
+    n = max(1, int(n))
+    if not emails:
+        return emails, []
+    budget = int(budget or _writer_chunk_chars())
+    limit = max(1, int(max_chunks or _max_brief_chunks()))
+    try:
+        for cap in _WRITER_BODY_CAP_STEPS:
+            sizes = [_writer_email_chars(em, cap) for em in emails]
+            bounds = _pack_bounds(sizes, n, budget)
+            if len(bounds) <= limit or cap == _WRITER_BODY_CAP_STEPS[-1]:
+                break
+        if len(bounds) > limit:
+            # Floor: the pre-2026-10-03 shape, 40 emails a chunk.
+            bounds = [(i, min(i + n, len(emails)))
+                      for i in range(0, len(emails), n)]
+        if cap < MAX_BODY_CHARS:
+            emails = [dict(em, _writer_body_cap=cap)
+                      if isinstance(em, dict) else em for em in emails]
+        if len(bounds) > -(-len(emails) // n) or cap < MAX_BODY_CHARS:
+            print(f'[oneshot] writer chunks caller={caller} '
+                  f'emails={len(emails)} chunks={len(bounds)} '
+                  f'body_cap={cap} chars={sum(sizes)}')
+        return emails, bounds
+    except Exception as exc:  # noqa: BLE001
+        print(f'[oneshot] writer chunk plan failed ({exc}); by count')
+        return emails, [(i, min(i + n, len(emails)))
+                        for i in range(0, len(emails), n)]
+
+
 def deep_scan_claim_key(user_id, one_brain=False):
     version = (ONE_BRAIN_DEEP_SCAN_CLAIM_VERSION if one_brain
                else DEEP_SCAN_CLAIM_VERSION)
@@ -1702,7 +1792,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             f"From: {em.get('sender', '')}\n"
             f"Subject: {em.get('subject', '')}\n"
             f"Date: {em.get('date', '')}\n"
-            f"Body:\n{trim_body(em.get('body', ''))}"
+            f"Body:\n{trim_body(em.get('body', ''), _writer_body_cap(em))}"
         )
         if root:
             for child in source_registry.entries:
@@ -14073,7 +14163,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 client = _oneshot_client(model)
             try:
                 if (one_brain
-                        and len(emails or []) > ONE_BRAIN_DAILY_CHUNK):
+                        and (len(emails or []) > ONE_BRAIN_DAILY_CHUNK
+                             or writer_window_chars(emails)
+                             > _writer_chunk_chars())):
                     parsed = _brief_gathered(
                         user, children, emails or [], today_iso, client,
                         model, user_id, remember_block=remember,
@@ -16546,7 +16638,8 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     supplement_after = sum(
         1 for email in emails if isinstance(email, dict)
         and email.get('_sunday_handled_supplement'))
-    chunked = len(emails) > n
+    emails, chunk_bounds = plan_writer_chunks(emails, n, caller=caller)
+    chunked = len(chunk_bounds) > 1
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, emails, today_iso, model, remember_block, one_brain,
         extra={'caller': caller, 'kind': 'gathered', 'chunk_size': n,
@@ -16559,7 +16652,8 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                 saved['parsed'], emails, user_id,
                 account_scope=(user or {}).get('email') or user_id)
 
-    def _one(i):
+    def _one(bound):
+        i, end = bound
         # REMEMBER ONCE (Alix, delivered 2026-09-02 07:01 ET): rule 11
         # makes the writer carry every Remember / open row, so a 71-email
         # day split into two chunks emitted every remembered row TWICE,
@@ -16570,7 +16664,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         rb = remember_block
         if chunked and i > 0 and remember_block:
             rb = _CHUNK_TAIL_REMEMBER
-        source_chunk = emails[i:i + n]
+        source_chunk = emails[i:end]
         try:
             return _brief_chunk(
                 user, children, source_chunk, today_iso, client, model,
@@ -16601,7 +16695,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                 raise ValueError('split writer child returned no parsed data')
             return [left, right]
 
-    chunk_starts = list(range(0, len(emails), n))
+    chunk_starts = list(chunk_bounds)
     chunk_results = run_brief_chunks(
         chunk_starts, _one, caller=caller,
         require_all=require_all)
