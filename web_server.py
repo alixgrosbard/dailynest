@@ -45751,9 +45751,8 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
-    #   CARRY_FORWARD_ENABLED (2026-09-29; unset = ON for the founder only
-    #     since 2026-10-02, 0 = off; founder-only,
-    #     carry_forward.enabled_for) — every row in the family's last
+    #   CARRY_FORWARD_ENABLED (2026-09-29; unset = ON for every family
+    #     since 2026-10-04, 0 = off; carry_forward.enabled_for) — every row in the family's last
     #     delivered letter comes back in the next one, word for word,
     #     unless done, hidden or past; the writer no longer has to retype
     #     it. CARRY_FORWARD_ACCOUNTS may only narrow. Free proof:
@@ -45761,11 +45760,6 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: widen after two clean founder
     #     weeks; delete when it is the only way a letter carries yesterday.
     ('CARRY_FORWARD_ENABLED', 'killsw', None),
-    #   CARRY_FORWARD_FLEET (2026-10-01, default OFF) — with
-    #     CARRY_FORWARD_ENABLED on, every family, not just the founder.
-    #     Only dated events carry. SUNSET: delete with the founder list
-    #     once fleet-wide is the default.
-    ('CARRY_FORWARD_FLEET', 'bool', None),
     #   REMINDER_MEMORY_ENABLED (2026-10-01, default OFF, founder-only,
     #     reminder_memory.enabled_for) — a to-do a newer email asks about
     #     again is tagged "Asked again" and moved up; a to-do her mail

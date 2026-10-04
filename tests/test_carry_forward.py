@@ -85,39 +85,32 @@ def _letter_html(event_ids=(), action_ids=()):
 
 # ---- switch -------------------------------------------------------------
 
-def test_unset_is_on_for_the_founder_only(monkeypatch):
-    # 2026-10-02: Render is at its 300-variable cap, so unset means ON
-    # for the founder list and nobody else; 0 turns it off.
+def test_unset_is_on_for_every_family(monkeypatch):
+    # 2026-10-04: Alix, after four first letters graded clean: "turn on
+    # memory". Render is at its 300-variable cap, so unset means ON for
+    # everyone; 0 turns it off for everyone.
     monkeypatch.delenv('CARRY_FORWARD_ENABLED', raising=False)
     monkeypatch.delenv('CARRY_FORWARD_ACCOUNTS', raising=False)
-    monkeypatch.delenv('CARRY_FORWARD_FLEET', raising=False)
     assert cf.enabled_for(FOUNDER)
-    assert not cf.enabled_for('parent@example.com')
-    monkeypatch.setenv('CARRY_FORWARD_FLEET', '1')
-    assert not cf.enabled_for('parent@example.com')
-    monkeypatch.setenv('CARRY_FORWARD_ENABLED', '0')
-    assert not cf.enabled_for(FOUNDER)
-
-
-def test_three_friends_are_on_with_the_founder(monkeypatch):
-    monkeypatch.delenv('CARRY_FORWARD_ENABLED', raising=False)
-    monkeypatch.delenv('CARRY_FORWARD_ACCOUNTS', raising=False)
-    monkeypatch.delenv('CARRY_FORWARD_FLEET', raising=False)
+    assert cf.enabled_for('parent@example.com')
     for email in ('beckykatzdavis@gmail.com', 'jpkafenbaum@gmail.com',
                   'rachel.senio@gmail.com'):
         assert cf.enabled_for(email)
-    monkeypatch.setenv('CARRY_FORWARD_ACCOUNTS', FOUNDER)
-    assert not cf.enabled_for('rachel.senio@gmail.com')
-
-
-def test_founder_only_and_env_list_only_narrows(monkeypatch):
+    assert not cf.enabled_for('')
+    monkeypatch.setenv('CARRY_FORWARD_ENABLED', '0')
+    assert not cf.enabled_for(FOUNDER)
+    assert not cf.enabled_for('parent@example.com')
     monkeypatch.setenv('CARRY_FORWARD_ENABLED', '1')
-    monkeypatch.delenv('CARRY_FORWARD_ACCOUNTS', raising=False)
-    assert cf.enabled_for(FOUNDER)
+    assert cf.enabled_for('parent@example.com')
+
+
+def test_env_list_only_narrows(monkeypatch):
+    monkeypatch.delenv('CARRY_FORWARD_ENABLED', raising=False)
+    monkeypatch.setenv('CARRY_FORWARD_ACCOUNTS', FOUNDER)
     assert cf.enabled_for('  AlixGrosbard@gmail.com ')
+    assert not cf.enabled_for('rachel.senio@gmail.com')
     assert not cf.enabled_for('someone@else.com')
-    monkeypatch.setenv('CARRY_FORWARD_ACCOUNTS', 'someone@else.com')
-    assert not cf.enabled_for('someone@else.com')
+    monkeypatch.setenv('CARRY_FORWARD_ENABLED', '0')
     assert not cf.enabled_for(FOUNDER)
 
 
@@ -279,18 +272,6 @@ def test_reworded_event_is_not_added_twice():
     out = cf.carry_forward(db, 'u1', parsed, TODAY)
     assert len(out['events']) == 1
     assert out['_carry_forward']['already_written'] == 1
-
-
-def test_fleet_switch_opens_every_family(monkeypatch):
-    monkeypatch.setenv('CARRY_FORWARD_ENABLED', '1')
-    monkeypatch.delenv('CARRY_FORWARD_ACCOUNTS', raising=False)
-    monkeypatch.delenv('CARRY_FORWARD_FLEET', raising=False)
-    assert not cf.enabled_for('parent@example.com')
-    monkeypatch.setenv('CARRY_FORWARD_FLEET', '1')
-    assert cf.enabled_for('parent@example.com')
-    assert cf.enabled_for(FOUNDER)
-    monkeypatch.setenv('CARRY_FORWARD_ENABLED', '0')
-    assert not cf.enabled_for('parent@example.com')
 
 
 def test_writer_already_wrote_it_no_twin():
