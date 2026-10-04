@@ -24708,7 +24708,8 @@ def admin_writer_bakeoff():
       Grok, ChatGPT Sol)
       user=all runs every shadow-allowlist family, one after another;
       user=a@x.com,b@y.com runs just those.
-      Only one runs at a time, and only 10pm-6am ET (02:00-10:00 UTC).
+      Only one runs at a time, only 1pm-6pm or 10pm-6am ET, and never
+      while a real letter is being written.
 
     persist=False. Nothing is saved to the family and nothing is mailed to
     anyone (founder 2026-10-02: "I dont want customers digests sent to
@@ -24777,11 +24778,15 @@ def admin_writer_bakeoff():
         'persist': False,
         'problems': problems,
     }
+    payload_execute = request.args.get('execute', '') == '1'
     if oneshot_digest.bakeoff_running():
         problems.append('a bake-off is already running; wait for it')
     if not oneshot_digest.bakeoff_quiet_now():
-        problems.append('only runs 10pm-6am ET, when no letters are '
-                        'being written')
+        problems.append('only runs 1pm-6pm or 10pm-6am ET, away from the '
+                        'morning and evening letters')
+    elif payload_execute and oneshot_digest.bakeoff_letters_in_flight():
+        problems.append('a letter is being written right now; try again '
+                        'in a few minutes')
     if not families or problems or not payload['execute']:
         payload['note'] = ('dry run, add &execute=1 to write the letters'
                            if families and not problems else 'cannot run')
@@ -45751,9 +45756,8 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: two clean founder Sundays, then
     #     widen; delete when it is the default Sunday shape on 2.0.
     ('SUNDAY_WEEK_VIEW', 'bool', None),
-    #   CARRY_FORWARD_ENABLED (2026-09-29; unset = ON for the founder only
-    #     since 2026-10-02, 0 = off; founder-only,
-    #     carry_forward.enabled_for) — every row in the family's last
+    #   CARRY_FORWARD_ENABLED (2026-09-29; unset = ON for every family
+    #     since 2026-10-04, 0 = off; carry_forward.enabled_for) — every row in the family's last
     #     delivered letter comes back in the next one, word for word,
     #     unless done, hidden or past; the writer no longer has to retype
     #     it. CARRY_FORWARD_ACCOUNTS may only narrow. Free proof:
@@ -45761,11 +45765,6 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: widen after two clean founder
     #     weeks; delete when it is the only way a letter carries yesterday.
     ('CARRY_FORWARD_ENABLED', 'killsw', None),
-    #   CARRY_FORWARD_FLEET (2026-10-01, default OFF) — with
-    #     CARRY_FORWARD_ENABLED on, every family, not just the founder.
-    #     Only dated events carry. SUNSET: delete with the founder list
-    #     once fleet-wide is the default.
-    ('CARRY_FORWARD_FLEET', 'bool', None),
     #   REMINDER_MEMORY_ENABLED (2026-10-01, default OFF, founder-only,
     #     reminder_memory.enabled_for) — a to-do a newer email asks about
     #     again is tagged "Asked again" and moved up; a to-do her mail

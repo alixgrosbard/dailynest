@@ -15640,19 +15640,49 @@ def bakeoff_letter_report(user_email, writer, rows, delivered, children,
 
 # 2026-10-03: three clicks started three copies side by side, and with the
 # 8am letters on top the site stopped answering its health check and was
-# restarted. One bake-off at a time, and only in the overnight quiet hours.
+# restarted. One bake-off at a time, and only in the quiet hours.
 _BAKEOFF_LOCK = threading.Lock()
-BAKEOFF_QUIET_START_UTC = 2   # 10pm EDT
-BAKEOFF_QUIET_END_UTC = 10    # 6am EDT; stops before the 7am ET wave
+# Founder 2026-10-04: "why can't we do it at 2 pm et?" Two windows, both
+# clear of the 7am and 7pm ET waves: overnight 10pm-6am EDT and the quiet
+# afternoon 1pm-6pm EDT. And before every family it waits while any real
+# letter is being written, so a test never runs beside a customer's letter.
+BAKEOFF_WINDOWS_UTC = ((2, 10), (17, 22))
+BAKEOFF_WAIT_SECONDS = 60
+BAKEOFF_MAX_WAITS = 30
 
 
 def bakeoff_quiet_now(now=None):
     hour = (now or datetime.now(timezone.utc)).hour
-    return BAKEOFF_QUIET_START_UTC <= hour < BAKEOFF_QUIET_END_UTC
+    return any(start <= hour < end for start, end in BAKEOFF_WINDOWS_UTC)
 
 
 def bakeoff_running():
     return _BAKEOFF_LOCK.locked()
+
+
+def bakeoff_letters_in_flight():
+    """How many real letters are being written right now. An unreadable
+    answer counts as one, so the test waits instead of guessing."""
+    try:
+        import send_window
+        from database import Database
+        n, err = send_window.digests_in_flight(Database())
+        if err or n is None:
+            return 1
+        return int(n)
+    except Exception:
+        return 1
+
+
+def _bakeoff_wait_for_quiet(email):
+    """Wait while a real letter is being written. False = gave up."""
+    for _ in range(BAKEOFF_MAX_WAITS):
+        if not bakeoff_letters_in_flight():
+            return True
+        print(f'[writer-bakeoff] waiting before {email}: a letter is '
+              'being written')
+        time.sleep(BAKEOFF_WAIT_SECONDS)
+    return not bakeoff_letters_in_flight()
 
 
 def spawn_writer_bakeoff(user_id, user_email, models=None, days=2,
@@ -15676,6 +15706,10 @@ def spawn_writer_bakeoff(user_id, user_email, models=None, days=2,
                 if quiet_only and not bakeoff_quiet_now():
                     print(f'[writer-bakeoff] stopped before {email}: '
                           'outside the quiet hours')
+                    break
+                if quiet_only and not _bakeoff_wait_for_quiet(email):
+                    print(f'[writer-bakeoff] stopped before {email}: '
+                          'letters kept being written')
                     break
                 try:
                     run_writer_bakeoff(Database(), uid, email,
