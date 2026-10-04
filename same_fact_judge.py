@@ -10,12 +10,18 @@ will not be in it.
 
 This asks one question the words cannot answer: are these two rows the
 same thing the parent has to do or be at? The pairs it is asked about are
-only the ones the comparator REFUSED but that are close: same day (or one
-undated), kids that agree, clocks that agree or are missing, and a reason to
-think they are related (a shared content word, the same source email, the
-same registered school). It is never asked about a pair that is already
-settled by a hard fact: two clocks, two dates, two named kids, two
-different numbers, a canceled event beside a live one.
+the ones the comparator REFUSED but that are close: events with events,
+to-dos with to-dos, and an event with a to-do; kids that agree; the same
+day, or one row undated, or a multi-day span containing the other's day;
+clocks that agree, are missing, or sit within 90 minutes (a 15-minute PSAT
+drift and a rebooked tee time both need the judge, not a refusal). No
+shared-word test: "Lasting Impact Psychology: appointment" and
+"Appointment with Dr. Eugenia Steingold" share nothing and are one visit.
+It is never asked about a pair already settled by a hard fact: two dates,
+two named kids, two clocks more than 90 minutes apart, two different
+numbers, a canceled event beside a live one. For an event beside a to-do
+it may also answer "prep": the to-do only prepares for or restates the
+event, and becomes the event's gray line instead of a To do row.
 
 Safety, because a wrong fold hides a real row (recoverably, in the Hidden
 footer, but still):
@@ -40,7 +46,8 @@ import re
 from collections import OrderedDict
 from typing import Iterable, List, Optional, Tuple
 
-MAX_PAIRS = 12
+MAX_PAIRS = 40
+CLOCK_WINDOW_MINUTES = 90
 EVIDENCE_CHARS = 400
 REASON = 'duplicate_fold'
 
@@ -65,8 +72,16 @@ def _title(row, kind) -> str:
     return rh.row_title(row, kind)
 
 
+_CLOCK_TEXT_RE = re.compile(
+    r'(?i)\b\d{1,2}:\d{2}(?:\s*[ap]\.?m\.?)?|\b\d{1,2}\s*[ap]\.?m\b\.?')
+
+
 def _numbers(row, kind) -> set:
-    return {n.lstrip('0') or '0' for n in _NUMBER_RE.findall(_title(row, kind))
+    """The numbers in a title that name WHICH one it is (Game 1, Week 2),
+    not a clock time written into it ("1:30 PM tee time" rebooked to
+    "2:20 PM tee time" is the same tee time)."""
+    text = _CLOCK_TEXT_RE.sub(' ', _title(row, kind))
+    return {n.lstrip('0') or '0' for n in _NUMBER_RE.findall(text)
             if not _YEAR_RE.fullmatch(n)}
 
 
@@ -91,67 +106,110 @@ def _roster(children) -> Tuple[list, object]:
     return kid_names, rh.org_names_from_children(children)
 
 
-def _near_miss(kind, a, b, kid_names, org_names) -> Optional[int]:
-    """None when the pair is settled or unrelated; else a relatedness score
-    (higher = more likely the same fact)."""
+def _day_of(row, kind) -> str:
     import row_hygiene as rh
+    return rh.row_date(row, kind)
+
+
+def _span_of(row, kind) -> Tuple[str, str]:
+    """(first day, last day) of a row; ('', '') when undated."""
+    import row_hygiene as rh
+    day = rh.row_date(row, kind)
+    if not day:
+        return '', ''
+    end = str(row.get('end_date') or '').strip()[:10]
+    return day, (end if re.match(r'^\d{4}-\d{2}-\d{2}$', end) and end > day else day)
+
+
+def _day_distance(a, ka, b, kb, same_source) -> Optional[int]:
+    """How far apart in time two rows are, or None when they cannot be the
+    same fact: 0 for the same day or a span that contains the other's day,
+    1 when one is undated, otherwise None. Two undated rows need one email."""
+    a0, a1 = _span_of(a, ka)
+    b0, b1 = _span_of(b, kb)
+    if not a0 and not b0:
+        return 1 if same_source else None
+    if not a0 or not b0:
+        return 1
+    if a0 <= b0 <= a1 or b0 <= a0 <= b1:
+        return 0
+    return None
+
+
+def _clocks_ok(ca, cb) -> bool:
+    import row_hygiene as rh
+    if not (ca and cb) or ca == cb:
+        return True
+    return rh.clocks_are_minutes_apart(ca, cb, CLOCK_WINDOW_MINUTES)
+
+
+def _near_miss(pair_kind, a, b, kid_names, org_names):
+    """None when the pair is settled or cannot be one fact; else a sort key
+    (smaller = better): day distance, then more shared words, then same
+    email. ``pair_kind`` is 'event', 'action', or 'cross' (a = event,
+    b = to-do)."""
+    import row_hygiene as rh
+    ka = 'event' if pair_kind in ('event', 'cross') else 'action'
+    kb = 'action' if pair_kind in ('action', 'cross') else 'event'
     if not (_visible(a) and _visible(b)):
         return None
     if rh.is_curated(a) and rh.is_curated(b):
         return None
-    if rh.is_published_calendar_row(a) and rh.is_published_calendar_row(b):
+    if pair_kind == 'event' and (rh.is_published_calendar_row(a)
+                                 and rh.is_published_calendar_row(b)):
         return None
-    ta, tb = _title(a, kind), _title(b, kind)
+    ta, tb = _title(a, ka), _title(b, kb)
     if not ta or not tb:
         return None
-    if rh.are_duplicates(a, b, kind, kid_names, org_names):
-        return None                      # settled: the fold already has it
-    if rh.status_conflict(ta, tb):
-        return None                      # a canceled event beside a live one
-    if not rh._kids_compatible(rh.effective_kid(a, kind, kid_names),
-                               rh.effective_kid(b, kind, kid_names)):
+    if not rh._kids_compatible(rh.effective_kid(a, ka, kid_names),
+                               rh.effective_kid(b, kb, kid_names)):
         return None
-    da, db_ = rh.row_date(a, kind), rh.row_date(b, kind)
-    if da and db_ and da != db_:
+    same_source = bool(rh.source_id(a) and rh.source_id(a) == rh.source_id(b))
+    dist = _day_distance(a, ka, b, kb, same_source)
+    if dist is None:
         return None
-    ca, cb = rh.row_clock(a), rh.row_clock(b)
-    if ca and cb and ca != cb:
-        return None                      # two clocks may be two kids' classes
-    na, nb = _numbers(a, kind), _numbers(b, kind)
+    if not _clocks_ok(rh.row_clock(a), rh.row_clock(b)):
+        return None
+    na, nb = _numbers(a, ka), _numbers(b, kb)
     if na and nb and na != nb:
         return None                      # Game 1 / Game 6, Week 2 / Week 3
-    if kind == 'event' and (rh.closure_copy_twin(a, b, kid_names, org_names)
-                            or rh.closure_copy_twin(b, a, kid_names, org_names)):
+    if rh.status_conflict(ta, tb):
+        return None                      # a canceled event beside a live one
+    if pair_kind == 'cross':
+        if rh.event_is_its_own_todo(a, b, kid_names, org_names):
+            return None                  # settled: the fold already has it
+    elif rh.are_duplicates(a, b, pair_kind, kid_names, org_names):
+        return None                      # settled: the fold already has it
+    if pair_kind == 'event' and (rh.closure_copy_twin(a, b, kid_names, org_names)
+                                 or rh.closure_copy_twin(b, a, kid_names, org_names)):
         return None                      # the renderer's own pass folds these
-    same_source = bool(rh.source_id(a) and rh.source_id(a) == rh.source_id(b))
-    shared = _content_tokens(a, kind, kid_names, org_names) & _content_tokens(
-        b, kind, kid_names, org_names)
-    school_a = rh._whole_school_of(a, kind, org_names)
-    same_school = bool(school_a and school_a == rh._whole_school_of(
-        b, kind, org_names))
-    if not da and not db_ and not same_source:
-        return None                      # two undated rows need a shared email
-    if not (same_source or shared or same_school):
-        return None
-    return 3 * int(same_source) + 2 * len(shared) + int(same_school)
+    shared = len(_content_tokens(a, ka, kid_names, org_names)
+                 & _content_tokens(b, kb, kid_names, org_names))
+    return (dist, -shared, -int(same_source))
 
 
 def candidates(rows, roster, cap: int = MAX_PAIRS) -> List[tuple]:
-    """Near-miss pairs from ``rows``, a list of ``(kind, row)``, best first.
-    Returns ``[(kind, a, b), ...]``, ``a`` before ``b`` in ``rows``."""
+    """Near-miss pairs from ``rows``, a list of ``(kind, row)``, best first
+    (smallest day distance, then most shared words). Returns
+    ``[(pair_kind, a, b), ...]``: ``'event'`` and ``'action'`` pairs keep
+    the order of ``rows``; a ``'cross'`` pair is always (event, to-do)."""
     kid_names, org_names = _roster(roster)
     scored = []
     items = [(k, r) for k, r in (rows or []) if isinstance(r, dict)]
     for i, (ka, a) in enumerate(items):
         for kb, b in items[i + 1:]:
-            if ka != kb:
-                continue
+            if ka == kb:
+                pair = (ka, a, b)
+            elif ka == 'event':
+                pair = ('cross', a, b)
+            else:
+                pair = ('cross', b, a)
             try:
-                score = _near_miss(ka, a, b, kid_names, org_names)
+                score = _near_miss(*pair, kid_names, org_names)
             except Exception:  # noqa: BLE001
                 score = None
             if score is not None:
-                scored.append((-score, len(scored), (ka, a, b)))
+                scored.append((score, len(scored), pair))
     scored.sort(key=lambda t: (t[0], t[1]))
     return [t[2] for t in scored[:max(0, int(cap))]]
 
@@ -162,24 +220,32 @@ def candidates(rows, roster, cap: int = MAX_PAIRS) -> List[tuple]:
 
 _PROMPT = """You check a family's daily kid briefing before it is sent.
 
-Below are numbered PAIRS of rows from the same briefing. For each pair,
-decide whether the two rows are THE SAME THING a parent has to do or be at,
-written twice (two emails about it, or one email and the school's calendar,
-or the same email worded two ways).
+Below are numbered PAIRS of rows from the same briefing. Some pairs are two
+EVENTS, some two TO-DOS, some an EVENT (row A) with a TO-DO (row B). For each
+pair, decide whether the two rows are THE SAME THING a parent has to do or
+be at, written twice (two emails about it, an email and the school's
+calendar, or one email worded two ways).
 
 SAME: one event or one task. Both rows would be answered by one action:
-the same appointment, the same class, the same day off, the same form.
+the same appointment, the same class, the same day off, the same form, the
+same tee time that was rebooked.
 DIFFERENT: they could be two separate things: two sessions, two kids'
 classes, a registration and the event it is for, a form and a payment,
 a game and the team party after it, two steps of one process.
+PREP (event-with-to-do pairs only): the to-do only PREPARES FOR or RESTATES
+the event, and a parent needs no separate line for it: "RSVP" due on the
+event's own day, "pack the white jersey", "dress for photo day". A to-do
+with a deadline BEFORE the event's day is never PREP: it is its own dated
+ask. A to-do that asks the parent to pay, sign, submit or reply by its own
+date is not PREP.
 UNSURE: you cannot tell from what is shown.
 
 When in doubt answer UNSURE. Showing one line twice is a small cost;
 hiding a real thing a family needs is a large one.
 
-For every SAME you must give "quote": a short phrase (at least 6
+For every SAME or PREP you must give "quote": a short phrase (at least 6
 characters) copied EXACTLY from the rows or evidence below that shows they
-are one thing. No quote, no SAME.
+belong together. No quote, no SAME or PREP.
 
 Kids: {kids}
 
@@ -187,7 +253,7 @@ PAIRS:
 {pairs}
 
 Return STRICT JSON, nothing else:
-{{"pairs": [{{"n": <pair number>, "verdict": "same" | "different" | "unsure", "quote": "<exact phrase or empty>"}}]}}"""
+{{"pairs": [{{"n": <pair number>, "verdict": "same" | "prep" | "different" | "unsure", "quote": "<exact phrase or empty>"}}]}}"""
 
 
 def _field(row, *names) -> str:
@@ -206,7 +272,8 @@ def _row_text(label, row, kind, evidence) -> Tuple[str, List[str]]:
     hay = [title]
     meta = []
     if when:
-        meta.append(f'day {when[:10]}')
+        end = _field(row, 'end_date')[:10]
+        meta.append(f'day {when[:10]}' + (f' to {end}' if end > when[:10] else ''))
     if _field(row, 'time'):
         meta.append(f'time {_field(row, "time")}')
     if _field(row, 'child', 'child_name'):
@@ -291,22 +358,27 @@ def judge_model() -> str:
 
 def judge(pairs, emails, client, model, user_id=None, roster=None) -> List[dict]:
     """ONE model call over ``pairs`` (from ``candidates``). Returns one dict
-    per pair, in order: ``{'verdict': 'same'|'different'|'unsure',
-    'quote': str}``. A pair the model skipped, or a SAME whose quote is not
-    found in what the judge was shown, is ``unsure``. Raises on a failed
+    per pair, in order: ``{'verdict': 'same'|'prep'|'different'|'unsure',
+    'quote': str}``. A pair the model skipped, a SAME or PREP whose quote is
+    not found in what the judge was shown, or a PREP on anything but an
+    event-with-to-do pair, is ``unsure``. Raises on a failed
     call or an unreadable answer; the caller treats that as "fold nothing"."""
     import oneshot_digest as od
     kid_names, org_names = _roster(roster)
     blocks, hays = [], []
     for n, (kind, a, b) in enumerate(pairs, 1):
-        ta, ha = _row_text('A', a, kind, _evidence(a, kind, emails, kid_names, org_names))
-        tb, hb = _row_text('B', b, kind, _evidence(b, kind, emails, kid_names, org_names))
-        blocks.append(f'PAIR {n} ({"event" if kind == "event" else "to-do"})\n{ta}\n{tb}')
+        ka = 'action' if kind == 'action' else 'event'
+        kb = 'event' if kind == 'event' else 'action'
+        ta, ha = _row_text('A', a, ka, _evidence(a, ka, emails, kid_names, org_names))
+        tb, hb = _row_text('B', b, kb, _evidence(b, kb, emails, kid_names, org_names))
+        label = {'event': 'two events', 'action': 'two to-dos',
+                 'cross': 'event A with to-do B'}[kind]
+        blocks.append(f'PAIR {n} ({label})\n{ta}\n{tb}')
         hays.append(ha + hb)
     kids = ', '.join(kid_names) or '(none on file)'
     prompt = _PROMPT.format(kids=kids, pairs='\n\n'.join(blocks))
     resp = od._messages_create(
-        client, **od._oneshot_create_kwargs(model, prompt, max_tokens=2048))
+        client, **od._oneshot_create_kwargs(model, prompt, max_tokens=4096))
     od._log_oneshot_call(resp, 'same_fact_judge', model, user_id)
     data = od._extract_json(od._response_text(resp))
     items = data.get('pairs') if isinstance(data, dict) else data
@@ -323,12 +395,16 @@ def judge(pairs, emails, client, model, user_id=None, roster=None) -> List[dict]
         if not (1 <= n <= len(pairs)):
             continue
         verdict = str(item.get('verdict') or '').strip().lower()
-        if verdict not in ('same', 'different', 'unsure'):
+        if verdict not in ('same', 'prep', 'different', 'unsure'):
             continue
+        if verdict == 'prep' and pairs[n - 1][0] != 'cross':
+            verdict = 'unsure'           # only an event with a to-do has a prep
         quote = str(item.get('quote') or '').strip()
-        if verdict == 'same' and not od._quote_verified(quote, hays[n - 1]):
+        if verdict in ('same', 'prep') and not od._quote_verified(
+                quote, hays[n - 1]):
             verdict = 'unsure'
-        out[n - 1] = {'verdict': verdict, 'quote': quote if verdict == 'same' else ''}
+        out[n - 1] = {'verdict': verdict,
+                      'quote': quote if verdict in ('same', 'prep') else ''}
     return out
 
 
@@ -375,6 +451,60 @@ def _merge(survivor, twin, kind) -> None:
         survivor['child'] = rh.row_kid(twin)
     if twin.get('_editorial_layer') == 'must_know':
         survivor['_editorial_layer'] = 'must_know'
+
+
+def _hide_twin(parsed, kind, survivor, twin, quote, merge_kind=None) -> bool:
+    """Hide ``twin`` (Hidden footer, stored hidden) in favour of
+    ``survivor``, which first takes whatever only the twin said."""
+    import oneshot_digest as od
+    lst = parsed.get(_kind_key(kind)) or []
+    idx = next((i for i, r in enumerate(lst) if r is twin), None)
+    if idx is None:
+        return False
+    _merge(survivor, twin, merge_kind or kind)
+    od._note_folded_store_twin(parsed, kind, twin, survivor)
+    od._one_brain_apply_hide_findings(
+        parsed,
+        [{'kind': kind, 'idx': idx, 'title': _title(twin, kind),
+          'reason': f'same as: {_title(survivor, kind)[:60]}'}],
+        'same-fact', REASON)
+    if twin.get('_check_hidden'):
+        print(f'[same-fact] folded {_title(twin, kind)[:80]!r} into '
+              f'{_title(survivor, kind)[:80]!r} ({quote[:60]!r})')
+        return True
+    return False
+
+
+def _apply_cross(parsed, event, todo, verdict, kid_names, org_names) -> int:
+    """An event beside a to-do the judge read. ``same`` on one day folds the
+    event into the to-do (the precedent in row_hygiene.fold_events_into_todos:
+    the to-do survives and takes the clock and place); anything else that is
+    ``same`` or ``prep`` makes the to-do the event's gray prep line. A to-do
+    due BEFORE the event's day is its own ask and is never prep; a to-do the
+    parent was reminded about again keeps its own row."""
+    import row_hygiene as rh
+    event_day = rh.row_date(event, 'event')
+    due = rh.row_date(todo, 'action')
+    if due and event_day and due < event_day:
+        print(f'[same-fact] kept {_title(todo, "action")[:80]!r}: due '
+              f'before {_title(event, "event")[:60]!r} (dated ask)')
+        return 0
+    if verdict[0] == 'same' and due and due == event_day:
+        if rh.is_curated(event):
+            return 0
+        if _hide_twin(parsed, 'event', todo, event, verdict[1],
+                      merge_kind='action'):
+            return 1
+        return 0
+    if todo.get('_asked_again') or rh.is_curated(todo):
+        return 0
+    todo['related_event_title'] = _title(event, 'event')
+    if event_day:
+        todo['related_event_date'] = event_day
+    todo['_judged_prep'] = True
+    print(f'[same-fact] prep line: {_title(todo, "action")[:80]!r} under '
+          f'{_title(event, "event")[:80]!r} ({verdict[1][:60]!r})')
+    return 0
 
 
 def _remember(sig, verdict) -> None:
@@ -438,34 +568,27 @@ def apply(parsed, children, emails=None, client=None, model=None,
                 verdicts[i] = (verdict['verdict'], verdict['quote'])
                 _remember(_signature(*pairs[i]), verdicts[i])
         same = sum(1 for v in verdicts if v and v[0] == 'same')
+        prep = sum(1 for v in verdicts if v and v[0] == 'prep')
         unsure = sum(1 for v in verdicts if v and v[0] == 'unsure')
         print(f'[same-fact] pairs={len(pairs)} asked={asked} same={same} '
-              f'unsure={unsure}')
+              f'prep={prep} unsure={unsure}')
         kid_names, org_names = _roster(children)
         folded = 0
         for (kind, a, b), verdict in zip(pairs, verdicts):
-            if not verdict or verdict[0] != 'same':
+            if not verdict or verdict[0] not in ('same', 'prep'):
                 continue
             if not (_visible(a) and _visible(b)):
                 continue                      # a row already folded this pass
+            if kind == 'cross':
+                folded += _apply_cross(parsed, a, b, verdict, kid_names, org_names)
+                continue
+            if verdict[0] != 'same':
+                continue
             survivor, twin = _survivor(kind, a, b, kid_names, org_names)
             if rh.is_curated(twin):
                 continue
-            key = _kind_key(kind)
-            lst = parsed.get(key) or []
-            idx = next((i for i, r in enumerate(lst) if r is twin), None)
-            if idx is None:
-                continue
-            _merge(survivor, twin, kind)
-            od._one_brain_apply_hide_findings(
-                parsed,
-                [{'kind': kind, 'idx': idx, 'title': _title(twin, kind),
-                  'reason': f'same as: {_title(survivor, kind)[:60]}'}],
-                'same-fact', REASON)
-            if twin.get('_check_hidden'):
+            if _hide_twin(parsed, kind, survivor, twin, verdict[1]):
                 folded += 1
-                print(f'[same-fact] folded {_title(twin, kind)[:80]!r} into '
-                      f'{_title(survivor, kind)[:80]!r} ({verdict[1][:60]!r})')
         return folded
     except Exception as exc:  # noqa: BLE001
         print(f'[same-fact] skipped (fail-open): {exc}')

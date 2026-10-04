@@ -73,10 +73,12 @@ class TestBeckyDental:
         kept, dropped = _render_fold([a, b], BECKY_KIDS, BECKY_ORGS)
         assert kept == [b] and dropped == [(a, b)]
 
-    def test_a_different_email_is_not_proof_on_its_own(self):
+    def test_one_title_wholly_inside_the_other_folds_even_across_emails(self):
+        # The stripper fallback (Oct 4 widening): the strip leaves nothing,
+        # so the titles as written are compared on the same day and clock.
         a, b = _dental()
         b['gmail_id'] = 'another-email'
-        assert not rh.are_duplicates(a, b, 'event', BECKY_KIDS, BECKY_ORGS)
+        assert rh.are_duplicates(a, b, 'event', BECKY_KIDS, BECKY_ORGS)
 
     def test_a_different_clock_stays_two_rows(self):
         a, b = _dental()
@@ -322,11 +324,11 @@ class TestStandingNegatives:
         b = ev('Picture day', '2026-10-05', '', 'Julian', gmail_id='x')
         assert not rh.are_duplicates(a, b, 'event', JORDAN_KIDS, JORDAN_ORGS)
 
-    def test_same_source_empty_title_needs_the_same_clock(self):
-        a = ev('Greenwich Pediatric Dental: Oliver', '2026-10-16', '', 'Oliver',
-               gmail_id='g')
+    def test_different_clocks_on_the_dental_pair_stay_two_rows(self):
+        a = ev('Greenwich Pediatric Dental: Oliver', '2026-10-16', '9:30 AM',
+               'Oliver', gmail_id='g')
         b = ev("Greenwich Pediatric Dental: Oliver's appointment", '2026-10-16',
-               '', 'Oliver', gmail_id='g')
+               '2:00 PM', 'Oliver', gmail_id='g')
         assert not rh.are_duplicates(a, b, 'event', BECKY_KIDS, BECKY_ORGS)
 
 
@@ -390,7 +392,7 @@ class TestJudgeCandidates:
 
     @pytest.mark.parametrize('change', [
         {'date': '2026-10-21'},            # two days
-        {'time': '5:15 PM'},               # two clocks
+        {'time': '7:15 PM'},               # two clocks, three hours apart
         {'child': 'Mason'},                # two named kids
     ])
     def test_hard_facts_keep_a_pair_out(self, change):
@@ -430,10 +432,10 @@ class TestJudgeCandidates:
                              gmail_id='g'))
                 for n in ('consult', 'x-rays prep', 'parking info', 'retainer',
                           'billing office', 'waiting room', 'front desk',
-                          'insurance desk')]
-        # eight rows of the same email and day: 28 pairs
-        assert len(sfj.candidates(rows, BECKY, cap=100)) > 12
-        assert len(sfj.candidates(rows, BECKY)) == 12
+                          'insurance desk', 'lab', 'pharmacy', 'cafe', 'lobby')]
+        # twelve rows of the same email and day: 66 pairs
+        assert len(sfj.candidates(rows, BECKY, cap=100)) > 40
+        assert len(sfj.candidates(rows, BECKY)) == 40
 
 
 class TestJudgeApply:

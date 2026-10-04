@@ -1174,11 +1174,23 @@ def _day_row_adds_detail(day_row, span) -> bool:
     detail = str((day_row or {}).get('description') or '')
     if not detail.strip():
         return False
-    if _CLOCK_IN_TEXT_RE.search(detail) and any(
-            m.group(2) or m.group(3) for m in _CLOCK_IN_TEXT_RE.finditer(detail)):
+    span_clock = row_clock(span)
+    for m in _CLOCK_IN_TEXT_RE.finditer(detail):
+        if not (m.group(2) or m.group(3)):
+            continue
+        # The span's own clock is not news ("early dismissal 12:50 for K-5"
+        # beside the conference day's 12:50, Walnut Acres Nov 2).
+        found = row_clock({'time': m.group(0).strip()})
+        if span_clock and found == span_clock:
+            continue
         return True
-    if _DETAIL_EXCEPTION_RE.search(detail):
-        return True
+    span_text = ' '.join(str((span or {}).get(f) or '')
+                         for f in ('title', 'location', 'description')).casefold()
+    for m in _DETAIL_EXCEPTION_RE.finditer(detail):
+        # An exception the span itself names is not news ("early dismissal"
+        # on both the conference day and the span that says so).
+        if m.group(0).casefold() not in span_text:
+            return True
     known = set()
     for field in ('title', 'location', 'description'):
         known |= {w.casefold() for w in _WORD_RE.findall(str((span or {}).get(field) or ''))}
@@ -1221,8 +1233,12 @@ def drop_days_inside_published_span(events: List[dict],
     different school, grade, kid, clock time or status word keeps both.
     Only a day inside the span; a range row must sit wholly inside it."""
     rows = [r for r in (events or []) if isinstance(r, dict)]
-    spans = [r for r in rows if is_published_calendar_row(r)
-             and _span_end(r) and row_date(r, 'event')
+    # Any multi-day row is a span: the school's published calendar, or an
+    # email's own "Oct 13-14". A span that is not published has to prove it
+    # is the same thing as the day (both days off, or the same clock and
+    # every word inside), below.
+    spans = [r for r in rows
+             if _span_end(r) and row_date(r, 'event')
              and _span_end(r) > row_date(r, 'event')]
     dropped_ids, dropped = set(), []
     for day_row in rows:
@@ -1245,6 +1261,14 @@ def drop_days_inside_published_span(events: List[dict],
             clock = row_clock(day_row)
             if clock and clock != row_clock(span):
                 continue
+            if not is_published_calendar_row(span):
+                try:
+                    from schedule_change_lead import is_closure as _is_closure
+                except Exception:  # noqa: BLE001
+                    continue
+                if not ((_is_closure(day_row) and _is_closure(span))
+                        or (clock and clock == row_clock(span))):
+                    continue
             words_day = significant_tokens(
                 strip_org_prefix(row_title(day_row, 'event'), org_names), kid_names, org_names)
             words_span = significant_tokens(
@@ -1273,6 +1297,120 @@ def drop_days_inside_published_span(events: List[dict],
 
 # The detail has to say the time CHANGED, not just mention another time
 # ("Sessions at 10:30 and 3:30" is two sessions).
+def drop_duplicate_calendar_spans(events: List[dict], kid_names: Iterable[str] = (),
+                                  org_names: Iterable[str] = ()):
+    """Return ``(kept, dropped_pairs)``. Two published-calendar rows for one
+    break, from two calendar sources, are one fact: the same school, the
+    same days, both days off. "Conferences, no school E-5" and
+    "Conferences - school closed" (Oct 13-14), and the MEA break Oct 15-16
+    (Resend HTML, Oct 3-4). The first row stays."""
+    try:
+        from schedule_change_lead import is_closure
+    except Exception:  # noqa: BLE001
+        return list(events or []), []
+    rows = [r for r in (events or []) if isinstance(r, dict)]
+    dropped_ids, dropped = set(), []
+    for i, keep in enumerate(rows):
+        if id(keep) in dropped_ids or not is_published_calendar_row(keep):
+            continue
+        for twin in rows[i + 1:]:
+            if id(twin) in dropped_ids or not is_published_calendar_row(twin):
+                continue
+            day = row_date(keep, 'event')
+            if not day or row_date(twin, 'event') != day:
+                continue
+            if (_span_end(keep) or day) != (_span_end(twin) or day):
+                continue
+            if not (is_closure(keep) and is_closure(twin)):
+                continue
+            if bool(_HALF_DAY_RE.search(row_title(keep, 'event'))) != bool(
+                    _HALF_DAY_RE.search(row_title(twin, 'event'))):
+                continue
+            school = _whole_school_of(keep, 'event', org_names)
+            place_a = ' '.join(str(keep.get('location') or '').split()).casefold()
+            place_b = ' '.join(str(twin.get('location') or '').split()).casefold()
+            if not ((school and school == _whole_school_of(twin, 'event', org_names))
+                    or (place_a and place_a == place_b)):
+                continue
+            if not _kids_compatible(effective_kid(keep, 'event', kid_names),
+                                    effective_kid(twin, 'event', kid_names)):
+                continue
+            dropped_ids.add(id(twin))
+            dropped.append((twin, keep))
+    return [r for r in (events or []) if id(r) not in dropped_ids], dropped
+
+
+def merge_consecutive_closure_days(events: List[dict], kid_names: Iterable[str] = (),
+                                   org_names: Iterable[str] = ()):
+    """Return ``(kept, dropped_pairs)``. The same day off printed once per
+    day ("Heritage: Fall Break (no school)" on Oct 12 and again on Oct 13)
+    is one break: the first day's row stays, as a COPY whose end date is the
+    last day, and the later days leave. Only identical titles, consecutive
+    days, no clock of their own, the same kids, and never a curated row."""
+    try:
+        from schedule_change_lead import is_closure
+    except Exception:  # noqa: BLE001
+        return list(events or []), []
+    rows = [r for r in (events or []) if isinstance(r, dict)]
+    singles = sorted(
+        (r for r in rows if row_date(r, 'event') and not _span_end(r)
+         and not row_clock(r) and not is_curated(r) and is_closure(r)),
+        key=lambda r: row_date(r, 'event'))
+    dropped_ids, dropped, replace = set(), [], {}
+    used = set()
+    for first in singles:
+        if id(first) in used:
+            continue
+        key = same_fact_title(row_title(first, 'event'))
+        if not key:
+            continue
+        chain, last = [first], row_date(first, 'event')
+        for other in singles:
+            if other is first or id(other) in used:
+                continue
+            if same_fact_title(row_title(other, 'event')) != key:
+                continue
+            day = row_date(other, 'event')
+            prev, cur = _parse_iso(last), _parse_iso(day)
+            if not prev or not cur:
+                continue
+            gap = (cur - prev).days
+            # The next day, or Friday to Monday: a break written one row per
+            # school day ("Old Orchard: Fall Break" Oct 2, 5, 6).
+            if not (gap == 1 or (gap == 3 and prev.weekday() == 4)):
+                continue
+            # A later day that says something the first does not (the
+            # conference hours for that day) keeps its own row.
+            if _day_row_adds_detail(other, first):
+                continue
+            if _schools_disagree(first, other) or not _kids_compatible(
+                    effective_kid(first, 'event', kid_names),
+                    effective_kid(other, 'event', kid_names)):
+                continue
+            chain.append(other)
+            last = day
+        if len(chain) < 2:
+            continue
+        merged = dict(first, end_date=last)
+        if not row_kid(merged):
+            for other in chain[1:]:
+                if row_kid(other):
+                    merged['child'] = row_kid(other)
+                    break
+        replace[id(first)] = merged
+        for other in chain:
+            used.add(id(other))
+        for other in chain[1:]:
+            dropped_ids.add(id(other))
+            dropped.append((other, merged))
+    out = []
+    for r in events or []:
+        if id(r) in dropped_ids:
+            continue
+        out.append(replace.get(id(r), r))
+    return out, dropped
+
+
 _CHANGE_CUE_RE = re.compile(
     r'(?i)\b(?:rather than|instead(?: of)?|moved to|changed to|now (?:at|starts?)|'
     r'new (?:start )?time|rescheduled)\b')
@@ -1651,6 +1789,77 @@ def _one_word_evidence(ra, rb, kind, kid_names, org_names, ca, cb) -> bool:
     return _same_org_proven(row_title(ra, kind), row_title(rb, kind), org_names)
 
 
+_TEMPORAL_TAIL_RE = re.compile(
+    r"(?i)\s+(?:before|after|prior\s+to|ahead\s+of|until)\s+"
+    r"(?:the|your|his|her|their|an?)\s+[\w' -]+$")
+
+
+def _without_temporal_tail(title: str) -> str:
+    """"Complete Dr. Lane intake forms before the appointment": the tail
+    says WHEN, not what, and its noun ("appointment") must not make the
+    to-do a different fact from "Complete Dr. Lane patient intake forms"
+    (Oct 18, one email)."""
+    stripped = _TEMPORAL_TAIL_RE.sub('', title or '')
+    return stripped if len(_WORD_RE.findall(stripped)) >= 2 else (title or '')
+
+
+def _prefix_shares_distinctive_word(prefix_a: str, prefix_b: str) -> bool:
+    """Two organisation prefixes that share a distinctive word (four letters
+    or more, not a generic school word): "RE@Fourth U" and "Fourth
+    Universalist" share "fourth". Proof only for rows from ONE email."""
+    wa = {w for w in _prefix_words(prefix_a)
+          if len(w) >= 4 and w not in _ORG_GENERIC_WORDS and w not in STOPWORDS}
+    wb = {w for w in _prefix_words(prefix_b)
+          if len(w) >= 4 and w not in _ORG_GENERIC_WORDS and w not in STOPWORDS}
+    return bool(wa & wb)
+
+
+def _prefix_words_nested(prefix_a: str, prefix_b: str) -> bool:
+    sa, sb = set(_prefix_words(prefix_a)), set(_prefix_words(prefix_b))
+    if not sa or not sb:
+        return False
+    small, large = (sa, sb) if len(sa) <= len(sb) else (sb, sa)
+    return small <= large
+
+
+def _unstripped_overlap_fold(ra, rb, kind, kid_names, full_a, full_b,
+                             da, db_, ca, cb, same_source) -> bool:
+    """The stripper fallback. When taking the organisation, school and kid
+    out of both titles leaves fewer than two words on a side, the strip has
+    eaten the fact: "Ethical Culture Photo Day" next to "ECFS: Ethical
+    Culture Photo Day" (Vlasto, Oct 27: one carried from the store, one
+    written fresh) and "Hyman Fine: Picture Day" next to "Hyman Fine
+    Elementary: Picture Day" (Casey, Oct 7). Compare the titles as written
+    (lowercased, punctuation and stopwords aside) on the same day, with the
+    existing thresholds and the same fact-noun veto."""
+    if not (da and db_ and da == db_):
+        return False
+    fa = significant_tokens(_without_temporal_tail(full_a) if kind == 'action'
+                            else full_a, (), ())
+    fb = significant_tokens(_without_temporal_tail(full_b) if kind == 'action'
+                            else full_b, (), ())
+    # Three words as written on each side: a two-word title ("ECFS
+    # Homecoming") is still ambiguous without its clock (a parade and a
+    # dance), the 2026-09-20 pin in test_one_word_title_needs_the_clock.
+    if len(fa) < 3 or len(fb) < 3:
+        return False
+    num_a = {w for w in _WORD_RE.findall(full_a) if w.isdigit() and not _YEAR_RE.fullmatch(w)}
+    num_b = {w for w in _WORD_RE.findall(full_b) if w.isdigit() and not _YEAR_RE.fullmatch(w)}
+    if num_a and num_b and num_a != num_b:
+        return False
+    only_a, only_b = fa - fb, fb - fa
+    swapped = bool(only_a) and bool(only_b)
+    swapped_words = (only_a | only_b) - _framing_verbs(ra, rb, kind)
+    if swapped and swapped_words <= _WORDING_STEMS:
+        swapped = False
+    if swapped and (swapped_words & SWAP_VETO_NOUNS):
+        return False
+    overlap = token_overlap(fa, fb)
+    if ca and cb:
+        return overlap >= SAME_DAY_SAME_TIME_OVERLAP
+    return overlap >= (SUBSTITUTION_OVERLAP if swapped else SAME_DAY_OVERLAP)
+
+
 def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
                    org_names: Iterable[str] = (),
                    threshold: float = DUPLICATE_OVERLAP) -> bool:
@@ -1680,6 +1889,9 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
     ta_raw = without_kid_prefix(ta_raw, kid_names)
     tb_raw = without_kid_prefix(tb_raw, kid_names)
     ta_raw, tb_raw = spelled_alike(ta_raw, tb_raw)
+    if kind == 'action':
+        ta_raw, tb_raw = _without_temporal_tail(ta_raw), _without_temporal_tail(tb_raw)
+    full_a, full_b = ta_raw, tb_raw          # as written, before any strip
     ka, kb = effective_kid(ra, kind, kid_names), effective_kid(rb, kind, kid_names)
     if not _kids_compatible(ka, kb):
         return False
@@ -1711,7 +1923,12 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
     orgs = _keep_orgs(org_names)
     prefix_a, prefix_b = org_prefix(ta_raw), org_prefix(tb_raw)
     if org_prefixes_conflict(ta_raw, tb_raw, orgs):
-        return False
+        # One email can name its organisation two ways: "RE@Fourth U" and
+        # "Fourth Universalist" (Marciniak, Oct 4). Same source and a shared
+        # distinctive word is enough for the prefix; the words still decide.
+        if not (source_id(ra) and source_id(ra) == source_id(rb)
+                and _prefix_shares_distinctive_word(prefix_a, prefix_b)):
+            return False
     school_a, scope_a = _school_prefix(org_prefix(ta_raw), orgs)
     school_b, scope_b = _school_prefix(org_prefix(tb_raw), orgs)
     same_school = bool(school_a and school_a == school_b)
@@ -1816,6 +2033,14 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
         if small <= large and len(large) - len(small) <= 2:
             return True
+    prefixes_ok = (not (prefix_a and prefix_b) or proven_org
+                   or _prefix_words_nested(prefix_a, prefix_b)
+                   or (source_id(ra) and source_id(ra) == source_id(rb)
+                       and _prefix_shares_distinctive_word(prefix_a, prefix_b)))
+    if (min(len(ta), len(tb)) < 2 and prefixes_ok
+            and _unstripped_overlap_fold(ra, rb, kind, kid_names, full_a, full_b,
+                                         da, db_, ca, cb, _same_source(ra, rb))):
+        return True
     if min(len(ta), len(tb)) < 2:
         # A title that is the school plus one word ("ECFS Homecoming")
         # leaves one token once the school is dropped, and used to be
@@ -1890,6 +2115,78 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         # other, nothing swapped, and a name or a number in the shorter.
         return _distinctive_undated_twin(ra, rb, kind, ta, tb)
     return overlap >= UNDATED_OVERLAP
+
+
+def is_carried_row(row) -> bool:
+    """A row carry-forward brought back from the store, not one the writer
+    wrote this morning."""
+    return bool(isinstance(row, dict) and (
+        row.get('_carried') or row.get('_carried_id') or row.get('_from_store')))
+
+
+def carried_rewrite_pairs(rows: List[dict], kind: str,
+                          kid_names: Iterable[str] = (),
+                          org_names: Iterable[str] = ()):
+    """``[(carried, fresh), ...]``: yesterday's row carry-forward brought
+    back, and the row the writer wrote this morning from the SAME source
+    email about the same day. "RE@Fourth U: K-5 class" (carried) beside
+    "Fourth Universalist: K-5 RE class" (rewritten), Marciniak Oct 4; the
+    Ethical Culture Photo Day carried beside the fresh "ECFS: ..." row
+    (Vlasto Oct 27). The store repeat.
+
+    One email can mint several same-day rows for one kid (a form, a payment,
+    a trip slip), so the source id is not enough on its own: the titles as
+    written must also share at least half their words, with no swapped fact
+    noun, and each row may pair with only one other. Curated rows never."""
+    items = [r for r in (rows or []) if isinstance(r, dict)]
+    fresh_rows = [r for r in items if not is_carried_row(r) and not is_curated(r)]
+    carried_rows = [r for r in items if is_carried_row(r) and not is_curated(r)]
+    matches = {}
+    for x in carried_rows:
+        sx = source_id(x)
+        if not sx:
+            continue
+        for w in fresh_rows:
+            if source_id(w) != sx:
+                continue
+            dx, dw = row_date(x, kind), row_date(w, kind)
+            if not dx or dx != dw:
+                continue
+            if not _kids_compatible(effective_kid(x, kind, kid_names),
+                                    effective_kid(w, kind, kid_names)):
+                continue
+            cx, cw = row_clock(x), row_clock(w)
+            if cx and cw and cx != cw:
+                continue
+            tx, tw = row_title(x, kind), row_title(w, kind)
+            if not tx or not tw or status_conflict(tx, tw):
+                continue
+            fx = significant_tokens(without_kid_prefix(tx, kid_names), kid_names, ())
+            fw = significant_tokens(without_kid_prefix(tw, kid_names), kid_names, ())
+            if not fx or not fw or token_overlap(fx, fw) < 0.5:
+                continue
+            only_x, only_w = fx - fw, fw - fx
+            swapped_words = (only_x | only_w) - _framing_verbs(x, w, kind)
+            if only_x and only_w and (swapped_words & SWAP_VETO_NOUNS) \
+                    and not (swapped_words <= _WORDING_STEMS):
+                continue
+            matches.setdefault(id(x), []).append(w)
+    pairs, taken = [], set()
+    claims = {}
+    for x in carried_rows:
+        found = matches.get(id(x)) or []
+        if len(found) == 1:
+            claims.setdefault(id(found[0]), []).append(x)
+    for x in carried_rows:
+        found = matches.get(id(x)) or []
+        if len(found) != 1:
+            continue
+        w = found[0]
+        if len(claims.get(id(w), [])) != 1 or id(w) in taken:
+            continue
+        taken.add(id(w))
+        pairs.append((x, w))
+    return pairs
 
 
 def event_is_its_own_todo(event, action, kid_names: Iterable[str] = (),

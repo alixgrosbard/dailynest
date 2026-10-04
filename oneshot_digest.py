@@ -12198,6 +12198,50 @@ def _one_brain_audit_kid_pills(parsed, children):
     return audit_letter(parsed, children)
 
 
+_STORE_ID_KEYS = ('_carried_id', 'event_id', '_action_id')
+
+
+def _row_store_ids(row):
+    ids = {str(row.get(k)) for k in _STORE_ID_KEYS if row.get(k)}
+    if row.get('_state_id_accepted') and row.get('_state_item_id'):
+        ids.add(str(row['_state_item_id']))
+    return ids
+
+
+def _note_folded_store_twin(parsed, kind, twin, survivor):
+    """Remember a folded twin that is a STORED row (carry-forward brought it
+    back), so persist can mark that stored row hidden (`duplicate_fold`) and
+    tomorrow's carry-forward and Remember block stop offering it. A twin
+    that was only ever a writer row has no stored copy and needs nothing."""
+    try:
+        ids = _row_store_ids(twin) - _row_store_ids(survivor)
+        if not ids:
+            return
+        notes = parsed.setdefault('_folded_store_twins', [])
+        for item_id in sorted(ids):
+            notes.append({'kind': kind, 'id': item_id,
+                          'title': str(twin.get('title') or twin.get('task') or '')})
+    except Exception as exc:  # noqa: BLE001
+        print(f'[one-brain] folded-twin note skipped (non-fatal): {exc}')
+
+
+def _merge_carried_rewrite(parsed, carried, fresh, kind, kid_names, org_names):
+    """The carried (stored) row absorbs the writer's rewrite of it: it keeps
+    its own stored id and gains the writer's fuller title and text. If the
+    title changes, persist stores the fuller one and the old stored row is
+    hidden by the folded-twin sweep, so the store converges on one row."""
+    import row_hygiene as _rh
+    from same_fact_judge import _merge
+    if (_rh._specificity(fresh, kind, kid_names, org_names)
+            > _rh._specificity(carried, kind, kid_names, org_names)):
+        key = 'title' if kind == 'event' else 'task'
+        if fresh.get(key):
+            _note_folded_store_twin(parsed, kind, carried, {})
+            carried['_carried_title_was'] = carried.get(key)
+            carried[key] = fresh[key]
+    _merge(carried, fresh, kind)
+
+
 def _one_brain_fold_paraphrase_twins(parsed, children):
     """ONE FACT, ONE ROW, however it was worded (founder 2026-09-03).
 
@@ -12272,6 +12316,28 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                         rows.remove(calendar_row)
                         folded_total += 1
                 parsed[key] = rows
+            # THE STORE REPEAT (Marciniak "RE@Fourth U" and Vlasto's Photo
+            # Day, Oct 2026): carry-forward brings yesterday's row back and
+            # the writer rewrites it from the SAME email. Fold the writer's
+            # row into the carried one by source email, before any title
+            # comparison, keeping the stored row's id.
+            carried_pairs = _rh.carried_rewrite_pairs(
+                [r for r in rows if _one_brain_calendar_scope(r) is None],
+                kind, kid_names, org_names)
+            if carried_pairs:
+                gone_ids = set()
+                for carried_row, fresh_row in carried_pairs:
+                    _merge_carried_rewrite(parsed, carried_row, fresh_row, kind,
+                                           kid_names, org_names)
+                    gone_ids.add(id(fresh_row))
+                    print(f"[one-brain] carried row and its rewrite are one "
+                          f"({kind}): "
+                          f"{str(fresh_row.get('title') or fresh_row.get('task') or '')[:80]!r}"
+                          f" folded into "
+                          f"{str(carried_row.get('title') or carried_row.get('task') or '')[:80]!r}")
+                rows = [r for r in rows if id(r) not in gone_ids]
+                parsed[key] = rows
+                folded_total += len(carried_pairs)
             # Calendar facts can share Family, date, and wording while
             # describing different schools. Keep every fold within its
             # calendar; ordinary email rows retain their existing rules.
@@ -12387,6 +12453,7 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                         survivor_note['_opening_snapshot'] = snapshot
                         survivor['day_highlight'] = survivor_note
                 safe_folds.append((twin, survivor))
+                _note_folded_store_twin(parsed, kind, twin, survivor)
                 _one_brain_merge_twin(survivor, twin)
                 print(f"[one-brain] same fact, two wordings ({kind}): "
                       f"folded {str(twin.get('title') or twin.get('task') or '')[:80]!r}"
@@ -12412,6 +12479,7 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             ev_kept.extend(survivors)
             cross.extend(twins)
         for ev, act in cross:
+            _note_folded_store_twin(parsed, 'event', ev, act)
             for field in ('time', 'location', 'gmail_id', 'source_subject',
                           'source_sender'):
                 if not act.get(field) and ev.get(field):
@@ -13537,6 +13605,51 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
     return parsed
 
 
+def _printing_store_ids(parsed):
+    """Stored ids of the rows that still print: the id persist gave each
+    (`event_id` / `_action_id`), or, for a row persist never reached, the
+    stored id it was carried under."""
+    ids = set()
+    for key, id_key in (('events', 'event_id'), ('action_items', '_action_id')):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict) or row.get('_check_hidden'):
+                continue
+            if row.get(id_key):
+                ids.add(str(row[id_key]))
+            elif row.get('_carried_id'):
+                ids.add(str(row['_carried_id']))
+    return ids
+
+
+def _hide_folded_store_twins(db, user_id, parsed):
+    """A twin the fold dropped that was a STORED row (carry-forward brought
+    it back) is stored hidden, reason `duplicate_fold`, so tomorrow's
+    carry-forward and Remember block never offer it again. Becky's two
+    dental rows: after the fold, the one that does not print is hidden.
+    Never an id that a printing row still carries (database dedup can map a
+    twin onto its survivor). Fail-open per row."""
+    notes = parsed.get('_folded_store_twins') or []
+    if not notes:
+        return
+    printing = _printing_store_ids(parsed)
+    done = set()
+    for note in notes:
+        kind, item_id = note.get('kind'), str(note.get('id') or '')
+        if not item_id or item_id in printing or (kind, item_id) in done:
+            continue
+        done.add((kind, item_id))
+        fn = getattr(db, 'mark_event_hidden' if kind == 'event'
+                     else 'mark_action_hidden', None)
+        if fn is None:
+            continue
+        try:
+            fn(user_id, item_id, 'duplicate_fold')
+            print(f"[one-brain] stored twin hidden ({kind} {item_id}): "
+                  f"{str(note.get('title') or '')[:80]!r}")
+        except Exception as exc:  # noqa: BLE001
+            print(f'[one-brain] stored-twin hide failed (non-fatal): {exc}')
+
+
 def _persist_one_brain_hidden(db, user_id, parsed):
     """Stamp its floor's reason on every stored copy of a floor-hidden
     row and give the Hidden-footer entry its undo id.
@@ -13546,6 +13659,7 @@ def _persist_one_brain_hidden(db, user_id, parsed):
     mornings that way -- so every floor that hides here must be named
     in `_ONE_BRAIN_FLOOR_CLASSES`.
     """
+    _hide_folded_store_twins(db, user_id, parsed)
     entries = parsed.get('_one_brain_hidden') or []
     if not entries:
         return

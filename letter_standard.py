@@ -1556,10 +1556,15 @@ def one_fact_one_row(events, actions, kid_names=(), org_names=()):
     actions = list(actions or [])
     events, canceled = rh.drop_canceled_originals(events, kid_names, org_names)
     events, copies = rh.drop_calendar_copies(events, kid_names, org_names)
+    events, twin_spans = rh.drop_duplicate_calendar_spans(
+        events, kid_names, org_names)
     events, span_days = rh.drop_days_inside_published_span(
         events, kid_names, org_names)
     events, stale_times = rh.drop_superseded_times(events, kid_names, org_names)
-    dropped = list(canceled) + list(copies) + list(span_days) + list(stale_times)
+    events, run_days = rh.merge_consecutive_closure_days(
+        events, kid_names, org_names)
+    dropped = (list(canceled) + list(copies) + list(twin_spans)
+               + list(span_days) + list(stale_times) + list(run_days))
     try:
         if enforce_enabled():
             folded_events, ev_twins = fold_same_fact(

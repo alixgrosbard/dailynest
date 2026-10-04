@@ -38,6 +38,13 @@ def _compatible_child(event, action):
     return bool(action_names) and action_names <= event_names
 
 
+def _kids_ok(event, action):
+    """The usual child rule, except that a to-do the same-fact judge read
+    as this event's prep (`_judged_prep`) was already shown both rows' kids
+    and only paired kids that agree, a blank included."""
+    return bool(action.get('_judged_prep')) or _compatible_child(event, action)
+
+
 def _event_is_terminal(event):
     return _text(event.get('_state_status') or event.get('status')) in _TERMINAL
 
@@ -57,7 +64,7 @@ def _explicit_target(action, events):
     if event_id:
         candidates = [event for event in events
                       if str(event.get('event_id') or event.get('_event_id') or '').strip() == event_id
-                      and _compatible_child(event, action)
+                      and _kids_ok(event, action)
                       and not _event_is_terminal(event)]
         return candidates[0] if len(candidates) == 1 else None
 
@@ -71,7 +78,7 @@ def _explicit_target(action, events):
     candidates = [event for event in events
                   if title in _event_titles(event)
                   and (not target_day or _day(event.get('date')) == target_day)
-                  and _compatible_child(event, action)
+                  and _kids_ok(event, action)
                   and not _event_is_terminal(event)]
     return candidates[0] if len(candidates) == 1 else None
 
