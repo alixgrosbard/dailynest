@@ -1156,9 +1156,21 @@ def _max_brief_chunks():
 
 def _kid_relevance_score(em, kid_names, tokens):
     subject = (em.get('subject') or '')
-    body = (em.get('body') or em.get('snippet') or '')[:6000]
+    full = em.get('body') or em.get('snippet') or ''
+    # An attached PDF / calendar sits AFTER the login prose, so reading
+    # only the first 6,000 characters scored "Log in to Packer+ ... [PDF]
+    # Year at a Glance" as 0 and the overflow drop threw the calendars
+    # away first (review of PR #585, 2026-10-04). Score the attachment's
+    # own words too, and count carrying one as evidence: the gather
+    # already paid to extract it, and losing it loses the whole calendar
+    # where losing one of 300 newsletters loses one email.
+    try:
+        prose, attachment = attachment_text.split_attachment(full)
+    except Exception:
+        prose, attachment = full, ''
+    body = prose[:6000] + ((' ' + attachment[:2000]) if attachment else '')
     subj_low, body_low = subject.lower(), body.lower()
-    score = 0
+    score = 4 if attachment.strip() else 0
     if any(k in subj_low for k in kid_names):
         score += 4
     elif any(k in body_low for k in kid_names):
@@ -1391,7 +1403,11 @@ def _stamp_writer_caps(emails, cap, attach_cap):
         stamp = {}
         if cap < MAX_BODY_CHARS or em.get('_writer_body_cap'):
             stamp['_writer_body_cap'] = min(int(cap), _writer_body_cap(em))
-        if attach_cap < ATTACHMENT_BODY_CHARS or em.get('_writer_attach_cap'):
+        # Only an email that carries attachment text takes the stamp, so
+        # an ordinary day's plan is byte-identical to the prose-only one.
+        if ((attach_cap < ATTACHMENT_BODY_CHARS
+                and attachment_text.has_attachment_text(em.get('body') or ''))
+                or em.get('_writer_attach_cap')):
             stamp['_writer_attach_cap'] = min(int(attach_cap),
                                               _writer_attach_cap(em))
         out.append(dict(em, **stamp) if stamp else em)
@@ -16802,11 +16818,13 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         1 for email in emails if isinstance(email, dict)
         and email.get('_sunday_handled_supplement'))
     emails = cap_brief_emails(emails, children, n, caller=caller)
+    emails, chunk_bounds = plan_writer_chunks(
+        emails, n, caller=caller, children=children)
+    # Counted AFTER the planner: its budget fallback can drop a
+    # supplement too, and the coverage note must say so.
     supplement_after = sum(
         1 for email in emails if isinstance(email, dict)
         and email.get('_sunday_handled_supplement'))
-    emails, chunk_bounds = plan_writer_chunks(
-        emails, n, caller=caller, children=children)
     chunked = len(chunk_bounds) > 1
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, emails, today_iso, model, remember_block, one_brain,

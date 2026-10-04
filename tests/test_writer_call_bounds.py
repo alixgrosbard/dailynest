@@ -304,3 +304,89 @@ def test_non_one_brain_small_window_still_one_call(monkeypatch):
         check=False, as_of='2026-10-04')
     assert 'error' not in out
     assert client.messages.create.call_count == 1
+
+
+# ------------------------------------------------- review follow-ups
+
+def _pdf_calendar_email(i):
+    return {'gmail_id': f'pdf{i}', 'sender': 'office@packer.edu',
+            'subject': f'Packer+ update {i}', 'date': '2026-10-01',
+            'body': ('Log in to Packer+ to view the latest documents. '
+                     * 40 + '\n\n' + attachment_text.PDF_MARKER + '\n'
+                     + 'Year at a Glance 2026-27. No school Oct 12. '
+                       'Parent conferences Nov 5. Winter break Dec 21. '
+                     * 400)}
+
+
+def test_attachment_text_is_scored_and_a_pdf_outranks_zero():
+    em = _pdf_calendar_email(1)
+    assert od._kid_relevance_score(em, {'lucie'}, set()) >= 4
+    plain = {'subject': 'Hello', 'body': 'Log in to view.'}
+    assert od._kid_relevance_score(plain, {'lucie'}, set()) == 0
+
+
+def test_overflow_drop_keeps_the_pdf_calendars():
+    """Reviewer repro: 20 PDF-calendar emails + 300 kid-mentioning
+    newsletters used to drop all 20 PDFs, because the scorer never read
+    past the login prose."""
+    newsletters = [dict(_em(i, 20000), subject=f'Newsletter {i}',
+                        body=f'Lucie had a great week. ' + 'word ' * 4000)
+                   for i in range(300)]
+    pdfs = [_pdf_calendar_email(i) for i in range(20)]
+    emails = newsletters + pdfs
+    out, bounds = od.plan_writer_chunks(emails, 40, max_chunks=8,
+                                        budget=BUDGET, children=KIDS)
+    assert len(out) < 320 and len(bounds) <= 8
+    kept = {em['gmail_id'] for em in out}
+    assert all(f'pdf{i}' in kept for i in range(20))
+    assert all(c <= BUDGET for c in _chunk_chars(out, bounds))
+
+
+def _pr581_plan(emails, n, limit, budget):
+    """PR #581's planner, as merged (e18cfcc): prose ladder only, by-count
+    floor, no relevance search."""
+    for cap in od._WRITER_BODY_CAP_STEPS:
+        sizes = [od._writer_email_chars(em, cap) for em in emails]
+        bounds = od._pack_bounds(sizes, n, budget)
+        if len(bounds) <= limit or cap == od._WRITER_BODY_CAP_STEPS[-1]:
+            break
+    if len(bounds) > limit:
+        bounds = [(i, min(i + n, len(emails))) for i in range(0, len(emails), n)]
+    if cap < od.MAX_BODY_CHARS:
+        emails = [dict(em, _writer_body_cap=cap) for em in emails]
+    return emails, bounds
+
+
+@pytest.mark.parametrize('count,chars', [(120, 20000), (60, 8000), (25, 5000)])
+def test_an_ordinary_day_plans_exactly_as_pr_581_did(count, chars, capsys):
+    emails = [_em(i, chars) for i in range(count)]
+    want = _pr581_plan(list(emails), 40, 8, BUDGET)
+    got = od.plan_writer_chunks(emails, 40, max_chunks=8, budget=BUDGET,
+                                children=KIDS)
+    assert got[1] == want[1]
+    assert got[0] == want[0]
+    assert all('_writer_attach_cap' not in em for em in got[0])
+    assert 'brief capped' not in capsys.readouterr().out
+
+
+def test_supplement_dropped_by_the_planner_is_counted(monkeypatch):
+    seen = []
+
+    def fake_chunk(user, children, emails, *a, **k):
+        seen.append(len(emails))
+        return {'summary': '', 'events': [], 'action_items': []}
+    monkeypatch.setattr(od, '_brief_chunk', fake_chunk)
+    monkeypatch.setattr(od, '_writer_source_emails', lambda e, *a: e)
+    monkeypatch.setattr(od, '_stamp_calendar_facts', lambda e, *a: e)
+    monkeypatch.setattr(od, '_writer_chunk_chars', lambda: 20000)
+    monkeypatch.setattr(od, '_max_brief_chunks', lambda: 2)
+    regular = [dict(_em(i, 20000), subject=f"Lucie's note {i}")
+               for i in range(20)]
+    supplements = [dict(_em(100 + i, 20000), _sunday_handled_supplement=True)
+                   for i in range(10)]
+    parsed = od._brief_gathered(
+        {'email': 'x@example.com'}, KIDS, regular + supplements,
+        '2026-10-04', None, 'm', 1, chunk_size=40, one_brain=True,
+        require_all=True)
+    assert parsed['_already_handled_coverage']['reason'] == 'writer_input_cap'
+    assert parsed['_already_handled_coverage']['cap'] < 10

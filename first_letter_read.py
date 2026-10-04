@@ -40,6 +40,12 @@ FLAG = 'FIRST_LETTERS_SECOND_READ'
 # character budget (oneshot_digest.plan_writer_chunks), so a day of long
 # newsletters is more calls, never one 800k-character call that times out
 # and silently costs a new family twelve minutes (2026-10-04).
+# 8,000 is a CEILING, not a promise: the planner's ladder may lower it,
+# and on the heaviest first letter (160 emails all long) it lands at the
+# writer's own 2,500 floor so the read still fits eight calls. The
+# alternative, more calls, was refused on purpose: this reader runs
+# sequentially on a 180s client, so eight calls is already a 24-minute
+# worst case on a fail-open path, and twelve would be 36.
 CHUNK = 20                 # emails per model call
 BODY_CHARS = 8000          # per-email prose cap for this reader only
 MAX_EMAILS = 160           # ranked by kid relevance; eight calls at most
