@@ -535,12 +535,11 @@ def _kid_names_for(roster, letter) -> List[str]:
 
 
 def _org_names_for(roster) -> List[str]:
-    out = []
-    for c in _roster_children(roster):
-        s = str(c.get('school') or '').strip()
-        if s and s not in out:
-            out.append(s)
-    return out
+    """The registered schools, with which kid attends which, so a kid-named
+    row and the school-named row about the same day can be proved one fact
+    (row_hygiene.OrgNames)."""
+    import row_hygiene as rh
+    return rh.org_names_from_children(_roster_children(roster))
 
 
 # Words that say what kind of day or thing it is, not which one. Two rows
@@ -593,6 +592,16 @@ def _html_twins(a, b, kid_names, org_names) -> bool:
     if ta and ta == tb:
         return True
     if len((ta & tb) - _GENERIC_TOKENS) >= 2:
+        return True
+    clock_a, clock_b = rh.row_clock(a), rh.row_clock(b)
+    if (clock_a and clock_a == clock_b and rh.org_prefix(title_a)
+            and rh.org_prefix(title_a) == rh.org_prefix(title_b)
+            and (ta <= tb or tb <= ta) and abs(len(ta) - len(tb)) <= 2):
+        # The same organisation, the same clock, and one title wholly
+        # inside the other once the organisation and the kid's name are
+        # set aside, even when that leaves nothing: "Greenwich Pediatric
+        # Dental: Oliver" / "Greenwich Pediatric Dental: Oliver's
+        # appointment" (Becky Katz Davis, Resend HTML 2026-10-03).
         return True
     if bool(rh.org_prefix(title_a)) != bool(rh.org_prefix(title_b)):
         # One side names who it is with before the colon and the other
@@ -1520,6 +1529,13 @@ def fold_same_fact(rows, kind, kid_names=(), org_names=()):
                 if rh.is_curated(keep):
                     continue
                 keep, gone = gone, keep
+            if not rh.row_kid(keep) and rh.row_kid(gone):
+                # "Mason: picture day" folded into the school's own
+                # "PS 267: Picture Day": the survivor keeps the kid the
+                # other row named (Jordan Kafenbaum 2026-10-04). The
+                # kid-tag rule at render still decides whether the pill
+                # prints.
+                keep['child'] = rh.row_kid(gone)
             dropped_ids.add(id(gone))
             pairs.append((gone, keep))
     kept = [r for r in (rows or []) if id(r) not in dropped_ids]
@@ -1539,7 +1555,7 @@ def one_fact_one_row(events, actions, kid_names=(), org_names=()):
     events = list(events or [])
     actions = list(actions or [])
     events, canceled = rh.drop_canceled_originals(events, kid_names, org_names)
-    events, copies = rh.drop_calendar_copies(events, kid_names)
+    events, copies = rh.drop_calendar_copies(events, kid_names, org_names)
     events, span_days = rh.drop_days_inside_published_span(
         events, kid_names, org_names)
     events, stale_times = rh.drop_superseded_times(events, kid_names, org_names)

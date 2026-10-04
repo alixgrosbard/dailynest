@@ -40,6 +40,7 @@ fragment admission at mint time, so a render-time pass is redundant).
 from __future__ import annotations
 
 import os
+import functools
 import re
 from datetime import date as _date, datetime as _dt
 from typing import Iterable, List, Optional, Sequence, Tuple
@@ -622,21 +623,120 @@ def org_prefix(title: str) -> str:
     return m.group(1).strip().lower()
 
 
+class OrgNames(list):
+    """The family's registered school names, plus which registered kid
+    attends which school. A plain list of names, so every caller that
+    already passes ``org_names`` keeps working; a caller that built it
+    from the roster (``org_names_from_children``) lets the comparator
+    prove "Mason: picture day" and "PS 267: Picture Day" are the same
+    row because Mason is registered at PS 267. A plain list has no
+    kid-to-school facts and simply never gets that proof."""
+
+    kid_schools: dict
+
+    def __init__(self, names=(), kid_schools=None):
+        super().__init__(names)
+        self.kid_schools = dict(kid_schools or {})
+
+
+def org_names_from_children(children) -> 'OrgNames':
+    """Registered schools (sorted, de-duplicated) and each kid's school,
+    read off the roster rows (``children``). Fail-soft: a row without a
+    name or school adds nothing."""
+    names, kid_schools = set(), {}
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        school = str(child.get('school') or '').strip()
+        if not school:
+            continue
+        names.add(school)
+        first = str(child.get('name') or '').strip().casefold().split()
+        if first:
+            kid_schools.setdefault(first[0], set()).add(school)
+    return OrgNames(sorted(names), kid_schools)
+
+
+_TRAILING_SCHOOL_RE = re.compile(r'\s+school$', re.I)
+
+
+def _name_aliases(name: str) -> List[str]:
+    """Every way a parent's registered school name can be said: the whole
+    string, the name without its parenthetical, the parenthetical alone
+    (when it is an acronym or carries a number: "PS 267"), and the name
+    without a trailing "School". "East Side Elementary School (PS 267)" is
+    one school named four ways, not four schools (Jordan Kafenbaum,
+    Resend HTML 2026-10-04)."""
+    full = ' '.join(str(name or '').split())
+    if not full:
+        return []
+    out = [full]
+    inner = re.findall(r'\(([^)]*)\)', full)
+    base = ' '.join(_PAREN_RE.sub(' ', full).split())
+    if base and base != full:
+        out.append(base)
+    for part in inner:
+        part = ' '.join(part.split())
+        if not part:
+            continue
+        # "(PS 267)", "(GCDS)": an acronym or a numbered school. A plain
+        # word in brackets ("(Elementary)") is not a name.
+        if re.search(r'\d', part) or re.fullmatch(r'[A-Z]{2,6}', part):
+            out.append(part)
+    for cand in list(out):
+        short = _TRAILING_SCHOOL_RE.sub('', cand)
+        if short != cand and len(short.split()) >= 2:
+            out.append(short)
+    return out
+
+
+@functools.lru_cache(maxsize=256)
+def _alias_map(org_key: tuple) -> dict:
+    """alias (lowercase) -> canonical key, for a tuple of registered names."""
+    from school_aliases import normalize_school_name
+
+    mapping = {}
+    for name in org_key:
+        canon = normalize_school_name(' '.join(str(name or '').lower().split())
+                                      ).casefold()
+        if not canon:
+            continue
+        for alias in _name_aliases(name):
+            mapping.setdefault(alias.casefold(), canon)
+    return mapping
+
+
+def _registered_aliases(org_names: Iterable[str] = ()) -> dict:
+    return _alias_map(tuple(str(n or '') for n in (org_names or ())))
+
+
+def _keep_orgs(org_names):
+    """A list copy that keeps the kid-to-school facts an ``OrgNames`` carries."""
+    if isinstance(org_names, OrgNames):
+        return org_names
+    return list(org_names or ())
+
+
 def _school_prefix(prefix: str, org_names: Iterable[str] = ()) -> Tuple[str, str]:
     """Resolve an exact school alias, keeping any grade/campus/activity suffix.
 
     Use the same explicit alias registry as school calendars, without their
     generic school-tail folding: similar institution names are not proof.
-    Longest match wins so a short alias cannot eat part of the official name.
+    A registered school answers to every way it was typed (see
+    ``_name_aliases``). Longest match wins so a short alias cannot eat part
+    of the official name.
     """
     from school_aliases import is_known_alias, normalize_school_name
 
     words = (prefix or '').strip().split()
-    registered = {' '.join(str(n or '').lower().split()) for n in org_names or ()}
+    registered = _registered_aliases(org_names)
     for end in range(len(words), 0, -1):
         name = ' '.join(words[:end])
-        if is_known_alias(name) or name.lower() in registered:
+        if is_known_alias(name):
             return normalize_school_name(name).casefold(), ' '.join(words[end:])
+        canon = registered.get(name.lower())
+        if canon:
+            return canon, ' '.join(words[end:])
     return '', ''
 
 
@@ -718,6 +818,11 @@ def org_prefixes_conflict(title_a: str, title_b: str,
     wa, wb = _prefix_words(pa), _prefix_words(pb)
     if not wa or not wb:
         return False
+    numbers_a = {w for w in wa if any(ch.isdigit() for ch in w)}
+    numbers_b = {w for w in wb if any(ch.isdigit() for ch in w)}
+    if numbers_a and numbers_b and numbers_a != numbers_b:
+        # "PS 267" is not "PS 321" however alike the first word looks.
+        return True
     if wa[0] == wb[0]:
         return False
     ia = ''.join(w[0] for w in wa)
@@ -731,6 +836,15 @@ def org_prefixes_conflict(title_a: str, title_b: str,
         # "SWFS" and "Stephen Wise" (Meg Vlasto, Resend HTML 2026-09-30).
         # Named one by one in ORG_ALIASES; initials alone are not proof
         # ("SAR Academy" is not "Saint Ann's").
+        return False
+    sa, sb = set(wa), set(wb)
+    shorter, longer = (sa, sb) if len(sa) <= len(sb) else (sb, sa)
+    if (shorter < longer and len(longer) - len(shorter) <= 2
+            and any(len(w) >= 4 for w in shorter)):
+        # "KidStrong" and "LCLJ KidStrong" (Jordan Kafenbaum, Resend HTML
+        # 2026-10-03): one name wholly inside the other, plus a place or a
+        # qualifier. Only the prefix stops conflicting; the day, the clock,
+        # the kids and the words still have to agree before anything folds.
         return False
     return True
 
@@ -886,13 +1000,60 @@ def _schools_disagree(a, b) -> bool:
     return bool(pa and pb and pa != pb)
 
 
-def drop_calendar_copies(events: List[dict], kid_names: Iterable[str] = ()):
+_HALF_DAY_RE = re.compile(r'(?i)\bhalf[\s-]?day\b|\bearly\s+(?:dismissal|release)\b')
+
+
+def closure_copy_twin(copy_row, other, kid_names: Iterable[str] = (),
+                      org_names: Iterable[str] = ()) -> bool:
+    """A published-calendar day off and the school's own email about the
+    same day: both say the school is closed, on the same day, at the same
+    school (a registered school answers to every way it was typed), for
+    kids that agree. "PS 267: Italian Heritage/Indigenous Peoples' Day -
+    schools closed" from the calendar beside "PS 267: No school (Italian
+    Heritage / Indigenous Peoples' Day)" from the email (Jordan Kafenbaum,
+    Resend HTML 2026-10-04): the titles share no words once the
+    parenthetical is set aside, but both are the same day off. Never a
+    closure with a non-closure, a half day with a full day, a different
+    school, or a calendar span longer than the email's days."""
+    if not (is_published_calendar_row(copy_row)
+            and not is_published_calendar_row(other) and not is_curated(other)):
+        return False
+    try:
+        from schedule_change_lead import is_closure
+    except Exception:  # noqa: BLE001
+        return False
+    if not (is_closure(copy_row) and is_closure(other)):
+        return False
+    day = row_date(copy_row, 'event')
+    if not day or row_date(other, 'event') != day:
+        return False
+    if (_span_end(copy_row) or day) != (_span_end(other) or day):
+        return False
+    ca, cb = row_clock(copy_row), row_clock(other)
+    if ca and cb and ca != cb:
+        return False
+    if (bool(_HALF_DAY_RE.search(row_title(copy_row, 'event')))
+            != bool(_HALF_DAY_RE.search(row_title(other, 'event')))):
+        return False
+    school = _whole_school_of(copy_row, 'event', org_names)
+    if not school or school != _whole_school_of(other, 'event', org_names):
+        return False
+    return _kids_compatible(effective_kid(copy_row, 'event', kid_names),
+                            effective_kid(other, 'event', kid_names))
+
+
+def drop_calendar_copies(events: List[dict], kid_names: Iterable[str] = (),
+                         org_names: Iterable[str] = ()):
     """Return ``(kept, dropped)``: a bare published-calendar copy leaves
     when another row in the letter already says the same day with the same
     title for kids that agree, at the same school. The last line of "one
     fact, one row" at render time (Alix, Resend HTML 2026-09-26:
     "Indigenous Peoples' Day - school closed" twice on Oct 12, once from
-    her own store and once straight from the school's calendar)."""
+    her own store and once straight from the school's calendar).
+
+    A published day off also leaves when the school's own email says the
+    same closure in other words (``closure_copy_twin``); the email row
+    stays and takes the kid the calendar row named when it has none."""
     rows = [r for r in (events or []) if isinstance(r, dict)]
     dropped_ids, dropped = set(), []
     for copy_row in rows:
@@ -913,6 +1074,18 @@ def drop_calendar_copies(events: List[dict], kid_names: Iterable[str] = ()):
             if not _kids_compatible(effective_kid(copy_row, 'event', kid_names),
                                     effective_kid(other, 'event', kid_names)):
                 continue
+            dropped_ids.add(id(copy_row))
+            dropped.append((copy_row, other))
+            break
+    for copy_row in rows:
+        if id(copy_row) in dropped_ids or not is_published_calendar_row(copy_row):
+            continue
+        for other in rows:
+            if (other is copy_row or id(other) in dropped_ids
+                    or not closure_copy_twin(copy_row, other, kid_names, org_names)):
+                continue
+            if not row_kid(other) and row_kid(copy_row):
+                other['child'] = row_kid(copy_row)
             dropped_ids.add(id(copy_row))
             dropped.append((copy_row, other))
             break
@@ -1419,6 +1592,48 @@ def _calendar_vouches(cal, other, org_names) -> bool:
     return bool(school and school == cal_school)
 
 
+def _whole_school_of(row, kind, org_names) -> str:
+    """The registered school a row is about as a whole: the one named in
+    front of the colon, else the whole location. '' when it names none, or
+    names a part of one ("PS 267 Band")."""
+    school, scope = _school_prefix(org_prefix(row_title(row, kind)), org_names)
+    if school and not scope:
+        return school
+    place = ' '.join(str((row or {}).get('location') or '').split())
+    if place:
+        school, scope = _school_prefix(place, org_names)
+        if school and not scope:
+            return school
+    return ''
+
+
+def _kid_at_named_school(ra, rb, kind, kid_names, org_names) -> bool:
+    """One row is the school's (its name in front of the colon) and the
+    other is a single registered kid's, and that kid attends that school
+    on the family's roster: "Mason: picture day" and "PS 267: Picture Day"
+    (Jordan Kafenbaum 2026-10-04). Needs the roster's kid-to-school facts
+    (``OrgNames``); a plain list proves nothing."""
+    kid_schools = getattr(org_names, 'kid_schools', None)
+    if not kid_schools:
+        return False
+    for school_row, kid_row in ((ra, rb), (rb, ra)):
+        if not org_prefix(row_title(school_row, kind)):
+            continue
+        school = _whole_school_of(school_row, kind, org_names)
+        kids = effective_kid(kid_row, kind, kid_names)
+        if not school or len(kids) != 1:
+            continue
+        # The school row must not name a different kid of its own.
+        if not _kids_compatible(effective_kid(school_row, kind, kid_names), kids):
+            continue
+        from school_aliases import normalize_school_name
+        attends = {normalize_school_name(' '.join(s.lower().split())).casefold()
+                   for s in kid_schools.get(next(iter(kids)), ())}
+        if school in attends:
+            return True
+    return False
+
+
 def _one_word_evidence(ra, rb, kind, kid_names, org_names, ca, cb) -> bool:
     """When two rows share only one meaningful word, the word is not
     enough, and neither is the kid (one kid has many practices and tests
@@ -1430,6 +1645,8 @@ def _one_word_evidence(ra, rb, kind, kid_names, org_names, ca, cb) -> bool:
     if ca and cb and ca == cb:
         return True
     if _calendar_vouches(ra, rb, org_names) or _calendar_vouches(rb, ra, org_names):
+        return True
+    if _kid_at_named_school(ra, rb, kind, kid_names, org_names):
         return True
     return _same_org_proven(row_title(ra, kind), row_title(rb, kind), org_names)
 
@@ -1491,13 +1708,18 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
             return True
     if status_conflict(ta_raw, tb_raw):
         return False
-    orgs = list(org_names or ())
+    orgs = _keep_orgs(org_names)
     prefix_a, prefix_b = org_prefix(ta_raw), org_prefix(tb_raw)
     if org_prefixes_conflict(ta_raw, tb_raw, orgs):
         return False
     school_a, scope_a = _school_prefix(org_prefix(ta_raw), orgs)
     school_b, scope_b = _school_prefix(org_prefix(tb_raw), orgs)
     same_school = bool(school_a and school_a == school_b)
+    # Provably the same organisation (same words, an alias, or one side the
+    # other's initials), read before the prefix is stripped below. A shared
+    # first word is not proof: "Greenwich Pediatric Dental" is not
+    # "Greenwich Orthodontics".
+    proven_org = _same_org_proven(ta_raw, tb_raw, orgs)
     # When BOTH titles name the organisation before the colon and it is
     # the same one ("St. Paul's Day School:" / "SPDS:"), the prefix is
     # presentation and the words after it are the fact. With a prefix on
@@ -1580,6 +1802,20 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
             return False
         small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
         return bool(small) and small < large
+    if (da and db_ and da == db_ and ca and cb and ca == cb
+            and source_id(ra) and source_id(ra) == source_id(rb)
+            and proven_org):
+        # One email, one day, one clock, kids that agree, and one title
+        # wholly inside the other once the organisation and the kid's name
+        # are set aside, even when that leaves nothing: "Greenwich
+        # Pediatric Dental: Oliver" beside "Greenwich Pediatric Dental:
+        # Oliver's appointment" (Becky Katz Davis, Resend HTML 2026-10-03,
+        # both Oct 16 at 9:30 from the same message). The empty set is
+        # inside everything, so the old one-word floor below could never
+        # see it.
+        small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+        if small <= large and len(large) - len(small) <= 2:
+            return True
     if min(len(ta), len(tb)) < 2:
         # A title that is the school plus one word ("ECFS Homecoming")
         # leaves one token once the school is dropped, and used to be
@@ -1637,7 +1873,15 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
     # Undated on at least one side: the words have to carry the whole
     # proof, and something has to tie the two rows to one family fact.
     if min(len(ta), len(tb)) < UNDATED_MIN_TOKENS:
-        return False
+        # The kid's name is what makes a short title distinctive when both
+        # rows are that one kid's and the clock agrees: "Dribbl makeup at
+        # Dalton" on Oct 10 at 10:30 and the undated "Dribbl makeup --
+        # Julian" at 10:30 (Jordan Kafenbaum, Resend HTML 2026-10-04). Two
+        # words, no swap, same single kid, same clock: one class.
+        small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+        return bool(len(small) >= 2 and small <= large and not swapped_fact
+                    and ka and ka == kb and len(ka) == 1
+                    and ca and cb and ca == cb)
     if swapped_fact:
         return False
     if not ((ka and kb and ka == kb) or same_source):
@@ -1692,7 +1936,7 @@ def fold_events_into_todos(events: List[dict], actions: List[dict],
     kept: List[dict] = []
     folded: List[Tuple[dict, dict]] = []
     kid_names = list(kid_names or ())
-    org_names = list(org_names or ())
+    org_names = _keep_orgs(org_names)
     for ev in events or []:
         if not isinstance(ev, dict) or is_curated(ev):
             kept.append(ev)
@@ -1747,7 +1991,7 @@ def fold_duplicates(rows: List[dict], kind: str,
     # "OT-Kids: call" — the middle one matches only the third).
     members: List[List[dict]] = []
     kid_names = list(kid_names or ())
-    org_names = list(org_names or ())
+    org_names = _keep_orgs(org_names)
     for row in rows or []:
         if not isinstance(row, dict):
             kept.append(row)

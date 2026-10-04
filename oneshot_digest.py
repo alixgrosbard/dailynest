@@ -7661,7 +7661,8 @@ def one_brain_parent_life_findings(parsed, children=None):
 # Every one-brain junk floor that hides rows in the finalizer. A class
 # missing here renders hidden but is NOT stored hidden, so tomorrow's
 # Remember block carries the row back in.
-_ONE_BRAIN_FLOOR_CLASSES = ('parent_life', 'creator_pitch', 'standing_rule')
+_ONE_BRAIN_FLOOR_CLASSES = ('parent_life', 'creator_pitch', 'standing_rule',
+                            'duplicate_fold')
 
 
 def _one_brain_apply_hide_findings(parsed, findings, label, cls):
@@ -12228,6 +12229,9 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             school = str(child.get('school') or '').strip()
             if school and school not in org_names:
                 org_names.append(school)
+        # Same list, plus which kid attends which school, so a kid-named row
+        # and the school-named row about the same day can be proved one fact.
+        org_names = _rh.org_names_from_children(children)
         folded_total = 0
 
         def _fold_rows_without_crossing_game_guards(candidate_rows):
@@ -12714,7 +12718,7 @@ def _store_one_brain_date_corrections(db, user_id, parsed):
         print(f'[date-proof] store correction skipped: {exc}')
 
 
-def refold_letter_rows(parsed, children):
+def refold_letter_rows(parsed, children, judge_ctx=None):
     """Run the paraphrase fold again over a letter that has since grown.
 
     ``finalize_one_brain_letter`` folds what the writer produced, but rows
@@ -12725,13 +12729,34 @@ def refold_letter_rows(parsed, children):
     Fail-open: any error leaves the letter exactly as it was.
     """
     try:
-        return _one_brain_fold_paraphrase_twins(parsed, children) or parsed
+        parsed = _one_brain_fold_paraphrase_twins(parsed, children) or parsed
+        _one_brain_judge_same_fact(parsed, children, judge_ctx)
+        return parsed
     except Exception as exc:  # noqa: BLE001
         print(f"[one-brain] refold skipped (non-fatal): {exc}")
         return parsed
 
 
-def finalize_one_brain_letter(parsed, children, today_iso=None):
+def _one_brain_judge_same_fact(parsed, children, judge_ctx):
+    """The AI same-fact judge (same_fact_judge.py) on the near misses the
+    word comparator refused. Only where the caller supplies a context
+    (the live letter path: the source emails and the user); the offline
+    renderers, shadows and every other finalize call never ask a model.
+    Fail-open."""
+    if not judge_ctx:
+        return 0
+    try:
+        import same_fact_judge
+        return same_fact_judge.apply(
+            parsed, children, emails=judge_ctx.get('emails'),
+            client=judge_ctx.get('client'), model=judge_ctx.get('model'),
+            user_id=judge_ctx.get('user_id'))
+    except Exception as exc:  # noqa: BLE001
+        print(f'[same-fact] skipped (non-fatal): {exc}')
+        return 0
+
+
+def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
     """Apply provable corrections without making editorial judgments.
 
     This is the only post-writer editorial-normalization pass in one-brain
@@ -12824,6 +12849,14 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     for row in parsed.get('events') or []:
         if isinstance(row, dict):
             row.pop('_one_brain_game_fold_guard', None)
+
+    # THE NEAR MISSES THE WORDS CANNOT SETTLE (Alix 2026-10-04): the same
+    # appointment under two titles from one email, a class with and without
+    # its date. One question to the checker's house about the few pairs the
+    # comparator refused but that are close; only "same" with a quote the
+    # code finds folds, and the twin goes to the Hidden footer. Live path
+    # only (judge_ctx); fail-open.
+    _one_brain_judge_same_fact(parsed, children, judge_ctx)
 
     # ONE RULE FOR EVERY KID TAG, AFTER EVERY FOLD (founder 2026-09-21,
     # off Meg Vlasto's delivered Sunday letter: "Yom Kippur - school
@@ -13521,6 +13554,16 @@ def _persist_one_brain_hidden(db, user_id, parsed):
         if isinstance(e, dict):
             by_key.setdefault((e.get('kind'), e.get('title')), e)
     hidden_ids = list(parsed.get('_hidden_by_check') or [])
+    # A twin the same-fact judge folded is stored hidden, but never when the
+    # store handed it the SAME id as a row that still prints: database dedup
+    # can map a twin onto its survivor, and hiding that id would hide the
+    # survivor tomorrow.
+    visible_ids = {
+        str(row.get(id_key))
+        for key, id_key in (('action_items', '_action_id'), ('events', 'event_id'))
+        for row in parsed.get(key) or []
+        if isinstance(row, dict) and row.get(id_key)
+        and not row.get('_check_hidden')}
     for kind, key, title_key, id_key, marker in (
             ('action', 'action_items', 'task', '_action_id',
              'mark_action_hidden'),
@@ -13534,6 +13577,8 @@ def _persist_one_brain_hidden(db, user_id, parsed):
             row_id = row.get(id_key)
             title = str(row.get(title_key) or '').strip()
             if not row_id:
+                continue
+            if cls == 'duplicate_fold' and str(row_id) in visible_ids:
                 continue
             try:
                 fn = getattr(db, marker, None)
@@ -13964,7 +14009,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed = _prove_one_brain_dates(
                     db, user_id, parsed, emails or [], live_fetch=False)
                 parsed = finalize_one_brain_letter(
-                    parsed, children, today_iso=today_iso)
+                    parsed, children, today_iso=today_iso,
+                    judge_ctx=(None if strict_shadow else
+                               {'emails': emails or [], 'user_id': user_id}))
                 if persist:
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=True)
@@ -14422,7 +14469,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 db, user_id, parsed, emails or [],
                 live_fetch=persist and not strict_shadow and not emails_injected)
             parsed = finalize_one_brain_letter(
-                parsed, children, today_iso=today_iso)
+                parsed, children, today_iso=today_iso,
+                judge_ctx=(None if strict_shadow else
+                           {'emails': emails or [], 'user_id': user_id}))
             # The second read of a family's opening letters (founder
             # 2026-09-09): what the writer LEFT OUT or DOUBLED, proven by
             # the emails' own words. Live builds only; fail-open.
@@ -14492,7 +14541,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # judged are skipped, so this is one pass per row.
             parsed = _prove_one_brain_dates(
                 db, user_id, parsed, emails or [], live_fetch=False)
-            parsed = refold_letter_rows(parsed, children)
+            parsed = refold_letter_rows(
+                parsed, children,
+                judge_ctx=(None if strict_shadow else
+                           {'emails': emails or [], 'user_id': user_id}))
             # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
             # AFTER the finalizer: the empty-letter store fill and the
             # opening letters' second read both mint rows with a pill.
