@@ -34,8 +34,9 @@ add plus the lines the letter already has, and drops business notices,
 non-kid rows and repeats. It only ever removes a carried row; a failed
 call keeps them all. Mornings with nothing to carry make no call.
 
-Switch: CARRY_FORWARD_ENABLED (unset = ON for the founder only, 0 = off), founder-only allowlist;
-CARRY_FORWARD_ACCOUNTS may only narrow. OFF = byte-identical.
+Switch: CARRY_FORWARD_ENABLED (unset = ON for every family since
+2026-10-04, 0 = off); CARRY_FORWARD_ACCOUNTS may only narrow.
+OFF = byte-identical.
 SUNSET: widen after two clean founder weeks graded off delivered Resend
 HTML with no row wrongly kept; delete the flag once it is the only way
 a letter carries yesterday.
@@ -48,7 +49,9 @@ from urllib.parse import parse_qs, urlparse
 
 # Founder first (2026-10-02); Becky, Jordan and Rachel added the same
 # night after their practice run with the second reader graded every
-# keep and drop right (Alix: "Yes").
+# keep and drop right (Alix: "Yes"). Every family since 2026-10-04,
+# after all four first letters graded clean off delivered HTML; the
+# list is kept only as the record of who went first.
 CARRY_FORWARD_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'beckykatzdavis@gmail.com',
@@ -90,25 +93,18 @@ def _truthy(value):
 
 
 def enabled_for(email):
-    """Flag on AND on the founder list (or every family once
-    CARRY_FORWARD_FLEET is on); the env list can only narrow.
+    """On for every family unless switched off; the env list can only
+    narrow.
 
-    Unset means ON for the founder list only (2026-10-02: Alix approved
-    it for her account, and Render's web service is at its 300-variable
-    cap, so the switch could not be added). Set it to 0 to turn it off.
-    Every other family still needs CARRY_FORWARD_ENABLED=1 plus
-    CARRY_FORWARD_FLEET."""
+    Unset means ON (2026-10-04: Alix, after the founder and three
+    friends' first letters graded clean: "turn on memory"). Render's web
+    service is at its 300-variable cap, so the default lives here. Set
+    CARRY_FORWARD_ENABLED=0 to turn it off for everyone."""
     addr = (email or '').strip().lower()
     if not addr:
         return False
     switch = os.environ.get('CARRY_FORWARD_ENABLED')
-    if switch is None or not str(switch).strip():
-        if addr not in CARRY_FORWARD_ALLOWLIST:
-            return False
-    elif not _truthy(switch):
-        return False
-    if (addr not in CARRY_FORWARD_ALLOWLIST
-            and not _truthy(os.environ.get('CARRY_FORWARD_FLEET'))):
+    if switch is not None and str(switch).strip() and not _truthy(switch):
         return False
     raw = (os.environ.get('CARRY_FORWARD_ACCOUNTS') or '').strip()
     if raw:
