@@ -15018,7 +15018,8 @@ def spawn_shadow(user_id, user_email, model=None):
 
 
 def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
-                       base_url='https://dailynest.io', emails=None):
+                       base_url='https://dailynest.io', emails=None,
+                       judge=True):
     """One family, one inbox read, one letter per writer model.
 
     Founder 2026-10-02: try Sol and the newest Grok against today's
@@ -15067,6 +15068,9 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
         print('[writer-bakeoff] ' + json.dumps(bakeoff_letter_report(
             user_email, 'delivered', delivered, [], children,
             show_titles=show_titles), separators=(',', ':')))
+    letters = {}
+    if delivered:
+        letters['delivered'] = delivered
     for model in models:
         started = time.time()
         parsed = send_shadow_digest(
@@ -15082,7 +15086,155 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
         report['emails_read'] = parsed.get('_email_count')
         print('[writer-bakeoff] ' + json.dumps(report, separators=(',', ':')))
         results.append(report)
+        if rows and not report['error']:
+            letters[model] = rows
+    if judge and len(letters) >= 2:
+        verdict = bakeoff_judge(user_email, emails, children, letters)
+        print('[writer-bakeoff-judge] ' + json.dumps(
+            verdict, separators=(',', ':')))
     return results
+
+
+# Founder 2026-10-03: "I find it very hard to believe that a better AI
+# model can't think more logically when building the Digests." The first
+# scoring compared each letter with the one she actually got, which was
+# written by today's Grok, so any difference counted against the new
+# writer even when it was a fix. The judge grades every letter against the
+# EMAILS instead, blind: letters are shuffled and labeled A, B, C, D.
+# Claude judges because it is neither contestant (Grok, ChatGPT).
+WRITER_JUDGE_MODEL = 'claude-opus-4-7'
+_JUDGE_EMAIL_CHARS = 1500
+_JUDGE_TOTAL_CHARS = 180000
+
+
+def _judge_email_block(emails):
+    parts, used = [], 0
+    for i, em in enumerate(emails or [], 1):
+        try:
+            body = trim_body(em.get('body') or em.get('snippet') or '',
+                             max_chars=_JUDGE_EMAIL_CHARS)
+        except Exception:
+            body = (em.get('body') or em.get('snippet') or '')[
+                :_JUDGE_EMAIL_CHARS]
+        block = (f"EMAIL {i}\nFrom: {em.get('sender') or em.get('from') or ''}"
+                 f"\nDate: {em.get('date') or ''}"
+                 f"\nSubject: {em.get('subject') or ''}\n{body}\n")
+        if used + len(block) > _JUDGE_TOTAL_CHARS:
+            parts.append(f'({len(emails) - i + 1} more emails not shown)')
+            break
+        parts.append(block)
+        used += len(block)
+    return '\n'.join(parts)
+
+
+def _judge_row_line(r):
+    bits = [r.get('day') or 'no date', r.get('title') or '']
+    if r.get('child'):
+        bits.append('for ' + r['child'])
+    if r.get('time'):
+        bits.append(r['time'])
+    if r.get('kind') == 'action':
+        bits.append('(to-do)')
+    return '- ' + ' | '.join(bits)
+
+
+def _judge_roster(children):
+    lines = []
+    for c in children or []:
+        bits = [str(c.get('name') or '')]
+        for key in ('grade', 'school', 'camp', 'activities'):
+            if c.get(key):
+                bits.append(f'{key}: {c.get(key)}')
+        lines.append('- ' + ', '.join(b for b in bits if b))
+    return '\n'.join(lines) or '- (no kids on file)'
+
+
+def bakeoff_judge_prompt(emails, children, labeled):
+    letters = []
+    for label, rows in labeled:
+        body = '\n'.join(_judge_row_line(r) for r in rows) or '- (empty)'
+        letters.append(f'LETTER {label}\n{body}')
+    return (
+        "You are grading daily letters for a busy parent. Each letter is "
+        "supposed to list what this family needs to know and do for THESE "
+        "kids: school, activities, appointments, parties, forms, payments, "
+        "schedule changes, things to bring.\n\n"
+        "The emails below are the truth. Rows in a letter may also come "
+        "from older emails you are not shown, so a row you cannot find is "
+        "NOT wrong by itself. Only call a row wrong when it contradicts "
+        "the emails (wrong date, time, kid or place) or looks made up "
+        "(generic, no real names or details).\n\n"
+        f"KIDS\n{_judge_roster(children)}\n\n"
+        f"EMAILS\n{_judge_email_block(emails)}\n\n"
+        + '\n\n'.join(letters) + "\n\n"
+        "For EACH letter, list:\n"
+        "- missed: important upcoming kid items the emails clearly state "
+        "that this letter leaves out (quote a few words from the email)\n"
+        "- wrong: rows that contradict the emails or look made up\n"
+        "- junk: rows that are not about these kids (adult errands, "
+        "shopping, marketing, other families' business)\n"
+        "- repeats: things said twice\n"
+        "- score: 1 to 10, how much a parent could rely on it\n"
+        "Then pick the best letter and say why in one sentence.\n"
+        "Reply with JSON only, no other text:\n"
+        '{"letters": {"A": {"missed": [], "wrong": [], "junk": [], '
+        '"repeats": [], "score": 0}}, "best": "A", "why": ""}'
+    )
+
+
+def _judge_client():
+    import anthropic
+    key = (os.environ.get('ANTHROPIC_API_KEY') or '').strip()
+    if not key:
+        raise RuntimeError('no Claude key')
+    return anthropic.Anthropic(api_key=key, timeout=600.0, max_retries=1)
+
+
+def _parse_judge_json(text):
+    text = (text or '').strip()
+    start, end = text.find('{'), text.rfind('}')
+    if start < 0 or end <= start:
+        raise ValueError('judge reply had no JSON')
+    return json.loads(text[start:end + 1])
+
+
+def bakeoff_judge(user_email, emails, children, letters, client=None,
+                  rng=None):
+    """Blind grade of every letter against the emails. Never raises."""
+    import random
+    local = (user_email or '').split('@')[0]
+    names = list(letters)
+    (rng or random).shuffle(names)
+    labels = 'ABCDEFGH'
+    labeled = [(labels[i], letters[n]) for i, n in enumerate(names)]
+    key = {labels[i]: n for i, n in enumerate(names)}
+    out = {'user': local, 'judge': WRITER_JUDGE_MODEL, 'key': key}
+    try:
+        prompt = bakeoff_judge_prompt(emails, children, labeled)
+        client = client or _judge_client()
+        resp = client.messages.create(
+            model=WRITER_JUDGE_MODEL, max_tokens=8000,
+            messages=[{'role': 'user', 'content': prompt}])
+        text = ''.join(getattr(b, 'text', '') or ''
+                       for b in (getattr(resp, 'content', None) or []))
+        data = _parse_judge_json(text)
+    except Exception as e:
+        out['error'] = f'{type(e).__name__}: {e}'[:300]
+        return out
+    graded = {}
+    for label, writer in key.items():
+        g = (data.get('letters') or {}).get(label) or {}
+        graded[writer] = {
+            'score': g.get('score'),
+            'missed': [str(x)[:160] for x in (g.get('missed') or [])][:8],
+            'wrong': [str(x)[:160] for x in (g.get('wrong') or [])][:8],
+            'junk': [str(x)[:160] for x in (g.get('junk') or [])][:8],
+            'repeats': [str(x)[:160] for x in (g.get('repeats') or [])][:6],
+        }
+    out['grades'] = graded
+    out['best'] = key.get(str(data.get('best') or '').strip().upper()[:1])
+    out['why'] = str(data.get('why') or '')[:300]
+    return out
 
 
 def bakeoff_rows(html):
@@ -15097,7 +15249,8 @@ def bakeoff_rows(html):
     for r in rows:
         out.append({'title': r.get('title') or '', 'child': r.get('child') or '',
                     'time': r.get('time') or '', 'kind': _qa_row_kind(r),
-                    'dated': bool(r.get('date')), '_raw': r})
+                    'dated': bool(r.get('date')),
+                    'day': r.get('day_label') or '', '_raw': r})
     return out
 
 
@@ -15170,24 +15323,54 @@ def bakeoff_letter_report(user_email, writer, rows, delivered, children,
     return report
 
 
+# 2026-10-03: three clicks started three copies side by side, and with the
+# 8am letters on top the site stopped answering its health check and was
+# restarted. One bake-off at a time, and only in the overnight quiet hours.
+_BAKEOFF_LOCK = threading.Lock()
+BAKEOFF_QUIET_START_UTC = 2   # 10pm EDT
+BAKEOFF_QUIET_END_UTC = 10    # 6am EDT; stops before the 7am ET wave
+
+
+def bakeoff_quiet_now(now=None):
+    hour = (now or datetime.now(timezone.utc)).hour
+    return BAKEOFF_QUIET_START_UTC <= hour < BAKEOFF_QUIET_END_UTC
+
+
+def bakeoff_running():
+    return _BAKEOFF_LOCK.locked()
+
+
 def spawn_writer_bakeoff(user_id, user_email, models=None, days=2,
-                         families=None):
+                         families=None, quiet_only=True):
     """Background thread for run_writer_bakeoff (an admin click must not
     hold the web worker for three letters). `families` is a list of
     (user_id, email) run ONE AFTER ANOTHER in the same thread, never side
-    by side, so the one web worker never holds several families' mail."""
-    import threading
+    by side, so the one web worker never holds several families' mail.
+    Returns None (and starts nothing) while another bake-off is running.
+    With quiet_only, a family is never started outside the quiet hours."""
     todo = list(families or [(user_id, user_email)])
+    if not _BAKEOFF_LOCK.acquire(blocking=False):
+        print('[writer-bakeoff] already running; second start refused')
+        return None
 
     def _run():
-        from database import Database
-        for uid, email in todo:
-            try:
-                run_writer_bakeoff(Database(), uid, email,
-                                   models=models, days=days)
-            except Exception as e:
-                print(f'[writer-bakeoff] family failed {email}: {e}')
-        print(f'[writer-bakeoff] done families={len(todo)}')
+        try:
+            from database import Database
+            done = 0
+            for uid, email in todo:
+                if quiet_only and not bakeoff_quiet_now():
+                    print(f'[writer-bakeoff] stopped before {email}: '
+                          'outside the quiet hours')
+                    break
+                try:
+                    run_writer_bakeoff(Database(), uid, email,
+                                       models=models, days=days)
+                except Exception as e:
+                    print(f'[writer-bakeoff] family failed {email}: {e}')
+                done += 1
+            print(f'[writer-bakeoff] done families={done}/{len(todo)}')
+        finally:
+            _BAKEOFF_LOCK.release()
 
     t = threading.Thread(target=_run, name='writer-bakeoff',
                          daemon=True)

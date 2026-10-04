@@ -24706,7 +24706,9 @@ def admin_writer_bakeoff():
       /admin/writer-bakeoff?key=...&user=EMAIL&execute=1
       &models=grok-4.6,grok-4.7,sol  (default: today's Grok, newest
       Grok, ChatGPT Sol)
-      user=all runs every shadow-allowlist family, one after another.
+      user=all runs every shadow-allowlist family, one after another;
+      user=a@x.com,b@y.com runs just those.
+      Only one runs at a time, and only 10pm-6am ET (02:00-10:00 UTC).
 
     persist=False. Nothing is saved to the family and nothing is mailed to
     anyone (founder 2026-10-02: "I dont want customers digests sent to
@@ -24722,14 +24724,23 @@ def admin_writer_bakeoff():
     from llm_client import is_grok_model, is_openai_model, oneshot_xai_enabled
     em = (request.args.get('user') or '').strip().lower()
     if not em:
-        return {'error': "missing 'user' (email or all)"}, 400
+        return {'error': "missing 'user' (email, comma list, or all)"}, 400
     if em == 'all':
         wanted = sorted(e for e in oneshot_digest.SHADOW_ALLOWLIST
                         if oneshot_digest.in_shadow_allowlist(e))
-    elif not oneshot_digest.in_shadow_allowlist(em):
-        return {'error': 'not on the shadow allowlist', 'user': em}, 400
     else:
-        wanted = [em]
+        wanted = []
+        for addr in em.split(','):
+            addr = addr.strip()
+            if not addr:
+                continue
+            if not oneshot_digest.in_shadow_allowlist(addr):
+                return {'error': 'not on the shadow allowlist',
+                        'user': addr}, 400
+            if addr not in wanted:
+                wanted.append(addr)
+        if not wanted:
+            return {'error': "missing 'user'"}, 400
     raw_models = (request.args.get('models') or '').strip()
     models = []
     try:
@@ -24766,15 +24777,23 @@ def admin_writer_bakeoff():
         'persist': False,
         'problems': problems,
     }
+    if oneshot_digest.bakeoff_running():
+        problems.append('a bake-off is already running; wait for it')
+    if not oneshot_digest.bakeoff_quiet_now():
+        problems.append('only runs 10pm-6am ET, when no letters are '
+                        'being written')
     if not families or problems or not payload['execute']:
         payload['note'] = ('dry run, add &execute=1 to write the letters'
                            if families and not problems else 'cannot run')
         return jsonify(payload)
-    oneshot_digest.spawn_writer_bakeoff(
-        None, None, models=models, families=families)
-    payload['note'] = ('started; nothing is emailed. Each letter is saved '
-                       'and scored in the logs as it finishes, one after '
-                       'another')
+    if oneshot_digest.spawn_writer_bakeoff(
+            None, None, models=models, families=families) is None:
+        payload['problems'] = ['a bake-off is already running; wait for it']
+        payload['note'] = 'cannot run'
+        return jsonify(payload)
+    payload['note'] = ('started; nothing is emailed. Each letter is saved, '
+                       'scored and blind-graded against the emails in the '
+                       'logs as it finishes, one after another')
     return jsonify(payload)
 
 

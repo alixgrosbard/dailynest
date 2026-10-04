@@ -647,6 +647,7 @@ def parse_rendered_rows(html):
             'deadline': day_ids.get(day_label, ''),
             'time': clock,
             'child': _qa_text(kid_match.group(1)) if kid_match else '',
+            'day_label': day_label,
             '_nested': nested,
             '_parent': parent,
         })
