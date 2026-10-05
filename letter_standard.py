@@ -412,10 +412,19 @@ def parse(html: str, sent_at: Optional[datetime] = None,
         'rows': visible,
         'hidden_rows': [r for r in rows if r['in_hidden_footer']],
         'body_text': body_text,
-        # The "what changed" snapshot comment never rides to Gmail
-        # (letter_fit.mailed_html strips it), so it is not counted.
-        'bytes': len(_SNAPSHOT_RE.sub('', raw).encode('utf-8')),
+        # Measured on what Gmail receives: letter_fit.mailed_html strips the
+        # "what changed" snapshot comment and the invisible row-origin tags.
+        'bytes': _mailed_size(raw),
     }
+
+
+def _mailed_size(raw: str) -> int:
+    """Bytes Gmail receives for this HTML (see letter_fit.mailed_bytes)."""
+    try:
+        import letter_fit
+        return letter_fit.mailed_bytes(raw)
+    except Exception:  # noqa: BLE001
+        return len(_SNAPSHOT_RE.sub('', raw or '').encode('utf-8'))
 
 
 # ---------------------------------------------------------------------------
