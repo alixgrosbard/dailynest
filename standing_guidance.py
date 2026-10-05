@@ -98,7 +98,7 @@ _STANDING_RE = re.compile(
 # A real ask always stays a to-do, whatever else the row says.
 _REAL_ASK_RE = re.compile(
     r'(?:'
-    r'\brsvp\b|\bpay\b|\bpayment\b|\bdeposit\b|\bfee\b|\bsubmit\b|'
+    r'\brsvp\b|\bpay\b|\bpayment\b|\bdeposit\b|\bfees?\b|\bsubmit\b|'
     r'\bsign\b|\bregist|\benroll|\bform\b|\bwaiver\b|\bpermission\b|'
     r'\bschedule (?:a|an|the|your)\b|\bbook\b|\bappointment\b|'
     r'\breply\b|\brespond\b|\bconfirm\b|\bvolunteer\b|\bdonat|\border\b|'
@@ -117,6 +117,41 @@ _ONE_OCCURRENCE_RE = re.compile(
     r'\b\d{1,2}/\d{1,2}\b'
     r')',
     re.I)
+
+
+# A negative opener is only a rule when nothing after it says what to DO.
+# PM review of PR 587 (2026-10-05), eight real asks the rule hid: "Stop the
+# summer slide: complete reading log", "Never miss a game: download the
+# TeamSnap app and accept the invite", "No need to bring lunch; just pack a
+# water bottle for the field trip", "Don't throw away the costume — bring
+# it back for the play", "Never been to camp? Attend the new-family info
+# night", "Avoid late fees: add funds to the lunch account", "Don't let
+# the deadline pass — turn in the yearbook photo", "Shouldn't miss: send
+# in box tops by the end of the month"; and "Leave Lucie's scooter at home
+# and walk to the bus stop for the walkathon". The clause after a colon, a
+# dash, a semicolon, a question mark, "just", "but" or "and" that opens
+# with a do-this verb is the to-do; the negative was the hook.
+# Reliability beats tidiness: when in doubt, keep the to-do.
+_CLAUSE_SPLIT_RE = re.compile(
+    r'(?:\s*[:;?\u2013\u2014]\s*|\s+-\s+|\s+--\s+|\s+(?:just|but|and|then)\s+)',
+    re.I)
+_DO_THIS_RE = re.compile(
+    r'^\s*(?:please\s+|just\s+|then\s+)*(?:'
+    r'complete|download|accept|attend|add|turn in|hand in|bring|send|pack|walk|'
+    r'return|fill|sign|submit|pay|register|rsvp|reply|respond|confirm|email|'
+    r'call|text|pick up|drop off|check|label|wear|order|buy|purchase|schedule|'
+    r'book|update|upload|print|renew|join|log in|login|enroll|enrol|apply|'
+    r'reserve|save the date|mark your calendar|grab|finish|read|review|'
+    r'write|choose|select|vote|donate|volunteer|arrange|set up|install|'
+    r'collect|deliver|mail|post|share|forward|sell|show up|be at|meet'
+    r')\b',
+    re.I)
+
+
+def _tail_has_instruction(task: str) -> bool:
+    """True when some clause after the first says what to do."""
+    parts = _CLAUSE_SPLIT_RE.split(str(task or ''))
+    return any(_DO_THIS_RE.match(part or '') for part in parts[1:])
 
 
 # "Don't forget to return the library books" is a task wearing a negative,
@@ -140,5 +175,10 @@ def is_standing_guidance(task, description='', deadline=None):
     if _DONT_FORGET_RE.match(task):
         return False
     if _PROHIBITION_RE.search(task):
-        return True
+        # "Stop the summer slide: complete reading log" is a to-do with a
+        # hook in front; "Stop sending fidgets to school" is a rule. Only a
+        # negative OPENER earns this second look: "Follow the drop-off
+        # rules" and "Email the teachers if plans change" are rules by
+        # their every-day shape and stay rules.
+        return not _tail_has_instruction(task)
     return bool(_STANDING_RE.search(blob))

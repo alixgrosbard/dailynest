@@ -79,6 +79,16 @@ REAL = [
     ("Stop by the office to pick up Jack's report card", ''),
     ("Don't miss picture day", ''),
     ("Don't wait to grab Halloween costume for the parade", ''),
+    # PM re-review 2026-10-05: a negative opener with the real ask after it.
+    ('Stop the summer slide: complete reading log', ''),
+    ('Never miss a game: download the TeamSnap app and accept the invite', ''),
+    ('No need to bring lunch; just pack a water bottle for the field trip', ''),
+    ("Don't throw away the costume \u2014 bring it back for the play", ''),
+    ('Never been to camp? Attend the new-family info night', ''),
+    ('Avoid late fees: add funds to the lunch account', ''),
+    ("Don't let the deadline pass \u2014 turn in the yearbook photo", ''),
+    ("Shouldn't miss: send in box tops by the end of the month", ''),
+    ("Leave Lucie's scooter at home and walk to the bus stop for the walkathon", ''),
 ]
 
 # Alix 2026-10-05: "The fidgety items never become to dos = that rule is
