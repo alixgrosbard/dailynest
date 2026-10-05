@@ -7293,8 +7293,11 @@ class DigestSender:
                 _family = []
             _kid_names = [str(c.get('name') or '').strip() for c in _family
                           if str(c.get('name') or '').strip()]
-            _org_names = sorted({str(c.get('school') or '').strip() for c in _family
-                                 if str(c.get('school') or '').strip()})
+            import row_hygiene as _rh_orgs
+            # The registered schools, plus which kid attends which, so the
+            # one-fact passes can prove "Mason: picture day" and "PS 267:
+            # Picture Day" are one row for a kid registered at PS 267.
+            _org_names = _rh_orgs.org_names_from_children(_family)
             _events = [item for item in (parsed_data.get('events') or [])
                        if self._one_brain_row_is_visible(item)]
             _actions = [item for item in (parsed_data.get('action_items') or [])
@@ -7364,6 +7367,11 @@ class DigestSender:
             for _event in context_events:
                 _nested = _event.pop('_context_actions', None) or []
                 _event.pop('_context_promoted', None)
+                # A to-do the same-fact judge read as only preparing for this
+                # event (`_judged_prep`: "pack the white jersey") nests here
+                # but is a gray line only when it is not a real ask. Belt and
+                # braces: a payment, hand-in or RSVP keeps its Done button and
+                # its date as a To do row whatever a model said.
                 _prep = [a for a in _nested if not _todo_layout.is_real_ask(a)]
                 _moved.extend(a for a in _nested if _todo_layout.is_real_ask(a))
                 _line = _todo_layout.context_line(_prep)

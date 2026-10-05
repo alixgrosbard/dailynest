@@ -665,6 +665,12 @@ def _qa_roster(children):
         school = str(child.get('school') or '').strip()
         if school and school not in org_names:
             org_names.append(school)
+    try:
+        # With the kid-to-school facts the comparator reads (row_hygiene.OrgNames).
+        import row_hygiene as _rh
+        org_names = _rh.org_names_from_children(children)
+    except Exception:  # noqa: BLE001
+        pass
     return kid_names, org_names
 
 
