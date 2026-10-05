@@ -1,6 +1,11 @@
 # The Letter Standard
 
-**For Alix's signature. Drafted 2026-09-27, revised 2026-10-03** after the
+**Signed by Alix, 2026-10-05.** From this day, no new rule, filter, fold
+or switch enters the letter code unless the rule it serves is on this page
+first, by id (decision 4 below). A fix that cannot name its rule is a
+patch.
+
+**Drafted 2026-09-27, revised 2026-10-03** after the
 October 2 delivered letters were reviewed, **and again 2026-10-05** on
 Alix's edits (time, not day; fidgets; changes lead; the subject is the
 most important item) plus a read back through every letter fix since
@@ -288,6 +293,7 @@ kids, schools, activities, timezone, send time.
 3. **Decided 2026-10-05.** Nothing from earlier than the hour the letter
    lands, whatever the hour; yesterday's never. (Was "earlier today is fine
    in a morning letter"; Alix: the letter is judged by time, not day.)
-4. **Sign this page.** After it is signed, no new rule, filter, fold or
-   switch is added to the letter code unless the rule it serves is on
-   this page first, by id. A fix that cannot name its rule is a patch.
+4. **Sign this page.** Signed 2026-10-05. From then on, no new rule,
+   filter, fold or switch is added to the letter code unless the rule it
+   serves is on this page first, by id. A fix that cannot name its rule is
+   a patch.
