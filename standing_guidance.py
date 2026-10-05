@@ -40,18 +40,30 @@ def enabled():
 # "Kids should not bring nuts", "Please don't pack glass bottles". There is
 # nothing to tick off. A real ask phrased as a negative ("Don't forget to
 # pay the fee") keeps its ask word and stays, by the real-ask test below.
-_STANDING_RE = re.compile(
+#
+# The prohibition shapes are matched against the TITLE ONLY (PM review of
+# PR 587, 2026-10-05: 13 real asks were hidden because a "should not" or a
+# "leave ... at home" sat in the DETAIL line under a real task, "Pack a
+# nut-free snack for the class party / Kids should not bring anything with
+# peanuts"). The detail explains the rule; the title says what the parent
+# does. The older every-day shapes below still read title and detail.
+_PROHIBITION_RE = re.compile(
     r'(?:'
     r'^\s*(?:please\s+)?(?:do not|don\'?t|never|stop|avoid|refrain from|'
     r'no need to|there\'?s no need to)\b|'
     r'\b(?:not|never) to (?:bring|send|pack|wear|carry|use|share)\b|'
     r'\bshould(?:n\'?t| not| never)\b|'
     r'\b(?:leave|keep)\b[^.]{0,30}\bat home\b|'
+    r'\b(?:is|are) not allowed\b|'
     r'^\s*no\s+(?:fidget|toys?|phones?|cell ?phones?|electronics|devices|'
     r'nuts?|peanuts?|tree nuts|gum|candy|sweets|snacks|outside food|'
     r'glass|balls?|trading cards|slime|jewel+ery|hats?|flip[- ]flops|'
-    r'open[- ]toed|screens?|ipads?|tablets?)\b|'
-    r'\bfidget(?:s| toys?| spinners?)?\b|'
+    r'open[- ]toed|screens?|ipads?|tablets?)\b'
+    r')',
+    re.I)
+
+_STANDING_RE = re.compile(
+    r'(?:'
     r'\b(?:every|each)\s+(?:day|morning|afternoon|week|session|practice|'
     r'game|class|time|visit)\b|'
     r'\bdaily\b|'
@@ -107,8 +119,12 @@ _ONE_OCCURRENCE_RE = re.compile(
     re.I)
 
 
-# "Don't forget to return the library books" is a task wearing a negative.
-_DONT_FORGET_RE = re.compile(r"^\s*(?:please\s+)?(?:do not|don'?t) forget\b", re.I)
+# "Don't forget to return the library books" is a task wearing a negative,
+# and so are "Don't miss picture day" and "Don't wait to grab the costume".
+# "Stop by the office" is an errand, not a prohibition.
+_DONT_FORGET_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:(?:do not|don'?t) (?:forget|miss|wait|delay)|"
+    r"stop (?:by|in|at))\b", re.I)
 
 
 def is_standing_guidance(task, description='', deadline=None):
@@ -123,4 +139,6 @@ def is_standing_guidance(task, description='', deadline=None):
         return False
     if _DONT_FORGET_RE.match(task):
         return False
+    if _PROHIBITION_RE.search(task):
+        return True
     return bool(_STANDING_RE.search(blob))

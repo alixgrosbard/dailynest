@@ -310,3 +310,26 @@ def test_verdict_stays_fixable_for_newsletter_prose(monkeypatch):
          'cls': 'newsletter_prose', 'reason': 'prose'},
     ])
     assert flags[0]['severity'] == 'fixable'
+
+
+def test_general_ask_can_hide_a_todo_but_never_an_event():
+    # PM review of PR 587, 2026-10-05: the class is a judgement about a
+    # to-do. A hide finding is resolved by index into whichever list the
+    # checker named, so without this fence a school's own picture day
+    # could leave the letter as a "general ask".
+    parsed = {
+        'events': [{'title': 'Picture day', 'date': '2026-10-09',
+                    'description': 'Smile! Wear something nice.'}],
+        'action_items': [{'task': 'Remember hats on sunny days',
+                          'description': 'A reminder to all families.'}],
+    }
+    flags = [
+        {'class': 'general_ask', 'action': 'hide', 'kind': 'event', 'idx': 0,
+         'reason': 'soft reminder'},
+        {'class': 'general_ask', 'action': 'hide', 'kind': 'action', 'idx': 0,
+         'reason': 'general ask to all families'},
+    ]
+    acted = oneshot_digest.apply_check_actions(parsed, flags)
+    assert acted.get('hide') == 1
+    assert not parsed['events'][0].get('_check_hidden')
+    assert parsed['action_items'][0].get('_check_hidden')

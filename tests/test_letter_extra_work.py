@@ -58,6 +58,27 @@ REAL = [
     ("Don't forget to return the library books", ''),
     ('Do not miss the field trip form deadline', ''),
     ("Don't forget to pay the WSSL fee", ''),
+    # PM review of PR 587, 2026-10-05: a prohibition in the DETAIL line
+    # explains a rule; the title is still a real task for this family.
+    ('Pack a nut-free snack for the class party',
+     'Kids should not bring anything with peanuts'),
+    ("Put together Jack's costume for the parade",
+     'Costumes should not include masks'),
+    ('Send Jack with a labeled water bottle', 'Glass bottles should not be sent'),
+    ('Return library books', "Books should not be kept past Friday's library day"),
+    ('Turn in the reading log', 'Logs should not be turned in late'),
+    ('Fill a shoebox for the drive', 'Please leave toys at home'),
+    ("Label Jack's jacket", 'Unlabeled jackets should not go to lost and found'),
+    ("Check Jack's head for lice", 'Students should not come to school with live lice'),
+    ('Practice spelling words', 'Students should not skip the weekly list'),
+    # A fidget that is asked for, returned or avoided is a real errand.
+    ('Bring a fidget toy for testing day', ''),
+    ('Return the fidget kit', ''),
+    ('Pack the fidget-free pencil case', ''),
+    # "Stop by" is an errand; "Don't miss" and "Don't wait" are nudges to do.
+    ("Stop by the office to pick up Jack's report card", ''),
+    ("Don't miss picture day", ''),
+    ("Don't wait to grab Halloween costume for the parade", ''),
 ]
 
 # Alix 2026-10-05: "The fidgety items never become to dos = that rule is

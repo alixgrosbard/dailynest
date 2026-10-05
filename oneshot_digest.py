@@ -9597,6 +9597,15 @@ def apply_check_actions(parsed, flags):
             # run is refused — never let two hide findings delete the
             # last copy (the newsletter-twin class).
             kind = 'event' if row in events else 'action'
+            # general_ask is a judgement about a TO-DO (a soft ask with no
+            # finish line). It can never hide an event: a school's own
+            # picture day is not a general ask however it was worded.
+            if (str(flag.get('class') or '').strip().lower() == 'general_ask'
+                    and kind == 'event'):
+                print('[check-rubric] general_ask hide skipped — events are '
+                      'never hidden by that class')
+                flag['_resolved'] = True
+                continue
             title = _item_title(row, kind)
             already = False
             for seq, k in ((events, 'event'), (actions, 'action')):
