@@ -53,7 +53,33 @@ REAL = [
     ('Send Eddie in athletic shoes for Green Chimneys', ''),
     # A named day is one occurrence, not a standing rule.
     ('Tell Ms. Lee if Jack will be absent Friday', ''),
+    # Alix 2026-10-05: a "don't forget" is a task wearing a negative; a
+    # real ask phrased as a negative keeps its ask word.
+    ("Don't forget to return the library books", ''),
+    ('Do not miss the field trip form deadline', ''),
+    ("Don't forget to pay the WSSL fee", ''),
 ]
+
+# Alix 2026-10-05: "The fidgety items never become to dos = that rule is
+# not just about fidget toys. It's the nature of that to do. A soft 'not
+# to bring something' is not a to do."
+PROHIBITIONS = [
+    ('Stop sending fidgets to school with Jack', ''),
+    ('Do not send toys to school', ''),
+    ("Please don't pack glass bottles in lunches", ''),
+    ('No phones in the classroom', ''),
+    ('No nuts in snacks', 'The class has a nut allergy.'),
+    ('Leave scooters at home on field trip day', ''),
+    ('Kids should not bring trading cards to camp', ''),
+    ('Remind Lucie not to bring slime to school', ''),
+    ('Avoid sending Oliver in open-toed shoes', ''),
+    ('Fidget spinners are not allowed in class', ''),
+]
+
+
+@pytest.mark.parametrize('task,desc', PROHIBITIONS)
+def test_a_dont_is_never_a_todo(task, desc):
+    assert sg.is_standing_guidance(task, desc)
 
 
 @pytest.mark.parametrize('task,desc', STANDING)

@@ -580,6 +580,27 @@ class TestExtraWork:
             '', KIDS, sent_at=SENT)
         assert 'todo_is_a_task' in _rules(result)
 
+    def test_a_dont_of_any_kind_is_not_a_task(self):
+        # Alix 2026-10-05: the nature of the to-do, not the toy.
+        for title in ('Do not send toys to school', 'No phones in class',
+                      'Leave scooters at home on field trip day',
+                      'Kids should not bring nuts to camp',
+                      'Remind Lucie not to bring slime'):
+            result = ls.grade(_letter(_section('To do'),
+                                      _row(title, kind='action', rid='a')),
+                              '', KIDS, sent_at=SENT)
+            assert 'todo_is_a_task' in _rules(result), title
+            assert not result['passes'], title
+
+    def test_a_real_ask_wearing_a_negative_is_still_a_task(self):
+        for title in ("Don't forget to pay the WSSL fee",
+                      "Don't forget to return the library books Friday",
+                      'Do not miss the permission form deadline'):
+            result = ls.grade(_letter(_section('To do'),
+                                      _row(title, kind='action', rid='a')),
+                              '', KIDS, sent_at=SENT)
+            assert 'todo_is_a_task' not in _rules(result), title
+
     def test_a_real_ask_is_not_an_everyday_rule(self):
         result = ls.grade(_letter(
             _section('To do'),

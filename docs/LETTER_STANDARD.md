@@ -150,9 +150,13 @@ can't have items from earlier in the day").
   finish line. "Stop sending fidgets", "include both teachers when
   emailing", "if not already" are rules or hedges, not tasks. So is an
   everyday rule with no date: a dress code, gear for every session, "no
-  dogs on the field", "have your ID ready". These never render as a to-do;
-  the writer is told so, and the grader fails the letter if one slips
-  through.
+  dogs on the field", "have your ID ready". And so is any "don't", whatever
+  it names (Alix 2026-10-05: "it's the nature of that to do"): "do not send
+  toys", "no phones in class", "leave scooters at home", "kids should not
+  bring nuts". A thing NOT to do has nothing to tick off. A real ask wearing
+  a negative ("don't forget to pay the fee") is still a task. These never
+  render as a to-do; the writer is told so, and the grader fails the letter
+  if one slips through.
 - **short_todo_list** (soft). The To do list shows the five most urgent.
   A sixth only when it is due today or tomorrow.
 - **has_source** (soft). Every row links to where it came from.

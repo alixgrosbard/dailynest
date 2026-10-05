@@ -31,8 +31,27 @@ def enabled():
 
 
 # The rule is true on every occurrence, not once.
+#
+# Alix 2026-10-05, on the signed standard: "The fidgety items never become
+# to dos = that rule is not just about fidget toys, right? It's the nature
+# of that to do. A soft 'not to bring something' is not a to do." So a
+# PROHIBITION is a standing rule whatever it names: "Stop sending fidgets",
+# "Do not send toys", "No phones in class", "Leave scooters at home",
+# "Kids should not bring nuts", "Please don't pack glass bottles". There is
+# nothing to tick off. A real ask phrased as a negative ("Don't forget to
+# pay the fee") keeps its ask word and stays, by the real-ask test below.
 _STANDING_RE = re.compile(
     r'(?:'
+    r'^\s*(?:please\s+)?(?:do not|don\'?t|never|stop|avoid|refrain from|'
+    r'no need to|there\'?s no need to)\b|'
+    r'\b(?:not|never) to (?:bring|send|pack|wear|carry|use|share)\b|'
+    r'\bshould(?:n\'?t| not| never)\b|'
+    r'\b(?:leave|keep)\b[^.]{0,30}\bat home\b|'
+    r'^\s*no\s+(?:fidget|toys?|phones?|cell ?phones?|electronics|devices|'
+    r'nuts?|peanuts?|tree nuts|gum|candy|sweets|snacks|outside food|'
+    r'glass|balls?|trading cards|slime|jewel+ery|hats?|flip[- ]flops|'
+    r'open[- ]toed|screens?|ipads?|tablets?)\b|'
+    r'\bfidget(?:s| toys?| spinners?)?\b|'
     r'\b(?:every|each)\s+(?:day|morning|afternoon|week|session|practice|'
     r'game|class|time|visit)\b|'
     r'\bdaily\b|'
@@ -88,6 +107,10 @@ _ONE_OCCURRENCE_RE = re.compile(
     re.I)
 
 
+# "Don't forget to return the library books" is a task wearing a negative.
+_DONT_FORGET_RE = re.compile(r"^\s*(?:please\s+)?(?:do not|don'?t) forget\b", re.I)
+
+
 def is_standing_guidance(task, description='', deadline=None):
     """True when an undated to-do is a rule that is true every day."""
     if deadline and str(deadline).strip():
@@ -97,5 +120,7 @@ def is_standing_guidance(task, description='', deadline=None):
         return False
     blob = f'{task}. {description or ""}'
     if _REAL_ASK_RE.search(task) or _ONE_OCCURRENCE_RE.search(task):
+        return False
+    if _DONT_FORGET_RE.match(task):
         return False
     return bool(_STANDING_RE.search(blob))
