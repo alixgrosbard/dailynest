@@ -17,6 +17,35 @@ FROM_EMAIL = os.environ.get('FROM_EMAIL', 'digest@dailynest.io')
 FROM_NAME = os.environ.get('FROM_NAME', 'DailyNest')
 
 
+def gmail_renewal_email(user_id: str, first_name: str = '',
+                        base_url: str = 'https://dailynest.io') -> dict:
+    """Return the short, account-specific renewal message for an existing user."""
+    from itsdangerous import URLSafeTimedSerializer
+    from urllib.parse import quote
+
+    secret = os.environ.get('SECRET_KEY')
+    if not secret:
+        raise RuntimeError('SECRET_KEY is required for Gmail renewal links')
+    token = URLSafeTimedSerializer(secret, salt='gmail-renewal-v1').dumps(str(user_id))
+    url = f"{base_url.rstrip('/')}/renew-gmail/{quote(token, safe='')}"
+    greeting = f"Hi {first_name.strip().split()[0]}," if first_name.strip() else 'Hi,'
+    greeting_html = html_lib.escape(greeting)
+    subject = 'Keep DailyNest connected to your Gmail'
+    text = (f"{greeting}\n\nGoogle needs you to approve DailyNest's Gmail access again "
+            f"so your updates keep coming. Tap the button and choose Allow on Google's screen.\n\n"
+            f"Renew Gmail access: {url}\n\nNeed help? Reply to this email.\n\nDailyNest")
+    html = (f'<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;'
+            f'color:#222;max-width:520px;margin:auto"><p>{greeting_html}</p>'
+            f'<p>Google needs you to approve DailyNest’s Gmail access again '
+            f'so your updates keep coming.</p>'
+            f'<p><a href="{html_lib.escape(url, quote=True)}" '
+            f'style="display:inline-block;background:#25483f;color:#fff;padding:14px 22px;'
+            f'border-radius:6px;text-decoration:none;font-weight:bold">Renew Gmail access</a></p>'
+            f'<p>On Google’s screen, choose your Gmail account and tap <b>Allow</b>.</p>'
+            f'<p>Need help? Just reply to this email.</p><p>DailyNest</p></div>')
+    return {'subject': subject, 'html': html, 'text': text, 'url': url}
+
+
 def signed_unsubscribe_url(user_id: str, base_url: str = 'https://dailynest.io') -> str:
     """Build a tamper-proof per-user one-click unsubscribe URL.
 

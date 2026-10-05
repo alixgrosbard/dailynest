@@ -4173,6 +4173,8 @@ def auth_google():
     potential information leak.
     """
     force = (request.args.get('force_consent') or '').strip() in ('1', 'true', 'yes')
+    session.pop('gmail_renewal_user_id', None)
+    session.pop('gmail_renewal_complete', None)
     # Stash ?plan / ?cadence from a landing CTA that skipped /auth/login.
     _capture_signup_plan_params()
     # Optional ?prompt= override. Used by /auth/login's silent-recovery
@@ -4214,6 +4216,29 @@ def auth_google():
     authorization_url, state = get_authorization_url(
         force_consent=force, prompt_override=prompt_override,
     )
+    resp = make_response('', 302)
+    resp.headers['Location'] = authorization_url
+    resp.headers['Content-Length'] = '0'
+    return resp
+
+
+@app.route('/renew-gmail/<token>')
+def renew_gmail(token):
+    """Take the account named in a signed email straight to Google consent."""
+    from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+
+    serializer = URLSafeTimedSerializer(app.secret_key, salt='gmail-renewal-v1')
+    try:
+        user_id = serializer.loads(token, max_age=30 * 24 * 60 * 60)
+    except (BadSignature, SignatureExpired):
+        return "This link has expired. Please contact hi@dailynest.io for a new one.", 400
+    user = Database().get_user(user_id)
+    if not user or not user.get('email'):
+        return "This link is unavailable. Please contact hi@dailynest.io.", 404
+
+    session['gmail_renewal_user_id'] = str(user_id)
+    session['oauth_login_hint'] = user['email']
+    authorization_url, _ = get_authorization_url(force_consent=True)
     resp = make_response('', 302)
     resp.headers['Location'] = authorization_url
     resp.headers['Content-Length'] = '0'
@@ -4581,6 +4606,7 @@ def auth_callback():
             flash("Google didn't finish adding Calendar. Try again.", 'error')
             return redirect(url_for('calendar_connect'))
     if error:
+        session.pop('gmail_renewal_user_id', None)
         if kids_first.kids_ready_for_gmail(session):
             flash(
                 "We still need Gmail to find the school emails. "
@@ -4735,6 +4761,9 @@ def auth_callback():
                     resp = redirect(_post_signup_landing())
                 else:
                     resp = redirect(url_for('billing_setup_required'))
+        elif session.pop('gmail_renewal_complete', False):
+            flash('Your Gmail is connected to DailyNest.', 'success')
+            resp = redirect(url_for('dashboard'))
         elif result['is_new_user']:
             # 2026-07-30 (founder: "remove the preview digest builder which is
             # the current first step in the flow. That's critical."). New users
