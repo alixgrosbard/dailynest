@@ -756,6 +756,10 @@ def store_corrections(db, user_id, parsed):
 # here has passed.
 REPAIRS_2026_09_30 = (
     # (user_id, kind, title, wrong date, wrong clock or None, right date or 'hide')
+    # The school's Sept 29 invitation says Tuesday, Oct 6, at 6 p.m.
+    ('0a0a0d9f-eb52-4d07-8243-924023d47126', 'event',
+     'South High School: School Pathway Community Meeting',
+     '2026-09-30', None, '2026-10-06'),
     # 2026-10-04: the check moved Jen Himmel's January ski lessons onto Oct 2
     # (the booking email's own date), and the letter then dropped them as past.
     ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'event',

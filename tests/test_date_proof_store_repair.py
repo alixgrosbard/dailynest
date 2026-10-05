@@ -140,3 +140,22 @@ def test_an_event_pattern_moves_only_rows_on_the_wrong_day():
     assert _event_start(db, 'e-ski')[0].startswith('2027-01-17')
     assert _event_start(db, 'e-ski-feb')[0].startswith('2027-02-06')
     assert date_proof.run_store_repairs(db, repairs) == 0
+
+
+def test_nora_south_high_meeting_repair_is_scoped_and_idempotent():
+    db = _db()
+    uid = '0a0a0d9f-eb52-4d07-8243-924023d47126'
+    title = 'South High School: School Pathway Community Meeting'
+    repair = tuple(r for r in date_proof.REPAIRS_2026_09_30
+                   if r[0] == uid and r[2] == title)
+    assert repair == ((uid, 'event', title, '2026-09-30', None,
+                       '2026-10-06'),)
+    db.add_pending_event('nora-meeting', title, '2026-09-30 18:00',
+                         user_id=uid, source_email_id='source-message')
+    db.add_pending_event('other-family', title, '2026-09-30 18:00',
+                         user_id='another-family', source_email_id='other-message')
+
+    assert date_proof.run_store_repairs(db, repair) == 1
+    assert _event_start(db, 'nora-meeting')[0] == '2026-10-06 18:00'
+    assert _event_start(db, 'other-family')[0] == '2026-09-30 18:00'
+    assert date_proof.run_store_repairs(db, repair) == 0
