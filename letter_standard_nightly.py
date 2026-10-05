@@ -242,7 +242,7 @@ def summarize(records):
         'from_stored_copy': sum(1 for r in graded
                                 if r.get('html_source') == 'stored_fallback'),
         'missing': len(records) - n,
-        'top_rules': sorted(rule_counts.items(), key=lambda kv: -kv[1])[:5],
+        'top_rules': sorted(rule_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5],
         'worst': [{
             'email': r.get('email'), 'score': r.get('score'),
             'subject': r.get('subject'),
