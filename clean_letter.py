@@ -35,7 +35,13 @@ twin, the subject and the preview all read the same rows):
    things held back, and never a to-do with a real ask in it.
 6. Only a TO-DO can be prep. An event row is always an event, whatever it is
    titled ("Dress Rehearsal for the Fall Play", "Pack 12: Pack Meeting",
-   "Field Day: wear sneakers" print as events). A prep to-do nests as the
+   "Field Day: wear sneakers" print as events). ONE narrow exception, for
+   the founder's "no standalone 'Bring shoes' events": an event nests as the
+   gray line under another event only when its FULL title starts with a prep
+   phrase (bring but not "bring your child", wear, pack a/your/lunch/snack,
+   dress in/up/as/nicely, send in; word-bounded), it is not must-know, it has
+   no clock time, and a different event PRINTS the same day that it provably
+   belongs to (``nest_prep_events``). Otherwise it prints as an event. A prep to-do nests as the
    small gray line under its event through event_context. With no printed
    event to sit under, it prints in To do when it is due today or tomorrow
    (nothing due those days prints nowhere); otherwise it waits. A to-do that
@@ -373,6 +379,102 @@ def important_far(item, day, today: date) -> bool:
             and is_closure(item))
 
 
+# ------------------------------------------------- a standalone prep EVENT
+# Founder: no standalone events that say "Bring shoes". An event row is
+# always an event, with ONE narrow exception: its FULL title starts with a
+# prep phrase, it is not must-know, it has no clock time of its own, and a
+# different event prints the SAME day that it provably belongs to. Then it
+# is the gray line under that event. Any condition failing, or no printed
+# parent, and it prints as the ordinary event it is (nothing is lost).
+_PREP_EVENT_RE = re.compile(
+    r"^\s*(?:bring\b(?!\s+(?:(?:your|a|the)\s+)?"
+    r"(?:child|children|kids?|daughters?|sons?)\b)|wear\b|"
+    r"pack\s+(?:a|your|lunch|snack)\b|"
+    r"dress\s+(?:in|up|as|nicely)\b|send\s+in\b)", re.I)
+_PREP_VERBS = frozenset(
+    'bring wear pack dress send in up as nicely lunch snack'.split())
+_GENERIC_WORDS = frozenset('day school class club game event'.split())
+
+
+def is_prep_event(event) -> bool:
+    if not isinstance(event, dict) or is_must_know(event):
+        return False
+    if str(event.get('time') or '').strip():
+        return False
+    if _day(event, 'event') is None:
+        return False
+    return bool(_PREP_EVENT_RE.match(str(event.get('title') or '')))
+
+
+def prep_event_parent(prep, parents, kid_names=(), org_names=()):
+    """The one same-day printed event this prep event belongs to, or None.
+    Reuses event_context's own to-do-to-event matching (kids may not
+    disagree, status words may not differ), then accepts a single
+    distinctive shared word because the day is already the same
+    ("Bring shoes for gym" / "Gym class"). Ambiguous means no parent."""
+    day = _day(prep, 'event')
+    title = str(prep.get('title') or '')
+    same_day = [p for p in parents
+                if p is not prep and _day(p, 'event') == day
+                and not is_closure(p) and not is_prep_event(p)]
+    if not same_day:
+        return None
+    action = {'task': title, 'child': prep.get('child'),
+              'deadline': prep.get('date')}
+    try:
+        import event_context as _ec
+        target = _ec._named_event_target(action, same_day, kid_names,
+                                         org_names)
+        if target is not None:
+            return target
+        compatible = [p for p in same_day
+                      if _ec._compatible_or_unlabelled(p, action)]
+    except Exception:
+        return None
+    drop = {str(n or '').strip().lower() for n in kid_names or () if n}
+    for org in org_names or ():
+        drop |= _tokens(org)
+    mine = {w for w in _tokens(title, drop)
+            if w not in _PREP_VERBS and w not in _GENERIC_WORDS
+            and len(w) >= 3 and not w.isdigit()}
+    found = []
+    for parent in compatible:
+        theirs = _tokens(str(parent.get('title') or ''), drop)
+        if mine & theirs:
+            found.append(parent)
+    return found[0] if len(found) == 1 else None
+
+
+def nest_prep_events(row_lists, kid_names=(), org_names=()):
+    """``row_lists`` are the printed ``[(kind, item)]`` lists, in place.
+    Returns [(prep_event, parent)] nested; the prep rows are removed from
+    their lists and the parent carries the gray line."""
+    events = [i for rows in row_lists for k, i in rows if k == 'event']
+    nested = []
+    for prep in [e for e in events if is_prep_event(e)]:
+        parent = prep_event_parent(prep, events, kid_names, org_names)
+        if parent is None:
+            continue
+        nested.append((prep, parent))
+    if not nested:
+        return []
+    gone = {id(prep) for prep, _p in nested}
+    for rows in row_lists:
+        rows[:] = [(k, i) for k, i in rows if id(i) not in gone]
+    for prep, parent in nested:
+        try:
+            import todo_cap as _todo_cap
+            line = _todo_cap.context_line(
+                [{'task': str(prep.get('title') or '')}])
+        except Exception:
+            line = str(prep.get('title') or '')
+        existing = str(parent.get('_context_line') or '').strip()
+        if line and line not in existing:
+            parent['_context_line'] = (existing + ' · ' + line
+                                       if existing else line)
+    return nested
+
+
 # ---------------------------------------------------------------- repeats
 _CLOSURE_WORDS_RE = re.compile(
     r"\b(?:holiday|closed|closure|no\s+school|no\s+classes|day\s+off|break|"
@@ -619,12 +721,19 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
             week, key=lambda r: r[:3])])
         coming_rows = keep([(k, i) for *_r, k, i in sorted(
             coming, key=lambda r: r[:3])])
+        # A standalone prep event ("Bring shoes for gym") nests under the
+        # same-day event it belongs to, only when that event prints.
+        today_k, tomorrow_k, undated_k = (
+            keep(today_rows), keep(tomorrow_rows), keep(undated))
+        for prep, parent in nest_prep_events(
+                [today_k, tomorrow_k, week_rows, coming_rows], kid_names,
+                org_names):
+            report['dropped'].append((prep, parent, 'prep_event'))
         # A prep to-do nested as the gray line under an event that does not
         # print today (held far out, or folded away) would print nowhere.
         # One due today or tomorrow prints in To do instead.
-        printed_ids = {id(i) for rows in (change, keep(today_rows),
-                                          keep(tomorrow_rows), week_rows,
-                                          coming_rows, keep(undated))
+        printed_ids = {id(i) for rows in (change, today_k, tomorrow_k,
+                                          week_rows, coming_rows, undated_k)
                        for k, i in rows if k == 'event'}
         todo_rows = keep(todo)
         todo_ids = {id(i) for _k, i in todo_rows}
@@ -655,11 +764,11 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
         out = []
         if change:
             out.append((_scl.heading_for(len(change)), change))
-        for heading, rows in ((today_heading, keep(today_rows)),
-                              ('Tomorrow', keep(tomorrow_rows)),
+        for heading, rows in ((today_heading, today_k),
+                              ('Tomorrow', tomorrow_k),
                               (THIS_WEEK, week_rows),
                               (COMING_UP, coming_rows),
-                              (_UNDATED_HEADING, keep(undated)),
+                              (_UNDATED_HEADING, undated_k),
                               (_TODO_HEADING, todo_rows)):
             if rows:
                 out.append((heading, rows))
@@ -673,10 +782,13 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
         # all or nothing, never a half-compacted letter.
         for _kind, item in week_rows + coming_rows:
             # A glance, not a full row; a row still carrying nested to-dos
-            # keeps its full form so they are not lost.
-            if not item.get('_context_actions'):
-                marked.append((item, '_fit_mode' in item,
-                               item.get('_fit_mode')))
+            # or a gray prep line keeps its full form so they are not lost
+            # (a compact row prints neither).
+            marked.append((item, '_fit_mode' in item, item.get('_fit_mode')))
+            if item.get('_context_actions') or item.get('_context_line'):
+                if item.get('_fit_mode') == 'compact':
+                    item['_fit_mode'] = 'full'
+            else:
                 item['_fit_mode'] = 'compact'
         return out, report
     except Exception as e:

@@ -743,3 +743,112 @@ def test_every_far_event_not_printed_is_listed_for_carry_forward():
     assert held == ['k2', 'k3', 'k4']
     printed_ids = set(re.findall(r'event_id=([^&"]+)', html))
     assert not (set(held) & printed_ids)
+
+
+# ------------------------------------------------ narrow prep-event nesting
+def _event_rows(sections):
+    return [item for _h, rows in sections for k, item in rows if k == 'event']
+
+
+def test_a_prep_event_nests_under_the_same_day_event():
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev('Gym class', '2026-10-06', 'g1', child='Jack'),
+                       _ev('Bring shoes for gym', '2026-10-06', 'g2',
+                           child='Jack')],
+            'action_items': []}
+    sections = _sections(_sender(), data)
+    rows = _event_rows(sections)
+    assert [r['title'] for r in rows] == ['Gym class']
+    assert 'Bring shoes for gym' in rows[0]['_context_line']
+    html = _sender()._generate_html_v2_one_brain(data, 10)
+    text = _sender()._generate_text_one_brain(data)
+    assert 'Bring shoes for gym' in html and 'Bring shoes for gym' in text
+
+
+def test_a_prep_event_nested_under_a_week_row_keeps_it_full():
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev('Gym class', '2026-10-09', 'g1'),
+                       _ev('Bring shoes for gym', '2026-10-09', 'g2')],
+            'action_items': []}
+    rows = _event_rows(_sections(_sender(), data))
+    assert [r['title'] for r in rows] == ['Gym class']
+    assert rows[0].get('_fit_mode') != 'compact'
+    html = _sender()._generate_html_v2_one_brain(
+        {**data, 'events': [dict(e) for e in data['events']]}, 10)
+    assert 'Bring shoes for gym' in html
+
+
+def test_a_prep_event_with_no_same_day_event_prints():
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev('Gym class', '2026-10-07', 'g1'),
+                       _ev('Bring shoes for gym', '2026-10-06', 'g2')],
+            'action_items': []}
+    assert 'Bring shoes for gym' in _titles(_sections(_sender(), data))
+    data['events'] = [_ev('Bring shoes for gym', '2026-10-06', 'g2')]
+    assert _titles(_sections(_sender(), data)) == ['Bring shoes for gym']
+
+
+@pytest.mark.parametrize('title,parent', [
+    ('Dress Rehearsal for the Fall Play', 'Fall Play'),
+    ('Pack 12: Pack Meeting', 'Pack Meeting'),
+    ('Bring Your Child to Work Day', 'Work Day'),
+    ('Bring your kid to school day', 'School kid day'),
+    ('Bring your daughter to work day', 'Work day'),
+    ('Packet pickup for the Fun Run', 'Fun Run'),
+])
+def test_real_events_beside_a_same_day_event_still_print(title, parent):
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev(parent, '2026-10-06', 'p1'),
+                       _ev(title, '2026-10-06', 'p2')],
+            'action_items': []}
+    assert title in _titles(_sections(_sender(), data))
+    assert not clean_letter.is_prep_event({'title': title,
+                                           'date': '2026-10-06'})
+
+
+def test_a_prep_event_with_a_clock_time_prints():
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev('Gym class', '2026-10-06', 'g1'),
+                       _ev('Wear pink', '2026-10-06', 'g2', time='3:00 PM')],
+            'action_items': []}
+    assert 'Wear pink' in _titles(_sections(_sender(), data))
+
+
+def test_a_must_know_prep_event_prints():
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev('Gym class', '2026-10-06', 'g1'),
+                       _ev('Bring shoes for gym', '2026-10-06', 'g2',
+                           _editorial_layer='must_know')],
+            'action_items': []}
+    assert 'Bring shoes for gym' in _titles(_sections(_sender(), data))
+
+
+def test_a_prep_event_is_held_with_its_parent_never_lost():
+    # Parent is far out and held; the prep event is the same far day, so it
+    # is held with it (listed for carry_forward), never nested into a row
+    # that does not print.
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev('Soccer practice', '2026-10-05', 'k1'),
+                       _ev('Gym class', '2026-11-06', 'g1'),
+                       _ev('Bring shoes for gym', '2026-11-06', 'g2')],
+            'action_items': []}
+    sections = _sections(_sender(), data)
+    assert _titles(sections) == ['Soccer practice']
+    html = _sender()._generate_html_v2_one_brain(data, 10)
+    assert clean_letter.held_event_ids(html) == ['g1', 'g2']
+
+
+@pytest.mark.parametrize('title,prep', [
+    ('Bring shoes for gym', True), ('Wear pink', True),
+    ('Pack lunch', True), ('Pack a snack', True), ('Pack your cleats', True),
+    ('Dress in costume', True), ('Dress up as a pirate', True),
+    ('Dress nicely', True), ('Send in a permission slip', True),
+    ('Bring Your Child to Work Day', False),
+    ('Bring a child to school day', False),
+    ('Pack 12: Pack Meeting', False), ('Packers party', False),
+    ('Dress Rehearsal', False), ('Dressage lesson', False),
+    ('Wearable art show', False), ('Sending in the clowns', False),
+])
+def test_prep_event_phrases(title, prep):
+    assert clean_letter.is_prep_event(
+        {'title': title, 'date': '2026-10-06'}) is prep
