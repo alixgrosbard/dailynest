@@ -946,8 +946,10 @@ RESTORES_2026_10_05_OTHER_DATE = (
      ('Phone call with Dr. Brady',), '2026-10-05'),
 )
 
-RESTORES_2026_10_05 = (RESTORES_2026_10_05_NOT_IN_EMAIL
-                       + RESTORES_2026_10_05_OTHER_DATE)
+# Only the first list ships (PM review 2026-10-05): the second list's dates
+# came from the same rule that moved Jen Himmel's lessons, so each needs its
+# email read first (/admin/date-check/why) before it is restored.
+RESTORES_2026_10_05 = RESTORES_2026_10_05_NOT_IN_EMAIL
 
 
 def run_erased_date_restores(db, restores=RESTORES_2026_10_05):
