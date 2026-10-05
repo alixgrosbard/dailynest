@@ -15481,14 +15481,67 @@ def _judge_entry(em):
                      + 80)}
 
 
-def build_judge_window(emails, children, cited_ids=(), budget=None):
+def _judge_window_total(entries):
+    return sum(e['size'] for e in entries)
+
+
+def fit_judge_window(entries, children, cited_ids=(), budget=None):
+    """Bring numbered entries (planned mail plus carried originals) inside
+    the budget. Order of give-ups, least harmful first: (1) drop the least
+    kid-relevant mail no letter row cites; (2) shorten every body step by
+    step down the writer's own cap ladder; (3) last resort, drop the least
+    relevant cited or carried mail. Returns (entries, info)."""
+    budget = int(budget or _JUDGE_WINDOW_CHARS)
+    info = {'dropped': [], 'cited_dropped': [], 'trimmed_to': None}
+    if _judge_window_total(entries) <= budget:
+        return entries, info
+    cited = {c for c in (cited_ids or ()) if c}
+    try:
+        order = _brief_relevance_order([e['em'] for e in entries], children)
+    except Exception:
+        order = list(range(len(entries)))
+    best_first = [i for i in order if 0 <= i < len(entries)]
+    best_first += [i for i in range(len(entries)) if i not in best_first]
+    alive = dict(enumerate(entries))
+
+    def total():
+        return _judge_window_total(alive.values())
+
+    def protected(i):
+        return alive[i]['id'] in cited or alive[i]['em'].get('_carried')
+
+    for i in reversed(best_first):
+        if total() <= budget:
+            break
+        if i in alive and not protected(i):
+            info['dropped'].append(alive.pop(i)['em'].get('subject') or '')
+    if total() > budget:
+        for cap, attach_cap in _WRITER_CAP_STEPS:
+            ems = _stamp_writer_caps(
+                [e['em'] for e in alive.values()], cap, attach_cap)
+            alive = {i: _judge_entry(em) for i, em in zip(alive, ems)}
+            info['trimmed_to'] = (cap, attach_cap)
+            if total() <= budget:
+                break
+    for i in reversed(best_first):
+        if total() <= budget or len(alive) <= 1:
+            break
+        if i in alive:
+            info['cited_dropped'].append(
+                alive.pop(i)['em'].get('subject') or '')
+    return [alive[i] for i in sorted(alive)], info
+
+
+def build_judge_window(emails, children, cited_ids=(), budget=None,
+                       carried_loader=None):
     """The writers' window for the judge, as numbered entries.
 
     Same planner the writers used, so each email carries the same caps.
-    Over `_JUDGE_WINDOW_CHARS`, every email a letter row cites stays and
-    the rest are kept most kid-relevant first; the dropped ones are
-    logged by count and subject. Returns (entries, dropped_subjects)."""
-    budget = int(budget or _JUDGE_WINDOW_CHARS)
+    `carried_loader(missing_ids)` returns the original emails behind rows
+    carried from memory (ids a letter cites that the window lacks); those
+    count INSIDE the budget with the rest, so the whole judge window never
+    exceeds `_JUDGE_WINDOW_CHARS`. What was dropped or shortened is logged.
+    Returns (entries, dropped_subjects, info)."""
     emails = [em for em in (emails or []) if isinstance(em, dict)]
     try:
         planned, _bounds = plan_writer_chunks(
@@ -15498,28 +15551,35 @@ def build_judge_window(emails, children, cited_ids=(), budget=None):
         print(f'[writer-bakeoff-judge] window plan failed ({e}); whole mail')
         planned = emails
     entries = [_judge_entry(em) for em in planned if isinstance(em, dict)]
-    dropped = []
-    if sum(e['size'] for e in entries) > budget:
-        cited = {c for c in (cited_ids or ()) if c}
-        keep = {i for i, e in enumerate(entries) if e['id'] in cited}
-        used = sum(entries[i]['size'] for i in keep)
+    have = {e['id'] for e in entries if e['id']}
+    want = []
+    for c in cited_ids or ():
+        if c and c not in have and c not in want:
+            want.append(c)
+    carried = []
+    if carried_loader and want:
         try:
-            order = _brief_relevance_order(
-                [e['em'] for e in entries], children)
-        except Exception:
-            order = list(range(len(entries)))
-        for i in order:
-            if i in keep or used + entries[i]['size'] > budget:
-                continue
-            keep.add(i)
-            used += entries[i]['size']
-        dropped = [entries[i]['em'].get('subject') or ''
-                   for i in range(len(entries)) if i not in keep]
-        entries = [entries[i] for i in sorted(keep)]
-        print('[writer-bakeoff-judge] window dropped=%d kept=%d subjects=%s'
-              % (len(dropped), len(entries),
-                 json.dumps([str(s)[:60] for s in dropped[:25]])))
-    return entries, dropped
+            carried = [em for em in (carried_loader(want) or [])
+                       if isinstance(em, dict)]
+        except Exception as e:
+            print(f'[writer-bakeoff-judge] carried mail skipped: {e}')
+    entries += [_judge_entry(dict(em, _carried=True)) for em in carried]
+    entries, fit = fit_judge_window(entries, children, cited_ids, budget)
+    dropped = fit['dropped'] + fit['cited_dropped']
+    info = {'planned': len(planned), 'carried_wanted': len(want),
+            'carried_fetched': sum(
+                1 for e in entries if e['em'].get('_carried')),
+            'dropped': len(dropped),
+            'cited_dropped': len(fit['cited_dropped']),
+            'trimmed_to': fit['trimmed_to'],
+            'chars': _judge_window_total(entries)}
+    if dropped or fit['trimmed_to']:
+        print('[writer-bakeoff-judge] window dropped=%d cited_dropped=%d '
+              'kept=%d trimmed_to=%s chars=%d subjects=%s'
+              % (len(dropped), len(fit['cited_dropped']), len(entries),
+                 fit['trimmed_to'], info['chars'],
+                 json.dumps([str(x)[:60] for x in dropped[:25]])))
+    return entries, dropped, info
 
 
 def _fetch_original_source(user_id, source_id):
@@ -15613,7 +15673,8 @@ def bakeoff_judge_prompt(entries, children, labeled, today_iso='',
              '"YYYY-MM-DD", "role": "event_day"}], "missing": [{"email": '
              '1, "quote": "", "what": ""}], "wrong_kid": [{"row": 1, '
              '"email": 1, "quote": "", "letter_kid": "", "right_kid": ""}],'
-             ' "junk": [{"row": 1, "why": ""}], "writing": 0}}}')
+             ' "junk": [{"row": 1, "email": 1, "quote": "", "why": ""}], '
+             '"writing": 0}}}')
     return (
         "You are grading daily letters for a busy parent. Each letter is "
         "supposed to list what this family needs to know and do for THESE "
@@ -15647,9 +15708,13 @@ def bakeoff_judge_prompt(entries, children, labeled, today_iso='',
         "- missing: an important upcoming kid item the email states that "
         "this letter leaves out (email number, quote, what).\n"
         "- wrong_kid: a row labelled for the wrong child (row, email, "
-        "quote, letter_kid, right_kid).\n"
+        "quote, letter_kid, right_kid). The quote must name the right "
+        "child, or a grade or program only that child has.\n"
         "- junk: a row that is not about these kids (adult errands, "
-        "shopping, marketing, other families' business), with why.\n"
+        "travel, salons, marketing, brand pitches). Give the row, the "
+        "email it came from, a quote from that email that shares a word "
+        "with the row, and why. Without an email and a quote it does not "
+        "count.\n"
         "- writing: 1 to 10, wording quality only (clear, no filler).\n"
         "Do not list repeats; code counts those. List only what you can "
         "prove with a quote.\n"
@@ -15668,7 +15733,8 @@ def _judge_client():
 def _judge_client_for(vendor):
     if vendor == 'openai':
         from llm_client import make_openai_check_client
-        return make_openai_check_client(timeout=600.0)
+        # One retry at most: a stuck call must not wait 3 x 600s.
+        return make_openai_check_client(timeout=600.0, max_retries=1)
     return _judge_client()
 
 
@@ -15771,6 +15837,52 @@ def _anchor_for(entry, today_iso):
     return _dt.date.today()
 
 
+_ROLE_CUES = (
+    ('deadline', re.compile(
+        r'\b(?:due|by|deadline|submit(?:ted)?|return(?:ed)?)\b', re.I)),
+    ('booking_or_sent_day', re.compile(
+        r'\b(?:booked|booking|confirmed|confirmation|receipt|registered)\b',
+        re.I)),
+    ('changed_day', re.compile(
+        r'\b(?:moved|rescheduled|postponed|now|changed)\b', re.I)),
+)
+
+
+def _roles_the_quote_allows(quote):
+    """The roles a quote's own wording supports: a due / by / submit cue
+    reads as a deadline, booked / confirmed as the booking day, moved /
+    rescheduled as a changed day; no cue at all only supports event_day."""
+    roles = {role for role, rx in _ROLE_CUES if rx.search(quote or '')}
+    return roles or {'event_day'}
+
+
+def _stem_word(w):
+    return w[:-1] if len(w) > 3 and w.endswith('s') and not w.endswith(
+        'ss') else w
+
+
+def _shares_a_word(quote, *texts):
+    """Does the quote share at least one distinctive word (plural folded)
+    with the row's own words?"""
+    q = {_stem_word(w) for w in _bakeoff_words(quote)}
+    mine = {_stem_word(w) for t in texts for w in _bakeoff_words(t)}
+    return bool(q & mine)
+
+
+def _more_than_a_bare_date(quote):
+    """A quote of 12+ characters whose words are not just a date."""
+    q = (quote or '').strip()
+    if len(q) < 12:
+        return False
+    try:
+        import date_reader
+        for h in date_reader.find_dates(q, anchor=None):
+            q = q.replace(h['raw'], ' ')
+    except Exception:
+        pass
+    return len(re.findall(r'[A-Za-z]{2,}', q)) >= 2
+
+
 def _verify_wrong_date(f, rows, entries, today_iso):
     n = _int_in(f.get('row'), 1, len(rows))
     e_no = _int_in(f.get('email'), 1, len(entries))
@@ -15781,19 +15893,37 @@ def _verify_wrong_date(f, rows, entries, today_iso):
             or not letter_date or not email_date
             or letter_date == email_date):
         return None
-    if str(rows[n - 1].get('date') or '')[:10] != letter_date:
+    row = rows[n - 1]
+    if str(row.get('date') or '')[:10] != letter_date:
         return None
     entry = entries[e_no - 1]
     quote = str(f.get('quote') or '')
     if not _quote_in_entry(quote, entry):
         return None
+    # Tied to THIS row: the quote speaks about the row's own subject, and
+    # is more than a date with a few words around it.
+    if not _shares_a_word(quote, row.get('title') or '',
+                          row.get('detail') or ''):
+        return None
+    if not _more_than_a_bare_date(quote):
+        return None
+    if role not in _roles_the_quote_allows(quote):
+        return None
     try:
         import date_reader
-        hits = date_reader.find_dates(
-            quote, anchor=_anchor_for(entry, today_iso))
+        anchor = _anchor_for(entry, today_iso)
+        hits = date_reader.find_dates(quote, anchor=anchor)
+        if not any(h.get('date') == email_date for h in hits):
+            return None
+        # The email also says the row's own date: the row may be right
+        # (the judge read another sentence), unless the date is the day it
+        # was booked or the day it was changed.
+        if role not in ('booking_or_sent_day', 'changed_day'):
+            whole = f"{entry['em'].get('subject') or ''}\n{entry['text']}"
+            if any(h.get('date') == letter_date
+                   for h in date_reader.find_dates(whole, anchor=anchor)):
+                return None
     except Exception:
-        return None
-    if not any(h.get('date') == email_date for h in hits):
         return None
     return {'row': n, 'email': e_no, 'quote': quote[:200],
             'letter_date': letter_date, 'email_date': email_date,
@@ -15813,48 +15943,117 @@ def _verify_missing(f, rows, entries, today_iso):
             'what': what[:160]}
 
 
-def _verify_wrong_kid(f, rows, entries, today_iso):
-    n = _int_in(f.get('row'), 1, len(rows))
-    e_no = _int_in(f.get('email'), 1, len(entries))
-    letter_kid = str(f.get('letter_kid') or '').strip()
-    right_kid = str(f.get('right_kid') or '').strip()
-    if (n is None or e_no is None or not right_kid
-            or letter_kid.lower() == right_kid.lower()
-            or not _quote_in_entry(f.get('quote'), entries[e_no - 1])):
-        return None
-    # The row must really carry the kid the judge says it does.
-    shown = str(rows[n - 1].get('child') or '').strip().lower()
-    if (letter_kid.lower() not in shown) if letter_kid else shown:
-        return None
-    return {'row': n, 'email': e_no, 'quote': str(f.get('quote'))[:200],
-            'letter_kid': letter_kid[:40], 'right_kid': right_kid[:40]}
+def _word_in(name, text):
+    return bool(name) and bool(re.search(
+        r'\b' + re.escape(name) + r'\b', text or '', re.I))
+
+
+def _quote_proves_kid(quote, right_kid, children):
+    """The quote names the kid, or carries a grade or a parent-typed
+    programme that only that kid in the roster has."""
+    first = right_kid.split()[0] if right_kid.strip() else ''
+    if _word_in(first, quote):
+        return True
+    try:
+        import attribution_rules
+        owner = attribution_rules.unique_kid_from_registered_program(
+            quote, children)
+        if owner and owner.lower() == first.lower():
+            return True
+    except Exception:
+        pass
+    try:
+        import grade_utils
+        kid_grades = {str(c.get('name') or '').split()[0]: c.get('grade')
+                      for c in children or []
+                      if isinstance(c, dict) and str(
+                          c.get('name') or '').strip()
+                      and c.get('grade') not in (None, '')}
+        for tok in grade_utils._all_grades_in_title(quote):
+            owner = grade_utils.resolve_grade_to_single_kid(tok, kid_grades)
+            if owner and owner.lower() == first.lower():
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _make_wrong_kid_verifier(children):
+    def verify(f, rows, entries, today_iso):
+        n = _int_in(f.get('row'), 1, len(rows))
+        e_no = _int_in(f.get('email'), 1, len(entries))
+        letter_kid = str(f.get('letter_kid') or '').strip()
+        right_kid = str(f.get('right_kid') or '').strip()
+        quote = str(f.get('quote') or '')
+        if (n is None or e_no is None or not right_kid
+                or letter_kid.lower() == right_kid.lower()
+                or not _quote_in_entry(quote, entries[e_no - 1])):
+            return None
+        # The row must really carry the kid the judge says it does.
+        shown = str(rows[n - 1].get('child') or '').strip().lower()
+        if (letter_kid.lower() not in shown) if letter_kid else shown:
+            return None
+        if not _quote_proves_kid(quote, right_kid, children):
+            return None
+        return {'row': n, 'email': e_no, 'quote': quote[:200],
+                'letter_kid': letter_kid[:40], 'right_kid': right_kid[:40]}
+    return verify
+
+
+def _junk_wording_hit(text):
+    """Parent-life or marketing wording, by the detectors the letter's own
+    floors use. Returns the hit or None."""
+    hit, _src = _one_brain_parent_life_hit(text)
+    return hit or _creator_pitch_hit(text)
 
 
 def _verify_junk(f, rows, entries, today_iso):
     n = _int_in(f.get('row'), 1, len(rows))
-    if n is None:
+    e_no = _int_in(f.get('email'), 1, len(entries))
+    quote = str(f.get('quote') or '')
+    if n is None or e_no is None:
         return None
-    return {'row': n, 'why': str(f.get('why') or '')[:160]}
+    entry = entries[e_no - 1]
+    row = rows[n - 1]
+    if not _quote_in_entry(quote, entry) or not _shares_a_word(
+            quote, row.get('title') or '', row.get('detail') or ''):
+        return None
+    sender = str(entry['em'].get('sender') or entry['em'].get('from') or '')
+    proof = _junk_wording_hit(quote)
+    if not proof:
+        try:
+            import attribution_rules
+            if attribution_rules.is_marketing_sender(sender):
+                proof = 'marketing sender'
+        except Exception:
+            pass
+    if not proof:
+        return None
+    return {'row': n, 'email': e_no, 'quote': quote[:200],
+            'why': str(f.get('why') or '')[:160], 'proof': str(proof)[:60]}
 
 
-_JUDGE_VERIFIERS = (('wrong_date', _verify_wrong_date),
-                    ('missing', _verify_missing),
-                    ('wrong_kid', _verify_wrong_kid),
-                    ('junk', _verify_junk))
+def _same_missing(a, b):
+    """One missing item quoted twice: the same email with overlapping
+    quotes, or the same thing by name."""
+    if a['email'] == b['email']:
+        qa, qb = _norm_quote(a['quote']), _norm_quote(b['quote'])
+        if qa in qb or qb in qa or _bakeoff_overlap(qa, qb) >= 0.6:
+            return True
+    return _bakeoff_same(a['what'], b['what'])
 
 
-def _finding_key(cat, v):
-    if cat == 'missing':
-        return (v['email'], _norm_quote(v['quote']))
-    return v['row']
-
-
-def grade_judged_letter(raw, rows, entries, today_iso='', repeats=0):
+def grade_judged_letter(raw, rows, entries, today_iso='', repeats=0,
+                        children=None):
     """One letter's grade from the judge's reply: only findings code could
     prove survive; the rest are counted in `unverified`."""
     raw = raw if isinstance(raw, dict) else {}
     graded = {'unverified': {}, 'repeats': repeats}
-    for cat, verify in _JUDGE_VERIFIERS:
+    verifiers = (('wrong_date', _verify_wrong_date),
+                 ('missing', _verify_missing),
+                 ('wrong_kid', _make_wrong_kid_verifier(children or [])),
+                 ('junk', _verify_junk))
+    for cat, verify in verifiers:
         items = raw.get(cat)
         items = items if isinstance(items, list) else []
         kept, seen, bad = [], set(), 0
@@ -15864,15 +16063,17 @@ def grade_judged_letter(raw, rows, entries, today_iso='', repeats=0):
             if v is None:
                 bad += 1
                 continue
-            key = _finding_key(cat, v)
-            if key in seen:
-                continue
-            seen.add(key)
+            if cat == 'missing':
+                if any(_same_missing(v, k) for k in kept):
+                    continue
+            else:
+                if v['row'] in seen:
+                    continue
+                seen.add(v['row'])
             kept.append(v)
         graded[cat] = kept
         graded['unverified'][cat] = bad
-    writing = _int_in(raw.get('writing'), 1, 10)
-    graded['writing'] = writing
+    graded['writing'] = _int_in(raw.get('writing'), 1, 10)
     return graded
 
 
@@ -15890,13 +16091,15 @@ def _gate_rank_key(g):
             -(g.get('writing') or 0))
 
 
-def bakeoff_gate_winner(grades):
+def bakeoff_gate_winner(grades, exclude=()):
     """The letter that clears the gates best in one shuffle: fewest wrong
     dates, then wrong kids, then missing items, then repeats + junk;
-    writing score only breaks a tie."""
-    if not grades:
+    writing score only breaks a tie. Letters in `exclude` (the judge's own
+    company) cannot win."""
+    names = sorted(n for n in (grades or {}) if n not in exclude)
+    if not names:
         return None
-    return min(sorted(grades), key=lambda n: _gate_rank_key(grades[n]))
+    return min(names, key=lambda n: _gate_rank_key(grades[n]))
 
 
 def bakeoff_gate_compare(grades, baseline=WRITER_JUDGE_BASELINE):
@@ -15931,14 +16134,18 @@ def bakeoff_gate_compare(grades, baseline=WRITER_JUDGE_BASELINE):
     return out
 
 
-def bakeoff_pass_rule(family_verdicts):
-    """Does each writer pass overall? A family verdict is
-    {'family', 'night' (ISO), 'passes': {letter: bool}}. A letter passes
-    only with at least JUDGE_PASS_MIN_FAMILIES distinct families AND
-    JUDGE_PASS_MIN_NIGHTS distinct nights, passing in every verdict. A
-    verdict with no 'passes' (the judge failed) is skipped; a letter
-    missing from a verdict that has others counts as a fail there."""
-    merged = {}
+def bakeoff_pass_detail(family_verdicts):
+    """Does each writer pass overall, and why not? A family verdict is
+    {'family', 'night' (ISO), 'passes': {letter: bool}, 'excluded':
+    {letter: 'judge_same_company'}}. A letter passes only with at least
+    JUDGE_PASS_MIN_FAMILIES distinct families AND JUDGE_PASS_MIN_NIGHTS
+    distinct nights, each family seen on at least 2 nights, and passing in
+    every verdict that counts. A verdict where the judge's own company
+    wrote the letter does not count for that letter, ever; a verdict with
+    no 'passes' (the judge failed) is skipped; a letter missing from a
+    verdict that has others counts as a fail there.
+    Returns {letter: {passes, excluded, families, nights, reason}}."""
+    merged, excluded_in = {}, {}
     for v in family_verdicts or []:
         passes = (v or {}).get('passes')
         if not isinstance(passes, dict) or not passes:
@@ -15950,23 +16157,57 @@ def bakeoff_pass_rule(family_verdicts):
         for name in list(cur):
             if name not in passes:
                 cur[name] = False
-    names = {n for cur in merged.values() for n in cur}
+        for name in (v.get('excluded') or {}):
+            excluded_in.setdefault(name, set()).add(key)
+    names = {n for cur in merged.values() for n in cur} | set(excluded_in)
     out = {}
     for name in sorted(names):
-        families = {f for (f, _n) in merged}
-        nights = {n for (_f, n) in merged}
-        out[name] = bool(
-            len(families) >= JUDGE_PASS_MIN_FAMILIES
-            and len(nights) >= JUDGE_PASS_MIN_NIGHTS
-            and all(cur.get(name) is True for cur in merged.values()))
+        counted = {k: cur.get(name) for k, cur in merged.items()
+                   if k not in excluded_in.get(name, ())}
+        families = {f for (f, _n) in counted}
+        nights = {n for (_f, n) in counted}
+        failed = sorted(f'{f} {n}' for (f, n), ok in counted.items()
+                        if ok is not True)
+        thin = sorted(f for f in families if len(
+            {n for (ff, n) in counted if ff == f}) < 2)
+        reasons = []
+        if not counted and name in excluded_in:
+            reasons.append('judge_same_company')
+        if failed:
+            reasons.append('did not pass: ' + ', '.join(failed))
+        if counted and len(families) < JUDGE_PASS_MIN_FAMILIES:
+            reasons.append(f'needs {JUDGE_PASS_MIN_FAMILIES} families, '
+                           f'has {len(families)}')
+        if counted and len(nights) < JUDGE_PASS_MIN_NIGHTS:
+            reasons.append(f'needs {JUDGE_PASS_MIN_NIGHTS} nights, '
+                           f'has {len(nights)}')
+        if thin:
+            reasons.append('seen on only 1 night: ' + ', '.join(thin))
+        out[name] = {
+            'passes': bool(counted) and not reasons,
+            'excluded': 'judge_same_company' if name in excluded_in else None,
+            'families': len(families), 'nights': len(nights),
+            'reason': '; '.join(reasons)}
     return out
+
+
+def bakeoff_pass_rule(family_verdicts):
+    """{letter: bool}: the pass/fail half of `bakeoff_pass_detail`."""
+    return {n: d['passes']
+            for n, d in bakeoff_pass_detail(family_verdicts).items()}
+
+
+def _judge_same_company(vendor, letter_name):
+    """Did the judge's company write this letter (gpt-* when OpenAI
+    judged, claude-* when Anthropic did)?"""
+    house = {'anthropic': 'anthropic', 'openai': 'openai'}.get(vendor)
+    return bool(house) and _model_vendor(
+        str(letter_name).split(':')[0]) == house
 
 
 def _judge_is_contestant(vendor, letter_names):
     """Did the judge's company also write one of the letters?"""
-    house = {'anthropic': 'anthropic', 'openai': 'openai'}.get(vendor)
-    return bool(house) and any(
-        _model_vendor(str(n).split(':')[0]) == house for n in letter_names)
+    return any(_judge_same_company(vendor, n) for n in letter_names)
 
 
 def _shuffle_orders(names, seeds):
@@ -16011,18 +16252,14 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
                 sid = r.get('source_id')
                 if sid and sid not in cited:
                     cited.append(sid)
-        entries, dropped = build_judge_window(emails, children, cited)
-        have = {e['id'] for e in entries if e['id']}
-        want = [c for c in cited if c not in have]
-        carried = fetch_carried_emails(user_id, want, fetch_original)
-        entries = entries + [_judge_entry(em) for em in carried]
+        entries, dropped, window = build_judge_window(
+            emails, children, cited,
+            carried_loader=lambda ids: fetch_carried_emails(
+                user_id, ids, fetch_original))
         numbers = {e['id']: n for n, e in enumerate(entries, 1) if e['id']}
         repeats = {n: bakeoff_repeat_count(letters[n], children)
                    for n in names}
-        out['window'] = {'emails': len(entries) - len(carried),
-                         'dropped': len(dropped),
-                         'carried_wanted': len(want),
-                         'carried_fetched': len(carried)}
+        out['window'] = window
         seeds = list(seeds or [random.SystemRandom().randrange(1 << 30)
                                for _ in range(JUDGE_SHUFFLES)])
         order = _judge_vendor_order(vendor)
@@ -16054,16 +16291,25 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
             data.get('letters'), dict) else {}
         grades = {n: grade_judged_letter(
             raw_letters.get(label), letters[n], entries, today_iso,
-            repeats[n]) for label, n in key.items()}
-        shuffles.append({'seed': seed, 'key': key, 'grades': grades,
-                         'winner': bakeoff_gate_winner(grades)})
+            repeats[n], children) for label, n in key.items()}
+        shuffles.append({'seed': seed, 'key': key, 'grades': grades})
     out['judge_is_contestant'] = _judge_is_contestant(
         out['judge_vendor'], names)
+    # The judge cannot vote for its own company: those letters are graded
+    # for the record but never win, and never count as passing.
+    excluded = {n: 'judge_same_company' for n in names
+                if _judge_same_company(out['judge_vendor'], n)}
+    for s in shuffles:
+        s['winner'] = bakeoff_gate_winner(s['grades'], exclude=excluded)
     out['shuffles'] = shuffles
-    out['gates'] = bakeoff_gate_compare(
-        [s['grades'] for s in shuffles])
+    out['excluded'] = excluded
+    out['gates'] = bakeoff_gate_compare([s['grades'] for s in shuffles])
+    for n in excluded:
+        out['gates'][n] = {'passes_vs_baseline': None,
+                           'first_failed_gate': None,
+                           'excluded': 'judge_same_company'}
     out['passes'] = {n: g['passes_vs_baseline']
-                     for n, g in out['gates'].items()}
+                     for n, g in out['gates'].items() if n not in excluded}
     out['shuffle_agree'] = (
         len({s['winner'] for s in shuffles}) == 1
         if len(shuffles) == JUDGE_SHUFFLES else None)
@@ -16077,7 +16323,8 @@ def bakeoff_verdict_log(verdict):
     v = verdict or {}
     line = {k: v.get(k) for k in (
         'user', 'night', 'judge_vendor', 'judge_model', 'judge_is_contestant',
-        'shuffle_agree', 'window', 'error', 'shuffle_errors') if k in v}
+        'shuffle_agree', 'excluded', 'window', 'error',
+        'shuffle_errors') if k in v}
     letters, findings = {}, []
     for s in (v.get('shuffles') or [])[:1]:
         for name, g in sorted((s.get('grades') or {}).items()):

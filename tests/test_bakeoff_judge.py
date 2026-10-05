@@ -62,6 +62,17 @@ def _quiet_usage(monkeypatch):
     monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
 
 
+HOTEL_EMAIL = _email(1, subject='Paris plans', body=(
+    'Please confirm the hotel concierge itinerary for Paris next week.'))
+
+
+def _junk(row=2, **over):
+    f = {'row': row, 'email': 1, 'why': 'adult travel',
+         'quote': 'confirm the hotel concierge itinerary'}
+    f.update(over)
+    return f
+
+
 def _entries(emails):
     return [od._judge_entry(e) for e in emails]
 
@@ -72,7 +83,7 @@ def test_window_uses_the_writers_caps_not_1500_characters():
     body = ' '.join(f'word{i}' for i in range(900))  # ~6,000 characters
     em = _email(1, body=body + ' ENDMARK')
     assert len(body) > 1500
-    entries, dropped = od.build_judge_window([em], KIDS)
+    entries, dropped, _info = od.build_judge_window([em], KIDS)
     block = od._judge_email_block(entries)
     assert 'word899' in block and dropped == []
     # A cap the planner stamped on an email is honoured, never raised.
@@ -90,7 +101,7 @@ def test_overflow_keeps_cited_emails_and_drops_the_least_relevant(capsys):
     ]
     sizes = [od._judge_entry(e)['size'] for e in emails]
     # Room for the cited email plus one other: the most kid-relevant.
-    entries, dropped = od.build_judge_window(
+    entries, dropped, _info = od.build_judge_window(
         emails, KIDS, cited_ids=['g4'], budget=sizes[3] + max(
             sizes[0], sizes[2]) + 10)
     kept = [e['em']['subject'] for e in entries]
@@ -167,7 +178,7 @@ def test_a_carried_row_reaches_the_judge_as_numbered_older_mail():
 def test_prompt_states_todays_date_and_numbers_every_email_with_its_day():
     emails = [_email(n, f'Mail {n}', sent='Sat, 03 Oct 2026 10:00:00 -0400')
               for n in range(1, 8)]
-    entries, _ = od.build_judge_window(emails, KIDS)
+    entries, _, _info = od.build_judge_window(emails, KIDS)
     prompt = od.bakeoff_judge_prompt(
         entries, KIDS, [('A', [_row('Picture day')])], TODAY)
     assert f'Today is {TODAY}' in prompt
@@ -380,44 +391,44 @@ def test_drafts_and_finals_are_judged_blind_in_two_different_shuffles():
 
 
 def test_each_shuffle_is_mapped_back_to_the_writer_that_wrote_it():
-    letters = {'a:final': [_row('Soccer game'), _row('Piano')],
+    letters = {'a:final': [_row('Soccer game'), _row('Hotel concierge')],
                'b:final': [_row('Soccer game')]}
     (_s1, order1), (_s2, order2) = od._shuffle_orders(list(letters), [5, 6])
 
     def reply_for(order):
         label = 'AB'[order.index('a:final')]
         return json.dumps({'letters': {label: {
-            'junk': [{'row': 2, 'why': 'not about the kids'}],
-            'writing': 7}}})
+            'junk': [_junk(2)], 'writing': 7}}})
 
     judge = _FakeJudge(reply_for(order1), reply_for(order2))
     out = od.bakeoff_judge(
-        'a@b.com', [_email(1)], KIDS, letters, today_iso=TODAY,
+        'a@b.com', [HOTEL_EMAIL], KIDS, letters, today_iso=TODAY,
         vendor='anthropic', client_for=lambda v: judge, seeds=[5, 6])
     for shuffle in out['shuffles']:
-        assert shuffle['grades']['a:final']['junk'] == [
-            {'row': 2, 'why': 'not about the kids'}]
+        assert [j['row'] for j in shuffle['grades']['a:final']['junk']] == [2]
         assert shuffle['grades']['b:final']['junk'] == []
         assert shuffle['grades']['a:final']['writing'] == 7
 
 
 def test_shuffle_agree_says_whether_both_reads_chose_the_same_winner():
-    letters = {'a:final': [_row('x')], 'b:final': [_row('y')]}
+    letters = {'a:final': [_row('Hotel concierge')],
+               'b:final': [_row('Hotel concierge')]}
     (_s1, o1), (_s2, o2) = od._shuffle_orders(list(letters), [1, 2])
 
     def reply(order, bad):
         label = 'AB'[order.index(bad)]
-        return json.dumps({'letters': {label: {
-            'junk': [{'row': 1, 'why': 'adult'}]}}})
+        return json.dumps({'letters': {label: {'junk': [_junk(1)]}}})
 
     same = _FakeJudge(reply(o1, 'b:final'), reply(o2, 'b:final'))
-    out = od.bakeoff_judge('a@b.com', [], KIDS, letters, today_iso=TODAY,
+    out = od.bakeoff_judge('a@b.com', [HOTEL_EMAIL], KIDS, letters,
+                           today_iso=TODAY,
                            vendor='anthropic', client_for=lambda v: same,
                            seeds=[1, 2])
     assert out['shuffle_agree'] is True
     assert [s['winner'] for s in out['shuffles']] == ['a:final'] * 2
     split = _FakeJudge(reply(o1, 'b:final'), reply(o2, 'a:final'))
-    out = od.bakeoff_judge('a@b.com', [], KIDS, letters, today_iso=TODAY,
+    out = od.bakeoff_judge('a@b.com', [HOTEL_EMAIL], KIDS, letters,
+                           today_iso=TODAY,
                            vendor='anthropic', client_for=lambda v: split,
                            seeds=[1, 2])
     assert out['shuffle_agree'] is False
@@ -483,7 +494,7 @@ def test_a_row_that_does_not_exist_or_shows_another_date_is_dropped():
         assert g['wrong_date'] == [] and g['unverified']['wrong_date'] == 1
 
 
-def test_missing_wrong_kid_and_junk_are_each_checked():
+def test_missing_and_wrong_kid_are_each_checked():
     emails = [_email(1, body='Lucie has a dentist visit on October 12.')]
     rows = [_row('Soccer game', child='Jack'), _row('Piano', child='Jack')]
     raw = {
@@ -505,17 +516,107 @@ def test_missing_wrong_kid_and_junk_are_each_checked():
             # The row is pilled Jack, not Mia: the judge misread the letter.
             {'row': 2, 'email': 1, 'quote': 'Lucie has a dentist visit',
              'letter_kid': 'Mia', 'right_kid': 'Lucie'}],
-        'junk': [{'row': 2, 'why': 'not a kid thing'}, {'row': 9, 'why': 'x'},
-                 'not even a dict'],
         'writing': 99}
     g = _grade(raw, rows, emails)
     assert [m['what'] for m in g['missing']] == ['Lucie dentist visit']
     assert g['unverified']['missing'] == 2
     assert [k['row'] for k in g['wrong_kid']] == [1]
     assert g['unverified']['wrong_kid'] == 3
-    assert [j['row'] for j in g['junk']] == [2]
-    assert g['unverified']['junk'] == 2
     assert g['writing'] is None                  # out of range: ignored
+
+
+ROSTER = [{'name': 'Jack Stone', 'grade': '2', 'activities': 'Rockets Baseball'},
+          {'name': 'Lucie Stone', 'grade': '0', 'activities': 'Ballet'}]
+
+
+def _kid_claim(quote, right='Jack', shown='Lucie', email_body=None):
+    em = _email(1, body=email_body or quote)
+    rows = [_row('Welcome picnic', child=shown)]
+    f = {'row': 1, 'email': 1, 'quote': quote, 'letter_kid': shown,
+         'right_kid': right}
+    return od.grade_judged_letter(
+        {'wrong_kid': [f]}, rows, _entries([em]), TODAY, 0, ROSTER)
+
+
+def test_a_wrong_kid_claim_needs_the_quote_to_prove_the_right_kid():
+    # Names the kid: proof.
+    assert _kid_claim('Jack is signed up for the picnic')['wrong_kid']
+    # Says nothing about who: no proof.
+    g = _kid_claim('The picnic starts at noon on the lawn')
+    assert g['wrong_kid'] == [] and g['unverified']['wrong_kid'] == 1
+    # A grade only Jack has (Lucie is in kindergarten): proof.
+    assert _kid_claim('Dear 2nd grade families, the picnic is Friday')[
+        'wrong_kid']
+    # A grade only Lucie has proves nothing about Jack.
+    assert _kid_claim('Dear Kindergarten families, the picnic is Friday')[
+        'wrong_kid'] == []
+    # A parent-typed programme only Jack has: proof. A name must match as
+    # a word, so "Jackson" does not name Jack.
+    assert _kid_claim('Rockets Baseball picnic is Friday at noon')[
+        'wrong_kid']
+    assert _kid_claim('Jackson Elementary picnic Friday at noon')[
+        'wrong_kid'] == []
+
+
+def test_junk_needs_an_email_a_quote_a_shared_word_and_wording_that_proves_it():
+    rows = [_row('Soccer game'), _row('Hotel concierge')]
+    ok = _grade({'junk': [_junk(2)]}, rows, [HOTEL_EMAIL])
+    assert [j['row'] for j in ok['junk']] == [2]
+    assert ok['junk'][0]['proof']
+    bad = {
+        'no email': {'row': 2, 'why': 'adult'},
+        'no quote': {'row': 2, 'email': 1, 'why': 'adult'},
+        'quote not in the email': _junk(2, quote='book the Ritz hotel suite'),
+        'no word shared with the row': _junk(
+            1, quote='confirm the hotel concierge itinerary'),
+        'row out of range': _junk(9),
+    }
+    for name, f in bad.items():
+        g = _grade({'junk': [f]}, rows, [HOTEL_EMAIL])
+        assert g['junk'] == [] and g['unverified']['junk'] == 1, name
+    # Plain kid-looking wording is not proof, whatever the judge thinks.
+    dentist = _email(1, body='Lucie has a dentist visit on October 12.')
+    g = _grade({'junk': [_junk(1, quote='Lucie has a dentist visit',
+                               why='boring')]},
+               [_row('Dentist visit')], [dentist])
+    assert g['junk'] == []
+
+
+def test_a_marketing_sender_or_a_brand_pitch_is_proof_of_junk():
+    promo = dict(_email(1, body='Big summer sale on strollers this weekend.'),
+                 sender='deals@mg.babybrand.com')
+    g = _grade({'junk': [_junk(1, quote='Big summer sale on strollers')]},
+               [_row('Stroller sale')], [promo])
+    assert g['junk'][0]['proof'] == 'marketing sender'
+    pitch = _email(1, body='We would love a paid collab with you this fall.')
+    g = _grade({'junk': [_junk(1, quote='a paid collab with you this fall')]},
+               [_row('Paid collab this fall')], [pitch])
+    assert len(g['junk']) == 1
+    school = _email(1, body='Big summer sale on strollers this weekend.')
+    g = _grade({'junk': [_junk(1, quote='Big summer sale on strollers')]},
+               [_row('Stroller sale')], [school])
+    assert g['junk'] == []                       # a school sender, no needle
+
+
+def test_one_missing_item_quoted_twice_counts_once():
+    em = _email(1, body=('Picture day is October 14 for all grades. '
+                         'Order forms for picture day are due Friday. '
+                         'Book fair opens October 20 in the library.'))
+    rows = [_row('Soccer')]
+
+    def miss(quote, what, email=1):
+        return {'email': email, 'quote': quote, 'what': what}
+
+    raw = {'missing': [
+        miss('Picture day is October 14 for all grades', 'Picture day'),
+        # Same email, overlapping quote, different words for it.
+        miss('Picture day is October 14', 'School photos'),
+        # Same thing by name, different part of the email.
+        miss('Order forms for picture day are due Friday', 'Picture day'),
+        miss('Book fair opens October 20 in the library', 'Book fair')]}
+    g = od.grade_judged_letter(raw, rows, _entries([em]), TODAY, 0, KIDS)
+    assert [m['what'] for m in g['missing']] == ['Picture day', 'Book fair']
+    assert g['unverified']['missing'] == 0
 
 
 def test_repeats_are_counted_by_code_not_by_the_judge():
@@ -677,30 +778,100 @@ def _verdict(family, night, **passes):
     return {'family': family, 'night': night, 'passes': dict(passes)}
 
 
-def test_a_writer_needs_three_families_and_three_nights_all_passing():
-    ok = [_verdict('alix', '2026-10-05', new=True),
-          _verdict('becky', '2026-10-06', new=True),
-          _verdict('jordan', '2026-10-07', new=True)]
-    assert od.bakeoff_pass_rule(ok) == {'new': True}
-    # Two families on three nights is not enough.
-    two = [_verdict('alix', '2026-10-05', new=True),
-           _verdict('becky', '2026-10-06', new=True),
-           _verdict('alix', '2026-10-07', new=True)]
+def _good(name='new'):
+    """Three families, three nights, every family on two nights."""
+    plan = [('alix', '2026-10-05'), ('alix', '2026-10-06'),
+            ('becky', '2026-10-05'), ('becky', '2026-10-07'),
+            ('jordan', '2026-10-06'), ('jordan', '2026-10-07')]
+    out = []
+    for family, night in plan:
+        out.append(_verdict(family, night, **{name: True}))
+    return out
+
+
+def test_a_writer_needs_three_families_three_nights_and_two_nights_each():
+    assert od.bakeoff_pass_rule(_good()) == {'new': True}
+    detail = od.bakeoff_pass_detail(_good())['new']
+    assert (detail['families'], detail['nights'], detail['reason']) == (
+        3, 3, '')
+    # Two families is not enough, however many nights.
+    two = [v for v in _good() if v['family'] != 'jordan']
     assert od.bakeoff_pass_rule(two) == {'new': False}
-    # Three families on one night is not enough either.
-    one_night = [_verdict(f, '2026-10-05', new=True)
-                 for f in ('alix', 'becky', 'jordan')]
-    assert od.bakeoff_pass_rule(one_night) == {'new': False}
+    assert 'needs 3 families' in od.bakeoff_pass_detail(two)['new']['reason']
+    # Two nights is not enough, however many families.
+    nights = [_verdict(f, n, new=True) for f in ('alix', 'becky', 'jordan')
+              for n in ('2026-10-05', '2026-10-06')]
+    assert od.bakeoff_pass_rule(nights) == {'new': False}
+    assert 'needs 3 nights' in od.bakeoff_pass_detail(nights)['new']['reason']
+    # Three families on three nights, but each seen only once.
+    once = [_verdict('alix', '2026-10-05', new=True),
+            _verdict('becky', '2026-10-06', new=True),
+            _verdict('jordan', '2026-10-07', new=True)]
+    assert od.bakeoff_pass_rule(once) == {'new': False}
+    assert 'only 1 night' in od.bakeoff_pass_detail(once)['new']['reason']
     # One failure anywhere fails the writer.
-    bad = ok + [_verdict('lauren', '2026-10-08', new=False)]
+    bad = _good() + [_verdict('lauren', '2026-10-08', new=False)]
     assert od.bakeoff_pass_rule(bad) == {'new': False}
+    assert 'lauren 2026-10-08' in od.bakeoff_pass_detail(bad)['new']['reason']
     # A judge that failed (no passes) is skipped, not counted as a fail.
-    skipped = ok + [{'family': 'x', 'night': '2026-10-09'}]
-    assert od.bakeoff_pass_rule(skipped) == {'new': True}
+    assert od.bakeoff_pass_rule(
+        _good() + [{'family': 'x', 'night': '2026-10-09'}]) == {'new': True}
     # A letter missing from one verdict cannot be said to have passed there.
-    missing = ok + [_verdict('lauren', '2026-10-08', other=True)]
+    missing = _good() + [_verdict('lauren', '2026-10-08', other=True)]
     assert od.bakeoff_pass_rule(missing)['new'] is False
     assert od.bakeoff_pass_rule([]) == {}
+
+
+def test_the_judges_own_company_never_counts_as_passing():
+    ex = {'gpt-6.1-sol:final': 'judge_same_company'}
+    verdicts = []
+    for v in _good('gpt-6.1-sol:final'):
+        v = dict(v, excluded=ex)
+        verdicts.append(v)
+    detail = od.bakeoff_pass_detail(verdicts)['gpt-6.1-sol:final']
+    assert detail['passes'] is False
+    assert detail['excluded'] == 'judge_same_company'
+    assert detail['reason'].startswith('judge_same_company')
+    assert od.bakeoff_pass_rule(verdicts) == {'gpt-6.1-sol:final': False}
+    # Nights where another company judged still count for it, and only
+    # those: here that is not enough nights to pass.
+    mixed = [dict(v, excluded=ex) if v['night'] != '2026-10-07' else v
+             for v in _good('gpt-6.1-sol:final')]
+    d = od.bakeoff_pass_detail(mixed)['gpt-6.1-sol:final']
+    assert d['passes'] is False and d['nights'] == 1
+
+
+def test_an_openai_judge_leaves_gpt_writers_out_of_the_vote():
+    letters = {'grok-4.6:final': [_row('Soccer game')],
+               'gpt-6.1-sol:final': [_row('Soccer game')],
+               'grok-4.7:final': [_row('Soccer game'),
+                                  _row('Hotel concierge')]}
+    (_a, o1), (_b, o2) = od._shuffle_orders(list(letters), [1, 2])
+
+    def reply(order):
+        # The judge faults grok-4.7 only; the gpt letter would "win".
+        label = 'ABC'[order.index('grok-4.7:final')]
+        return json.dumps({'letters': {label: {'junk': [_junk(2)]}}})
+
+    judge = _FakeJudge(reply(o1), reply(o2))
+    out = od.bakeoff_judge(
+        'a@b.com', [HOTEL_EMAIL], KIDS, letters, today_iso=TODAY,
+        vendor='openai', client_for=lambda v: judge, seeds=[1, 2])
+    assert out['judge_is_contestant'] is True
+    assert out['excluded'] == {'gpt-6.1-sol:final': 'judge_same_company'}
+    assert 'gpt-6.1-sol:final' not in out['passes']
+    assert out['gates']['gpt-6.1-sol:final']['excluded'] == (
+        'judge_same_company')
+    assert out['gates']['gpt-6.1-sol:final']['passes_vs_baseline'] is None
+    assert all(s['winner'] != 'gpt-6.1-sol:final' for s in out['shuffles'])
+    assert out['passes']['grok-4.7:final'] is False
+    # Claude judging leaves every non-Claude writer in.
+    judge = _FakeJudge(reply(o1), reply(o2))
+    out = od.bakeoff_judge(
+        'a@b.com', [HOTEL_EMAIL], KIDS, letters, today_iso=TODAY,
+        vendor='anthropic', client_for=lambda v: judge, seeds=[1, 2])
+    assert out['excluded'] == {} and 'gpt-6.1-sol:final' in out['passes']
+    assert od._judge_same_company('anthropic', 'claude-opus-4-7:final')
 
 
 # --- Jen Himmel's ski booking (RECONSTRUCTION) ---------------------------
@@ -774,6 +945,205 @@ def test_ski_case_end_to_end_through_the_judge_with_a_fake_client():
     assert 'EMAIL 1 (sent 2026-10-03)' in judge.prompts[0]
 
 
+# --- wrong-date claims must be tied to their own row ---------------------
+
+ZOO_EMAIL = _email(
+    1, subject='Zoo trip and forms',
+    body=('Zoo field trip Oct 7. Permission form due September 30. '
+          'Please return it to the office.'),
+    sent='Fri, 25 Sep 2026 09:00:00 -0400')
+ZOO_QUOTE = 'permission form due September 30'
+
+
+def _date_claim(row, quote, letter_date, email_date, role='deadline'):
+    return {'row': row, 'email': 1, 'quote': quote,
+            'letter_date': letter_date, 'email_date': email_date,
+            'role': role}
+
+
+def _wd(rows, claims, email=ZOO_EMAIL):
+    return od.grade_judged_letter(
+        {'wrong_date': claims}, rows, _entries([email]), TODAY, 0, KIDS)
+
+
+def test_reviewer_examples_a_correct_zoo_row_and_an_unrelated_piano_row_are_refused():
+    rows = [_row('Zoo field trip', date='2026-10-07'),
+            _row('Piano recital', date='2026-10-07')]
+    claims = [_date_claim(1, ZOO_QUOTE, '2026-10-07', '2026-09-30'),
+              _date_claim(2, ZOO_QUOTE, '2026-10-07', '2026-09-30')]
+    g = _wd(rows, claims)
+    assert g['wrong_date'] == [] and g['unverified']['wrong_date'] == 2
+
+
+def test_a_wrong_date_quote_must_share_a_word_with_the_row():
+    piano = [_row('Piano recital', date='2026-10-12')]  # date not in the email
+    claim = _date_claim(1, ZOO_QUOTE, '2026-10-12', '2026-09-30')
+    assert _wd(piano, [claim])['wrong_date'] == []
+    # The row's own detail line counts as its words too.
+    forms = [_row('Piano recital', date='2026-10-12',
+                  detail='Permission slip packet')]
+    assert len(_wd(forms, [claim])['wrong_date']) == 1
+    # A plural folds: "forms" in the quote, "form" in the row.
+    form = [_row('Return the form', date='2026-10-12')]
+    assert len(_wd(form, [_date_claim(
+        1, 'Permission forms due September 30', '2026-10-12', '2026-09-30',
+    )], email=_email(1, body='Permission forms due September 30.',
+                     sent='Fri, 25 Sep 2026 09:00:00 -0400'))['wrong_date']) == 1
+
+
+def test_a_wrong_date_quote_must_be_more_than_a_bare_date():
+    rows = [_row('Zoo permission form', date='2026-10-12')]
+    for quote in ('September 30', 'due Sept 30', 'Zoo, September 30'):
+        em = _email(1, body=f'Notes. {quote}. More notes.',
+                    sent='Fri, 25 Sep 2026 09:00:00 -0400')
+        g = _wd(rows, [_date_claim(1, quote, '2026-10-12', '2026-09-30')],
+                email=em)
+        assert g['wrong_date'] == [], quote
+
+
+def test_a_wrong_date_is_refused_when_the_email_also_states_the_rows_own_date():
+    # The row says Oct 7 and the same email says the zoo trip IS Oct 7.
+    rows = [_row('Zoo permission form', date='2026-10-07')]
+    quote = 'Zoo field trip Oct 7. Permission form due September 30'
+    claim = _date_claim(1, quote, '2026-10-07', '2026-09-30')
+    assert _wd(rows, [claim])['wrong_date'] == []
+    # Control: with a letter date the email never states, the same claim
+    # stands.
+    other = [_row('Zoo permission form', date='2026-10-12')]
+    assert len(_wd(other, [_date_claim(
+        1, quote, '2026-10-12', '2026-09-30')])['wrong_date']) == 1
+
+
+def test_a_role_that_contradicts_the_quotes_wording_is_dropped():
+    rows = [_row('Zoo permission form', date='2026-10-12')]
+    quote = 'The zoo permission form is due September 30'
+    em = _email(1, body=quote + '.', sent='Fri, 25 Sep 2026 09:00:00 -0400')
+    ok = _date_claim(1, quote, '2026-10-12', '2026-09-30', 'deadline')
+    assert len(_wd(rows, [ok], email=em)['wrong_date']) == 1
+    for role in ('event_day', 'booking_or_sent_day', 'changed_day'):
+        g = _wd(rows, [dict(ok, role=role)], email=em)
+        assert g['wrong_date'] == [], role
+    # No cue words at all: only event_day is allowed.
+    plain = _email(1, body='Zoo trip is Saturday, October 10.',
+                   sent='Fri, 25 Sep 2026 09:00:00 -0400')
+    zoo = [_row('Zoo trip', date='2026-10-04')]
+    claim = _date_claim(1, 'Zoo trip is Saturday, October 10', '2026-10-04',
+                        '2026-10-10', 'event_day')
+    assert len(_wd(zoo, [claim], email=plain)['wrong_date']) == 1
+    assert _wd(zoo, [dict(claim, role='deadline')], email=plain)[
+        'wrong_date'] == []
+    # Changed-day wording supports changed_day, not event_day.
+    moved = _email(1, body='Picture day is moved to Saturday, October 10.',
+                   sent='Fri, 25 Sep 2026 09:00:00 -0400')
+    pic = [_row('Picture day', date='2026-10-04')]
+    claim = _date_claim(1, 'Picture day is moved to Saturday, October 10',
+                        '2026-10-04', '2026-10-10', 'changed_day')
+    assert len(_wd(pic, [claim], email=moved)['wrong_date']) == 1
+    assert _wd(pic, [dict(claim, role='event_day')], email=moved)[
+        'wrong_date'] == []
+
+
+# --- the reading cap is a real cap ----------------------------------------
+
+def _big(n, size=8000, gid=None, subject=None):
+    body = ' '.join(f'w{n}x{i}' for i in range(size // 6))
+    return _email(n, subject=subject or f'Jack mail {n}', body=body, gid=gid)
+
+
+def test_120_large_cited_emails_plus_carried_mail_stay_inside_the_budget(
+        capsys):
+    emails = [_big(n) for n in range(1, 121)]
+    cited = [e['gmail_id'] for e in emails] + [f'old{i}' for i in range(10)]
+    asked = []
+
+    def loader(ids):
+        asked.append(list(ids))
+        return [dict(_big(500 + i, gid=f'old{i}'), _carried=True)
+                for i in range(10)]
+
+    raw = sum(od._judge_entry(e)['size'] for e in emails)
+    assert raw > 2 * od._JUDGE_WINDOW_CHARS       # the measured overshoot
+    entries, dropped, info = od.build_judge_window(
+        emails, KIDS, cited_ids=cited, carried_loader=loader)
+    assert asked == [[f'old{i}' for i in range(10)]]
+    assert od._judge_window_total(entries) <= od._JUDGE_WINDOW_CHARS
+    assert info['chars'] <= od._JUDGE_WINDOW_CHARS
+    block = od._judge_email_block(entries)
+    assert len(block) <= od._JUDGE_WINDOW_CHARS   # what the judge reads
+    assert info['trimmed_to'] is not None         # bodies were shortened
+    assert info['cited_dropped'] > 0              # last resort was needed
+    out = capsys.readouterr().out
+    assert '[writer-bakeoff-judge] window dropped=' in out
+    assert 'trimmed_to=' in out and 'cited_dropped=' in out
+
+
+def test_uncited_mail_goes_first_then_bodies_shrink_then_cited_mail():
+    emails = [_big(n, size=6000) for n in range(1, 7)]
+    cited = [emails[0]['gmail_id'], emails[1]['gmail_id']]
+    sizes = [od._judge_entry(e)['size'] for e in emails]
+    # (1) Room for the two cited emails whole: only uncited mail goes.
+    entries, dropped, info = od.build_judge_window(
+        emails, KIDS, cited_ids=cited, budget=sizes[0] + sizes[1] + 10)
+    assert {e['id'] for e in entries} == set(cited)
+    assert len(dropped) == 4 and info['trimmed_to'] is None
+    # (2) Not enough room for them whole: every body is shortened by the
+    # writer's own ladder and both cited emails stay.
+    budget = int((sizes[0] + sizes[1]) * 0.6)
+    entries, dropped, info = od.build_judge_window(
+        emails, KIDS, cited_ids=cited, budget=budget)
+    assert {e['id'] for e in entries} == set(cited)
+    assert info['trimmed_to'] in od._WRITER_CAP_STEPS
+    assert od._judge_window_total(entries) <= budget
+    assert info['cited_dropped'] == 0
+    # (3) Last resort: not even the floor fits, so the least relevant
+    # cited mail goes. The most relevant (names the kid in the subject)
+    # is kept.
+    floor_size = od._judge_entry(dict(
+        emails[0], _writer_body_cap=2500))['size']
+    entries, dropped, info = od.build_judge_window(
+        emails, KIDS, cited_ids=cited, budget=floor_size + 50)
+    assert len(entries) == 1 and info['cited_dropped'] == 1
+    assert od._judge_window_total(entries) <= floor_size + 50
+
+
+def test_the_judge_window_in_a_real_run_counts_carried_mail_in_the_budget(
+        monkeypatch):
+    monkeypatch.setattr(od, '_JUDGE_WINDOW_CHARS', 20000)
+    emails = [_big(n, size=4000) for n in range(1, 6)]
+    letters = {'a:final': [_row('Camp', source_id='old1')],
+               'b:final': [_row('Camp', source_id='old1')]}
+    judge = _FakeJudge('{"letters": {}}')
+
+    def fake(uid, sid):
+        return {'gmail_id': sid, 'subject': 'Old camp mail',
+                'sender': 'c@x.org', 'date': 'Mon, 28 Sep 2026 09:00:00 +0000',
+                'body': ' '.join(f'c{i}' for i in range(5000))}
+
+    out = od.bakeoff_judge('a@b.com', emails, KIDS, letters, today_iso=TODAY,
+                           vendor='anthropic', client_for=lambda v: judge,
+                           fetch_original=fake, user_id='u1', seeds=[1, 2])
+    assert out['window']['chars'] <= 20000
+    assert out['window']['carried_fetched'] == 1
+    assert len(judge.prompts[0]) < 20000 + 12000   # window + letters + rules
+
+
+# --- the ChatGPT judge cannot hang for minutes -----------------------------
+
+def test_the_chatgpt_judge_client_retries_at_most_once(monkeypatch):
+    import openai
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    seen = {}
+
+    class _FakeOpenAI:
+        def __init__(self, **kw):
+            seen.update(kw)
+            self.chat = SimpleNamespace(completions=None)
+
+    monkeypatch.setattr(openai, 'OpenAI', _FakeOpenAI)
+    od._judge_client_for('openai')
+    assert seen['max_retries'] == 1 and seen['timeout'] == 600.0
+
+
 # --- the log line, the saved verdict, the route ----------------------------
 
 def test_the_log_line_is_compact_and_truncates_quotes():
@@ -843,3 +1213,29 @@ def test_the_spawned_run_passes_the_judge_choice_along(monkeypatch):
                                 quiet_only=False, judge='off')
     t.join(5)
     assert got == ['off']
+
+
+def test_the_report_route_is_gated_read_only_and_runs_the_pass_rule(
+        client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    verdicts = _good('grok-4.7:final') + [
+        dict(v, excluded={'gpt-6.1-sol:final': 'judge_same_company'},
+             passes={'gpt-6.1-sol:final': True, 'grok-4.7:final': True})
+        for v in _good()]
+    monkeypatch.setattr(od, 'load_bakeoff_verdicts', lambda limit=200: verdicts)
+    assert client.get('/admin/writer-bakeoff/report').status_code == 404
+    assert client.get(
+        '/admin/writer-bakeoff/report?key=wrong').status_code == 404
+    started = []
+    monkeypatch.setattr(od, 'spawn_writer_bakeoff',
+                        lambda *a, **k: started.append(1))
+    r = client.get('/admin/writer-bakeoff/report?key=test-admin-key-only')
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d['verdicts'] == len(verdicts)
+    assert d['rule'] == {'families': 3, 'nights': 3, 'nights_per_family': 2}
+    grok = d['writers']['grok-4.7:final']
+    assert grok['passes'] is True and grok['families'] == 3
+    sol = d['writers']['gpt-6.1-sol:final']
+    assert sol['passes'] is False and sol['excluded'] == 'judge_same_company'
+    assert started == []                          # it never starts a run
