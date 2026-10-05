@@ -43,6 +43,7 @@ CURSOR_TASKS_DB = "3bd4f2f9-9ec5-80d9-aa98-e9b886d68761"
 # whichever grader caught it).
 FACT_KINDS = {
     "wrong_date": ("wrong_date", "Wrong date"),
+    "missing_date": ("missing_date", "Date missing when the email gave one"),
     "wrong_time": ("wrong_time", "Wrong time"),
     "wrong_location": ("wrong_place", "Wrong place"),
     "wrong_child": ("wrong_kid", "Wrong kid name"),
