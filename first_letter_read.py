@@ -193,7 +193,8 @@ def plan_chunks(ranked, children=None):
     emails and the writer's character budget per call, at most
     MAX_EMAILS // CHUNK calls. The writer's planner does the sizing
     (the 8,000-character reader cap is a ceiling it may lower, never
-    raise), so there is one ladder, not two."""
+    raise), so there is one ladder, not two. A plan that fails returns []:
+    the second read is fail-open and never calls by count."""
     import oneshot_digest as od
     ranked = [dict(em, _writer_body_cap=BODY_CHARS) if isinstance(em, dict)
               else em for em in (ranked or [])]
@@ -205,8 +206,12 @@ def plan_chunks(ranked, children=None):
             caller='first_letter_read', children=children)
         return [ranked[a:b] for a, b in bounds if b > a]
     except Exception as e:  # noqa: BLE001
-        print(f'[second-read] chunk plan failed ({e}); by count')
-        return [ranked[i:i + CHUNK] for i in range(0, len(ranked), CHUNK)]
+        # The second read is fail-open, so a plan that cannot be bounded
+        # skips it. Slicing by count would ignore the character budget and
+        # rebuild the oversized call the planner exists to prevent.
+        print(f'[second-read] chunk plan failed ({e}); skipping the second '
+              f'read rather than slicing by count')
+        return []
 
 
 def build_prompt(parsed, emails, children, today_iso):
@@ -419,7 +424,14 @@ def second_read(db, parsed, emails, children, today_iso, user_id=None,
         model = model or od.deep_review_model()
         ranked = rank_emails(emails, children)
         totals = {'added': [], 'details': [], 'twins': [], 'refused': []}
-        chunks = plan_chunks(ranked, children) or [[]]
+        chunks = plan_chunks(ranked, children)
+        if ranked and not chunks:
+            # Never a clean-looking "read 0 emails, found nothing" receipt
+            # for a read that did not happen.
+            print(f'[second-read] {user_email or user_id}: no bounded plan '
+                  f'for {len(ranked)} emails (fail-open, letter unchanged)')
+            return parsed
+        chunks = chunks or [[]]
         for chunk in chunks:
             if not chunk:
                 continue
