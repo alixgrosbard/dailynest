@@ -19,11 +19,11 @@ import db_portable
 
 
 _CATEGORIES = frozenset({
-    "wrong_date", "wrong_time", "wrong_child", "wrong_location",
+    "wrong_date", "missing_date", "wrong_time", "wrong_child", "wrong_location",
     "wrong_action", "unsupported_instruction",
 })
 _URGENT_CATEGORIES = frozenset({
-    "wrong_date", "wrong_time", "wrong_location", "wrong_action",
+    "wrong_date", "missing_date", "wrong_time", "wrong_location", "wrong_action",
     "unsupported_instruction",
 })
 
