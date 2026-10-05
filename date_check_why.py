@@ -44,26 +44,56 @@ def find_rows(db, user_id, title, limit=5):
     return out[:limit]
 
 
+def _dated_sentences(reading, tokens, source):
+    out = []
+    for item in reading.per_sentence:
+        s, hits, extra, soft = item[:4]
+        days = sorted({h[0] for h in hits} | set(extra))
+        if not days:
+            continue
+        words = set(date_proof._words(s))
+        out.append({
+            'text': s[:MAX_SENTENCE_CHARS],
+            'days': [d.isoformat() for d in days],
+            'names_this_row': bool(tokens and tokens & words),
+            'soft': bool(soft),
+            'from': source,
+        })
+        if len(out) >= MAX_SENTENCES:
+            break
+    return out
+
+
+def _html_reading(email):
+    """The email's HTML part read as text. Order confirmations often keep
+    their real schedule (lesson dates, game times) in an HTML table the
+    plain-text part leaves out, so the plain part alone can miss it."""
+    raw = str(email.get('raw_html') or '')
+    if not raw.strip():
+        return None
+    try:
+        from link_fetcher import _html_to_text
+        text = _html_to_text(raw)
+    except Exception:  # noqa: BLE001
+        return None
+    if not text.strip():
+        return None
+    return _Reading(dict(email, body=text, snippet=''))
+
+
 def explain_row(row, email):
     """The dated sentences in `email` and the date check's verdict for `row`."""
     kind = row['kind']
     title = date_proof._title(row, kind)
     reading = _Reading(email)
     tokens = set(date_proof.distinctive_tokens(title))
-    sentences = []
-    for s, hits, extra, soft in reading.per_sentence:
-        days = sorted({h[0] for h in hits} | set(extra))
-        if not days:
-            continue
-        words = set(date_proof._words(s))
-        sentences.append({
-            'text': s[:MAX_SENTENCE_CHARS],
-            'days': [d.isoformat() for d in days],
-            'names_this_row': bool(tokens and tokens & words),
-            'soft': bool(soft),
-        })
-        if len(sentences) >= MAX_SENTENCES:
-            break
+    sentences = _dated_sentences(reading, tokens, 'text')
+    html = _html_reading(email)
+    if html is not None:
+        seen = {x['text'] for x in sentences}
+        for x in _dated_sentences(html, tokens, 'html'):
+            if x['text'] not in seen and len(sentences) < 2 * MAX_SENTENCES:
+                sentences.append(x)
     verdicts = {}
     for label, fetched in (('as_original', True), ('as_in_todays_mail', False)):
         try:
