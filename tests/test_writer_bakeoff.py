@@ -249,36 +249,37 @@ class _FakeJudge:
 
 def test_judge_is_blind_and_maps_grades_back_to_each_writer():
     import random
-    letters = {'delivered': [_row('Soccer game')],
-               'grok-4.6': [_row('Soccer game'), _row('Picture day')],
-               'gpt-6.1-sol': [_row('Piano 3:30 AM', day='no date')]}
+    letters = {'grok-4.6': [_row('Soccer game'), _row('Picture day')],
+               'gpt-6.1-sol': [_row('Piano', day='no date')]}
     rng = random.Random(7)
     order = list(letters)
     random.Random(7).shuffle(order)
-    sol_label = 'ABC'[order.index('gpt-6.1-sol')]
+    sol_label = 'AB'[order.index('gpt-6.1-sol')]
     reply = json.dumps({
         'letters': {
-            'A': {'missed': [], 'wrong': [], 'junk': [], 'repeats': [],
-                  'score': 5},
-            'B': {'missed': [], 'wrong': [], 'junk': [], 'repeats': [],
-                  'score': 6},
-            'C': {'missed': [], 'wrong': [], 'junk': [], 'repeats': [],
-                  'score': 7},
-            sol_label: {'missed': ['Picture day'], 'wrong': ['Piano 3:30 AM'],
-                        'junk': [], 'repeats': [], 'score': 2}},
-        'best': 'ABC'[order.index('grok-4.6')], 'why': 'complete'})
+            'A': {'wrong_date': [], 'wrong_kid': [], 'missed': [],
+                  'repeats': [], 'junk': []},
+            'B': {'wrong_date': [], 'wrong_kid': [], 'missed': [],
+                  'repeats': [], 'junk': []},
+            sol_label: {
+                'wrong_date': [{'row': 'Piano', 'quote': 'piano at 3:30'}],
+                'wrong_kid': [], 'missed': [], 'repeats': [], 'junk': []}}})
     judge = _FakeJudge(reply)
     out = oneshot_digest.bakeoff_judge(
-        'a@b.com', [{'subject': 'Picture day Oct 4', 'body': 'Picture day'}],
-        [{'name': 'Jack', 'grade': '2'}], letters, client=judge, rng=rng)
+        'a@b.com',
+        [{'subject': 'Piano', 'body': 'Jack has piano at 3:30 on Friday'}],
+        [{'name': 'Jack', 'grade': '2'}], letters, client=judge, rng=rng,
+        today_iso='2026-10-05')
     prompt = judge.prompts[0]
     # Blind: no writer name reaches the grader.
     for name in ('grok', 'sol', 'gpt', 'delivered'):
         assert name not in prompt.lower()
-    assert 'Picture day Oct 4' in prompt and 'Jack' in prompt
-    assert out['best'] == 'grok-4.6'
-    assert out['grades']['gpt-6.1-sol']['score'] == 2
-    assert out['grades']['gpt-6.1-sol']['wrong'] == ['Piano 3:30 AM']
+    assert 'Jack' in prompt
+    assert 'Monday, October 5, 2026' in prompt
+    assert out['grades']['gpt-6.1-sol']['wrong_date'] == [
+        {'row': 'Piano', 'quote': 'piano at 3:30'}]
+    assert out['counts']['gpt-6.1-sol']['wrong_date'] == 1
+    assert 'best' not in out
     assert sorted(out['key'].values()) == sorted(letters)
 
 
@@ -296,14 +297,19 @@ def test_bakeoff_runs_the_judge_on_the_letters_it_wrote(monkeypatch):
                         lambda emails, **k: emails)
     monkeypatch.setattr(
         oneshot_digest, 'send_shadow_digest',
-        lambda *a, **k: {'_shadow_html': 'x', 'events': []})
+        lambda *a, **k: {
+            '_shadow_html': 'x', 'events': [],
+            '_writer_draft': {'events': [
+                {'title': 'Soccer game', 'date': '2026-10-09'}]}})
     monkeypatch.setattr(oneshot_digest, 'bakeoff_rows',
                         lambda html: [_row('Soccer game')] if html else [])
-    seen = {}
-    monkeypatch.setattr(
-        oneshot_digest, 'bakeoff_judge',
-        lambda email, emails, children, letters: seen.setdefault(
-            'letters', sorted(letters)) and {'ok': 1})
+    calls = []
+
+    def _judge(email, emails, children, letters, **kw):
+        calls.append((sorted(letters), kw.get('stage')))
+        return {'ok': 1}
+
+    monkeypatch.setattr(oneshot_digest, 'bakeoff_judge', _judge)
 
     class _DB:
         def get_user_children(self, uid):
@@ -313,8 +319,11 @@ def test_bakeoff_runs_the_judge_on_the_letters_it_wrote(monkeypatch):
             return [{'digest_content': 'x'}]
 
     oneshot_digest.run_writer_bakeoff(_DB(), 'u1', 'a@b.com')
-    assert seen['letters'] == sorted(
-        ['delivered'] + list(oneshot_digest.WRITER_BAKEOFF_MODELS))
+    # The old delivered letter is logged, never graded against this mail.
+    assert [stage for _names, stage in calls] == ['draft', 'finished']
+    for names, _stage in calls:
+        assert 'delivered' not in names
+        assert names == sorted(oneshot_digest.WRITER_BAKEOFF_MODELS)
 
 
 def test_quiet_hours_are_overnight_eastern():
@@ -444,3 +453,169 @@ def test_bakeoff_gives_up_if_letters_never_stop(monkeypatch):
         None, None, families=[('u1', 'a@b.com')])
     t.join(5)
     assert ran == []
+
+
+def test_a_mistake_counts_only_when_the_quote_is_in_the_email():
+    emails = [{'subject': 'Picture day',
+               'body': 'Picture Day is Friday October 9 for Jack'}]
+    letters = {'grok-4.6': [_row('Picture day', day='Oct 2', child='Lucie')]}
+    reply = json.dumps({'letters': {'A': {
+        'wrong_date': [{'row': 'Picture day', 'quote': 'Friday October 9'}],
+        'wrong_kid': [{'row': 'Picture day', 'quote': 'not in the mail'}],
+        'missed': [{'item': 'Soccer', 'quote': ''}],
+        'repeats': [], 'junk': []}}})
+    out = oneshot_digest.bakeoff_judge(
+        'a@b.com', emails, [{'name': 'Jack'}], letters,
+        client=_FakeJudge(reply), today_iso='2026-10-05')
+    grade = out['grades']['grok-4.6']
+    assert grade['wrong_date'] == [
+        {'row': 'Picture day', 'quote': 'Friday October 9'}]
+    assert grade['wrong_kid'] == []
+    assert grade['missed'] == []
+    assert out['counts']['grok-4.6'] == {
+        'wrong_date': 1, 'wrong_kid': 0, 'missed': 0}
+    kinds = {item['kind'] for item in grade['unverified']}
+    assert kinds == {'wrong_kid', 'missed'}
+
+
+def test_judge_sees_the_end_of_a_long_email_and_todays_date():
+    body = ('hello ' * 400) + ' UNIQUE_SPRING_FACT soccer on May 2'
+    judge = _FakeJudge(json.dumps({'letters': {'A': {
+        'wrong_date': [], 'wrong_kid': [], 'missed': [],
+        'repeats': [], 'junk': []}}}))
+    oneshot_digest.bakeoff_judge(
+        'a@b.com', [{'subject': 'Spring', 'body': body}],
+        [{'name': 'Jack'}],
+        {'grok-4.6': [_row('Soccer')]},
+        client=judge, today_iso='2026-10-05')
+    prompt = judge.prompts[0]
+    assert 'UNIQUE_SPRING_FACT' in prompt
+    assert 'TODAY IS Monday, October 5, 2026' in prompt
+    assert 'first draft' not in prompt
+    assert 'finished letter' in prompt
+
+
+def test_draft_prompt_says_it_is_the_first_draft():
+    judge = _FakeJudge(json.dumps({'letters': {'A': {}}}))
+    oneshot_digest.bakeoff_judge(
+        'a@b.com', [{'subject': 's', 'body': 'soccer Friday'}],
+        [], {'grok-4.6': [_row('Soccer')]},
+        client=judge, today_iso='2026-10-05', stage='draft')
+    assert 'first draft' in judge.prompts[0]
+
+
+def test_writer_draft_is_a_private_copy():
+    parsed = {'events': [{'title': 'Soccer', 'date': '2026-10-09',
+                          'description': 'at the park'}],
+              'action_items': []}
+    snap = oneshot_digest._snapshot_writer_rows(parsed)
+    parsed['events'][0]['title'] = 'Changed'
+    parsed['events'].append({'title': 'Extra'})
+    assert snap['events'][0]['title'] == 'Soccer'
+    assert len(snap['events']) == 1
+    rows = oneshot_digest.bakeoff_draft_rows(snap)
+    assert rows[0]['title'] == 'Soccer'
+    assert rows[0]['day'] == '2026-10-09'
+    assert 'park' in rows[0]['detail']
+
+
+def test_judge_asks_chatgpt_before_claude(monkeypatch):
+    created = {}
+
+    def _make(**kw):
+        created['kw'] = kw
+        return _FakeJudge(json.dumps({'letters': {'A': {
+            'wrong_date': [], 'wrong_kid': [], 'missed': [],
+            'repeats': [], 'junk': []}}}))
+
+    monkeypatch.setattr(llm_client, 'make_openai_check_client', _make)
+    monkeypatch.setattr(llm_client, 'check_openai_model',
+                        lambda: 'gpt-5.6-sol')
+    claude = []
+    monkeypatch.setattr(oneshot_digest, '_judge_client',
+                        lambda: claude.append(1))
+    out = oneshot_digest.bakeoff_judge(
+        'a@b.com', [{'subject': 's', 'body': 'soccer Friday'}],
+        [], {'grok-4.6': [_row('Soccer')]}, today_iso='2026-10-05')
+    assert created['kw']['timeout'] == 600.0
+    assert claude == []
+    assert out['judge'] == 'gpt-5.6-sol'
+    assert 'error' not in out
+
+
+def test_judge_falls_back_to_claude_when_chatgpt_is_down(monkeypatch):
+    def _boom(**kw):
+        raise RuntimeError('no key')
+
+    monkeypatch.setattr(llm_client, 'make_openai_check_client', _boom)
+    monkeypatch.setattr(
+        oneshot_digest, '_judge_client',
+        lambda: _FakeJudge(json.dumps({'letters': {'A': {}}})))
+    out = oneshot_digest.bakeoff_judge(
+        'a@b.com', [{'subject': 's', 'body': 'soccer Friday'}],
+        [], {'grok-4.6': [_row('Soccer')]}, today_iso='2026-10-05')
+    assert out['judge'] == oneshot_digest.WRITER_JUDGE_MODEL
+    assert 'error' not in out
+
+
+def _night(family, night, model, wrong_date=0, wrong_kid=0, missed=0):
+    return {'family': family, 'night': night, 'model': model,
+            'stage': 'finished', 'wrong_date': wrong_date,
+            'wrong_kid': wrong_kid, 'missed': missed}
+
+
+def test_a_new_writer_wins_only_on_dates_then_kids_then_misses():
+    families = ('a', 'b', 'c')
+    nights = ('2026-10-01', '2026-10-02', '2026-10-03')
+    rows = []
+    for family in families:
+        for night in nights:
+            rows.append(_night(family, night, 'grok-4.6', wrong_date=1))
+            # Fewer wrong dates, even with more misses: this one wins.
+            rows.append(_night(family, night, 'grok-4.7', missed=4))
+            # Fewer misses, but more wrong dates: this one loses.
+            rows.append(_night(family, night, 'gpt-6.1-sol',
+                               wrong_date=2))
+    verdict = oneshot_digest.bakeoff_campaign(rows)
+    assert verdict['ready'] is True
+    assert verdict['winner'] == 'grok-4.7'
+
+
+def test_a_tie_with_todays_writer_is_not_a_win():
+    rows = []
+    for family in ('a', 'b', 'c'):
+        for night in ('2026-10-01', '2026-10-02', '2026-10-03'):
+            rows.append(_night(family, night, 'grok-4.6', missed=1))
+            rows.append(_night(family, night, 'grok-4.7', missed=1))
+    verdict = oneshot_digest.bakeoff_campaign(rows)
+    assert verdict['ready'] is True
+    assert verdict['winner'] is None
+
+
+def test_campaign_waits_for_three_families_and_three_nights():
+    rows = [
+        _night('a', '2026-10-01', 'grok-4.6', wrong_date=2),
+        _night('a', '2026-10-01', 'grok-4.7'),
+        _night('b', '2026-10-02', 'grok-4.6', wrong_date=2),
+        _night('b', '2026-10-02', 'grok-4.7'),
+    ]
+    verdict = oneshot_digest.bakeoff_campaign(rows)
+    assert verdict['ready'] is False
+    assert verdict['winner'] is None
+    # Draft grades never decide the winner.
+    rows.append(_night('c', '2026-10-03', 'grok-4.6', wrong_date=2))
+    rows.append({**_night('c', '2026-10-03', 'grok-4.7'), 'stage': 'draft'})
+    assert oneshot_digest.bakeoff_campaign(rows)['ready'] is False
+
+
+def test_equal_dates_then_a_wrong_kid_loses():
+    rows = []
+    for family in ('a', 'b', 'c'):
+        for night in ('2026-10-01', '2026-10-02', '2026-10-03'):
+            rows.append(_night(family, night, 'grok-4.6',
+                               wrong_date=1, wrong_kid=0, missed=3))
+            rows.append(_night(family, night, 'grok-4.7',
+                               wrong_date=1, wrong_kid=1, missed=0))
+    verdict = oneshot_digest.bakeoff_campaign(rows)
+    assert verdict['ready'] is True
+    assert verdict['winner'] is None

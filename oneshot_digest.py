@@ -14381,6 +14381,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             except Exception:
                 pass
 
+        # Shadow runs keep the writer's own rows, before look-back,
+        # date fixes, and the final cleanup, so the bake-off can grade
+        # the first draft and the finished letter separately. Live
+        # letters (persist=True) never carry this copy.
+        if not persist:
+            parsed['_writer_draft'] = _snapshot_writer_rows(parsed)
+
         school_ctx = _school_user_ctx(db, user_id)
         if handled_source_coverage is not None:
             parsed.setdefault(
@@ -15323,9 +15330,7 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
         print('[writer-bakeoff] ' + json.dumps(bakeoff_letter_report(
             user_email, 'delivered', delivered, [], children,
             show_titles=show_titles), separators=(',', ':')))
-    letters = {}
-    if delivered:
-        letters['delivered'] = delivered
+    drafts, finished = {}, {}
     for model in models:
         started = time.time()
         parsed = send_shadow_digest(
@@ -15341,45 +15346,145 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
         report['emails_read'] = parsed.get('_email_count')
         print('[writer-bakeoff] ' + json.dumps(report, separators=(',', ':')))
         results.append(report)
-        if rows and not report['error']:
-            letters[model] = rows
-    if judge and len(letters) >= 2:
-        verdict = bakeoff_judge(user_email, emails, children, letters)
+        if report['error']:
+            continue
+        # The letter she already got was written from older mail. Grading
+        # it against this window made every difference look like a mistake.
+        draft_rows = bakeoff_draft_rows(parsed.get('_writer_draft'))
+        if draft_rows:
+            drafts[model] = draft_rows
+        if rows:
+            finished[model] = rows
+    if judge and (drafts or finished):
+        try:
+            user = db.get_user(user_id)
+        except Exception:
+            user = None
+        today_iso = _family_today_iso(user)
+        family = (user_email or '').split('@')[0]
+        verdict = {'user': family, 'today': today_iso}
+        fresh = []
+        if drafts:
+            verdict['draft'] = bakeoff_judge(
+                user_email, emails, children, drafts,
+                today_iso=today_iso, stage='draft')
+            fresh.extend(_bakeoff_grade_records(
+                family, today_iso, 'draft', verdict['draft']))
+        if finished:
+            verdict['finished'] = bakeoff_judge(
+                user_email, emails, children, finished,
+                today_iso=today_iso, stage='finished')
+            fresh.extend(_bakeoff_grade_records(
+                family, today_iso, 'finished', verdict['finished']))
+        if fresh:
+            append_bakeoff_grades(fresh)
+            verdict['campaign'] = bakeoff_campaign(load_bakeoff_grades())
         print('[writer-bakeoff-judge] ' + json.dumps(
             verdict, separators=(',', ':')))
     return results
 
 
-# Founder 2026-10-03: "I find it very hard to believe that a better AI
-# model can't think more logically when building the Digests." The first
-# scoring compared each letter with the one she actually got, which was
-# written by today's Grok, so any difference counted against the new
-# writer even when it was a fix. The judge grades every letter against the
-# EMAILS instead, blind: letters are shuffled and labeled A, B, C, D.
-# Claude judges because it is neither contestant (Grok, ChatGPT).
+# Founder 2026-10-03: grade every letter against the EMAILS, blind.
+# Founder 2026-10-05: the grader only saw a scrap of each email, never
+# knew today's date, lumped every mistake into one list, judged the old
+# delivered letter against newer mail, and ran on a Claude account that
+# is on hold. Rebuild: the same emails the writers read, today's date,
+# draft and finished letter graded apart, mistakes sorted, and a quote
+# counts only when it is really in the email. ChatGPT grades while
+# Claude is down. A new writer wins only with fewer wrong dates than
+# today's Grok, then fewer wrong kids, then fewer misses, across 3
+# families on 3 nights.
 WRITER_JUDGE_MODEL = 'claude-opus-4-7'
-_JUDGE_EMAIL_CHARS = 1500
-_JUDGE_TOTAL_CHARS = 180000
+BAKEOFF_TODAY_WRITER = 'grok-4.6'
+_BAKEOFF_MISTAKE_KEYS = (
+    'wrong_date', 'wrong_kid', 'missed', 'repeats', 'junk')
+_BAKEOFF_COUNT_KEYS = ('wrong_date', 'wrong_kid', 'missed')
+_QUOTE_MIN = 5
+_DRAFT_KEYS = (
+    ('events', 'event'),
+    ('action_items', 'action'),
+    ('schedule_changes', 'event'),
+    ('items_to_bring', 'action'),
+    ('coming_up', 'event'),
+)
 
 
-def _judge_email_block(emails):
-    parts, used = [], 0
-    for i, em in enumerate(emails or [], 1):
+def _snapshot_writer_rows(parsed):
+    """A private copy of the rows the writer returned, before cleanup."""
+    import copy
+    snap = {}
+    for key, _kind in _DRAFT_KEYS:
+        snap[key] = copy.deepcopy((parsed or {}).get(key) or [])
+    return snap
+
+
+def bakeoff_draft_rows(snap):
+    """The writer's first draft, in the same row shape the grader reads."""
+    if not isinstance(snap, dict):
+        return []
+    out = []
+    for key, kind in _DRAFT_KEYS:
+        for row in snap.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            title = str(row.get('title') or row.get('task') or '').strip()
+            if not title:
+                continue
+            day = str(row.get('date') or row.get('deadline') or '').strip()
+            detail = str(row.get('description') or row.get('detail') or '')
+            out.append({
+                'title': title,
+                'child': str(row.get('child') or ''),
+                'time': str(row.get('time') or ''),
+                'kind': kind,
+                'dated': bool(day),
+                'day': day or 'no date',
+                'detail': detail[:160],
+                '_raw': row,
+            })
+    return out
+
+
+def _judge_email_block(emails, start_num=1):
+    """The same trimmed body the writer is shown. Not a 1,500-character scrap."""
+    parts = []
+    for i, em in enumerate(emails or [], start_num):
+        if not isinstance(em, dict):
+            continue
+        raw = em.get('body') or em.get('snippet') or ''
         try:
-            body = trim_body(em.get('body') or em.get('snippet') or '',
-                             max_chars=_JUDGE_EMAIL_CHARS)
+            body = trim_body(raw, _writer_body_cap(em), _writer_attach_cap(em))
         except Exception:
-            body = (em.get('body') or em.get('snippet') or '')[
-                :_JUDGE_EMAIL_CHARS]
-        block = (f"EMAIL {i}\nFrom: {em.get('sender') or em.get('from') or ''}"
-                 f"\nDate: {em.get('date') or ''}"
-                 f"\nSubject: {em.get('subject') or ''}\n{body}\n")
-        if used + len(block) > _JUDGE_TOTAL_CHARS:
-            parts.append(f'({len(emails) - i + 1} more emails not shown)')
-            break
-        parts.append(block)
-        used += len(block)
+            body = raw
+        parts.append(
+            f"EMAIL {i}\nFrom: {em.get('sender') or em.get('from') or ''}"
+            f"\nDate: {em.get('date') or ''}"
+            f"\nSubject: {em.get('subject') or ''}\n{body}\n")
     return '\n'.join(parts)
+
+
+def _judge_email_chunks(emails, children):
+    """The same slices a writer call would see, so nothing is dropped
+    just because the window is long. The originals are not stamped."""
+    import copy
+    emails = [copy.copy(em) if isinstance(em, dict) else em
+              for em in (emails or [])]
+    if not emails:
+        return [([], '')]
+    try:
+        planned, bounds = plan_writer_chunks(
+            emails, ONE_BRAIN_DAILY_CHUNK, caller='bakeoff-judge',
+            children=children)
+    except Exception:
+        planned, bounds = emails, []
+    if not bounds:
+        bounds = [(0, len(planned))] if planned else []
+    chunks, n = [], 1
+    for start, end in bounds:
+        slice_ = planned[start:end]
+        chunks.append((slice_, _judge_email_block(slice_, n)))
+        n += len(slice_)
+    return chunks or [([], '')]
 
 
 def _judge_row_line(r):
@@ -15390,6 +15495,8 @@ def _judge_row_line(r):
         bits.append(r['time'])
     if r.get('kind') == 'action':
         bits.append('(to-do)')
+    if r.get('detail'):
+        bits.append(str(r['detail'])[:160])
     return '- ' + ' | '.join(bits)
 
 
@@ -15404,36 +15511,54 @@ def _judge_roster(children):
     return '\n'.join(lines) or '- (no kids on file)'
 
 
-def bakeoff_judge_prompt(emails, children, labeled):
+def _judge_today_line(today_iso):
+    raw = str(today_iso or '')[:10]
+    try:
+        day = datetime.strptime(raw, '%Y-%m-%d')
+    except ValueError:
+        return raw or 'unknown'
+    return day.strftime('%A, %B ') + str(day.day) + day.strftime(', %Y')
+
+
+def bakeoff_judge_prompt(email_block, children, labeled, today_iso,
+                         stage='finished'):
     letters = []
     for label, rows in labeled:
         body = '\n'.join(_judge_row_line(r) for r in rows) or '- (empty)'
         letters.append(f'LETTER {label}\n{body}')
+    which = ('the writer\'s first draft, before any cleanup'
+             if stage == 'draft'
+             else 'the finished letter a parent would read')
     return (
         "You are grading daily letters for a busy parent. Each letter is "
         "supposed to list what this family needs to know and do for THESE "
         "kids: school, activities, appointments, parties, forms, payments, "
         "schedule changes, things to bring.\n\n"
-        "The emails below are the truth. Rows in a letter may also come "
-        "from older emails you are not shown, so a row you cannot find is "
-        "NOT wrong by itself. Only call a row wrong when it contradicts "
-        "the emails (wrong date, time, kid or place) or looks made up "
-        "(generic, no real names or details).\n\n"
+        f"TODAY IS {_judge_today_line(today_iso)}. "
+        "A date before today already happened.\n\n"
+        f"You are grading {which}.\n\n"
+        "The emails below are the same emails the writer was shown. "
+        "They are the only truth. A row you cannot find in them is not "
+        "a mistake by itself. Every mistake you report MUST include a "
+        "short quote copied from one of these emails. If you cannot "
+        "quote the email, leave it out.\n\n"
         f"KIDS\n{_judge_roster(children)}\n\n"
-        f"EMAILS\n{_judge_email_block(emails)}\n\n"
+        f"EMAILS\n{email_block}\n\n"
         + '\n\n'.join(letters) + "\n\n"
-        "For EACH letter, list:\n"
-        "- missed: important upcoming kid items the emails clearly state "
-        "that this letter leaves out (quote a few words from the email)\n"
-        "- wrong: rows that contradict the emails or look made up\n"
-        "- junk: rows that are not about these kids (adult errands, "
-        "shopping, marketing, other families' business)\n"
-        "- repeats: things said twice\n"
-        "- score: 1 to 10, how much a parent could rely on it\n"
-        "Then pick the best letter and say why in one sentence.\n"
+        "For EACH letter, sort mistakes into:\n"
+        "- wrong_date: the letter's date contradicts the email "
+        "(quote the email's date words)\n"
+        "- wrong_kid: the letter names the wrong child "
+        "(quote the email words that say who it is for)\n"
+        "- missed: an important upcoming kid item the emails state "
+        "that this letter leaves out (quote the email)\n"
+        "- repeats: the letter says one fact twice "
+        "(quote the email that states that one fact)\n"
+        "- junk: not about these kids "
+        "(quote the email words that show that)\n"
         "Reply with JSON only, no other text:\n"
-        '{"letters": {"A": {"missed": [], "wrong": [], "junk": [], '
-        '"repeats": [], "score": 0}}, "best": "A", "why": ""}'
+        '{"letters": {"A": {"wrong_date": [{"row": "", "quote": ""}], '
+        '"wrong_kid": [], "missed": [], "repeats": [], "junk": []}}}'
     )
 
 
@@ -15453,9 +15578,234 @@ def _parse_judge_json(text):
     return json.loads(text[start:end + 1])
 
 
+def _bakeoff_judge_client():
+    """ChatGPT grades the test. Claude's account is on hold, so that
+    is the path that has to work. Claude is only the fallback when
+    there is no ChatGPT key."""
+    import llm_client
+    try:
+        client = llm_client.make_openai_check_client(timeout=600.0)
+        return client, llm_client.check_openai_model()
+    except Exception as e:
+        print(f'[writer-bakeoff-judge] ChatGPT unavailable '
+              f'({type(e).__name__}); trying Claude')
+        return _judge_client(), WRITER_JUDGE_MODEL
+
+
+def _empty_bakeoff_grade():
+    grade = {k: [] for k in _BAKEOFF_MISTAKE_KEYS}
+    grade['unverified'] = []
+    return grade
+
+
+def _finding_quote(item):
+    if isinstance(item, dict):
+        return str(item.get('quote') or '').strip()
+    return ''
+
+
+def _finding_label(item):
+    if isinstance(item, dict):
+        return str(item.get('row') or item.get('item') or '')[:160]
+    return str(item or '')[:160]
+
+
+def _quote_is_in_text(quote, haystack):
+    q = _norm_quote_text(quote)
+    if not q:
+        return False
+    short_ok = len(q) >= 3 and any(ch.isdigit() for ch in q)
+    if len(q) < _QUOTE_MIN and not short_ok:
+        return False
+    return q in _norm_quote_text(haystack)
+
+
+def _split_verified(raw_list, email_text):
+    kept, dropped = [], []
+    for item in raw_list or []:
+        quote = _finding_quote(item)
+        label = _finding_label(item)
+        entry = {'row': label, 'quote': quote[:160]}
+        if quote and _quote_is_in_text(quote, email_text):
+            kept.append(entry)
+        else:
+            dropped.append(entry)
+    return kept[:12], dropped[:12]
+
+
+def _merge_bakeoff_grade(dest, extra):
+    seen = {
+        (k, _norm_quote_text((f or {}).get('quote')))
+        for k in _BAKEOFF_MISTAKE_KEYS for f in (dest.get(k) or [])
+    }
+    for k in _BAKEOFF_MISTAKE_KEYS:
+        for finding in extra.get(k) or []:
+            key = (k, _norm_quote_text(finding.get('quote')))
+            if key in seen:
+                continue
+            seen.add(key)
+            dest.setdefault(k, []).append(finding)
+    seen_u = {
+        (f.get('kind'), _norm_quote_text(f.get('quote')), f.get('row'))
+        for f in dest.get('unverified') or []
+    }
+    for finding in extra.get('unverified') or []:
+        key = (finding.get('kind'), _norm_quote_text(finding.get('quote')),
+               finding.get('row'))
+        if key in seen_u:
+            continue
+        seen_u.add(key)
+        dest.setdefault('unverified', []).append(finding)
+
+
+def _bakeoff_counts(grade):
+    return {k: len((grade or {}).get(k) or []) for k in _BAKEOFF_COUNT_KEYS}
+
+
+def bakeoff_beats_today(candidate, today):
+    """A new writer wins only by fewer wrong dates, then fewer wrong
+    kids, then fewer misses. Worse on an earlier count loses even when
+    a later count is better. A tie is not a win."""
+    for key in _BAKEOFF_COUNT_KEYS:
+        c = int((candidate or {}).get(key) or 0)
+        t = int((today or {}).get(key) or 0)
+        if c > t:
+            return False
+        if c < t:
+            return True
+    return False
+
+
+def bakeoff_campaign(records, today_model=BAKEOFF_TODAY_WRITER,
+                     min_families=3, min_nights=3):
+    """Decide a winner from finished-letter grades. Not ready until the
+    new writer and today's writer were both graded for 3 families on
+    3 nights. The last grade for a family-night wins if a night is rerun."""
+    latest = {}
+    for row in records or []:
+        if not isinstance(row, dict):
+            continue
+        if (row.get('stage') or 'finished') != 'finished':
+            continue
+        latest[(row.get('family'), row.get('night'), row.get('model'))] = row
+    by_model = {}
+    for row in latest.values():
+        by_model.setdefault(row.get('model'), []).append(row)
+    today_pairs = {
+        (r.get('family'), r.get('night')): r
+        for r in (by_model.get(today_model) or [])
+    }
+    result = {
+        'ready': False, 'winner': None, 'today': today_model,
+        'need_families': min_families, 'need_nights': min_nights,
+        'models': {},
+    }
+    if not today_pairs:
+        result['reason'] = "no grades for today's writer"
+        return result
+    candidates = []
+    for model, rows in by_model.items():
+        if model == today_model:
+            continue
+        paired = []
+        for row in rows:
+            base = today_pairs.get((row.get('family'), row.get('night')))
+            if base:
+                paired.append((row, base))
+        families = {p[0].get('family') for p in paired}
+        nights = {p[0].get('night') for p in paired}
+        sums_c = {k: 0 for k in _BAKEOFF_COUNT_KEYS}
+        sums_t = {k: 0 for k in _BAKEOFF_COUNT_KEYS}
+        for cand, base in paired:
+            for k in _BAKEOFF_COUNT_KEYS:
+                sums_c[k] += int(cand.get(k) or 0)
+                sums_t[k] += int(base.get(k) or 0)
+        result['models'][model] = {
+            'families': len(families), 'nights': len(nights),
+            'pairs': len(paired), 'counts': sums_c, 'today_counts': sums_t,
+        }
+        if len(families) >= min_families and len(nights) >= min_nights:
+            candidates.append((model, sums_c))
+    if not candidates:
+        result['reason'] = 'need 3 families on 3 nights'
+        return result
+    result['ready'] = True
+    winners = []
+    for model, counts in candidates:
+        today_counts = result['models'][model]['today_counts']
+        if bakeoff_beats_today(counts, today_counts):
+            winners.append((model, counts))
+    if not winners:
+        result['reason'] = (
+            "no new writer beat today's on dates, then kids, then misses")
+        return result
+    best, best_counts = winners[0]
+    for model, counts in winners[1:]:
+        if bakeoff_beats_today(counts, best_counts):
+            best, best_counts = model, counts
+    result['winner'] = best
+    return result
+
+
+def bakeoff_grade_log_path():
+    return os.path.join(shadow_artifact_dir(), 'bakeoff_grades.jsonl')
+
+
+def append_bakeoff_grades(records, path=None):
+    path = path or bakeoff_grade_log_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'a', encoding='utf-8') as fh:
+            for row in records or []:
+                fh.write(json.dumps(row, separators=(',', ':')) + '\n')
+    except Exception as e:
+        print(f'[writer-bakeoff-judge] grade log skipped: {e}')
+
+
+def load_bakeoff_grades(path=None):
+    path = path or bakeoff_grade_log_path()
+    rows = []
+    try:
+        with open(path, encoding='utf-8') as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except Exception:
+                    continue
+    except FileNotFoundError:
+        return []
+    except Exception as e:
+        print(f'[writer-bakeoff-judge] grade log unreadable: {e}')
+    return rows
+
+
+def _bakeoff_grade_records(family, night, stage, verdict):
+    counts = (verdict or {}).get('counts') or {}
+    if not counts:
+        return []
+    rows = []
+    for model, count in counts.items():
+        rows.append({
+            'family': family,
+            'night': str(night or ''),
+            'model': model,
+            'stage': stage,
+            'wrong_date': int(count.get('wrong_date') or 0),
+            'wrong_kid': int(count.get('wrong_kid') or 0),
+            'missed': int(count.get('missed') or 0),
+        })
+    return rows
+
+
 def bakeoff_judge(user_email, emails, children, letters, client=None,
-                  rng=None):
-    """Blind grade of every letter against the emails. Never raises."""
+                  rng=None, today_iso=None, stage='finished'):
+    """Blind grade of every letter against the emails the writer saw.
+
+    A mistake counts only when its quote is in those emails. Never raises.
+    """
     import random
     local = (user_email or '').split('@')[0]
     names = list(letters)
@@ -15463,32 +15813,52 @@ def bakeoff_judge(user_email, emails, children, letters, client=None,
     labels = 'ABCDEFGH'
     labeled = [(labels[i], letters[n]) for i, n in enumerate(names)]
     key = {labels[i]: n for i, n in enumerate(names)}
-    out = {'user': local, 'judge': WRITER_JUDGE_MODEL, 'key': key}
-    try:
-        prompt = bakeoff_judge_prompt(emails, children, labeled)
-        client = client or _judge_client()
-        resp = client.messages.create(
-            model=WRITER_JUDGE_MODEL, max_tokens=8000,
-            messages=[{'role': 'user', 'content': prompt}])
-        text = ''.join(getattr(b, 'text', '') or ''
-                       for b in (getattr(resp, 'content', None) or []))
-        data = _parse_judge_json(text)
-    except Exception as e:
-        out['error'] = f'{type(e).__name__}: {e}'[:300]
+    out = {'user': local, 'stage': stage, 'today': today_iso, 'key': key}
+    if not names:
+        out['error'] = 'nothing to grade'
         return out
-    graded = {}
-    for label, writer in key.items():
-        g = (data.get('letters') or {}).get(label) or {}
-        graded[writer] = {
-            'score': g.get('score'),
-            'missed': [str(x)[:160] for x in (g.get('missed') or [])][:8],
-            'wrong': [str(x)[:160] for x in (g.get('wrong') or [])][:8],
-            'junk': [str(x)[:160] for x in (g.get('junk') or [])][:8],
-            'repeats': [str(x)[:160] for x in (g.get('repeats') or [])][:6],
-        }
-    out['grades'] = graded
-    out['best'] = key.get(str(data.get('best') or '').strip().upper()[:1])
-    out['why'] = str(data.get('why') or '')[:300]
+    judge_model = WRITER_JUDGE_MODEL
+    if client is None:
+        try:
+            client, judge_model = _bakeoff_judge_client()
+        except Exception as e:
+            out['judge'] = None
+            out['error'] = f'{type(e).__name__}: {e}'[:300]
+            return out
+    out['judge'] = judge_model
+    grades = {n: _empty_bakeoff_grade() for n in names}
+    errors = []
+    any_ok = False
+    for _slice, block in _judge_email_chunks(emails, children):
+        try:
+            prompt = bakeoff_judge_prompt(
+                block, children, labeled, today_iso, stage)
+            resp = client.messages.create(
+                model=judge_model, max_tokens=8000,
+                messages=[{'role': 'user', 'content': prompt}])
+            text = ''.join(getattr(b, 'text', '') or ''
+                           for b in (getattr(resp, 'content', None) or []))
+            data = _parse_judge_json(text)
+        except Exception as e:
+            errors.append(f'{type(e).__name__}: {e}'[:200])
+            continue
+        any_ok = True
+        for label, writer in key.items():
+            raw = (data.get('letters') or {}).get(label) or {}
+            extra = _empty_bakeoff_grade()
+            for cat in _BAKEOFF_MISTAKE_KEYS:
+                kept, dropped = _split_verified(raw.get(cat), block)
+                extra[cat] = kept
+                extra['unverified'].extend(
+                    [dict(item, kind=cat) for item in dropped])
+            _merge_bakeoff_grade(grades[writer], extra)
+    if not any_ok:
+        out['error'] = ('; '.join(errors)[:300] or 'judge returned nothing')
+        return out
+    if errors:
+        out['chunk_errors'] = errors[:4]
+    out['grades'] = grades
+    out['counts'] = {n: _bakeoff_counts(grades[n]) for n in names}
     return out
 
 
