@@ -895,3 +895,153 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
     except Exception as exc:
         print(f'[date-proof] store repair skipped: {exc}')
     return changed
+
+
+# ------------------------------------- 2026-10-05 restore of erased dates
+
+# From 2026-09-30 to 2026-10-05 03:23 UTC the acting check erased dates
+# ("date to confirm"). A row the writer minted fresh that morning was then
+# stored UNDATED (start_time / deadline ''), and an undated stored row never
+# comes back: Coming Up and carry-forward read dated rows only. A store-
+# carried row was never touched (the store keeps its own date), so only the
+# fresh undated copies need their date back.
+#
+# Every entry below is one `[date-proof] act <kind> '<title>' <date> -> date
+# to confirm` line from the Render logs of a LIVE build (fetched originals,
+# a surface-parity line naming the family), for a date on or after
+# 2026-10-05. Writer bake-off runs (persist=False, nothing stored) are left
+# out, as are known-wrong dates, Jen Himmel's ski lessons, Nora Murphy's
+# South High meeting, and rows whose one undated store row stood for
+# several dates (nurse shifts, a week of closures). Titles are the stored
+# words exactly; more than one title means the writer re-worded the same
+# fact on another morning, and at most ONE row per entry gets the date.
+#
+# A row changes only if it is that family's, has exactly one of those
+# titles, has no date at all, and is not dismissed, done or hidden; and
+# only if no open row with those words already sits on the right day.
+# Only the date is written. Safe on every boot, a no-op once done.
+# SUNSET: delete after 2026-11-30, when every date here has passed.
+
+# Evidence: "date not in the email" (the writer read a weekday or a
+# schedule; the check could not find the literal date).
+RESTORES_2026_10_05_NOT_IN_EMAIL = (
+    # (user_id, kind, (stored title, ...), right date)
+    ('3d473776-4d3f-486e-9aa1-0ab693125bd8', 'event',      # emily.silnicki
+     ('PS 9: Picture Day volunteer (first shift)',), '2026-10-07'),
+    ('41c6f0d2-5e08-4330-a352-1ea2f92043a9', 'event',      # zrousou
+     ('OLPH Soccer: 9am Session',), '2026-10-10'),
+    ('41c6f0d2-5e08-4330-a352-1ea2f92043a9', 'event',      # zrousou
+     ('BT Celtics vs. BT Diplomats',
+      'OLPH Soccer: BT Celtics vs. BT Diplomats'), '2026-10-10'),
+    ('f6501c4c-655b-44a8-8910-98cede9c3a9c', 'event',      # karina.rousou
+     ('OLPH Soccer: 9am Session',), '2026-10-10'),
+    ('f6501c4c-655b-44a8-8910-98cede9c3a9c', 'event',      # karina.rousou
+     ('OLPH Soccer: BT Celtics vs. Diplomats',), '2026-10-10'),
+    ('b00bb9b6-a9d9-4a66-8dec-2a348d3da0fc', 'event',      # mark.anfang
+     ('Scarsdale High School: Parent-Teacher Conferences',), '2026-10-14'),
+    ('a348a8ac-d129-4e20-9757-f025172f9f94', 'event',      # blairfrosenberg
+     ('Central Park Tennis Center: 4:45 class',), '2026-10-07'),
+    ('2cd756ee-5f65-44d6-9843-b2e0a01802cc', 'event',      # karyn.marciniak
+     ('7th birthday party',), '2026-10-17'),
+    ('d9e9ca5b-8b6e-4c20-b3bc-8cf192fc47d3', 'event',      # marisasrose
+     ('Riverside Elementary: Riverside Rhythms',), '2026-10-06'),
+    ('7c84775c-8d37-4227-a70d-bd2dd3be14dc', 'event',      # meg.r.roth
+     ('WGES: 2nd Grade Field Trip',), '2026-10-29'),
+)
+
+# Evidence: "email gives its words a different date" / "its words carry
+# other dates". The check's own false-move rate on this class was high
+# (Jen Himmel's ski lessons), but the email did name another date, so these
+# are less certain than the list above.
+RESTORES_2026_10_05_OTHER_DATE = (
+    ('c3654bef-7f40-41f7-a8ea-eddb9f5090b6', 'event',      # francesmfontaine
+     ('6th Metro Latrell: 55 Swish Fall Festival',), '2026-10-17'),
+    ('c3654bef-7f40-41f7-a8ea-eddb9f5090b6', 'event',      # francesmfontaine
+     ('6th Metro Latrell: Zero Gravity Clash of the Champions',), '2026-10-24'),
+    ('3d473776-4d3f-486e-9aa1-0ab693125bd8', 'event',      # emily.silnicki
+     ('Carlotta: Wednesday lesson',), '2026-10-07'),
+    ('61e15560-8a18-46a0-9ce0-d609f0ddf1ea', 'action',     # allison.hamilton33
+     ("Pay Carter's November FBC Weekday Preschool tuition",
+      "Pay Carter's November FBCWP tuition"), '2026-10-12'),
+    ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'event',      # jen.k.himmel
+     ('Private soccer: start at The Jewish Center',), '2026-10-11'),
+    ('7c84775c-8d37-4227-a70d-bd2dd3be14dc', 'event',      # meg.r.roth
+     ('GMSCheer: no Sunday classes',), '2026-10-11'),
+    ('1ce2798e-6493-42ea-a214-0f08d95b3e27', 'event',      # jkorver79
+     ('Pace Academy: Fall Fair',), '2026-10-17'),
+    ('b00bb9b6-a9d9-4a66-8dec-2a348d3da0fc', 'action',     # mark.anfang
+     ('Get Taylor to her PSAT testing location by 8:15 AM',), '2026-10-07'),
+    ('3e1f594c-1b02-406b-80d0-fe7bec011e8d', 'event',      # krissi85de
+     ('Harrison Bands: Friday Night Practice',), '2026-11-06'),
+    ('7c84775c-8d37-4227-a70d-bd2dd3be14dc', 'event',      # meg.r.roth
+     ('Phone call with Dr. Brady',), '2026-10-05'),
+)
+
+# Only the first list ships (PM review 2026-10-05): the second list's dates
+# came from the same rule that moved Jen Himmel's lessons, so each needs its
+# email read first (/admin/date-check/why) before it is restored.
+RESTORES_2026_10_05 = RESTORES_2026_10_05_NOT_IN_EMAIL
+
+
+def run_erased_date_restores(db, restores=RESTORES_2026_10_05):
+    """Give RESTORES their date back. Returns the number of rows changed.
+    Fail-open: any error is logged and the boot carries on."""
+    changed = 0
+    try:
+        plan = []
+        with db._connection() as conn:
+            cur = conn.cursor()
+            for uid, kind, titles, right in restores:
+                titles = tuple(titles)
+                if kind == 'event':
+                    table, id_col, title_col, date_col, extra = (
+                        'pending_events', 'event_id', 'title', 'start_time', '')
+                else:
+                    table, id_col, title_col, date_col, extra = (
+                        'action_items', 'item_id', 'task', 'deadline',
+                        'AND COALESCE(done, 0) = 0 ')
+                marks = ', '.join('?' for _ in titles)
+                # Any row with these words already on that day, open or
+                # not, means skip: a parent's Dismiss (of the dated twin or
+                # of a row this restore dated on an earlier boot) must never
+                # be undone by dating another copy.
+                lmarks = ', '.join('lower(?)' for _ in titles)
+                cur.execute(
+                    f"SELECT {id_col} FROM {table} WHERE user_id = ? "
+                    f"AND lower({title_col}) IN ({lmarks}) "
+                    f"AND substr(COALESCE({date_col}, ''), 1, 10) = ?",
+                    (uid, *titles, right))
+                if cur.fetchone():
+                    print(f'[date-proof] restore not needed uid={uid} {kind} '
+                          f'{titles[0]!r}: already on {right}')
+                    continue
+                cur.execute(
+                    f"SELECT {id_col}, {title_col} FROM {table} "
+                    f"WHERE user_id = ? AND {title_col} IN ({marks}) "
+                    f"AND TRIM(COALESCE({date_col}, '')) = '' "
+                    "AND dismissed_at IS NULL AND hidden_at IS NULL "
+                    + extra +
+                    "ORDER BY created_at DESC",
+                    (uid, *titles))
+                rows = cur.fetchall()
+                if not rows:
+                    print(f'[date-proof] restore no match uid={uid} {kind} '
+                          f'{titles[0]!r} -> {right}')
+                    continue
+                plan.append((uid, kind, rows[0][0], rows[0][1], right,
+                             len(rows)))
+        for uid, kind, item_id, title, right, n in plan:
+            try:
+                ok = db.update_item_attribution_and_date(
+                    uid, kind, item_id, new_date=right)
+            except Exception as exc:
+                print(f'[date-proof] restore failed {kind} {item_id}: {exc}')
+                continue
+            if ok:
+                changed += 1
+                print(f'[date-proof] restore uid={uid} {kind} {title!r} '
+                      f'date to confirm -> {right}'
+                      + (f' (1 of {n} undated copies)' if n > 1 else ''))
+    except Exception as exc:
+        print(f'[date-proof] erased-date restore skipped: {exc}')
+    return changed
