@@ -1122,6 +1122,10 @@ def _start_scheduler():
             import maintenance_mode as _mm
             if not _mm.skip('boot:date_proof_store_repairs'):
                 _date_proof.run_store_repairs(Database())
+            # And give back the dates it erased Sept 30 - Oct 5 (stored
+            # undated, so they could never come back on their own).
+            if not _mm.skip('boot:date_proof_erased_restores'):
+                _date_proof.run_erased_date_restores(Database())
         except Exception as _dp_e:
             print(f"[date-proof] store repair skipped: {_dp_e}")
 
