@@ -78,6 +78,12 @@ FETCH_BUDGET_SECONDS = 45.0
 # refreshes racing on one account is how a token write gets lost.
 FETCH_WORKERS = 1
 WEEKDAY_PROXIMITY_DAYS = 14
+# The most a date may ever be moved, either way. A real correction is a week
+# or a month off; a move of months is a transaction date or a wrong thread.
+MAX_MOVE_DAYS = 60
+# Beyond this many days out, a date written nowhere in a booking-style email
+# is a thing booked ahead (January ski lessons), not an invented date.
+FAR_AHEAD_DAYS = 60
 _CACHE_MAX = 500
 
 _WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
@@ -110,6 +116,11 @@ _RELATIVE_RE = re.compile(
     r'(?i)\b(?:today|tonight|tomorrow|this\s+weekend|'
     r'(?:this|next|coming)\s+(?:monday|tuesday|wednesday|thursday|friday|'
     r'saturday|sunday))\b')
+
+
+def _today():
+    """The build day. One place, so a test can pin it."""
+    return date.today()
 
 
 def enabled():
@@ -146,6 +157,15 @@ _SOFT_RE = re.compile(
     r'mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays|'
     r'tues|thurs|every|each|weekly|\d{1,2}(?:st|nd|rd|th)|'
     r'today|tonight|tomorrow|weekend|next\s+week|this\s+week)\b')
+# A sentence about a booking, order, payment or confirmation carries the day
+# the TRANSACTION happened ("your ski lesson booking was confirmed on October
+# 2"), which is never the day of the thing booked. Jen Himmel's January ski
+# lessons were moved onto Oct 2 that way (2026-10-02). Such a sentence can
+# still PROVE a date it states; it can never justify moving or erasing one.
+_BOOKING_RE = re.compile(
+    r'(?i)\b(?:booking|bookings|booked|order|orders|ordered|confirmation|'
+    r'confirmed|receipt|paid|payment|payments|purchase|purchased|'
+    r'reservation|reserved|invoice|transaction)\b')
 _HOLIDAY_RE = re.compile(r'\b(?:[Aa]fter|[Bb]efore|[Ff]ollowing)\s+(?:the\s+)?[A-Z][a-z]+')
 _WEEKDAY_BEFORE_DATE_RE = re.compile(
     r'(?i)\b(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\.?,?\s*$')
@@ -160,7 +180,8 @@ def _is_soft(sentence, hits):
         pos = end
     keep.append(sentence[pos:])
     rest = ' '.join(keep)
-    return bool(_SOFT_RE.search(rest) or _HOLIDAY_RE.search(rest))
+    return bool(_SOFT_RE.search(rest) or _HOLIDAY_RE.search(rest)
+                or _BOOKING_RE.search(rest))
 
 
 def _clean(text):
@@ -254,11 +275,15 @@ class _Reading:
             extra = _range_days(s, hits, anchor) | _list_days(s, anchor)
             rel = _relative_days(s, anchor) if self.anchor else set()
             soft = _is_soft(s, hits) or bool(_list_days(s, anchor))
-            self.per_sentence.append((s, hits, extra | rel, soft))
+            self.per_sentence.append((s, hits, extra | rel, soft,
+                                      bool(_BOOKING_RE.search(s))))
             self.all_days.update(h[0] for h in hits)
             self.all_days.update(extra)
             self.all_days.update(rel)
         low = self.text.lower()
+        # Anywhere in the email: it is a booking / order / receipt style mail,
+        # so its own dates are mostly transaction days.
+        self.booking_words = bool(_BOOKING_RE.search(self.text))
         self.ordinals = {int(m.group(1)) for m in _ORDINAL_RE.finditer(self.text)}
         self.loose_md = {(int(a), int(b)) for a, b in _LOOSE_MD_RE.findall(self.text)}
         self.weekdays = {w for w in _WEEKDAYS if re.search(r'\b%ss?\b' % w, low)}
@@ -288,13 +313,20 @@ class _Reading:
         admin verb/noun AND one of its own distinctive words (so "order
         your T-shirt by Oct 5" is not the deadline of "Wear your T-shirt").
         single: plain written dates. proof: every day those sentences
-        support. soft: a weekday, holiday, series or list sits there."""
+        support. soft: a weekday, holiday, series, list or a booking / payment
+        word sits there."""
         own_cued, single, proof = set(), set(), set()
         soft = False
-        for s, hits, extra, is_soft in self.per_sentence:
+        for s, hits, extra, is_soft, booking in self.per_sentence:
             if not _line_matches(s, title):
                 continue
             soft = soft or is_soft
+            if booking:
+                # Proves the days it writes, never a deadline or a plain
+                # date to move to (see _BOOKING_RE).
+                proof.update(h[0] for h in hits)
+                proof.update(extra)
+                continue
             for day, _, _, clause in hits:
                 proof.add(day)
                 if clause:
@@ -360,8 +392,14 @@ def _sibling_on(parsed, row, kind, day):
     return False
 
 
-def judge(row, kind, reading, parsed=None, fetched=False):
+def judge(row, kind, reading, parsed=None, fetched=False, today=None):
     """('proven'|'correct'|'undate'|'unknown', day_or_None, reason).
+
+    `today` is the day the letter is built. The safety rails below run over
+    whatever the rules say (2026-10-05, after acting mode moved January ski
+    lessons onto the booking email's own date): a date is never moved onto a
+    day already past, never moved more than MAX_MOVE_DAYS, and a far-off or
+    send-day-only date in a booking-style email is never erased.
 
     Moving a date is the one thing here that could itself put a wrong date
     in a letter, so it needs the strongest proof: the date is written on
@@ -369,6 +407,29 @@ def judge(row, kind, reading, parsed=None, fetched=False):
     or series in that sentence), on or after the email was sent. Anything
     weaker leaves the row as written or drops the date. A fetched original
     (no attachment text) never moves a date on its own evidence."""
+    verdict, target, reason = _judge_rules(row, kind, reading, parsed, fetched)
+    day = _day_of(row.get(_date_key(kind)))
+    if day is None or verdict not in ('correct', 'undate'):
+        return verdict, target, reason
+    today = today or _today()
+    if verdict == 'correct':
+        if target < today:
+            return 'unknown', None, 'target day already past'
+        if abs((target - day).days) > MAX_MOVE_DAYS:
+            return 'unknown', None, 'move of more than 60 days'
+        return verdict, target, reason
+    # An erase. The date the writer gave is in the future; the email gives
+    # no reason to doubt it if it is only a booking-style mail far ahead of
+    # the thing, or if the only day it writes is the day it was sent.
+    if day > today:
+        if reading.booking_words and (day - today).days > FAR_AHEAD_DAYS:
+            return 'unknown', None, 'far-off date in a booking-style email'
+        if reading.all_days and reading.all_days <= {reading.anchor}:
+            return 'unknown', None, 'the only day it writes is the day it was sent'
+    return verdict, target, reason
+
+
+def _judge_rules(row, kind, reading, parsed=None, fetched=False):
     day = _day_of(row.get(_date_key(kind)))
     if day is None:
         return 'unknown', None, 'no date'
@@ -512,6 +573,11 @@ def _apply(row, kind, verdict, target, reason, act):
             if row.get(end_key):
                 row[end_key] = None
         row['_check_undated'] = 'date not in its email: ' + reason
+        # The same breadcrumb date_provenance leaves: persist stores the row
+        # as "date erased" (not "never had one") so it comes back tomorrow
+        # under "Date to confirm" instead of vanishing from letters.
+        row['_date_stripped'] = True
+        row['_date_stripped_by'] = 'date_check'
         return
     iso = target.isoformat()
     if kind == 'event':
@@ -577,12 +643,14 @@ def _fetch_originals(pointers, fetch_source, budget=FETCH_BUDGET_SECONDS):
 
 def prove_letter_dates(parsed, emails, *, mailbox_user_id=None,
                        fetch_source=None, parent_fixed_ids=None, act=None,
-                       local_source=None):
+                       local_source=None, today=None):
     """Check every dated row against its own email. Mutates `parsed`.
+    `today` is the letter's build day (default: the real today).
 
     Returns a summary dict (also logged as one `[date-proof]` line)."""
     parsed = parsed if isinstance(parsed, dict) else {}
     act = enabled() if act is None else act
+    today = _day_of(today) or _today()
     parent_fixed_ids = parent_fixed_ids or set()
     by_id = {}
     for em in emails or []:
@@ -646,7 +714,7 @@ def prove_letter_dates(parsed, emails, *, mailbox_user_id=None,
             reading = readings[key] = _Reading(email)
         try:
             verdict, target, reason = judge(row, kind, reading, parsed,
-                                            fetched=is_fetched)
+                                            fetched=is_fetched, today=today)
         except Exception as exc:  # fail-open: the row stays as written
             print(f'[date-proof] judge failed (row kept): {exc}')
             continue

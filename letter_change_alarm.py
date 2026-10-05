@@ -37,7 +37,13 @@ PER_LETTER_ALARM = 5
 BASELINE_DAYS = 7
 EXAMPLES_PER_LETTER = 5
 
-_NAMES = {'date_check': 'the date check'}
+_NAMES = {
+    'date_check': 'the date check',
+    'checker_undate': 'the pre-send checker',
+    'weekday_mismatch': 'the weekday check',
+    'roundup_undate': 'the round-up check',
+    'near_term_fill': 'the near-term date fill',
+}
 
 
 def alarm_enabled():
@@ -70,6 +76,50 @@ def record(db, user_id, user_email, changer, mode, changes, live=True):
     except Exception as exc:  # noqa: BLE001
         print(f'[letter-changes] record skipped (non-fatal): {exc}')
         return False
+
+
+def note(parsed, changer, mode, kind, title, was, now, reason, where='letter'):
+    """Remember, on the letter being built, that a step just changed a date.
+
+    The steps that edit a letter (the checker's undate, the weekday check,
+    the round-up check, the near-term fill) have no database in hand, so
+    they leave a note on the letter and ``flush`` records them where the
+    letter is saved. Fail-open: a note that cannot be written is lost, the
+    letter is not touched."""
+    try:
+        if isinstance(parsed, dict):
+            parsed.setdefault('_letter_changes', []).append(
+                [changer, 'act' if mode == 'act' else 'shadow', kind,
+                 str(title or '')[:60], str(was or '')[:10],
+                 str(now)[:10] if now else None, str(reason or ''), where])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def flush(db, user_id, parsed, live=True):
+    """Record the notes ``note`` left on this letter, one row per step.
+    Called where a live build is saved. Drains the list, so calling it
+    twice never counts a change twice. Fail-open."""
+    try:
+        notes = (parsed or {}).pop('_letter_changes', None) if isinstance(
+            parsed, dict) else None
+        if not notes or db is None:
+            return 0
+        email = ''
+        try:
+            email = (db.get_user(user_id) or {}).get('email') or ''
+        except Exception:  # noqa: BLE001
+            pass
+        groups = {}
+        for changer, mode, kind, title, was, now, reason, where in notes:
+            groups.setdefault((changer, mode), []).append(
+                (kind, title, was, now, reason, where))
+        for (changer, mode), changes in groups.items():
+            record(db, user_id, email, changer, mode, changes, live=live)
+        return len(notes)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[letter-changes] flush skipped (non-fatal): {exc}')
+        return 0
 
 
 def _parse_ts(raw):

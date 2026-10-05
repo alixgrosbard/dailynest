@@ -1,0 +1,65 @@
+[
+ {
+  "user": "family-01",
+  "today": "2026-10-02",
+  "rows": [
+   {
+    "title": "Windham Mountain Kids: 3yr full-day ski lesson",
+    "date": "2027-01-17",
+    "gmail_id": "g-ski"
+   },
+   {
+    "title": "Windham Mountain Kids: 3yr half-day ski lesson",
+    "date": "2027-01-18",
+    "gmail_id": "g-ski2"
+   },
+   {
+    "title": "Picture Day",
+    "date": "2026-10-09",
+    "gmail_id": "g-pic"
+   },
+   {
+    "title": "Spring concert",
+    "date": "2026-10-16",
+    "gmail_id": "g-con"
+   },
+   {
+    "title": "Book fair",
+    "date": "2026-10-09",
+    "gmail_id": "g-fair"
+   }
+  ],
+  "emails": [
+   {
+    "gmail_id": "g-ski",
+    "date": "Fri, 02 Oct 2026 10:00:00 -0400",
+    "subject": "Your booking",
+    "body": "Your 3yr full-day ski lesson booking was confirmed on October 2, 2026."
+   },
+   {
+    "gmail_id": "g-pic",
+    "date": "Fri, 25 Sep 2026 15:00:00 -0400",
+    "subject": "Update",
+    "body": "Picture day is coming. Order forms went home in backpacks."
+   },
+   {
+    "gmail_id": "g-con",
+    "date": "Mon, 14 Sep 2026 09:00:00 -0400",
+    "subject": "Concert",
+    "body": "The spring concert is on September 25 at 6pm."
+   },
+   {
+    "gmail_id": "g-fair",
+    "date": "Mon, 28 Sep 2026 08:00:00 -0400",
+    "subject": "Fair",
+    "body": "The book fair is on October 9 in the library."
+   },
+   {
+    "gmail_id": "g-ski2",
+    "date": "Fri, 02 Oct 2026 10:00:00 -0400",
+    "subject": "Your booking",
+    "body": "Your 3yr half-day ski lesson with Windham Mountain Kids is booked for October 2, 2026."
+   }
+  ]
+ }
+]

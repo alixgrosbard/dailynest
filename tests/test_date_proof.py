@@ -8,6 +8,8 @@ bodies below are reconstructions in the school's own shape: the facts
 Sep 30, the day itself Oct 7) are the reviewer's, the sentences are ours.
 Every negative case is a real date the check must never touch.
 """
+from datetime import date
+
 import date_proof
 from date_proof import prove_letter_dates, store_corrections
 import pytest
@@ -17,6 +19,14 @@ import pytest
 def _acting(monkeypatch):
     # These tests pin what the check does when it acts; unset is shadow.
     monkeypatch.setenv('LETTER_DATE_PROOF', '1')
+
+
+@pytest.fixture(autouse=True)
+def _build_day(monkeypatch):
+    # The check refuses to move a date onto a day already past, so the
+    # fixtures (emails of late September) need a build day to match: the
+    # morning of the Business Report letters. Tests that care pass `today=`.
+    monkeypatch.setattr(date_proof, '_today', lambda: date(2026, 9, 28))
 
 
 def _em(gid, body, date='Fri, 25 Sep 2026 15:00:00 -0400', subject='Weekly Update'):
@@ -474,3 +484,147 @@ def test_a_follow_up_is_never_moved_onto_the_event_it_is_about():
          'deadline': '2026-09-30', 'gmail_id': 'gw'}]}
     prove_letter_dates(parsed, [em], act=True)
     assert parsed['action_items'][0]['deadline'] != '2026-11-21'
+
+
+# ------------------------------------- 2026-10-05: booking dates, past, far
+
+SKI = 'Windham Mountain Kids: 3yr full-day ski lesson'
+SKI_DAY = date(2026, 10, 2)
+
+
+def _ski_email(body):
+    return _em('gski', body, date='Fri, 02 Oct 2026 10:00:00 -0400',
+               subject='Your booking')
+
+
+def test_ski_lesson_booking_date_never_pulls_a_january_lesson_to_october():
+    # Move shape: the only plain date on the row's own words is the day the
+    # booking was confirmed. It must not become the lesson's day.
+    em = _ski_email('Your 3yr full-day ski lesson booking was confirmed on October 2, 2026.')
+    parsed, row = _one('event', SKI, '2027-01-17', 'gski')
+    prove_letter_dates(parsed, [em], act=True, today=SKI_DAY)
+    assert row['date'] == '2027-01-17'
+    assert row['_date_proof'] == 'unknown'
+    assert not row.get('_check_undated')
+
+
+def test_ski_lesson_is_not_erased_when_the_booking_mail_never_names_it():
+    # Erase shape: Jan 17 is written nowhere and the mail's only date is its
+    # own send day. Booked months ahead, so the date stays.
+    em = _ski_email('Thanks for your booking! Confirmation sent October 2, 2026. '
+                    'See you on the mountain.')
+    parsed, row = _one('event', SKI, '2027-01-17', 'gski')
+    prove_letter_dates(parsed, [em], act=True, today=SKI_DAY)
+    assert row['date'] == '2027-01-17'
+    assert row['_date_proof'] == 'unknown'
+
+
+def test_booking_sentence_with_another_date_still_never_erases():
+    # Sister erase shape: the row's own words sit in a booking sentence that
+    # states a different date.
+    em = _ski_email('Receipt: your 3yr full-day ski lesson was paid on October 2, 2026.')
+    parsed, row = _one('event', SKI, '2027-01-17', 'gski')
+    prove_letter_dates(parsed, [em], act=True, today=SKI_DAY)
+    assert row['date'] == '2027-01-17'
+
+
+def test_a_booking_sentence_can_still_prove_the_date_it_states():
+    em = _ski_email('Your 3yr full-day ski lesson booking is confirmed for January 17, 2027.')
+    parsed, row = _one('event', SKI, '2027-01-17', 'gski')
+    prove_letter_dates(parsed, [em], act=True, today=SKI_DAY)
+    assert row['_date_proof'] == 'proven'
+    assert row['date'] == '2027-01-17'
+
+
+def test_a_booking_sentence_never_gives_a_todo_its_deadline():
+    em = _em('gb', 'Your ski lesson order is confirmed. Please complete the ski lesson '
+                   'waiver form by October 2, 2026 to keep your booking.',
+             date='Fri, 25 Sep 2026 10:00:00 -0400')
+    parsed, row = _one('action', 'Complete the ski lesson waiver form', '2026-10-20', 'gb')
+    prove_letter_dates(parsed, [em], act=True, today=date(2026, 9, 28))
+    assert row['deadline'] == '2026-10-20'
+
+
+def test_a_move_onto_a_day_already_past_stays_put():
+    em = _em('gp', 'The spring concert is on September 25 at 6pm.',
+             date='Mon, 14 Sep 2026 09:00:00 -0400')
+    parsed, row = _one('event', 'Spring concert', '2026-10-16', 'gp')
+    # On the build day before the email's date it is a plain move...
+    prove_letter_dates(parsed, [em], act=True, today=date(2026, 9, 20))
+    assert row['date'] == '2026-09-25'
+    # ...but once Sep 25 is behind us the row is left exactly as written.
+    parsed, row = _one('event', 'Spring concert', '2026-10-16', 'gp')
+    out = prove_letter_dates(parsed, [em], act=True, today=date(2026, 9, 28))
+    assert row['date'] == '2026-10-16'
+    assert out['correct'] == 0 and out['unknown'] == 1
+
+
+def test_a_move_of_more_than_sixty_days_stays_put():
+    em = _em('gl', 'The robotics showcase is on November 28.',
+             date='Mon, 14 Sep 2026 09:00:00 -0400')
+    parsed, row = _one('event', 'Robotics showcase', '2026-09-26', 'gl')
+    prove_letter_dates(parsed, [em], act=True, today=date(2026, 9, 20))
+    assert row['date'] == '2026-09-26'
+    # The same move, 59 days instead of 63, is allowed.
+    em2 = _em('gl2', 'The robotics showcase is on November 24.',
+              date='Mon, 14 Sep 2026 09:00:00 -0400')
+    parsed, row = _one('event', 'Robotics showcase', '2026-09-26', 'gl2')
+    prove_letter_dates(parsed, [em2], act=True, today=date(2026, 9, 20))
+    assert row['date'] == '2026-11-24'
+
+
+def test_judge_takes_today_and_defaults_to_the_real_clock(monkeypatch):
+    em = _em('gj', 'The robotics showcase is on November 28.',
+             date='Mon, 14 Sep 2026 09:00:00 -0400')
+    reading = date_proof._Reading(em)
+    row = {'title': 'Robotics showcase', 'date': '2026-11-20', 'gmail_id': 'gj'}
+    assert date_proof.judge(row, 'event', reading, today=date(2026, 9, 20))[0] == 'correct'
+    assert date_proof.judge(row, 'event', reading, today=date(2026, 12, 1)) == \
+        ('unknown', None, 'target day already past')
+    monkeypatch.setattr(date_proof, '_today', lambda: date(2026, 12, 1))
+    assert date_proof.judge(row, 'event', reading)[0] == 'unknown'
+
+
+def test_ski_booking_sentence_that_names_the_row_never_moves_it():
+    # The wording that really does match the row's own words: the only plain
+    # date there is the day it was booked.
+    em = _ski_email('Your 3yr full-day ski lesson with Windham Mountain Kids '
+                    'is booked for October 2, 2026.')
+    parsed, row = _one('event', SKI, '2027-01-17', 'gski')
+    out = prove_letter_dates(parsed, [em], act=True, today=SKI_DAY)
+    assert row['date'] == '2027-01-17'
+    assert out['correct'] == 0 and out['undate'] == 0
+
+
+def test_booking_words_alone_block_a_near_move_the_other_rails_would_allow():
+    # 18 days, not past, not far: only "a booking sentence never moves a
+    # date" stands between this row and the booking day.
+    em = _em('gpot', 'Your pottery class with Maple Studio is booked for October 2, 2026.',
+             date='Fri, 02 Oct 2026 10:00:00 -0400')
+    parsed, row = _one('event', 'Maple Studio: pottery class', '2026-10-20', 'gpot')
+    out = prove_letter_dates(parsed, [em], act=True, today=SKI_DAY)
+    assert row['date'] == '2026-10-20'
+    assert out['correct'] == 0
+    # The same sentence without a booking word is a plain move.
+    em2 = _em('gpot2', 'Your pottery class with Maple Studio is on October 2, 2026.',
+              date='Fri, 25 Sep 2026 10:00:00 -0400')
+    parsed, row = _one('event', 'Maple Studio: pottery class', '2026-10-20', 'gpot2')
+    prove_letter_dates(parsed, [em2], act=True, today=date(2026, 9, 28))
+    assert row['date'] == '2026-10-02'
+
+
+def test_a_future_date_is_not_erased_when_the_email_only_names_its_send_day():
+    # No booking word at all: the only date the mail writes is the day it
+    # was sent, so it says nothing about a date weeks later.
+    em = _em('gsend', 'Reminder sent October 2, 2026: see the attached flyer.',
+             date='Fri, 02 Oct 2026 10:00:00 -0400')
+    parsed, row = _one('event', 'Fall Festival', '2026-10-24', 'gsend')
+    out = prove_letter_dates(parsed, [em], act=True, today=SKI_DAY)
+    assert row['date'] == '2026-10-24'
+    assert out['undate'] == 0
+    # A different date in the mail is still evidence against it.
+    em2 = _em('gsend2', 'Reminder: the Fall Festival is November 7, 2026.',
+              date='Fri, 02 Oct 2026 10:00:00 -0400')
+    parsed, row = _one('event', 'Fall Festival', '2026-10-24', 'gsend2')
+    prove_letter_dates(parsed, [em2], act=True, today=SKI_DAY)
+    assert row['date'] == '2026-11-07'

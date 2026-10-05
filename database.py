@@ -886,6 +886,24 @@ def undated_event_persist_enabled() -> bool:
         .strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def undated_arm_enabled() -> bool:
+    """Should a stored "Date to confirm" row come back into the week-ahead
+    read? UNDATED_EVENT_PERSIST says yes. So does an ACTING date check
+    (date_proof.enabled()): that check erases dates it cannot prove, and an
+    erased row that the next morning's read cannot see simply vanishes from
+    letters (about 70 real dates, 2026-09-30 to 10-04). The two share one
+    arm and one 30-day carry; this only decides when the arm is on, so the
+    check is never allowed to erase into a store that cannot give it back.
+    Fail-open to the old flag alone."""
+    if undated_event_persist_enabled():
+        return True
+    try:
+        import date_proof
+        return bool(date_proof.enabled())
+    except Exception:
+        return False
+
+
 # Which hidden_reason values a fresh dedup hit may resurrect. EXPLICIT
 # ALLOWLIST on purpose: an unknown/future reason defaults to today's behavior
 # (keep suppressing) — the conservative direction. Full live vocabulary as of
@@ -9964,7 +9982,7 @@ class Database:
         from time_utils import normalize_as_of as _norm_as_of
         _as_of = _norm_as_of(as_of)
         _undated_arm = ''
-        if undated_event_persist_enabled():
+        if undated_arm_enabled():
             _undated_arm = (
                 " OR (COALESCE(start_time, '') = ''"
                 "     AND COALESCE(date_stripped, 0) = 1"

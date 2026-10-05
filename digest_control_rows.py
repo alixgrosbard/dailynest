@@ -302,6 +302,10 @@ def persist_control_row(db, user_id, kind, row, proposed_id, postgres=False):
                           end_time=row.get('end_time') or row.get('end_date'),
                           source_sender=row.get('source_sender') or '',
                           all_day=int(not bool(row.get('time')) and len(str(occurrence)) <= 10))
+            # An erased date ("date to confirm") is stored as erased, so the
+            # next read can bring the row back (database.undated_arm_enabled).
+            if row.get('_date_stripped') and not occurrence:
+                values['date_stripped'] = 1
         else:
             values.update(urgency=row.get('urgency') or 'medium', item_type='action',
                           parent_actionable=row.get('parent_actionable', 1))

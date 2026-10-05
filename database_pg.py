@@ -93,6 +93,7 @@ from database import (
     _row_signals,
     _camp_row_protected,
     undated_event_persist_enabled,
+    undated_arm_enabled,
     _hidden_footer_marketing_sql,
     # Keep-stamp provenance (2026-08-07): one definition of the two values,
     # the normaliser and the veto flag, shared with the SQLite side so the
@@ -2572,7 +2573,7 @@ class PostgresDatabase:
         from time_utils import normalize_as_of as _norm_as_of
         _as_of = _norm_as_of(as_of)
         _undated_arm = ''
-        if undated_event_persist_enabled():
+        if undated_arm_enabled():
             _undated_arm = (
                 " OR (COALESCE(start_time, '') = ''"
                 "     AND COALESCE(date_stripped, 0) = 1"

@@ -9522,9 +9522,28 @@ def apply_check_actions(parsed, flags):
             if _is_store_floor(row):
                 print('[check-rubric] undate skipped — store floor')
                 continue
+            # Counted so a sudden pile of erased dates sounds an alarm
+            # (letter_change_alarm.py): the checker's own undates and the
+            # weekday and round-up checks all arrive here.
+            _was_day = row.get('date') or row.get('deadline')
             for key in ('date', 'deadline'):
                 if row.get(key):
                     row[key] = None
+            if _was_day:
+                _cls = str(flag.get('cls') or '')
+                try:
+                    import letter_change_alarm as _lca
+                    _lca.note(
+                        parsed,
+                        'roundup_undate' if _cls.startswith('roundup')
+                        else 'weekday_mismatch' if _cls == 'weekday_mismatch'
+                        else 'checker_undate', 'act',
+                        'event' if row in events else 'action',
+                        _item_title(row, 'event' if row in events else 'action'),
+                        _was_day, None, flag.get('reason') or 'date not supported',
+                        'check')
+                except Exception:  # noqa: BLE001
+                    pass
             # A clock with no day is worse than either answer. Dropping
             # the date used to leave "Mattheo's 8th Birthday Party - 12 pm"
             # under Ongoing: a time a parent cannot act on, and a row that
@@ -12822,13 +12841,18 @@ def _one_brain_group_game_occurrences(parsed):
     return parsed
 
 
-def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
+def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
+                           live=None, today=None):
     """EVERY DATE IN A LETTER IS WRITTEN IN ITS EMAIL (founder 2026-09-30:
     "DAILY NEST MUST NEVER GET A DATE WRONG"). A date the row's own email
     does not state for it is corrected to the date the email does state,
     or dropped to "date to confirm". Store-carried rows are re-checked
     against their original email on a live build. See date_proof.py.
-    Fail-open: any error leaves the letter as the writer wrote it."""
+    `live_fetch` only says whether original emails may be fetched; `live`
+    says whether this build is a real one (it persists and is not a strict
+    shadow), which is what the change alarm counts. A pass that cannot
+    fetch (the late passes) is still a live build. `today` is the letter's
+    build day. Fail-open: any error leaves the letter as the writer wrote it."""
     try:
         import date_proof
         fetch = None
@@ -12842,7 +12866,7 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
         out = date_proof.prove_letter_dates(
             parsed, emails or [], mailbox_user_id=user_id,
             fetch_source=fetch, parent_fixed_ids=fixed,
-            local_source=_forward)
+            local_source=_forward, today=today)
         # Every date it moved or erased is counted, so a sudden pile of them
         # sounds an alarm (letter_change_alarm.py). Erased dates leave nothing
         # in the letter for a quality check to read.
@@ -12856,7 +12880,8 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
             letter_change_alarm.record(
                 db, user_id, email, 'date_check',
                 'act' if date_proof.enabled() else 'shadow',
-                out['changed'], live=bool(live_fetch))
+                out['changed'],
+                live=bool(live_fetch if live is None else live))
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] skipped (fail-open): {exc}')
     return parsed
@@ -12926,9 +12951,18 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
         if not isinstance(row, dict):
             continue
         date_key = 'date' if kind == 'event' else 'deadline'
+        _was_day = row.get(date_key)
         row[date_key] = None
         row['_check_undated'] = flag.get('reason') or 'weekday mismatch'
         flag['_resolved'] = True
+        if _was_day:
+            try:
+                import letter_change_alarm as _lca
+                _lca.note(parsed, 'weekday_mismatch', 'act', kind,
+                          _item_title(row, kind), _was_day, None,
+                          flag.get('reason') or 'weekday mismatch', 'finalizer')
+            except Exception:  # noqa: BLE001
+                pass
 
     for kind, key in (('event', 'events'), ('action', 'action_items')):
         title_key = 'title' if kind == 'event' else 'task'
@@ -13041,6 +13075,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     """Thin persist into existing pending_events / action_items so Dismiss,
     Hidden footer, calendar, and SMS keep working. No promoter, no B4.x."""
     import uuid
+    _flush_letter_changes(db, user_id, parsed)
     parsed = apply_saved_parent_decisions(db, user_id, parsed)
     try:
         from briefing_upgrades import enabled_for_user, changes_enabled_for_user
@@ -13399,6 +13434,18 @@ def _archive_bound_native_source(db, user_id, item):
         raise _NativeSourceArchiveError('native source archive not confirmed')
 
 
+def _flush_letter_changes(db, user_id, parsed):
+    """Count the dates the checker, the weekday check, the round-up check
+    and the near-term fill changed on this letter (letter_change_alarm.py).
+    Runs where a live build is saved, so a watch-only or non-persisting
+    build never reaches it. Fail-open."""
+    try:
+        import letter_change_alarm
+        letter_change_alarm.flush(db, user_id, parsed, live=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[letter-changes] flush skipped (non-fatal): {exc}')
+
+
 def persist_one_brain_letter(db, user_id, parsed, base_url):
     """Persist affordance IDs without letting stored policy edit the letter.
 
@@ -13409,6 +13456,7 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
     """
     import uuid
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
+    _flush_letter_changes(db, user_id, parsed)
     parsed = apply_saved_parent_decisions(db, user_id, parsed)
     from collections import Counter
     from database import _normalize_event_title
@@ -13571,9 +13619,13 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     continue
                 event_id = db.add_pending_event(
                     event_id=proposed_id, title=title,
-                    start_time=(_day_and_clock(item.get('date'), item.get('time'))
-                                if (briefing_upgrades or schedule_changes)
-                                else item.get('date')),
+                    # '' not None for a row with no day: the column is NOT
+                    # NULL and the insert is INSERT OR IGNORE, so a None
+                    # start_time was silently not stored at all (the
+                    # durable-controls path already stores '').
+                    start_time=((_day_and_clock(item.get('date'), item.get('time'))
+                                 if (briefing_upgrades or schedule_changes)
+                                 else item.get('date')) or ''),
                     end_time=item.get('end_time') or item.get('end_date'),
                     description=item.get('description') or '',
                     child_name=item.get('child'),
@@ -13584,6 +13636,13 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     user_id=user_id,
                     source_series_key=item.get('source_series_key'),
                     series_key_evidence=item.get('series_key_evidence'),
+                    # A date a check erased ("date to confirm") must be
+                    # stored as erased, not as a row that never had a date:
+                    # only the first comes back in tomorrow's week-ahead read
+                    # (database.undated_arm_enabled). Without this stamp an
+                    # erased event is shown once and then lost.
+                    date_stripped=bool(item.get('_date_stripped')
+                                       and not item.get('date')),
                     **_school_calendar_persist_scope(item))
                 # A proven series correction is applied by the database while
                 # inserting a future occurrence. Reflect that same durable
@@ -14119,7 +14178,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         print('[briefing-state] pregraded amendment read '
                               f'skipped: {pregraded_amendment_error}')
                 parsed = _prove_one_brain_dates(
-                    db, user_id, parsed, emails or [], live_fetch=False)
+                    db, user_id, parsed, emails or [], live_fetch=False,
+                    live=persist and not strict_shadow, today=today_iso)
                 parsed = finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
                 if persist:
@@ -14583,7 +14643,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 print(f'[reminder-memory] skipped (fail-open): {_reminder_e}')
             parsed = _prove_one_brain_dates(
                 db, user_id, parsed, emails or [],
-                live_fetch=persist and not strict_shadow and not emails_injected)
+                live_fetch=persist and not strict_shadow and not emails_injected,
+                live=persist and not strict_shadow, today=today_iso)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
             # The second read of a family's opening letters (founder
@@ -14654,7 +14715,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # amendment passes) get the same date check; rows already
             # judged are skipped, so this is one pass per row.
             parsed = _prove_one_brain_dates(
-                db, user_id, parsed, emails or [], live_fetch=False)
+                db, user_id, parsed, emails or [], live_fetch=False,
+                live=persist and not strict_shadow, today=today_iso)
             parsed = refold_letter_rows(parsed, children)
             # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
             # AFTER the finalizer: the empty-letter store fill and the

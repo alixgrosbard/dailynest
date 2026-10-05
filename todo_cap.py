@@ -129,6 +129,20 @@ def _day(value):
         return None
 
 
+def _due_for_ranking(item):
+    """The day a to-do is due, for ranking and for the never-cut rule.
+
+    A deadline the date check erased ("date to confirm") is a deadline we
+    could not PROVE, not one that does not exist. A to-do that was due
+    tomorrow must not drop out of the list the moment its date is erased
+    (the check erased about 70 real dates, 2026-09-30 to 10-04), so it ranks
+    and is protected by the date it had."""
+    due = _day(item.get('deadline'))
+    if due is None and not str(item.get('deadline') or '').strip():
+        due = _day(item.get('_date_proof_was'))
+    return due
+
+
 def most_urgent_v2(rows, today, count=None):
     """Soonest due first, then undated by urgency. Five at most, but a
     to-do due today or tomorrow (or overdue) is never cut."""
@@ -139,7 +153,7 @@ def most_urgent_v2(rows, today, count=None):
 
     def key(i):
         item = rows[i][1]
-        due = _day(item.get('deadline'))
+        due = _due_for_ranking(item)
         # Asked about again leads the list, ahead of the due-date order.
         # A to-do that looks done goes last.
         asked_again = (0 if item.get('_asked_again')
@@ -150,7 +164,7 @@ def most_urgent_v2(rows, today, count=None):
     ranked = sorted(range(len(rows)), key=key)
     keep = []
     for rank, i in enumerate(ranked):
-        due = _day(rows[i][1].get('deadline'))
+        due = _due_for_ranking(rows[i][1])
         if rank < count or (due is not None and due <= tomorrow):
             keep.append(rows[i])
     return keep

@@ -331,6 +331,16 @@ def recover_missing_dates(parsed, emails, today_iso=None, is_store_floor=None):
             else:
                 row[key_name] = day
             row['_missing_date_filled'] = filled['date']
+            # Counted so a sudden pile of changed dates sounds an alarm
+            # (letter_change_alarm.py). Only a fill that really happened.
+            try:
+                import letter_change_alarm
+                letter_change_alarm.note(
+                    parsed, 'near_term_fill', 'act', kind, title, '', day,
+                    'source mail states this day on the row\'s own words',
+                    'letter')
+            except Exception:
+                pass
 
     if would:
         titles = [t[1][:50] for t in would]
