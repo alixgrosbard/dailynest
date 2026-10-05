@@ -54,7 +54,7 @@ Skipped: a date a parent set, a curated row, a published-calendar row
 (the calendar is the authority), a row whose source is a machine
 round-up (its own module owns that), and a row with no source email.
 
-Kill switch LETTER_DATE_PROOF (unset = ON). `0` = the pre-proof letter
+LETTER_DATE_PROOF: unset = shadow since 2026-10-05; `1` acts. Shadow = the pre-proof letter
 byte for byte (the proof still runs in shadow and logs what it would have
 done). SUNSET: permanent rule; retire the switch after two clean fleet
 weeks with no wrong date in the Business Report's review findings and no
@@ -113,9 +113,13 @@ _RELATIVE_RE = re.compile(
 
 
 def enabled():
-    """LETTER_DATE_PROOF kill switch. Unset = ON; `0` = shadow only."""
+    """LETTER_DATE_PROOF. Unset = SHADOW (logs only, letter untouched);
+    `1` = act. Flipped 2026-10-05: acting moved two of Jen Himmel's January
+    ski lessons onto a past day and erased ~70 real dates, which then
+    vanished from letters. Render's env-var cap is full, so the safe value
+    lives here."""
     raw = (os.environ.get('LETTER_DATE_PROOF') or '').strip().lower()
-    return raw not in ('0', 'false', 'no', 'off')
+    return raw in ('1', 'true', 'yes', 'on')
 
 
 # ----------------------------------------------------------------- reading

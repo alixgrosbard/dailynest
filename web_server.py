@@ -45514,14 +45514,15 @@ _KNOWN_FLAGS = (
     #   report then says it could not check). SUNSET: permanent kill switch;
     #   retire the switch after two clean weeks.
     ('FIX_CHECK_ENABLED', 'killsw', None),
-    #   LETTER_DATE_PROOF -- KILL SWITCH, unset = ON (2026-09-30). Founder:
+    #   LETTER_DATE_PROOF -- unset = SHADOW since 2026-10-05 (was a kill
+    #   switch, unset = ON, from 2026-09-30; acting erased real dates). Founder:
     #   "DAILY NEST MUST NEVER GET A DATE WRONG." Every dated one-brain row
     #   is checked against its own email (store rows against the original,
     #   fetched by exact id): a date the email does not state for that row
     #   is corrected to the date it does state, or dropped to "date to
     #   confirm". Never invents. Set 0 for shadow (logs only). SUNSET:
     #   permanent rule; retire the switch after two clean fleet weeks.
-    ('LETTER_DATE_PROOF', 'killsw', None),
+    ('LETTER_DATE_PROOF', 'bool', None),
     #   LETTER_STANDARD_ENFORCE — docs/LETTER_STANDARD.md (2026-09-27).
     #     Every one-brain letter is graded against the one-page standard
     #     before it parks or sends; a hard-rule break is repaired where

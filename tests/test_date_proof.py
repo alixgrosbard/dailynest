@@ -10,6 +10,13 @@ Every negative case is a real date the check must never touch.
 """
 import date_proof
 from date_proof import prove_letter_dates, store_corrections
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _acting(monkeypatch):
+    # These tests pin what the check does when it acts; unset is shadow.
+    monkeypatch.setenv('LETTER_DATE_PROOF', '1')
 
 
 def _em(gid, body, date='Fri, 25 Sep 2026 15:00:00 -0400', subject='Weekly Update'):
@@ -174,6 +181,14 @@ def test_kill_switch_is_shadow_only(monkeypatch):
     out = prove_letter_dates(parsed, [FSF_FORM])
     assert row['deadline'] == '2026-10-07'
     assert out['correct'] == 1
+
+
+def test_unset_is_shadow_only(monkeypatch):
+    monkeypatch.delenv('LETTER_DATE_PROOF', raising=False)
+    parsed, row = _one('action', 'Complete the Fathers & Special Friends Day Google Form',
+                       '2026-10-07', 'g2')
+    prove_letter_dates(parsed, [FSF_FORM])
+    assert row['deadline'] == '2026-10-07'
 
 
 def test_idempotent():
