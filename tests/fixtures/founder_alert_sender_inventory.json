@@ -452,6 +452,14 @@
       "policy": "Shared founder queue provider adapter; called only after durable founder envelope claim."
     },
     {
+      "module": "letter_change_alarm.py",
+      "qualname": "run_alarm_tick",
+      "callee": "send_alert_email",
+      "count": 1,
+      "classification": "founder",
+      "policy": "A letter or the day had many dates moved or erased by an automatic step; at most one email a day, acting changes only."
+    },
+    {
       "module": "letter_outage_pager.py",
       "qualname": "_notify_pending",
       "callee": "send_alert_email",
