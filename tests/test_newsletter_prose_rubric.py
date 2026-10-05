@@ -114,6 +114,31 @@ def test_rubric_prompt_teaches_the_class(monkeypatch):
     assert 'Pay by DATE still is a to-do' in prompt
 
 
+def test_general_ask_is_a_recoverable_hide_the_school_guard_allows(monkeypatch):
+    # Alix 2026-10-05: "If it's a general ask or soft reminder, it's not a
+    # to do task." Judged by the AI from the email, not a word list; a
+    # school's own reminder may leave To do (one tap back).
+    assert oneshot_digest.CHECK_ACTIONS['general_ask'] == 'hide'
+    assert 'general_ask' in oneshot_digest.SCHOOL_HIDE_OK_CLASSES
+    monkeypatch.setenv('CHECK_RUBRIC_ENABLED', '1')
+    client = _mock_client(json.dumps({'flag': []}))
+    parsed = {'summary': '', 'events': [], 'action_items': []}
+    oneshot_digest.run_check(parsed, CHILDREN, '2026-08-16', client,
+                             'claude-sonnet-4-6', user_id='u1')
+    prompt = client.messages.create.call_args.kwargs['messages'][0]['content']
+    assert 'general_ask' in prompt
+    assert 'not a word' in prompt
+    assert 'A real ask stays' in prompt
+
+
+def test_prompt_rule4_states_the_principle_not_a_word_list():
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat'}, CHILDREN, [], '2026-08-16')
+    flat = ' '.join(prompt.split())
+    assert 'one specific thing THIS family must do, with a finish line' in flat
+    assert 'general ask to all families' in flat
+
+
 def test_legacy_prompt_unchanged_when_rubric_off(monkeypatch):
     monkeypatch.delenv('CHECK_RUBRIC_ENABLED', raising=False)
     client = _mock_client(json.dumps({'flag': []}))
@@ -285,3 +310,26 @@ def test_verdict_stays_fixable_for_newsletter_prose(monkeypatch):
          'cls': 'newsletter_prose', 'reason': 'prose'},
     ])
     assert flags[0]['severity'] == 'fixable'
+
+
+def test_general_ask_can_hide_a_todo_but_never_an_event():
+    # PM review of PR 587, 2026-10-05: the class is a judgement about a
+    # to-do. A hide finding is resolved by index into whichever list the
+    # checker named, so without this fence a school's own picture day
+    # could leave the letter as a "general ask".
+    parsed = {
+        'events': [{'title': 'Picture day', 'date': '2026-10-09',
+                    'description': 'Smile! Wear something nice.'}],
+        'action_items': [{'task': 'Remember hats on sunny days',
+                          'description': 'A reminder to all families.'}],
+    }
+    flags = [
+        {'class': 'general_ask', 'action': 'hide', 'kind': 'event', 'idx': 0,
+         'reason': 'soft reminder'},
+        {'class': 'general_ask', 'action': 'hide', 'kind': 'action', 'idx': 0,
+         'reason': 'general ask to all families'},
+    ]
+    acted = oneshot_digest.apply_check_actions(parsed, flags)
+    assert acted.get('hide') == 1
+    assert not parsed['events'][0].get('_check_hidden')
+    assert parsed['action_items'][0].get('_check_hidden')

@@ -83,8 +83,10 @@ def test_a_noon_letter_leaves_out_this_mornings_events():
 
 
 def test_a_seven_am_letter_landing_late_keeps_its_own_seven_am_row():
-    # The family's slot is 7:00 (the default); the letter lands at 7:20.
-    # The reference clock snaps back to the slot, so the 7:00 row stays.
+    # The letter lands at 7:20. With no database to name the slot the
+    # check uses the grader's wider allowance (45 minutes), so the 7:00
+    # row stays and the 6:30 one goes; with the slot it is 15 minutes
+    # against the slot, same answer (test below).
     sender = _sender(hour=7, minute=20)
     sections = sender._one_brain_chronological_sections({
         '_one_brain_two_layer': True,
@@ -212,3 +214,26 @@ def test_the_send_time_check_never_breaks_a_send():
                           database=None, user_id='u1')
     sender._v2_local_now_cache = datetime(2026, 9, 26, 7, 0)
     assert sender._apply_letter_standard('<html>', 'x') == ('<html>', 'x')
+
+
+def test_with_the_familys_slot_known_the_send_check_uses_it(monkeypatch):
+    # Astra's review (2026-10-04), finding 2: the send-time check and the
+    # nightly grader now share one reference clock: the family's slot. A
+    # 7:00 family whose letter lands at 7:40 is still reading the 7am
+    # letter, so 7:00 and 7:20 stay and only the 6:30 before-care goes.
+    class _DB:
+        def get_user(self, uid):
+            return {'id': uid, 'digest_time': '07:00', 'timezone': 'America/New_York'}
+    sender = _sender(hour=7, minute=40)
+    sender.db = _DB()
+    sections = sender._one_brain_chronological_sections({
+        '_one_brain_two_layer': True,
+        'events': [
+            {'title': 'Early drop-off', 'date': '2026-09-25', 'time': '7:00 AM'},
+            {'title': 'Coffee with the class parents', 'date': '2026-09-25', 'time': '7:20 AM'},
+            {'title': 'Before-care', 'date': '2026-09-25', 'time': '6:30 AM'},
+        ],
+    })
+    got = [t for _h, t in _titles(sections)]
+    assert 'Early drop-off' in got and 'Coffee with the class parents' in got
+    assert 'Before-care' not in got

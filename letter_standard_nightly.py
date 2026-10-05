@@ -89,13 +89,13 @@ def sent_rows(db, start_utc, end_utc):
     with db._connection() as conn:
         rows = conn.execute(
             "SELECT h.id, h.user_id, h.sent_at, h.resend_message_id, "
-            "h.digest_content, h.subject, u.email, u.timezone "
+            "h.digest_content, h.subject, u.email, u.timezone, u.digest_time "
             "FROM digest_history h LEFT JOIN users u ON u.id = h.user_id "
             "WHERE h.sent_at >= ? AND h.sent_at < ? ORDER BY h.sent_at",
             (start_utc.strftime(fmt), end_utc.strftime(fmt)),
         ).fetchall()
     keys = ('id', 'user_id', 'sent_at', 'resend_message_id',
-            'digest_content', 'subject', 'email', 'timezone')
+            'digest_content', 'subject', 'email', 'timezone', 'digest_time')
     return [dict(zip(keys, tuple(r))) for r in rows]
 
 
@@ -139,7 +139,8 @@ def grade_row(db, row, fetch=None):
         roster = []
     result = letter_standard.grade(
         html or '', subject, roster, sent_at=_parse_ts(row.get('sent_at')),
-        local_hour=local_hour(row.get('sent_at'), row.get('timezone')))
+        local_hour=local_hour(row.get('sent_at'), row.get('timezone')),
+        slots=letter_standard.parse_slots(row.get('digest_time')))
     return {
         'digest_history_id': row.get('id'),
         'user_id': row.get('user_id'),

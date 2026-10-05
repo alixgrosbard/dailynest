@@ -6264,18 +6264,20 @@ class DigestSender:
                         explicit_minute=getattr(self, '_evening_letter_slot_minute', None))
             except Exception:
                 evening, slot = False, None
-            ref = None          # minutes after midnight the letter lands
+            ref = None          # minutes after midnight, the reference clock
+            grace_min = int(round(_ls.grace_hours(None) * 60))
             try:
                 landing = self._letter_standard_local_hour()
                 if landing is not None:
-                    ref = int(round(float(landing) * 60))
+                    # The SAME reference clock the nightly grader uses
+                    # (letter_standard.reference_hour, by name): the
+                    # family's own slot when the letter lands within two
+                    # hours after it, else the landing hour.
                     user_obj = (self.db.get_user(self.user_id)
                                 if self.db and self.user_id else None)
-                    from digest_recovery import slot_times as _slot_times
-                    before = [h * 60 + m for h, m in (_slot_times(user_obj or {}) or [])
-                              if 0 <= ref - (h * 60 + m) <= 120]
-                    if before:
-                        ref = max(before)
+                    slots = _ls.parse_slots((user_obj or {}).get('digest_time'))
+                    ref = int(round(float(_ls.reference_hour(landing, slots)) * 60))
+                    grace_min = int(round(_ls.grace_hours(slots) * 60))
             except Exception:
                 ref = None
 
@@ -6301,7 +6303,7 @@ class DigestSender:
                     if clock is None:
                         clock = _el._parse_clock(str(item.get('date') or ''))
                     if clock is not None and ref is not None and (
-                            clock[0] * 60 + clock[1] + _el.GRACE_MINUTES < ref):
+                            clock[0] * 60 + clock[1] + grace_min < ref):
                         return 'already_happened'
                     if clock is None and evening and slot:
                         return 'evening_is_about_tomorrow'
@@ -7595,12 +7597,20 @@ class DigestSender:
             roster = self._render_children()
             day = self._one_brain_letter_day()
             hour = self._letter_standard_local_hour()
+            slots = []
+            try:
+                user_obj = (self.db.get_user(self.user_id)
+                            if self.db and self.user_id else None)
+                slots = _ls.parse_slots((user_obj or {}).get('digest_time'))
+            except Exception:
+                slots = []
             if _ls.enforce_enabled():
                 new_html, new_subject, before, after, actions = _ls.enforce(
-                    html, subject, roster, letter_day=day, local_hour=hour)
+                    html, subject, roster, letter_day=day, local_hour=hour,
+                    slots=slots)
             else:
                 before = _ls.grade(html, subject, roster, letter_day=day,
-                                   local_hour=hour)
+                                   local_hour=hour, slots=slots)
                 new_html, new_subject, after, actions = html, subject, None, []
             final = after or before
             broken = sorted({f['rule'] for f in final['findings'] if f['hard']})
