@@ -2306,7 +2306,7 @@ Rules:{classroom_rule}
    town water/trash/road closures) unless it names a kid or these kids'
    own school. Retain kid-relevant events, important logistics, or learning
    insights even when they have no action. Newsletter recap prose — no date, no homework, no ask
-   (RSVP, sign, pay, bring) — never becomes a to-do. A balance statement with no pay-by or add-funds ask is not a to-do. Nor is a standing rule (dress code, every-session gear, no dogs, have ID ready, tell us if absent); a one-time ask stays.
+   (RSVP, sign, pay, bring) — never becomes a to-do. A balance statement with no pay-by or add-funds ask is not a to-do. A to-do is one specific thing THIS family must do, with a finish line. A general ask to all families, a soft reminder, a courtesy, a standing rule (dress code, every-session gear, have ID ready) or a don't (no fidgets, no phones) is not a to-do: keep it as context under its event or leave it out. A one-time ask stays.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
@@ -6692,6 +6692,9 @@ CHECK_ACTIONS = {
     'adult': 'hide',
     'civic': 'hide',
     'parent_admin': 'hide',        # parent-life admin, not kid-week
+    'general_ask': 'hide',         # a general ask / soft reminder / rule,
+                                   # not a specific task for this family
+                                   # (Alix 2026-10-05: "use your brain")
     'stale': 'hide',
     'date_suspect': 'undate',      # COMMUNITY_NEWS_DEADLINE_GUARD: keep row
     'dismissed_returning': 'hide',
@@ -6733,7 +6736,7 @@ def grok_safe_flags(flags):
 
 EDITOR_HIDE_CLASSES = frozenset({
     'marketing', 'newsletter_prose', 'adult', 'civic', 'parent_admin',
-    'stale',
+    'stale', 'general_ask',
 })
 
 _KID_WEEK_KEEP_RE = re.compile(
@@ -6840,6 +6843,12 @@ def editor_act_flags(flags, parsed, children):
 # that ate Frances's two first-day-of-school rows on 2026-08-28.
 SCHOOL_HIDE_OK_CLASSES = frozenset({
     'stale', 'dismissed_returning', 'adult', 'civic', 'adult_only',
+    # A school's general reminder ("please label water bottles") is not
+    # junk and not wrong; it is simply not a to-do for this family. It
+    # leaves To do recoverably, the same as a standing rule (Alix
+    # 2026-10-05: "If it's a general ask or soft reminder, it's not a to
+    # do task").
+    'general_ask',
 })
 
 
@@ -6992,6 +7001,15 @@ _CHECK_RUBRIC = (
     "                 alerts, adult medical portals, adult memberships.\n"
     "                 Childcare / nanny coverage for these kids is NOT\n"
     "                 parent_admin — keep it.\n"
+    "  general_ask  — a to-do that is not a specific thing THIS family\n"
+    "                 must do with a finish line: a general ask to all\n"
+    "                 families, a soft reminder, a courtesy, a rule or a\n"
+    "                 don't (please label water bottles, remember hats on\n"
+    "                 sunny days, no toys in class, consider joining the\n"
+    "                 PTA). Judge by the email's own words, not a word\n"
+    "                 list. A real ask stays: one thing to do once, for\n"
+    "                 these kids, that can be ticked off (RSVP, pay, sign,\n"
+    "                 return, register, reply, bring X on DAY).\n"
     "  stale        — already happened and nothing is left to do.\n"
     "  date_suspect — a REAL event or task whose date looks invented or\n"
     "                 contradicts the source.\n"
@@ -9580,6 +9598,15 @@ def apply_check_actions(parsed, flags):
             # run is refused — never let two hide findings delete the
             # last copy (the newsletter-twin class).
             kind = 'event' if row in events else 'action'
+            # general_ask is a judgement about a TO-DO (a soft ask with no
+            # finish line). It can never hide an event: a school's own
+            # picture day is not a general ask however it was worded.
+            if (str(flag.get('class') or '').strip().lower() == 'general_ask'
+                    and kind == 'event'):
+                print('[check-rubric] general_ask hide skipped — events are '
+                      'never hidden by that class')
+                flag['_resolved'] = True
+                continue
             title = _item_title(row, kind)
             already = False
             for seq, k in ((events, 'event'), (actions, 'action')):

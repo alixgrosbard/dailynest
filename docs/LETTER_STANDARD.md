@@ -145,14 +145,20 @@ can't have items from earlier in the day").
 - **clean_titles** (hard). Every title is a whole, readable phrase: no
   code, no cut-off sentence, no fragment, and never a title that argues
   with itself ("Confirm camp is in session today and tip camp staff").
-- **todo_is_a_task** (hard, was soft until Alix 2026-10-05: "Stop sending
-  fidgets - should not be a to do"). A to-do is one thing to do with a
-  finish line. "Stop sending fidgets", "include both teachers when
-  emailing", "if not already" are rules or hedges, not tasks. So is an
-  everyday rule with no date: a dress code, gear for every session, "no
-  dogs on the field", "have your ID ready". These never render as a to-do;
-  the writer is told so, and the grader fails the letter if one slips
-  through.
+- **todo_is_a_task** (soft in the score; the decision is the AI's). A
+  to-do is one specific thing THIS family must do, with a finish line:
+  RSVP, pay, sign, return, register, reply, bring X on a day. A general
+  ask to all families ("please label water bottles"), a soft reminder, a
+  courtesy, an everyday rule (a dress code, gear for every session, "have
+  your ID ready") or a don't ("stop sending fidgets", "no phones in
+  class") is information, not homework: it stays as context under its
+  event or leaves To do with one tap back, never with a Did-it button.
+  Alix 2026-10-05: "If it's a general ask or soft reminder, it's not a to
+  do task"; and this is a judgment about the shape of the ask, not a list
+  of banned words. So the writer is told the principle, the second reader
+  may move such a row out of To do after reading the email, and the
+  grader's word patterns are only a soft backstop. A real ask wearing a
+  negative ("don't forget to pay the fee") is still a task.
 - **short_todo_list** (soft). The To do list shows the five most urgent.
   A sixth only when it is due today or tomorrow.
 - **has_source** (soft). Every row links to where it came from.
