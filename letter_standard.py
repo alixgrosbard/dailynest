@@ -1629,7 +1629,7 @@ def fold_same_fact(rows, kind, kid_names=(), org_names=()):
             # only the other row had ("Light blue background"), and the
             # other row's own words as the evidence the kid-tag rule needs
             # to keep that name on the pill.
-            rh.absorb_twin(keep, gone, kind)
+            rh.absorb_twin(keep, gone, kind, org_names=org_names)
             dropped_ids.add(id(gone))
             pairs.append((gone, keep))
     kept = [r for r in (rows or []) if id(r) not in dropped_ids]

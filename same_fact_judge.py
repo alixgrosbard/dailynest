@@ -477,7 +477,7 @@ def _survivor(kind, a, b, kid_names, org_names):
     return (a, b) if da >= db_ else (b, a)
 
 
-def _merge(survivor, twin, kind) -> None:
+def _merge(survivor, twin, kind, org_names=None) -> None:
     """Give the survivor what only the twin said. Whitelisted fields only,
     never an id: the twin keeps its own stored row (it is hidden, not
     deleted), and two rows must never share one."""
@@ -496,14 +496,25 @@ def _merge(survivor, twin, kind) -> None:
                       'source_sender'):
             if twin.get(field):
                 survivor[field] = twin[field]
-    if not rh.row_kid(survivor) and rh.row_kid(twin):
-        survivor['child'] = rh.row_kid(twin)
-    rh.carry_kid_evidence(survivor, twin)
+    if (day == 'date' and rh.row_date(survivor, kind) == rh.row_date(twin, kind)
+            and rh.row_date(survivor, kind) and not survivor.get('end_date')
+            and twin.get('end_date')):
+        survivor['end_date'] = twin['end_date']
+    if org_names is not None and rh.schoolwide_for_several_kids(
+            survivor, kind, org_names):
+        # A whole-school row at a school several registered kids attend
+        # stays everyone's: no single kid is pinned on it.
+        pass
+    else:
+        if not rh.row_kid(survivor) and rh.row_kid(twin):
+            survivor['child'] = rh.row_kid(twin)
+        rh.carry_kid_evidence(survivor, twin)
     if twin.get('_editorial_layer') == 'must_know':
         survivor['_editorial_layer'] = 'must_know'
 
 
-def _hide_twin(parsed, kind, survivor, twin, quote, merge_kind=None) -> bool:
+def _hide_twin(parsed, kind, survivor, twin, quote, merge_kind=None,
+               org_names=None) -> bool:
     """Hide ``twin`` (Hidden footer, stored hidden) in favour of
     ``survivor``, which first takes whatever only the twin said."""
     import oneshot_digest as od
@@ -511,7 +522,7 @@ def _hide_twin(parsed, kind, survivor, twin, quote, merge_kind=None) -> bool:
     idx = next((i for i, r in enumerate(lst) if r is twin), None)
     if idx is None:
         return False
-    _merge(survivor, twin, merge_kind or kind)
+    _merge(survivor, twin, merge_kind or kind, org_names)
     od._note_folded_store_twin(parsed, kind, twin, survivor)
     od._one_brain_apply_hide_findings(
         parsed,
@@ -565,7 +576,7 @@ def _apply_cross(parsed, event, todo, verdict, kid_names, org_names) -> int:
         if rh.is_curated(event):
             return 0
         if _hide_twin(parsed, 'event', todo, event, verdict[1],
-                      merge_kind='action'):
+                      merge_kind='action', org_names=org_names):
             return 1
         return 0
     if todo.get('_asked_again') or rh.is_curated(todo):
@@ -669,7 +680,8 @@ def apply(parsed, children, emails=None, client=None, model=None,
             survivor, twin = _survivor(kind, a, b, kid_names, org_names)
             if rh.is_curated(twin):
                 continue
-            if _hide_twin(parsed, kind, survivor, twin, verdict[1]):
+            if _hide_twin(parsed, kind, survivor, twin, verdict[1],
+                          org_names=org_names):
                 folded += 1
         return folded
     except Exception as exc:  # noqa: BLE001

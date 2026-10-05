@@ -842,6 +842,26 @@ def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
                                or (len(wa) == 1 and wa[0] in _prefix_initials(wb))))
 
 
+def _initials_only_org_match(title_a: str, title_b: str, org_names=()) -> bool:
+    """The two organisations before the colon are the same ONLY because one
+    is the other's initials ("WGES" for "Walnut Grove Elementary School"):
+    no shared words, no registered school, no named alias vouches for it."""
+    pa, pb = org_prefix(title_a), org_prefix(title_b)
+    if not pa or not pb:
+        return False
+    wa, wb = _prefix_words(pa), _prefix_words(pb)
+    if not wa or not wb or wa == wb:
+        return False
+    school_a, _ = _school_prefix(pa, org_names)
+    school_b, _ = _school_prefix(pb, org_names)
+    if school_a and school_a == school_b:
+        return False
+    if _org_alias(pa) and _org_alias(pa) == _org_alias(pb):
+        return False
+    return bool((len(wb) == 1 and wb[0] in _prefix_initials(wa))
+                or (len(wa) == 1 and wa[0] in _prefix_initials(wb)))
+
+
 def org_prefixes_conflict(title_a: str, title_b: str,
                           org_names: Iterable[str] = ()) -> bool:
     """True when BOTH titles name an organisation before the colon and
@@ -1423,7 +1443,7 @@ def drop_duplicate_calendar_spans(events: List[dict], kid_names: Iterable[str] =
                 continue
             dropped_ids.add(id(twin))
             dropped.append((twin, keep))
-            absorb_twin(keep, twin, 'event', take_kid=False)
+            absorb_twin(keep, twin, 'event', take_kid=False, org_names=org_names)
     return [r for r in (events or []) if id(r) not in dropped_ids], dropped
 
 
@@ -1452,7 +1472,8 @@ def _common_detail(rows) -> str:
 # WHICH rows fold; they only decide what the surviving row says.
 
 DETAIL_SOFT_CAP = 300   # add twin sentences while the detail stays this short
-DETAIL_HARD_CAP = 400   # but never lose the twin's first new sentence below this
+DETAIL_HARD_CAP = 400   # the longest a detail grows by adding LATER twin sentences
+DETAIL_FIRST_CAP = 480  # the twin's first new sentence still fits up to this
 _BLANK_KID_LABELS = frozenset({'', 'unknown', 'none', '?', 'n/a'})
 
 
@@ -1482,6 +1503,65 @@ def clean_detail(text) -> str:
     return t
 
 
+_MONTH_NUM = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+              'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12}
+_MONTH_PAT = (r'(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|'
+              r'july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|'
+              r'dec(?:ember)?)')
+_MD_RE = re.compile(
+    r'(?i)\b' + _MONTH_PAT + r'\.?\s+(\d{1,2})(?:st|nd|rd|th)?'
+    r'(?:\s*[-\u2013]\s*(\d{1,2}))?\b')
+_DM_RE = re.compile(
+    r'(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?' + _MONTH_PAT + r'\b')
+_ISO_RE = re.compile(r'\b\d{4}-(\d{2})-(\d{2})\b')
+_SLASH_RE = re.compile(r'(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])')
+
+
+def _sentence_month_days(sentence: str) -> set:
+    """Every (month, day) a sentence states: "Oct 5", "Oct 5-7" (each day),
+    "5th of October", "2026-10-05", "10/5". Empty when it states no date."""
+    out = set()
+    text = str(sentence or '')
+    for m in _MD_RE.finditer(text):
+        month = _MONTH_NUM.get(m.group(1)[:3].lower())
+        first = int(m.group(2))
+        last = int(m.group(3)) if m.group(3) else first
+        if month and 1 <= first <= last <= 31:
+            out.update((month, d) for d in range(first, last + 1))
+    for m in _DM_RE.finditer(text):
+        month = _MONTH_NUM.get(m.group(2)[:3].lower())
+        if month and 1 <= int(m.group(1)) <= 31:
+            out.add((month, int(m.group(1))))
+    for m in _ISO_RE.finditer(text):
+        out.add((int(m.group(1)), int(m.group(2))))
+    for m in _SLASH_RE.finditer(text):
+        month, day = int(m.group(1)), int(m.group(2))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            out.add((month, day))
+    return out
+
+
+def _states_other_date(sentence: str, survivor, kind: str) -> bool:
+    """The sentence states a date and none of its dates is the survivor's
+    day (or inside its span). Such a sentence is about another day's
+    occurrence and must not be hung on this row."""
+    day = _parse_iso(row_date(survivor, kind))
+    if not day:
+        return False
+    stated = _sentence_month_days(sentence)
+    if not stated:
+        return False
+    end = _parse_iso(_span_end(survivor)) or day
+    for month, d in stated:
+        try:
+            when = _date(day.year, month, d)
+        except ValueError:
+            continue
+        if day <= when <= end:
+            return False
+    return True
+
+
 def merge_detail(survivor, twin, kind: str) -> str:
     """The survivor's detail plus every sentence only the twin said.
 
@@ -1503,6 +1583,10 @@ def merge_detail(survivor, twin, kind: str) -> str:
         except Exception:  # noqa: BLE001
             pass
         new = new.strip()
+        # A twin sentence that states a different date than the survivor's
+        # is about another day's occurrence: never hung on this row.
+        new = ' '.join(t for t in _detail_sentences(new)
+                       if not _states_other_date(t, survivor, kind)).strip()
         if not new:
             return old
         if not old:
@@ -1534,10 +1618,10 @@ def merge_detail(survivor, twin, kind: str) -> str:
             if sentence[0].islower():
                 sentence = sentence[0].upper() + sentence[1:]
             candidate = body + ' ' + sentence
-            limit = DETAIL_SOFT_CAP if count else DETAIL_HARD_CAP
-            if len(candidate) > limit and count:
-                break
-            if len(candidate) > DETAIL_HARD_CAP:
+            # The twin's first new sentence always gets room (up to the
+            # first-sentence cap); later ones only while the detail is short.
+            limit = DETAIL_SOFT_CAP if count else DETAIL_FIRST_CAP
+            if len(candidate) > limit:
                 break
             merged, count = candidate, count + 1
         return merged
@@ -1575,17 +1659,60 @@ def carry_kid_evidence(survivor, twin) -> None:
         return
 
 
-def absorb_twin(survivor, twin, kind: str, take_kid: bool = True) -> None:
+def _fill_schedule(survivor, twin, kind: str) -> None:
+    """The survivor takes the clock time, place and last day only the twin
+    had ("Louie: Homecoming" folded with "ECFS: Homecoming 11:30 AM,
+    Fieldston campus"). A filled value is never overwritten; two different
+    clock times mean the rows should not have folded, so nothing is
+    touched then."""
+    s_clock, t_clock = row_clock(survivor), row_clock(twin)
+    if s_clock and t_clock and s_clock != t_clock:
+        return
+    took_clock = False
+    if not s_clock and t_clock and not str(survivor.get('time') or '').strip():
+        value = str(twin.get('time') or '').strip() or str(
+            twin.get('start_time') or '').strip()
+        if not value or not _CLOCK_RE.search(value) and not _CLOCK24_RE.match(value):
+            value = t_clock
+        survivor['time'] = value
+        took_clock = True
+    if (took_clock or (s_clock and s_clock == t_clock)) and not str(
+            survivor.get('end_time') or '').strip() and str(
+            twin.get('end_time') or '').strip():
+        survivor['end_time'] = twin['end_time']
+    if not str(survivor.get('location') or '').strip() and str(
+            twin.get('location') or '').strip():
+        survivor['location'] = twin['location']
+    day = row_date(survivor, kind)
+    if (day and day == row_date(twin, kind) and not _span_end(survivor)
+            and _span_end(twin)):
+        survivor['end_date'] = twin['end_date']
+
+
+def absorb_twin(survivor, twin, kind: str, take_kid: bool = True,
+                org_names=None) -> None:
     """Give the survivor what only the twin said: the detail sentences it
-    lacks, and (when the survivor names no kid) the kid the twin named, with
-    the twin's words as the evidence the kid-tag rule needs. No id, no
-    title, no date: those stay the survivor's."""
+    lacks, the clock time / place / last day it lacks, and (when the
+    survivor names no kid) the kid the twin named, with the twin's words as
+    the evidence the kid-tag rule needs. No id, no title, no date: those
+    stay the survivor's.
+
+    ``org_names`` (an ``OrgNames`` built from the roster) lets it see that
+    the survivor is a whole-school row at a school several registered kids
+    attend: then no single kid's name or evidence is carried onto it."""
     try:
         if not (isinstance(survivor, dict) and isinstance(twin, dict)):
             return
         merged = merge_detail(survivor, twin, kind)
         if merged != str(survivor.get('description') or '').strip():
             survivor['description'] = merged
+        try:
+            _fill_schedule(survivor, twin, kind)
+        except Exception:  # noqa: BLE001
+            pass
+        if org_names is not None and schoolwide_for_several_kids(
+                survivor, kind, org_names):
+            return
         if (take_kid and str(row_kid(survivor)).lower() in _BLANK_KID_LABELS
                 and kid_set(row_kid(twin))):
             survivor['child'] = row_kid(twin)
@@ -2093,6 +2220,39 @@ def _whole_school_of(row, kind, org_names, loose=False) -> str:
     return ''
 
 
+def _roster_kids_at_school(school: str, org_names) -> int:
+    """How many registered kids attend ``school`` (a canonical, casefolded
+    school key as ``_whole_school_of`` returns it), read off the roster's
+    kid-to-school facts. 0 when the roster carries none."""
+    kid_schools = getattr(org_names, 'kid_schools', None)
+    if not kid_schools or not school:
+        return 0
+    try:
+        from school_aliases import normalize_school_name
+    except Exception:  # noqa: BLE001
+        return 0
+    count = 0
+    for schools in kid_schools.values():
+        attends = {normalize_school_name(' '.join(str(s).lower().split())).casefold()
+                   for s in schools}
+        if school in attends:
+            count += 1
+    return count
+
+
+def schoolwide_for_several_kids(row, kind, org_names) -> bool:
+    """The row is a whole-school row (its school's name in front of the
+    colon, or its whole location) at a school TWO OR MORE registered kids
+    attend. Such a row is every one of those kids' row: no single kid's
+    name may be pinned on it by a fold (Julian must not lose Picture Day
+    because Mason's note folded into it)."""
+    try:
+        school = _whole_school_of(row, kind, org_names)
+        return bool(school) and _roster_kids_at_school(school, org_names) >= 2
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _kid_at_named_school(ra, rb, kind, kid_names, org_names) -> bool:
     """One row is the school's (its name in front of the colon) and the
     other is a single registered kid's, and that kid attends that school
@@ -2116,6 +2276,11 @@ def _kid_at_named_school(ra, rb, kind, kid_names, org_names) -> bool:
         attends = {normalize_school_name(' '.join(s.lower().split())).casefold()
                    for s in kid_schools.get(next(iter(kids)), ())}
         if school in attends:
+            # A school-wide day at a school several registered kids attend
+            # is every one of their days, not this one kid's: keep both
+            # rows rather than pin the day on one sibling.
+            if _roster_kids_at_school(school, org_names) >= 2:
+                continue
             return True
     return False
 
@@ -2323,6 +2488,14 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         return False
     orgs = _keep_orgs(org_names)
     prefix_a, prefix_b = org_prefix(ta_raw), org_prefix(tb_raw)
+    if _initials_only_org_match(ta_raw, tb_raw, orgs):
+        # Initials alone are only as good as the senders agree: "WGES" from
+        # westgate.k12.us is not "Walnut Grove Elementary" from
+        # walnutgrove.org. With no sender domain on a side, the old rule.
+        dom_a = sender_domain(str(ra.get('source_sender') or ''))
+        dom_b = sender_domain(str(rb.get('source_sender') or ''))
+        if dom_a and dom_b and dom_a != dom_b:
+            return False
     if org_prefixes_conflict(ta_raw, tb_raw, orgs):
         # One email can name its organisation two ways: "RE@Fourth U" and
         # "Fourth Universalist" (Marciniak, Oct 4). Same source and a shared
@@ -2953,6 +3126,7 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
     res = HygieneResult()
     kid_names = [k for k in (kid_names or ()) if k]
     school_names = [s for s in (school_names or ()) if s]
+    roster_orgs = org_names if isinstance(org_names, OrgNames) else None
     org_names = [o for o in (org_names or ()) if o]
 
     def _row_orgs(row) -> List[str]:
@@ -3006,7 +3180,7 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
         kept, folded = fold_duplicates(kept, kind, kid_names, all_orgs)
         for twin, survivor in folded:
             res.folded.append((kind, twin, survivor))
-            absorb_twin(survivor, twin, kind)
+            absorb_twin(survivor, twin, kind, org_names=roster_orgs)
         return kept
 
     res.actions = _screen(actions, 'action')
