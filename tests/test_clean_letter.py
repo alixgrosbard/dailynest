@@ -493,7 +493,10 @@ def test_never_empties_a_letter_that_had_only_far_rows():
 # ------------------------------------------------------------ memory
 def test_held_back_far_rows_are_listed_for_carry_forward_and_never_mailed():
     _s, html, _text, _subject = _render(FOUNDER)
-    assert clean_letter.held_event_ids(html) == ['e7']
+    # Every event not printed is listed: the far one (e7), the undated one
+    # (e9) and the school email's copy of the closure (e6).
+    assert sorted(clean_letter.held_event_ids(html)) == ['e6', 'e7', 'e9']
+    assert set(clean_letter.held_action_ids(html)) >= {'a1', 'a3', 'a4', 'a5'}
     mailed = letter_fit.mailed_html(html)
     assert 'dn-clean-held' not in mailed
     assert 'e7' not in re.findall(r'event_id=([^&"]+)', mailed)
@@ -631,17 +634,14 @@ def test_closure_of_another_school_is_not_absorbed():
     assert clean_letter.closure_duplicates([published, other]) == []
     unknown = _ev('Holiday - school closed', '2026-10-12', 'p3')
     assert clean_letter.closure_duplicates([published, unknown]) == []
-    # Same school (an alias counts) or the same kid: one row.
+    # The same school (an alias counts) is one row. A kid in common is
+    # never enough.
     same_school = _ev('ECFS: Holiday - school closed', '2026-10-12', 'p4')
     assert clean_letter.closure_duplicates([published, same_school]) == [
         (same_school, published)]
     same_kid = _ev('Holiday - school closed', '2026-10-12', 'p5',
                    child='Jack')
-    assert clean_letter.closure_duplicates([published, same_kid]) == [
-        (same_kid, published)]
-    other_kid = _ev('Holiday - school closed', '2026-10-12', 'p6',
-                    child='Lucie')
-    assert clean_letter.closure_duplicates([published, other_kid]) == []
+    assert clean_letter.closure_duplicates([published, same_kid]) == []
 
 
 def test_a_failed_shape_leaves_no_row_marked_compact():
@@ -852,3 +852,289 @@ def test_a_prep_event_is_held_with_its_parent_never_lost():
 def test_prep_event_phrases(title, prep):
     assert clean_letter.is_prep_event(
         {'title': title, 'date': '2026-10-06'}) is prep
+
+
+# ------------------------------------------------ second review (Oct 5)
+def _published_closure(day='2026-10-06', **kw):
+    return _ev("Indigenous Peoples' Day - school closed", day, 'pc',
+               child='Jack', _school_calendar=True,
+               _school_calendar_kind='no_school',
+               location='Ethical Culture Fieldston School',
+               _school_calendar_key='ethical-culture-fieldston', **kw)
+
+
+@pytest.mark.parametrize('title', [
+    'Chess Club: no class (holiday)',
+    'Ballet Academy: no class (holiday)',
+    'Swim: Closed for holiday',
+    'Aftercare: closed for the holiday',
+])
+def test_a_kids_activity_closure_is_never_folded_into_the_school_closure(
+        title):
+    published = _published_closure()
+    other = _ev(title, '2026-10-06', 'x1', child='Jack')
+    assert clean_letter.closure_duplicates([published, other]) == []
+    data = {'_one_brain_two_layer': True, 'events': [published, other],
+            'action_items': []}
+    assert title in _titles(_sections(_sender(), data))
+
+
+def test_a_school_closure_that_says_more_stays_even_for_the_same_school():
+    published = _published_closure()
+    other = _ev('ECFS: Holiday', '2026-10-06', 'x2', child='Jack',
+                description='Aftercare open 8-6; sign up by Friday')
+    assert clean_letter.closure_duplicates([published, other]) == []
+    plain = _ev('ECFS: Holiday', '2026-10-06', 'x3', child='Jack')
+    assert clean_letter.closure_duplicates([published, plain]) == [
+        (plain, published)]
+
+
+def test_a_must_know_closure_is_never_folded():
+    published = _published_closure()
+    other = _ev('ECFS: Holiday', '2026-10-06', 'x4',
+                _editorial_layer='must_know')
+    assert clean_letter.closure_duplicates([published, other]) == []
+
+
+@pytest.mark.parametrize('task,due,event,event_day', [
+    ('Complete 8th Grade ELA Unit 1 Test', '2026-10-06',
+     '8th Grade ELA: Unit 1 Test', '2026-10-09'),
+    ('Complete Field trip to the zoo', '2026-10-06', 'Field trip to the zoo',
+     '2026-10-11'),
+    ('Complete 8th Grade ELA Unit 1 Test', '2026-10-05',
+     '8th Grade ELA: Unit 1 Test', '2026-10-09'),
+])
+def test_a_due_soon_to_do_that_restates_a_later_event_still_prints(
+        task, due, event, event_day):
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev(event, event_day, 'r1', child='Jack')],
+            'action_items': [_todo(task, due, 'r2', child='Jack')]}
+    sections = _sections(_sender(), data)
+    assert task in _titles(sections, 'To do')
+    assert event in _titles(sections)
+
+
+def test_a_nested_prep_event_never_loses_its_description_place_or_kid():
+    gym = _ev('Dance class', '2026-10-06', 'd1')
+    friend = _ev('Bring a Friend to Dance Day', '2026-10-06', 'd2',
+                 description='sign the waiver at the door',
+                 location='Studio B')
+    assert not clean_letter.is_prep_event(friend)
+    data = {'_one_brain_two_layer': True, 'events': [gym, friend],
+            'action_items': []}
+    assert 'Bring a Friend to Dance Day' in _titles(_sections(
+        _sender(), data))
+    # "bring a friend" is not a prep phrase at all
+    assert not clean_letter.is_prep_event(
+        {'title': 'Bring a friend to dance day', 'date': '2026-10-06'})
+    # A kid the parent does not carry is not lost to a gray line
+    jack_prep = _ev('Bring shoes for gym', '2026-10-06', 'd4', child='Jack')
+    family_gym = _ev('Gym class', '2026-10-06', 'd5')
+    data['events'] = [family_gym, jack_prep]
+    assert 'Bring shoes for gym' in _titles(_sections(_sender(), data))
+
+
+def test_events_folded_into_another_row_are_listed_as_held():
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev('Gym class', '2026-10-06', 'g1'),
+                       _ev('Bring shoes for gym', '2026-10-06', 'g2'),
+                       _published_closure('2026-10-12'),
+                       _ev('ECFS: Holiday', '2026-10-12', 'g3')],
+            'action_items': []}
+    html = _sender()._generate_html_v2_one_brain(data, 10)
+    held = clean_letter.held_event_ids(html)
+    assert 'g2' in held       # nested prep event
+    assert 'g3' in held       # the school email's copy of the closure
+
+
+@pytest.mark.parametrize('title', [
+    'Return library books', 'Bring a snack', 'Study for the quiz',
+    'Complete the 8th Grade ELA Unit 1 Test',
+])
+@pytest.mark.parametrize('due', ['2026-10-04', '2026-10-03', '2026-10-02'])
+def test_an_overdue_prep_or_homework_to_do_still_prints(title, due):
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev('Soccer practice', '2026-10-05', 'e1')],
+            'action_items': [_todo(title, due, 'a1')]}
+    assert title in _titles(_sections(_sender(), data), 'To do')
+
+
+def test_an_overdue_beyond_the_ordinary_graces_does_not():
+    assert not clean_letter.due_soon({'deadline': '2026-09-30'}, TODAY)
+
+
+def test_text_twin_compact_rows_carry_the_description_and_place():
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev('Book fair', '2026-10-09', 'c1',
+                           description='Cash or card at the library',
+                           location='Library'),
+                       _ev('Pizza night', '2026-10-09', 'c2'),
+                       _ev('Bring napkins for pizza', '2026-10-09', 'c3')],
+            'action_items': []}
+    text = _sender()._generate_text_one_brain(data)
+    html = _sender()._generate_html_v2_one_brain(data, 10)
+    assert 'Cash or card at the library' in html
+    assert 'Cash or card at the library' in text
+    assert 'Library' in text
+    assert 'Bring napkins for pizza' in html
+    assert 'Bring napkins for pizza' in text
+
+
+def test_must_know_and_grouped_game_rows_stay_full_this_week():
+    must = _ev('Conference sign-up closes', '2026-10-09', 'f1',
+               _editorial_layer='must_know')
+    game = _ev('Soccer game', '2026-10-10', 'f2',
+               _game_source_members=['a', 'b'])
+    plain = _ev('Chess club', '2026-10-09', 'f3')
+    data = {'_one_brain_two_layer': True, 'events': [must, game, plain],
+            'action_items': []}
+    rows = {r['title']: r for r in _event_rows(_sections(_sender(), data))}
+    assert rows['Conference sign-up closes'].get('_fit_mode') != 'compact'
+    assert rows['Soccer game'].get('_fit_mode') != 'compact'
+    assert rows['Chess club'].get('_fit_mode') == 'compact'
+
+
+def test_a_failed_shape_rolls_back_the_gray_lines():
+    class Boom(dict):
+        def __setitem__(self, key, value):
+            if key == '_fit_mode':
+                raise RuntimeError('boom')
+            super().__setitem__(key, value)
+
+    gym = _ev('Gym class', '2026-10-08', 'g1')
+    prep = _ev('Bring shoes for gym', '2026-10-08', 'g2')
+    boom = Boom(_ev('Book club', '2026-10-09', 'c2'))
+    sections = [('Later', [('event', gym), ('event', prep),
+                           ('event', boom)])]
+    out, report = clean_letter.shape(sections, TODAY)
+    assert report['fell_back'] is True and out == sections
+    assert '_context_line' not in gym
+    assert '_fit_mode' not in gym
+
+
+def test_the_never_empty_fallback_does_not_leave_a_gray_line():
+    # one printed parent that the final pass then drops cannot happen here,
+    # so assert the undo helper directly
+    parent = {'title': 'Gym class', '_context_line': 'old'}
+    undo = [(parent, True, 'old')]
+    parent['_context_line'] = 'old · Bring shoes'
+    clean_letter._undo_lines(undo)
+    assert parent['_context_line'] == 'old'
+
+
+def test_a_merged_break_prints_with_its_end_date_not_just_day_one():
+    day1 = _ev('Heritage: Fall Break (no school)', '2026-10-12', 'b1',
+               child='Jack')
+    day2 = _ev('Heritage: Fall Break (no school)', '2026-10-13', 'b2',
+               child='Jack')
+    data = {'_one_brain_two_layer': True, 'events': [day1, day2],
+            'action_items': []}
+    rows = _event_rows(_sections(_sender(), data))
+    assert len(rows) == 1
+    assert rows[0].get('end_date') == '2026-10-13'
+
+
+def test_the_clean_subject_skips_a_demoted_row():
+    def data():
+        return {'_one_brain_two_layer': True,
+                'events': [_ev('Soccer practice', '2026-10-05', 'e1'),
+                           _ev('Odd thing', '2026-10-06', 'e2',
+                               _editorial_layer='must_know',
+                               _check_uncertain=True)],
+                'action_items': []}
+    _s, _html, _text, subject = _render(FOUNDER, data)
+    assert 'Odd thing' not in subject
+
+
+# ------------------------------------------------ randomized invariant
+import random as _random  # noqa: E402
+
+_REAL_EVENTS = ['Soccer practice', 'Picture day', 'Band concert',
+                'Pack 12: Pack Meeting', 'Dress Rehearsal for the Fall Play',
+                'Bring Your Child to Work Day', 'Gym class', 'Book fair',
+                'Chess club', 'Fall festival', 'Science fair', 'Open house']
+_PREP_EVENTS = ['Bring shoes for gym', 'Wear pink', 'Pack lunch',
+                'Dress in costume', 'Bring a friend to dance day']
+_CLOSURE_EVENTS = ['No school - teacher planning day',
+                   'ECFS: Holiday', 'Chess Club: no class (holiday)']
+_ASKS = ['Order yearbook', 'Pay lunch account', 'Sign permission slip',
+         'RSVP for Fall festival', 'Schedule physical', 'Upload records',
+         'Venmo the coach', 'Return the medical form']
+_PREPS = ['Bring a snack', 'Wear red', 'Return library books',
+          'Study for the quiz', 'Pack your cleats']
+_HOMEWORK = ['Complete the Unit 1 Test', 'Finish the book report',
+             'Complete the Unit 2 Quiz']
+
+
+def _fuzz_data(rng, n):
+    day0 = date(2026, 10, 5)
+
+    def iso(offset):
+        return date.fromordinal(day0.toordinal() + offset).isoformat()
+
+    events, actions = [], []
+    for i in range(rng.randint(6, 22)):
+        pool = rng.choice([_REAL_EVENTS, _REAL_EVENTS, _PREP_EVENTS,
+                           _CLOSURE_EVENTS])
+        title = f'{rng.choice(pool)} {n}x{i}'
+        row = _ev(title, iso(rng.randint(-2, 24)) if rng.random() > 0.1
+                  else None, f'ev{n}x{i}',
+                  child=rng.choice(['', 'Jack', 'Lucie', 'Family']))
+        if rng.random() < 0.3:
+            row['time'] = rng.choice(['9:00 AM', '3:00 PM', '6:30 PM'])
+        if rng.random() < 0.2:
+            row['description'] = f'detail {n}x{i}'
+        if rng.random() < 0.15:
+            row['_editorial_layer'] = 'must_know'
+        events.append(row)
+    for i in range(rng.randint(2, 14)):
+        pool = rng.choice([_ASKS, _ASKS, _PREPS, _HOMEWORK])
+        row = _todo(f'{rng.choice(pool)} {n}y{i}',
+                    iso(rng.randint(-5, 25)) if rng.random() > 0.3 else None,
+                    f'ac{n}y{i}', child=rng.choice(['', 'Jack', 'Lucie']))
+        if rng.random() < 0.15:
+            row['_editorial_layer'] = 'must_know'
+        actions.append(row)
+    return {'_one_brain_two_layer': True, 'events': events,
+            'action_items': actions}
+
+
+def _clone(data):
+    return {**data, 'events': [dict(e) for e in data['events']],
+            'action_items': [dict(a) for a in data['action_items']]}
+
+
+@pytest.mark.parametrize('hour', [7, 18])
+def test_randomized_nothing_the_ordinary_letter_needs_is_lost(hour):
+    """Every row the ordinary letter shows that is today, tomorrow, overdue
+    or must-know appears in the clean HTML and text (as a row or a gray
+    line); every other ordinary row is printed or listed in the held
+    comment."""
+    rng = _random.Random(20261005 + hour)
+    for n in range(40):
+        data = _fuzz_data(rng, n)
+        ordinary = _sender(STRANGER, hour)._one_brain_chronological_sections(
+            _clone(data))
+        clean_sender = _sender(FOUNDER, hour)
+        html = clean_sender._generate_html_v2_one_brain(_clone(data), 10)
+        text = _sender(FOUNDER, hour)._generate_text_one_brain(_clone(data))
+        held_events = set(clean_letter.held_event_ids(html))
+        held_actions = set(clean_letter.held_action_ids(html))
+        today = TODAY
+        for heading, rows in ordinary:
+            for kind, item in rows:
+                title = str(item.get('title') or item.get('task'))
+                row_id = (item.get('event_id') if kind == 'event'
+                          else item.get('_action_id'))
+                day = clean_letter._day(item, kind)
+                must = (heading in ('Today', 'Tonight', 'Tomorrow')
+                        or clean_letter.is_must_know(item)
+                        or (kind == 'action' and day is not None
+                            and day < today))
+                shown = title in html and title in text
+                listed = row_id in (held_events if kind == 'event'
+                                    else held_actions)
+                if must:
+                    assert shown, (n, hour, heading, title)
+                else:
+                    assert shown or listed, (n, hour, heading, title)

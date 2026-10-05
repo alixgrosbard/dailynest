@@ -7285,6 +7285,7 @@ class DigestSender:
         # for them only; every other family is byte-identical.
         _clean = self._clean_letter_active()
         _kid_names, _org_names = [], []
+        _restated_todos = []
         # An event row is always an event: only a to-do can be prep, so a
         # writer event titled like an instruction ("Dress Rehearsal for the
         # Fall Play", "Field Day: wear sneakers") is never turned into one.
@@ -7413,10 +7414,23 @@ class DigestSender:
                                      a, _event, _kid_names))]
                     _asks = [a for a in _nested
                              if not any(a is p for p in _prep)]
+                    # A to-do due before its event's day (due today or
+                    # tomorrow, or just overdue) would only show as a gray
+                    # line on the event's day, after it is due: it is a To
+                    # do row, whatever it restates.
+                    _early = [a for a in _prep
+                              if _clean_letter.due_before_event(
+                                  a, _event, today)]
+                    _prep = [a for a in _prep
+                             if not any(a is e for e in _early)]
                     _moved.extend(_asks)
+                    _moved.extend(_early)
                     _event.pop('_clean_prep_actions', None)
                     if _prep:
                         _event['_clean_prep_actions'] = list(_prep)
+                    _restated_todos.extend(
+                        a for a in _prep
+                        if _clean_letter.restates_event(a, _event, _kid_names))
                     _prep = [a for a in _prep
                              if not _clean_letter.restates_event(
                                  a, _event, _kid_names)]
@@ -7537,6 +7551,7 @@ class DigestSender:
         # The bottom To do list shows the five most urgent, period (founder
         # 2026-09-28, after Ashley Deitch cancelled with 18 open). Nothing
         # is hidden or stored differently; the rest wait their turn.
+        _held_todos = []
         if _clean and grouped.get('To do'):
             # Clean letter: every to-do except pure prep and homework, due
             # within 14 days or undated (a must-know one at any date), fed
@@ -7545,13 +7560,18 @@ class DigestSender:
             # prints only when due today or tomorrow.
             try:
                 import clean_letter as _clean_letter
+                _all_todo = list(grouped['To do'])
                 grouped['To do'] = [
-                    (kind, item) for kind, item in grouped['To do']
+                    (kind, item) for kind, item in _all_todo
                     if kind == 'action'
                     and _clean_letter.todo_prints(item, today)]
+                _held_todos = [row for row in _all_todo
+                               if not any(row[1] is kept[1]
+                                          for kept in grouped['To do'])]
             except Exception as _clean_todo_error:
                 print(f'[clean-letter] to-do filter skipped (non-fatal): '
                       f'{_clean_todo_error}')
+        _pre_cap_todo = list(grouped.get('To do') or [])
         try:
             import todo_cap as _todo_cap
             if (_layout_v2 and _todo_cap.enabled()
@@ -7591,6 +7611,17 @@ class DigestSender:
             import clean_letter as _clean_letter
             ordered, _clean_report = _clean_letter.shape(
                 ordered, today, _kid_names, _org_names, _clock_rank)
+            # Every to-do that does not print is listed too (the filter's
+            # and the five-item cap's), so the stored letter accounts for
+            # every row it did not show.
+            _printed_todo = {id(item) for _h, rows in ordered
+                             for _k, item in rows}
+            for _row in list(_held_todos) + [
+                    r for r in _pre_cap_todo if id(r[1]) not in _printed_todo
+            ] + [('action', a) for a in _restated_todos]:
+                if id(_row[1]) not in _printed_todo:
+                    _clean_report['held'].append(
+                        ('action', _row[1], 'todo_not_printed'))
             self._clean_letter_report = _clean_report
         return ordered
 
@@ -7617,6 +7648,9 @@ class DigestSender:
 
             if sections and _change_lead.is_heading(sections[0][0]):
                 for kind, item in sections[0][1]:
+                    # A row the second reader marked uncertain never leads.
+                    if _subject_demoted(item):
+                        continue
                     # An evening letter is about tonight and tomorrow: an
                     # all-day change for today has already happened.
                     if (evening and _day_of(kind, item) == today.isoformat()
@@ -7628,6 +7662,8 @@ class DigestSender:
             for _heading, rows in sections:
                 for kind, item in rows:
                     if item.get('_editorial_layer') != 'must_know':
+                        continue
+                    if _subject_demoted(item):
                         continue
                     if _title(kind, item):
                         must.append((_day_of(kind, item) or '9999',
@@ -8098,7 +8134,17 @@ class DigestSender:
                     lines.append('  ' + ' | '.join(meta))
                 if item.get('_fit_mode') == 'compact':
                     # LETTER FIT: the HTML shows this far-out row as one
-                    # line, so the text twin does too.
+                    # line, so the text twin does too. The clean letter's
+                    # compact row also shows its description and its gray
+                    # prep line (the HTML compact row's detail), so its
+                    # text twin carries both.
+                    if self._clean_letter_active():
+                        _compact_description = str(
+                            item.get('description') or '').strip()
+                        if _compact_description:
+                            lines.append('  ' + _compact_description)
+                        if kind == 'event' and item.get('_context_line'):
+                            lines.append('  ' + str(item.get('_context_line')))
                     lines.append('')
                     continue
                 description = str(item.get('description') or '').strip()

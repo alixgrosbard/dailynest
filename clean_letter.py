@@ -51,8 +51,10 @@ twin, the subject and the preview all read the same rows):
 7. No repeats: a school email's copy of a closure the published school
    calendar already shows on the same day prints once, as the calendar row,
    but only when the two are provably the same school (same name or alias
-   after school_key normalization) or name the same kid; another school's
-   closure, or one that names neither a school nor a kid, stays its own row.
+   after school_key normalization), never on a kid in common, the email row
+   is not must-know, and its WHOLE title and description say nothing the
+   calendar row does not ("Chess Club: no class (holiday)", "Aftercare:
+   closed for the holiday", "ECFS: Holiday / Aftercare open 8-6" all stay).
    The existing say-it-once passes (letter_standard.one_fact_one_row) run
    once more on exactly the printed rows.
 8. Undated events print only if the writer marked them must-know.
@@ -60,8 +62,9 @@ twin, the subject and the preview all read the same rows):
    the letter is left as it was.
 
 Nothing is marked compact unless the whole shape succeeds (all or nothing).
-Rows held back because they are not yet near (far-off events) are listed in
-an invisible comment in the stored letter (``held_ids_comment``) so
+Every row not printed (far-off, undated or past events, a repeat or prep event
+that folded into another row, every to-do that waits or is cut by the cap) is
+listed in an invisible comment in the stored letter (``held_ids_comment``) so
 carry_forward can still bring them back on a later morning: carry_forward
 only carries rows it finds in the last DELIVERED letter, and a far-off row
 the clean letter did not print would otherwise depend on the writer
@@ -317,10 +320,28 @@ def todo_in_window(item, today: date) -> bool:
     return due <= today + timedelta(days=TODO_DAYS)
 
 
+# The ordinary letter keeps a to-do that is overdue for up to three days
+# (row hygiene hides it after that), so the clean letter does too.
+OVERDUE_GRACE_DAYS = 3
+
+
 def due_soon(item, today: date) -> bool:
-    """Due today or tomorrow (the two days nothing may print nowhere)."""
+    """Due today or tomorrow, or overdue within the ordinary letter's
+    grace: the days nothing may print nowhere."""
     due = _day(item, 'action')
-    return due is not None and today <= due <= today + timedelta(days=1)
+    return (due is not None
+            and today - timedelta(days=OVERDUE_GRACE_DAYS) <= due
+            <= today + timedelta(days=1))
+
+
+def due_before_event(action, event, today: date) -> bool:
+    """A due-soon to-do whose deadline is earlier than its event's day.
+    Its gray line would only show on the event's day, after it is due, so it
+    is a To do row instead."""
+    due = _day(action, 'action')
+    day = _day(event, 'event')
+    return (due is not None and day is not None and due < day
+            and due_soon(action, today))
 
 
 def todo_prints(item, today: date) -> bool:
@@ -388,7 +409,7 @@ def important_far(item, day, today: date) -> bool:
 # parent, and it prints as the ordinary event it is (nothing is lost).
 _PREP_EVENT_RE = re.compile(
     r"^\s*(?:bring\b(?!\s+(?:(?:your|a|the)\s+)?"
-    r"(?:child|children|kids?|daughters?|sons?)\b)|wear\b|"
+    r"(?:child|children|kids?|daughters?|sons?|friends?)\b)|wear\b|"
     r"pack\s+(?:a|your|lunch|snack)\b|"
     r"dress\s+(?:in|up|as|nicely)\b|send\s+in\b)", re.I)
 _PREP_VERBS = frozenset(
@@ -400,6 +421,11 @@ def is_prep_event(event) -> bool:
     if not isinstance(event, dict) or is_must_know(event):
         return False
     if str(event.get('time') or '').strip():
+        return False
+    # A row that says more than its title (a description, a place) is a
+    # real event: nesting it would drop that.
+    if (str(event.get('description') or '').strip()
+            or str(event.get('location') or '').strip()):
         return False
     if _day(event, 'event') is None:
         return False
@@ -414,9 +440,13 @@ def prep_event_parent(prep, parents, kid_names=(), org_names=()):
     ("Bring shoes for gym" / "Gym class"). Ambiguous means no parent."""
     day = _day(prep, 'event')
     title = str(prep.get('title') or '')
+    prep_kids = _kids(prep)
     same_day = [p for p in parents
                 if p is not prep and _day(p, 'event') == day
-                and not is_closure(p) and not is_prep_event(p)]
+                and not is_closure(p) and not is_prep_event(p)
+                # The gray line carries no kid of its own: nest only where
+                # the kid is already the parent's.
+                and (not prep_kids or prep_kids <= _kids(p))]
     if not same_day:
         return None
     action = {'task': title, 'child': prep.get('child'),
@@ -445,7 +475,7 @@ def prep_event_parent(prep, parents, kid_names=(), org_names=()):
     return found[0] if len(found) == 1 else None
 
 
-def nest_prep_events(row_lists, kid_names=(), org_names=()):
+def nest_prep_events(row_lists, kid_names=(), org_names=(), undo=None):
     """``row_lists`` are the printed ``[(kind, item)]`` lists, in place.
     Returns [(prep_event, parent)] nested; the prep rows are removed from
     their lists and the parent carries the gray line."""
@@ -462,6 +492,9 @@ def nest_prep_events(row_lists, kid_names=(), org_names=()):
     for rows in row_lists:
         rows[:] = [(k, i) for k, i in rows if id(i) not in gone]
     for prep, parent in nested:
+        if undo is not None:
+            undo.append((parent, '_context_line' in parent,
+                         parent.get('_context_line')))
         try:
             import todo_cap as _todo_cap
             line = _todo_cap.context_line(
@@ -524,26 +557,47 @@ def _school_keys(item, published: bool):
     return keys
 
 
-def _same_school_or_kid(email_row, published_row) -> bool:
-    """An email closure folds into the published closure only when the two
-    are provably the same school (the same school name or alias once
-    normalized) or both name the same kid. A different school, or a row that
-    names neither a school nor a kid, stays its own row: "Brooklyn Friends
-    Preschool: Holiday" is not ECFS's Indigenous Peoples' Day."""
-    if _kids(email_row) & _kids(published_row):
-        return True
-    return bool(_school_keys(email_row, False)
-                & _school_keys(published_row, True))
+def _matching_school_words(email_row, published_row):
+    """The words of the school name the email row and the published row
+    share (the "School:" before the colon, its place), or None when they are
+    not provably the same school. A kid in common proves nothing: Jack's
+    chess club, ballet and aftercare all name Jack."""
+    try:
+        from school_calendar import school_key
+    except Exception:
+        return None
+    cal_keys = _school_keys(published_row, True)
+    if not cal_keys:
+        return None
+    words = set()
+    found = False
+    title = str(email_row.get('title') or '')
+    head, sep, tail = title.partition(':')
+    names = [email_row.get('location')]
+    if sep and tail.strip() and len(head) <= 60:
+        names.append(head)
+    for name in names:
+        try:
+            key = school_key(str(name or ''))
+        except Exception:
+            key = ''
+        if key and key in cal_keys:
+            found = True
+            words |= _tokens(str(name or ''))
+    return words if found else None
 
 
 def closure_duplicates(events):
     """(gone, kept) pairs: a school email's copy of a closure the published
     calendar already prints on the same day (e.g. "Northwestern Middle
     School: Holiday" beside the calendar's "Holiday - schools closed").
-    The published row stays. The email row goes only when it is provably the
-    same school or the same kid (``_same_school_or_kid``), has no clock
-    time, and every word it says is closure vocabulary or already in the
-    calendar row's title, so "Holiday - aftercare open 8-6" stays."""
+    The published row stays. The email row goes only when it provably names
+    the SAME school (``school_key``, never a kid in common), is not
+    must-know, has no clock time, and says nothing the calendar row does
+    not: every word of its WHOLE title and its description, the school's own
+    name aside, is closure vocabulary or already in the calendar row's
+    title. "Chess Club: no class (holiday)", "Aftercare: closed for the
+    holiday" and "ECFS: Holiday" with "Aftercare open 8-6" all stay."""
     try:
         import schedule_change_lead as _scl
     except Exception:
@@ -557,7 +611,7 @@ def closure_duplicates(events):
     for event in events:
         if not isinstance(event, dict):
             continue
-        if any(event is p for p in published):
+        if any(event is p for p in published) or is_must_know(event):
             continue
         if str(event.get('time') or '').strip():
             continue
@@ -568,10 +622,12 @@ def closure_duplicates(events):
         for cal in published:
             if day is None or _day(cal, 'event') != day:
                 continue
-            if not _same_school_or_kid(event, cal):
+            school_words = _matching_school_words(event, cal)
+            if school_words is None:
                 continue
-            extra = (_tokens(_scl._after_prefix(title))
-                     - _GENERIC_CLOSURE - _tokens(cal.get('title')))
+            said = _tokens(title + ' ' + str(event.get('description') or ''))
+            extra = (said - school_words - _GENERIC_CLOSURE
+                     - _tokens(cal.get('title')))
             if not extra:
                 out.append((event, cal))
                 break
@@ -603,8 +659,11 @@ def same_day_word_pairs(rows, kid_names=(), org_names=()):
 
 
 # ---------------------------------------------------------------- the shape
-def _row_id(item):
-    for key in ('event_id', '_event_id', '_carried_id'):
+def _row_id(item, kind='event'):
+    keys = (('event_id', '_event_id', '_carried_id') if kind == 'event'
+            else ('action_id', '_action_id', 'item_id', '_state_item_id',
+                  '_carried_id'))
+    for key in keys:
         value = str((item or {}).get(key) or '').strip()
         if value and _ID_OK.match(value):
             return value
@@ -612,32 +671,90 @@ def _row_id(item):
 
 
 def held_ids_comment(held) -> str:
-    """Invisible list of far-off events held back today, for carry_forward."""
-    ids = []
-    for kind, item, reason in held or []:
-        if kind != 'event' or reason != 'far_out':
-            continue
-        row_id = _row_id(item)
-        if row_id and row_id not in ids:
-            ids.append(row_id)
-    if not ids:
+    """Invisible list of every row held back today (far-off, undated or past
+    events, repeats and prep events that folded into another row, to-dos
+    that wait), for carry_forward: ``e=`` event ids, ``a=`` to-do ids."""
+    ids = {'event': [], 'action': []}
+    for kind, item, _reason in held or []:
+        row_id = _row_id(item, kind)
+        if row_id and kind in ids and row_id not in ids[kind]:
+            ids[kind].append(row_id)
+    parts = []
+    if ids['event']:
+        parts.append('e=' + ','.join(ids['event']))
+    if ids['action']:
+        parts.append('a=' + ','.join(ids['action']))
+    if not parts:
         return ''
-    return '<!--dn-clean-held:e=' + ','.join(ids) + '-->'
+    return '<!--dn-clean-held:' + ';'.join(parts) + '-->'
 
 
-def held_event_ids(letter_html) -> list:
-    """Event ids a delivered clean letter held back (see held_ids_comment)."""
+def _held_ids(letter_html, wanted) -> list:
     out = []
     for blob in _HELD_RE.findall(letter_html or ''):
         for part in blob.split(';'):
             key, _, values = part.partition('=')
-            if key.strip() != 'e':
+            if key.strip() != wanted:
                 continue
             for value in values.split(','):
                 value = value.strip()
                 if value and _ID_OK.match(value) and value not in out:
                     out.append(value)
     return out
+
+
+def held_event_ids(letter_html) -> list:
+    """Event ids a delivered clean letter held back (see held_ids_comment)."""
+    return _held_ids(letter_html, 'e')
+
+
+def held_action_ids(letter_html) -> list:
+    """To-do ids a delivered clean letter held back."""
+    return _held_ids(letter_html, 'a')
+
+
+def _swap_plan(before, after, key):
+    """Reconcile a pass's returned list with the rows handed to it: which
+    rows are gone, and which rows were replaced by a new copy (a merged
+    break keeps its first day as a copy with an end date). None when a new
+    row cannot be placed, so the caller uses no part of the pass."""
+    after_ids = {id(x) for x in after}
+    before_ids = {id(x) for x in before}
+    pool = {}
+    for row in before:
+        if id(row) not in after_ids:
+            pool.setdefault(key(row), []).append(row)
+    swap = {}
+    for row in after:
+        if id(row) in before_ids:
+            continue
+        candidates = pool.get(key(row)) or []
+        if not candidates:
+            return None
+        swap[id(candidates.pop(0))] = row
+    gone = {id(row) for row in before
+            if id(row) not in after_ids and id(row) not in swap}
+    return gone, swap
+
+
+def _event_key(item):
+    return (str(item.get('title') or ''), str(item.get('date') or '')[:10])
+
+
+def _action_key(item):
+    return (str(item.get('task') or item.get('title') or ''),
+            str(item.get('deadline') or '')[:10])
+
+
+def _undo_lines(line_undo):
+    """Put back every gray line a prep event was nested into, newest first,
+    so the fallback letter does not print a prep title twice."""
+    for parent, had, old in reversed(line_undo):
+        if had:
+            parent['_context_line'] = old
+        else:
+            parent.pop('_context_line', None)
+    del line_undo[:]
 
 
 def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
@@ -649,6 +766,7 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
     that stayed). Fail-open: any error returns the sections unchanged."""
     report = {'held': [], 'dropped': [], 'rescued': [], 'fell_back': False}
     marked = []     # (item, had_fit_mode, old_fit_mode): all-or-nothing
+    line_undo = []  # (parent, had_context_line, old): all-or-nothing
     try:
         import schedule_change_lead as _scl
         sections = list(sections or [])
@@ -699,42 +817,59 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
         events = [i for k, i in printed if k == 'event']
         actions = [i for k, i in printed if k == 'action']
         gone = {}
+        swap = {}
         for drop, kept in closure_duplicates(events):
             gone[id(drop)] = drop
             report['dropped'].append((drop, kept, 'closure_twice'))
+            report['held'].append(('event', drop, 'closure_twice'))
         events = [e for e in events if id(e) not in gone]
         try:
             import letter_standard as _ls
             kept_events, kept_actions, folded = _ls.one_fact_one_row(
                 events, actions, kid_names, org_names)
+            # Use the lists the pass RETURNS, not the rows handed to it: a
+            # merged break comes back as a copy of its first day with an end
+            # date, and the later days leave.
+            event_plan = _swap_plan(events, kept_events, _event_key)
+            action_plan = _swap_plan(actions, kept_actions, _action_key)
+            if event_plan is None or action_plan is None:
+                raise RuntimeError('a merged row could not be placed')
+            for ids in (event_plan[0], action_plan[0]):
+                for row_id in ids:
+                    gone[row_id] = True
+            swap.update(event_plan[1])
+            swap.update(action_plan[1])
             for drop, kept in folded:
-                gone[id(drop)] = drop
                 report['dropped'].append((drop, kept, 'same_fact'))
         except Exception as fold_error:
             print(f'[clean-letter] final fold skipped (non-fatal): {fold_error}')
 
         def keep(rows):
-            return [(k, i) for k, i in rows if id(i) not in gone]
+            return [(k, swap.get(id(i), i)) for k, i in rows
+                    if id(i) not in gone]
 
         change = keep(change or [])
         week_rows = keep([(k, i) for *_r, k, i in sorted(
             week, key=lambda r: r[:3])])
         coming_rows = keep([(k, i) for *_r, k, i in sorted(
             coming, key=lambda r: r[:3])])
-        # A standalone prep event ("Bring shoes for gym") nests under the
-        # same-day event it belongs to, only when that event prints.
         today_k, tomorrow_k, undated_k = (
             keep(today_rows), keep(tomorrow_rows), keep(undated))
+        # A standalone prep event ("Bring shoes for gym") nests under the
+        # same-day event it belongs to, only when that event prints.
         for prep, parent in nest_prep_events(
                 [today_k, tomorrow_k, week_rows, coming_rows], kid_names,
-                org_names):
+                org_names, undo=line_undo):
             report['dropped'].append((prep, parent, 'prep_event'))
+            report['held'].append(('event', prep, 'prep_event'))
         # A prep to-do nested as the gray line under an event that does not
         # print today (held far out, or folded away) would print nowhere.
-        # One due today or tomorrow prints in To do instead.
+        # One due today or tomorrow (or just overdue) prints in To do.
         printed_ids = {id(i) for rows in (change, today_k, tomorrow_k,
                                           week_rows, coming_rows, undated_k)
                        for k, i in rows if k == 'event'}
+        printed_ids |= {old_id for old_id, new_row in swap.items()
+                        if id(new_row) in printed_ids}
         todo_rows = keep(todo)
         todo_ids = {id(i) for _k, i in todo_rows}
         rescued = []
@@ -774,22 +909,32 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
                 out.append((heading, rows))
         if not out and any(rows for _h, rows in sections):
             # Never empty a letter: one that would print nothing keeps
-            # the shape it had (and no row is left marked compact).
+            # the shape it had (and no row is left marked compact, and no
+            # prep title is left on a gray line as well as in its row).
+            _undo_lines(line_undo)
             report['fell_back'] = True
             report['held'] = []
             return sections, report
         # Marked last, and undone on any failure: the hold-back of detail is
         # all or nothing, never a half-compacted letter.
-        for _kind, item in week_rows + coming_rows:
-            # A glance, not a full row; a row still carrying nested to-dos
-            # or a gray prep line keeps its full form so they are not lost
-            # (a compact row prints neither).
-            marked.append((item, '_fit_mode' in item, item.get('_fit_mode')))
-            if item.get('_context_actions') or item.get('_context_line'):
-                if item.get('_fit_mode') == 'compact':
-                    item['_fit_mode'] = 'full'
-            else:
-                item['_fit_mode'] = 'compact'
+        for in_week, rows in ((True, week_rows), (False, coming_rows)):
+            for _kind, item in rows:
+                marked.append((item, '_fit_mode' in item,
+                               item.get('_fit_mode')))
+                # A glance, not a full row. A row that still carries nested
+                # to-dos or a gray prep line, a grouped game (it folded its
+                # coach update and snack duty into one row) and, this week,
+                # a must-know row stay in full, as letter_fit keeps them.
+                full = bool(item.get('_context_actions')
+                            or item.get('_context_line')
+                            or item.get('_context_event_titles')
+                            or item.get('_game_source_members')
+                            or (in_week and is_must_know(item)))
+                if full:
+                    if item.get('_fit_mode') == 'compact':
+                        item['_fit_mode'] = 'full'
+                else:
+                    item['_fit_mode'] = 'compact'
         return out, report
     except Exception as e:
         print(f'[clean-letter] shape skipped (non-fatal): {e}')
@@ -798,6 +943,7 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
                 item['_fit_mode'] = old
             else:
                 item.pop('_fit_mode', None)
+        _undo_lines(line_undo)
         report['fell_back'] = True
         report['held'] = []
         return sections, report
