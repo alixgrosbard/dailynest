@@ -61,6 +61,42 @@ def test_an_evening_letter_leaves_out_what_already_happened_today():
     ])
 
 
+def test_a_noon_letter_leaves_out_this_mornings_events():
+    # Founder 2026-10-05: "A noon or evening digest can't have items from
+    # earlier in the day." Not an evening letter; the 12:00 landing hour
+    # alone decides. All-day today rows and today's to-dos stay.
+    sender = _sender(hour=12, minute=5)
+    sections = sender._one_brain_chronological_sections({
+        '_one_brain_two_layer': True,
+        'events': [
+            {'title': 'Drop-off coffee', 'date': '2026-09-25', 'time': '8:45 AM'},
+            {'title': 'Dress-down day', 'date': '2026-09-25'},
+            {'title': 'Soccer', 'date': '2026-09-25', 'time': '4:00 PM'},
+            {'title': 'Lunch bunch', 'date': '2026-09-25', 'time': '11:55 AM'},
+        ],
+        'action_items': [{'task': 'Pay the installment',
+                          'deadline': '2026-09-25'}],
+    })
+    got = [t for _h, t in _titles(sections)]
+    assert 'Drop-off coffee' not in got
+    assert {'Dress-down day', 'Soccer', 'Lunch bunch', 'Pay the installment'} <= set(got)
+
+
+def test_a_seven_am_letter_landing_late_keeps_its_own_seven_am_row():
+    # The family's slot is 7:00 (the default); the letter lands at 7:20.
+    # The reference clock snaps back to the slot, so the 7:00 row stays.
+    sender = _sender(hour=7, minute=20)
+    sections = sender._one_brain_chronological_sections({
+        '_one_brain_two_layer': True,
+        'events': [
+            {'title': 'Early drop-off', 'date': '2026-09-25', 'time': '7:00 AM'},
+            {'title': 'Before-care', 'date': '2026-09-25', 'time': '6:30 AM'},
+        ],
+    })
+    got = [t for _h, t in _titles(sections)]
+    assert 'Early drop-off' in got and 'Before-care' not in got
+
+
 def test_a_morning_letter_keeps_todays_events_and_drops_yesterdays():
     sender = _sender(hour=7)
     sections = sender._one_brain_chronological_sections({

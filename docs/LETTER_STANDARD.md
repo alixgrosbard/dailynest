@@ -1,12 +1,16 @@
 # The Letter Standard
 
 **For Alix's signature. Drafted 2026-09-27, revised 2026-10-03** after the
-October 2 delivered letters were reviewed (four rules added below, and a
-section on who grades the grader). One page. It says what a correct
+October 2 delivered letters were reviewed, **and again 2026-10-05** on
+Alix's edits (time, not day; fidgets; changes lead; the subject is the
+most important item) plus a read back through every letter fix since
+August for anything this page had left out. It says what a correct
 DailyNest briefing is. Every rule in the sections below has an id, and
 `letter_standard.py` checks that rule against the finished letter, the
 same way for every family: before it sends, and again every night on the
-letters Gmail actually received (Resend HTML). If a rule cannot be
+letters Gmail actually received (Resend HTML). A rule marked **(nightly
+fact-check)** is checked by the overnight read of each letter against its
+own emails instead, because it needs the emails. If a rule cannot be
 checked, it does not belong in those sections; a rule we want but cannot
 yet check sits under **Proposed, not yet checked** and does not count in
 the score until its checker lands.
@@ -23,13 +27,25 @@ without making it wrong; it costs points on the daily score.
   errands, travel, shopping, deliveries, work, hiring, or a brand pitch.
   When a row could plausibly be a kid thing, it stays. Losing a real kid
   item is worse than any other mistake on this page.
+- **nothing_vanishes** (hard). An upcoming event in yesterday's letter is
+  in today's, in the same words, unless its day has passed, the parent
+  tapped Done or Hide, or a check hid it. (Aug 26-27 baseline: 27% of rows
+  gone overnight with nothing tapped; memory has been on for every family
+  since Oct 4.) Check: yesterday's delivered rows against today's.
+- **hidden_not_deleted** (hard). Nothing leaves a letter silently. A row a
+  check removed sits in the Hidden footer with one tap to bring it back;
+  the only rows with no footer entry are exact repeats, which fold into the
+  copy that stayed. A parent's own Hide is the one thing that hides for
+  good.
 
 ## One row per fact
 
 - **one_fact_one_row** (hard). No fact appears twice, however it is worded
   and whichever emails said it.
 - **canceled_replaces_live** (hard). A canceled event appears once,
-  marked canceled. The live original never sits beside it.
+  marked canceled. The live original never sits beside it. A cancellation
+  email never removes a published school day off, and a postponed day
+  stays beside its original.
 - **canceled_has_its_day** (hard). A cancellation names the day it cancels,
   and that day hasn't passed. A cancellation of something that already
   happened, or with no day at all, is noise.
@@ -38,17 +54,34 @@ without making it wrong; it costs points on the daily score.
   the bottom to-do layout is on (founder 2026-09-29): prep becomes a gray
   line inside the event and every real ask goes to To do at the bottom.
 
-## Dates
+## Dates and times
+
+The clock that matters is the hour the letter lands in the family's
+inbox, not the calendar day (Alix 2026-10-05: "a noon or evening digest
+can't have items from earlier in the day").
 
 - **nothing_past** (hard). No event dated before the letter's day, unless
-  it is a multi-day event still running, or it is shown only as the
-  context of a to-do that is still due. No to-do more than 3 days overdue.
+  it is a multi-day event still running (a break under way shows under
+  Today, never under an "Earlier"), or it is shown only as the context of
+  a to-do that is still due. No to-do more than 3 days overdue.
+- **already_happened** (hard). Nothing with a clock time earlier than the
+  hour the letter lands, whatever the hour: a noon letter has no 9am
+  drop-off, a 4pm letter no 1pm pickup. The letter's own slot is the
+  reference when it lands within two hours of it, so a 7am letter that
+  lands at 7:20 keeps its 7:00 row. A to-do due today always stays (a form
+  is still due at 7pm).
+- **evening_is_about_tomorrow** (hard). An evening letter (landing at 3pm
+  or later, family's clock) is about tonight and tomorrow: an all-day row
+  for today has already happened, "Today" reads "Tonight", and the subject
+  and preview lead with tomorrow.
 - **right_day_heading** (hard). A row sits under the heading of its own day.
   The one exception is an event shown early under "Prepare for" because
   its to-do is due today.
-- **evening_is_about_tomorrow** (hard). An evening letter (sent at 3pm or
-  later, family's clock) never lists something from earlier today as still
-  to come.
+- **date_is_in_the_email** (hard, nightly fact-check). Every date in a
+  letter is written in the email the row came from (Alix 2026-09-30:
+  "DailyNest must never get a date wrong"). A to-do's deadline is never
+  its event's day unless the email says so. When the email gives no date,
+  the row says "date to confirm" rather than guess.
 - **detail_adds_something** (soft). The line under a row adds something. It
   never just repeats the title, the date, or the time.
 
@@ -59,8 +92,9 @@ without making it wrong; it costs points on the daily score.
 - **kid_pill_matches_words** (hard). A row whose words name one kid never
   carries a different kid's tag.
 - Unsure means no tag. Family only when the row says the whole household
-  or the whole school. (The rule that decides this is shared by every
-  letter; the grader checks the two hard cases above.)
+  or the whole school; a whole-school day at a school two registered kids
+  attend is never one kid's. (The rule that decides this is shared by
+  every letter; the grader checks the two hard cases above.)
 
 ## Length
 
@@ -71,6 +105,21 @@ without making it wrong; it costs points on the daily score.
 
 ## The opening
 
+- **change_leads** (hard). A school or activity cancellation, closure, day
+  off, or schedule change in the next 7 days is the first thing in the
+  letter and the subject line, above everything else (Jen Himmel,
+  2026-10-01: "I missed the update on Ari not having after school"). A
+  long break leads in the week before it and on its first day, never every
+  day it runs. In an evening letter an all-day change for today has
+  already happened and tomorrow's leads.
+- **subject_is_the_top_item** (hard). The subject names the most important
+  row in the letter, in this order: a schedule change (above), then
+  something due or happening today (tomorrow, in an evening letter), then
+  the lead event. Never a row the second reader could not place, never
+  another day's row when today has one. Check: the grader picks the lead
+  by this order from the rows it can see and compares. (The change half
+  runs today; the rest lands with its checker and until then is the
+  renderer's rule, not scored.)
 - **subject_in_body** (hard). Whatever the subject line names is in the
   letter.
 - **preheader_in_body** (hard). Same for the inbox preview line.
@@ -79,29 +128,76 @@ without making it wrong; it costs points on the daily score.
 - **highlights_are_real** (hard). The "Before you head out" box lists at
   most 3 rows, each one also in the letter. Every family gets the same box
   by the same rule.
+- **weather_is_the_letters_day** (soft). The weather line is about the day
+  the letter covers (tomorrow, in an evening letter) and the town the
+  family typed or we named to them, with a way to change it. No town we
+  can stand behind means no line, never a guess.
+- **sunday_shows_the_week** (soft). The Sunday letter opens with Monday to
+  Sunday, built from the same rows the letter already carries.
 
 ## Craft
 
 - **clean_titles** (hard). Every title is a whole, readable phrase: no
-  code, no cut-off sentence, no fragment.
-- **todo_is_a_task** (soft). A to-do is one thing to do with a finish line.
-  "Stop sending fidgets", "include both teachers when emailing", "if not
-  already" are rules or hedges, not tasks. So is an everyday rule with no
-  date: a dress code, gear for every session, "no dogs on the field",
-  "have your ID ready".
+  code, no cut-off sentence, no fragment, and never a title that argues
+  with itself ("Confirm camp is in session today and tip camp staff").
+- **todo_is_a_task** (hard, was soft until Alix 2026-10-05: "Stop sending
+  fidgets - should not be a to do"). A to-do is one thing to do with a
+  finish line. "Stop sending fidgets", "include both teachers when
+  emailing", "if not already" are rules or hedges, not tasks. So is an
+  everyday rule with no date: a dress code, gear for every session, "no
+  dogs on the field", "have your ID ready". These never render as a to-do;
+  the writer is told so, and the grader fails the letter if one slips
+  through.
 - **short_todo_list** (soft). The To do list shows the five most urgent.
   A sixth only when it is due today or tomorrow.
 - **has_source** (soft). Every row links to where it came from.
+- **source_is_the_right_email** (hard). A "See email" button opens the
+  email the row actually came from, one that carries the row's own words.
+  Never a stranger's email, never a different family's. No link beats a
+  wrong link (Lauren, 2026-08-31: 8 of 31 rows opened one unrelated
+  email). Check: at send, the linked email must contain the row's
+  distinctive words; nightly, the link audit.
 - **not_empty** (hard). A letter has at least one row. An empty letter is
-  never mailed.
+  never mailed; an empty result is a search failure, and the letter looks
+  further back before it gives up.
 
-## Proposed, not yet checked (added 2026-10-03, from the October 2 letters)
+## Delivery
 
-Four rules the first draft did not have. Each one names a defect read off
-a letter Gmail actually received that day. **None of these counts in the
-score yet.** The first three move up into the sections above the day
-their checker lands in `letter_standard.py`; each says how it will be
-checked. The fourth is checked by people, not code, and stays here.
+Not rules about the words, but a parent notices them first. Checked by
+the watchdog and the morning scoreboard, not the letter grader.
+
+- **on_time** (hard). The letter lands within 15 minutes of the promised
+  time. Late is late, whatever the cause. A family's first two letters are
+  never late and never skipped.
+- **never_overnight** (hard). An automatic letter never lands between 10pm
+  and 6am on the family's clock; one that finishes late waits for 6am.
+- **one_letter_per_slot** (hard). One letter per send time, to every
+  recipient on the account, each with their own footer and their own stop
+  link. Never two copies, however many retries it took.
+- **what_was_parked_is_what_mails** (hard). A letter built ahead of its
+  slot mails as the exact bytes a person could have read, and is written
+  for the day it mails, not the day it was built.
+
+## Proposed, not yet checked (added 2026-10-03, extended 2026-10-05)
+
+Rules this page wants that no code scores yet. Each one names a defect
+read off a letter Gmail actually received. **None of these counts in the
+score yet.** A rule moves up into the sections above the day its checker
+lands in `letter_standard.py`; each says how it will be checked. The ones
+marked people-only are checked by the weekly sample read and stay here.
+
+- **nothing_missed** (hard, people and the bake-off judge). Every kid fact
+  in an email we read reaches the letter: a deadline in paragraph six as
+  much as one in the subject line (Alix 2026-10-03: "that's the POINT of
+  this product"). The writer reads whole emails since Oct 3. Code cannot
+  know what it did not write; the weekly sample read and the blind judge
+  that grades test letters against the emails do, and a miss found there
+  counts against the week.
+- **first_letter_finds_the_school** (hard, first letters only). A new
+  family's first letter reaches back to the spring, and when they listed a
+  school it has at least one row from that school. Check: the first
+  letter's rows against the registered schools; a miss triggers the
+  look-back before send (already built), and is counted the next morning.
 
 - **dated_ask_is_todo** (hard). A to-do that is due before its event, or
   that asks for something to be handed in ("send in", "turn in", "upload",
@@ -137,7 +233,8 @@ checked. The fourth is checked by people, not code, and stays here.
 ## How it's scored
 
 Each letter starts at 100. A broken hard rule costs 20, a soft one 4 (at
-most 3 counted per rule). The fleet number each morning is **the share of
+most 3 counted per rule). Delivery rules and nightly fact-check rules are
+reported beside the score, not inside it. The fleet number each morning is **the share of
 last night's letters that broke no hard rule**, with the average score
 beside it and the five worst letters named. One email, not a pile.
 
@@ -188,8 +285,9 @@ kids, schools, activities, timezone, send time.
    choice is to hold it for a person, which means a late or missing letter.
 2. **The undated to-do pile.** Recommended: at most 8 undated to-dos,
    newest first; older ones wait on the dashboard.
-3. **Earlier today's events in a morning letter** are fine; yesterday's are
-   not. (Already how the rules above read.)
+3. **Decided 2026-10-05.** Nothing from earlier than the hour the letter
+   lands, whatever the hour; yesterday's never. (Was "earlier today is fine
+   in a morning letter"; Alix: the letter is judged by time, not day.)
 4. **Sign this page.** After it is signed, no new rule, filter, fold or
    switch is added to the letter code unless the rule it serves is on
    this page first, by id. A fix that cannot name its rule is a patch.
