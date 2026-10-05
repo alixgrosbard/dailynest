@@ -24729,6 +24729,8 @@ def admin_writer_bakeoff():
       Grok, ChatGPT Sol)
       user=all runs every shadow-allowlist family, one after another;
       user=a@x.com,b@y.com runs just those.
+      &judge=auto|anthropic|openai|off picks who grades the letters
+      (auto = Claude, then ChatGPT if the Claude account is unavailable).
       Only one runs at a time, only 1pm-6pm or 10pm-6am ET, and never
       while a real letter is being written.
 
@@ -24763,6 +24765,10 @@ def admin_writer_bakeoff():
                 wanted.append(addr)
         if not wanted:
             return {'error': "missing 'user'"}, 400
+    judge = (request.args.get('judge') or '').strip().lower() or (
+        oneshot_digest.WRITER_JUDGE_VENDOR)
+    if judge not in ('auto', 'anthropic', 'openai', 'off'):
+        return {'error': "judge must be auto, anthropic, openai or off"}, 400
     raw_models = (request.args.get('models') or '').strip()
     models = []
     try:
@@ -24795,6 +24801,7 @@ def admin_writer_bakeoff():
         'families': [addr for _, addr in families],
         'not_found': missing,
         'models': models,
+        'judge': judge,
         'emailed': False,
         'persist': False,
         'problems': problems,
@@ -24813,13 +24820,15 @@ def admin_writer_bakeoff():
                            if families and not problems else 'cannot run')
         return jsonify(payload)
     if oneshot_digest.spawn_writer_bakeoff(
-            None, None, models=models, families=families) is None:
+            None, None, models=models, families=families,
+            judge=judge) is None:
         payload['problems'] = ['a bake-off is already running; wait for it']
         payload['note'] = 'cannot run'
         return jsonify(payload)
     payload['note'] = ('started; nothing is emailed. Each letter is saved, '
                        'scored and blind-graded against the emails in the '
-                       'logs as it finishes, one after another')
+                       'logs as it finishes, one after another; each '
+                       "family's full verdict is saved too")
     return jsonify(payload)
 
 
