@@ -15187,11 +15187,13 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
             persist=False, base_url=base_url, model=model,
             caller_prefix='oneshot_digest.shadow')
         if parsed.get('error'):
-            print(f'[oneshot-shadow] fail-closed for {user_email}: '
-                  f'{parsed["error"]}')
-            maybe_alert_failclosed(
-                f'DailyNest: 2.0 shadow failed for {user_email}',
-                parsed['error'])
+            # A shadow is a practice copy (the writer bake-off, the
+            # founder-only 2.0 copy). Nobody misses a letter when it
+            # fails, so it logs and never emails the founder or starts
+            # the outage pager (founder 2026-10-05, after a ChatGPT 500
+            # in the bake-off read as "Jordan got no briefing").
+            print(f'[oneshot-shadow] fail-closed for {user_email} '
+                  f'(practice copy, no alert): {parsed["error"]}')
             return parsed
 
         html, text, subject = render_oneshot_html(
