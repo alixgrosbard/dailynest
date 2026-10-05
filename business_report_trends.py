@@ -68,7 +68,7 @@ STANDARD_KINDS = {
     "highlights_are_real": ("opening_box", "Opening box lists the wrong things"),
     "clean_titles": ("broken_titles", "Broken or cut-off title"),
     "not_empty": ("empty", "Empty letter"),
-    "todo_is_a_task": ("everyday_rule", "Everyday rule shown as a to-do"),
+    "todo_is_a_task": ("everyday_rule", "General ask or everyday rule shown as a to-do"),
     "short_todo_list": ("long_todo", "To-do list longer than five"),
 }
 # Always shown first, even at zero (founder 2026-09-29: "YOU CANNOT GET A

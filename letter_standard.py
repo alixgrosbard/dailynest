@@ -113,8 +113,11 @@ RULES = {
     'change_leads': (True, "A cancellation, closure or schedule change in "
                            "the next week is the first row and the "
                            "subject."),
-    'todo_is_a_task': (True, "A to-do is one thing to do with a finish "
-                             "line. Not a standing rule, not a hedge."),
+    'todo_is_a_task': (False, "A to-do is one specific thing this family "
+                              "must do, with a finish line. A general ask, "
+                              "a soft reminder, a rule or a don't is not "
+                              "one. The AI reading the email decides; this "
+                              "pattern check is a soft backstop."),
     'short_todo_list': (False, "The To do list shows the five most urgent. "
                                "More only when they are due today or "
                                "tomorrow."),

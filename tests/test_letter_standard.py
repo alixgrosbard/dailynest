@@ -298,8 +298,10 @@ class TestCraft:
                                        kind='action')),
                           '', KIDS, sent_at=SENT)
         assert 'todo_is_a_task' in _rules(result)
-        # Founder 2026-10-05: "Stop sending fidgets - should not be a to do."
-        assert not result['passes']
+        # Alix 2026-10-05: the AI reading the email decides; the pattern
+        # check is a soft backstop, so it costs points but never fails
+        # the letter on its own ("that rule sounds very unforgiving").
+        assert result['passes']
 
     def test_a_row_with_no_source_is_marked(self):
         result = ls.grade(_letter(_section('Later'),
@@ -590,7 +592,7 @@ class TestExtraWork:
                                       _row(title, kind='action', rid='a')),
                               '', KIDS, sent_at=SENT)
             assert 'todo_is_a_task' in _rules(result), title
-            assert not result['passes'], title
+            assert result['passes'], title      # soft backstop
 
     def test_a_real_ask_wearing_a_negative_is_still_a_task(self):
         for title in ("Don't forget to pay the WSSL fee",

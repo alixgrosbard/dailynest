@@ -114,6 +114,31 @@ def test_rubric_prompt_teaches_the_class(monkeypatch):
     assert 'Pay by DATE still is a to-do' in prompt
 
 
+def test_general_ask_is_a_recoverable_hide_the_school_guard_allows(monkeypatch):
+    # Alix 2026-10-05: "If it's a general ask or soft reminder, it's not a
+    # to do task." Judged by the AI from the email, not a word list; a
+    # school's own reminder may leave To do (one tap back).
+    assert oneshot_digest.CHECK_ACTIONS['general_ask'] == 'hide'
+    assert 'general_ask' in oneshot_digest.SCHOOL_HIDE_OK_CLASSES
+    monkeypatch.setenv('CHECK_RUBRIC_ENABLED', '1')
+    client = _mock_client(json.dumps({'flag': []}))
+    parsed = {'summary': '', 'events': [], 'action_items': []}
+    oneshot_digest.run_check(parsed, CHILDREN, '2026-08-16', client,
+                             'claude-sonnet-4-6', user_id='u1')
+    prompt = client.messages.create.call_args.kwargs['messages'][0]['content']
+    assert 'general_ask' in prompt
+    assert 'not a word' in prompt
+    assert 'A real ask stays' in prompt
+
+
+def test_prompt_rule4_states_the_principle_not_a_word_list():
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat'}, CHILDREN, [], '2026-08-16')
+    flat = ' '.join(prompt.split())
+    assert 'one specific thing THIS family must do, with a finish line' in flat
+    assert 'general ask to all families' in flat
+
+
 def test_legacy_prompt_unchanged_when_rubric_off(monkeypatch):
     monkeypatch.delenv('CHECK_RUBRIC_ENABLED', raising=False)
     client = _mock_client(json.dumps({'flag': []}))
