@@ -237,9 +237,31 @@ def test_to_do_is_real_asks_with_dates_through_the_existing_cap():
     # Today and tomorrow are never cut; five at most otherwise (todo_cap).
     assert tasks[:2] == ['Sign permission slip', 'RSVP to Ari party']
     assert len(tasks) == 5
-    assert 'Submit the health form' not in tasks     # undated
+    # Past the cap of five, an undated ask waits behind the dated ones.
+    assert 'Submit the health form' not in tasks
     assert 'Study for the spelling test' not in tasks
     assert 'Buy a costume' not in tasks
+
+
+def test_undated_real_ask_prints_after_the_dated_ones():
+    data = _letter()
+    data['action_items'] = [
+        _todo('Register Imogen for WyldLife Weekend Camp', None, 'u1'),
+        _todo('Pay lunch account', '2026-10-09', 'u2'),
+        _todo('Return library books', None, 'u3'),
+        _todo('Bring a water bottle', None, 'u4'),
+        _todo('Sign the field trip form', '2026-10-07', 'u5'),
+    ]
+    todo = dict(_sections(_sender(), data))['To do']
+    assert [item['task'] for _k, item in todo] == [
+        'Sign the field trip form', 'Pay lunch account',
+        'Register Imogen for WyldLife Weekend Camp']
+
+
+def test_undated_real_ask_with_unreadable_date_still_prints():
+    assert clean_letter.todo_in_window({'deadline': 'soon'}, TODAY)
+    assert clean_letter.todo_in_window({}, TODAY)
+    assert not clean_letter.todo_in_window({'deadline': '2026-11-30'}, TODAY)
 
 
 @pytest.mark.parametrize('task,ask', [

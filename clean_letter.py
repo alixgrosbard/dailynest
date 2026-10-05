@@ -24,9 +24,11 @@ twin, the subject and the preview all read the same rows):
    Every other far-off event does not print in the daily letter.
 5. To do (bottom): real asks only (pay, sign, RSVP, reply, register, book,
    submit or return a form) with a due date within 14 days (an overdue one
-   still owed counts). They go through the existing to-do cap untouched
-   (todo_cap.most_urgent_v2: five, soonest first, today and tomorrow never
-   cut). Undated to-dos do not print.
+   still owed counts), or with no due date at all ("Register Imogen for
+   WyldLife Weekend Camp"). They go through the existing to-do cap
+   untouched (todo_cap.most_urgent_v2: five, soonest first, undated after
+   the dated ones, today and tomorrow never cut). An undated to-do that is
+   not a real ask does not print.
 6. A prep item ("Bring shoes", "Wear red", "Pack a snack", "Study for the
    quiz") never prints as its own row, whether the writer made it a to-do or
    an event: it prints only as the small gray line under its event, through
@@ -251,10 +253,18 @@ def _day(item, kind):
 
 
 def todo_in_window(item, today: date) -> bool:
-    """A to-do with a due date no more than TODO_DAYS away (overdue counts:
-    the standard already dropped anything more than three days late)."""
+    """A to-do with no due date, or one due no more than TODO_DAYS away
+    (overdue counts: the standard already dropped anything more than three
+    days late). The caller decides whether it is a real ask; the existing
+    cap puts undated ones after the dated ones."""
+    value = str((item or {}).get('deadline') or '').strip()
+    if not value:
+        return True
     due = _day(item, 'action')
-    return due is not None and due <= today + timedelta(days=TODO_DAYS)
+    if due is None:
+        # An unreadable date is not "far off": treat it as undated.
+        return True
+    return due <= today + timedelta(days=TODO_DAYS)
 
 
 def is_closure(item) -> bool:

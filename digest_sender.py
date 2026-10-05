@@ -7543,8 +7543,8 @@ class DigestSender:
         # 2026-09-28, after Ashley Deitch cancelled with 18 open). Nothing
         # is hidden or stored differently; the rest wait their turn.
         if _clean and grouped.get('To do'):
-            # Clean letter: real asks with a due date within 14 days only,
-            # fed to the existing cap unchanged.
+            # Clean letter: real asks due within 14 days or undated, fed to
+            # the existing cap unchanged (it puts undated after dated).
             try:
                 import clean_letter as _clean_letter
                 grouped['To do'] = [
