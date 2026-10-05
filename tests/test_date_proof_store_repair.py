@@ -126,3 +126,17 @@ def test_a_broken_store_never_stops_boot():
         def _connection(self):
             raise RuntimeError('disk gone')
     assert date_proof.run_store_repairs(Broken(), REPAIRS) == 0
+
+
+def test_an_event_pattern_moves_only_rows_on_the_wrong_day():
+    db = _db()
+    db.add_pending_event('e-ski', '3yr full-day ski lesson', '2026-10-02',
+                         user_id=UID, source_email_id='m1')
+    db.add_pending_event('e-ski-feb', '3yr full-day ski lesson', '2027-02-06',
+                         user_id=UID, source_email_id='m2')
+    repairs = ((UID, 'event', '%full%day%ski%', '2026-10-02', None,
+                '2027-01-17'),)
+    assert date_proof.run_store_repairs(db, repairs) == 1
+    assert _event_start(db, 'e-ski')[0].startswith('2027-01-17')
+    assert _event_start(db, 'e-ski-feb')[0].startswith('2027-02-06')
+    assert date_proof.run_store_repairs(db, repairs) == 0

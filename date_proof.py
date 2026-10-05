@@ -755,11 +755,11 @@ REPAIRS_2026_09_30 = (
     # 2026-10-04: the check moved Jen Himmel's January ski lessons onto Oct 2
     # (the booking email's own date), and the letter then dropped them as past.
     ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'event',
-     'Windham Mountain Kids: 3yr full-day ski lesson', '2026-10-02', None,
-     '2027-01-17'),
+     # The store keeps the row's own words (no org prefix), so matched loosely;
+     # only these lessons sit on Oct 2.
+     '%full%day%ski%', '2026-10-02', None, '2027-01-17'),
     ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'event',
-     'Windham Mountain Kids: 3yr half-day ski lesson', '2026-10-02', None,
-     '2027-01-18'),
+     '%half%day%ski%', '2026-10-02', None, '2027-01-18'),
     ('1ce2798e-6493-42ea-a214-0f08d95b3e27', 'event',
      'Pace Academy: The Rules of Comedy', '2026-10-08', '14:00', '2026-10-09'),
     ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'action',
@@ -792,7 +792,8 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
                 if kind == 'event':
                     cur.execute(
                         "SELECT event_id, start_time FROM pending_events "
-                        "WHERE user_id = ? AND title = ? "
+                        "WHERE user_id = ? AND title "
+                        + ("LIKE ? " if '%' in title else "= ? ") +
                         "AND substr(start_time, 1, 10) = ? "
                         "AND dismissed_at IS NULL AND hidden_at IS NULL",
                         (uid, title, wrong))
@@ -817,8 +818,16 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
                         f"WHERE user_id = ? AND {title_col} "
                         + ("LIKE ?" if '%' in title else "= ?"),
                         (uid, title))
+                    stored_rows = cur.fetchall()
+                    # And what sits on the wrong day, so a stored row under
+                    # other words can be found from the log alone.
+                    cur.execute(
+                        f"SELECT {id_col}, {title_col} FROM {table} "
+                        f"WHERE user_id = ? AND substr({col}, 1, 10) = ?",
+                        (uid, wrong))
                     print(f'[date-proof] repair no match uid={uid} {kind} '
-                          f'{title!r} wrong={wrong} stored={cur.fetchall()!r}')
+                          f'{title!r} wrong={wrong} stored={stored_rows!r} '
+                          f'on_wrong_day={cur.fetchall()[:20]!r}')
                 for item_id, stored in rows:
                     stored = str(stored or '')
                     if clock and stored[11:16] != clock:
