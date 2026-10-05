@@ -18,7 +18,8 @@ FROM_NAME = os.environ.get('FROM_NAME', 'DailyNest')
 
 
 def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
-                        base_url: str = 'https://dailynest.io') -> dict:
+                        base_url: str = 'https://dailynest.io',
+                        expiry_date: str = '') -> dict:
     """Return the short, account-specific renewal message for an existing user."""
     from itsdangerous import URLSafeTimedSerializer
     from urllib.parse import quote
@@ -26,7 +27,8 @@ def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
     secret = os.environ.get('SECRET_KEY')
     if not secret:
         raise RuntimeError('SECRET_KEY is required for Gmail renewal links')
-    token = URLSafeTimedSerializer(secret, salt='gmail-renewal-v1').dumps(str(user_id))
+    payload = {'user_id': str(user_id), 'expiry_date': expiry_date} if expiry_date else str(user_id)
+    token = URLSafeTimedSerializer(secret, salt='gmail-renewal-v1').dumps(payload)
     url = f"{base_url.rstrip('/')}/renew-gmail/{quote(token, safe='')}"
     greeting = f"Hi {first_name.strip().split()[0]}," if first_name.strip() else 'Hi,'
     greeting_html = html_lib.escape(greeting)

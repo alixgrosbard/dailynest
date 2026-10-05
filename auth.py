@@ -574,6 +574,7 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     # A mailed renewal link is bound to one existing account. A different
     # Google account must never create a new customer or replace its tokens.
     renewal_user_id = session.pop('gmail_renewal_user_id', None)
+    renewal_expiry_date = session.pop('gmail_renewal_expiry_date', None)
     if renewal_user_id:
         renewal_user = db.get_user(renewal_user_id)
         if (not renewal_user or str(renewal_user.get('id')) != str(renewal_user_id)
@@ -693,6 +694,8 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     token_manager.store_tokens(user_id, credentials)
     print("[Auth] Tokens stored")
     if renewal_user_id:
+        if renewal_expiry_date:
+            db.mark_gmail_renewal_completed(user_id, renewal_expiry_date)
         session['gmail_renewal_complete'] = True
 
     # trial_card_required experiment: Google auth just succeeded, which is
