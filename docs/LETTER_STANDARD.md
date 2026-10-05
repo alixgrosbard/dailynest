@@ -112,13 +112,15 @@ can't have items from earlier in the day").
 
 ## The opening
 
-- **change_leads** (hard). A school or activity cancellation, closure, day
-  off, or schedule change in the next 7 days is the first thing in the
-  letter and the subject line, above everything else (Jen Himmel,
-  2026-10-01: "I missed the update on Ari not having after school"). A
-  long break leads in the week before it and on its first day, never every
-  day it runs. In an evening letter an all-day change for today has
-  already happened and tomorrow's leads.
+- **change_leads** (hard). A cancellation, a move, a new time, or a
+  surprise closure in the next 7 days is the first thing in the letter and
+  the subject line, above everything else (Jen Himmel, 2026-10-01: "I
+  missed the update on Ari not having after school"). A planned holiday or
+  break stays on its own day (Alix, 2026-10-05: Indigenous Peoples' Day on
+  the school calendar is not a change). A surprise closure that runs many
+  days leads in the week before it and on its first day, never every day
+  it runs. In an evening letter an all-day change for today has already
+  happened and tomorrow's leads.
 - **subject_is_the_top_item** (hard). The subject names the most important
   row in the letter, in this order: a schedule change (above), then
   something due or happening today (tomorrow, in an evening letter), then

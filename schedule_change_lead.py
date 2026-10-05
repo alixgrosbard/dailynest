@@ -8,13 +8,14 @@ second under Today, while the subject led with a health form and the inbox
 preview led with a class that WAS happening.
 
 Rule: an event in the next week whose own words say it is canceled, moved,
-postponed, not meeting, closed, or at a new time or place is a schedule
-change, and so is a school day off: a closure, a break, a half day or an
-early dismissal, planned or not (Alix 2026-10-02). Every one of those rows
-moves into a "Schedule change" section at the very top of the letter
-(soonest first; each row still shows its own day), and the soonest one is
-the subject. Nothing is hidden, added or
-reworded: the same row prints once, just first.
+postponed, not meeting, or at a new time or place is a schedule change,
+and so is a surprise closure (school closed for snow). A planned holiday
+or break is not a change (Alix 2026-10-05: her letter led with Indigenous
+Peoples' Day from the school calendar). It stays in the letter on its own
+day. Every real change moves into a "Schedule change" section at the very
+top of the letter (soonest first; each row still shows its own day), and
+the soonest one is the subject. Nothing is hidden, added or reworded: the
+same row prints once, just first.
 
 Kill switch ``SCHEDULE_CHANGE_FIRST`` (unset = ON, ``0`` = the old letter).
 SUNSET: permanent product rule; retire the switch after two clean fleet
@@ -53,11 +54,9 @@ _TITLE_RE = re.compile(
     r"rehearsal|aftercare|after-?school|asp|pickup|pick-up|bus)"
     r")\b", re.I)
 
-# A school day off is a schedule change too (Alix 2026-10-02: "yes" to
-# planned closures leading the letter, not only surprise ones). A day off,
-# a half day or an early dismissal on the school's published calendar, or a
-# title that says the school is closed or on break. A camp, party or concert
-# that merely happens during a break is not the break.
+# A day off, a half day, or a title that says the school is closed. A camp,
+# party or concert that merely happens during a break is not the break.
+# A planned holiday or named break is matched separately and does not lead.
 _CLOSURE_RE = re.compile(
     r"\b(?:no\s+(?:school|class(?:es)?|camp)|school\s+(?:is\s+)?closed|"
     r"closed(?!-toe)|closure|day\s+off|school\s+holiday|half[\s-]day|"
@@ -67,6 +66,31 @@ _CLOSURE_RE = re.compile(
     r"(?!\s+(?:camp|program|club|clinic|class(?:es)?|party|fair|activit\w*)))"
     r"\b", re.I)
 _CLOSURE_KINDS = frozenset({'no_school', 'half_day', 'pd_day'})
+
+# A planned holiday or break (Alix 2026-10-05). These stay on their day.
+# The break list is the same one the closure matcher uses, so "Winter
+# Break Camp" is still a camp. A published calendar day off is planned
+# even when the title is only the holiday name ("Rosh Hashanah").
+_PLANNED_BREAK_RE = re.compile(
+    r"\b(?:fall|winter|spring|mid-?winter|thanksgiving|holiday|february|mea|"
+    r"teacher|presidents'?|summer|october|november|april)\s+"
+    r"(?:break|recess)"
+    r"(?!\s+(?:camp|program|club|clinic|class(?:es)?|party|fair|activit\w*))",
+    re.I)
+_PLANNED_HOLIDAY_RE = re.compile(
+    r"\b(?:"
+    r"school\s+holiday|"
+    r"professional\s+development|staff\s+development|"
+    r"teacher\s+work\s+day|"
+    r"indigenous\s+people'?s?'?\s+day|"
+    r"columbus\s+day|"
+    r"rosh\s+hashanah|yom\s+kippur|"
+    r"thanksgiving(?:\s+day)?|"
+    r"(?:martin\s+luther\s+king|mlk)\s+day|"
+    r"presidents?'\s+day|memorial\s+day|labor\s+day|veterans?\s+day|"
+    r"juneteenth|christmas(?:\s+day)?|new\s+year'?s?(?:\s+day)?|"
+    r"good\s+friday|passover|hanukkah|diwali|election\s+day"
+    r")\b", re.I)
 
 # A title that, once any "Org:" prefix is set aside, opens with "No ..."
 # ("Horace Mann: no Thursday ASP", "No Hebrew school this week").
@@ -106,10 +130,29 @@ def _after_prefix(title: str) -> str:
     return (title or '').strip()
 
 
+def is_planned_day_off(item) -> bool:
+    """A holiday or break the school already planned. Not a change.
+
+    A published calendar day off counts even when the title is only the
+    holiday name. A holiday that was canceled or moved is still a change;
+    the caller checks those words first."""
+    try:
+        if not isinstance(item, dict):
+            return False
+        if str(item.get('_school_calendar_kind') or '') in _CLOSURE_KINDS:
+            return True
+        title = str(item.get('title') or '')
+        if _PLANNED_BREAK_RE.search(title):
+            return True
+        return bool(_PLANNED_HOLIDAY_RE.search(title))
+    except Exception:
+        return False
+
+
 def is_schedule_change(item, kind: str = 'event') -> bool:
     """True when this event row's own words say it was canceled, moved or
-    changed. To-dos never count: a to-do is something to do, and the change
-    it reacts to is its own row."""
+    changed, or the school closed as a surprise. To-dos never count. A
+    planned holiday or break stays on its day."""
     if kind != 'event' or not isinstance(item, dict):
         return False
     try:
@@ -124,13 +167,13 @@ def is_schedule_change(item, kind: str = 'event') -> bool:
         detail = str(item.get('description') or '')
         if _TITLE_RE.search(title):
             return True
-        if str(item.get('_school_calendar_kind') or '') in _CLOSURE_KINDS:
+        if _DETAIL_RE.search(detail) and not _POLICY_RE.search(detail):
             return True
+        if is_planned_day_off(item):
+            return False
         if _CLOSURE_RE.search(title):
             return True
-        if _LEADING_NO_RE.match(_after_prefix(title)):
-            return True
-        return bool(_DETAIL_RE.search(detail)) and not _POLICY_RE.search(detail)
+        return bool(_LEADING_NO_RE.match(_after_prefix(title)))
     except Exception:
         return False
 

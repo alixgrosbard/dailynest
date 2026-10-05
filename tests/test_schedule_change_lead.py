@@ -87,13 +87,22 @@ def test_her_changes_are_changes(item):
     'Swim moved to 5pm', 'Early dismissal', 'School closed for snow',
     'Soccer: new location', 'Picture day rescheduled',
     'No Hebrew school this week',
-    # Planned days off count too (Alix 2026-10-02).
+    # A planned day that was itself canceled is still news.
+    "Indigenous Peoples' Day canceled",
+])
+def test_change_words(title):
+    assert scl.is_schedule_change({'title': title, 'date': '2026-10-01'})
+
+
+@pytest.mark.parametrize('title', [
+    # Planned days off stay on their day (Alix 2026-10-05).
     'Fall Break (no school)', 'Edgemont Elementary: Fall Break',
     "Ethical Culture Fieldston School: Indigenous Peoples' Day "
     '— school closed', 'Professional development - no classes',
-    'Columbus Day (No School)'])
-def test_change_words(title):
-    assert scl.is_schedule_change({'title': title, 'date': '2026-10-01'})
+    'Columbus Day (No School)',
+])
+def test_planned_days_off_are_not_changes(title):
+    assert not scl.is_schedule_change({'title': title, 'date': '2026-10-01'})
 
 
 @pytest.mark.parametrize('item', [
@@ -115,9 +124,13 @@ def test_a_todo_is_never_the_change():
         {'task': 'Reply about the canceled game'}, 'action')
 
 
-def test_published_calendar_day_off_counts():
-    assert scl.is_schedule_change(
-        {'title': 'Rosh Hashanah', '_school_calendar_kind': 'no_school'})
+def test_published_calendar_day_off_is_not_a_change():
+    assert not scl.is_schedule_change(
+        {'title': 'Rosh Hashanah', '_school_calendar_kind': 'no_school',
+         'date': '2026-10-08'})
+    assert not scl.is_schedule_change(
+        {'title': 'Staff day', '_school_calendar_kind': 'pd_day',
+         'date': '2026-10-08'})
     assert not scl.is_schedule_change(
         {'title': 'First day', '_school_calendar_kind': 'first_last_day'})
 
@@ -137,31 +150,28 @@ def test_a_break_already_under_way_does_not_lead():
 
 
 @pytest.mark.parametrize('start', ['2026-10-01', '2026-10-05'])
-def test_a_break_leads_on_its_first_day_and_the_week_before(start):
+def test_a_planned_break_stays_on_its_day(start):
     data = _letter()
     data['events'] = [dict(MULTI_SPORT), {
         'title': 'Winter Break - no school', 'date': start,
         'end_date': '2026-10-16'}]
     sections = _sender()._one_brain_chronological_sections(data)
-    assert sections[0][0] == 'Schedule change'
-    assert _sender()._generate_subject_impl(data) == (
-        'DailyNest: Winter Break - no school')
+    assert not scl.is_heading(sections[0][0])
+    titles = [t for _h, rows in sections for t in _titles(rows)]
+    assert any('Winter Break' in (t or '') for t in titles)
+    assert 'Winter Break' not in _sender()._generate_subject_impl(data)
 
 
-def test_a_break_written_one_row_a_day_leads_once():
+def test_a_break_written_one_row_a_day_stays_on_its_days():
     data = _letter()
+    days = ('2026-10-02', '2026-10-05', '2026-10-06')
     data['events'] = [dict(MULTI_SPORT)] + [
-        {'title': 'Winter Break (no school)', 'date': d}
-        for d in ('2026-09-30', '2026-10-01', '2026-10-02')]
+        {'title': 'Winter Break (no school)', 'date': d} for d in days]
     sections = _sender()._one_brain_chronological_sections(data)
     assert not scl.is_heading(sections[0][0])
+    titles = [t for _h, rows in sections for t in _titles(rows)]
+    assert sum(1 for t in titles if t and 'Winter Break' in t) == 3
     assert 'Winter Break' not in _sender()._generate_subject_impl(data)
-    data['events'] = [dict(MULTI_SPORT)] + [
-        {'title': 'Winter Break (no school)', 'date': d}
-        for d in ('2026-10-02', '2026-10-05', '2026-10-06')]
-    sections = _sender()._one_brain_chronological_sections(data)
-    assert sections[0][0] == 'Schedule change'
-    assert [i['date'] for _k, i in sections[0][1]] == ['2026-10-02']
 
 
 def test_writer_status_counts():
@@ -244,3 +254,49 @@ def test_kill_switch_restores_old_subject_and_order(monkeypatch):
 def test_evening_letter_skips_a_finished_all_day_change():
     lead = scl.subject_lead([ASP_OFF, VENUE_GONE], TODAY, skip_today=True)
     assert lead == 'Soccer Stars: Jewish Center unavailable'
+
+
+def test_a_planned_holiday_stays_in_the_letter_and_does_not_lead():
+    """Alix, Oct 5: Indigenous Peoples' Day from the school calendar led
+    her letter. A planned day off is not a change."""
+    data = _letter()
+    holiday = {
+        'title': "Ethical Culture Fieldston School: Indigenous Peoples' Day "
+                 '— school closed',
+        'date': '2026-10-08',
+        '_school_calendar_kind': 'no_school',
+    }
+    data['events'] = [dict(MULTI_SPORT), holiday]
+    sections = _sender()._one_brain_chronological_sections(data)
+    assert not scl.is_heading(sections[0][0])
+    titles = [t for _h, rows in sections for t in _titles(rows)]
+    assert any(t and 'Indigenous' in t for t in titles)
+    assert 'Indigenous' not in _sender()._generate_subject_impl(data)
+
+
+def test_a_cancellation_still_leads_beside_a_holiday():
+    data = _letter()
+    holiday = {
+        'title': "Indigenous Peoples' Day - school closed",
+        'date': '2026-10-08',
+        '_school_calendar_kind': 'no_school',
+    }
+    data['events'] = [dict(MULTI_SPORT), dict(ASP_OFF), holiday]
+    sections = _sender()._one_brain_chronological_sections(data)
+    assert sections[0][0] == 'Schedule change'
+    assert _titles(sections[0][1]) == ['Horace Mann: no Thursday ASP']
+    titles = [t for _h, rows in sections for t in _titles(rows)]
+    assert any(t and 'Indigenous' in t for t in titles)
+    assert _sender()._generate_subject_impl(data) == (
+        'DailyNest: Horace Mann: no Thursday ASP')
+
+
+def test_a_surprise_closure_still_leads():
+    data = _letter()
+    data['events'] = [dict(MULTI_SPORT), {
+        'title': 'School closed for snow', 'date': '2026-10-01'}]
+    sections = _sender()._one_brain_chronological_sections(data)
+    assert sections[0][0] == 'Schedule change'
+    assert _titles(sections[0][1]) == ['School closed for snow']
+    assert _sender()._generate_subject_impl(data) == (
+        'DailyNest: School closed for snow')
