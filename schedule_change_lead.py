@@ -89,7 +89,9 @@ _PLANNED_RE = re.compile(
     r"(?:break|recess)|fall\s+weekend|long\s+weekend|"
     r"teacher\s+(?:planning|work\s*day|in-?service)|faculty\s+work|"
     r"professional\s+development|in-?service|staff\s+development|"
-    r"parent-?\s*teacher\s+conferences?|conference\s+day)\b", re.I)
+    r"parent-?\s*teacher\s+conferences?|conference\s+day|"
+    r"holidays?\s*[-:\u2013\u2014]?\s*(?:no\s+school|schools?\s+(?:are\s+)?closed))\b",
+    re.I)
 
 # An activity that is off ("no practice", "no Awana") is a change even on a
 # holiday: the family planned to go.
