@@ -13019,6 +13019,10 @@ def _one_brain_judge_same_fact(parsed, children, judge_ctx):
         return 0
     try:
         import same_fact_judge
+        # SAME_FACT_JUDGE_ENABLED (default OFF): no client, no model call,
+        # no fold from the judge. The word-proved folds above already ran.
+        if not same_fact_judge.enabled():
+            return 0
         return same_fact_judge.apply(
             parsed, children, emails=judge_ctx.get('emails'),
             client=judge_ctx.get('client'), model=judge_ctx.get('model'),

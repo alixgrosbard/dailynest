@@ -554,7 +554,9 @@ class TestJudgeApply:
 
 
 class TestJudgeInTheFinalizer:
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def _judge_on(self, monkeypatch):
+        monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', '1')
         sfj._CACHE.clear()
 
     def test_finalize_folds_with_a_context_and_never_without(self):
@@ -640,3 +642,61 @@ class TestJudgeModelChoice:
     def test_the_checker_model_when_it_is_not_openai(self, monkeypatch):
         monkeypatch.setenv('CHECK_VENDOR', 'anthropic')
         assert sfj.judge_model() == od.deep_review_model()
+
+
+class TestJudgeSwitchOff:
+    """SAME_FACT_JUDGE_ENABLED is OFF by default: the live path never builds
+    a judge client and never calls a model, and the word-proved folds still
+    run."""
+
+    @pytest.fixture(autouse=True)
+    def _judge_off(self, monkeypatch):
+        monkeypatch.delenv('SAME_FACT_JUDGE_ENABLED', raising=False)
+        sfj._CACHE.clear()
+
+        def _no_client(*a, **k):
+            raise AssertionError('judge client built while the switch is off')
+        import llm_client
+        monkeypatch.setattr(llm_client, 'make_check_client', _no_client)
+
+    def test_off_by_default(self):
+        assert sfj.enabled() is False
+
+    @pytest.mark.parametrize('val', ['0', 'false', 'off', ''])
+    def test_off_values(self, monkeypatch, val):
+        monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', val)
+        assert sfj.enabled() is False
+
+    def test_live_context_never_calls_the_judge(self):
+        a, b = _near_miss_pair()
+        client = FakeJudge(_verdicts(('same', 'Orthodontist visit with Dr. Patel')))
+        parsed = _parsed([dict(a), dict(b)])
+        od.finalize_one_brain_letter(
+            parsed, BECKY, today_iso='2026-10-04',
+            judge_ctx={'client': client, 'model': 'm', 'emails': []})
+        od.refold_letter_rows(parsed, BECKY, judge_ctx={
+            'client': client, 'model': 'm'})
+        assert client.prompts == []
+        assert not any(r.get('_check_hidden') for r in parsed['events'])
+
+    def test_production_context_builds_no_client(self):
+        # The live path passes no client; apply() would build one. OFF must
+        # stop before that (make_check_client raises in this fixture).
+        a, b = _near_miss_pair()
+        parsed = _parsed([dict(a), dict(b)])
+        od.finalize_one_brain_letter(
+            parsed, BECKY, today_iso='2026-10-04',
+            judge_ctx={'emails': [], 'user_id': 1})
+        assert sfj.apply(_parsed([dict(a), dict(b)]), BECKY) == 0
+        assert not any(r.get('_check_hidden') for r in parsed['events'])
+
+    def test_word_proved_folds_still_run_with_the_judge_off(self):
+        # Same title, same day, same kid: the hard fold, no model needed.
+        a = ev('Picture Day', '2026-10-08', '', 'Oliver', gmail_id='g1')
+        b = ev('Picture Day', '2026-10-08', '', 'Oliver', gmail_id='g2')
+        parsed = _parsed([a, b])
+        od.finalize_one_brain_letter(
+            parsed, BECKY, today_iso='2026-10-04',
+            judge_ctx={'emails': [], 'user_id': 1})
+        visible = [r for r in parsed['events'] if not r.get('_check_hidden')]
+        assert len(visible) == 1

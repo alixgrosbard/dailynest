@@ -42,6 +42,7 @@ it runs in the pipeline, where the client and the source emails exist.
 
 from __future__ import annotations
 
+import os
 import re
 from collections import OrderedDict
 from typing import Iterable, List, Optional, Tuple
@@ -58,6 +59,19 @@ _GENERIC_TOKENS = frozenset({
     'school', 'class', 'classes', 'day', 'no', 'closed', 'event', 'meeting',
     'program', 'night', 'week', 'session', 'practice', 'game', 'lesson',
     'club', 'team', 'high', 'elementary', 'middle', 'public', 'center'})
+
+def enabled() -> bool:
+    """SAME_FACT_JUDGE_ENABLED, default OFF, read at call time. The judge
+    has never run against a real model (every test uses a fake client), so
+    it stays off until a real-model trial on delivered letters. Render's
+    env-var cap is full, so OFF lives here: unset = off, `1` = on. OFF means
+    no client is built and no model is called; the word-proved folds in
+    row_hygiene / the finalizer run either way. SUNSET: delete the switch
+    (judge always on) after two clean founder weeks graded off delivered
+    Resend HTML, or delete the judge if the trial says no."""
+    raw = (os.environ.get('SAME_FACT_JUDGE_ENABLED') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
 
 _NUMBER_RE = re.compile(r'\d+')
 _YEAR_RE = re.compile(r'(?:19|20)\d\d')
@@ -606,6 +620,10 @@ def apply(parsed, children, emails=None, client=None, model=None,
         asked = 0
         if todo:
             ask = [pairs[i] for i in todo]
+            if client is None and not enabled():
+                # Belt and braces: nothing in production builds a judge
+                # client while the switch is off, even if called directly.
+                return 0
             if client is None:
                 from llm_client import make_check_client
                 client = make_check_client(timeout=90.0)
