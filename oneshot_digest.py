@@ -14098,10 +14098,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
         _persist_one_brain_hidden(db, user_id, parsed)
     except Exception as exc:
         print(f'[one-brain] hidden-row persist skipped (non-fatal): {exc}')
-    # Measurement only: tag any row no producer claimed, then one line of
-    # origin counts per persisted live letter (no titles, no emails).
+    # Measurement only: tag any row no producer claimed. The origin counts
+    # are logged at send time from the rows that actually printed.
     _row_origin.stamp_unset(parsed)
-    _row_origin.log_counts(user_id, parsed)
     return parsed
 
 

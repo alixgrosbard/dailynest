@@ -402,6 +402,7 @@ from digest_qa_checks import (GMAIL_CLIP_HTML_BYTES,
                               FINAL_BYTE_BUDGET as _FINAL_BYTE_BUDGET,
                               HARD_FIT_CEILING as _HARD_FIT_CEILING)
 import letter_fit as _letter_fit
+import row_origin as _row_origin_mod
 from title_utils import (truncate_at_word, truncate_preserving_fact,
                           preheader_clean, truncate_clean)
 
@@ -5384,6 +5385,10 @@ class DigestSender:
             _manifest_result = self._build_render_manifest(base_html)
         except Exception as _mf_err:
             print(f"[manifest] build skipped (non-fatal): {_mf_err}")
+
+        # Measurement only (row_origin.py): which sources made the rows
+        # that actually printed in this letter. Counts, never titles.
+        _row_origin_mod.log_printed(self.user_id, base_html)
 
         # PRE-SEND SAFETY GATE (digest_safety_gate.py, 2026-06-11).
         # Deterministic-only checks on the final base render; on a narrow
@@ -26945,7 +26950,7 @@ class DigestSender:
         self._one_brain_fit_deferrable = 0
         self._one_brain_fit_deferred = 0
         html = self._generate_html_v2_one_brain_once(parsed_data, email_count)
-        size = _letter_fit.fit_bytes(html)
+        size = _letter_fit.mailed_bytes(html)
         start_size = size
         for level in (_letter_fit.LEVEL_FAR_ALL_COMPACT,
                       _letter_fit.LEVEL_WEEK_COMPACT):
@@ -26954,7 +26959,7 @@ class DigestSender:
             self._one_brain_fit['level'] = level
             html = self._generate_html_v2_one_brain_once(
                 parsed_data, email_count)
-            size = _letter_fit.fit_bytes(html)
+            size = _letter_fit.mailed_bytes(html)
         passes = 0
         while (size > _HARD_FIT_CEILING
                and passes < _letter_fit.MAX_DEFER_PASSES):
@@ -26967,7 +26972,7 @@ class DigestSender:
             self._one_brain_fit['defer'] = min(room, already + need)
             html = self._generate_html_v2_one_brain_once(
                 parsed_data, email_count)
-            size = _letter_fit.fit_bytes(html)
+            size = _letter_fit.mailed_bytes(html)
             passes += 1
         print(f"[letter-fit] user={self._cached_user_email or self.user_id} "
               f"level={self._one_brain_fit.get('level')} "

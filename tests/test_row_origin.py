@@ -84,21 +84,6 @@ def test_untagged_rows_are_inferred_from_the_marks_producers_leave():
     assert ro.origin_of({'title': 'x'}) == 'other'
 
 
-def test_log_line_counts_only_and_carries_no_titles_or_emails(capsys):
-    parsed = {
-        'events': [{'title': 'Secret Soccer', '_origin': 'writer_new',
-                    'source_sender': 'mom@example.com'},
-                   {'title': 'Picnic', '_origin': 'carry_forward'},
-                   {'title': 'Hidden one', '_origin': 'writer_new',
-                    '_check_hidden': True}],
-        'action_items': [{'task': 'Pay', '_origin': 'writer_new'}]}
-    ro.log_counts('user-uuid-1', parsed)
-    out = capsys.readouterr().out.strip()
-    assert out == ("[row-origin] user=user-uuid-1 counts="
-                   "{'carry_forward': 1, 'writer_new': 2}")
-    assert 'Secret' not in out and '@' not in out
-
-
 # ------------------------------------------------------------ producers
 def test_writer_rows_are_new_or_echo_a_memory_id():
     data = {'events': [{'title': 'Picnic', 'date': '2026-10-09', 'item_id': 'ev-1'},
@@ -437,11 +422,90 @@ def test_the_attribute_changes_nothing_a_parent_sees():
     assert 'carry_forward' not in visible and 'published_calendar' not in visible
 
 
-def test_the_fit_ladder_does_not_count_the_attribute_bytes():
+def test_stored_copy_keeps_the_tags_and_the_mailed_copy_has_none():
     html_t = _sender()._generate_html_v2(_letter(True), 4)
-    assert letter_fit.mailed_bytes(html_t) > letter_fit.fit_bytes(html_t)
-    assert letter_fit.fit_bytes(html_t) == len(
-        _ATTR.sub('', letter_fit.mailed_html(html_t)).encode('utf-8'))
+    html_p = _sender()._generate_html_v2(_letter(False), 4)
+    assert 'data-dn-origin' in html_t          # the copy we save
+    mailed = letter_fit.mailed_html(html_t)
+    assert 'data-dn-origin' not in mailed      # the copy Resend gets
+    assert 'data-dn-origin' in html_t          # the caller's copy untouched
+    # Resend's bytes equal what they were before the tags existed.
+    assert mailed == letter_fit.mailed_html(html_p)
+    assert mailed == _ATTR.sub('', html_t)
+    assert letter_fit.mailed_bytes(html_t) == len(mailed.encode('utf-8'))
+
+
+def test_origin_tags_are_stripped_even_with_the_fit_switch_off(monkeypatch):
+    monkeypatch.setenv('ONE_BRAIN_FIT_LETTER', '0')
+    html_t = _sender()._generate_html_v2(_letter(True), 4)
+    assert 'data-dn-origin' in html_t
+    assert 'data-dn-origin' not in letter_fit.mailed_html(html_t)
+
+
+def test_the_safety_gate_and_qa_measure_the_same_bytes_with_or_without_tags():
+    import digest_qa_checks
+    import digest_safety_gate
+    html_t = _sender()._generate_html_v2(_letter(True), 4)
+    html_p = _sender()._generate_html_v2(_letter(False), 4)
+    assert letter_fit.mailed_bytes(html_t) == letter_fit.mailed_bytes(html_p)
+    tags = ' data-dn-origin="carry_forward" data-dn-origin-merged="writer_new"'
+    row_tagged = '<table class="dn-row" data-dn-one-brain-row="1"%s></table>' % tags
+    row_plain = '<table class="dn-row" data-dn-one-brain-row="1"></table>'
+    # Letters sitting exactly on each tier edge: the verdicts do not move
+    # when the tags are added (they are not counted by either check).
+    for limit in (digest_safety_gate.MAJOR_BYTES,
+                  digest_safety_gate.CATASTROPHIC_BYTES,
+                  digest_qa_checks.GMAIL_CLIP_HTML_BYTES):
+        shell = '<html><body>%s</body></html>'
+        fill = limit - len((shell % row_plain).encode('utf-8'))
+        for extra in (-1, 0, 1):
+            body = 'y' * (fill + extra) + row_plain
+            plain = shell % body
+            tagged = plain.replace(row_plain, row_tagged)
+            assert (letter_fit.mailed_bytes(tagged)
+                    == letter_fit.mailed_bytes(plain))
+            assert ([f.check_id for f in digest_safety_gate.check_size(tagged)]
+                    == [f.check_id for f in digest_safety_gate.check_size(plain)])
+            assert (digest_qa_checks.check_clip_size(tagged)
+                    == digest_qa_checks.check_clip_size(plain))
+
+
+def test_live_send_path_strips_before_the_provider_and_after_the_saved_copy():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sender_src = open(os.path.join(root, 'digest_sender.py')).read()
+    web_src = open(os.path.join(root, 'web_server.py')).read()
+    assert 'html_to_send = _letter_fit.mailed_html(html_to_send)' in sender_src
+    assert 'html_body=_letter_fit.mailed_html(html_to_send)' in web_src
+    # the printed-row log reads the final base_html, before any envelope strip
+    log_at = sender_src.index('_row_origin_mod.log_printed(self.user_id, base_html)')
+    assert log_at < sender_src.index(
+        'html_to_send = _letter_fit.mailed_html(html_to_send)')
+
+
+def test_attrs_html_only_prints_known_origins_escaped():
+    row = {'_origin': '"><script>x</script>',
+           '_origin_merged': ['writer_new', '"bad', 'carry_forward']}
+    out = ro.attrs_html(row)
+    assert out == (' data-dn-origin="other"'
+                   ' data-dn-origin-merged="writer_new,carry_forward"')
+    assert ro.attrs_html({'_origin': 'carry_forward'}) == \
+        ' data-dn-origin="carry_forward"'
+
+
+def test_printed_counts_read_the_final_html_and_the_log_names_only_counts(capsys):
+    html = _sender()._generate_html_v2(_letter(True), 4)
+    assert ro.printed_counts(html) == {
+        'carry_forward': 1, 'published_calendar': 1,
+        'reminder_memory': 1, 'writer_new': 1}
+    ro.log_printed('user-uuid-1', html)
+    out = capsys.readouterr().out
+    line = [ln for ln in out.splitlines() if ln.startswith('[row-origin]')]
+    assert line == ["[row-origin] user=user-uuid-1 counts={'carry_forward': 1, "
+                    "'published_calendar': 1, 'reminder_memory': 1, "
+                    "'writer_new': 1}"]
+    assert 'Westside' not in line[0]
+    ro.log_printed('u', '<html>no rows</html>')
+    assert '[row-origin]' not in capsys.readouterr().out
 
 
 def test_a_prep_to_do_folded_into_an_event_line_records_its_origin(monkeypatch):
@@ -467,7 +531,7 @@ def test_a_prep_to_do_folded_into_an_event_line_records_its_origin(monkeypatch):
 
 
 # ------------------------------------------------------------ persisted letter
-def test_persist_stamps_unset_rows_and_logs_one_counts_line(capsys):
+def test_persist_stamps_unset_rows_and_no_longer_logs_there(capsys):
     from unittest.mock import MagicMock
     db = MagicMock()
     db.add_pending_event.return_value = 'event-1'
@@ -481,8 +545,5 @@ def test_persist_stamps_unset_rows_and_logs_one_counts_line(capsys):
                           '_editorial_layer': 'worth_knowing'}],
               'action_items': []}
     out = od.persist_one_brain_letter(db, 'u-123', parsed, '')
-    lines = [ln for ln in capsys.readouterr().out.splitlines()
-             if ln.startswith('[row-origin]')]
-    assert lines == ["[row-origin] user=u-123 counts="
-                     "{'empty_fill': 1, 'writer_new': 1}"]
     assert [e['_origin'] for e in out['events']] == ['empty_fill', 'writer_new']
+    assert '[row-origin]' not in capsys.readouterr().out

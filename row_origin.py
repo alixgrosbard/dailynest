@@ -8,7 +8,7 @@ rows are in a letter, what they say, or how they are ordered:
 
 - the renderer writes it as ``data-dn-origin`` on the row table (an HTML
   attribute, invisible to the reader, absent from the plain-text twin);
-- one log line per persisted live letter counts the origins, no titles.
+- one log line per letter, counted from the rows that printed, at send time.
 
 Origins:
 
@@ -31,6 +31,7 @@ Rules: the producer sets ``_origin`` once and nobody overwrites it. A fold
 keeps the survivor's origin and appends the twin's origin (and anything the
 twin had already absorbed) to the survivor's ``_origin_merged`` list.
 """
+import re
 from collections import Counter
 
 WRITER_NEW = 'writer_new'
@@ -160,37 +161,38 @@ def stamp_unset(parsed):
 
 
 def attrs_html(row):
-    """The HTML attributes for a row table, leading space included. Origin
-    names are fixed lowercase words, so nothing needs escaping."""
+    """The HTML attributes for a row table, leading space included. Only
+    names in ORIGINS ever print (anything else becomes ``other``), and
+    every value is escaped."""
+    from html import escape
     value = origin_of(row)
-    out = ' data-dn-origin="%s"' % value
-    merged = merged_of(row)
+    if value not in ORIGINS:
+        value = OTHER
+    out = ' data-dn-origin="%s"' % escape(value, quote=True)
+    merged = [v for v in merged_of(row) if v in ORIGINS]
     if merged:
-        out += ' data-dn-origin-merged="%s"' % ','.join(merged)
+        out += ' data-dn-origin-merged="%s"' % escape(
+            ','.join(merged), quote=True)
     return out
 
 
-def counts(parsed, visible=None):
-    """Origin counts over the letter's event and to-do rows. ``visible``
-    is an optional predicate; rows it rejects are not counted."""
-    tally = Counter()
-    for key in ('events', 'action_items'):
-        for row in (parsed or {}).get(key) or []:
-            if not isinstance(row, dict):
-                continue
-            if visible is not None and not visible(row):
-                continue
-            tally[origin_of(row)] += 1
+_PRINTED_RE = re.compile(
+    r'<table class="dn-row"[^>]*? data-dn-origin="([a-z_]+)"')
+
+
+def printed_counts(html):
+    """Origin counts over the rows that actually printed in this letter,
+    read back out of its final HTML."""
+    tally = Counter(_PRINTED_RE.findall(html or ''))
     return dict(sorted(tally.items()))
 
 
-def log_counts(user_id, parsed):
-    """One line per persisted live letter: no titles, no emails."""
+def log_printed(user_id, html):
+    """One line per letter, from the final rendered rows at send time:
+    no titles, no emails. Silent when the letter has no tagged rows."""
     try:
-        def _visible(row):
-            return not (row.get('_check_hidden') or row.get('dismissed_at')
-                        or row.get('hidden_at'))
-        print('[row-origin] user=%s counts=%s' % (
-            user_id, counts(parsed, _visible)))
+        tally = printed_counts(html)
+        if tally:
+            print('[row-origin] user=%s counts=%s' % (user_id, tally))
     except Exception as exc:  # noqa: BLE001
         print('[row-origin] skipped (non-fatal): %s' % exc)

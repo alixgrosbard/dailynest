@@ -187,11 +187,9 @@ def test_meg_shaped_letter_fits_under_the_budget_with_every_row_present(monkeypa
         assert body.count(row['task']) == 1
     assert 'Further out' in html
     assert html.count('data-dn-compact="1"') > 0
-    # The fit ladder measures the letter without the invisible row-origin
-    # attributes (row_origin.py), so a measurement tag never changes what
-    # a parent sees; the real size still has to clear the hard ceiling.
-    assert letter_fit.fit_bytes(html) <= FINAL_BYTE_BUDGET
-    assert len(html.encode('utf-8')) <= FINAL_BYTE_BUDGET + 4000
+    # The bytes Resend gets (origin tags stripped by mailed_html) are
+    # exactly what they were before the tags existed.
+    assert letter_fit.mailed_bytes(html) <= FINAL_BYTE_BUDGET
     assert lint_digest_html(html, {'oneshot': True}) == []
     assert sender._one_brain_fit_deferred == 0
     assert 'more thing' not in html

@@ -104,31 +104,30 @@ def enabled() -> bool:
 
 
 # ------------------------------------------------------------------ rule 1
+# Invisible per-row origin tags (row_origin.py). They live in the stored
+# copy so measurement can read them and never ride to Resend.
+_ORIGIN_ATTR_RE = re.compile(r' data-dn-origin(?:-merged)?="[a-z_,]*"')
+
+
 def mailed_html(html: str) -> str:
-    """The bytes Resend gets: the letter without its invisible snapshot.
+    """The bytes Resend gets: the letter without its invisible snapshot
+    and without its invisible row-origin tags.
 
     The stored copy (``digest_history``, ``held_digests``) is never touched
-    here; callers strip only the value they hand to the provider.
+    here; callers strip only the value they hand to the provider. The
+    origin tags are removed whether or not the fit switch is on, so the
+    mailed bytes equal what they were before the tags existed.
     """
-    if not html or not enabled():
-        return html or ''
+    if not html:
+        return ''
+    html = _ORIGIN_ATTR_RE.sub('', html)
+    if not enabled():
+        return html
     return _SNAPSHOT_RE.sub('', html)
 
 
 def mailed_bytes(html: str) -> int:
     return len((mailed_html(html) or '').encode('utf-8'))
-
-
-_ORIGIN_ATTR_RE = re.compile(r' data-dn-origin(?:-merged)?="[a-z_,]*"')
-
-
-def fit_bytes(html: str) -> int:
-    """Mailed bytes WITHOUT the invisible row-origin attributes
-    (row_origin.py). The fit ladder decides what a parent sees from this
-    number, so a measurement tag must never move a row between full and
-    compact. The gate and the nightly check keep measuring `mailed_bytes`,
-    the real size on the wire."""
-    return len(_ORIGIN_ATTR_RE.sub('', mailed_html(html) or '').encode('utf-8'))
 
 
 # ------------------------------------------------------------------ rule 2
