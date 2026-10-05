@@ -1005,23 +1005,75 @@ def check_evening_is_about_tomorrow(letter, roster, local_hour=None) -> list:
 
 
 # Founder 2026-10-05: "A noon or evening digest can't have items from
-# earlier in the day." The letter lands at `local_hour`; a row that started
-# more than this long before it is over, or well under way, whatever the
-# hour. Three quarters of an hour, not fifteen minutes, because the grader
-# reads the hour the letter LANDED, and a letter built for a 7:00 slot that
-# lands at 7:20 must not fail on its own 7:00 drop-off.
+# earlier in the day." The letter lands at `local_hour`. ONE reference
+# clock for the send-time check and the nightly grader (Astra's review,
+# 2026-10-04, finding 2: the two checks used different allowances): the
+# family's own send slot when the letter lands within SLOT_SNAP_HOURS after
+# it, so a 7:00 letter that lands at 7:40 still keeps its 7:00 drop-off;
+# otherwise the landing hour itself. Against that clock the grace is
+# fifteen minutes (`GRACE_WITH_SLOT_HOURS`, the same 15 the evening rule
+# uses). A caller that cannot name the slots (an old grade with only a
+# landing hour) gets the wider `ALREADY_HAPPENED_GRACE_HOURS`, because a
+# 7:00 slot letter landing at 7:20 must not fail on its own 7:00 row.
+SLOT_SNAP_HOURS = 2.0
+GRACE_WITH_SLOT_HOURS = 0.25
 ALREADY_HAPPENED_GRACE_HOURS = 0.75
 
 
-def check_already_happened(letter, roster, local_hour=None) -> list:
+def parse_slots(digest_time) -> list:
+    """'07:00,19:00' -> [(7, 0), (19, 0)]. Unreadable parts are skipped.
+    An empty or missing value is the 07:00 default the scheduler itself
+    uses (digest_recovery.slot_times), so a family with no saved time is
+    judged the same way it is sent."""
+    out = []
+    for part in str(digest_time or '07:00').split(','):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            hh, mm = (int(p) for p in part.split(':')[:2])
+        except (TypeError, ValueError):
+            continue
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            out.append((hh, mm))
+    return out
+
+
+def reference_hour(local_hour, slots=None):
+    """The clock a today row is judged against: the latest slot at or
+    before `local_hour` when the letter lands within SLOT_SNAP_HOURS after
+    it, else `local_hour`. Slots are (hour, minute) pairs. Pure."""
+    if local_hour is None:
+        return None
+    best = None
+    for slot in slots or []:
+        try:
+            hh, mm = slot
+            at = int(hh) + int(mm) / 60.0
+        except (TypeError, ValueError):
+            continue
+        if 0 <= local_hour - at <= SLOT_SNAP_HOURS and (best is None or at > best):
+            best = at
+    return best if best is not None else float(local_hour)
+
+
+def grace_hours(slots=None) -> float:
+    """Fifteen minutes against a known slot; the wider allowance when the
+    caller could not name the family's slots."""
+    return GRACE_WITH_SLOT_HOURS if slots else ALREADY_HAPPENED_GRACE_HOURS
+
+
+def check_already_happened(letter, roster, local_hour=None, slots=None) -> list:
     if local_hour is None:
         return []
+    ref = reference_hour(local_hour, slots)
+    grace = grace_hours(slots)
     out = []
     for r in _today_events(letter):
         start = _clock_hour(r['time'])
         if start is None:
             continue
-        if start + ALREADY_HAPPENED_GRACE_HOURS < local_hour:
+        if start + grace < ref:
             out.append(_f('already_happened', "'%s' at %s already happened"
                           % (r['title'][:70], r['time']), r))
     return out
@@ -1228,7 +1280,8 @@ def score_findings(findings: list) -> int:
 def grade(html: str, subject: str = '', roster=None,
           sent_at: Optional[datetime] = None,
           letter_day: Optional[date] = None,
-          local_hour: Optional[float] = None) -> dict:
+          local_hour: Optional[float] = None,
+          slots=None) -> dict:
     """Grade one finished letter against the standard."""
     try:
         letter = parse(html, sent_at=sent_at, letter_day=letter_day)
@@ -1250,7 +1303,7 @@ def grade(html: str, subject: str = '', roster=None,
         findings += check_subject_in_body(letter, roster, subject)
         findings += check_never_says_clear(letter, roster, subject)
         findings += check_evening_is_about_tomorrow(letter, roster, local_hour)
-        findings += check_already_happened(letter, roster, local_hour)
+        findings += check_already_happened(letter, roster, local_hour, slots)
         findings += check_change_leads(letter, roster, subject, local_hour)
         findings += check_highlights_are_real(letter, roster, local_hour)
     hard = sum(1 for f in findings if f['hard'])
@@ -1569,14 +1622,14 @@ def repair(html: str, subject: str, findings: list, roster=None,
 
 
 def enforce(html: str, subject: str = '', roster=None, sent_at=None,
-            letter_day=None, local_hour=None):
+            letter_day=None, local_hour=None, slots=None):
     """Grade, repair what the rules know how to repair, grade again.
 
     Returns ``(html, subject, before, after, actions)``. The repaired
     letter is used only when it breaks fewer hard rules and still has
     rows; otherwise the original comes back untouched with after=None."""
     before = grade(html, subject, roster, sent_at=sent_at,
-                   letter_day=letter_day, local_hour=local_hour)
+                   letter_day=letter_day, local_hour=local_hour, slots=slots)
     if before['passes']:
         return html, subject, before, None, []
     try:
@@ -1588,7 +1641,7 @@ def enforce(html: str, subject: str = '', roster=None, sent_at=None,
     if not actions:
         return html, subject, before, None, []
     after = grade(new_html, new_subject, roster, sent_at=sent_at,
-                  letter_day=letter_day, local_hour=local_hour)
+                  letter_day=letter_day, local_hour=local_hour, slots=slots)
     if after['rows'] and after['hard'] < before['hard']:
         return new_html, new_subject, before, after, actions
     return html, subject, before, None, []

@@ -70,10 +70,12 @@ def test_report_only_records_but_never_hides(grok_mode, monkeypatch):
     assert out.get('_check_flags') == []
     db.mark_event_hidden.assert_not_called()
     db.mark_action_hidden.assert_not_called()
-    # One quality event with the findings payload.
-    db.log_quality_event.assert_called_once()
-    kw = db.log_quality_event.call_args.kwargs
-    assert kw['kind'] == 'check_report_only'
+    # One quality event with the findings payload. (A persisted letter
+    # also records its writer coverage as a separate 'writer_plan' event.)
+    report = [c.kwargs for c in db.log_quality_event.call_args_list
+              if c.kwargs.get('kind') == 'check_report_only']
+    assert len(report) == 1
+    kw = report[0]
     assert 'wrong_kid' in kw['detail']
     # The flagged row is still in the letter.
     titles = [e.get('title') for e in out.get('events') or []]
