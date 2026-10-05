@@ -119,6 +119,18 @@ def mailed_bytes(html: str) -> int:
     return len((mailed_html(html) or '').encode('utf-8'))
 
 
+_ORIGIN_ATTR_RE = re.compile(r' data-dn-origin(?:-merged)?="[a-z_,]*"')
+
+
+def fit_bytes(html: str) -> int:
+    """Mailed bytes WITHOUT the invisible row-origin attributes
+    (row_origin.py). The fit ladder decides what a parent sees from this
+    number, so a measurement tag must never move a row between full and
+    compact. The gate and the nightly check keep measuring `mailed_bytes`,
+    the real size on the wire."""
+    return len(_ORIGIN_ATTR_RE.sub('', mailed_html(html) or '').encode('utf-8'))
+
+
 # ------------------------------------------------------------------ rule 2
 def row_day(kind: str, item: Dict) -> Optional[date]:
     value = str((item or {}).get('date' if kind == 'event' else 'deadline')

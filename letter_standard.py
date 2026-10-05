@@ -1751,4 +1751,13 @@ def one_fact_one_row(events, actions, kid_names=(), org_names=()):
             dropped += list(ev_twins) + list(ac_twins)
     except Exception as e:  # noqa: BLE001  the earlier passes still stand
         print(f'[one-brain] standard fold skipped (non-fatal): {e}')
+    # Measurement only (row_origin.py): every row a pass above dropped
+    # leaves its origin on the row that replaced it. Idempotent, so a pass
+    # that already recorded it (absorb_twin) changes nothing here.
+    try:
+        import row_origin
+        for gone, kept in dropped:
+            row_origin.merge_origin(kept, gone)
+    except Exception:  # noqa: BLE001
+        pass
     return events, actions, dropped

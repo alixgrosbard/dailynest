@@ -335,6 +335,7 @@ def apply_findings(parsed, findings, emails, children, today_iso):
             'source_email_id': email.get('gmail_id') or email.get('id') or '',
             'source_quote': str(add.get('source_quote') or '').strip(),
             ADDED_MARK: True,
+            '_origin': 'second_read',
         }
         if kind == 'event':
             row['title'] = title

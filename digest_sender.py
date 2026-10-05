@@ -7377,6 +7377,14 @@ class DigestSender:
                 _line = _todo_layout.context_line(_prep)
                 if _line:
                     _event['_context_line'] = _line
+                    # Measurement only (row_origin.py): the prep to-dos
+                    # folded into this event's gray line.
+                    try:
+                        import row_origin as _ro_ctx
+                        for _a in _prep:
+                            _ro_ctx.merge_origin(_event, _a)
+                    except Exception:
+                        pass
             context_actions = list(context_actions) + _moved
 
         for kind, items in (('event', context_events), ('action', context_actions)):
@@ -26853,10 +26861,17 @@ class DigestSender:
                          if context_nested and kind == 'action' else title)
         context_attr = (' data-dn-context-action="1"'
                         if context_nested and kind == 'action' else '')
+        # Where this row came from: an invisible attribute for measuring
+        # which source pairs cause repeats (row_origin.py). Never printed.
+        try:
+            import row_origin as _ro_attr
+            origin_attr = _ro_attr.attrs_html(item)
+        except Exception:
+            origin_attr = ''
         if compact:
             row_html = (
                 '<table class="dn-row" data-dn-one-brain-row="1" data-dn-compact="1"'
-                + context_attr + ledger_attr + briefing_attr + '>'
+                + context_attr + ledger_attr + briefing_attr + origin_attr + '>'
                 '<!--dn-row-->'
                 f'<!--dn-acts:{sum(bool(href) for _, href in links)}-->'
                 '<tr><td style="padding:0 0 12px;">'
@@ -26874,7 +26889,7 @@ class DigestSender:
         else:
             row_html = (
                 '<table class="dn-row" data-dn-one-brain-row="1"'
-                + context_attr + ledger_attr + briefing_attr + '>'
+                + context_attr + ledger_attr + briefing_attr + origin_attr + '>'
                 '<!--dn-row-->'
                 f'<!--dn-acts:{sum(bool(href) for _, href in links)}--><tr><td class="dn-row-cell">'
                 + (f'<div class="dn-row-date">'
@@ -26930,7 +26945,7 @@ class DigestSender:
         self._one_brain_fit_deferrable = 0
         self._one_brain_fit_deferred = 0
         html = self._generate_html_v2_one_brain_once(parsed_data, email_count)
-        size = _letter_fit.mailed_bytes(html)
+        size = _letter_fit.fit_bytes(html)
         start_size = size
         for level in (_letter_fit.LEVEL_FAR_ALL_COMPACT,
                       _letter_fit.LEVEL_WEEK_COMPACT):
@@ -26939,7 +26954,7 @@ class DigestSender:
             self._one_brain_fit['level'] = level
             html = self._generate_html_v2_one_brain_once(
                 parsed_data, email_count)
-            size = _letter_fit.mailed_bytes(html)
+            size = _letter_fit.fit_bytes(html)
         passes = 0
         while (size > _HARD_FIT_CEILING
                and passes < _letter_fit.MAX_DEFER_PASSES):
@@ -26952,7 +26967,7 @@ class DigestSender:
             self._one_brain_fit['defer'] = min(room, already + need)
             html = self._generate_html_v2_one_brain_once(
                 parsed_data, email_count)
-            size = _letter_fit.mailed_bytes(html)
+            size = _letter_fit.fit_bytes(html)
             passes += 1
         print(f"[letter-fit] user={self._cached_user_email or self.user_id} "
               f"level={self._one_brain_fit.get('level')} "

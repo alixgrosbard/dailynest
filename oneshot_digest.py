@@ -37,6 +37,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import attachment_text
+import row_origin as _row_origin
 import stored_clock
 
 # Keep the most recent N emails when the window is bigger than one call can
@@ -4177,6 +4178,10 @@ def _normalize_parsed(data, children, one_brain=False):
             'series_key_evidence': str(e.get('series_key_evidence') or '').strip(),
             '_state_item_id': str(e.get('item_id') or '').strip(),
         }
+        # Where the row came from (measurement only, row_origin.py): a
+        # writer row that echoes a stored id, or a new one.
+        row['_origin'] = (_row_origin.WRITER_MEMORY_ID
+                          if row['_state_item_id'] else _row_origin.WRITER_NEW)
         if one_brain:
             end_time = str(e.get('end_time') or '').strip()
             if end_time:
@@ -4252,6 +4257,8 @@ def _normalize_parsed(data, children, one_brain=False):
             'series_key_evidence': str(a.get('series_key_evidence') or '').strip(),
             '_state_item_id': str(a.get('item_id') or '').strip(),
         }
+        row['_origin'] = (_row_origin.WRITER_MEMORY_ID
+                          if row['_state_item_id'] else _row_origin.WRITER_NEW)
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(a.get('layer'))
             # Relationship fields are display claims only.  A model never
@@ -11290,6 +11297,17 @@ def reconcile_source_backed_schedule_amendments(
         resolved_ids.add(event_id)
         survivors[event_id] = row
     if resolved_ids:
+        # Measurement only (row_origin.py): the amendment never mints a
+        # row, it adjusts one. Record that it touched the survivor, and
+        # any twin it drops folds its origin into that survivor.
+        for _gone in events:
+            _sid = str(_gone.get('_state_item_id') or '')
+            _survivor = survivors.get(_sid)
+            if _sid in resolved_ids and _survivor is not None \
+                    and _survivor is not _gone:
+                _row_origin.merge_origin(_survivor, _gone)
+        for _survivor in survivors.values():
+            _row_origin.note(_survivor, _row_origin.AMENDMENT)
         parsed['events'] = [row for row in events
                             if (str(row.get('_state_item_id') or '')
                                 not in resolved_ids)
@@ -11805,6 +11823,11 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
         else:
             return
 
+        # A writer row that carried no id but matched one stored row by
+        # title and date is the writer retyping a Remember line (best
+        # effort, measurement only: row_origin.py).
+        if (not state_id and item.get('_origin') == _row_origin.WRITER_NEW):
+            item['_origin'] = _row_origin.WRITER_MEMORY_NOID
         gid = (row.get('source_email_id') or row.get('gmail_id') or '').strip()
         subj = (row.get('source_subject') or '').strip()
         sender = (row.get('source_sender') or '').strip()
@@ -12390,9 +12413,18 @@ def _merge_one_brain_provable_twins(existing, duplicate):
     """Keep the fullest deterministic representation of one source fact."""
     existing_kind = str(existing.get('source_kind') or '').casefold()
     duplicate_kind = str(duplicate.get('source_kind') or '').casefold()
+    # Keep the survivor's origin, and record the twin's (row_origin.py).
+    # Pinned BEFORE the blanket copy below so an untagged survivor never
+    # inherits the twin's origin.
+    _row_origin.stamp(existing, _row_origin.origin_of(existing))
+    _kept_merged = _row_origin.merged_of(existing)
     for key, value in duplicate.items():
         if not existing.get(key) and value not in (None, ''):
             existing[key] = value
+    existing.pop(_row_origin.MERGED_KEY, None)
+    if _kept_merged:
+        existing[_row_origin.MERGED_KEY] = _kept_merged
+    _row_origin.merge_origin(existing, duplicate)
     import row_hygiene as _rh
     merged_detail = _rh.merge_detail(
         existing, duplicate,
@@ -12870,6 +12902,7 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             cross.extend(twins)
         for ev, act in cross:
             _note_folded_store_twin(parsed, 'event', ev, act)
+            _row_origin.merge_origin(act, ev)
             for field in ('time', 'location', 'gmail_id', 'source_subject',
                           'source_sender'):
                 if not act.get(field) and ev.get(field):
@@ -13099,6 +13132,7 @@ def _one_brain_group_game_occurrences(parsed):
                                   str(item[1].get('source_ref') or ''))):
             _one_brain_add_game_detail(details, row.get('title'))
             _one_brain_add_game_detail(details, row.get('description'))
+            _row_origin.merge_origin(anchor, row)
             if kind == 'generic':
                 title = str(row.get('title') or '').strip()
                 if title and title not in context_titles:
@@ -14064,6 +14098,10 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
         _persist_one_brain_hidden(db, user_id, parsed)
     except Exception as exc:
         print(f'[one-brain] hidden-row persist skipped (non-fatal): {exc}')
+    # Measurement only: tag any row no producer claimed, then one line of
+    # origin counts per persisted live letter (no titles, no emails).
+    _row_origin.stamp_unset(parsed)
+    _row_origin.log_counts(user_id, parsed)
     return parsed
 
 
@@ -17554,6 +17592,7 @@ def fill_empty_letter_from_store(parsed, open_actions, open_events,
                             or '').strip(),
             'parent_actionable': int(str(pa).strip()),
             '_empty_fill': True,
+            '_origin': _row_origin.EMPTY_FILL,
             '_store_title': task,
         })
     events = []
@@ -17586,6 +17625,7 @@ def fill_empty_letter_from_store(parsed, open_actions, open_events,
             'gmail_id': str(row.get('source_email_id') or row.get('gmail_id')
                             or '').strip(),
             '_empty_fill': True,
+            '_origin': _row_origin.EMPTY_FILL,
             '_store_title': title,
         })
     if actions or events:

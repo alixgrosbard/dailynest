@@ -1007,7 +1007,7 @@ def apply(db, user_id, parsed, emails, today_iso, children=None,
             if not indexes:
                 if not _fresh_enough(todo, today_iso):
                     continue
-                row = _letter_row(todo, 'action')
+                row = _letter_row(todo, 'action', origin='reminder_memory')
                 row['_carried_id'] = str(todo.get('item_id') or '')
                 actions.append(row)
                 indexes = [len(actions) - 1]
