@@ -1225,6 +1225,18 @@ def leading_verb(title: str) -> str:
     return words[0].split("'")[0] if words else ''
 
 
+# Who the row is for is framing, not a second fact: "Kids Fun Run" beside
+# "Rodeph Sholom School: Central Park Fun Run" on the same morning (Jen
+# Himmel, Resend HTML 2026-10-04) is the children's race at the same event.
+# "Parents" and "adult" are NOT here: a parents' night is not the kids'.
+_AUDIENCE_WORDS = ('kid', 'kids', 'child', 'children', 'student', 'students', 'youth')
+_AUDIENCE_STEMS = frozenset(_AUDIENCE_WORDS) | frozenset(_stem(w) for w in _AUDIENCE_WORDS)
+# ...unless the other row is for the grown-ups: a parents' race beside the
+# kids' race is two races, and that word stays a fact.
+_ADULT_WORDS = ('parent', 'parents', 'adult', 'adults', 'grownup', 'grownups',
+                'caregiver', 'caregivers', 'teacher', 'teachers', 'staff')
+_ADULT_STEMS = frozenset(_ADULT_WORDS) | frozenset(_stem(w) for w in _ADULT_WORDS)
+
 _WORDING_STEMS = frozenset(
     {w for w in WORDING_WORDS} | {_stem(w) for w in WORDING_WORDS})
 _WEEKDAY_STEMS = frozenset(
@@ -1463,6 +1475,10 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
     ta_raw = without_kid_prefix(ta_raw, kid_names)
     tb_raw = without_kid_prefix(tb_raw, kid_names)
     ta_raw, tb_raw = spelled_alike(ta_raw, tb_raw)
+    # "EC Photo Day" is the school; "2S:" is "ECFS 2S:" said short.
+    ta_raw = expand_leading_school_token(ta_raw, org_names)
+    tb_raw = expand_leading_school_token(tb_raw, org_names)
+    ta_raw, tb_raw = share_school_prefix(ta_raw, tb_raw, org_names)
     ka, kb = effective_kid(ra, kind, kid_names), effective_kid(rb, kind, kid_names)
     if not _kids_compatible(ka, kb):
         return False
@@ -1607,8 +1623,12 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
     overlap = token_overlap(ta, tb)
     same_source = _same_source(ra, rb)
     only_a, only_b = ta - tb, tb - ta
-    swapped = bool(only_a) and bool(only_b)
-    swapped_words = (only_a | only_b) - _framing_verbs(ra, rb, kind)
+    # Who the row is for ("Kids Fun Run") is framing, never the swapped
+    # word that makes two facts.
+    raw_words = set(_WORD_RE.findall((ta_raw + ' ' + tb_raw).lower()))
+    audience = frozenset() if raw_words & _ADULT_STEMS else _AUDIENCE_STEMS
+    swapped = bool(only_a - audience) and bool(only_b - audience)
+    swapped_words = (only_a | only_b) - _framing_verbs(ra, rb, kind) - audience
     if swapped and swapped_words <= _WORDING_STEMS:
         # Everything that differs only says the thing is starting, or
         # names the container it happens in. That is one fact in two
@@ -1862,6 +1882,71 @@ def expand_leading_initialism(title: str, org_names: Iterable[str]) -> str:
     return f"{hits[0]}: {m.group('rest').strip()}"
 
 
+# A leading block of capitals that is the initials of a registered school's
+# first words, with no colon after it, is that school: "EC Photo Day" at
+# Ethical Culture Fieldston School, "ECFS Homecoming". Alix's Sunday letter
+# (Resend HTML 2026-10-04) printed "Ethical Culture Fieldston School: Photo
+# Day" and "EC Photo Day" on the same Oct 27, and neither the fold nor the
+# grader could see "EC" as the school. Never a token that means a division
+# or a thing in its own right (MS, HS, PE, PTA, AP...), only when exactly
+# one registered school matches, and a two-letter token only when it is the
+# initials of the school's first two distinctive words.
+_LEADING_TOKEN_NOT_A_SCHOOL = frozenset({
+    'ms', 'hs', 'es', 'ls', 'us', 'pk', 'jv', 'pe', 'pta', 'pto', 'am', 'pm',
+    'tbd', 'rsvp', 'id', 'tv', 'ap', 'ib', 'ot', 'pt', 'sat', 'act', 'psat',
+    'nyc', 'usa', 'dj', 'bbq', 'stem', 'steam', 'ela', 'ap',
+})
+
+
+def expand_leading_school_token(title: str, org_names: Iterable[str]) -> str:
+    """``EC Photo Day`` -> ``Ethical Culture Fieldston School: Photo Day``
+    when EC is the initials of the first words of exactly one registered
+    org. A title that already has a colon prefix is left to
+    expand_leading_initialism."""
+    t = title or ''
+    m = re.match(r'^\s*([A-Z]{2,4})\s+(?!:)(\S.*)$', t, re.S)
+    if not m or ':' in m.group(2).split(' ')[0]:
+        return t
+    acr = m.group(1).lower()
+    if acr in _LEADING_TOKEN_NOT_A_SCHOOL:
+        return t
+    hits = []
+    for org in org_names or ():
+        words = [w for w in re.split(r'[^A-Za-z0-9]+', org or '')
+                 if w and w.lower() not in _INITIALISM_SKIP]
+        for n in range(2, len(words) + 1):
+            if ''.join(w[0] for w in words[:n]).lower() == acr:
+                if org not in hits:
+                    hits.append(org)
+                break
+    if len(hits) != 1:
+        return t
+    return f"{hits[0]}: {m.group(2).strip()}"
+
+
+def share_school_prefix(title_a: str, title_b: str,
+                        org_names: Iterable[str] = ()):
+    """When one title's prefix is a registered school plus a scope ("ECFS
+    2S:") and the other's prefix is exactly that scope ("2S:"), the second
+    is the same school said short: give it the full prefix so both read
+    the same (Alix, Resend HTML 2026-10-04: "ECFS 2S: Brooklyn Grange
+    field trip" beside "2S: Brooklyn Grange field trip")."""
+    pa, pb = org_prefix(title_a), org_prefix(title_b)
+    if not pa or not pb or pa == pb:
+        return title_a, title_b
+    school_a, scope_a = _school_prefix(pa, org_names)
+    school_b, scope_b = _school_prefix(pb, org_names)
+    if school_a and not school_b and scope_a and _prefix_words(scope_a) == _prefix_words(pb):
+        m = _ORG_PREFIX_RE.match(title_b)
+        body = title_b[m.end(1):].lstrip(' :').strip()
+        return title_a, f"{title_a[:_ORG_PREFIX_RE.match(title_a).end(1)]}: {body}"
+    if school_b and not school_a and scope_b and _prefix_words(scope_b) == _prefix_words(pa):
+        m = _ORG_PREFIX_RE.match(title_a)
+        body = title_a[m.end(1):].lstrip(' :').strip()
+        return f"{title_b[:_ORG_PREFIX_RE.match(title_b).end(1)]}: {body}", title_b
+    return title_a, title_b
+
+
 _MERIDIEM_RE = re.compile(r'(?<=\d)(\s?)([AaPp])[Mm]\b')
 
 
@@ -1881,9 +1966,27 @@ def fix_meridiem_case(text: str) -> str:
     return _MERIDIEM_RE.sub(_fix, text)
 
 
+# The writer prompt asks it to call out a school day that just entered the
+# 30-day window; it kept writing that callout INTO the title ("Now 30 days
+# out: St. Paul's Day School: Halloween Parade", Resend HTML 2026-09-30).
+# A label about the letter is not part of the fact.
+_INTERNAL_LABEL_RE = re.compile(
+    r'^\s*(?:now\s+\d+\s+days?\s+out|newly\s+added|just\s+added|'
+    r'new\s+this\s+(?:week|morning)|heads[- ]up|new)\s*[:\-\u2013\u2014]\s*',
+    re.I)
+
+
+def strip_internal_label(title: str) -> str:
+    """Drop a leading "Now 30 days out:" / "New:" label; keep the fact."""
+    t = title or ''
+    out = _INTERNAL_LABEL_RE.sub('', t, count=1)
+    return out if out.strip() else t
+
+
 def clean_title(title: str) -> str:
-    """FIX 5 in one call: collapse a doubled org prefix, restore AM/PM."""
-    return fix_meridiem_case(collapse_double_org_prefix(title or ''))
+    """FIX 5 in one call: collapse a doubled org prefix, restore AM/PM, drop
+    an internal label."""
+    return fix_meridiem_case(collapse_double_org_prefix(strip_internal_label(title or '')))
 
 
 # ---------------------------------------------------------------------------

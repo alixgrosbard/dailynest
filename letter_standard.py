@@ -577,11 +577,15 @@ def _html_twins(a, b, kid_names, org_names) -> bool:
         return False
     if bool(a.get('end_date')) != bool(b.get('end_date')):
         return False
-    # The same spelling and kid-name rules the comparator reads with, so
-    # the two never disagree on "make-up" / "makeup" or "Charlie:".
+    # The same spelling, kid-name and school-name rules the comparator reads
+    # with, so the two never disagree on "make-up" / "makeup", "Charlie:",
+    # "EC Photo Day" or "2S:" for "ECFS 2S:".
     title_a, title_b = rh.spelled_alike(
         rh.without_kid_prefix(str(a.get('title') or a.get('task') or ''), kid_names),
         rh.without_kid_prefix(str(b.get('title') or b.get('task') or ''), kid_names))
+    title_a = rh.expand_leading_school_token(title_a, org_names)
+    title_b = rh.expand_leading_school_token(title_b, org_names)
+    title_a, title_b = rh.share_school_prefix(title_a, title_b, org_names)
     ta = rh.significant_tokens(rh.strip_org_prefix(title_a, org_names),
                                kid_names, org_names)
     tb = rh.significant_tokens(rh.strip_org_prefix(title_b, org_names),
