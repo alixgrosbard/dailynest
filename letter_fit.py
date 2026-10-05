@@ -107,6 +107,7 @@ def enabled() -> bool:
 # Invisible per-row origin tags (row_origin.py). They live in the stored
 # copy so measurement can read them and never ride to Resend.
 _ORIGIN_ATTR_RE = re.compile(r' data-dn-origin(?:-merged)?="[a-z_,]*"')
+_CLEAN_HELD_RE = re.compile(r'<!--dn-clean-held:[^>]*-->')
 
 
 def mailed_html(html: str) -> str:
@@ -121,6 +122,9 @@ def mailed_html(html: str) -> str:
     if not html:
         return ''
     html = _ORIGIN_ATTR_RE.sub('', html)
+    # The clean letter's invisible list of far-off rows held back today
+    # (clean_letter.py) is for carry_forward, never for the inbox.
+    html = _CLEAN_HELD_RE.sub('', html)
     if not enabled():
         return html
     return _SNAPSHOT_RE.sub('', html)
