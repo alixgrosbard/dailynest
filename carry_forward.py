@@ -524,13 +524,27 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
         if letter_html is None:
             _, letter_html = last_letter(db, user_id, today_iso)
         event_ids, action_ids = shipped_ids(letter_html)
+        # The clean letter (clean_letter.py) does not print far-off events;
+        # it lists the ones it held back invisibly, so they still come back
+        # as their day gets near instead of depending on the writer.
+        held_back = 0
+        try:
+            import clean_letter
+            for held_id in clean_letter.held_event_ids(letter_html):
+                if held_id not in event_ids:
+                    event_ids.append(held_id)
+                    held_back += 1
+        except Exception:
+            held_back = 0
         if not event_ids and not action_ids:
             parsed['_carry_forward'] = {'shipped': 0, 'carried': 0}
             return parsed
         events = list(parsed.get('events') or [])
         actions = list(parsed.get('action_items') or [])
-        counts = {'shipped': len(event_ids) + len(action_ids), 'carried': 0,
-                  'already_written': 0}
+        counts = {'shipped': len(event_ids) + len(action_ids) - held_back,
+                  'carried': 0, 'already_written': 0}
+        if held_back:
+            counts['held_back'] = held_back
         candidates = []
         existing = (
             [(t, c, 'event') for t, c in zip(

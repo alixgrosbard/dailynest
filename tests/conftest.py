@@ -344,6 +344,15 @@ def _deterministic_check_vendor(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _clean_letter_off_unless_asked(monkeypatch):
+    """The clean letter (clean_letter.py) is on by default for four real
+    accounts, the founder's among them, and hundreds of renderer tests use
+    her address to pin the ordinary letter. Off here; tests/test_clean_letter.py
+    turns it back on for itself."""
+    monkeypatch.setenv('CLEAN_LETTER', '0')
+
+
+@pytest.fixture(autouse=True)
 def _ledger_journal_beside_test_db(request, monkeypatch):
     """The ledger journal's working copy lives in a shared temp folder in
     production (it is off the persistent disk). Tests that exercise it set

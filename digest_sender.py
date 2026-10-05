@@ -6472,10 +6472,17 @@ class DigestSender:
                     self._v2_now_local().date())
             except Exception:
                 _past_breaks = set()
+            _raw_parsed = parsed_data
             parsed_data = self._one_brain_render_projection(parsed_data)
             if self._one_brain_sunday_planning_active():
                 _first = self._v2_first_name() or 'there'
                 return f"The week ahead, {_first}."
+            if self._clean_letter_active():
+                # CLEAN LETTER: the subject leads only with a row the
+                # letter prints (clean_letter.py).
+                _lead = self._clean_letter_subject_lead(_raw_parsed)
+                return ('DailyNest: ' + _lead[:90] if _lead
+                        else 'DailyNest: Your daily briefing')
             # A cancellation or schedule change in the next week IS the
             # subject (Jen Himmel 2026-10-01). Same rows the letter's top
             # section shows.
@@ -7273,6 +7280,32 @@ class DigestSender:
             'Earlier': [], 'Today': [], 'Tomorrow': [], 'Later': [],
             'Date to confirm': [], 'To do': [],
         }
+        # THE CLEAN LETTER (founder 2026-10-05, clean_letter.py): every
+        # printed item important, printed once. Four accounts, default on
+        # for them only; every other family is byte-identical.
+        _clean = self._clean_letter_active()
+        _kid_names, _org_names = [], []
+        if _clean:
+            # A writer event titled like an instruction ("Bring shoes") is
+            # a prep item: it may only be the gray line under its event, so
+            # it is treated as a to-do from here on (and never folds an
+            # event into itself as "the same fact").
+            try:
+                import clean_letter as _clean_letter
+                _all_events = parsed_data.get('events') or []
+                _prep_events = [e for e in _all_events
+                                if _clean_letter.is_prep(e, 'event')]
+                if _prep_events:
+                    parsed_data = dict(
+                        parsed_data,
+                        events=[e for e in _all_events
+                                if not any(e is p for p in _prep_events)],
+                        action_items=list(parsed_data.get('action_items') or [])
+                        + [_clean_letter.prep_event_as_action(e)
+                           for e in _prep_events])
+            except Exception as _clean_prep_error:
+                print(f'[clean-letter] prep split skipped (non-fatal): '
+                      f'{_clean_prep_error}')
 
         def _clock_rank(item):
             value = str(item.get('time') or '').strip()
@@ -7367,6 +7400,9 @@ class DigestSender:
             _layout_v2 = _todo_layout.layout_v2_enabled()
         except Exception:
             _layout_v2 = False
+        if _clean:
+            # The clean letter is the to-dos-at-the-bottom layout.
+            _layout_v2 = True
         if _layout_v2:
             _moved = []
             for _event in context_events:
@@ -7377,8 +7413,23 @@ class DigestSender:
                 # but is a gray line only when it is not a real ask. Belt and
                 # braces: a payment, hand-in or RSVP keeps its Done button and
                 # its date as a To do row whatever a model said.
-                _prep = [a for a in _nested if not _todo_layout.is_real_ask(a)]
-                _moved.extend(a for a in _nested if _todo_layout.is_real_ask(a))
+                if _clean:
+                    # Clean letter: a real ask (pay, sign, RSVP, form) is a
+                    # To do row; a to-do that only restates its event
+                    # ("Complete ELA Unit 1 Test") is not printed; the rest
+                    # is the gray prep line.
+                    import clean_letter as _clean_letter
+                    _asks = [a for a in _nested if _clean_letter.is_real_ask(a)]
+                    _prep = [a for a in _nested
+                             if not _clean_letter.is_real_ask(a)
+                             and not _clean_letter.restates_event(
+                                 a, _event, _kid_names)]
+                    _moved.extend(_asks)
+                else:
+                    _prep = [a for a in _nested
+                             if not _todo_layout.is_real_ask(a)]
+                    _moved.extend(a for a in _nested
+                                  if _todo_layout.is_real_ask(a))
                 _line = _todo_layout.context_line(_prep)
                 if _line:
                     _event['_context_line'] = _line
@@ -7491,6 +7542,18 @@ class DigestSender:
         # The bottom To do list shows the five most urgent, period (founder
         # 2026-09-28, after Ashley Deitch cancelled with 18 open). Nothing
         # is hidden or stored differently; the rest wait their turn.
+        if _clean and grouped.get('To do'):
+            # Clean letter: real asks with a due date within 14 days only,
+            # fed to the existing cap unchanged.
+            try:
+                import clean_letter as _clean_letter
+                grouped['To do'] = [
+                    (kind, item) for kind, item in grouped['To do']
+                    if kind == 'action' and _clean_letter.is_real_ask(item)
+                    and _clean_letter.todo_in_window(item, today)]
+            except Exception as _clean_todo_error:
+                print(f'[clean-letter] to-do filter skipped (non-fatal): '
+                      f'{_clean_todo_error}')
         try:
             import todo_cap as _todo_cap
             if (_layout_v2 and _todo_cap.enabled()
@@ -7517,8 +7580,67 @@ class DigestSender:
         # thing in the letter (Jen Himmel 2026-10-01: Ari's canceled
         # after-school sat second under Today). Same rows, printed once.
         import schedule_change_lead as _change_lead
-        return _change_lead.pull_to_top(ordered, today, _clock_rank,
-                                        past_topics=_past_breaks)
+        ordered = _change_lead.pull_to_top(ordered, today, _clock_rank,
+                                           past_topics=_past_breaks)
+        if _clean:
+            import clean_letter as _clean_letter
+            ordered, _clean_report = _clean_letter.shape(
+                ordered, today, _kid_names, _org_names, _clock_rank)
+            self._clean_letter_report = _clean_report
+        return ordered
+
+    def _clean_letter_subject_lead(self, parsed_data: Dict) -> str:
+        """The soonest printed schedule change, else the soonest printed
+        must-know row, else ''. Same rule as the ordinary one-brain subject,
+        read off exactly the rows the clean letter prints."""
+        try:
+            sections = self._one_brain_chronological_sections(parsed_data)
+            today = self._v2_now_local().date()
+            try:
+                evening = bool(self._evening_letter_active())
+            except Exception:
+                evening = False
+            import schedule_change_lead as _change_lead
+
+            def _title(kind, item):
+                return str(item.get('title' if kind == 'event' else 'task')
+                           or '').strip()
+
+            def _day_of(kind, item):
+                return str(item.get('date' if kind == 'event' else 'deadline')
+                           or '')[:10]
+
+            if sections and _change_lead.is_heading(sections[0][0]):
+                for kind, item in sections[0][1]:
+                    # An evening letter is about tonight and tomorrow: an
+                    # all-day change for today has already happened.
+                    if (evening and _day_of(kind, item) == today.isoformat()
+                            and not str(item.get('time') or '').strip()):
+                        continue
+                    if _title(kind, item):
+                        return _title(kind, item)
+            must = []
+            for _heading, rows in sections:
+                for kind, item in rows:
+                    if item.get('_editorial_layer') != 'must_know':
+                        continue
+                    if _title(kind, item):
+                        must.append((_day_of(kind, item) or '9999',
+                                     _title(kind, item)))
+            if must:
+                return sorted(must, key=lambda row: row[0])[0][1]
+        except Exception as e:
+            print(f'[clean-letter] subject lead skipped (non-fatal): {e}')
+        return ''
+
+    def _clean_letter_active(self) -> bool:
+        """THE CLEAN LETTER for this account (clean_letter.py). Fail-closed:
+        any error is the ordinary letter."""
+        try:
+            import clean_letter as _clean_letter
+            return _clean_letter.enabled_for(self._one_brain_account_email())
+        except Exception:
+            return False
 
     # ---- SUNDAY WEEK VIEW (2026-09-06) ---------------------------------
     # Founder, reviewing Astra's plan: "I like the Sunday week view - let's
@@ -8020,7 +8142,7 @@ class DigestSender:
                 lines.append('')
             if heading == _letter_fit.FURTHER_OUT_HEADING:
                 deferred_line = _letter_fit.deferred_line(
-                    int(getattr(self, '_one_brain_fit_deferred', 0) or 0))
+                    self._one_brain_deferred_count())
                 if deferred_line:
                     lines.extend([deferred_line, ''])
 
@@ -8033,7 +8155,7 @@ class DigestSender:
         if (not any(heading == _letter_fit.FURTHER_OUT_HEADING
                     for heading, _rows in sections)):
             deferred_line = _letter_fit.deferred_line(
-                int(getattr(self, '_one_brain_fit_deferred', 0) or 0))
+                self._one_brain_deferred_count())
             if deferred_line:
                 lines.extend([deferred_line, ''])
         if (parsed_data or {}).get('_already_done'):
@@ -26995,8 +27117,15 @@ class DigestSender:
         except Exception:
             return False
 
+    def _one_brain_deferred_count(self) -> int:
+        """Rows the fit ladder deferred, or 0 in a clean letter, which does
+        not print far-off rows at all (clean_letter.py)."""
+        if self._clean_letter_active():
+            return 0
+        return int(getattr(self, '_one_brain_fit_deferred', 0) or 0)
+
     def _one_brain_deferred_line_html(self) -> str:
-        count = int(getattr(self, '_one_brain_fit_deferred', 0) or 0)
+        count = self._one_brain_deferred_count()
         line = _letter_fit.deferred_line(count)
         if not line:
             return ''
@@ -27086,6 +27215,7 @@ class DigestSender:
                 f'text-transform:uppercase;margin:26px 0 10px 0;">'
                 f'{heading}</div>{rendered}')
 
+        self._clean_letter_report = None
         chronological = self._one_brain_chronological_sections(parsed_data)
         # A schedule-change section sits above everything else in the body,
         # day highlights and the Sunday blocks included.
@@ -27096,6 +27226,18 @@ class DigestSender:
             chronological = chronological[1:]
         sections = ''.join(
             _section(title, rows) for title, rows in chronological)
+        # CLEAN LETTER: far-off events held back today, listed invisibly so
+        # carry_forward can bring them back as they get near. Never mailed
+        # (letter_fit.mailed_html strips it).
+        held_comment = ''
+        _clean_report = getattr(self, '_clean_letter_report', None)
+        if _clean_report and _clean_report.get('held'):
+            try:
+                import clean_letter as _clean_letter
+                held_comment = _clean_letter.held_ids_comment(
+                    _clean_report.get('held'))
+            except Exception:
+                held_comment = ''
         if (not any(title == _letter_fit.FURTHER_OUT_HEADING
                     for title, _rows in chronological)):
             # Every far row was deferred: the count still has to be said.
@@ -27263,7 +27405,7 @@ class DigestSender:
             f'{changes_html}'
             f'{self._one_brain_day_highlights_html(parsed_data)}'
             f'{self._classroom_opening_parts(parsed_data).get("html", "")}'
-            f'{explanation_html}{sections}{hidden_html}'
+            f'{explanation_html}{sections}{held_comment}{hidden_html}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
             'color:#8A8A94;line-height:1.6;">'
