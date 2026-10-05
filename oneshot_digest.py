@@ -12866,10 +12866,24 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
         def _forward(source_id):
             getter = getattr(db, 'get_submitted_source', None)
             return getter(user_id, source_id) if callable(getter) else None
-        date_proof.prove_letter_dates(
+        out = date_proof.prove_letter_dates(
             parsed, emails or [], mailbox_user_id=user_id,
             fetch_source=fetch, parent_fixed_ids=fixed,
             local_source=_forward)
+        # Every date it moved or erased is counted, so a sudden pile of them
+        # sounds an alarm (letter_change_alarm.py). Erased dates leave nothing
+        # in the letter for a quality check to read.
+        if (out or {}).get('changed'):
+            import letter_change_alarm
+            email = ''
+            try:
+                email = (db.get_user(user_id) or {}).get('email') or ''
+            except Exception:  # noqa: BLE001
+                pass
+            letter_change_alarm.record(
+                db, user_id, email, 'date_check',
+                'act' if date_proof.enabled() else 'shadow',
+                out['changed'], live=bool(live_fetch))
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] skipped (fail-open): {exc}')
     return parsed

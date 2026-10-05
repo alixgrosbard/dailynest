@@ -110,6 +110,27 @@ def test_material_finding_requires_exact_delivered_and_source_quotes():
     assert out["findings"][0]["evidence"]["source_id"] == "gmail-1"
 
 
+def test_a_date_wiped_to_date_to_confirm_is_a_finding():
+    # 2026-10-05: the date check wiped real dates to "date to confirm" for
+    # days and this review never flagged one, because its prompt said to
+    # ignore omissions. A missing date whose source states the day is a
+    # material error, proven by exact quotes like any other.
+    db = FakeDB()
+    html = _fixture(db, '<a href="{{LINK}}">Breck fall break: date to confirm</a>')
+    def reviewer(visible, sources, row):
+        assert "MISSING date" in quality._review_prompt(visible, "s", sources)
+        return {"findings": [{
+            "category": "missing_date",
+            "summary": "The letter shows no date but the school gave one.",
+            "delivered_quote": "Breck fall break: date to confirm",
+            "source_id": "gmail-1", "source_quote": "Friday at 9 AM",
+        }]}
+    out = quality.review_delivered_digests(
+        db, [_row()], fetch_email=_fetch(html), reviewer=reviewer)
+    assert out["needs_attention"] == 1
+    assert out["findings"][0]["category"] == "missing_date"
+
+
 def test_cosmetic_or_unproven_finding_is_rejected():
     db = FakeDB()
     html = _fixture(db, '<div>Field trip Friday at 9 AM</div><a href="{{LINK}}">Source</a>')
