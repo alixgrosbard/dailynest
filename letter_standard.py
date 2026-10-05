@@ -48,7 +48,7 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Iterable, List, Optional
 
-STANDARD_VERSION = '2026-09-27.1'
+STANDARD_VERSION = '2026-10-05.1'
 
 # Score weights. A hard rule is one a parent would notice and object to;
 # a soft rule makes the letter worse without making it wrong.
@@ -108,8 +108,13 @@ RULES = {
     'evening_is_about_tomorrow': (True, "An evening letter never lists "
                                         "something from earlier today as "
                                         "still to come."),
-    'todo_is_a_task': (False, "A to-do is one thing to do with a finish "
-                              "line. Not a standing rule, not a hedge."),
+    'already_happened': (True, "Nothing with a clock time earlier than the "
+                               "hour the letter lands, whatever the hour."),
+    'change_leads': (True, "A cancellation, closure or schedule change in "
+                           "the next week is the first row and the "
+                           "subject."),
+    'todo_is_a_task': (True, "A to-do is one thing to do with a finish "
+                             "line. Not a standing rule, not a hedge."),
     'short_todo_list': (False, "The To do list shows the five most urgent. "
                                "More only when they are due today or "
                                "tomorrow."),
@@ -961,9 +966,7 @@ def _clock_hour(text: str):
 EVENING_FROM_HOUR = 15
 
 
-def check_evening_is_about_tomorrow(letter, roster, local_hour=None) -> list:
-    if local_hour is None or local_hour < EVENING_FROM_HOUR:
-        return []
+def _today_events(letter):
     day = letter['letter_day']
     if not day:
         return []
@@ -971,18 +974,100 @@ def check_evening_is_about_tomorrow(letter, roster, local_hour=None) -> list:
     for r in letter['rows']:
         if r['kind'] != 'event' or r['nested'] or r['date'] != day.isoformat():
             continue
+        if r['in_hidden_footer']:
+            continue
         if (r['subhead'] or '').lower().startswith('prepare'):
             continue
+        out.append(r)
+    return out
+
+
+def check_evening_is_about_tomorrow(letter, roster, local_hour=None) -> list:
+    """An evening letter (3pm or later on the family's clock) is about
+    tonight and tomorrow: an all-day row for today has already happened.
+    A row with a clock time is judged by `check_already_happened`, at any
+    hour."""
+    if local_hour is None or local_hour < EVENING_FROM_HOUR:
+        return []
+    day = letter['letter_day']
+    out = []
+    for r in _today_events(letter):
+        if _clock_hour(r['time']) is not None:
+            continue
+        if not r.get('end_date') or r['end_date'] <= day.isoformat():
+            out.append(_f('evening_is_about_tomorrow',
+                          "all-day '%s' from today in an evening letter"
+                          % r['title'][:70], r))
+    return out
+
+
+# Founder 2026-10-05: "A noon or evening digest can't have items from
+# earlier in the day." The letter lands at `local_hour`; a row that started
+# more than this long before it is over, or well under way, whatever the
+# hour. Three quarters of an hour, not fifteen minutes, because the grader
+# reads the hour the letter LANDED, and a letter built for a 7:00 slot that
+# lands at 7:20 must not fail on its own 7:00 drop-off.
+ALREADY_HAPPENED_GRACE_HOURS = 0.75
+
+
+def check_already_happened(letter, roster, local_hour=None) -> list:
+    if local_hour is None:
+        return []
+    out = []
+    for r in _today_events(letter):
         start = _clock_hour(r['time'])
         if start is None:
-            if not r.get('end_date') or r['end_date'] <= day.isoformat():
-                out.append(_f('evening_is_about_tomorrow',
-                              "all-day '%s' from today in an evening letter"
-                              % r['title'][:70], r))
-        elif start + 0.25 < local_hour:
-            out.append(_f('evening_is_about_tomorrow',
-                          "'%s' at %s already happened"
+            continue
+        if start + ALREADY_HAPPENED_GRACE_HOURS < local_hour:
+            out.append(_f('already_happened', "'%s' at %s already happened"
                           % (r['title'][:70], r['time']), r))
+    return out
+
+
+def _change_rows(letter):
+    """Visible event rows, in letter order, as the dicts
+    `schedule_change_lead` reads."""
+    rows = []
+    for r in letter['rows']:
+        if r['kind'] != 'event' or r['nested'] or r['in_hidden_footer']:
+            continue
+        rows.append({'title': r['title'], 'description': r['description'],
+                     'date': r['date'], 'time': r['time'],
+                     'end_date': r.get('end_date') or '', '_row': r})
+    return rows
+
+
+def check_change_leads(letter, roster, subject='', local_hour=None) -> list:
+    """Founder 2026-10-01 (Jen Himmel): anything canceled or changed is the
+    subject and the first thing in the letter. The lead is picked by the
+    same module the renderer uses, so the grader and the letter cannot
+    disagree about what counts as a change."""
+    day = letter['letter_day']
+    if not day:
+        return []
+    try:
+        import schedule_change_lead as _scl
+    except Exception:  # noqa: BLE001
+        return []
+    rows = _change_rows(letter)
+    evening = local_hour is not None and local_hour >= EVENING_FROM_HOUR
+    try:
+        lead = _scl.subject_lead(rows, day, skip_today=evening)
+    except Exception:  # noqa: BLE001
+        return []
+    if not lead:
+        return []
+    out = []
+    need = _sig(lead)
+    got = _sig(_subject_item(subject))
+    if need and len(need & got) < max(1, (len(need) + 1) // 2):
+        out.append({'rule': 'change_leads', 'hard': True, 'lead': lead,
+                    'detail': "subject does not name the change '%s'"
+                    % lead[:70], 'row': None})
+    first = rows[0] if rows else None
+    if first is not None and not _scl.is_schedule_change(first, 'event'):
+        out.append(_f('change_leads', "'%s' is above the change '%s'"
+                      % (first['title'][:60], lead[:60]), first['_row']))
     return out
 
 
@@ -1141,6 +1226,8 @@ def grade(html: str, subject: str = '', roster=None,
         findings += check_subject_in_body(letter, roster, subject)
         findings += check_never_says_clear(letter, roster, subject)
         findings += check_evening_is_about_tomorrow(letter, roster, local_hour)
+        findings += check_already_happened(letter, roster, local_hour)
+        findings += check_change_leads(letter, roster, subject, local_hour)
         findings += check_highlights_are_real(letter, roster, local_hour)
     hard = sum(1 for f in findings if f['hard'])
     return {
@@ -1170,7 +1257,7 @@ def grade(html: str, subject: str = '', roster=None,
 
 REMOVE_RULES = ('nothing_past', 'canceled_replaces_live',
                 'canceled_has_its_day', 'one_fact_one_row',
-                'evening_is_about_tomorrow')
+                'evening_is_about_tomorrow', 'already_happened')
 BLANK_PILL_RULES = ('kid_pill_is_registered', 'kid_pill_matches_words')
 
 _SECTION_BLOCK_RE = re.compile(
@@ -1375,7 +1462,8 @@ def repair(html: str, subject: str, findings: list, roster=None,
             if not target.get('span'):
                 continue
             if _has_children(rows, target['idx']):
-                if f['rule'] not in ('nothing_past', 'evening_is_about_tomorrow'):
+                if f['rule'] not in ('nothing_past', 'evening_is_about_tomorrow',
+                                     'already_happened'):
                     continue
                 if _block_span(html, rows, target['idx']) is None:
                     continue
@@ -1438,7 +1526,13 @@ def repair(html: str, subject: str, findings: list, roster=None,
     rules |= {f['rule'] for f in check_preheader_in_body(fixed, roster)}
     rules |= {f['rule'] for f in check_subject_in_body(fixed, roster, subject)}
     lead = _lead_title(fixed)
-    if 'subject_in_body' in rules and lead:
+    change = next((f.get('lead') for f in findings
+                   if f.get('rule') == 'change_leads' and f.get('lead')), '')
+    if change:
+        stamp = _SUBJECT_DATE_RE.search(subject or '')
+        new_subject = 'DailyNest: %s%s' % (change, stamp.group(0) if stamp else '')
+        actions.append('subject now leads with the change "%s"' % change[:60])
+    elif 'subject_in_body' in rules and lead:
         stamp = _SUBJECT_DATE_RE.search(subject or '')
         new_subject = 'DailyNest: %s%s' % (lead, stamp.group(0) if stamp else '')
         actions.append('subject now names "%s"' % lead[:60])

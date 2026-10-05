@@ -192,10 +192,45 @@ class TestDates:
                        _row('Open house', 'Sat, Sep 26', '7:30 PM', rid='b'))
         morning = ls.grade(html, '', KIDS, sent_at=SENT, local_hour=7)
         evening = ls.grade(html, '', KIDS, sent_at=SENT, local_hour=19)
-        assert 'evening_is_about_tomorrow' not in _rules(morning)
+        assert 'already_happened' not in _rules(morning)
         details = [f['detail'] for f in evening['findings']
-                   if f['rule'] == 'evening_is_about_tomorrow']
+                   if f['rule'] == 'already_happened']
         assert len(details) == 1 and 'Assembly' in details[0]
+
+    def test_a_noon_letter_does_not_list_this_mornings_event(self):
+        # Founder 2026-10-05: "A noon or evening digest can't have items
+        # from earlier in the day." Not only evening letters.
+        html = _letter(_section('Today'),
+                       _row('Drop-off coffee', 'Sat, Sep 26', '8:45 AM'),
+                       _row('Picture day', 'Sat, Sep 26', rid='b'),
+                       _row('Soccer', 'Sat, Sep 26', '1:00 PM', rid='c'),
+                       _section('To do'),
+                       _row('Pay the Dynamo installment', 'Sat, Sep 26',
+                            kind='action', rid='d'))
+        noon = ls.grade(html, '', KIDS, sent_at=SENT, local_hour=12)
+        gone = [f['detail'] for f in noon['findings']
+                if f['rule'] == 'already_happened']
+        assert len(gone) == 1 and 'Drop-off coffee' in gone[0]
+        assert 'evening_is_about_tomorrow' not in _rules(noon)
+        assert 'nothing_past' not in _rules(noon)
+        assert not noon['passes']
+
+    def test_a_seven_am_letter_landing_late_keeps_its_own_drop_off(self):
+        html = _letter(_section('Today'),
+                       _row('Drop-off', 'Sat, Sep 26', '7:00 AM'))
+        late = ls.grade(html, '', KIDS, sent_at=SENT, local_hour=7.4)
+        assert 'already_happened' not in _rules(late)
+        later = ls.grade(html, '', KIDS, sent_at=SENT, local_hour=8.0)
+        assert 'already_happened' in _rules(later)
+
+    def test_an_evening_letter_still_drops_an_all_day_today_row(self):
+        html = _letter(_section('Today'),
+                       _row('Dress-down day', 'Sat, Sep 26'))
+        evening = ls.grade(html, '', KIDS, sent_at=SENT, local_hour=19)
+        assert 'evening_is_about_tomorrow' in _rules(evening)
+        noon = ls.grade(html, '', KIDS, sent_at=SENT, local_hour=12)
+        assert 'evening_is_about_tomorrow' not in _rules(noon)
+        assert 'already_happened' not in _rules(noon)
 
 
 class TestKidNames:
@@ -263,7 +298,8 @@ class TestCraft:
                                        kind='action')),
                           '', KIDS, sent_at=SENT)
         assert 'todo_is_a_task' in _rules(result)
-        assert result['passes']      # soft rule
+        # Founder 2026-10-05: "Stop sending fidgets - should not be a to do."
+        assert not result['passes']
 
     def test_a_row_with_no_source_is_marked(self):
         result = ls.grade(_letter(_section('Later'),
@@ -291,6 +327,58 @@ class TestScore:
         text = doc.read_text()
         for rule in ls.RULES:
             assert '**%s**' % rule in text, rule
+
+
+class TestChangeLeads:
+    """Founder 2026-10-01 (Jen Himmel): a cancellation or schedule change is
+    the subject and the first thing in the letter. 2026-10-05: "School/
+    activity cancellation/closure or change should always be top item and
+    subject."""
+
+    def _html(self, change_first=True):
+        change = _row('Horace Mann: no Thursday ASP', 'Thu, Oct 1', rid='c')
+        form = _row('Health form due', 'Sat, Sep 26', kind='action', rid='f')
+        klass = _row('Soccer', 'Sat, Sep 26', '4:00 PM', rid='s')
+        if change_first:
+            return _letter(_section('Schedule change'), change,
+                           _section('Today'), klass, _section('To do'), form)
+        return _letter(_section('Today'), klass, _section('Coming up'), change,
+                       _section('To do'), form)
+
+    def test_the_change_is_the_subject_and_the_first_row(self):
+        ok = ls.grade(self._html(), 'DailyNest: Horace Mann: no Thursday ASP',
+                      KIDS, sent_at=SENT, local_hour=7)
+        assert 'change_leads' not in _rules(ok)
+
+    def test_a_subject_that_leads_with_something_else_fails(self):
+        result = ls.grade(self._html(), 'DailyNest: Health form due',
+                          KIDS, sent_at=SENT, local_hour=7)
+        found = [f for f in result['findings'] if f['rule'] == 'change_leads']
+        assert found and found[0]['lead'] == 'Horace Mann: no Thursday ASP'
+        assert not result['passes']
+
+    def test_a_change_buried_under_today_fails(self):
+        result = ls.grade(self._html(change_first=False),
+                          'DailyNest: Horace Mann: no Thursday ASP',
+                          KIDS, sent_at=SENT, local_hour=7)
+        details = [f['detail'] for f in result['findings']
+                   if f['rule'] == 'change_leads']
+        assert details and 'Soccer' in details[0]
+
+    def test_a_letter_with_no_change_is_untouched(self):
+        html = _letter(_section('Today'),
+                       _row('Soccer', 'Sat, Sep 26', '4:00 PM'))
+        result = ls.grade(html, 'DailyNest: Soccer', KIDS, sent_at=SENT,
+                          local_hour=7)
+        assert 'change_leads' not in _rules(result)
+
+    def test_repair_points_the_subject_at_the_change(self):
+        new, subject, before, after, actions = ls.enforce(
+            self._html(), 'DailyNest: Health form due · Sep 26', KIDS,
+            sent_at=SENT, local_hour=7)
+        assert 'change_leads' in {f['rule'] for f in before['findings']}
+        assert subject.startswith('DailyNest: Horace Mann: no Thursday ASP')
+        assert 'change_leads' not in {f['rule'] for f in after['findings']}
 
 
 class TestRepair:
