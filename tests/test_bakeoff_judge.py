@@ -501,7 +501,10 @@ def test_missing_wrong_kid_and_junk_are_each_checked():
             {'row': 7, 'email': 1, 'quote': 'Lucie has a dentist visit',
              'letter_kid': 'Jack', 'right_kid': 'Lucie'},
             {'row': 1, 'email': 1, 'quote': 'Lucie has a dentist visit',
-             'letter_kid': 'Jack', 'right_kid': 'jack'}],
+             'letter_kid': 'Jack', 'right_kid': 'jack'},
+            # The row is pilled Jack, not Mia: the judge misread the letter.
+            {'row': 2, 'email': 1, 'quote': 'Lucie has a dentist visit',
+             'letter_kid': 'Mia', 'right_kid': 'Lucie'}],
         'junk': [{'row': 2, 'why': 'not a kid thing'}, {'row': 9, 'why': 'x'},
                  'not even a dict'],
         'writing': 99}
@@ -509,7 +512,7 @@ def test_missing_wrong_kid_and_junk_are_each_checked():
     assert [m['what'] for m in g['missing']] == ['Lucie dentist visit']
     assert g['unverified']['missing'] == 2
     assert [k['row'] for k in g['wrong_kid']] == [1]
-    assert g['unverified']['wrong_kid'] == 2
+    assert g['unverified']['wrong_kid'] == 3
     assert [j['row'] for j in g['junk']] == [2]
     assert g['unverified']['junk'] == 2
     assert g['writing'] is None                  # out of range: ignored

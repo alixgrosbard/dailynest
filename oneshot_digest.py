@@ -15822,6 +15822,10 @@ def _verify_wrong_kid(f, rows, entries, today_iso):
             or letter_kid.lower() == right_kid.lower()
             or not _quote_in_entry(f.get('quote'), entries[e_no - 1])):
         return None
+    # The row must really carry the kid the judge says it does.
+    shown = str(rows[n - 1].get('child') or '').strip().lower()
+    if (letter_kid.lower() not in shown) if letter_kid else shown:
+        return None
     return {'row': n, 'email': e_no, 'quote': str(f.get('quote'))[:200],
             'letter_kid': letter_kid[:40], 'right_kid': right_kid[:40]}
 
