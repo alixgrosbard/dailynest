@@ -454,6 +454,16 @@ def _html_line(line):
     return safe_line
 
 
+def _editor_lines(editor):
+    """The open-ended read of the whole day (editor_read.py). Alix
+    2026-10-05: the check "can't be so prescriptive, it has to be smart"."""
+    try:
+        from editor_read import section_lines
+        return section_lines(editor)
+    except Exception as exc:  # noqa: BLE001
+        return [f"The editor's read could not be rendered ({exc}). Not a clean bill."]
+
+
 def _standard_lines(standard, coverage):
     """The letter standard's nightly number and how much mail the writer
     read, side by side. Each half says so when it cannot be read."""
@@ -480,7 +490,8 @@ def _letter_change_lines(letter_changes):
 
 
 def _render(data, quality, decisions, repair=None, db=None, trends=None, work=None,
-            fix_check=None, letter_changes=None, standard=None, coverage=None):
+            fix_check=None, letter_changes=None, editor=None, standard=None,
+            coverage=None):
     report_date = _text(data.get("report_date"))
     delivery = data.get("delivery") or {}
     engagement = data.get("engagement") or {}
@@ -494,6 +505,7 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
         ("Letter quality yesterday", _quality_lines(trends, delivery, quality)),
         ("The letter standard yesterday", _standard_lines(standard, coverage)),
         ("Automatic changes to letters", _letter_change_lines(letter_changes)),
+        ("What an editor would notice", _editor_lines(editor)),
         ("Proof of fixes", _proof_lines(repair, fix_check)),
         ("Trends: kinds of mistakes, families affected", _trend_lines(trends)),
         ("Changes shipped this week", fixed),
@@ -526,7 +538,7 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
 
 def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
                           trends=None, work=None, fix_check=None, letter_changes=None,
-                          standard=None, coverage=None):
+                          editor=None, standard=None, coverage=None):
     """Build a founder report from injected or read-only evidence."""
     data = data if data is not None else collect_business_data(db, now=now)
     if quality is None:
@@ -588,9 +600,37 @@ def build_business_report(db, notion_client=None, now=None, data=None, quality=N
                 coverage = {"status": "unavailable"}
     if letter_changes is None:
         letter_changes = _read_letter_changes(db, _text(data.get("report_date"))[:10])
+    if editor is None:
+        try:
+            from editor_read import read_or_build
+            shipped = []
+            try:
+                shipped = [str(x) for x in (fixed_titles(work) or [])]
+            except Exception:  # noqa: BLE001
+                shipped = []
+            editor = read_or_build(db, _text(data.get("report_date"))[:10], shipped=shipped)
+        except Exception as exc:  # noqa: BLE001
+            editor = {"status": "unavailable", "notes": [str(exc)]}
     return _render(data, quality, decisions, repair, db=db, trends=trends, work=work,
-                   fix_check=fix_check, letter_changes=letter_changes,
+                   fix_check=fix_check, letter_changes=letter_changes, editor=editor,
                    standard=standard, coverage=coverage)
+
+
+def fixed_titles(work):
+    """Plain titles of the changes that shipped this week, for the editor's
+    context. Empty when the work status is unavailable."""
+    if not isinstance(work, Mapping):
+        return []
+    out = []
+    for item in (work.get("fixed") or work.get("shipped") or []):
+        if isinstance(item, Mapping):
+            t = item.get("title") or item.get("what") or ""
+        else:
+            t = item
+        t = str(t or "").strip()
+        if t:
+            out.append(t)
+    return out
 
 
 def _read_letter_changes(db, report_date):
