@@ -51,7 +51,8 @@ def explain_row(row, email):
     reading = _Reading(email)
     tokens = set(date_proof.distinctive_tokens(title))
     sentences = []
-    for s, hits, extra, soft in reading.per_sentence:
+    for item in reading.per_sentence:
+        s, hits, extra, soft = item[:4]
         days = sorted({h[0] for h in hits} | set(extra))
         if not days:
             continue
