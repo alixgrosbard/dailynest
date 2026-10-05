@@ -1814,8 +1814,9 @@ def _extra_prompt_rules(email):
                 "appears in events, every morning — these are "
                 "childcare-planning dates, never noise to trim. One "
                 "entering the 30-day window for the first time (absent "
-                "from yesterday's sent briefing) is called out as new "
-                "(\"Now 30 days out: ...\"). The day before one, it also "
+                "from yesterday's sent briefing) appears as its own row "
+                "with its normal title; never put \"Now 30 days out\" or "
+                "any similar label in a title. The day before one, it also "
                 "appears under Tomorrow. Never re-date or contradict "
                 "these entries — the published calendar wins over an "
                 "email's paraphrase."
@@ -12875,6 +12876,31 @@ def _store_one_brain_date_corrections(db, user_id, parsed):
         print(f'[date-proof] store correction skipped: {exc}')
 
 
+_INTERNAL_TITLE_LABEL_RE = re.compile(
+    r'^\s*now\s+\d+\s+days?\s+out\s*[:\-\u2013\u2014]\s*', re.IGNORECASE)
+
+
+def strip_internal_title_label(title):
+    """Drop a leading "Now 30 days out:" label from a row title.
+
+    That phrase is a prompt-side name for a closure entering the 30-day
+    window; a parent must never read it (Nora Murphy, Oct 4). Never
+    empties a title: if nothing is left, the original is kept.
+    """
+    if not isinstance(title, str):
+        return title
+    stripped = _INTERNAL_TITLE_LABEL_RE.sub('', title, count=1)
+    return stripped if stripped.strip() else title
+
+
+def _one_brain_strip_internal_title_labels(parsed):
+    """Apply ``strip_internal_title_label`` to every event and to-do row."""
+    for key, title_key in (('events', 'title'), ('action_items', 'task')):
+        for row in (parsed or {}).get(key) or []:
+            if isinstance(row, dict) and row.get(title_key):
+                row[title_key] = strip_internal_title_label(row[title_key])
+
+
 def refold_letter_rows(parsed, children):
     """Run the paraphrase fold again over a letter that has since grown.
 
@@ -12886,6 +12912,7 @@ def refold_letter_rows(parsed, children):
     Fail-open: any error leaves the letter exactly as it was.
     """
     try:
+        _one_brain_strip_internal_title_labels(parsed)
         return _one_brain_fold_paraphrase_twins(parsed, children) or parsed
     except Exception as exc:  # noqa: BLE001
         print(f"[one-brain] refold skipped (non-fatal): {exc}")
@@ -12909,6 +12936,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     parsed.setdefault('items_to_bring', [])
     parsed.setdefault('coming_up', [])
 
+    _one_brain_strip_internal_title_labels(parsed)
     for key in ('events', 'action_items'):
         for row in parsed.get(key) or []:
             if not isinstance(row, dict):

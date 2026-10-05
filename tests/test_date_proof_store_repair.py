@@ -140,3 +140,28 @@ def test_an_event_pattern_moves_only_rows_on_the_wrong_day():
     assert _event_start(db, 'e-ski')[0].startswith('2027-01-17')
     assert _event_start(db, 'e-ski-feb')[0].startswith('2027-02-06')
     assert date_proof.run_store_repairs(db, repairs) == 0
+
+
+def test_a_moved_trip_shows_the_new_week_and_hides_the_old():
+    db = _db()
+    db.add_pending_event('e-old', 'Ski Trip', '2027-03-14', user_id=UID,
+                         source_email_id='m1')
+    db.add_pending_event('e-new', 'Ski Trip', '2027-03-21', user_id=UID,
+                         source_email_id='m2')
+    db.mark_event_hidden(UID, 'e-new', 'duplicate_fold')
+    repairs = ((UID, 'event', 'Ski Trip', '2027-03-14', None, 'hide'),
+               (UID, 'event', 'Ski Trip', '2027-03-21', None, 'unhide'))
+    assert date_proof.run_store_repairs(db, repairs) == 2
+    assert _event_start(db, 'e-old')[1] is not None
+    assert _event_start(db, 'e-new')[1] is None
+    assert date_proof.run_store_repairs(db, repairs) == 0
+
+
+def test_unhide_never_undoes_a_parents_own_hide():
+    db = _db()
+    db.add_pending_event('e-new', 'Ski Trip', '2027-03-21', user_id=UID,
+                         source_email_id='m2')
+    db.mark_event_hidden(UID, 'e-new', 'parked_edit')
+    repairs = ((UID, 'event', 'Ski Trip', '2027-03-21', None, 'unhide'),)
+    assert date_proof.run_store_repairs(db, repairs) == 0
+    assert _event_start(db, 'e-new')[1] is not None

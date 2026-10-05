@@ -33209,6 +33209,43 @@ def admin_inspect_emails():
     return jsonify(out)
 
 
+@app.route('/admin/date-check/why')
+def admin_date_check_why():
+    """Open a saved row's ORIGINAL email and show the sentences with dates.
+
+    Founder 2026-10-05: only the live site holds a family's Gmail key, so a
+    coding session cannot read the email behind a disputed date. Read-only,
+    no model call, at most `limit` rows (default 5, max 10), one Gmail fetch
+    each. See date_check_why.py.
+
+    Usage:
+      /admin/date-check/why?key=...&user=EMAIL_OR_ID&title=South%20High
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    user_arg = (request.args.get('user') or '').strip()
+    title = (request.args.get('title') or '').strip()
+    if not user_arg or len(title) < 3:
+        return {'error': 'need user and a title of 3+ characters'}, 400
+    try:
+        limit = max(1, min(int(request.args.get('limit', '5')), 10))
+    except (TypeError, ValueError):
+        limit = 5
+    db = Database()
+    with db._connection() as conn:
+        cur = conn.cursor()
+        col = 'email' if '@' in user_arg else 'id'
+        cur.execute(f'SELECT id FROM users WHERE {col} = ?', (user_arg,))
+        row = cur.fetchone()
+    if not row:
+        return {'error': f'user not found: {user_arg!r}'}, 404
+    import date_check_why
+    return {'user_id': row[0], 'title': title,
+            'rows': date_check_why.explain(db, row[0], title, limit=limit)}
+
+
 @app.route('/admin/source-links')
 def admin_source_links():
     """Are the "See email" links pointing at the right message?

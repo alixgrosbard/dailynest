@@ -28,6 +28,7 @@ condition, dedup behavior.
 | timeout_unreviewed_subject(n) | `send_hold_review.notify_timeout_unreviewed` | A review hold times out and sends unreviewed | Fires once per releaser pass for that batch |
 | `[DailyNest Alert] send-hold N is empty` | `web_server._alert_founder_empty_hold` | A held digest has no recipients/HTML at release time | None (rare edge; status flips to `release_failed_empty` so a retry sweep won't re-trigger the same row) |
 | `[DailyNest Alert] held digest N has an unresolved delivery` | `web_server._note_stuck_hold` → `_alert_held_delivery_failure` | A parked letter is more than `STUCK_HOLD_ALERT_MINUTES` (15) past its release time and still will not release. Added 2026-09-22 after hold 1429 retried once a minute for three hours with nobody told | The `letter_outage_pager` decides: first household emails, a second household on the same class the same day starts a Cursor agent and goes quiet. Deduped per household per category per Eastern day |
+| ALARM: many dates changed in letters | `letter_change_alarm.run_alarm_tick` | Today's acting date changes hit 5+ in one letter, or 10+ total and 3x the usual day (PR 593, 2026-10-05) | At most one email a day; watch-only changes are reported in the morning report but never page |
 
 ## Missed/failed digest watchdog (missed_digest_watchdog.py, web_server.py, database.py/database_pg.py)
 
