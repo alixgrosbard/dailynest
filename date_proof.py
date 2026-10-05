@@ -970,11 +970,15 @@ def run_erased_date_restores(db, restores=RESTORES_2026_10_05):
                         'action_items', 'item_id', 'task', 'deadline',
                         'AND COALESCE(done, 0) = 0 ')
                 marks = ', '.join('?' for _ in titles)
+                # Any row with these words already on that day, open or
+                # not, means skip: a parent's Dismiss (of the dated twin or
+                # of a row this restore dated on an earlier boot) must never
+                # be undone by dating another copy.
+                lmarks = ', '.join('lower(?)' for _ in titles)
                 cur.execute(
                     f"SELECT {id_col} FROM {table} WHERE user_id = ? "
-                    f"AND {title_col} IN ({marks}) "
-                    f"AND substr(COALESCE({date_col}, ''), 1, 10) = ? "
-                    "AND dismissed_at IS NULL",
+                    f"AND lower({title_col}) IN ({lmarks}) "
+                    f"AND substr(COALESCE({date_col}, ''), 1, 10) = ?",
                     (uid, *titles, right))
                 if cur.fetchone():
                     print(f'[date-proof] restore not needed uid={uid} {kind} '

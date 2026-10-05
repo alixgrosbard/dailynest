@@ -106,6 +106,39 @@ def test_skips_when_the_right_date_is_already_stored():
     assert not _event(db, 'e-undated')
 
 
+
+def test_a_parents_dismiss_is_never_undone():
+    # The dated twin was dismissed: its undated copy must not be dated.
+    db = _db()
+    db.add_pending_event('e-dated', '2nd Grade Field Trip',
+                         '2026-10-29T09:00', user_id=UID, source_email_id='m1')
+    assert db.dismiss_event(UID, 'e-dated')
+    with db._connection() as conn:
+        conn.execute(
+            "INSERT INTO pending_events (event_id, user_id, title, start_time,"
+            " source_email_id) VALUES ('e-undated', ?, '2nd grade field trip',"
+            " '', 'm2')", (UID,))
+        conn.commit()
+    assert date_proof.run_erased_date_restores(db, RESTORES[:1]) == 0
+    assert not _event(db, 'e-undated')
+
+
+def test_dismissing_a_restored_row_does_not_date_another_copy():
+    db = _db()
+    db.add_action_item('a-1', "Pay Carter's tuition", UID, deadline='',
+                       source_email_id='m1')
+    with db._connection() as conn:
+        conn.execute(
+            "INSERT INTO action_items (item_id, user_id, task, deadline,"
+            " source_email_id, created_at) VALUES ('a-2', ?,"
+            " \"Pay Carter's FBCWP tuition\", '', 'm2', '2099-01-01')", (UID,))
+        conn.commit()
+    assert date_proof.run_erased_date_restores(db, RESTORES[1:]) == 1
+    assert db.dismiss_action_item(UID, 'a-2')
+    # Next boot: the other undated wording stays undated.
+    assert date_proof.run_erased_date_restores(db, RESTORES[1:]) == 0
+    assert not _deadline(db, 'a-1')
+
 def test_only_one_row_per_fact_gets_the_date():
     db = _db()
     db.add_action_item('a-1', "Pay Carter's tuition", UID, deadline='',
