@@ -40,6 +40,11 @@ JORDAN = [{'name': 'Julian'},
           {'name': 'Mason', 'school': 'East Side Elementary School (PS 267)'}]
 BECKY_KIDS, BECKY_ORGS = ['Oliver'], rh.org_names_from_children(BECKY)
 JORDAN_KIDS, JORDAN_ORGS = ['Julian', 'Mason'], rh.org_names_from_children(JORDAN)
+# The same family once every kid's school is on file. While a sibling's
+# school is unknown, a school-wide day might be theirs too, so it is not
+# folded onto one kid (PM review 2026-10-05).
+JORDAN_KNOWN_ORGS = rh.org_names_from_children(
+    [{'name': 'Julian', 'school': 'Brooklyn Free Preschool'}, JORDAN[1]])
 
 
 def _render_fold(rows, kids, orgs, kind='event'):
@@ -160,11 +165,15 @@ class TestJordanPictureDay:
 
     def test_kid_registered_at_the_school_is_proof(self):
         g, h = self._rows()
-        assert rh.are_duplicates(g, h, 'event', JORDAN_KIDS, JORDAN_ORGS)
+        assert rh.are_duplicates(g, h, 'event', JORDAN_KIDS, JORDAN_KNOWN_ORGS)
+
+    def test_a_sibling_with_no_school_on_file_keeps_both_rows(self):
+        g, h = self._rows()
+        assert not rh.are_duplicates(g, h, 'event', JORDAN_KIDS, JORDAN_ORGS)
 
     def test_the_survivor_keeps_the_kid(self):
         g, h = self._rows()
-        kept, dropped = _render_fold([g, h], JORDAN_KIDS, JORDAN_ORGS)
+        kept, dropped = _render_fold([g, h], JORDAN_KIDS, JORDAN_KNOWN_ORGS)
         assert len(kept) == 1 and rh.row_kid(kept[0]) == 'Mason'
 
     def test_without_the_kids_school_one_word_is_not_enough(self):

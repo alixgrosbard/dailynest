@@ -14,7 +14,9 @@ import oneshot_digest as od
 import row_hygiene as rh
 import same_fact_judge as sfj
 
-JORDAN = [{'name': 'Julian'},
+# Julian's school is on file: while a sibling's school is unknown, a
+# school-wide day is not folded onto one kid (PM review 2026-10-05).
+JORDAN = [{'name': 'Julian', 'school': 'Brooklyn Free Preschool'},
           {'name': 'Mason', 'school': 'East Side Elementary School (PS 267)'}]
 KIDS, ORGS = ['Julian', 'Mason'], rh.org_names_from_children(JORDAN)
 

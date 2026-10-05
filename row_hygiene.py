@@ -2281,6 +2281,13 @@ def _kid_at_named_school(ra, rb, kind, kid_names, org_names) -> bool:
             # rows rather than pin the day on one sibling.
             if _roster_kids_at_school(school, org_names) >= 2:
                 continue
+            # A sibling with no school on file might attend it too, so the
+            # day might be theirs as well: keep both rows rather than guess.
+            known = {str(k).casefold() for k in kid_schools}
+            others = {str(n or '').strip().casefold().split()[0]
+                      for n in (kid_names or ()) if str(n or '').strip()}
+            if others - known - {str(k).casefold() for k in kids}:
+                continue
             return True
     return False
 
