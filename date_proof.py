@@ -54,7 +54,7 @@ Skipped: a date a parent set, a curated row, a published-calendar row
 (the calendar is the authority), a row whose source is a machine
 round-up (its own module owns that), and a row with no source email.
 
-Kill switch LETTER_DATE_PROOF (unset = ON). `0` = the pre-proof letter
+LETTER_DATE_PROOF: unset = shadow since 2026-10-05; `1` acts. Shadow = the pre-proof letter
 byte for byte (the proof still runs in shadow and logs what it would have
 done). SUNSET: permanent rule; retire the switch after two clean fleet
 weeks with no wrong date in the Business Report's review findings and no
@@ -113,9 +113,13 @@ _RELATIVE_RE = re.compile(
 
 
 def enabled():
-    """LETTER_DATE_PROOF kill switch. Unset = ON; `0` = shadow only."""
+    """LETTER_DATE_PROOF. Unset = SHADOW (logs only, letter untouched);
+    `1` = act. Flipped 2026-10-05: acting moved two of Jen Himmel's January
+    ski lessons onto a past day and erased ~70 real dates, which then
+    vanished from letters. Render's env-var cap is full, so the safe value
+    lives here."""
     raw = (os.environ.get('LETTER_DATE_PROOF') or '').strip().lower()
-    return raw not in ('0', 'false', 'no', 'off')
+    return raw in ('1', 'true', 'yes', 'on')
 
 
 # ----------------------------------------------------------------- reading
@@ -755,11 +759,11 @@ REPAIRS_2026_09_30 = (
     # 2026-10-04: the check moved Jen Himmel's January ski lessons onto Oct 2
     # (the booking email's own date), and the letter then dropped them as past.
     ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'event',
-     'Windham Mountain Kids: 3yr full-day ski lesson', '2026-10-02', None,
-     '2027-01-17'),
+     # The store keeps the row's own words (no org prefix), so matched loosely;
+     # only these lessons sit on Oct 2.
+     '%full%day%ski%', '2026-10-02', None, '2027-01-17'),
     ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'event',
-     'Windham Mountain Kids: 3yr half-day ski lesson', '2026-10-02', None,
-     '2027-01-18'),
+     '%half%day%ski%', '2026-10-02', None, '2027-01-18'),
     ('1ce2798e-6493-42ea-a214-0f08d95b3e27', 'event',
      'Pace Academy: The Rules of Comedy', '2026-10-08', '14:00', '2026-10-09'),
     ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'action',
@@ -792,7 +796,8 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
                 if kind == 'event':
                     cur.execute(
                         "SELECT event_id, start_time FROM pending_events "
-                        "WHERE user_id = ? AND title = ? "
+                        "WHERE user_id = ? AND title "
+                        + ("LIKE ? " if '%' in title else "= ? ") +
                         "AND substr(start_time, 1, 10) = ? "
                         "AND dismissed_at IS NULL AND hidden_at IS NULL",
                         (uid, title, wrong))
@@ -817,8 +822,16 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
                         f"WHERE user_id = ? AND {title_col} "
                         + ("LIKE ?" if '%' in title else "= ?"),
                         (uid, title))
+                    stored_rows = cur.fetchall()
+                    # And what sits on the wrong day, so a stored row under
+                    # other words can be found from the log alone.
+                    cur.execute(
+                        f"SELECT {id_col}, {title_col} FROM {table} "
+                        f"WHERE user_id = ? AND substr({col}, 1, 10) = ?",
+                        (uid, wrong))
                     print(f'[date-proof] repair no match uid={uid} {kind} '
-                          f'{title!r} wrong={wrong} stored={cur.fetchall()!r}')
+                          f'{title!r} wrong={wrong} stored={stored_rows!r} '
+                          f'on_wrong_day={cur.fetchall()[:20]!r}')
                 for item_id, stored in rows:
                     stored = str(stored or '')
                     if clock and stored[11:16] != clock:

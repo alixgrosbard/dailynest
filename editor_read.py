@@ -116,6 +116,7 @@ def day_table(db, report_date: str, days: int = DAYS_BACK) -> Dict[str, Any]:
     day = _date.fromisoformat(report_date)
     table = []
     per_letter_yesterday = []
+    found_yesterday = 0
     for back in range(days - 1, -1, -1):
         d = day - timedelta(days=back)
         anchor = datetime.combine(d + timedelta(days=1), datetime.min.time(), tzinfo=prepare.ET)
@@ -150,7 +151,9 @@ def day_table(db, report_date: str, days: int = DAYS_BACK) -> Dict[str, Any]:
         })
         if back == 0:
             per_letter_yesterday = counts
-    return {'table': table, 'yesterday_letters': per_letter_yesterday}
+            found_yesterday = len(letters)
+    return {'table': table, 'yesterday_letters': per_letter_yesterday,
+            'yesterday_found': found_yesterday}
 
 
 def jumps(table: List[Dict[str, Any]]) -> List[str]:
@@ -306,20 +309,95 @@ def _norm(s: str) -> str:
     return re.sub(r'\s+', ' ', (s or '')).strip().lower()
 
 
-def verify_concerns(parsed: Dict[str, Any], samples, table) -> List[Dict[str, Any]]:
+# Which words in a model's evidence name which column of the day table. A
+# number only proves a claim about the metric it is read against: "31% of
+# rows had no date" is checked against the no-date column, never against
+# any cell that happens to hold 31.
+METRIC_WORDS = {
+    'undated_pct': ('no date', 'no-date', 'undated', 'without a date', 'date to confirm',
+                    'missing date'),
+    'undated_rows': ('no date', 'no-date', 'undated', 'without a date', 'date to confirm',
+                     'missing date'),
+    'no_kid_pct': ('no kid', 'no-kid', 'kid tag', 'no child', 'unlabel', 'without a kid'),
+    'hidden_per_letter': ('hidden',),
+    'rows_per_letter': ('rows per letter', 'rows a letter', 'rows/letter'),
+    'todos_per_letter': ('to-do', 'todo', 'to do'),
+    'kb_per_letter': ('kb', 'size', 'bytes'),
+    'letters': ('letters',),
+    'empty_letters': ('empty',),
+}
+
+
+def _numbers(text: str) -> List[str]:
+    return re.findall(r'\d+(?:\.\d+)?', text or '')
+
+
+def _same_number(a: str, b: Any) -> bool:
+    try:
+        return abs(float(a) - float(b)) < 0.05
+    except (TypeError, ValueError):
+        return False
+
+
+def _row_named(evidence_norm: str, row: Dict[str, Any]) -> bool:
+    """Does the evidence name this table row's day (ISO or 'Oct 4')?"""
+    day = str(row.get('day') or '')
+    if not day:
+        return False
+    if day in evidence_norm:
+        return True
+    try:
+        d = datetime.strptime(day, '%Y-%m-%d')
+    except ValueError:
+        return False
+    for fmt in ('%b %d', '%B %d', '%b %-d', '%B %-d'):
+        try:
+            if d.strftime(fmt).lower() in evidence_norm:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def number_proves(evidence: str, table) -> bool:
+    """A number in the evidence proves the claim only when it equals the
+    value of a metric the evidence NAMES, in the report-day row or in a
+    row whose day the evidence names. A bare number that merely appears
+    somewhere in the table proves nothing (a 5 is in most tables)."""
+    ev = _norm(evidence)
+    nums = _numbers(evidence)
+    if not nums or not table:
+        return False
+    candidates = [table[-1]] + [t for t in table[:-1] if _row_named(ev, t)]
+    for row in candidates:
+        for field, words in METRIC_WORDS.items():
+            if field not in row or not any(w in ev for w in words):
+                continue
+            if any(_same_number(n, row[field]) for n in nums):
+                return True
+    return False
+
+
+def quote_proves(evidence: str, samples) -> bool:
+    """An exact quote, at least 12 characters once whitespace is folded,
+    found inside ONE delivered letter (never across two)."""
+    ev = _norm(evidence)
+    if len(ev) < 12:
+        return False
+    for _r, c in samples:
+        if ev in _norm(c.get('visible') or ''):
+            return True
+    return False
+
+
+def verify_concerns(parsed: Dict[str, Any], samples, table) -> Dict[str, Any]:
     """Keep a concern only when its evidence is really there: an exact
-    quote found in one of the sample letters, or a number that appears in
-    the table. The model's opinion with no evidence is dropped."""
-    visible_all = _norm(' '.join((c.get('visible') or '') for _r, c in samples))
-    table_numbers = set()
-    for t in table:
-        for v in t.values():
-            table_numbers.add(str(v))
-            try:
-                table_numbers.add(f"{float(v):g}")
-            except (TypeError, ValueError):
-                pass
-    out = []
+    quote found in one of the sample letters, or a number that matches
+    the metric it names in the day table. The model's opinion with no
+    evidence is dropped, and the number dropped is reported, because a
+    read that threw away every finding must not read as a clean day."""
+    kept = []
+    dropped = 0
     for item in parsed.get('concerns') or []:
         if not isinstance(item, dict):
             continue
@@ -328,18 +406,16 @@ def verify_concerns(parsed: Dict[str, Any], samples, table) -> List[Dict[str, An
         sev = str(item.get('severity') or 'low').strip().lower()
         if sev not in ('high', 'medium', 'low'):
             sev = 'low'
-        if not what or not evidence:
+        if not what:
             continue
-        ev_norm = _norm(evidence)
-        quoted = len(ev_norm) >= 12 and ev_norm in visible_all
-        numeric = any(tok in table_numbers for tok in re.findall(r'\d+(?:\.\d+)?', evidence))
-        if not (quoted or numeric):
+        if not evidence or not (quote_proves(evidence, samples) or number_proves(evidence, table)):
+            dropped += 1
             continue
-        out.append({'severity': sev, 'what': what[:240], 'evidence': evidence[:240],
-                    'letter': item.get('letter')})
+        kept.append({'severity': sev, 'what': what[:240], 'evidence': evidence[:240],
+                     'letter': item.get('letter')})
     order = {'high': 0, 'medium': 1, 'low': 2}
-    out.sort(key=lambda c: order[c['severity']])
-    return out[:8]
+    kept.sort(key=lambda c: order[c['severity']])
+    return {'kept': kept[:8], 'dropped': dropped + max(0, len(kept) - 8)}
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +440,14 @@ def build_editor_read(db, report_date: str, reader=None, shipped: Optional[List[
     result['letters'] = table[-1]['letters'] if table else 0
     result['jumps'] = jumps(table)
     if not yesterday:
+        found = int(data.get('yesterday_found') or 0)
+        if found:
+            # Letters were delivered and none could be read: that is a
+            # broken reader, never an empty day, and it is not cached.
+            result['status'] = 'unreadable'
+            result['letters'] = found
+            result['notes'].append(f"couldn't read the letters ({found} delivered)")
+            return result
         result['status'] = 'no_letters'
         result['notes'].append('no delivered letters were found for the day')
         return result
@@ -380,7 +464,9 @@ def build_editor_read(db, report_date: str, reader=None, shipped: Optional[List[
     result['status'] = 'complete'
     result['headline'] = str(parsed.get('headline') or '').strip()[:300]
     result['systemic'] = bool(parsed.get('systemic'))
-    result['concerns'] = verify_concerns(parsed, samples, table)
+    verified = verify_concerns(parsed, samples, table)
+    result['concerns'] = verified['kept']
+    result['unproven'] = verified['dropped']
     result['sampled'] = [(r['email'].split('@')[0] if r['email'] else 'family') for r, _c in samples]
     return result
 
@@ -422,9 +508,17 @@ def section_lines(editor: Any) -> List[str]:
             lines.append(f"[{c['severity']}] {c['what']} Evidence: {c['evidence']}")
         if editor.get('systemic'):
             lines.append("The editor calls this systemic: many letters share the same new flaw.")
-        if not editor.get('concerns') and not editor.get('jumps'):
+        unproven = int(editor.get('unproven') or 0)
+        if unproven:
+            lines.append(f"{unproven} concern{'s' if unproven != 1 else ''} the editor raised "
+                         f"{'were' if unproven != 1 else 'was'} dropped because the evidence could "
+                         f"not be found in a delivered letter or the day table.")
+        if not editor.get('concerns') and not editor.get('jumps') and not unproven:
             lines.append(f"Read {len(editor.get('sampled') or [])} of yesterday's letters against the "
                          f"week's numbers and found nothing a parent would notice.")
+    elif status == 'unreadable':
+        lines.append(f"{editor.get('letters') or 'Some'} letters were delivered but none could be "
+                     "read, so the editor saw nothing. Not a clean bill.")
     elif status == 'counted_only':
         lines.append("The editor model did not answer, so only the counts above are here. "
                      "Not a clean bill.")

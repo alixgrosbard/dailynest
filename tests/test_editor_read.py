@@ -84,7 +84,70 @@ def test_verify_concerns_keeps_real_quotes_and_numbers_and_drops_invention():
         {'severity': 'low', 'what': 'No evidence.', 'evidence': '', 'letter': None},
     ]}
     out = er.verify_concerns(parsed, samples, table)
-    assert [c['what'] for c in out] == ['A real date went missing.', 'Dates missing across the fleet.']
+    assert [c['what'] for c in out['kept']] == ['A real date went missing.', 'Dates missing across the fleet.']
+    assert out['dropped'] == 2
+
+
+def test_a_number_proves_only_the_metric_it_names(monkeypatch):
+    # PM review of PR 589: a made-up quote "School closed Friday, Oct 5" passed
+    # because a 5 sat somewhere in the table, and printed as high severity.
+    html = _letter([('Breck fall break', False)])
+    samples = [({'email': 'a@x.com', 'user_id': 'u'}, {'visible': er._visible(html), 'rows': 1,
+                                                        'undated': 1, 'bytes': 100})]
+    table = [{'day': '2026-10-03', 'letters': 19, 'rows_per_letter': 17.2, 'undated_pct': 12.0,
+              'hidden_per_letter': 1.0, 'todos_per_letter': 4.0, 'no_kid_pct': 20.0,
+              'kb_per_letter': 40.0, 'empty_letters': 0, 'undated_rows': 30},
+             {'day': '2026-10-04', 'letters': 5, 'rows_per_letter': 17.2, 'undated_pct': 31.0,
+              'hidden_per_letter': 1.0, 'todos_per_letter': 4.0, 'no_kid_pct': 20.0,
+              'kb_per_letter': 40.0, 'empty_letters': 0, 'undated_rows': 87}]
+    parsed = {'concerns': [
+        {'severity': 'high', 'what': 'Invented closure.', 'evidence': 'School closed Friday, Oct 5'},
+        {'severity': 'high', 'what': 'Bare number.', 'evidence': 'there were 19 of them'},
+        {'severity': 'high', 'what': 'Wrong metric.', 'evidence': '31% of letters were hidden'},
+        {'severity': 'medium', 'what': 'Right metric, report day.',
+         'evidence': '31% of rows had no date yesterday'},
+        {'severity': 'medium', 'what': 'Right metric, named day.',
+         'evidence': 'no-date rows were 12% on Oct 3'},
+        {'severity': 'low', 'what': 'Letters count.', 'evidence': 'only 5 letters went out'},
+    ]}
+    out = er.verify_concerns(parsed, samples, table)
+    assert [c['what'] for c in out['kept']] == ['Right metric, report day.', 'Right metric, named day.',
+                                                 'Letters count.']
+    assert out['dropped'] == 3
+    # And the dropped count is said out loud, never "found nothing".
+    lines = er.section_lines({'status': 'complete', 'jumps': [], 'concerns': [], 'unproven': 3,
+                              'sampled': ['a']})
+    assert any('3 concerns the editor raised were dropped' in ln for ln in lines)
+    assert not any('found nothing' in ln for ln in lines)
+
+
+def test_a_quote_must_sit_inside_one_letter():
+    a = _letter([('Soccer practice', True)])
+    b = _letter([('Band concert', True)])
+    samples = [({'email': 'a@x.com', 'user_id': 'u'}, {'visible': er._visible(a)}),
+               ({'email': 'b@x.com', 'user_id': 'v'}, {'visible': er._visible(b)})]
+    assert er.quote_proves('Soccer practice', samples)
+    joined_tail = er._norm(er._visible(a))[-10:] + ' ' + er._norm(er._visible(b))[:10]
+    assert not er.quote_proves(joined_tail, samples)
+
+
+def test_letters_that_cannot_be_read_are_not_a_quiet_day(monkeypatch):
+    db = FakeDB()
+    report_day = datetime(2026, 10, 4, 12, 0, tzinfo=timezone.utc)
+    for u in range(3):
+        db.add(f'u{u}', report_day, '<html><body>garbage</body></html>')
+    monkeypatch.setattr(er, 'letter_counts', lambda html, sent: (_ for _ in ()).throw(ValueError('bad')))
+    out = er.build_editor_read(db, '2026-10-04', reader=lambda p: '{}')
+    assert out['status'] == 'unreadable' and out['letters'] == 3
+    lines = er.section_lines(out)
+    assert any('none could be read' in ln and 'Not a clean bill' in ln for ln in lines)
+    # Not cached: the next send retries instead of remembering "no letters".
+    store = {}
+    import app_state
+    monkeypatch.setattr(app_state, 'get_json', lambda k, default=None: store.get(k, default))
+    monkeypatch.setattr(app_state, 'set_json', lambda k, v: store.__setitem__(k, v))
+    er.read_or_build(db, '2026-10-04', reader=lambda p: '{}')
+    assert store == {}
 
 
 def test_build_reads_the_week_and_the_day_and_verifies_the_models_quotes():
