@@ -87,13 +87,65 @@ def test_her_changes_are_changes(item):
     'Swim moved to 5pm', 'Early dismissal', 'School closed for snow',
     'Soccer: new location', 'Picture day rescheduled',
     'No Hebrew school this week',
-    # Planned days off count too (Alix 2026-10-02).
-    'Fall Break (no school)', 'Edgemont Elementary: Fall Break',
-    "Ethical Culture Fieldston School: Indigenous Peoples' Day "
-    '— school closed', 'Professional development - no classes',
-    'Columbus Day (No School)'])
+    # Real cancellations and surprise closures from Oct 5 letters.
+    'FBC Cumming: No Awana this week', 'PYA Fall Baseball: no session',
+    'Shelton MS Cross Country: no practice',
+    'Soccer practice moved to 5pm', 'School closed due to weather',
+    'Early dismissal today due to a water main break',
+    # An activity that is off is a change even on a holiday.
+    'Cross Country: no practice Columbus Day'])
 def test_change_words(title):
     assert scl.is_schedule_change({'title': title, 'date': '2026-10-01'})
+
+
+# Alix 2026-10-05: "You flagged Indigenous Peoples' Day school off as a
+# change but it's always been on the schedule." Titles are from her Oct 5
+# letters. A planned day off never leads.
+PUBLISHED = {'_school_calendar': True, 'source': 'school_calendar',
+             'description': 'Published school calendar'}
+
+
+@pytest.mark.parametrize('item', [
+    dict(PUBLISHED, title="Ethical Culture Fieldston School: Indigenous "
+         "Peoples' Day \u2014 school closed",
+         _school_calendar_kind='no_school'),
+    dict(PUBLISHED, title='Pace Academy: Fall Break (no school)',
+         _school_calendar_kind='no_school'),
+    {'title': 'Holiday - schools closed',
+     'description': 'Published school calendar'},
+    {'title': 'CORE: Teacher planning day'},
+    {'title': 'Manhasset Public Schools: Columbus Day \u2014 no school'},
+    {'title': 'The Brownstone School: Fall Weekend, school closed'},
+    dict(PUBLISHED, title='Allen-Stevenson: Founders Day - early dismissal',
+         _school_calendar_kind='half_day'),
+    {'title': 'Edgemont Elementary: Fall Break'},
+    {'title': 'Professional development - no classes'},
+    {'title': 'Lower School inservice - no school'},
+    {'title': 'Parent-teacher conference day - early dismissal'},
+    {'title': 'Yom Kippur - school closed'},
+    {'title': 'Election Day (No School)'},
+    {'title': 'Midwinter Recess - no school'},
+])
+def test_planned_days_off_never_lead(item):
+    item = dict(item, date='2026-10-12')
+    assert scl.is_planned_day_off(item)
+    assert not scl.is_schedule_change(item)
+    assert scl.subject_lead([item], date(2026, 10, 5)) == ''
+
+
+@pytest.mark.parametrize('item', [
+    {'title': "Indigenous Peoples' Day - school closed",
+     'status': 'canceled'},
+    {'title': 'Fall Break rescheduled to October 19'},
+    {'title': 'Columbus Day - school closed due to a power outage'},
+    {'title': 'Parent-teacher conferences moved to Thursday'},
+    dict(PUBLISHED, title='School closed due to weather',
+         _school_calendar_kind='no_school'),
+])
+def test_a_planned_day_that_changed_still_leads(item):
+    item = dict(item, date='2026-10-12')
+    assert not scl.is_planned_day_off(item)
+    assert scl.is_schedule_change(item)
 
 
 @pytest.mark.parametrize('item', [
@@ -115,49 +167,77 @@ def test_a_todo_is_never_the_change():
         {'task': 'Reply about the canceled game'}, 'action')
 
 
-def test_published_calendar_day_off_counts():
-    assert scl.is_schedule_change(
+def test_published_calendar_day_off_is_planned():
+    assert not scl.is_schedule_change(
         {'title': 'Rosh Hashanah', '_school_calendar_kind': 'no_school'})
     assert not scl.is_schedule_change(
         {'title': 'First day', '_school_calendar_kind': 'first_last_day'})
 
 
-def test_a_break_already_under_way_does_not_lead():
-    """Alix 2026-10-02: a two-week winter break must not be the subject
-    every day. It leads in the week before it and on its first day."""
+def test_planned_holiday_stays_in_its_day_group_and_not_the_subject():
+    """Her Oct 5 letter: the Oct 12 closure was pulled to the top and led
+    the subject. Now it stays where the date puts it."""
+    data = _letter()
+    data['events'] = [dict(MULTI_SPORT), dict(
+        PUBLISHED, title="Ethical Culture Fieldston School: Indigenous "
+        "Peoples' Day \u2014 school closed", date='2026-10-05',
+        _school_calendar_kind='no_school')]
+    sections = _sender()._one_brain_chronological_sections(data)
+    assert not scl.is_heading(sections[0][0])
+    assert "Indigenous Peoples' Day" not in _sender()._generate_subject_impl(
+        data)
+    every = [t for _h, rows in sections for t in _titles(rows)]
+    assert any("Indigenous Peoples' Day" in t for t in every)
+
+
+def test_a_closure_already_under_way_does_not_lead():
+    """Alix 2026-10-02: a multi-day closure must not be the subject every
+    day. It leads on its first day (now only for an UNPLANNED closure; a
+    planned break never leads, 2026-10-05)."""
     data = _letter()
     data['events'] = [dict(MULTI_SPORT), {
-        'title': 'FBCWP: Fall Break - no school', 'date': '2026-09-28',
+        'title': 'Camp Aviv: closed due to flooding', 'date': '2026-09-28',
         'end_date': '2026-10-02',
-        'description': 'No school through October 2.'}]
+        'description': 'Closed through October 2.'}]
     sections = _sender()._one_brain_chronological_sections(data)
     assert not scl.is_heading(sections[0][0])
     assert _sender()._generate_subject_impl(data) != (
-        'DailyNest: FBCWP: Fall Break - no school')
+        'DailyNest: Camp Aviv: closed due to flooding')
 
 
 @pytest.mark.parametrize('start', ['2026-10-01', '2026-10-05'])
-def test_a_break_leads_on_its_first_day_and_the_week_before(start):
+def test_an_unplanned_closure_leads_on_its_first_day(start):
+    data = _letter()
+    data['events'] = [dict(MULTI_SPORT), {
+        'title': 'School closed due to flooding', 'date': start,
+        'end_date': '2026-10-16'}]
+    sections = _sender()._one_brain_chronological_sections(data)
+    assert sections[0][0] == 'Schedule change'
+    assert _sender()._generate_subject_impl(data) == (
+        'DailyNest: School closed due to flooding')
+
+
+@pytest.mark.parametrize('start', ['2026-10-01', '2026-10-05'])
+def test_a_planned_break_never_leads(start):
     data = _letter()
     data['events'] = [dict(MULTI_SPORT), {
         'title': 'Winter Break - no school', 'date': start,
         'end_date': '2026-10-16'}]
     sections = _sender()._one_brain_chronological_sections(data)
-    assert sections[0][0] == 'Schedule change'
-    assert _sender()._generate_subject_impl(data) == (
-        'DailyNest: Winter Break - no school')
+    assert not scl.is_heading(sections[0][0])
+    assert 'Winter Break' not in _sender()._generate_subject_impl(data)
 
 
-def test_a_break_written_one_row_a_day_leads_once():
+def test_a_closure_written_one_row_a_day_leads_once():
     data = _letter()
     data['events'] = [dict(MULTI_SPORT)] + [
-        {'title': 'Winter Break (no school)', 'date': d}
+        {'title': 'School closed due to flooding', 'date': d}
         for d in ('2026-09-30', '2026-10-01', '2026-10-02')]
     sections = _sender()._one_brain_chronological_sections(data)
     assert not scl.is_heading(sections[0][0])
-    assert 'Winter Break' not in _sender()._generate_subject_impl(data)
+    assert 'flooding' not in _sender()._generate_subject_impl(data)
     data['events'] = [dict(MULTI_SPORT)] + [
-        {'title': 'Winter Break (no school)', 'date': d}
+        {'title': 'School closed due to flooding', 'date': d}
         for d in ('2026-10-02', '2026-10-05', '2026-10-06')]
     sections = _sender()._one_brain_chronological_sections(data)
     assert sections[0][0] == 'Schedule change'

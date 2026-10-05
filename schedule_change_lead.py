@@ -9,12 +9,15 @@ preview led with a class that WAS happening.
 
 Rule: an event in the next week whose own words say it is canceled, moved,
 postponed, not meeting, closed, or at a new time or place is a schedule
-change, and so is a school day off: a closure, a break, a half day or an
-early dismissal, planned or not (Alix 2026-10-02). Every one of those rows
-moves into a "Schedule change" section at the very top of the letter
-(soonest first; each row still shows its own day), and the soonest one is
-the subject. Nothing is hidden, added or
-reworded: the same row prints once, just first.
+change, and so is an UNPLANNED school closure (weather, emergency, "closed
+due to"). A PLANNED school day off is not a change and never leads
+(Alix 2026-10-05: "You flagged Indigenous Peoples' Day school off as a
+change but it's always been on the schedule"): a day from the school's
+published calendar, or a named holiday, break, planning or conference day
+(`is_planned_day_off`). Every change row moves into a "Schedule change"
+section at the very top of the letter (soonest first; each row still shows
+its own day), and the soonest one is the subject. Nothing is hidden, added
+or reworded: the same row prints once, just first.
 
 Kill switch ``SCHEDULE_CHANGE_FIRST`` (unset = ON, ``0`` = the old letter).
 SUNSET: permanent product rule; retire the switch after two clean fleet
@@ -53,11 +56,11 @@ _TITLE_RE = re.compile(
     r"rehearsal|aftercare|after-?school|asp|pickup|pick-up|bus)"
     r")\b", re.I)
 
-# A school day off is a schedule change too (Alix 2026-10-02: "yes" to
-# planned closures leading the letter, not only surprise ones). A day off,
-# a half day or an early dismissal on the school's published calendar, or a
-# title that says the school is closed or on break. A camp, party or concert
-# that merely happens during a break is not the break.
+# A school day off. Planned ones (published calendar, named holiday or
+# break) never lead (Alix 2026-10-05); this shape still decides what counts
+# as a closure for break de-duplication and for an UNPLANNED closure ("School
+# closed for snow"). A camp, party or concert that merely happens during a
+# break is not the break.
 _CLOSURE_RE = re.compile(
     r"\b(?:no\s+(?:school|class(?:es)?|camp)|school\s+(?:is\s+)?closed|"
     r"closed(?!-toe)|closure|day\s+off|school\s+holiday|half[\s-]day|"
@@ -71,6 +74,40 @@ _CLOSURE_KINDS = frozenset({'no_school', 'half_day', 'pd_day'})
 # A title that, once any "Org:" prefix is set aside, opens with "No ..."
 # ("Horace Mann: no Thursday ASP", "No Hebrew school this week").
 _LEADING_NO_RE = re.compile(r"^\s*no\s+\w", re.I)
+
+# A day the school planned. Named holidays, breaks and structure days: the
+# parent has had these on the calendar since August.
+_PLANNED_RE = re.compile(
+    r"\b(?:indigenous\s+peoples?'?s?\s+day|columbus\s+day|"
+    r"italian\s+heritage\s+day|yom\s+kippur|rosh\s+hashanah|sukkot|"
+    r"simchat\s+torah|shemini\s+atzeret|passover|diwali|eid(?:\s+al-\w+)?|"
+    r"good\s+friday|easter|thanksgiving|veterans'?\s+day|election\s+day|"
+    r"labor\s+day|memorial\s+day|juneteenth|lunar\s+new\s+year|"
+    r"martin\s+luther\s+king|mlk|presidents'?\s+day|christmas|"
+    r"(?:fall|winter|spring|mid-?winter|february|october|november|april|"
+    r"thanksgiving|holiday|teacher|presidents'?|mea|summer)\s+"
+    r"(?:break|recess)|fall\s+weekend|long\s+weekend|"
+    r"teacher\s+(?:planning|work\s*day|in-?service)|faculty\s+work|"
+    r"professional\s+development|in-?service|staff\s+development|"
+    r"parent-?\s*teacher\s+conferences?|conference\s+day)\b", re.I)
+
+# An activity that is off ("no practice", "no Awana") is a change even on a
+# holiday: the family planned to go.
+_ACTIVITY_OFF_RE = re.compile(
+    r"\bno\s+(?:\w+\s+)?(?:practice|game|lesson|lessons|session|sessions|"
+    r"rehearsal|aftercare|after-?school|asp|pickup|pick-up|bus|hebrew|"
+    r"sunday\s+school|awana)\b", re.I)
+
+# Words that make a day off news again: someone changed it, or it was not
+# on the calendar (weather, an emergency).
+_UNPLANNED_RE = re.compile(
+    r"\b(?:cancell?(?:ed|ation|ations)|canceling|cancelling|called\s+off|"
+    r"postponed|rescheduled|moved|delayed|changed|new\s+(?:time|date|day|"
+    r"location|place|venue)|unexpected|unplanned|emergency|weather|snow|"
+    r"storm|flood\w*|ice|power\s+(?:outage|failure)|outage|water\s+main|"
+    r"boiler|no\s+heat|closed\s+due\s+to(?!\s+(?:the\s+)?(?:holiday|"
+    r"observance))|due\s+to\s+(?:the\s+)?(?:weather|snow|storm|an?\s+"
+    r"emergency|flood\w*|power|a\s+water))\b", re.I)
 
 # Strong phrases only, for the detail line.
 _DETAIL_RE = re.compile(
@@ -99,6 +136,47 @@ def enabled() -> bool:
         '0', 'false', 'no', 'off')
 
 
+def _published_calendar_row(item) -> bool:
+    """The row is a day off the school itself published. Markers: the
+    calendar merge's `_school_calendar` / source 'school_calendar' /
+    `_school_calendar_kind` (school_calendar.py), and the stock "Published
+    school calendar" detail or subject that survives in delivered HTML."""
+    if item.get('_school_calendar'):
+        return True
+    if str(item.get('source') or '').strip().lower() == 'school_calendar':
+        return True
+    if str(item.get('_school_calendar_kind') or '') in _CLOSURE_KINDS:
+        return True
+    for key in ('description', 'source_subject'):
+        if str(item.get(key) or '').strip().lower() == 'published school calendar':
+            return True
+    return False
+
+
+def is_planned_day_off(item) -> bool:
+    """A school day off that was always on the schedule: a day from the
+    published calendar or a named holiday / break / planning / conference
+    day. Never news (Alix 2026-10-05). A row someone cancelled, moved or
+    closed for weather or an emergency is not planned, and neither is an
+    activity that is off."""
+    try:
+        if not isinstance(item, dict):
+            return False
+        for key in ('status', '_state_status'):
+            if str(item.get(key) or '').strip().lower() in _STATUS_CHANGED:
+                return False
+        title = str(item.get('title') or '')
+        if _UNPLANNED_RE.search(title) or _UNPLANNED_RE.search(
+                str(item.get('description') or '')):
+            return False
+        if _published_calendar_row(item):
+            return True
+        return bool(_PLANNED_RE.search(title)) and not _ACTIVITY_OFF_RE.search(
+            title)
+    except Exception:
+        return False
+
+
 def _after_prefix(title: str) -> str:
     head, sep, tail = (title or '').partition(':')
     if sep and tail.strip() and len(head) <= 60:
@@ -121,10 +199,10 @@ def is_schedule_change(item, kind: str = 'event') -> bool:
             return False
         if _POLICY_RE.search(title):
             return False
+        if is_planned_day_off(item):
+            return False
         detail = str(item.get('description') or '')
         if _TITLE_RE.search(title):
-            return True
-        if str(item.get('_school_calendar_kind') or '') in _CLOSURE_KINDS:
             return True
         if _CLOSURE_RE.search(title):
             return True
