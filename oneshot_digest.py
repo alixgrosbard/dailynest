@@ -1465,6 +1465,103 @@ def writer_plan_summary():
     return dict(last) if isinstance(last, dict) else None
 
 
+def _writer_cuts(em):
+    """(prose_cut, attachment_cut): whether the writer's copy of this email
+    is shorter than the full-cap copy, by the caps stamped on it."""
+    if not isinstance(em, dict):
+        return False, False
+    try:
+        prose, attachment = attachment_text.split_attachment(
+            em.get('body', '') or '')
+        prose_cut = (len(trim_body(prose, _writer_body_cap(em)))
+                     < len(trim_body(prose, MAX_BODY_CHARS)))
+        attach_cut = bool(attachment) and (
+            len(trim_body(attachment, MAX_BODY_CHARS, _writer_attach_cap(em)))
+            < len(trim_body(attachment, MAX_BODY_CHARS,
+                            ATTACHMENT_BODY_CHARS)))
+        return prose_cut, attach_cut
+    except Exception:  # noqa: BLE001
+        return False, False
+
+
+def _writer_plan_fields(emails, total, caller, cap, attach_cap, bounds, sizes,
+                        **extra):
+    """The plan record for a window the planner just stamped. `shortened`
+    counts an email cut in its prose OR its attachment text; the
+    attachment-only count rides beside it."""
+    cuts = [_writer_cuts(em) for em in emails]
+    return dict(caller=caller, emails_in=total, emails_read=len(emails),
+                dropped=max(0, total - len(emails)),
+                shortened=sum(1 for p, a in cuts if p or a),
+                attach_shortened=sum(1 for _p, a in cuts if a),
+                body_cap=cap, attach_cap=attach_cap,
+                chunks=len(bounds), chars=sum(sizes), **extra)
+
+
+def _floor_plan(emails, children, n, budget, limit, caller):
+    """The last resort when the normal planner raised: floor caps, every
+    call inside the character budget AND at most `limit` calls, by leaving
+    out the least kid-relevant emails (or, if the ranking is what failed,
+    the ones at the end of the list). Written with plain arithmetic and no
+    shared packing helper, because this is the path taken when those
+    helpers just failed. A family gets a smaller letter, never none and
+    never an oversized call; it raises only when no single email fits any
+    call at the budget."""
+    cap, attach_cap = _WRITER_CAP_STEPS[-1]
+    size = {}
+    for i, em in enumerate(emails):
+        try:
+            one = _writer_email_chars(em, cap, attach_cap)
+        except Exception:  # noqa: BLE001
+            continue
+        if 0 < one <= budget:
+            size[i] = one
+    if not size:
+        raise RuntimeError(
+            f'writer chunk plan: no email fits a {budget}-character call '
+            f'({len(emails)} emails)')
+    try:
+        ranked = [i for i in _brief_relevance_order(emails, children)
+                  if i in size]
+        seen = set(ranked)
+        ranked += [i for i in sorted(size) if i not in seen]
+        by = 'relevance'
+    except Exception as exc:  # noqa: BLE001
+        print(f'[oneshot] writer floor ranking failed ({exc}); '
+              f'dropping from the end')
+        ranked, by = sorted(size), 'end of list'
+
+    def _bounds(count):
+        keep = sorted(ranked[:count])
+        bounds, start, used = [], 0, 0
+        for pos, i in enumerate(keep):
+            if pos > start and (pos - start >= n or used + size[i] > budget):
+                bounds.append((start, pos))
+                start, used = pos, 0
+            used += size[i]
+        bounds.append((start, len(keep)))
+        return keep, bounds
+
+    lo, hi, best = 1, len(ranked), None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        keep, bounds = _bounds(mid)
+        if len(bounds) <= limit:
+            best, lo = (keep, bounds), mid + 1
+        else:
+            hi = mid - 1
+    keep, bounds = best or _bounds(1)
+    kept = _stamp_writer_caps([emails[i] for i in keep], cap, attach_cap)
+    sizes = [size[i] for i in keep]
+    if len(kept) < len(emails):
+        print(f'[oneshot] writer floor plan caller={caller} by={by} '
+              f'left out {len(emails) - len(kept)} of {len(emails)} emails '
+              f'to stay inside {limit} calls of {budget} characters')
+        _log_brief_capped(caller, len(emails), len(kept), n,
+                          chunks=len(bounds))
+    return kept, bounds, sizes, cap, attach_cap
+
+
 def plan_writer_chunks(emails, n, max_chunks=None, budget=None,
                        caller='', children=None):
     """Split the writer window into (start, end) chunks of at most `n`
@@ -1491,13 +1588,8 @@ def plan_writer_chunks(emails, n, max_chunks=None, budget=None,
             emails, bounds, sizes = _fit_window_by_relevance(
                 emails, children, n, budget, limit, cap, attach_cap, caller)
         emails = _stamp_writer_caps(emails, cap, attach_cap)
-        shortened = sum(1 for em in emails if isinstance(em, dict)
-                        and int(em.get('_writer_body_cap') or MAX_BODY_CHARS) < MAX_BODY_CHARS
-                        and len(str(em.get('body') or '')) > int(em.get('_writer_body_cap') or 0))
-        _note_writer_plan(caller=caller, emails_in=total, emails_read=len(emails),
-                          dropped=total - len(emails), shortened=shortened,
-                          body_cap=cap, attach_cap=attach_cap,
-                          chunks=len(bounds), chars=sum(sizes))
+        _note_writer_plan(**_writer_plan_fields(
+            emails, total, caller, cap, attach_cap, bounds, sizes))
         if (len(bounds) > -(-total // n) or cap < MAX_BODY_CHARS
                 or len(emails) < total):
             print(f'[oneshot] writer chunks caller={caller} '
@@ -1506,31 +1598,26 @@ def plan_writer_chunks(emails, n, max_chunks=None, budget=None,
                   f'chars={sum(sizes)}')
         return emails, bounds
     except Exception as exc:  # noqa: BLE001
-        # Same path, floor caps: the budget still bounds every call.
-        print(f'[oneshot] writer chunk plan failed ({exc}); floor caps')
-        cap, attach_cap = _WRITER_CAP_STEPS[-1]
+        # Same bounds, floor caps. Astra's review, 2026-10-04: the old
+        # last resorts split by count alone, which ignored the character
+        # budget and the call limit and could rebuild the very oversized
+        # call this planner exists to prevent, and then a version that
+        # raised and left the family with no letter. The floor plan keeps
+        # BOTH bounds by leaving emails out (and says so in the report).
+        print(f'[oneshot] writer chunk plan failed ({exc}); floor plan')
         try:
-            emails = _stamp_writer_caps(emails, cap, attach_cap)
-            sizes = [_writer_email_chars(em, cap, attach_cap)
-                     for em in emails]
-            bounds = _pack_bounds(sizes, n, budget)
-            _note_writer_plan(caller=caller, emails_in=total, emails_read=len(emails),
-                              dropped=0, shortened=len(emails), body_cap=cap,
-                              attach_cap=attach_cap, chunks=len(bounds),
-                              chars=sum(sizes), fallback='floor')
-            return emails, bounds
+            kept, bounds, sizes, cap, attach_cap = _floor_plan(
+                emails, children, n, budget, limit, caller)
         except Exception as exc2:  # noqa: BLE001
-            # Astra's review, 2026-10-04, finding 1: the old last resort
-            # split by count alone, which ignored the character budget and
-            # the call limit and could rebuild the very oversized call this
-            # planner exists to prevent. A plan that cannot be bounded is a
-            # bounded FAILURE: the build fails closed (watchdog retry, founder
-            # alert), it never makes an unbounded call.
             print(f'[oneshot] writer chunk floor plan failed ({exc2}); '
                   f'refusing an unbounded call')
             raise RuntimeError(
                 f'writer chunk plan could not bound the window '
                 f'({len(emails)} emails): {exc}; floor: {exc2}') from exc2
+        _note_writer_plan(**_writer_plan_fields(
+            kept, total, caller, cap, attach_cap, bounds, sizes,
+            fallback='floor'))
+        return kept, bounds
 
 
 def deep_scan_claim_key(user_id, one_brain=False):
@@ -4845,6 +4932,41 @@ def _restore_source_binding_proofs(parsed, emails, user_id, account_scope=None):
     return parsed
 
 
+def _single_call_plan(source, caller, read=None, lean=False):
+    """The plan record for the one-call daily brief, which never goes
+    through `plan_writer_chunks`: one chunk, every email in full. When the
+    lean retry cut the window (`read`), the emails it dropped and the
+    bodies it shortened are counted the same way the planner counts
+    them. Fail-open: no record is better than a broken letter."""
+    try:
+        source = list(source or [])
+        if not source:
+            return None
+        if read is None:
+            fields = _writer_plan_fields(
+                source, len(source), caller, MAX_BODY_CHARS,
+                ATTACHMENT_BODY_CHARS, [(0, len(source))],
+                [_writer_email_chars(em) for em in source])
+        else:
+            read = list(read)
+            fields = dict(
+                caller=caller, emails_in=len(source), emails_read=len(read),
+                dropped=max(0, len(source) - len(read)),
+                shortened=sum(1 for em in read if isinstance(em, dict)
+                              and len(str(em.get('body') or ''))
+                              < len(str(em.get('_source_archive_body') or ''))),
+                attach_shortened=0, body_cap=LEAN_BODY_CHARS,
+                attach_cap=LEAN_BODY_CHARS, chunks=1,
+                chars=sum(len(str(em.get('body') or '')) for em in read
+                          if isinstance(em, dict)))
+        if lean:
+            fields['lean'] = True
+        return fields
+    except Exception as exc:  # noqa: BLE001
+        print(f'[oneshot] writer plan not noted (non-fatal): {exc}')
+        return None
+
+
 def _brief_daily(user, children, emails, today_iso, client, model, user_id,
                  remember, caller, one_brain=None, checkpoint_context=None):
     """One daily-brief call. On a provider-unwell error, retry ONCE with
@@ -4863,12 +4985,15 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, source, today_iso, model, remember, one_brain,
         extra={'caller': caller, 'kind': 'daily'})
+    writer_plan = _single_call_plan(source, caller)
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-daily', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
             restored = _restore_source_binding_proofs(
                 saved['parsed'], source, user_id,
                 account_scope=(user or {}).get('email') or user_id)
+            if isinstance(restored, dict) and writer_plan:
+                restored.setdefault('_writer_plan', writer_plan)
             return (restored, None, saved.get('data') or {},
                     bool(saved.get('used_lean')))
     writer_source = source
@@ -4966,6 +5091,10 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         parsed['_already_handled_coverage'] = {
             'status': 'unverified', 'reason': 'lean_writer_input',
             'cap': len(writer_source)}
+        writer_plan = _single_call_plan(
+            source, caller, read=prompted_source, lean=True)
+    if writer_plan:
+        parsed['_writer_plan'] = writer_plan
     if checkpoint_context is not None:
         checkpoint_context.save(
             'writer-daily', checkpoint_inputs,
@@ -13244,6 +13373,10 @@ def record_writer_plan(db, user_id, parsed):
     plan = (parsed or {}).get('_writer_plan') if isinstance(parsed, dict) else None
     if not isinstance(plan, dict) or db is None or not hasattr(db, 'log_quality_event'):
         return False
+    # One record per letter: persist_parsed and the one-brain persist both
+    # call this, and a letter that passes through two of them is one letter.
+    if parsed.get('_writer_plan_recorded'):
+        return False
     try:
         user_email = ''
         if hasattr(db, 'get_user'):
@@ -13251,6 +13384,7 @@ def record_writer_plan(db, user_id, parsed):
         db.log_quality_event(user_id=user_id, user_email=user_email,
                              kind='writer_plan', severity='info',
                              detail=json.dumps(plan, sort_keys=True, default=str))
+        parsed['_writer_plan_recorded'] = True
         return True
     except Exception as e:  # noqa: BLE001
         print(f'[oneshot] writer plan not recorded (non-fatal): {e}')
@@ -14189,6 +14323,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         db, user_id, parsed, emails or [], apply_updates=True)
                     parsed = persist_one_brain_letter(
                         db, user_id, parsed, base_url)
+                    if not strict_shadow:
+                        record_writer_plan(db, user_id, parsed)
                     _store_one_brain_date_corrections(db, user_id, parsed)
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=False)
@@ -14739,6 +14875,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     db, user_id, parsed, emails or [], apply_updates=True)
                 parsed = persist_one_brain_letter(
                     db, user_id, parsed, base_url)
+                if not strict_shadow:
+                    record_writer_plan(db, user_id, parsed)
                 _store_one_brain_date_corrections(db, user_id, parsed)
                 parsed = apply_writer_state_updates(
                     db, user_id, parsed, emails or [], apply_updates=False)
@@ -16872,6 +17010,23 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     return parsed
 
 
+def _plan_counting_the_cap(plan, emails_before_cap):
+    """`plan_writer_chunks` only sees the window AFTER `cap_brief_emails`
+    has already left emails out, so its own `emails_in` undercounts what
+    arrived. Count from the window before the cap and report what the cap
+    dropped as left out, so a heavy day cannot hide behind a clean-looking
+    plan."""
+    if not isinstance(plan, dict):
+        return plan
+    try:
+        before = max(int(emails_before_cap), int(plan.get('emails_in') or 0))
+        plan = dict(plan, emails_in=before,
+                    dropped=before - int(plan.get('emails_read') or 0))
+    except (TypeError, ValueError):
+        pass
+    return plan
+
+
 def _brief_gathered(user, children, emails, today_iso, client, model,
                     user_id, remember_block=None,
                     caller='oneshot_digest.may1', one_brain=None,
@@ -16893,10 +17048,12 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     supplement_before = sum(
         1 for email in emails if isinstance(email, dict)
         and email.get('_sunday_handled_supplement'))
+    emails_before_cap = len(emails)
     emails = cap_brief_emails(emails, children, n, caller=caller)
     emails, chunk_bounds = plan_writer_chunks(
         emails, n, caller=caller, children=children)
-    writer_plan = writer_plan_summary()
+    writer_plan = _plan_counting_the_cap(writer_plan_summary(),
+                                         emails_before_cap)
     # Counted AFTER the planner: its budget fallback can drop a
     # supplement too, and the coverage note must say so.
     supplement_after = sum(
@@ -16911,9 +17068,12 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if checkpoint_context is not None:
         saved = checkpoint_context.load('writer-gathered', checkpoint_inputs)
         if isinstance(saved, dict) and isinstance(saved.get('parsed'), dict):
-            return _restore_source_binding_proofs(
+            restored = _restore_source_binding_proofs(
                 saved['parsed'], emails, user_id,
                 account_scope=(user or {}).get('email') or user_id)
+            if isinstance(restored, dict) and writer_plan:
+                restored.setdefault('_writer_plan', writer_plan)
+            return restored
 
     def _one(bound):
         i, end = bound
@@ -17438,11 +17598,14 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             client = _oneshot_client(model)
 
         n = max(1, int(DEEP_SCAN_CHUNK))
+        deep_before_cap = len(gathered)
         gathered = cap_brief_emails(
             gathered, children, n, caller='oneshot_digest.deep')
 
         gathered, deep_bounds = plan_writer_chunks(
             gathered, n, caller='oneshot_digest.deep', children=children)
+        deep_plan = _plan_counting_the_cap(writer_plan_summary(),
+                                           deep_before_cap)
 
         def _deep_one(bound):
             i, end = bound
@@ -17458,6 +17621,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         parsed['_email_count'] = len(gathered)
         parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
         parsed['_chunk_count'] = len(chunks)
+        if deep_plan:
+            parsed['_writer_plan'] = deep_plan
         parsed.setdefault('schedule_changes', [])
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])

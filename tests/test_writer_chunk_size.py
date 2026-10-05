@@ -71,17 +71,77 @@ def test_brief_gathered_splits_a_big_window(monkeypatch):
     assert sum(seen) == 30 and len(seen) > 1 and max(seen) < 30
 
 
-def test_a_plan_that_cannot_be_bounded_fails_instead_of_calling_by_count(monkeypatch):
-    # Astra's review (2026-10-04), finding 1: the last resort split by count
-    # alone, which could rebuild the very oversized call the planner exists
-    # to prevent. A plan that cannot be bounded is a bounded failure.
+def _call_chars(out, bounds):
+    return [sum(od._writer_email_chars(em) for em in out[a:b])
+            for a, b in bounds]
+
+
+def test_a_plan_that_cannot_be_bounded_still_gives_a_smaller_letter(
+        monkeypatch, capsys):
+    # Astra's review (2026-10-04), finding 1, then the follow-up: the last
+    # resort used to split by count alone (an oversized call), and its
+    # replacement raised and left the family with no letter. Now the floor
+    # plan keeps BOTH bounds by leaving emails out, and says so.
     def boom(*a, **k):
         raise ValueError('no plan')
     monkeypatch.setattr(od, '_pack_bounds', boom)
+    emails = [_em(i, 15000) for i in range(400)]
+    out, bounds = od.plan_writer_chunks(emails, 40, max_chunks=8,
+                                        budget=100000, caller='t')
+    assert 0 < len(bounds) <= 8                     # the call limit holds
+    assert len(out) < 400                           # a smaller letter
+    assert sum(b - a for a, b in bounds) == len(out)
+    assert max(b - a for a, b in bounds) <= 40
+    assert all(c <= 100000 for c in _call_chars(out, bounds))
+    plan = od.writer_plan_summary()
+    assert plan['fallback'] == 'floor' and plan['emails_in'] == 400
+    assert plan['dropped'] == 400 - len(out) > 0
+    assert f'dropped={400 - len(out)}' in capsys.readouterr().out
+
+
+def test_the_floor_plan_keeps_the_kid_relevant_mail(monkeypatch):
+    monkeypatch.setattr(od, '_pack_bounds',
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError('x')))
+    emails = [_em(i, 15000) for i in range(400)]
+    emails[399]['subject'] = "Lucie's class trip"
+    out, _bounds = od.plan_writer_chunks(
+        emails, 40, max_chunks=8, budget=100000,
+        children=[{'name': 'Lucie'}])
+    assert any(em['subject'] == "Lucie's class trip" for em in out)
+
+
+def test_normal_plan_fails_and_ranking_is_broken_drops_from_the_end(
+        monkeypatch):
+    monkeypatch.setattr(od, '_pack_bounds',
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError('x')))
+
+    def boom(*a, **k):
+        raise RuntimeError('ranking broke')
+    monkeypatch.setattr(od, '_brief_relevance_order', boom)
+    emails = [_em(i, 15000) for i in range(400)]
+    out, bounds = od.plan_writer_chunks(emails, 40, max_chunks=8,
+                                        budget=100000)
+    assert 0 < len(bounds) <= 8 and len(out) < 400
+    assert all(c <= 100000 for c in _call_chars(out, bounds))
+    assert [em['gmail_id'] for em in out] == [f'g{i}' for i in range(len(out))]
+
+
+def test_the_floor_plan_still_works_on_a_small_window(monkeypatch):
+    monkeypatch.setattr(od, '_pack_bounds',
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError('x')))
     emails = [_em(i, 15000) for i in range(30)]
+    out, bounds = od.plan_writer_chunks(emails, 40, max_chunks=8,
+                                        budget=100000)
+    assert len(out) == 30 and bounds == [(0, 30)]
+
+
+def test_only_an_absurd_budget_raises(monkeypatch):
+    monkeypatch.setattr(od, '_pack_bounds',
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError('x')))
     import pytest
     with pytest.raises(RuntimeError):
-        od.plan_writer_chunks(emails, 40, budget=100000)
+        od.plan_writer_chunks([_em(i, 15000) for i in range(30)], 40,
+                              budget=100)
 
 
 def test_the_plan_remembers_how_it_treated_the_emails():

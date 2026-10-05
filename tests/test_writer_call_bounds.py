@@ -105,8 +105,12 @@ def test_plan_failure_still_bounds_every_call(monkeypatch):
     emails = [_em(i, 20000, pdf=30000) for i in range(320)]
     out, bounds = od.plan_writer_chunks(emails, 40, max_chunks=8,
                                         budget=BUDGET)
+    # The ranking is what broke: the call limit and the budget both hold,
+    # and the emails dropped are the ones at the end of the list.
+    assert len(bounds) <= 8
     assert all(c <= BUDGET for c in _chunk_chars(out, bounds))
-    assert sum(b - a for a, b in bounds) == 320
+    assert sum(b - a for a, b in bounds) == len(out) < 320
+    assert [em['gmail_id'] for em in out] == [f'g{i}' for i in range(len(out))]
 
 
 def test_existing_shape_unchanged_small_window():
@@ -162,6 +166,29 @@ def test_second_read_chunks_come_from_the_writer_planner(monkeypatch):
     chunks = flr.plan_chunks([_em(i, 100) for i in range(30)], KIDS)
     assert seen['n'] == flr.CHUNK and seen['kw']['max_chunks'] == 8
     assert [len(c) for c in chunks] == [20, 10]
+
+
+def test_second_read_never_slices_by_count_when_planning_fails(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError('no plan')
+    monkeypatch.setattr(od, 'plan_writer_chunks', boom)
+    assert flr.plan_chunks([_em(i, 20000) for i in range(60)], KIDS) == []
+
+
+def test_second_read_skips_its_calls_when_planning_fails(monkeypatch):
+    monkeypatch.delenv('FIRST_LETTERS_SECOND_READ', raising=False)
+
+    def boom(*a, **k):
+        raise RuntimeError('no plan')
+    monkeypatch.setattr(od, 'plan_writer_chunks', boom)
+    client = _Reader()
+    letter = {'events': [], 'action_items': []}
+    out = flr.second_read(None, letter, [_em(i, 20000) for i in range(60)],
+                          KIDS, '2026-10-04', user_id='u1',
+                          user_email='new@example.com', client=client,
+                          model='reader-x', claim=1)
+    assert client.prompts == []
+    assert out is letter and '_second_read' not in letter
 
 
 # ------------------------------------------------- 3. prompt too long
