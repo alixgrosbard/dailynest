@@ -221,3 +221,26 @@ def test_real_database_fresh_claim_allows_one_sender(temp_db):
     first.join(3)
     assert len(calls) == 1
     assert {result["status"] for result in results} == {"sent", "not_claimed"}
+
+
+def test_report_carries_the_editors_read_and_never_calls_it_fine_when_it_did_not_run():
+    editor = {"status": "complete", "headline": "Dozens of dates vanished yesterday.",
+              "systemic": True, "jumps": ["rows with no date: 31% yesterday vs 4.0% the week before (19 letters)"],
+              "concerns": [{"severity": "high", "what": "Real school days lost their dates.",
+                            "evidence": "Breck fall break Date to confirm", "letter": 1}],
+              "sampled": ["fam1"], "notes": []}
+    subject, html, text = build_business_report(
+        None, notion_client=None, now=datetime(2026, 10, 5, 13, 30, tzinfo=timezone.utc),
+        data=_data(), quality={"status": "unavailable", "findings": [], "reviewed": 0, "total": 0},
+        decisions=[], trends={"status": "unavailable"}, work={"status": "unavailable"},
+        fix_check={"status": "unavailable"}, editor=editor)
+    assert "What an editor would notice" in text
+    assert "Dozens of dates vanished yesterday." in text
+    assert "[high] Real school days lost their dates." in text
+    assert "systemic" in text
+    _s, _h, text2 = build_business_report(
+        None, notion_client=None, now=datetime(2026, 10, 5, 13, 30, tzinfo=timezone.utc),
+        data=_data(), quality={"status": "unavailable", "findings": [], "reviewed": 0, "total": 0},
+        decisions=[], trends={"status": "unavailable"}, work={"status": "unavailable"},
+        fix_check={"status": "unavailable"}, editor={"status": "unavailable", "notes": ["model down"]})
+    assert "Not a clean bill" in text2
