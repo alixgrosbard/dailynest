@@ -113,8 +113,11 @@ RULES = {
     'change_leads': (True, "A cancellation, closure or schedule change in "
                            "the next week is the first row and the "
                            "subject."),
-    'todo_is_a_task': (True, "A to-do is one thing to do with a finish "
-                             "line. Not a standing rule, not a hedge."),
+    'todo_is_a_task': (False, "A to-do is one specific thing this family "
+                              "must do, with a finish line. A general ask, "
+                              "a soft reminder, a rule or a don't is not "
+                              "one. The AI reading the email decides; this "
+                              "pattern check is a soft backstop."),
     'short_todo_list': (False, "The To do list shows the five most urgent. "
                                "More only when they are due today or "
                                "tomorrow."),
@@ -1123,11 +1126,21 @@ def check_change_leads(letter, roster, subject='', local_hour=None) -> list:
     return out
 
 
+# A hedge, a standing rule, or a prohibition. Alix 2026-10-05: "it's the
+# nature of that to do. A soft 'not to bring something' is not a to do."
 _NOT_A_TASK_RE = re.compile(
     r"(\bif (you )?(have not|haven'?t|not) already\b|\bif not already\b|"
-    r"^\s*(stop|keep|always|never|continue|remember that|note that|"
-    r"be aware|avoid|don'?t)\b|\bwhen (emailing|writing|replying|contacting)\b|"
+    r"^\s*(please\s+)?(stop|keep|always|never|continue|remember that|note that|"
+    r"be aware|avoid|refrain from|no need to|don'?t|do not)\b|"
+    r"\b(not|never) to (bring|send|pack|wear|carry|use|share)\b|"
+    r"\bshould(n'?t| not| never)\b|"
+    r"\b(leave|keep)\b[^.]{0,30}\bat home\b|"
+    r"^\s*no\s+(fidget|toys?|phones?|cell ?phones?|electronics|devices|nuts?|"
+    r"peanuts?|gum|candy|snacks|outside food|glass|balls?|trading cards|slime|"
+    r"screens?|ipads?|tablets?)\b|"
+    r"\bwhen (emailing|writing|replying|contacting)\b|"
     r"\bgoing forward\b|\bfrom now on\b)", re.I)
+_DONT_FORGET_RE = re.compile(r"^\s*(please\s+)?(do not|don'?t) forget\b", re.I)
 
 
 def check_todo_is_a_task(letter, roster) -> list:
@@ -1149,7 +1162,18 @@ def check_todo_is_a_task(letter, roster) -> list:
         if standing:
             out.append(_f('todo_is_a_task', "'%s' is an everyday rule, not "
                           "a to-do" % r['title'][:70], r))
-        elif _NOT_A_TASK_RE.search(r['title']):
+            continue
+        # A real ask phrased as a negative ("Don't forget to pay the fee",
+        # "Do not miss the form deadline") is still a task.
+        real_ask = False
+        if _sg is not None:
+            try:
+                real_ask = bool(_sg._REAL_ASK_RE.search(r['title']))
+            except Exception:  # noqa: BLE001
+                real_ask = False
+        if _DONT_FORGET_RE.match(r['title']) or real_ask:
+            continue
+        if _NOT_A_TASK_RE.search(r['title']):
             out.append(_f('todo_is_a_task', "'%s' is not a task"
                           % r['title'][:70], r))
     return out

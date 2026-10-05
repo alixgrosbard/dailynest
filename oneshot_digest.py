@@ -1937,8 +1937,9 @@ def _extra_prompt_rules(email):
                 "appears in events, every morning — these are "
                 "childcare-planning dates, never noise to trim. One "
                 "entering the 30-day window for the first time (absent "
-                "from yesterday's sent briefing) is called out as new "
-                "(\"Now 30 days out: ...\"). The day before one, it also "
+                "from yesterday's sent briefing) appears as its own row "
+                "with its normal title; never put \"Now 30 days out\" or "
+                "any similar label in a title. The day before one, it also "
                 "appears under Tomorrow. Never re-date or contradict "
                 "these entries — the published calendar wins over an "
                 "email's paraphrase."
@@ -2432,7 +2433,7 @@ Rules:{classroom_rule}
    town water/trash/road closures) unless it names a kid or these kids'
    own school. Retain kid-relevant events, important logistics, or learning
    insights even when they have no action. Newsletter recap prose — no date, no homework, no ask
-   (RSVP, sign, pay, bring) — never becomes a to-do. A balance statement with no pay-by or add-funds ask is not a to-do. Nor is a standing rule (dress code, every-session gear, no dogs, have ID ready, tell us if absent); a one-time ask stays.
+   (RSVP, sign, pay, bring) — never becomes a to-do. A balance statement with no pay-by or add-funds ask is not a to-do. A to-do is one specific thing THIS family must do, with a finish line. A general ask to all families, a soft reminder, a courtesy, a standing rule (dress code, every-session gear, have ID ready) or a don't (no fidgets, no phones) is not a to-do: keep it as context under its event or leave it out. A one-time ask stays.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
@@ -6860,6 +6861,9 @@ CHECK_ACTIONS = {
     'adult': 'hide',
     'civic': 'hide',
     'parent_admin': 'hide',        # parent-life admin, not kid-week
+    'general_ask': 'hide',         # a general ask / soft reminder / rule,
+                                   # not a specific task for this family
+                                   # (Alix 2026-10-05: "use your brain")
     'stale': 'hide',
     'date_suspect': 'undate',      # COMMUNITY_NEWS_DEADLINE_GUARD: keep row
     'dismissed_returning': 'hide',
@@ -6901,7 +6905,7 @@ def grok_safe_flags(flags):
 
 EDITOR_HIDE_CLASSES = frozenset({
     'marketing', 'newsletter_prose', 'adult', 'civic', 'parent_admin',
-    'stale',
+    'stale', 'general_ask',
 })
 
 _KID_WEEK_KEEP_RE = re.compile(
@@ -7008,6 +7012,12 @@ def editor_act_flags(flags, parsed, children):
 # that ate Frances's two first-day-of-school rows on 2026-08-28.
 SCHOOL_HIDE_OK_CLASSES = frozenset({
     'stale', 'dismissed_returning', 'adult', 'civic', 'adult_only',
+    # A school's general reminder ("please label water bottles") is not
+    # junk and not wrong; it is simply not a to-do for this family. It
+    # leaves To do recoverably, the same as a standing rule (Alix
+    # 2026-10-05: "If it's a general ask or soft reminder, it's not a to
+    # do task").
+    'general_ask',
 })
 
 
@@ -7160,6 +7170,15 @@ _CHECK_RUBRIC = (
     "                 alerts, adult medical portals, adult memberships.\n"
     "                 Childcare / nanny coverage for these kids is NOT\n"
     "                 parent_admin — keep it.\n"
+    "  general_ask  — a to-do that is not a specific thing THIS family\n"
+    "                 must do with a finish line: a general ask to all\n"
+    "                 families, a soft reminder, a courtesy, a rule or a\n"
+    "                 don't (please label water bottles, remember hats on\n"
+    "                 sunny days, no toys in class, consider joining the\n"
+    "                 PTA). Judge by the email's own words, not a word\n"
+    "                 list. A real ask stays: one thing to do once, for\n"
+    "                 these kids, that can be ticked off (RSVP, pay, sign,\n"
+    "                 return, register, reply, bring X on DAY).\n"
     "  stale        — already happened and nothing is left to do.\n"
     "  date_suspect — a REAL event or task whose date looks invented or\n"
     "                 contradicts the source.\n"
@@ -9748,6 +9767,15 @@ def apply_check_actions(parsed, flags):
             # run is refused — never let two hide findings delete the
             # last copy (the newsletter-twin class).
             kind = 'event' if row in events else 'action'
+            # general_ask is a judgement about a TO-DO (a soft ask with no
+            # finish line). It can never hide an event: a school's own
+            # picture day is not a general ask however it was worded.
+            if (str(flag.get('class') or '').strip().lower() == 'general_ask'
+                    and kind == 'event'):
+                print('[check-rubric] general_ask hide skipped — events are '
+                      'never hidden by that class')
+                flag['_resolved'] = True
+                continue
             title = _item_title(row, kind)
             already = False
             for seq, k in ((events, 'event'), (actions, 'action')):
@@ -13040,6 +13068,31 @@ def _store_one_brain_date_corrections(db, user_id, parsed):
         print(f'[date-proof] store correction skipped: {exc}')
 
 
+_INTERNAL_TITLE_LABEL_RE = re.compile(
+    r'^\s*now\s+\d+\s+days?\s+out\s*[:\-\u2013\u2014]\s*', re.IGNORECASE)
+
+
+def strip_internal_title_label(title):
+    """Drop a leading "Now 30 days out:" label from a row title.
+
+    That phrase is a prompt-side name for a closure entering the 30-day
+    window; a parent must never read it (Nora Murphy, Oct 4). Never
+    empties a title: if nothing is left, the original is kept.
+    """
+    if not isinstance(title, str):
+        return title
+    stripped = _INTERNAL_TITLE_LABEL_RE.sub('', title, count=1)
+    return stripped if stripped.strip() else title
+
+
+def _one_brain_strip_internal_title_labels(parsed):
+    """Apply ``strip_internal_title_label`` to every event and to-do row."""
+    for key, title_key in (('events', 'title'), ('action_items', 'task')):
+        for row in (parsed or {}).get(key) or []:
+            if isinstance(row, dict) and row.get(title_key):
+                row[title_key] = strip_internal_title_label(row[title_key])
+
+
 def refold_letter_rows(parsed, children):
     """Run the paraphrase fold again over a letter that has since grown.
 
@@ -13051,6 +13104,7 @@ def refold_letter_rows(parsed, children):
     Fail-open: any error leaves the letter exactly as it was.
     """
     try:
+        _one_brain_strip_internal_title_labels(parsed)
         return _one_brain_fold_paraphrase_twins(parsed, children) or parsed
     except Exception as exc:  # noqa: BLE001
         print(f"[one-brain] refold skipped (non-fatal): {exc}")
@@ -13074,6 +13128,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     parsed.setdefault('items_to_bring', [])
     parsed.setdefault('coming_up', [])
 
+    _one_brain_strip_internal_title_labels(parsed)
     for key in ('events', 'action_items'):
         for row in parsed.get(key) or []:
             if not isinstance(row, dict):
