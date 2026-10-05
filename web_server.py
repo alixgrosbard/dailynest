@@ -1821,6 +1821,27 @@ def _start_scheduler():
         )
         print("[Scheduler] Fix check started (02:00-02:45 ET, gated)")
 
+        # An automatic step that changes a lot of dates in letters emails the
+        # founder the same hour (letter_change_alarm.py, once per UTC day).
+        # Born 2026-10-05: the date check erased ~70 real dates over five
+        # days and no check saw it. Kill switch LETTER_CHANGE_ALARM.
+        def _letter_change_alarm_tick():
+            try:
+                from letter_change_alarm import run_alarm_tick
+                result = run_alarm_tick(Database())
+                if result.get('status') not in ('complete', 'disabled', 'already_sent'):
+                    print(f"[Scheduler] letter change alarm: {result}")
+            except Exception as _e:
+                print(f"[Scheduler] letter change alarm failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_letter_change_alarm_tick, 'letter_change_alarm'),
+            trigger=IntervalTrigger(minutes=30),
+            id='letter_change_alarm',
+            name='Alarm when letters have many dates changed',
+            replace_existing=True,
+        )
+
         # The existing job id is retained so deploys replace the former QA
         # sender in place. It runs every 15 minutes from 09:00 to 11:45 ET;
         # the time gate below makes 09:30 ET the primary send and later ticks
@@ -45523,6 +45544,11 @@ _KNOWN_FLAGS = (
     #   confirm". Never invents. Set 0 for shadow (logs only). SUNSET:
     #   permanent rule; retire the switch after two clean fleet weeks.
     ('LETTER_DATE_PROOF', 'bool', None),
+    #   LETTER_CHANGE_ALARM -- KILL SWITCH, unset = ON (2026-10-05). Emails
+    #   the founder the same hour when an automatic step moves or erases many
+    #   dates in letters (letter_change_alarm.py). Set 0 to stop the email;
+    #   the Business Report line stays. SUNSET: permanent kill switch.
+    ('LETTER_CHANGE_ALARM', 'killsw', None),
     #   LETTER_STANDARD_ENFORCE — docs/LETTER_STANDARD.md (2026-09-27).
     #     Every one-brain letter is graded against the one-page standard
     #     before it parks or sends; a hard-rule break is repaired where
