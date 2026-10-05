@@ -412,10 +412,19 @@ def parse(html: str, sent_at: Optional[datetime] = None,
         'rows': visible,
         'hidden_rows': [r for r in rows if r['in_hidden_footer']],
         'body_text': body_text,
-        # The "what changed" snapshot comment never rides to Gmail
-        # (letter_fit.mailed_html strips it), so it is not counted.
-        'bytes': len(_SNAPSHOT_RE.sub('', raw).encode('utf-8')),
+        # Measured on what Gmail receives: letter_fit.mailed_html strips the
+        # "what changed" snapshot comment and the invisible row-origin tags.
+        'bytes': _mailed_size(raw),
     }
+
+
+def _mailed_size(raw: str) -> int:
+    """Bytes Gmail receives for this HTML (see letter_fit.mailed_bytes)."""
+    try:
+        import letter_fit
+        return letter_fit.mailed_bytes(raw)
+    except Exception:  # noqa: BLE001
+        return len(_SNAPSHOT_RE.sub('', raw or '').encode('utf-8'))
 
 
 # ---------------------------------------------------------------------------
@@ -1751,4 +1760,13 @@ def one_fact_one_row(events, actions, kid_names=(), org_names=()):
             dropped += list(ev_twins) + list(ac_twins)
     except Exception as e:  # noqa: BLE001  the earlier passes still stand
         print(f'[one-brain] standard fold skipped (non-fatal): {e}')
+    # Measurement only (row_origin.py): every row a pass above dropped
+    # leaves its origin on the row that replaced it. Idempotent, so a pass
+    # that already recorded it (absorb_twin) changes nothing here.
+    try:
+        import row_origin
+        for gone, kept in dropped:
+            row_origin.merge_origin(kept, gone)
+    except Exception:  # noqa: BLE001
+        pass
     return events, actions, dropped

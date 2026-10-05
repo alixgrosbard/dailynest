@@ -1711,6 +1711,8 @@ def absorb_twin(survivor, twin, kind: str, take_kid: bool = True,
     try:
         if not (isinstance(survivor, dict) and isinstance(twin, dict)):
             return
+        import row_origin
+        row_origin.merge_origin(survivor, twin)
         merged = merge_detail(survivor, twin, kind)
         if merged != str(survivor.get('description') or '').strip():
             survivor['description'] = merged

@@ -484,6 +484,10 @@ def _merge(survivor, twin, kind, org_names=None) -> None:
     for field in ('location', 'time', 'end_time'):
         if not survivor.get(field) and twin.get(field):
             survivor[field] = twin[field]
+    # Measurement only (row_origin.py): the survivor keeps its origin and
+    # records the twin's.
+    import row_origin
+    row_origin.merge_origin(survivor, twin)
     day = 'date' if kind == 'event' else 'deadline'
     if not survivor.get(day) and twin.get(day):
         survivor[day] = twin[day]

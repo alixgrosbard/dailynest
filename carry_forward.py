@@ -434,8 +434,11 @@ def ai_filter(candidates, letter_rows, children=None, today_iso='',
     return kept, dropped
 
 
-def _letter_row(row, kind):
-    """The stored row in the writer's shape, its own words and source."""
+def _letter_row(row, kind, origin=None):
+    """The stored row in the writer's shape, its own words and source.
+
+    ``origin`` is the row_origin tag for the code that asked for the row
+    (default: carry_forward; a hand-checked row is `curated`)."""
     source = {
         'source_subject': str(row.get('source_subject') or '').strip(),
         'source_sender': str(row.get('source_sender') or '').strip(),
@@ -474,6 +477,15 @@ def _letter_row(row, kind):
     out.update(source)
     out['_from_store'] = True
     out['_carried'] = True
+    # Where the row came from (measurement only, row_origin.py).
+    try:
+        import row_origin
+        from curated_events import is_curated_row
+        out['_origin'] = origin or (
+            row_origin.CURATED if is_curated_row(out)
+            else row_origin.CARRY_FORWARD)
+    except Exception:
+        out['_origin'] = origin or 'carry_forward'
     return out
 
 

@@ -402,6 +402,7 @@ from digest_qa_checks import (GMAIL_CLIP_HTML_BYTES,
                               FINAL_BYTE_BUDGET as _FINAL_BYTE_BUDGET,
                               HARD_FIT_CEILING as _HARD_FIT_CEILING)
 import letter_fit as _letter_fit
+import row_origin as _row_origin_mod
 from title_utils import (truncate_at_word, truncate_preserving_fact,
                           preheader_clean, truncate_clean)
 
@@ -5385,6 +5386,10 @@ class DigestSender:
         except Exception as _mf_err:
             print(f"[manifest] build skipped (non-fatal): {_mf_err}")
 
+        # Measurement only (row_origin.py): which sources made the rows
+        # that actually printed in this letter. Counts, never titles.
+        _row_origin_mod.log_printed(self.user_id, base_html)
+
         # PRE-SEND SAFETY GATE (digest_safety_gate.py, 2026-06-11).
         # Deterministic-only checks on the final base render; on a narrow
         # CATASTROPHIC verdict the digest is HELD (persisted + founder
@@ -7377,6 +7382,14 @@ class DigestSender:
                 _line = _todo_layout.context_line(_prep)
                 if _line:
                     _event['_context_line'] = _line
+                    # Measurement only (row_origin.py): the prep to-dos
+                    # folded into this event's gray line.
+                    try:
+                        import row_origin as _ro_ctx
+                        for _a in _prep:
+                            _ro_ctx.merge_origin(_event, _a)
+                    except Exception:
+                        pass
             context_actions = list(context_actions) + _moved
 
         for kind, items in (('event', context_events), ('action', context_actions)):
@@ -26853,10 +26866,17 @@ class DigestSender:
                          if context_nested and kind == 'action' else title)
         context_attr = (' data-dn-context-action="1"'
                         if context_nested and kind == 'action' else '')
+        # Where this row came from: an invisible attribute for measuring
+        # which source pairs cause repeats (row_origin.py). Never printed.
+        try:
+            import row_origin as _ro_attr
+            origin_attr = _ro_attr.attrs_html(item)
+        except Exception:
+            origin_attr = ''
         if compact:
             row_html = (
                 '<table class="dn-row" data-dn-one-brain-row="1" data-dn-compact="1"'
-                + context_attr + ledger_attr + briefing_attr + '>'
+                + context_attr + ledger_attr + briefing_attr + origin_attr + '>'
                 '<!--dn-row-->'
                 f'<!--dn-acts:{sum(bool(href) for _, href in links)}-->'
                 '<tr><td style="padding:0 0 12px;">'
@@ -26874,7 +26894,7 @@ class DigestSender:
         else:
             row_html = (
                 '<table class="dn-row" data-dn-one-brain-row="1"'
-                + context_attr + ledger_attr + briefing_attr + '>'
+                + context_attr + ledger_attr + briefing_attr + origin_attr + '>'
                 '<!--dn-row-->'
                 f'<!--dn-acts:{sum(bool(href) for _, href in links)}--><tr><td class="dn-row-cell">'
                 + (f'<div class="dn-row-date">'
