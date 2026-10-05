@@ -780,7 +780,19 @@ REPAIRS_2026_09_30 = (
     ('e57c4c34-0fd3-4a99-a6cd-5d6bab72a6f0', 'action',
      "Wear Noble Knights T-shirts for LS Noble Knights' Day",
      '2026-10-03', None, '2026-10-22'),
+    # 2026-10-05, read off the original emails (/admin/date-check/why): the
+    # Himmel family ski trip moved from Mar 14-20 to Mar 21-27, 2027 ("Updated
+    # invitation ... Old: Sunday Mar 14 - Saturday Mar 20"). The letter was
+    # showing the OLD week and the new one sat hidden. Show the new week,
+    # hide the old one. Not a date-check error; found while checking Jen's.
+    ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'event',
+     'Himmel Family Ski Trip', '2027-03-14', None, 'hide'),
+    ('33e497f1-d45a-4a88-84b7-e03a60b33271', 'event',
+     'Himmel Family Ski Trip', '2027-03-21', None, 'unhide'),
 )
+
+# A hide a parent made herself is never undone by a repair.
+_PARENT_HIDE_REASONS = frozenset({'parked_edit', 'user', 'user_dismiss', 'parent'})
 
 
 def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
@@ -793,6 +805,23 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
         with db._connection() as conn:
             cur = conn.cursor()
             for uid, kind, title, wrong, clock, right in repairs:
+                if kind == 'event' and right == 'unhide':
+                    # The right row exists but sits hidden: bring it back,
+                    # unless the parent hid it herself.
+                    cur.execute(
+                        "SELECT event_id, start_time, hidden_reason FROM pending_events "
+                        "WHERE user_id = ? AND title = ? "
+                        "AND substr(start_time, 1, 10) = ? "
+                        "AND dismissed_at IS NULL AND hidden_at IS NOT NULL",
+                        (uid, title, wrong))
+                    for item_id, stored, why in cur.fetchall():
+                        if str(why or '').strip().lower() in _PARENT_HIDE_REASONS:
+                            print(f'[date-proof] repair unhide skipped (parent hid it) '
+                                  f'{item_id}')
+                            continue
+                        found.append((uid, kind, item_id, title, str(stored or ''),
+                                      'unhide'))
+                    continue
                 if kind == 'event':
                     cur.execute(
                         "SELECT event_id, start_time FROM pending_events "
@@ -839,7 +868,9 @@ def run_store_repairs(db, repairs=REPAIRS_2026_09_30):
                     found.append((uid, kind, item_id, title, stored, right))
         for uid, kind, item_id, title, stored, right in found:
             try:
-                if right == 'hide':
+                if right == 'unhide':
+                    ok = db.unhide_event(uid, item_id, source='machine')
+                elif right == 'hide':
                     ok = (db.mark_event_hidden(uid, item_id, 'date_wrong')
                           if kind == 'event' else
                           db.mark_action_hidden(uid, item_id, 'date_wrong'))
