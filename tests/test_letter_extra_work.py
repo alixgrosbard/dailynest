@@ -89,6 +89,20 @@ REAL = [
     ("Don't let the deadline pass \u2014 turn in the yearbook photo", ''),
     ("Shouldn't miss: send in box tops by the end of the month", ''),
     ("Leave Lucie's scooter at home and walk to the bus stop for the walkathon", ''),
+    # Third PM review 2026-10-05: any order after the hook keeps the to-do,
+    # not only verbs on a list.
+    ("Do not leave without picking up Jack's report card", ''),
+    ("Don't be late: drop Lucie off by 7:45 for the bus to the aquarium", ''),
+    ('No toys, but do send a stuffed animal for sleepover night', ''),
+    ('No phones on the trip \u2014 leave a contact number with the chaperone', ''),
+    ('Stop the spread: keep Jack home and tell the nurse', ''),
+    ("Don't lose spirit points \u2014 get your spirit wear", ''),
+    ('Avoid the crowd: use the side entrance for the concert', ''),
+    ('Never been to the library? Get a library card', ''),
+    ("Don't send cash \u2014 give the envelope to the teacher", ''),
+    ('Avoid delays: drop Jack off at the side door', ''),
+    ("Do not leave valuables at school; take home Jack's iPad", ''),
+    ('Avoid the line and pick the costume up early', ''),
 ]
 
 # Alix 2026-10-05: "The fidgety items never become to dos = that rule is
@@ -96,6 +110,10 @@ REAL = [
 # to bring something' is not a to do."
 PROHIBITIONS = [
     ('Stop sending fidgets to school with Jack', ''),
+    # A second clause that only explains, or is another rule, is still a rule.
+    ('No toys at school \u2014 they get lost', ''),
+    ('No gum; it sticks to the carpets', ''),
+    ('No dogs on the field \u2014 please leave pets at home', ''),
     ('Do not send toys to school', ''),
     ("Please don't pack glass bottles in lunches", ''),
     ('No phones in the classroom', ''),

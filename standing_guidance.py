@@ -148,10 +148,41 @@ _DO_THIS_RE = re.compile(
     re.I)
 
 
+# A later clause that opens with one of these is a description or another
+# rule, not something to do: "No toys — they get lost", "No gum; it sticks".
+_NOT_AN_ORDER_RE = re.compile(
+    r"^\s*(?:they|it|its|it'?s|this|that|these|those|there|we|you'?re|"
+    r"our|your|their|students?|kids?|children|campers?|players?|parents?|"
+    r"families|everyone|nobody|nothing|the|a|an|all|any|some|each|every|"
+    r"is|are|was|were|will|would|can|could|may|might|must|has|have|had|"
+    r"no|not|never|only|also|too|either|even|so|because|since|as|or)\b",
+    re.I)
+
+
+def _clause_is_an_order(part: str) -> bool:
+    """A clause that tells the parent to do something: it opens with a
+    do-this verb, or it is an imperative that is not itself a rule. PM review
+    of PR 587 (2026-10-05): an allowlist of verbs kept missing real asks
+    ("Avoid the crowd: use the side entrance", "Don't be late: drop Lucie
+    off by 7:45", "No toys, but do send a stuffed animal"), so any order
+    after the hook keeps the to-do."""
+    part = (part or '').strip()
+    if _DO_THIS_RE.match(part):
+        return True
+    if len(part.split()) < 2:
+        return False
+    if _NOT_AN_ORDER_RE.match(part):
+        return False
+    # Another prohibition or every-day rule is not the ask.
+    if _PROHIBITION_RE.search(part) or _STANDING_RE.search(part):
+        return False
+    return True
+
+
 def _tail_has_instruction(task: str) -> bool:
     """True when some clause after the first says what to do."""
     parts = _CLAUSE_SPLIT_RE.split(str(task or ''))
-    return any(_DO_THIS_RE.match(part or '') for part in parts[1:])
+    return any(_clause_is_an_order(part) for part in parts[1:])
 
 
 # "Don't forget to return the library books" is a task wearing a negative,
@@ -159,7 +190,7 @@ def _tail_has_instruction(task: str) -> bool:
 # "Stop by the office" is an errand, not a prohibition.
 _DONT_FORGET_RE = re.compile(
     r"^\s*(?:please\s+)?(?:(?:do not|don'?t) (?:forget|miss|wait|delay)|"
-    r"stop (?:by|in|at))\b", re.I)
+    r"stop (?:by|in|at)|(?:do not|don'?t) leave without)\b", re.I)
 
 
 def is_standing_guidance(task, description='', deadline=None):
