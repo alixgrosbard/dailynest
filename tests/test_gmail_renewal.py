@@ -37,10 +37,11 @@ def test_renewal_message_is_short_and_account_specific(monkeypatch):
     import email_service
 
     monkeypatch.setenv('SECRET_KEY', 'test-secret')
-    message = email_service.gmail_renewal_email('user-123', 'Sam')
+    message = email_service.gmail_renewal_email('user-123', 'Sam', 'Maya')
     token = message['url'].rsplit('/', 1)[1]
     assert URLSafeTimedSerializer(
         'test-secret', salt='gmail-renewal-v1').loads(token) == 'user-123'
-    assert 'find' not in message['text'].lower()
-    assert 'Allow' in message['text']
-    assert 'Need help? Reply' in message['text']
+    assert '6-month routine check-in' in message['text']
+    assert 'Maya’s school and activity emails' in message['text']
+    assert 'Keep my briefing coming' in message['html']
+    assert 'Questions? Just reply here.' in message['text']

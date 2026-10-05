@@ -17,7 +17,7 @@ FROM_EMAIL = os.environ.get('FROM_EMAIL', 'digest@dailynest.io')
 FROM_NAME = os.environ.get('FROM_NAME', 'DailyNest')
 
 
-def gmail_renewal_email(user_id: str, first_name: str = '',
+def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
                         base_url: str = 'https://dailynest.io') -> dict:
     """Return the short, account-specific renewal message for an existing user."""
     from itsdangerous import URLSafeTimedSerializer
@@ -30,19 +30,25 @@ def gmail_renewal_email(user_id: str, first_name: str = '',
     url = f"{base_url.rstrip('/')}/renew-gmail/{quote(token, safe='')}"
     greeting = f"Hi {first_name.strip().split()[0]}," if first_name.strip() else 'Hi,'
     greeting_html = html_lib.escape(greeting)
-    subject = 'Keep DailyNest connected to your Gmail'
-    text = (f"{greeting}\n\nGoogle needs you to approve DailyNest's Gmail access again "
-            f"so your updates keep coming. Tap the button and choose Allow on Google's screen.\n\n"
-            f"Renew Gmail access: {url}\n\nNeed help? Reply to this email.\n\nDailyNest")
+    child = ' '.join(kid_name.split())
+    school_emails = (f"{child}’s school and activity emails" if child
+                     else 'school and activity emails')
+    subject = 'Keep your daily briefing coming'
+    text = (f"{greeting}\n\nGoogle may send you an email saying DailyNest’s access "
+            f"to your Gmail will expire soon. It’s a 6-month routine check-in.\n\n"
+            f"To keep {school_emails} in your briefing, tap below and confirm "
+            f"with Google.\n\nKeep my briefing coming: {url}\n\n"
+            f"Questions? Just reply here.\n\nAlix")
     html = (f'<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;'
             f'color:#222;max-width:520px;margin:auto"><p>{greeting_html}</p>'
-            f'<p>Google needs you to approve DailyNest’s Gmail access again '
-            f'so your updates keep coming.</p>'
+            f'<p>Google may send you an email saying DailyNest’s access to your '
+            f'Gmail will expire soon. It’s a 6-month routine check-in.</p>'
+            f'<p>To keep {html_lib.escape(school_emails)} in your briefing, '
+            f'tap below and confirm with Google.</p>'
             f'<p><a href="{html_lib.escape(url, quote=True)}" '
             f'style="display:inline-block;background:#25483f;color:#fff;padding:14px 22px;'
-            f'border-radius:6px;text-decoration:none;font-weight:bold">Renew Gmail access</a></p>'
-            f'<p>On Google’s screen, choose your Gmail account and tap <b>Allow</b>.</p>'
-            f'<p>Need help? Just reply to this email.</p><p>DailyNest</p></div>')
+            f'border-radius:6px;text-decoration:none;font-weight:bold">Keep my briefing coming</a></p>'
+            f'<p>Questions? Just reply here.</p><p>Alix</p></div>')
     return {'subject': subject, 'html': html, 'text': text, 'url': url}
 
 
