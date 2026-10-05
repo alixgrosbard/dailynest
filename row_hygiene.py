@@ -696,6 +696,7 @@ def _alias_map(org_key: tuple) -> dict:
     from school_aliases import normalize_school_name
 
     mapping = {}
+    bases = {}
     for name in org_key:
         canon = normalize_school_name(' '.join(str(name or '').lower().split())
                                       ).casefold()
@@ -703,6 +704,29 @@ def _alias_map(org_key: tuple) -> dict:
             continue
         for alias in _name_aliases(name):
             mapping.setdefault(alias.casefold(), canon)
+            # The name without its level word: "Walnut Grove" for "Walnut
+            # Grove Elementary", so "Walnut Grove Kindergarten:" reads as
+            # that school's kindergarten (Meg Roth, Resend HTML
+            # 2026-10-04). Two words at least, one of them distinctive.
+            words = alias.casefold().split()
+            # The registered name's initials, with an implied "School":
+            # "WGES" for "Walnut Grove Elementary".
+            if not any(ch.isdigit() for ch in alias):
+                for ini in _prefix_initials(re.findall(r'[a-z0-9]+', alias.casefold())):
+                    bases.setdefault(ini, set()).add(canon)
+            if words and words[-1] == 'school':
+                words = words[:-1]
+            if len(words) >= 3 and words[-1] in _LEVEL_WORDS:
+                base = ' '.join(words[:-1])
+                if (words[0] not in _ORG_GENERIC_WORDS
+                        and any(w not in _ORG_GENERIC_WORDS and len(w) >= 4
+                                for w in words[:-1])):
+                    bases.setdefault(base, set()).add(canon)
+    for base, canons in bases.items():
+        # Two registered schools sharing the base ("Lincoln Elementary" and
+        # "Lincoln Middle") make it nobody's.
+        if len(canons) == 1 and base not in mapping:
+            mapping[base] = next(iter(canons))
     return mapping
 
 
@@ -775,6 +799,26 @@ def _org_alias(prefix: str) -> str:
     return ''
 
 
+# A school-level last word whose initialism is often written with an
+# implied "School" after it: "WGES" for "Walnut Grove Elementary" (Meg
+# Roth, Resend HTML 2026-10-04).
+_LEVEL_WORDS = frozenset({'elementary', 'middle', 'high', 'primary',
+                          'intermediate', 'junior', 'senior'})
+
+
+def _prefix_initials(words: Sequence[str]) -> frozenset:
+    """The initials of an organisation's words, plus the same initials with
+    an implied "School" when the name ends in a school level and does not
+    already say School. Three letters at least."""
+    if len(words) < 2:
+        return frozenset()
+    ini = ''.join(w[0] for w in words)
+    out = {ini}
+    if words[-1] in _LEVEL_WORDS:
+        out.add(ini + 's')
+    return frozenset(i for i in out if len(i) >= 3)
+
+
 def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
     """Both titles name an organisation before the colon and it is provably
     the same one: the same words, a known school or organisation alias, or
@@ -792,12 +836,10 @@ def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
     if _org_alias(pa) and _org_alias(pa) == _org_alias(pb):
         return True
     wa, wb = _prefix_words(pa), _prefix_words(pb)
-    ia = ''.join(w[0] for w in wa)
-    ib = ''.join(w[0] for w in wb)
     # Three letters at least, and never a numbered school: "PS 321" is
     # not "Packer School", "MS 51" is not "Montessori School".
-    return bool(wa and wb and ((len(ia) >= 3 and wb[0] == ia and len(wb) == 1)
-                               or (len(ib) >= 3 and wa[0] == ib and len(wa) == 1)))
+    return bool(wa and wb and ((len(wb) == 1 and wb[0] in _prefix_initials(wa))
+                               or (len(wa) == 1 and wa[0] in _prefix_initials(wb))))
 
 
 def org_prefixes_conflict(title_a: str, title_b: str,
@@ -827,7 +869,9 @@ def org_prefixes_conflict(title_a: str, title_b: str,
         return False
     ia = ''.join(w[0] for w in wa)
     ib = ''.join(w[0] for w in wb)
-    if wb[0] == ia or wa[0] == ib:
+    if (wb[0] == ia or wa[0] == ib
+            or (len(wb) == 1 and wb[0] in _prefix_initials(wa))
+            or (len(wa) == 1 and wa[0] in _prefix_initials(wb))):
         # "Champions Martial Arts" and "CMA Upper West Side" (Karyn
         # Marciniak 2026-09-20): one side leads with the other's initials
         # and the rest names a branch, not a different organisation.
@@ -2076,6 +2120,51 @@ def _kid_at_named_school(ra, rb, kind, kid_names, org_names) -> bool:
     return False
 
 
+_LEADING_ACRONYM_RE = re.compile(r'^\s*([A-Z]{2,6})\b')
+
+
+def _registered_short_forms(org_names) -> dict:
+    """{initials -> canonical school} for the family's REGISTERED schools
+    only: the initials of every multi-word name the alias registry (or the
+    roster) knows that school by. "EC" is Ethical Culture, a name
+    ``school_aliases`` already maps to ECFS (Alix and Neha, Resend HTML
+    2026-10-04: "EC Photo Day" beside "Ethical Culture: Photo Day"). Never
+    global: an "EC" in a family with no such school proves nothing. An
+    initialism two registered schools share is dropped."""
+    from school_aliases import _SCHOOL_ALIASES, normalize_school_name
+
+    hits = {}
+    for name in org_names or ():
+        canon = normalize_school_name(' '.join(str(name or '').lower().split()))
+        if not canon:
+            continue
+        names = {a.casefold() for a in _name_aliases(name)}
+        names |= {alias for alias, target in _SCHOOL_ALIASES.items()
+                  if target == canon and ' ' in alias and '.' not in alias}
+        for n in names:
+            words = [w for w in re.split(r'[^a-z0-9]+', n) if w]
+            if len(words) < 2 or any(ch.isdigit() for w in words for ch in w):
+                continue
+            hits.setdefault(''.join(w[0] for w in words), set()).add(canon.casefold())
+    return {ini: next(iter(c)) for ini, c in hits.items() if len(c) == 1}
+
+
+def _leading_school(row, kind, org_names) -> str:
+    """The registered school a title opens with: its name before the colon
+    (whole, no grade or program after it), or, with no colon, an UPPERCASE
+    initialism of one of that school's names ("EC Photo Day"). ''
+    otherwise."""
+    title = row_title(row, kind)
+    prefix = org_prefix(title)
+    if prefix:
+        school, scope = _school_prefix(prefix, org_names)
+        return school if school and not scope else ''
+    m = _LEADING_ACRONYM_RE.match(title or '')
+    if not m:
+        return ''
+    return _registered_short_forms(org_names).get(m.group(1).lower(), '')
+
+
 def _one_word_evidence(ra, rb, kind, kid_names, org_names, ca, cb) -> bool:
     """When two rows share only one meaningful word, the word is not
     enough, and neither is the kid (one kid has many practices and tests
@@ -2089,6 +2178,14 @@ def _one_word_evidence(ra, rb, kind, kid_names, org_names, ca, cb) -> bool:
     if _calendar_vouches(ra, rb, org_names) or _calendar_vouches(rb, ra, org_names):
         return True
     if _kid_at_named_school(ra, rb, kind, kid_names, org_names):
+        return True
+    school_a = _leading_school(ra, kind, org_names)
+    if (school_a and school_a == _leading_school(rb, kind, org_names)
+            and (org_prefix(row_title(ra, kind)) or org_prefix(row_title(rb, kind)))):
+        # One title names a registered school before its colon and the
+        # other opens with that school's initials and no colon: "EC Photo
+        # Day" / "Ethical Culture: Photo Day" (the colon-on-both case is
+        # _same_org_proven below; two colon-less titles stay as they were).
         return True
     return _same_org_proven(row_title(ra, kind), row_title(rb, kind), org_names)
 
