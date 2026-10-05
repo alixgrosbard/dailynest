@@ -123,9 +123,12 @@ def test_a_chunked_live_letter_records_the_chunked_plan(one_brain, family):
     db, uid = family
     emails = [dict(EMAILS[0], gmail_id=f'mail-{i}',
                    subject=f'Ordinary message {i}') for i in range(41)]
+    # The same reply for every call: the two writer chunks run on threads
+    # beside other model calls, so a fixed-length reply list ran out under
+    # parallel test load.
     client = MagicMock()
-    client.messages.create.side_effect = (
-        [_writer().messages.create.return_value] * 2)
+    client.messages.create.return_value = (
+        _writer().messages.create.return_value)
     od.run_oneshot_digest(db, uid, client=client, emails=emails,
                           persist=True, as_of='2026-08-29', check=False)
     plan = _plan_events(db)[0]

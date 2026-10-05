@@ -612,7 +612,7 @@ class TestOneReferenceClock:
     def test_slots_are_read_off_the_stored_digest_time(self):
         assert ls.parse_slots('07:00') == [(7, 0)]
         assert ls.parse_slots('07:00,19:30') == [(7, 0), (19, 30)]
-        assert ls.parse_slots('') == [] and ls.parse_slots(None) == []
+        assert ls.parse_slots('') == [(7, 0)] and ls.parse_slots(None) == [(7, 0)]
         assert ls.parse_slots('garbage,7:00') == [(7, 0)]
 
     def test_the_slot_is_the_clock_when_the_letter_lands_soon_after_it(self):

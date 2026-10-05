@@ -1018,11 +1018,12 @@ ALREADY_HAPPENED_GRACE_HOURS = 0.75
 
 
 def parse_slots(digest_time) -> list:
-    """'07:00,19:00' -> [(7, 0), (19, 0)]. Unreadable parts are skipped;
-    an empty or missing value is an empty list (the caller then falls back
-    to the landing hour)."""
+    """'07:00,19:00' -> [(7, 0), (19, 0)]. Unreadable parts are skipped.
+    An empty or missing value is the 07:00 default the scheduler itself
+    uses (digest_recovery.slot_times), so a family with no saved time is
+    judged the same way it is sent."""
     out = []
-    for part in str(digest_time or '').split(','):
+    for part in str(digest_time or '07:00').split(','):
         part = part.strip()
         if not part:
             continue
