@@ -1623,13 +1623,13 @@ def fold_same_fact(rows, kind, kid_names=(), org_names=()):
                 if rh.is_curated(keep):
                     continue
                 keep, gone = gone, keep
-            if not rh.row_kid(keep) and rh.row_kid(gone):
-                # "Mason: picture day" folded into the school's own
-                # "PS 267: Picture Day": the survivor keeps the kid the
-                # other row named (Jordan Kafenbaum 2026-10-04). The
-                # kid-tag rule at render still decides whether the pill
-                # prints.
-                keep['child'] = rh.row_kid(gone)
+            # "Mason: picture day" folded into the school's own
+            # "PS 267: Picture Day": the survivor keeps the kid the other
+            # row named (Jordan Kafenbaum 2026-10-04), the detail sentences
+            # only the other row had ("Light blue background"), and the
+            # other row's own words as the evidence the kid-tag rule needs
+            # to keep that name on the pill.
+            rh.absorb_twin(keep, gone, kind)
             dropped_ids.add(id(gone))
             pairs.append((gone, keep))
     kept = [r for r in (rows or []) if id(r) not in dropped_ids]

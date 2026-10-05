@@ -1214,6 +1214,42 @@ def _day_row_adds_detail(day_row, span) -> bool:
     return False
 
 
+_DATE_WORDS = frozenset({
+    'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+    'september', 'october', 'november', 'december', 'jan', 'feb', 'mar', 'apr',
+    'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'monday', 'tuesday',
+    'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'mon', 'tue', 'tues',
+    'wed', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun'})
+
+
+def _day_adds_words(day_row, span) -> bool:
+    """The day row's detail has a content word the break row (its title,
+    place and detail) never says, so absorbing it would lose that fact.
+    "Camp Ramapo" Oct 12-16 at 9:00 and the Oct 14 row whose detail is
+    "Field trip to the aquarium; bring a bag lunch": the trip is not in the
+    span. Month and weekday names are the date said again, never news; a
+    closure word is how a closure is said, not what it is."""
+    detail = str((day_row or {}).get('description') or '')
+    if not detail.strip():
+        return False
+    known = set()
+    for field in ('title', 'location', 'description'):
+        known |= {_stem(w.casefold())
+                  for w in _WORD_RE.findall(str((span or {}).get(field) or ''))}
+    known |= {_stem(w.casefold()) for w in _WORD_RE.findall(row_title(day_row, 'event'))}
+    for word in _WORD_RE.findall(detail):
+        low = word.casefold().strip("'’")
+        if (not low or low in STOPWORDS or low in _CLOSURE_WORDS
+                or low in _DATE_WORDS or low.endswith(("'s", "’s"))
+                and low[:-2] in known):
+            continue
+        low = low.split("'")[0].split('’')[0]
+        if _stem(low) in known or low in STOPWORDS or low in _CLOSURE_WORDS:
+            continue
+        return True
+    return False
+
+
 def drop_days_inside_published_span(events: List[dict],
                                     kid_names: Iterable[str] = (),
                                     org_names: Iterable[str] = ()):
@@ -1278,7 +1314,12 @@ def drop_days_inside_published_span(events: List[dict],
             words_span = frozenset(words_span) - _CLOSURE_WORDS
             if not words_day or not words_day <= words_span:
                 continue
-            if _day_row_adds_detail(day_row, span):
+            # A span the family's email wrote itself ("Camp Ramapo, Oct
+            # 12-16") is not the school's calendar: a day row beneath it
+            # may add no word of its own, or it is a real day and stays.
+            if _day_row_adds_detail(day_row, span) or (
+                    not is_published_calendar_row(span)
+                    and _day_adds_words(day_row, span)):
                 continue
             probe = dict(span)
             probe.pop('end_date', None)
@@ -1338,6 +1379,7 @@ def drop_duplicate_calendar_spans(events: List[dict], kid_names: Iterable[str] =
                 continue
             dropped_ids.add(id(twin))
             dropped.append((twin, keep))
+            absorb_twin(keep, twin, 'event', take_kid=False)
     return [r for r in (events or []) if id(r) not in dropped_ids], dropped
 
 
@@ -1353,6 +1395,184 @@ def _common_detail(rows) -> str:
     first, rest = sentences(rows[0]), [{key(x) for x in sentences(r)} for r in rows[1:]]
     kept = [sent for sent in first if key(sent) and all(key(sent) in r for r in rest)]
     return ' '.join(kept)
+
+
+# ---------------------------------------------------------------------------
+# What a folded twin still has to say
+# ---------------------------------------------------------------------------
+# A fold keeps ONE row. The words only the other copy had (the school's "light
+# blue background; dress however comfortable" under the parent's "Dolma will
+# make sure he knows what to wear"), and the kid only the other copy named
+# ("Dribbl makeup - Julian" folded into the dated Dribbl row), must ride on the
+# survivor, or the fold quietly deletes a fact. These helpers never change
+# WHICH rows fold; they only decide what the surviving row says.
+
+DETAIL_SOFT_CAP = 300   # add twin sentences while the detail stays this short
+DETAIL_HARD_CAP = 400   # but never lose the twin's first new sentence below this
+_BLANK_KID_LABELS = frozenset({'', 'unknown', 'none', '?', 'n/a'})
+
+
+def _detail_key(text: str) -> frozenset:
+    return frozenset(_stem(t) for t in re.findall(r'[a-z0-9]+', (text or '').casefold())
+                     if t not in STOPWORDS)
+
+
+def _detail_sentences(text: str) -> List[str]:
+    parts = [t.strip() for t in re.split(r'(?<=[.;!?])\s+|\n+', str(text or '')) if t.strip()]
+    return parts
+
+
+def clean_detail(text) -> str:
+    """A detail line that reads as a sentence: no leading or dangling
+    punctuation, the first letter capitalised, one closing period. Words are
+    never added or removed."""
+    t = ' '.join(str(text or '').split()).strip()
+    t = t.lstrip(' ;:,-\u2013\u2014.')
+    t = t.rstrip(' ;:,-\u2013\u2014')
+    if not t:
+        return ''
+    if t[0].islower():
+        t = t[0].upper() + t[1:]
+    if t[-1] not in '.!?':
+        t += '.'
+    return t
+
+
+def merge_detail(survivor, twin, kind: str) -> str:
+    """The survivor's detail plus every sentence only the twin said.
+
+    A twin sentence is skipped when its words are all already in the
+    survivor's detail or title, or when it only repeats the survivor's own
+    date and time (the header already shows them). If the survivor's detail
+    is wholly inside the twin's, the twin's wording replaces it. Kept
+    sentences join as separate sentences, once each. Fail-open: the
+    survivor's own text on any error."""
+    old = str((survivor or {}).get('description') or '').strip()
+    try:
+        new = str((twin or {}).get('description') or '').strip()
+        if not new:
+            return old
+        try:
+            from description_hygiene import strip_when_echo
+            day = row_date(survivor, kind)
+            new = strip_when_echo(new, day, (survivor or {}).get('time')) or ''
+        except Exception:  # noqa: BLE001
+            pass
+        new = new.strip()
+        if not new:
+            return old
+        if not old:
+            return new
+        old_key = _detail_key(old)
+        title_key = _detail_key(row_title(survivor, kind))
+        new_key = _detail_key(new)
+        if old_key and (old_key <= new_key or old_key <= title_key):
+            # The survivor's own detail is wholly inside the twin's, or only
+            # restates the title: nothing is lost by taking the twin's.
+            return new
+        have = set(old_key) | set(title_key)
+        added: List[str] = []
+        for sentence in _detail_sentences(new):
+            key = _detail_key(sentence)
+            if not key or key <= have:
+                continue
+            added.append(sentence)
+            have |= key
+        if not added:
+            return old
+        merged = old
+        count = 0
+        for sentence in added:
+            body = merged.rstrip()
+            if body and body[-1] not in '.!?':
+                body = body.rstrip(' ;:,') + '.'
+            sentence = sentence.strip()
+            if sentence[0].islower():
+                sentence = sentence[0].upper() + sentence[1:]
+            candidate = body + ' ' + sentence
+            limit = DETAIL_SOFT_CAP if count else DETAIL_HARD_CAP
+            if len(candidate) > limit and count:
+                break
+            if len(candidate) > DETAIL_HARD_CAP:
+                break
+            merged, count = candidate, count + 1
+        return merged
+    except Exception:  # noqa: BLE001
+        return old
+
+
+def carry_kid_evidence(survivor, twin) -> None:
+    """The survivor wears a kid the twin named, so the twin's own words come
+    with it: the kid-tag rule keeps a name only when THIS ROW's words prove
+    it, and a folded row's words are gone. Only the twin's own title, detail
+    and cited source travel (``_kid_evidence``), and only when the twin's
+    kid is one the survivor now wears, so the rule judges the same words it
+    would have judged on the twin. Never names a kid."""
+    try:
+        if not (isinstance(survivor, dict) and isinstance(twin, dict)):
+            return
+        twin_kids = kid_set(row_kid(twin))
+        if not twin_kids or not twin_kids <= kid_set(row_kid(survivor)):
+            return
+        parts = []
+        for field in ('title', 'task', 'description', 'location',
+                      'source_subject', 'source_quote', '_kid_evidence'):
+            value = ' '.join(str(twin.get(field) or '').split())
+            if value:
+                parts.append(value)
+        carried = ' '.join(parts)
+        if not carried:
+            return
+        existing = str(survivor.get('_kid_evidence') or '')
+        if carried in existing:
+            return
+        survivor['_kid_evidence'] = (existing + ' ' + carried).strip()[:800]
+    except Exception:  # noqa: BLE001
+        return
+
+
+def absorb_twin(survivor, twin, kind: str, take_kid: bool = True) -> None:
+    """Give the survivor what only the twin said: the detail sentences it
+    lacks, and (when the survivor names no kid) the kid the twin named, with
+    the twin's words as the evidence the kid-tag rule needs. No id, no
+    title, no date: those stay the survivor's."""
+    try:
+        if not (isinstance(survivor, dict) and isinstance(twin, dict)):
+            return
+        merged = merge_detail(survivor, twin, kind)
+        if merged != str(survivor.get('description') or '').strip():
+            survivor['description'] = merged
+        if (take_kid and str(row_kid(survivor)).lower() in _BLANK_KID_LABELS
+                and kid_set(row_kid(twin))):
+            survivor['child'] = row_kid(twin)
+        carry_kid_evidence(survivor, twin)
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _closure_days_tied(a, b, kid_names=(), org_names=()) -> bool:
+    """Two single-day closures are one break only when something ties them
+    to one place: the same sender domain, the same location, the same named
+    school (a registered one, or the same organisation in front of the
+    colon), or the same named kid. A bare "No school" on Oct 12 from one
+    school and a bare "No school" on Oct 13 from another (blank kid, no
+    location) are two schools' days, not one two-day break."""
+    da, db_ = (sender_domain(str(a.get('source_sender') or '')),
+               sender_domain(str(b.get('source_sender') or '')))
+    if da and da == db_:
+        return True
+    pa = ' '.join(str(a.get('location') or '').split()).casefold()
+    pb = ' '.join(str(b.get('location') or '').split()).casefold()
+    if pa and pa == pb:
+        return True
+    school = _whole_school_of(a, 'event', org_names)
+    if school and school == _whole_school_of(b, 'event', org_names):
+        return True
+    prefix = org_prefix(row_title(a, 'event')).casefold().strip()
+    if prefix and prefix == org_prefix(row_title(b, 'event')).casefold().strip():
+        return True
+    ka, kb = kid_set(row_kid(a)), kid_set(row_kid(b))
+    return bool(ka and ka == kb)
 
 
 def merge_consecutive_closure_days(events: List[dict], kid_names: Iterable[str] = (),
@@ -1404,6 +1624,8 @@ def merge_consecutive_closure_days(events: List[dict], kid_names: Iterable[str] 
                     effective_kid(first, 'event', kid_names),
                     effective_kid(other, 'event', kid_names)):
                 continue
+            if not _closure_days_tied(first, other, kid_names, org_names):
+                continue
             chain.append(other)
             last = day
         if len(chain) < 2:
@@ -1411,7 +1633,7 @@ def merge_consecutive_closure_days(events: List[dict], kid_names: Iterable[str] 
         merged = dict(first, end_date=last)
         # Only text true for every day: a detail that two days share stays,
         # a day-specific one ("Conferences 8-12") would now span the break.
-        merged['description'] = _common_detail([first] + chain[1:])
+        merged['description'] = clean_detail(_common_detail([first] + chain[1:]))
         ids = [source_id(first)] + [source_id(o) for o in chain[1:]]
         extra = [i for i in dict.fromkeys(ids) if i and i != source_id(first)]
         if extra:
@@ -1668,6 +1890,59 @@ def _distinctive_undated_twin(ra, rb, kind: str, ta: frozenset,
         if token in distinctive or any(ch.isdigit() for ch in token):
             return True
     return False
+
+
+_PLACE_TAIL_RE = re.compile(r"(?i)(?:\bat\b|\bin\b|@)\s+(.+)$")
+
+
+def _undated_short_twin(ra, rb, kind: str, full_a: str, full_b: str,
+                        ta: frozenset, tb: frozenset, kid_names,
+                        da: str, db_: str) -> bool:
+    """A short undated row folding into a dated one, at main's bar.
+
+    The undated title must carry at least three content words (the kid's
+    name counts) and a name or a number, and the dated row may add ONLY a
+    place ("at Dalton"), an organisation prefix or a registered kid's name:
+    "Dribbl makeup -- Julian" is "Dribbl makeup at Dalton" without its
+    place, while "Piano lesson" is not "Piano lesson recital" and "Soccer
+    practice" is not "Soccer practice team photos" (the extra words are
+    another fact). Exactly one side is undated."""
+    if bool(da) == bool(db_):
+        return False
+    undated_a = not da
+    full_u, full_d = (full_a, full_b) if undated_a else (full_b, full_a)
+    row_d = rb if undated_a else ra
+    small, large = (ta, tb) if undated_a else (tb, ta)
+    if not small or not (small <= large):
+        return False
+    kid_firsts = {str(n or '').split()[0].casefold()
+                  for n in kid_names or () if str(n or '').strip()}
+    content = [w.casefold() for w in _WORD_RE.findall(full_u or '')
+               if w.casefold() not in STOPWORDS]
+    if len(content) < UNDATED_MIN_TOKENS:
+        return False
+    named = (any(ch.isdigit() for w in content for ch in w)
+             or any(w in kid_firsts for w in content)
+             or bool(_CAP_WORD_RE.search(full_u or '')))
+    if not named:
+        return False
+    return _dated_extras_are_only_place(row_d, full_d, large - small, kid_firsts)
+
+
+def _dated_extras_are_only_place(row_d, full_d: str, extras, kid_firsts) -> bool:
+    """Every word the dated row adds over its undated twin is a place
+    ("at Dalton", or its location), its organisation prefix, or a
+    registered kid's name."""
+    allowed = {_stem(w) for w in kid_firsts}
+    m = _PLACE_TAIL_RE.search(full_d or '')
+    if m:
+        allowed |= {_stem(w.casefold()) for w in _WORD_RE.findall(m.group(1))}
+    prefix = org_prefix(full_d or '')
+    if prefix:
+        allowed |= {_stem(w.casefold()) for w in _WORD_RE.findall(prefix)}
+    allowed |= {_stem(w.casefold())
+                for w in _WORD_RE.findall(str((row_d or {}).get('location') or ''))}
+    return set(extras) <= allowed
 
 
 _HYPHEN_COMPOUND_RE = re.compile(r"\b([A-Za-z]+)-([A-Za-z]+)\b")
@@ -2132,10 +2407,10 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         # Dalton" on Oct 10 at 10:30 and the undated "Dribbl makeup --
         # Julian" at 10:30 (Jordan Kafenbaum, Resend HTML 2026-10-04). Two
         # words, no swap, same single kid, same clock: one class.
-        small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
-        return bool(len(small) >= 2 and small <= large and not swapped_fact
-                    and ka and ka == kb and len(ka) == 1
-                    and ca and cb and ca == cb)
+        return bool(not swapped_fact and ka and ka == kb and len(ka) == 1
+                    and ca and cb and ca == cb
+                    and _undated_short_twin(ra, rb, kind, full_a, full_b,
+                                            ta, tb, kid_names, da, db_))
     if swapped_fact:
         return False
     if not ((ka and kb and ka == kb) or same_source):
@@ -2143,6 +2418,20 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         # so the words have to be conclusive: one title wholly inside the
         # other, nothing swapped, and a name or a number in the shorter.
         return _distinctive_undated_twin(ra, rb, kind, ta, tb)
+    if bool(da) != bool(db_):
+        # One row has no day. When ITS words sit wholly inside the dated
+        # row's, what the dated row adds has to be a place, its
+        # organisation or a kid's name: "Piano lesson" is not "Piano lesson
+        # recital" however many words they share.
+        undated_a = not da
+        small, large = (ta, tb) if undated_a else (tb, ta)
+        if small and small < large:
+            kid_firsts = {str(n or '').split()[0].casefold()
+                          for n in kid_names or () if str(n or '').strip()}
+            if not _dated_extras_are_only_place(
+                    rb if undated_a else ra, full_b if undated_a else full_a,
+                    large - small, kid_firsts):
+                return False
     return overlap >= UNDATED_OVERLAP
 
 
@@ -2190,14 +2479,12 @@ def carried_rewrite_pairs(rows: List[dict], kind: str,
             tx, tw = row_title(x, kind), row_title(w, kind)
             if not tx or not tw or status_conflict(tx, tw):
                 continue
-            fx = significant_tokens(without_kid_prefix(tx, kid_names), kid_names, ())
-            fw = significant_tokens(without_kid_prefix(tw, kid_names), kid_names, ())
-            if not fx or not fw or token_overlap(fx, fw) < 0.5:
-                continue
-            only_x, only_w = fx - fw, fw - fx
-            swapped_words = (only_x | only_w) - _framing_verbs(x, w, kind)
-            if only_x and only_w and (swapped_words & SWAP_VETO_NOUNS) \
-                    and not (swapped_words <= _WORDING_STEMS):
+            # The same bar every other fold meets: one source email can mint
+            # several same-day rows ("Spirit Week: Pajama Day" and "Spirit
+            # Week: Crazy Hair Day"; "Book Fair opens" and "Book Fair family
+            # night 6pm"), and a looser word-overlap test folded the carried
+            # one away. No swapped content word, the same clock or none.
+            if not are_duplicates(x, w, kind, kid_names, org_names):
                 continue
             matches.setdefault(id(x), []).append(w)
     pairs, taken = [], set()
@@ -2622,6 +2909,7 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
         kept, folded = fold_duplicates(kept, kind, kid_names, all_orgs)
         for twin, survivor in folded:
             res.folded.append((kind, twin, survivor))
+            absorb_twin(survivor, twin, kind)
         return kept
 
     res.actions = _screen(actions, 'action')

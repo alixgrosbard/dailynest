@@ -12196,10 +12196,12 @@ def _merge_one_brain_provable_twins(existing, duplicate):
     for key, value in duplicate.items():
         if not existing.get(key) and value not in (None, ''):
             existing[key] = value
-    old_description = str(existing.get('description') or '').strip()
-    new_description = str(duplicate.get('description') or '').strip()
-    if len(new_description) > len(old_description):
-        existing['description'] = duplicate.get('description')
+    import row_hygiene as _rh
+    merged_detail = _rh.merge_detail(
+        existing, duplicate,
+        'action' if (existing.get('task') and not existing.get('title')) else 'event')
+    if merged_detail != str(existing.get('description') or '').strip():
+        existing['description'] = merged_detail
     if duplicate.get('_editorial_layer') == 'must_know':
         existing['_editorial_layer'] = 'must_know'
     if existing_kind == 'memory' and duplicate_kind == 'email':
@@ -12326,6 +12328,7 @@ def _one_brain_merge_twin(survivor, twin):
     if (_one_brain_twin_audience(survivor.get('child')) == 'family'
             and _one_brain_twin_audience(twin.get('child')) != 'family'):
         survivor['child'] = twin.get('child')
+    _rh.carry_kid_evidence(survivor, twin)
     return survivor
 
 
@@ -13829,15 +13832,35 @@ def _printing_store_ids(parsed):
     return ids
 
 
+def fold_hides_stored_twins_enabled() -> bool:
+    """FOLD_HIDES_STORED_TWINS, default OFF, read at call time. A fold
+    decides what PRINTS today; it never decides what the family's store
+    keeps. This stored-hide has no undo (the row is not in the Hidden
+    footer), so a wrong fold would lose the item for good, and a repeat in
+    tomorrow's letter is cheaper than a lost item. OFF: nothing stored is
+    hidden by a fold. Render's env-var cap is full, so OFF lives here:
+    unset = off, `1` = on. SUNSET: delete the switch and the hide after
+    two clean founder weeks of fold logs showing no wrong fold, or delete
+    the hide if repeats from the store stay rare."""
+    raw = (os.environ.get('FOLD_HIDES_STORED_TWINS') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
 def _hide_folded_store_twins(db, user_id, parsed):
     """A twin the fold dropped that was a STORED row (carry-forward brought
     it back) is stored hidden, reason `duplicate_fold`, so tomorrow's
     carry-forward and Remember block never offer it again. Becky's two
     dental rows: after the fold, the one that does not print is hidden.
     Never an id that a printing row still carries (database dedup can map a
-    twin onto its survivor). Fail-open per row."""
+    twin onto its survivor). Fail-open per row. Behind
+    FOLD_HIDES_STORED_TWINS (default OFF): by default no fold hides a
+    stored row."""
     notes = parsed.get('_folded_store_twins') or []
     if not notes:
+        return
+    if not fold_hides_stored_twins_enabled():
+        print(f"[same-fact] stored twins left open ({len(notes)} fold note(s)); "
+              f"FOLD_HIDES_STORED_TWINS is off")
         return
     printing = _printing_store_ids(parsed)
     done = set()

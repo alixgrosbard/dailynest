@@ -45594,6 +45594,15 @@ _KNOWN_FLAGS = (
     #   word-proved folds still run. Set 1 to turn it on. SUNSET: delete the
     #   switch after two clean founder weeks, or delete the judge.
     ('SAME_FACT_JUDGE_ENABLED', 'bool', None),
+    #   FOLD_HIDES_STORED_TWINS -- default OFF (2026-10-05). When a fold
+    #   drops a row that was a STORED row (carry-forward brought it back),
+    #   persist used to store that row hidden with no undo, so a wrong fold
+    #   lost the item for good. OFF: a fold changes only what prints today;
+    #   nothing stored is hidden by it (tomorrow may repeat a row, which is
+    #   cheaper than a lost one). Set 1 to restore the hide. SUNSET: delete
+    #   the switch and the hide after two clean founder weeks of fold logs
+    #   with no wrong fold.
+    ('FOLD_HIDES_STORED_TWINS', 'bool', None),
     #   LETTER_STANDARD_ENFORCE — docs/LETTER_STANDARD.md (2026-09-27).
     #     Every one-brain letter is graded against the one-page standard
     #     before it parks or sends; a hard-rule break is repaired where

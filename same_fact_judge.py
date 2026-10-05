@@ -487,18 +487,18 @@ def _merge(survivor, twin, kind) -> None:
     day = 'date' if kind == 'event' else 'deadline'
     if not survivor.get(day) and twin.get(day):
         survivor[day] = twin[day]
-    old = str(survivor.get('description') or '').strip()
-    new = str(twin.get('description') or '').strip()
-    if len(new) > len(old):
-        survivor['description'] = twin.get('description')
+    import row_hygiene as rh
+    merged = rh.merge_detail(survivor, twin, kind)
+    if merged != str(survivor.get('description') or '').strip():
+        survivor['description'] = merged
     if not (survivor.get('gmail_id') or survivor.get('source_email_id')):
         for field in ('gmail_id', 'source_email_id', 'source_subject',
                       'source_sender'):
             if twin.get(field):
                 survivor[field] = twin[field]
-    import row_hygiene as rh
     if not rh.row_kid(survivor) and rh.row_kid(twin):
         survivor['child'] = rh.row_kid(twin)
+    rh.carry_kid_evidence(survivor, twin)
     if twin.get('_editorial_layer') == 'must_know':
         survivor['_editorial_layer'] = 'must_know'
 

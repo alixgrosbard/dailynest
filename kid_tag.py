@@ -72,7 +72,7 @@ def evidence_text(row, text_key=''):
     """
     keys = ('title', 'task', 'change', 'item', 'description', 'location',
             'source_subject', 'source_quote', 'quote', 'evidence',
-            'source_excerpt')
+            'source_excerpt', '_kid_evidence')
     if text_key and text_key not in keys:
         keys = (text_key,) + keys
     return ' '.join(str(row.get(k) or '') for k in keys)
@@ -288,7 +288,7 @@ def decide(row, children, text_key=''):
             pill, row.get('source_subject') or '', title,
             ' '.join(str(row.get(k) or '') for k in (
                 'description', 'location', 'source_quote',
-                'quote', 'evidence', 'source_excerpt')),
+                'quote', 'evidence', 'source_excerpt', '_kid_evidence')),
             roster_children)
         if not proved:
             # The published calendar named its own audience.

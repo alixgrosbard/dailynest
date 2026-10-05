@@ -289,6 +289,14 @@ class TestCarriedRewrite:
 
 # --- 5. the store stops carrying twins --------------------------------------
 
+@pytest.fixture(autouse=True)
+def _store_hide_on(monkeypatch):
+    """These tests pin the stored-hide itself, which is behind
+    FOLD_HIDES_STORED_TWINS (default OFF; tests/test_fold_reliability.py
+    pins the default)."""
+    monkeypatch.setenv('FOLD_HIDES_STORED_TWINS', '1')
+
+
 class _Db:
     def __init__(self):
         self.hidden = []
