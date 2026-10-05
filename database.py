@@ -5672,6 +5672,7 @@ class Database:
         # Stored picture transcriptions (0051). Text of a family's own
         # attachments, encrypted; leaves with the account.
         'attachment_transcripts',
+        'gmail_renewal_cycles',
     ]
 
     def delete_user(self, user_id: str) -> bool:
