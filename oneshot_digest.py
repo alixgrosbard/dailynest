@@ -1156,9 +1156,21 @@ def _max_brief_chunks():
 
 def _kid_relevance_score(em, kid_names, tokens):
     subject = (em.get('subject') or '')
-    body = (em.get('body') or em.get('snippet') or '')[:6000]
+    full = em.get('body') or em.get('snippet') or ''
+    # An attached PDF / calendar sits AFTER the login prose, so reading
+    # only the first 6,000 characters scored "Log in to Packer+ ... [PDF]
+    # Year at a Glance" as 0 and the overflow drop threw the calendars
+    # away first (review of PR #585, 2026-10-04). Score the attachment's
+    # own words too, and count carrying one as evidence: the gather
+    # already paid to extract it, and losing it loses the whole calendar
+    # where losing one of 300 newsletters loses one email.
+    try:
+        prose, attachment = attachment_text.split_attachment(full)
+    except Exception:
+        prose, attachment = full, ''
+    body = prose[:6000] + ((' ' + attachment[:2000]) if attachment else '')
     subj_low, body_low = subject.lower(), body.lower()
-    score = 0
+    score = 4 if attachment.strip() else 0
     if any(k in subj_low for k in kid_names):
         score += 4
     elif any(k in body_low for k in kid_names):
@@ -1188,16 +1200,14 @@ def _kid_relevance_score(em, kid_names, tokens):
     return score
 
 
-def cap_brief_emails(emails, children, chunk_size, caller='',
-                     max_chunks=None):
-    """At most `max_chunks * chunk_size` emails go to the model. When the
-    gather is bigger, keep the most kid-relevant ones (stable: original
-    order among the kept). Logs what was dropped."""
+def _brief_relevance_order(emails, children):
+    """Every index of `emails` in keep-priority order: the regular mail
+    ranked by kid relevance first, then a Sunday receipt supplement ranked
+    the same way (it may add evidence but never displaces the regular
+    selection). `cap_brief_emails` keeps the first `limit` of these, in
+    their original order; the planner's budget fallback asks the same
+    question with a smaller limit, so both drop the same emails."""
     emails = list(emails or [])
-    limit = max(1, int(max_chunks or _max_brief_chunks())) * max(
-        1, int(chunk_size))
-    if len(emails) <= limit:
-        return emails
     kid_names = {(c.get('name') or '').strip().lower()
                  for c in (children or []) if (c.get('name') or '').strip()}
     kid_names = {k for k in kid_names if len(k) >= 3}
@@ -1224,29 +1234,39 @@ def cap_brief_emails(emails, children, chunk_size, caller='',
                 continue
             ranked.append((-_kid_relevance_score(em, kid_names, tokens), idx))
         ranked.sort()
-        return ranked
+        return [idx for _score, idx in ranked]
 
-    # A Sunday receipt supplement may add evidence, but never displaces the
-    # regular writer selection. Fill any remaining capacity with supplements.
     if supplement_idx:
-        keep_primary = [idx for _score, idx in _rank(primary_idx)[:limit]]
-        remaining = max(0, limit - len(keep_primary))
-        keep_supplement = [
-            idx for _score, idx in _rank(supplement_idx)[:remaining]]
-        keep_idx = sorted(keep_primary + keep_supplement)
-    else:
-        scored = []
-        for idx, em in enumerate(emails):
-            if not isinstance(em, dict):
-                continue
-            scored.append((-_kid_relevance_score(em, kid_names, tokens), idx))
-        scored.sort()
-        keep_idx = sorted(i for _s, i in scored[:limit])
+        return _rank(primary_idx) + _rank(supplement_idx)
+    return _rank(range(len(emails)))
+
+
+def cap_brief_emails(emails, children, chunk_size, caller='',
+                     max_chunks=None, order=None, log=True):
+    """At most `max_chunks * chunk_size` emails go to the model. When the
+    gather is bigger, keep the most kid-relevant ones (stable: original
+    order among the kept). Logs what was dropped. `order` is a precomputed
+    `_brief_relevance_order` for a caller asking the question more than
+    once."""
+    emails = list(emails or [])
+    limit = max(1, int(max_chunks or _max_brief_chunks())) * max(
+        1, int(chunk_size))
+    if len(emails) <= limit:
+        return emails
+    if order is None:
+        order = _brief_relevance_order(emails, children)
+    keep_idx = sorted(order[:limit])
     kept = [emails[i] for i in keep_idx]
-    print(f'[oneshot] brief capped caller={caller} emails={len(emails)} '
-          f'kept={len(kept)} chunks={-(-len(kept) // max(1, chunk_size))} '
-          f'dropped={len(emails) - len(kept)}')
+    if log:
+        _log_brief_capped(caller, len(emails), len(kept), chunk_size)
     return kept
+
+
+def _log_brief_capped(caller, total, kept, chunk_size, chunks=None):
+    if chunks is None:
+        chunks = -(-kept // max(1, chunk_size))
+    print(f'[oneshot] brief capped caller={caller} emails={total} '
+          f'kept={kept} chunks={chunks} dropped={total - kept}')
 
 
 def run_brief_chunks(keys, fn, caller='', require_all=False, workers=None):
@@ -1302,6 +1322,20 @@ def run_brief_chunks(keys, fn, caller='', require_all=False, workers=None):
 # is exactly the letter we wrote before 2026-10-03.
 WRITER_CHUNK_CHARS = 100000
 _WRITER_BODY_CAP_STEPS = (MAX_BODY_CHARS, 10000, 5000, 2500)
+# EVERY CALL STAYS INSIDE THE BUDGET, ATTACHMENTS INCLUDED (2026-10-04,
+# review of PR #581). The ladder above could only shrink prose, while an
+# attached PDF's text (up to ATTACHMENT_BODY_CHARS) counted toward the
+# budget and rode unbounded; and when even the 2,500 floor needed more
+# than MAX_BRIEF_CHUNKS calls, the plan fell back to 40 emails a call BY
+# COUNT and the budget was ignored (40 x 20k + a 30k PDF each = one 1.3M
+# character call, the shape that timed out on Saturday). Now attachment
+# text shrinks beside the prose, step for step, and a window the floor
+# cannot fit keeps the budget (more, smaller calls) and drops the least
+# kid-relevant emails until it fits the call count, the way
+# cap_brief_emails already does. Per-call size is bounded first, then the
+# count; neither bound is ever exceeded.
+_WRITER_ATTACH_CAP_STEPS = (ATTACHMENT_BODY_CHARS, 15000, 8000, 4000)
+_WRITER_CAP_STEPS = tuple(zip(_WRITER_BODY_CAP_STEPS, _WRITER_ATTACH_CAP_STEPS))
 
 
 def _writer_chunk_chars():
@@ -1320,11 +1354,24 @@ def _writer_body_cap(em):
     return cap if 0 < cap < MAX_BODY_CHARS else MAX_BODY_CHARS
 
 
-def _writer_email_chars(em, cap=None):
+def _writer_attach_cap(em):
+    try:
+        cap = int((em or {}).get('_writer_attach_cap') or 0)
+    except (TypeError, ValueError, AttributeError):
+        cap = 0
+    return cap if 0 < cap < ATTACHMENT_BODY_CHARS else ATTACHMENT_BODY_CHARS
+
+
+def _writer_email_chars(em, cap=None, attach_cap=None):
+    """Characters this email adds to a writer call. A cap already stamped
+    on the email (a reader asking for smaller bites) is a ceiling the
+    ladder's step can lower but never raise."""
     if not isinstance(em, dict):
         return 0
-    body = trim_body(em.get('body', '') or '',
-                     cap if cap else _writer_body_cap(em))
+    body_cap = min(int(cap), _writer_body_cap(em)) if cap else _writer_body_cap(em)
+    a_cap = (min(int(attach_cap), _writer_attach_cap(em)) if attach_cap
+             else _writer_attach_cap(em))
+    body = trim_body(em.get('body', '') or '', body_cap, a_cap)
     return (len(body) + len(str(em.get('subject') or ''))
             + len(str(em.get('sender') or '')) + 120)
 
@@ -1345,39 +1392,105 @@ def _pack_bounds(sizes, n, budget):
     return bounds
 
 
+def _stamp_writer_caps(emails, cap, attach_cap):
+    """Copies carrying the step's caps, never looser than a cap already
+    on the email. Full-size steps leave the dicts untouched."""
+    out = []
+    for em in emails:
+        if not isinstance(em, dict):
+            out.append(em)
+            continue
+        stamp = {}
+        if cap < MAX_BODY_CHARS or em.get('_writer_body_cap'):
+            stamp['_writer_body_cap'] = min(int(cap), _writer_body_cap(em))
+        # Only an email that carries attachment text takes the stamp, so
+        # an ordinary day's plan is byte-identical to the prose-only one.
+        if ((attach_cap < ATTACHMENT_BODY_CHARS
+                and attachment_text.has_attachment_text(em.get('body') or ''))
+                or em.get('_writer_attach_cap')):
+            stamp['_writer_attach_cap'] = min(int(attach_cap),
+                                              _writer_attach_cap(em))
+        out.append(dict(em, **stamp) if stamp else em)
+    return out
+
+
+def _fit_window_by_relevance(emails, children, n, budget, limit, cap,
+                             attach_cap, caller):
+    """The floor step still needs more than `limit` calls: keep the
+    budget and drop the least kid-relevant emails until the plan fits.
+    Binary search over how many to keep (ranked once); the plan returned
+    was checked, so it never exceeds either bound."""
+    order = _brief_relevance_order(emails, children)
+
+    def _plan(count):
+        kept = cap_brief_emails(emails, children, 1, caller=caller,
+                                max_chunks=count, order=order, log=False)
+        sizes = [_writer_email_chars(em, cap, attach_cap) for em in kept]
+        return kept, _pack_bounds(sizes, n, budget), sizes
+
+    lo, hi, best = 1, len(emails) - 1, None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        kept, bounds, sizes = _plan(mid)
+        if len(bounds) <= limit:
+            best = (kept, bounds, sizes)
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if best is None:
+        best = _plan(1)
+    kept, bounds, sizes = best
+    _log_brief_capped(caller, len(emails), len(kept), n, chunks=len(bounds))
+    return kept, bounds, sizes
+
+
 def plan_writer_chunks(emails, n, max_chunks=None, budget=None,
-                       caller=''):
+                       caller='', children=None):
     """Split the writer window into (start, end) chunks of at most `n`
     emails and about `budget` characters. Returns (emails, bounds); an
-    email cut below the full cap carries `_writer_body_cap`."""
+    email cut below the full cap carries `_writer_body_cap` (prose) and
+    `_writer_attach_cap` (attachment text). Every chunk fits the budget
+    and there are at most `max_chunks` of them; when whole emails cannot
+    do both, the longest are shortened step by step, and past the floor
+    the least kid-relevant emails are left out (`children` ranks them)."""
     emails = list(emails or [])
     n = max(1, int(n))
     if not emails:
         return emails, []
     budget = int(budget or _writer_chunk_chars())
     limit = max(1, int(max_chunks or _max_brief_chunks()))
+    total = len(emails)
     try:
-        for cap in _WRITER_BODY_CAP_STEPS:
-            sizes = [_writer_email_chars(em, cap) for em in emails]
+        for cap, attach_cap in _WRITER_CAP_STEPS:
+            sizes = [_writer_email_chars(em, cap, attach_cap) for em in emails]
             bounds = _pack_bounds(sizes, n, budget)
-            if len(bounds) <= limit or cap == _WRITER_BODY_CAP_STEPS[-1]:
+            if len(bounds) <= limit:
                 break
         if len(bounds) > limit:
-            # Floor: the pre-2026-10-03 shape, 40 emails a chunk.
-            bounds = [(i, min(i + n, len(emails)))
-                      for i in range(0, len(emails), n)]
-        if cap < MAX_BODY_CHARS:
-            emails = [dict(em, _writer_body_cap=cap)
-                      if isinstance(em, dict) else em for em in emails]
-        if len(bounds) > -(-len(emails) // n) or cap < MAX_BODY_CHARS:
+            emails, bounds, sizes = _fit_window_by_relevance(
+                emails, children, n, budget, limit, cap, attach_cap, caller)
+        emails = _stamp_writer_caps(emails, cap, attach_cap)
+        if (len(bounds) > -(-total // n) or cap < MAX_BODY_CHARS
+                or len(emails) < total):
             print(f'[oneshot] writer chunks caller={caller} '
                   f'emails={len(emails)} chunks={len(bounds)} '
-                  f'body_cap={cap} chars={sum(sizes)}')
+                  f'body_cap={cap} attach_cap={attach_cap} '
+                  f'chars={sum(sizes)}')
         return emails, bounds
     except Exception as exc:  # noqa: BLE001
-        print(f'[oneshot] writer chunk plan failed ({exc}); by count')
-        return emails, [(i, min(i + n, len(emails)))
-                        for i in range(0, len(emails), n)]
+        # Same path, floor caps: the budget still bounds every call.
+        print(f'[oneshot] writer chunk plan failed ({exc}); floor caps')
+        cap, attach_cap = _WRITER_CAP_STEPS[-1]
+        try:
+            emails = _stamp_writer_caps(emails, cap, attach_cap)
+            sizes = [_writer_email_chars(em, cap, attach_cap)
+                     for em in emails]
+            return emails, _pack_bounds(sizes, n, budget)
+        except Exception as exc2:  # noqa: BLE001
+            print(f'[oneshot] writer chunk floor plan failed ({exc2}); '
+                  f'by count')
+            return emails, [(i, min(i + n, len(emails)))
+                            for i in range(0, len(emails), n)]
 
 
 def deep_scan_claim_key(user_id, one_brain=False):
@@ -1792,7 +1905,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
             f"From: {em.get('sender', '')}\n"
             f"Subject: {em.get('subject', '')}\n"
             f"Date: {em.get('date', '')}\n"
-            f"Body:\n{trim_body(em.get('body', ''), _writer_body_cap(em))}"
+            f"Body:\n{trim_body(em.get('body', ''), _writer_body_cap(em), _writer_attach_cap(em))}"
         )
         if root:
             for child in source_registry.entries:
@@ -4210,6 +4323,35 @@ def _provider_unwell(exc):
     return type(exc).__name__ in _PROVIDER_UNWELL
 
 
+def _is_prompt_too_long(exc):
+    """The provider refused the request because the prompt is bigger than
+    the model's window: a 400, not an outage. With whole-email reads this
+    is a real way for a heavy day to fail, and the answer is a smaller
+    ask (the lean retry, the chunk split), never a failed-closed letter.
+    Matched on the 400 class plus the message, because every vendor words
+    it differently: Anthropic "prompt is too long: N tokens > M maximum" /
+    "input length and max_tokens exceed context limit"; xAI through the
+    same SDK "maximum prompt length is N but the request contains M
+    tokens" / "exceeds the model's maximum context length"; OpenAI "This
+    model's maximum context length is N tokens". Any other error is not
+    this."""
+    try:
+        name = type(exc).__name__
+        status = (getattr(exc, 'status_code', None)
+                  or getattr(exc, 'status', None))
+        if not (name == 'BadRequestError' or status == 400):
+            return False
+        msg = str(exc).lower()
+        if any(k in msg for k in (
+                'prompt is too long', 'prompt too long', 'too long',
+                'too large', 'context length', 'context_length',
+                'context limit', 'maximum context', 'prompt length')):
+            return True
+        return 'exceed' in msg and 'token' in msg
+    except Exception:
+        return False
+
+
 def _writer_checkpoint_inputs(user, children, emails, today_iso, model,
                               remember, one_brain, *, stage_version='v1',
                               extra=None):
@@ -4704,7 +4846,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         data, resp = _extract_json_or_nudge(
             client, model, prompt, resp, user_id, caller)
     except Exception as e:
-        if (not lean_fallback_enabled() or not _provider_unwell(e)
+        if (not lean_fallback_enabled()
+                or not (_provider_unwell(e) or _is_prompt_too_long(e))
                 or _window_is_already_lean(source)):
             raise
         snippet = type(e).__name__
@@ -12815,10 +12958,24 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
         def _forward(source_id):
             getter = getattr(db, 'get_submitted_source', None)
             return getter(user_id, source_id) if callable(getter) else None
-        date_proof.prove_letter_dates(
+        out = date_proof.prove_letter_dates(
             parsed, emails or [], mailbox_user_id=user_id,
             fetch_source=fetch, parent_fixed_ids=fixed,
             local_source=_forward)
+        # Every date it moved or erased is counted, so a sudden pile of them
+        # sounds an alarm (letter_change_alarm.py). Erased dates leave nothing
+        # in the letter for a quality check to read.
+        if (out or {}).get('changed'):
+            import letter_change_alarm
+            email = ''
+            try:
+                email = (db.get_user(user_id) or {}).get('email') or ''
+            except Exception:  # noqa: BLE001
+                pass
+            letter_change_alarm.record(
+                db, user_id, email, 'date_check',
+                'act' if date_proof.enabled() else 'shadow',
+                out['changed'], live=bool(live_fetch))
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] skipped (fail-open): {exc}')
     return parsed
@@ -14380,15 +14537,21 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if client is None:
                 client = _oneshot_client(model)
             try:
-                if (one_brain
+                # One writer call stays the size that worked: a window
+                # over the character budget is batched on BOTH engines
+                # (2026-10-04; the non-one-brain path used to send the
+                # whole <=120-email window to one call).
+                over_budget = (writer_window_chars(emails)
+                               > _writer_chunk_chars())
+                if ((one_brain
                         and (len(emails or []) > ONE_BRAIN_DAILY_CHUNK
-                             or writer_window_chars(emails)
-                             > _writer_chunk_chars())):
+                             or over_budget))
+                        or (not one_brain and over_budget)):
                     parsed = _brief_gathered(
                         user, children, emails or [], today_iso, client,
                         model, user_id, remember_block=remember,
                         caller=f'{caller_prefix}.brief_chunks',
-                        one_brain=True,
+                        one_brain=bool(one_brain),
                         chunk_size=ONE_BRAIN_DAILY_CHUNK,
                         require_all=True,
                         checkpoint_context=checkpoint_context)
@@ -16892,10 +17055,13 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         1 for email in emails if isinstance(email, dict)
         and email.get('_sunday_handled_supplement'))
     emails = cap_brief_emails(emails, children, n, caller=caller)
+    emails, chunk_bounds = plan_writer_chunks(
+        emails, n, caller=caller, children=children)
+    # Counted AFTER the planner: its budget fallback can drop a
+    # supplement too, and the coverage note must say so.
     supplement_after = sum(
         1 for email in emails if isinstance(email, dict)
         and email.get('_sunday_handled_supplement'))
-    emails, chunk_bounds = plan_writer_chunks(emails, n, caller=caller)
     chunked = len(chunk_bounds) > 1
     checkpoint_inputs = _writer_checkpoint_inputs(
         user, children, emails, today_iso, model, remember_block, one_brain,
@@ -16930,7 +17096,8 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         except Exception as exc:
             recoverable = (
                 isinstance(exc, json.JSONDecodeError)
-                or type(exc).__name__ == 'APITimeoutError')
+                or type(exc).__name__ == 'APITimeoutError'
+                or _is_prompt_too_long(exc))
             if not recoverable or len(source_chunk) < 2:
                 raise
             midpoint = len(source_chunk) // 2
@@ -17432,14 +17599,17 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         gathered = cap_brief_emails(
             gathered, children, n, caller='oneshot_digest.deep')
 
-        def _deep_one(i):
+        gathered, deep_bounds = plan_writer_chunks(
+            gathered, n, caller='oneshot_digest.deep', children=children)
+
+        def _deep_one(bound):
+            i, end = bound
             return _brief_chunk(
-                user, children, gathered[i:i + n], today_iso, client, model,
+                user, children, gathered[i:end], today_iso, client, model,
                 user_id, caller='oneshot_digest.deep')
 
         chunks = run_brief_chunks(
-            list(range(0, len(gathered), n)), _deep_one,
-            caller='oneshot_digest.deep')
+            deep_bounds, _deep_one, caller='oneshot_digest.deep')
 
         parsed = _union_parsed(chunks) if chunks else _empty_parsed(model)
         parsed['_model'] = model

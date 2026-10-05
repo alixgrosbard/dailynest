@@ -454,8 +454,16 @@ def _html_line(line):
     return safe_line
 
 
+def _letter_change_lines(letter_changes):
+    try:
+        from letter_change_alarm import lines
+        return lines(letter_changes)
+    except Exception:
+        return ["We couldn't count the automatic changes to letters this time."]
+
+
 def _render(data, quality, decisions, repair=None, db=None, trends=None, work=None,
-            fix_check=None):
+            fix_check=None, letter_changes=None):
     report_date = _text(data.get("report_date"))
     delivery = data.get("delivery") or {}
     engagement = data.get("engagement") or {}
@@ -467,6 +475,7 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
     sections = [
         ("Your decision today", _decision_summary_lines(decisions, repair)),
         ("Letter quality yesterday", _quality_lines(trends, delivery, quality)),
+        ("Automatic changes to letters", _letter_change_lines(letter_changes)),
         ("Proof of fixes", _proof_lines(repair, fix_check)),
         ("Trends: kinds of mistakes, families affected", _trend_lines(trends)),
         ("Changes shipped this week", fixed),
@@ -479,6 +488,9 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
     sections.append(("Business", _business_lines(engagement, activation, finances)))
 
     subject = _subject(report_date, decisions, repair)
+    alarms = (letter_changes or {}).get("alarms") if isinstance(letter_changes, Mapping) else None
+    if alarms:
+        subject = f"DailyNest report, {_day_label(report_date)}: ALARM, dates changed in letters"
     html_parts = ['<html lang="en" dir="ltr"><body style="margin:0;background:#FDF8F3;">'
                   '<div style="max-width:640px;margin:0 auto;padding:20px 16px;'
                   'font-family:Nunito,Arial,Helvetica,sans-serif;color:#1A1A1F;font-size:15px;line-height:1.5;">']
@@ -495,7 +507,7 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
 
 
 def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
-                          trends=None, work=None, fix_check=None):
+                          trends=None, work=None, fix_check=None, letter_changes=None):
     """Build a founder report from injected or read-only evidence."""
     data = data if data is not None else collect_business_data(db, now=now)
     if quality is None:
@@ -536,8 +548,23 @@ def build_business_report(db, notion_client=None, now=None, data=None, quality=N
             fix_check = read_fix_check(db, _text(data.get("report_date"))[:10], notion_client)
         except Exception:
             fix_check = {"status": "unavailable"}
+    if letter_changes is None:
+        letter_changes = _read_letter_changes(db, _text(data.get("report_date"))[:10])
     return _render(data, quality, decisions, repair, db=db, trends=trends, work=work,
-                   fix_check=fix_check)
+                   fix_check=fix_check, letter_changes=letter_changes)
+
+
+def _read_letter_changes(db, report_date):
+    """Automatic date changes across the report's ET day."""
+    try:
+        from datetime import date as _date, time as _time, timedelta as _td
+        import letter_change_alarm
+        day = _date.fromisoformat(report_date)
+        start = datetime.combine(day, _time(), tzinfo=ET).astimezone(timezone.utc)
+        end = datetime.combine(day + _td(days=1), _time(), tzinfo=ET).astimezone(timezone.utc)
+        return letter_change_alarm.evaluate(db, start, end)
+    except Exception:
+        return {"status": "unavailable"}
 
 
 def _payload_hash(subject, html_body, text_body, report_date, recipient="", from_email=""):

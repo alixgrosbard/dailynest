@@ -1821,6 +1821,27 @@ def _start_scheduler():
         )
         print("[Scheduler] Fix check started (02:00-02:45 ET, gated)")
 
+        # An automatic step that changes a lot of dates in letters emails the
+        # founder the same hour (letter_change_alarm.py, once per UTC day).
+        # Born 2026-10-05: the date check erased ~70 real dates over five
+        # days and no check saw it. Kill switch LETTER_CHANGE_ALARM.
+        def _letter_change_alarm_tick():
+            try:
+                from letter_change_alarm import run_alarm_tick
+                result = run_alarm_tick(Database())
+                if result.get('status') not in ('complete', 'disabled', 'already_sent'):
+                    print(f"[Scheduler] letter change alarm: {result}")
+            except Exception as _e:
+                print(f"[Scheduler] letter change alarm failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_letter_change_alarm_tick, 'letter_change_alarm'),
+            trigger=IntervalTrigger(minutes=30),
+            id='letter_change_alarm',
+            name='Alarm when letters have many dates changed',
+            replace_existing=True,
+        )
+
         # The existing job id is retained so deploys replace the former QA
         # sender in place. It runs every 15 minutes from 09:00 to 11:45 ET;
         # the time gate below makes 09:30 ET the primary send and later ticks
@@ -33157,6 +33178,43 @@ def admin_inspect_emails():
     return jsonify(out)
 
 
+@app.route('/admin/date-check/why')
+def admin_date_check_why():
+    """Open a saved row's ORIGINAL email and show the sentences with dates.
+
+    Founder 2026-10-05: only the live site holds a family's Gmail key, so a
+    coding session cannot read the email behind a disputed date. Read-only,
+    no model call, at most `limit` rows (default 5, max 10), one Gmail fetch
+    each. See date_check_why.py.
+
+    Usage:
+      /admin/date-check/why?key=...&user=EMAIL_OR_ID&title=South%20High
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    user_arg = (request.args.get('user') or '').strip()
+    title = (request.args.get('title') or '').strip()
+    if not user_arg or len(title) < 3:
+        return {'error': 'need user and a title of 3+ characters'}, 400
+    try:
+        limit = max(1, min(int(request.args.get('limit', '5')), 10))
+    except (TypeError, ValueError):
+        limit = 5
+    db = Database()
+    with db._connection() as conn:
+        cur = conn.cursor()
+        col = 'email' if '@' in user_arg else 'id'
+        cur.execute(f'SELECT id FROM users WHERE {col} = ?', (user_arg,))
+        row = cur.fetchone()
+    if not row:
+        return {'error': f'user not found: {user_arg!r}'}, 404
+    import date_check_why
+    return {'user_id': row[0], 'title': title,
+            'rows': date_check_why.explain(db, row[0], title, limit=limit)}
+
+
 @app.route('/admin/source-links')
 def admin_source_links():
     """Are the "See email" links pointing at the right message?
@@ -45514,14 +45572,20 @@ _KNOWN_FLAGS = (
     #   report then says it could not check). SUNSET: permanent kill switch;
     #   retire the switch after two clean weeks.
     ('FIX_CHECK_ENABLED', 'killsw', None),
-    #   LETTER_DATE_PROOF -- KILL SWITCH, unset = ON (2026-09-30). Founder:
+    #   LETTER_DATE_PROOF -- unset = SHADOW since 2026-10-05 (was a kill
+    #   switch, unset = ON, from 2026-09-30; acting erased real dates). Founder:
     #   "DAILY NEST MUST NEVER GET A DATE WRONG." Every dated one-brain row
     #   is checked against its own email (store rows against the original,
     #   fetched by exact id): a date the email does not state for that row
     #   is corrected to the date it does state, or dropped to "date to
     #   confirm". Never invents. Set 0 for shadow (logs only). SUNSET:
     #   permanent rule; retire the switch after two clean fleet weeks.
-    ('LETTER_DATE_PROOF', 'killsw', None),
+    ('LETTER_DATE_PROOF', 'bool', None),
+    #   LETTER_CHANGE_ALARM -- KILL SWITCH, unset = ON (2026-10-05). Emails
+    #   the founder the same hour when an automatic step moves or erases many
+    #   dates in letters (letter_change_alarm.py). Set 0 to stop the email;
+    #   the Business Report line stays. SUNSET: permanent kill switch.
+    ('LETTER_CHANGE_ALARM', 'killsw', None),
     #   LETTER_STANDARD_ENFORCE — docs/LETTER_STANDARD.md (2026-09-27).
     #     Every one-brain letter is graded against the one-page standard
     #     before it parks or sends; a hard-rule break is repaired where

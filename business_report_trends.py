@@ -43,6 +43,7 @@ CURSOR_TASKS_DB = "3bd4f2f9-9ec5-80d9-aa98-e9b886d68761"
 # whichever grader caught it).
 FACT_KINDS = {
     "wrong_date": ("wrong_date", "Wrong date"),
+    "missing_date": ("missing_date", "Date missing when the email gave one"),
     "wrong_time": ("wrong_time", "Wrong time"),
     "wrong_location": ("wrong_place", "Wrong place"),
     "wrong_child": ("wrong_kid", "Wrong kid name"),
@@ -57,6 +58,8 @@ STANDARD_KINDS = {
     "nothing_past": ("old_items", "Old items still showing"),
     "right_day_heading": ("wrong_day_heading", "Item under the wrong day"),
     "evening_is_about_tomorrow": ("evening_today", "Evening letter lists things already over"),
+    "already_happened": ("already_over", "Letter lists something from earlier in the day"),
+    "change_leads": ("change_not_first", "A cancellation or change did not lead the letter"),
     "kid_pill_is_registered": ("wrong_kid", "Wrong kid name"),
     "kid_pill_matches_words": ("wrong_kid", "Wrong kid name"),
     "fits_in_gmail": ("too_long", "Letter too long for Gmail"),

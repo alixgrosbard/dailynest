@@ -6231,9 +6231,14 @@ class DigestSender:
           own stale rule, which this renderer never ran).
         - canceled_has_its_day: a cancellation with no day, or of a day
           that has passed.
-        - evening_is_about_tomorrow: in an evening letter, a today event
-          whose start is already behind the send slot, or an all-day today
-          event. To-dos due today stay (they are still due tonight).
+        - already_happened: a today event whose clock time is behind the
+          hour this letter lands, at ANY hour (founder 2026-10-05: "a noon
+          or evening digest can't have items from earlier in the day").
+          The reference clock is the family's own slot when the letter
+          lands within two hours after it, else the landing hour, with
+          the same 15-minute grace the evening rule uses.
+        - evening_is_about_tomorrow: in an evening letter, an all-day
+          today event. To-dos due today stay (they are still due tonight).
 
         The graded week of Sept 21-27 had 29 of 128 evening letters listing
         this morning's events: EVENING_LETTER_TOMORROW only ever ran in the
@@ -6259,6 +6264,20 @@ class DigestSender:
                         explicit_minute=getattr(self, '_evening_letter_slot_minute', None))
             except Exception:
                 evening, slot = False, None
+            ref = None          # minutes after midnight the letter lands
+            try:
+                landing = self._letter_standard_local_hour()
+                if landing is not None:
+                    ref = int(round(float(landing) * 60))
+                    user_obj = (self.db.get_user(self.user_id)
+                                if self.db and self.user_id else None)
+                    from digest_recovery import slot_times as _slot_times
+                    before = [h * 60 + m for h, m in (_slot_times(user_obj or {}) or [])
+                              if 0 <= ref - (h * 60 + m) <= 120]
+                    if before:
+                        ref = max(before)
+            except Exception:
+                ref = None
 
             _iso = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
@@ -6276,15 +6295,15 @@ class DigestSender:
                     return 'canceled_has_its_day'
                 if start and start < today_iso and not running:
                     return 'nothing_past'
-                if evening and slot and start == today_iso and not (
-                        end and end > today_iso):
+                if start == today_iso and not (end and end > today_iso):
                     clock = _el._parse_clock(
                         '%s %s' % (start, str(item.get('time') or '').strip()))
                     if clock is None:
                         clock = _el._parse_clock(str(item.get('date') or ''))
-                    if clock is None or (clock[0] * 60 + clock[1]
-                                         + _el.GRACE_MINUTES
-                                         < slot[0] * 60 + slot[1]):
+                    if clock is not None and ref is not None and (
+                            clock[0] * 60 + clock[1] + _el.GRACE_MINUTES < ref):
+                        return 'already_happened'
+                    if clock is None and evening and slot:
                         return 'evening_is_about_tomorrow'
                 return ''
 
