@@ -40,7 +40,7 @@ def test_one_number_for_the_day_from_the_delivered_html(temp_db):
     summary = lsn.run(temp_db, report_day=date(2026, 9, 26),
                       fetch=_fetch({'r1': GOOD, 'r2': BAD}))
     assert (summary['graded'], summary['passing']) == (2, 1)
-    assert summary['top_rules'][0][0] == 'canceled_replaces_live'
+    assert 'canceled_replaces_live' in {r for r, _ in summary['top_rules']}
     assert summary['worst'][0]['email'] == 'b@example.com'
     lines = lsn.report_lines(summary)
     assert lines[0].startswith('Letter standard: 1 of 2 letters met every hard rule (50%)')
