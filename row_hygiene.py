@@ -633,20 +633,26 @@ class OrgNames(list):
     kid-to-school facts and simply never gets that proof."""
 
     kid_schools: dict
+    roster_kids: frozenset
 
-    def __init__(self, names=(), kid_schools=None):
+    def __init__(self, names=(), kid_schools=None, roster_kids=None):
         super().__init__(names)
         self.kid_schools = dict(kid_schools or {})
+        # Every registered kid's first name, school on file or not.
+        self.roster_kids = frozenset(roster_kids or self.kid_schools)
 
 
 def org_names_from_children(children) -> 'OrgNames':
     """Registered schools (sorted, de-duplicated) and each kid's school,
     read off the roster rows (``children``). Fail-soft: a row without a
     name or school adds nothing."""
-    names, kid_schools = set(), {}
+    names, kid_schools, roster = set(), {}, set()
     for child in children or []:
         if not isinstance(child, dict):
             continue
+        first_name = str(child.get('name') or '').strip().casefold().split()
+        if first_name:
+            roster.add(first_name[0])
         school = str(child.get('school') or '').strip()
         if not school:
             continue
@@ -654,7 +660,7 @@ def org_names_from_children(children) -> 'OrgNames':
         first = str(child.get('name') or '').strip().casefold().split()
         if first:
             kid_schools.setdefault(first[0], set()).add(school)
-    return OrgNames(sorted(names), kid_schools)
+    return OrgNames(sorted(names), kid_schools, roster)
 
 
 _TRAILING_SCHOOL_RE = re.compile(r'\s+school$', re.I)
@@ -1514,7 +1520,9 @@ _MD_RE = re.compile(
 _DM_RE = re.compile(
     r'(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?' + _MONTH_PAT + r'\b')
 _ISO_RE = re.compile(r'\b\d{4}-(\d{2})-(\d{2})\b')
-_SLASH_RE = re.compile(r'(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])')
+# Not a fraction: "1/2 day", "3/4 hour" are amounts, not Jan 2 or Mar 4.
+_SLASH_RE = re.compile(r'(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])'
+                       r'(?!\s*-?\s*(?:days?|hours?|hrs?|miles?|cups?|inch|of)\b)', re.I)
 
 
 def _sentence_month_days(sentence: str) -> set:
@@ -2283,9 +2291,10 @@ def _kid_at_named_school(ra, rb, kind, kid_names, org_names) -> bool:
                 continue
             # A sibling with no school on file might attend it too, so the
             # day might be theirs as well: keep both rows rather than guess.
+            # The roster's first names, not kid_names: nicknames are never
+            # keys in kid_schools and would read as an unknown sibling.
             known = {str(k).casefold() for k in kid_schools}
-            others = {str(n or '').strip().casefold().split()[0]
-                      for n in (kid_names or ()) if str(n or '').strip()}
+            others = set(getattr(org_names, 'roster_kids', ()) or ())
             if others - known - {str(k).casefold() for k in kids}:
                 continue
             return True

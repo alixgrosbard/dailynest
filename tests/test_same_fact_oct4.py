@@ -167,6 +167,11 @@ class TestJordanPictureDay:
         g, h = self._rows()
         assert rh.are_duplicates(g, h, 'event', JORDAN_KIDS, JORDAN_KNOWN_ORGS)
 
+    def test_a_nickname_is_not_an_unknown_sibling(self):
+        g, h = self._rows()
+        assert rh.are_duplicates(g, h, 'event', JORDAN_KIDS + ['Mase'],
+                                 JORDAN_KNOWN_ORGS)
+
     def test_a_sibling_with_no_school_on_file_keeps_both_rows(self):
         g, h = self._rows()
         assert not rh.are_duplicates(g, h, 'event', JORDAN_KIDS, JORDAN_ORGS)

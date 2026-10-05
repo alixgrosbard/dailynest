@@ -202,3 +202,10 @@ class TestMergeDetail:
         text = rh.merge_detail(a, b, 'event')
         assert len(text) <= rh.DETAIL_FIRST_CAP and 'Extra fact number 0' in text
         assert 'Extra fact number 29' not in text
+
+
+def test_a_fraction_is_not_another_date():
+    # "1/2 day" is an amount, not January 2 (final PM review 2026-10-05).
+    assert [m.groups() for m in rh._SLASH_RE.finditer(
+        'Half day: 1/2 day dismissal at noon. 3/4 hour pickup.')] == []
+    assert [m.groups() for m in rh._SLASH_RE.finditer('Moved to 10/21.')] == [('10', '21')]
