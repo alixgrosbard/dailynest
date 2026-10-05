@@ -71,10 +71,12 @@ can't have items from earlier in the day").
   a to-do that is still due. No to-do more than 3 days overdue.
 - **already_happened** (hard). Nothing with a clock time earlier than the
   hour the letter lands, whatever the hour: a noon letter has no 9am
-  drop-off, a 4pm letter no 1pm pickup. The letter's own slot is the
-  reference when it lands within two hours of it, so a 7am letter that
-  lands at 7:20 keeps its 7:00 row. A to-do due today always stays (a form
-  is still due at 7pm).
+  drop-off, a 4pm letter no 1pm pickup. One reference clock, shared by the
+  send-time check and the nightly grader: the letter's own slot when it
+  lands within two hours of it (so a 7am letter that lands at 7:40 keeps
+  its 7:00 row), otherwise the hour it lands; against that clock a row
+  gets fifteen minutes' grace. A to-do due today always stays (a form is
+  still due at 7pm).
 - **evening_is_about_tomorrow** (hard). An evening letter (landing at 3pm
   or later, family's clock) is about tonight and tomorrow: an all-day row
   for today has already happened, "Today" reads "Tonight", and the subject

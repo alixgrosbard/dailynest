@@ -69,3 +69,53 @@ def test_brief_gathered_splits_a_big_window(monkeypatch):
                        '2026-10-04', None, 'm', 1, chunk_size=40,
                        one_brain=True, require_all=True)
     assert sum(seen) == 30 and len(seen) > 1 and max(seen) < 30
+
+
+def test_a_plan_that_cannot_be_bounded_fails_instead_of_calling_by_count(monkeypatch):
+    # Astra's review (2026-10-04), finding 1: the last resort split by count
+    # alone, which could rebuild the very oversized call the planner exists
+    # to prevent. A plan that cannot be bounded is a bounded failure.
+    def boom(*a, **k):
+        raise ValueError('no plan')
+    monkeypatch.setattr(od, '_pack_bounds', boom)
+    emails = [_em(i, 15000) for i in range(30)]
+    import pytest
+    with pytest.raises(RuntimeError):
+        od.plan_writer_chunks(emails, 40, budget=100000)
+
+
+def test_the_plan_remembers_how_it_treated_the_emails():
+    emails = [_em(i, 20000) for i in range(160)]
+    od.plan_writer_chunks(emails, 40, max_chunks=8, budget=100000, caller='t')
+    plan = od.writer_plan_summary()
+    assert plan['caller'] == 't' and plan['emails_in'] == 160
+    assert plan['emails_read'] == 160 and plan['dropped'] == 0
+    assert plan['shortened'] > 0 and plan['chunks'] <= 8
+    assert plan['body_cap'] < od.MAX_BODY_CHARS
+
+
+def test_brief_gathered_stamps_the_plan_on_the_letter(monkeypatch):
+    def fake_chunk(user, children, emails, *a, **k):
+        return {'events': [], 'action_items': [], 'summary': ''}
+    monkeypatch.setattr(od, '_brief_chunk', fake_chunk)
+    monkeypatch.setattr(od, '_writer_source_emails', lambda e, *a: e)
+    monkeypatch.setattr(od, '_stamp_calendar_facts', lambda e, *a: e)
+    emails = [_em(i, 15000) for i in range(30)]
+    parsed = od._brief_gathered({'email': 'x@example.com'}, [], emails,
+                                '2026-10-04', None, 'm', 1, chunk_size=40,
+                                one_brain=True, require_all=True)
+    plan = parsed.get('_writer_plan')
+    assert plan and plan['emails_in'] == 30 and plan['chunks'] > 1
+
+
+def test_the_plan_is_written_as_a_quality_event(temp_db):
+    uid = temp_db.create_user(email='p@example.com', google_id='g-p')
+    ok = od.record_writer_plan(temp_db, uid, {'_writer_plan': {
+        'emails_in': 50, 'emails_read': 48, 'dropped': 2, 'shortened': 0,
+        'chunks': 2, 'body_cap': od.MAX_BODY_CHARS}})
+    assert ok
+    with temp_db._connection() as conn:
+        rows = conn.execute("SELECT kind, detail FROM digest_quality_events "
+                            "WHERE kind = 'writer_plan'").fetchall()
+    assert len(rows) == 1 and '"dropped": 2' in rows[0][1]
+    assert od.record_writer_plan(temp_db, uid, {}) is False

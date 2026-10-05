@@ -454,8 +454,25 @@ def _html_line(line):
     return safe_line
 
 
+def _standard_lines(standard, coverage):
+    """The letter standard's nightly number and how much mail the writer
+    read, side by side. Each half says so when it cannot be read."""
+    lines = []
+    try:
+        import letter_standard_nightly as _lsn
+        lines += _lsn.report_lines(standard if isinstance(standard, Mapping) else None)
+    except Exception:
+        lines.append("We couldn't read the letter standard's grades for yesterday.")
+    try:
+        import writer_plan_report as _wpr
+        lines += _wpr.report_lines(coverage)
+    except Exception:
+        lines.append("We couldn't tell how much of yesterday's mail the writer read.")
+    return lines
+
+
 def _render(data, quality, decisions, repair=None, db=None, trends=None, work=None,
-            fix_check=None):
+            fix_check=None, standard=None, coverage=None):
     report_date = _text(data.get("report_date"))
     delivery = data.get("delivery") or {}
     engagement = data.get("engagement") or {}
@@ -467,6 +484,7 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
     sections = [
         ("Your decision today", _decision_summary_lines(decisions, repair)),
         ("Letter quality yesterday", _quality_lines(trends, delivery, quality)),
+        ("The letter standard yesterday", _standard_lines(standard, coverage)),
         ("Proof of fixes", _proof_lines(repair, fix_check)),
         ("Trends: kinds of mistakes, families affected", _trend_lines(trends)),
         ("Changes shipped this week", fixed),
@@ -495,7 +513,7 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
 
 
 def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
-                          trends=None, work=None, fix_check=None):
+                          trends=None, work=None, fix_check=None, standard=None, coverage=None):
     """Build a founder report from injected or read-only evidence."""
     data = data if data is not None else collect_business_data(db, now=now)
     if quality is None:
@@ -536,8 +554,27 @@ def build_business_report(db, notion_client=None, now=None, data=None, quality=N
             fix_check = read_fix_check(db, _text(data.get("report_date"))[:10], notion_client)
         except Exception:
             fix_check = {"status": "unavailable"}
+    if standard is None or coverage is None:
+        from datetime import date as _date
+        try:
+            day = _date.fromisoformat(_text(data.get("report_date"))[:10])
+        except ValueError:
+            day = None
+        if standard is None:
+            try:
+                import letter_standard_nightly as _lsn
+                standard = _lsn.summary_for_day(db, day) if day else None
+            except Exception:
+                standard = None
+        if coverage is None:
+            try:
+                import writer_plan_report as _wpr
+                coverage = (_wpr.summary_for_day(db, day) if day
+                            else {"status": "unavailable"})
+            except Exception:
+                coverage = {"status": "unavailable"}
     return _render(data, quality, decisions, repair, db=db, trends=trends, work=work,
-                   fix_check=fix_check)
+                   fix_check=fix_check, standard=standard, coverage=coverage)
 
 
 def _payload_hash(subject, html_body, text_body, report_date, recipient="", from_email=""):
