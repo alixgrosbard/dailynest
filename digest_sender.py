@@ -7285,27 +7285,9 @@ class DigestSender:
         # for them only; every other family is byte-identical.
         _clean = self._clean_letter_active()
         _kid_names, _org_names = [], []
-        if _clean:
-            # A writer event titled like an instruction ("Bring shoes") is
-            # a prep item: it may only be the gray line under its event, so
-            # it is treated as a to-do from here on (and never folds an
-            # event into itself as "the same fact").
-            try:
-                import clean_letter as _clean_letter
-                _all_events = parsed_data.get('events') or []
-                _prep_events = [e for e in _all_events
-                                if _clean_letter.is_prep(e, 'event')]
-                if _prep_events:
-                    parsed_data = dict(
-                        parsed_data,
-                        events=[e for e in _all_events
-                                if not any(e is p for p in _prep_events)],
-                        action_items=list(parsed_data.get('action_items') or [])
-                        + [_clean_letter.prep_event_as_action(e)
-                           for e in _prep_events])
-            except Exception as _clean_prep_error:
-                print(f'[clean-letter] prep split skipped (non-fatal): '
-                      f'{_clean_prep_error}')
+        # An event row is always an event: only a to-do can be prep, so a
+        # writer event titled like an instruction ("Dress Rehearsal for the
+        # Fall Play", "Field Day: wear sneakers") is never turned into one.
 
         def _clock_rank(item):
             value = str(item.get('time') or '').strip()
@@ -7414,17 +7396,30 @@ class DigestSender:
                 # braces: a payment, hand-in or RSVP keeps its Done button and
                 # its date as a To do row whatever a model said.
                 if _clean:
-                    # Clean letter: a real ask (pay, sign, RSVP, form) is a
-                    # To do row; a to-do that only restates its event
-                    # ("Complete ELA Unit 1 Test") is not printed; the rest
-                    # is the gray prep line.
+                    # Clean letter: a to-do that is pure prep or homework
+                    # (bring, wear, pack, return library books, study) is
+                    # the gray line under its event, and one that only
+                    # restates its event ("Complete ELA Unit 1 Test") says
+                    # nothing new; everything else, a must-know to-do
+                    # included, is a To do row. The gray ones are kept on
+                    # the event so the clean letter can still print one due
+                    # today or tomorrow if the event itself does not print.
                     import clean_letter as _clean_letter
-                    _asks = [a for a in _nested if _clean_letter.is_real_ask(a)]
                     _prep = [a for a in _nested
-                             if not _clean_letter.is_real_ask(a)
-                             and not _clean_letter.restates_event(
-                                 a, _event, _kid_names)]
+                             if _clean_letter.is_holdback(a)
+                             or (not _clean_letter.is_must_know(a)
+                                 and not _clean_letter.is_real_ask(a)
+                                 and _clean_letter.restates_event(
+                                     a, _event, _kid_names))]
+                    _asks = [a for a in _nested
+                             if not any(a is p for p in _prep)]
                     _moved.extend(_asks)
+                    _event.pop('_clean_prep_actions', None)
+                    if _prep:
+                        _event['_clean_prep_actions'] = list(_prep)
+                    _prep = [a for a in _prep
+                             if not _clean_letter.restates_event(
+                                 a, _event, _kid_names)]
                 else:
                     _prep = [a for a in _nested
                              if not _todo_layout.is_real_ask(a)]
@@ -7543,14 +7538,17 @@ class DigestSender:
         # 2026-09-28, after Ashley Deitch cancelled with 18 open). Nothing
         # is hidden or stored differently; the rest wait their turn.
         if _clean and grouped.get('To do'):
-            # Clean letter: real asks due within 14 days or undated, fed to
-            # the existing cap unchanged (it puts undated after dated).
+            # Clean letter: every to-do except pure prep and homework, due
+            # within 14 days or undated (a must-know one at any date), fed
+            # to the existing cap unchanged (it puts undated after dated).
+            # Prep or homework with no event to be the gray line under
+            # prints only when due today or tomorrow.
             try:
                 import clean_letter as _clean_letter
                 grouped['To do'] = [
                     (kind, item) for kind, item in grouped['To do']
-                    if kind == 'action' and _clean_letter.is_real_ask(item)
-                    and _clean_letter.todo_in_window(item, today)]
+                    if kind == 'action'
+                    and _clean_letter.todo_prints(item, today)]
             except Exception as _clean_todo_error:
                 print(f'[clean-letter] to-do filter skipped (non-fatal): '
                       f'{_clean_todo_error}')
@@ -7558,8 +7556,15 @@ class DigestSender:
             import todo_cap as _todo_cap
             if (_layout_v2 and _todo_cap.enabled()
                     and grouped.get('To do')):
-                grouped['To do'] = _todo_cap.most_urgent_v2(
-                    grouped['To do'], today)
+                if _clean:
+                    # Same cap, same order; a must-know to-do the cap would
+                    # cut follows the five instead of vanishing.
+                    import clean_letter as _clean_letter
+                    grouped['To do'] = _clean_letter.cap_keeping_must_know(
+                        grouped['To do'], today)
+                else:
+                    grouped['To do'] = _todo_cap.most_urgent_v2(
+                        grouped['To do'], today)
             elif _todo_cap.enabled() and grouped.get('To do'):
                 grouped['To do'] = _todo_cap.most_urgent(grouped['To do'])
         except Exception as _cap_error:

@@ -22,28 +22,38 @@ twin, the subject and the preview all read the same rows):
 4. Coming up (beyond day+6): ONLY an important item, as a compact row: a
    school closure / no-school day within 14 days, or a writer must-know row.
    Every other far-off event does not print in the daily letter.
-5. To do (bottom): real asks only (pay, sign, RSVP, reply, register, book,
-   submit or return a form) with a due date within 14 days (an overdue one
-   still owed counts), or with no due date at all ("Register Imogen for
-   WyldLife Weekend Camp"). They go through the existing to-do cap
-   untouched (todo_cap.most_urgent_v2: five, soonest first, undated after
-   the dated ones, today and tomorrow never cut). An undated to-do that is
-   not a real ask does not print.
-6. A prep item ("Bring shoes", "Wear red", "Pack a snack", "Study for the
-   quiz") never prints as its own row, whether the writer made it a to-do or
-   an event: it prints only as the small gray line under its event, through
-   the existing event_context nesting. If its event cannot be found, it does
-   not print. A to-do that merely restates its event ("Complete 8th Grade
-   ELA Unit 1 Test" under "8th Grade ELA: Unit 1 Test") does not print at
-   all: it is not an ask and the event already says it.
+5. To do (bottom): every to-do EXCEPT pure prep and homework, dated within
+   14 days (an overdue one still owed counts) or undated, through the
+   existing to-do cap untouched (todo_cap.most_urgent_v2: five, soonest
+   first, undated after the dated ones, today and tomorrow never cut). A
+   must-know to-do always prints at any date; if the cap would cut one it
+   follows the five. The test is inverted on purpose: a list of "real ask"
+   verbs misses asks ("Order yearbook", "Schedule Jack's physical", "Venmo
+   the coach"), and a missed ask is a lost to-do. Pure prep (bring, wear,
+   pack, dress, send in, return library books, study, practice, read) and
+   homework turn-ins ("Complete the unit test", "make a sign") are the only
+   things held back, and never a to-do with a real ask in it.
+6. Only a TO-DO can be prep. An event row is always an event, whatever it is
+   titled ("Dress Rehearsal for the Fall Play", "Pack 12: Pack Meeting",
+   "Field Day: wear sneakers" print as events). A prep to-do nests as the
+   small gray line under its event through event_context. With no printed
+   event to sit under, it prints in To do when it is due today or tomorrow
+   (nothing due those days prints nowhere); otherwise it waits. A to-do that
+   merely restates its event ("Complete 8th Grade ELA Unit 1 Test" under
+   "8th Grade ELA: Unit 1 Test") adds nothing and is not printed unless its
+   event is not printed and it is due today or tomorrow.
 7. No repeats: a school email's copy of a closure the published school
-   calendar already shows on the same day prints once, as the calendar row;
-   and the existing say-it-once passes (letter_standard.one_fact_one_row)
-   run once more on exactly the printed rows.
+   calendar already shows on the same day prints once, as the calendar row,
+   but only when the two are provably the same school (same name or alias
+   after school_key normalization) or name the same kid; another school's
+   closure, or one that names neither a school nor a kid, stays its own row.
+   The existing say-it-once passes (letter_standard.one_fact_one_row) run
+   once more on exactly the printed rows.
 8. Undated events print only if the writer marked them must-know.
 9. Never empty: if the shape would print nothing while the letter had rows,
    the letter is left as it was.
 
+Nothing is marked compact unless the whole shape succeeds (all or nothing).
 Rows held back because they are not yet near (far-off events) are listed in
 an invisible comment in the stored letter (``held_ids_comment``) so
 carry_forward can still bring them back on a later morning: carry_forward
@@ -138,7 +148,15 @@ _ASK_RE = re.compile(
     r"\b(?:rsvp|r\.s\.v\.p|pay(?!\s+attention)|payment|payments|deposit|"
     r"tuition|fees?\s+(?:due|owed|by)|register|registration|re-?enroll|"
     r"enroll|enrollment|sign[\s-]?up|signup|reply|respond|signature|"
-    r"sign(?:ed)?|waiver|permission\s+slip)\b", re.I)
+    r"sign(?:ed)?|waiver|permission\s+slip|venmo|zelle|paypal|cash\s?app|"
+    r"opt\s+(?:in|out)|add\s+funds|buy\s+tickets?|online\s+check[\s-]?in)\b",
+    re.I)
+# An ask led by its verb ("Order yearbook by Oct 10", "Schedule Jack's
+# physical", "Renew membership"). Read on the core, so an "Org:" prefix does
+# not hide it.
+_ASK_LEAD_RE = re.compile(
+    r"^(?:order|purchase|schedule|confirm|submit|upload|apply|renew|update|"
+    r"fill\s+(?:out|in)|check[\s-]in|opt\s+(?:in|out)|add\s+funds)\b", re.I)
 _SIGN_NOUN_RE = re.compile(
     r"\b(?:make|making|made|draw|paint|bring|hold|carry|poster|a|the)\s+"
     r"(?:a\s+|the\s+)?signs?\b(?!\s+(?:up|the|and|this|your|his|her))", re.I)
@@ -153,11 +171,16 @@ _FORM_RE = re.compile(
 
 
 def is_real_ask(item) -> bool:
-    """Pay, sign, RSVP, reply, register, book, submit or return a form.
+    """Pay, sign, RSVP, reply, register, book, order, schedule, confirm,
+    submit, upload, apply, renew, update, opt in, add funds, return a form.
 
-    Conservative on purpose: "complete the unit test", "buy a costume",
-    "read chapter 3" and "bring shoes" are not asks. Asked about again
-    (reminder_memory) always counts, as it does for the to-do cap."""
+    Used to keep an ask OFF the gray prep line and to veto the prep and
+    homework tests below. It is no longer the gate for the To do list (the
+    list is "everything but pure prep or homework"), so a miss here costs a
+    Done button on a gray line, never a lost to-do. "Complete the unit
+    test", "read chapter 3" and "bring shoes" are still not asks. Asked
+    about again (reminder_memory) always counts, as it does for the to-do
+    cap."""
     if not isinstance(item, dict):
         return False
     if item.get('_asked_again'):
@@ -169,6 +192,8 @@ def is_real_ask(item) -> bool:
     if _FORM_RE.search(text):
         return True
     if _BOOK_RE.search(core):
+        return True
+    if _ASK_LEAD_RE.match(core):
         return True
     match = _ASK_RE.search(text)
     if not match:
@@ -182,33 +207,52 @@ def is_real_ask(item) -> bool:
 
 
 _PREP_RE = re.compile(
-    r"^(?:bring|wear|pack|dress|"
+    r"^(?:(?:bring|wear|pack|dress)\b|"
     r"send\s+in\b|send\s+(?:\w+\s+){1,2}(?:in|with)\b|"
+    r"return\s+(?:(?:[\w']+\s+){0,3}?library\s+books?|"
+    r"(?:the\s+|your\s+|his\s+|her\s+|their\s+)?books?)\b|"
     r"(?:study|practice|read|review)\s+(?:for|the|your|his|her|their|a|an|"
     r"at\s+home|\d|spelling|vocab\w*|math|words|lines|notes|chapters?|"
     r"pages?|books?|minutes?|daily|nightly|every|each)\b)", re.I)
+# Homework and turn-in style items the letter holds back ("Complete 8th
+# Grade ELA Unit 1 Test"). Never a form: a form is an ask.
+_HOMEWORK_RE = re.compile(
+    r"^(?:(?:complete|finish|do|work\s+on|write|memorize|prepare|prep)\s+"
+    r"[\w\s#.\-']{0,60}?\b(?:test|quiz|exam|homework|assignment|worksheet|"
+    r"reading|essay|chapters?|unit)\b|book\s+report\b|make\s+a\s+sign\b)",
+    re.I)
+
+
+def is_must_know(item) -> bool:
+    return str((item or {}).get('_editorial_layer') or '').strip() == 'must_know'
 
 
 def is_prep(item, kind='action') -> bool:
-    """Only an instruction to bring, wear, pack, send in, dress, study,
-    practice or read, with no real ask in it."""
-    if not isinstance(item, dict):
+    """Pure prep: an instruction to bring, wear, pack, send in, dress,
+    return library books, study, practice or read, with no real ask in it.
+
+    ONLY A TO-DO CAN BE PREP. An event row is always an event, whatever it
+    is titled ("Dress Rehearsal for the Fall Play", "Pack 12: Pack Meeting",
+    "Field Day: wear sneakers and bring water" are events). A must-know row
+    is never prep."""
+    if kind == 'event' or not isinstance(item, dict):
         return False
-    if is_real_ask(item):
+    if is_must_know(item) or is_real_ask(item):
         return False
     return bool(_PREP_RE.match(_core(_text(item, kind))))
 
 
-def prep_event_as_action(event: dict) -> dict:
-    """A writer event titled like an instruction, in to-do shape, so the
-    existing event_context nesting can put it under its event."""
-    out = dict(event)
-    out['task'] = str(event.get('title') or '')
-    out['deadline'] = str(event.get('date') or '')[:10] or None
-    out['_clean_prep_event'] = True
-    for key in ('title', 'date', 'end_date', 'time'):
-        out.pop(key, None)
-    return out
+def is_homework(item) -> bool:
+    if not isinstance(item, dict) or is_must_know(item) or is_real_ask(item):
+        return False
+    return bool(_HOMEWORK_RE.match(_core(_text(item))))
+
+
+def is_holdback(item) -> bool:
+    """A to-do the letter keeps off the To do list (it is the gray line
+    under its event, or nothing): pure prep or homework, no real ask, never
+    a must-know row."""
+    return is_prep(item) or is_homework(item)
 
 
 _STOP = frozenset("""
@@ -267,6 +311,46 @@ def todo_in_window(item, today: date) -> bool:
     return due <= today + timedelta(days=TODO_DAYS)
 
 
+def due_soon(item, today: date) -> bool:
+    """Due today or tomorrow (the two days nothing may print nowhere)."""
+    due = _day(item, 'action')
+    return due is not None and today <= due <= today + timedelta(days=1)
+
+
+def todo_prints(item, today: date) -> bool:
+    """Does an UN-NESTED to-do print in the To do list (before the cap)?
+
+    Everything prints unless it is pure prep or homework: a to-do that is
+    only "bring / wear / pack / dress / return library books" or "complete
+    the unit test" has no event to be the gray line under, so it waits,
+    EXCEPT when it is due today or tomorrow (nothing due those days prints
+    nowhere). A must-know to-do always prints, at any date. Everything else
+    prints when it is undated or due within TODO_DAYS (overdue included)."""
+    if is_must_know(item) or (item or {}).get('_asked_again'):
+        return True
+    if is_holdback(item):
+        return due_soon(item, today)
+    return todo_in_window(item, today)
+
+
+def cap_keeping_must_know(rows, today: date):
+    """The existing to-do cap (todo_cap.most_urgent_v2, unchanged: five,
+    soonest first, today and tomorrow never cut), plus every must-know to-do
+    the cap would have cut: a row the writer marked must-know is never lost
+    to the cap, it just follows the five."""
+    import todo_cap
+    rows = list(rows or [])
+    kept = todo_cap.most_urgent_v2(rows, today)
+    kept_ids = {id(item) for _k, item in kept}
+    extra = {id(item) for _k, item in rows
+             if is_must_know(item) and id(item) not in kept_ids}
+    if not extra:
+        return kept
+    ordered = todo_cap.most_urgent_v2(rows, today, count=len(rows))
+    return [row for row in ordered
+            if id(row[1]) in kept_ids or id(row[1]) in extra]
+
+
 def is_closure(item) -> bool:
     try:
         import letter_fit as _lf
@@ -279,10 +363,6 @@ def is_closure(item) -> bool:
         return bool(_scl.is_closure(item) or _scl.is_planned_day_off(item))
     except Exception:
         return False
-
-
-def is_must_know(item) -> bool:
-    return str((item or {}).get('_editorial_layer') or '').strip() == 'must_know'
 
 
 def important_far(item, day, today: date) -> bool:
@@ -307,20 +387,60 @@ def _kids(item):
     raw = str((item or {}).get('child') or '')
     names = {part.strip().lower() for part in re.split(
         r",|&|\band\b|\+|/|·", raw) if part.strip()}
-    return {n for n in names if n not in _GENERIC_KIDS}
+    for name in (item or {}).get('_school_calendar_children') or ():
+        names.add(str(name or '').strip().lower())
+    return {n for n in names if n and n not in _GENERIC_KIDS}
 
 
-def _kids_compatible(a, b):
-    ka, kb = _kids(a), _kids(b)
-    return not ka or not kb or bool(ka & kb)
+def _school_keys(item, published: bool):
+    """The school keys a row provably names. A published calendar row says
+    which school it is (``_school_calendar_key``, its location). A school
+    email's row says it in the "School:" in front of the colon or in its
+    place; a row that says neither names no school."""
+    try:
+        from school_calendar import school_key
+    except Exception:
+        return set()
+    names = []
+    if published:
+        names += [item.get('_school_calendar_key'),
+                  item.get('school_calendar_key'), item.get('school_key'),
+                  item.get('school_name')]
+    names.append(item.get('location'))
+    title = str(item.get('title') or '')
+    head, sep, tail = title.partition(':')
+    if sep and tail.strip() and len(head) <= 60:
+        names.append(head)
+    keys = set()
+    for name in names:
+        try:
+            key = school_key(str(name or ''))
+        except Exception:
+            key = ''
+        if key:
+            keys.add(key)
+    return keys
+
+
+def _same_school_or_kid(email_row, published_row) -> bool:
+    """An email closure folds into the published closure only when the two
+    are provably the same school (the same school name or alias once
+    normalized) or both name the same kid. A different school, or a row that
+    names neither a school nor a kid, stays its own row: "Brooklyn Friends
+    Preschool: Holiday" is not ECFS's Indigenous Peoples' Day."""
+    if _kids(email_row) & _kids(published_row):
+        return True
+    return bool(_school_keys(email_row, False)
+                & _school_keys(published_row, True))
 
 
 def closure_duplicates(events):
     """(gone, kept) pairs: a school email's copy of a closure the published
     calendar already prints on the same day (e.g. "Northwestern Middle
     School: Holiday" beside the calendar's "Holiday - schools closed").
-    The published row stays. The email row goes only when it has no clock
-    time and every word it says is closure vocabulary or already in the
+    The published row stays. The email row goes only when it is provably the
+    same school or the same kid (``_same_school_or_kid``), has no clock
+    time, and every word it says is closure vocabulary or already in the
     calendar row's title, so "Holiday - aftercare open 8-6" stays."""
     try:
         import schedule_change_lead as _scl
@@ -346,7 +466,7 @@ def closure_duplicates(events):
         for cal in published:
             if day is None or _day(cal, 'event') != day:
                 continue
-            if not _kids_compatible(event, cal):
+            if not _same_school_or_kid(event, cal):
                 continue
             extra = (_tokens(_scl._after_prefix(title))
                      - _GENERIC_CLOSURE - _tokens(cal.get('title')))
@@ -425,7 +545,8 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
     after the schedule-change pull. ``report`` has ``held`` (rows not
     printed today, with a reason) and ``dropped`` (repeats, with the row
     that stayed). Fail-open: any error returns the sections unchanged."""
-    report = {'held': [], 'dropped': [], 'fell_back': False}
+    report = {'held': [], 'dropped': [], 'rescued': [], 'fell_back': False}
+    marked = []     # (item, had_fit_mode, old_fit_mode): all-or-nothing
     try:
         import schedule_change_lead as _scl
         sections = list(sections or [])
@@ -498,11 +619,39 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
             week, key=lambda r: r[:3])])
         coming_rows = keep([(k, i) for *_r, k, i in sorted(
             coming, key=lambda r: r[:3])])
-        for _kind, item in week_rows + coming_rows:
-            # A glance, not a full row; a row still carrying nested to-dos
-            # keeps its full form so they are not lost.
-            if not item.get('_context_actions'):
-                item['_fit_mode'] = 'compact'
+        # A prep to-do nested as the gray line under an event that does not
+        # print today (held far out, or folded away) would print nowhere.
+        # One due today or tomorrow prints in To do instead.
+        printed_ids = {id(i) for rows in (change, keep(today_rows),
+                                          keep(tomorrow_rows), week_rows,
+                                          coming_rows, keep(undated))
+                       for k, i in rows if k == 'event'}
+        todo_rows = keep(todo)
+        todo_ids = {id(i) for _k, i in todo_rows}
+        rescued = []
+        for heading, rows in sections:
+            if _scl.is_heading(heading):
+                continue
+            for kind, item in rows:
+                if kind != 'event' or id(item) in printed_ids:
+                    continue
+                for action in item.get('_clean_prep_actions') or ():
+                    if (id(action) not in todo_ids
+                            and (due_soon(action, today)
+                                 or is_must_know(action))):
+                        todo_ids.add(id(action))
+                        rescued.append(('action', action))
+                        report['rescued'].append(
+                            (action, item, 'event_not_printed'))
+        if rescued:
+            todo_rows = todo_rows + rescued
+            try:
+                import todo_cap as _todo_cap
+                if _todo_cap.enabled():
+                    todo_rows = cap_keeping_must_know(todo_rows, today)
+            except Exception as cap_error:
+                print(f'[clean-letter] rescue cap skipped (non-fatal): '
+                      f'{cap_error}')
         out = []
         if change:
             out.append((_scl.heading_for(len(change)), change))
@@ -511,17 +660,32 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
                               (THIS_WEEK, week_rows),
                               (COMING_UP, coming_rows),
                               (_UNDATED_HEADING, keep(undated)),
-                              (_TODO_HEADING, keep(todo))):
+                              (_TODO_HEADING, todo_rows)):
             if rows:
                 out.append((heading, rows))
         if not out and any(rows for _h, rows in sections):
             # Never empty a letter: one that would print nothing keeps
-            # the shape it had.
+            # the shape it had (and no row is left marked compact).
             report['fell_back'] = True
             report['held'] = []
             return sections, report
+        # Marked last, and undone on any failure: the hold-back of detail is
+        # all or nothing, never a half-compacted letter.
+        for _kind, item in week_rows + coming_rows:
+            # A glance, not a full row; a row still carrying nested to-dos
+            # keeps its full form so they are not lost.
+            if not item.get('_context_actions'):
+                marked.append((item, '_fit_mode' in item,
+                               item.get('_fit_mode')))
+                item['_fit_mode'] = 'compact'
         return out, report
     except Exception as e:
         print(f'[clean-letter] shape skipped (non-fatal): {e}')
+        for item, had, old in marked:
+            if had:
+                item['_fit_mode'] = old
+            else:
+                item.pop('_fit_mode', None)
         report['fell_back'] = True
+        report['held'] = []
         return sections, report
