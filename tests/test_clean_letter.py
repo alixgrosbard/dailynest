@@ -1344,3 +1344,100 @@ def test_a_held_to_do_whose_day_has_passed_does_not_come_back(monkeypatch):
     parsed = _carry(monkeypatch, html, '2026-10-30', _stored())
     assert [a for a in parsed['action_items']
             if a['task'] == 'Bring a costume for the Winter Concert'] == []
+
+
+# ---- an urgent prep to-do keeps its own earlier deadline (Astra review) ----
+# Oct 5: "Bring a costume for the Winter Concert", explicitly linked to the
+# event (related_event_title) and due TODAY, while the concert is later. The
+# gray line under the event carries no date, so the letter said the concert
+# was later and never said the costume was due now.
+_COSTUME = 'Bring a costume for the Winter Concert'
+
+
+def _costume_data(event_day, due='2026-10-05', task=_COSTUME, **event_kw):
+    return {'_one_brain_two_layer': True,
+            'events': [_ev('Winter Concert', event_day, 'w1', **event_kw)],
+            'action_items': [_todo(task, due, 'a1',
+                                   related_event_title='Winter Concert')]}
+
+
+def _event_rows_printed(sections):
+    return [i for _h, rows in sections for k, i in rows if k == 'event']
+
+
+@pytest.mark.parametrize('event_day,kw,where', [
+    ('2026-10-10', {}, 'printed later this week (compact)'),
+    ('2026-10-12', {'_editorial_layer': 'must_know'}, 'printed in Coming up'),
+    ('2026-11-20', {}, 'held far out'),
+])
+def test_a_due_soon_prep_to_do_prints_dated_in_to_do_never_as_the_line(
+        event_day, kw, where):
+    sections = _sections(_sender(), _costume_data(event_day, **kw))
+    todo = [i for h, rows in sections if h == 'To do' for _k, i in rows]
+    assert [t['task'] for t in todo] == [_COSTUME], where
+    assert todo[0]['deadline'] == '2026-10-05'
+    # One place only: not also the gray line under the event.
+    for ev in _event_rows_printed(sections):
+        assert _COSTUME not in str(ev.get('_context_line') or ''), where
+    # HTML and the text twin both carry it, once, with its deadline.
+    html = _sender()._generate_html_v2_one_brain(
+        _costume_data(event_day, **kw), 10)
+    text = _sender()._generate_text_one_brain(
+        _costume_data(event_day, **kw))
+    assert _visible_titles_html(html).count(_COSTUME) == 1, where
+    assert text.count(_COSTUME) == 1, where
+    assert re.search(r'Mon, Oct 5</div><table class="dn-title-row">.{0,400}?'
+                     + _COSTUME, html), where
+    assert text.split(_COSTUME)[1].lstrip().startswith('2026-10-05'), where
+
+
+@pytest.mark.parametrize('due', ['2026-10-05', '2026-10-06', '2026-10-04',
+                                 '2026-10-02'])
+def test_prep_due_today_tomorrow_or_overdue_within_grace_before_the_event(due):
+    sections = _sections(_sender(), _costume_data('2026-10-10', due))
+    assert _COSTUME in _titles(sections, 'To do')
+    assert all(_COSTUME not in str(e.get('_context_line') or '')
+               for e in _event_rows_printed(sections))
+
+
+@pytest.mark.parametrize('event_day,due', [
+    ('2026-10-10', '2026-10-10'),   # same day as the event
+    ('2026-10-10', '2026-10-09'),   # before, but not due soon
+])
+def test_prep_due_with_or_after_its_event_stays_a_gray_line(event_day, due):
+    sections = _sections(_sender(), _costume_data(event_day, due))
+    assert _COSTUME not in _titles(sections, 'To do')
+    events = _event_rows_printed(sections)
+    assert any(_COSTUME in str(e.get('_context_line') or '') for e in events)
+
+
+def test_a_to_do_due_after_its_event_is_not_the_gray_line():
+    # It never nests under the event at all (event_context): it is its own
+    # dated To do, exactly as before this change.
+    sections = _sections(_sender(), _costume_data('2026-10-10', '2026-10-12'))
+    assert _COSTUME in _titles(sections, 'To do')
+    assert all(_COSTUME not in str(e.get('_context_line') or '')
+               for e in _event_rows_printed(sections))
+
+
+def test_the_helper_uses_dates_only_no_words():
+    ev = {'date': '2026-10-10'}
+    assert clean_letter.prep_needs_own_row(
+        {'task': 'x', 'deadline': '2026-10-05'}, ev, TODAY)
+    assert clean_letter.prep_needs_own_row(
+        {'task': 'completely different words', 'deadline': '2026-10-06'},
+        ev, TODAY)
+    assert not clean_letter.prep_needs_own_row(
+        {'task': 'x', 'deadline': '2026-10-10'}, ev, TODAY)
+    assert not clean_letter.prep_needs_own_row(
+        {'task': 'x', 'deadline': '2026-10-09'}, ev, TODAY)   # not due soon
+    assert not clean_letter.prep_needs_own_row({'task': 'x'}, ev, TODAY)
+
+
+def test_the_ordinary_letter_is_unchanged_by_the_clean_fix():
+    # The ordinary (not clean) letter has the same defect and is left as
+    # it is in this change: the to-do prints only as the gray line.
+    sections = _sections(_sender(STRANGER), _costume_data('2026-10-10'))
+    assert _COSTUME not in _titles(sections, 'To do')
+    events = _event_rows_printed(sections)
+    assert any(_COSTUME in str(e.get('_context_line') or '') for e in events)

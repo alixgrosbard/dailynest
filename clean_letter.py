@@ -38,6 +38,11 @@ twin, the subject and the preview all read the same rows):
    "Bring Jack home after school and return at 6 for the concert" and
    "Complete Unit 1 Test" whose detail asked to submit a form, so every
    such test was deleted.
+   One more rule, by dates and the explicit event link only: a prep to-do
+   whose OWN deadline is due soon (today, tomorrow, or overdue within the
+   ordinary grace) and earlier than its event's day prints as a dated To
+   do, never only as the gray line (``prep_needs_own_row``), whether the
+   event prints, is compact or is held.
 6. Only a TO-DO can be prep. An event row is always an event, whatever it
    is titled ("Dress Rehearsal for the Fall Play", "Pack 12: Pack Meeting",
    "Field Day: wear sneakers" print as events). ONE narrow exception, for
@@ -202,6 +207,23 @@ def due_soon(item, today: date) -> bool:
     return (due is not None
             and today - timedelta(days=OVERDUE_GRACE_DAYS) <= due
             <= today + timedelta(days=1))
+
+
+def prep_needs_own_row(action, event, today: date) -> bool:
+    """A prep to-do whose OWN deadline is due soon (today, tomorrow, or
+    overdue within the ordinary grace) and falls EARLIER than its event's
+    day prints as a dated To do, never only as the gray line under the
+    event: that line carries no date, so the concert is Saturday but the
+    costume is due today and the letter would not say so. Dates and the
+    explicit event relationship only, no words. A to-do due the same day as
+    its event, or after it, stays the gray line. An event with no day has
+    nothing the deadline could be later than, so the to-do's own deadline is
+    the only date there is and it prints."""
+    if not due_soon(action, today):
+        return False
+    due = _day(action, 'action')
+    event_day = _day(event, 'event')
+    return event_day is None or due < event_day
 
 
 def todo_held_far(item, today: date) -> bool:

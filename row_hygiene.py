@@ -825,6 +825,43 @@ def _prefix_initials(words: Sequence[str]) -> frozenset:
     return frozenset(i for i in out if len(i) >= 3)
 
 
+def _leading_initials_org(title_a: str, title_b: str) -> bool:
+    """One title's organisation is a SHORT ALL-CAPS token and it is exactly
+    the initials of the LEADING words of the other title's longer
+    organisation: "EC" in front of the colon and "Ethical Culture Fieldston
+    School" (E, C, the first two words) on the other (founder's Oct 5
+    letter, Oct 8: "EC: Pre-K Open School Night" printed beside "Ethical
+    Culture Fieldston School: Pre-K Open School Night"). The full-initials
+    rule (_prefix_initials) never saw it: it wants every word's initial and
+    three letters at least, and "ECFS" is not "EC". Read off the title as
+    written: a lowercase "ec" is a word, not initials. The initials of
+    "Eastchester Middle" are EM, so "EC" is not that school, and two long
+    names ("Early Childhood", "Ethical Culture Fieldston School") never
+    match each other on initials. It only vouches for the NAME before the
+    colon; the day, the clock, the kids and the words still decide the
+    fold."""
+    for short_title, long_title in ((title_a, title_b), (title_b, title_a)):
+        m = _ORG_PREFIX_RE.match(short_title or '')
+        if not m:
+            continue
+        raw = m.group(1).strip()
+        if not (raw.isalpha() and raw.isupper() and 2 <= len(raw) <= 5):
+            continue
+        long_words = _prefix_words(org_prefix(long_title))
+        if len(long_words) < 2:
+            continue
+        initials = raw.lower()
+        count = len(initials)
+        if (count <= len(long_words)
+                and ''.join(w[0] for w in long_words[:count]) == initials):
+            return True
+        kept = [w for w in long_words if w not in _INITIALISM_SKIP]
+        if (count <= len(kept)
+                and ''.join(w[0] for w in kept[:count]) == initials):
+            return True
+    return False
+
+
 def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
     """Both titles name an organisation before the colon and it is provably
     the same one: the same words, a known school or organisation alias, or
@@ -845,7 +882,8 @@ def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
     # Three letters at least, and never a numbered school: "PS 321" is
     # not "Packer School", "MS 51" is not "Montessori School".
     return bool(wa and wb and ((len(wb) == 1 and wb[0] in _prefix_initials(wa))
-                               or (len(wa) == 1 and wa[0] in _prefix_initials(wb))))
+                               or (len(wa) == 1 and wa[0] in _prefix_initials(wb))
+                               or _leading_initials_org(title_a, title_b)))
 
 
 def _initials_only_org_match(title_a: str, title_b: str, org_names=()) -> bool:
@@ -865,7 +903,8 @@ def _initials_only_org_match(title_a: str, title_b: str, org_names=()) -> bool:
     if _org_alias(pa) and _org_alias(pa) == _org_alias(pb):
         return False
     return bool((len(wb) == 1 and wb[0] in _prefix_initials(wa))
-                or (len(wa) == 1 and wa[0] in _prefix_initials(wb)))
+                or (len(wa) == 1 and wa[0] in _prefix_initials(wb))
+                or _leading_initials_org(title_a, title_b))
 
 
 def org_prefixes_conflict(title_a: str, title_b: str,
@@ -897,7 +936,8 @@ def org_prefixes_conflict(title_a: str, title_b: str,
     ib = ''.join(w[0] for w in wb)
     if (wb[0] == ia or wa[0] == ib
             or (len(wb) == 1 and wb[0] in _prefix_initials(wa))
-            or (len(wa) == 1 and wa[0] in _prefix_initials(wb))):
+            or (len(wa) == 1 and wa[0] in _prefix_initials(wb))
+            or _leading_initials_org(title_a, title_b)):
         # "Champions Martial Arts" and "CMA Upper West Side" (Karyn
         # Marciniak 2026-09-20): one side leads with the other's initials
         # and the rest names a branch, not a different organisation.

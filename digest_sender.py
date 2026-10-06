@@ -7404,6 +7404,25 @@ class DigestSender:
                          if not _todo_layout.is_real_ask(a)]
                 _moved.extend(a for a in _nested
                               if _todo_layout.is_real_ask(a))
+                if _clean and _prep:
+                    # A prep to-do due today, tomorrow or just overdue,
+                    # earlier than its event's day, is a dated To do, in
+                    # one place only (not also the gray line): the line has
+                    # no date, so the deadline would be lost. Dates and
+                    # the explicit link only. Whether the event prints,
+                    # is compact or is held does not matter.
+                    try:
+                        import clean_letter as _cl_prep
+                        _early = [a for a in _prep
+                                  if _cl_prep.prep_needs_own_row(
+                                      a, _event, today)]
+                    except Exception:
+                        _early = []
+                    if _early:
+                        _early_ids = {id(a) for a in _early}
+                        _prep = [a for a in _prep
+                                 if id(a) not in _early_ids]
+                        _moved.extend(_early)
                 if _clean:
                     _event.pop('_clean_prep_actions', None)
                     if _prep:
