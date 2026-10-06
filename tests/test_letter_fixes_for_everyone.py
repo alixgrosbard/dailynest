@@ -121,7 +121,11 @@ def _render(sender, data):
 # ---------------------------------------------------- the comparator itself
 DATED = {'title': 'Ethical Culture Fieldston School: Halloween Costume Swap',
          'date': '2026-10-05', 'time': '8:25 AM'}
-UNDATED = {'title': 'EC Halloween Costume Swap', 'time': '8:25 AM'}
+# The live row carries who sent it; "EC" is Ethical Culture only when a row
+# says so (the school's own sender domain here), never on the name alone.
+UNDATED = {'title': 'EC Halloween Costume Swap', 'time': '8:25 AM',
+           'source_sender': 'Green Committee <news@ecfs.org>'}
+UNDATED_BARE = {'title': 'EC Halloween Costume Swap', 'time': '8:25 AM'}
 
 
 def _twin(und, dated, kids=KIDS, orgs=(SCHOOL,)):
@@ -132,6 +136,9 @@ def test_the_costume_swap_pair_is_one_fact():
     assert _twin(UNDATED, DATED)
     assert _twin(UNDATED, dict(DATED, title='Fieldston EC: Halloween Costume Swap'))
     assert _twin(UNDATED, dict(DATED, title='EC Halloween Costume Swap'))
+    # the initials alone, with nothing in the row to say which "EC", are
+    # unresolved: two rows
+    assert not _twin(UNDATED_BARE, DATED)
 
 
 def test_the_comparator_stays_narrow():
@@ -168,6 +175,7 @@ def test_undated_copy_of_a_dated_event_prints_once_with_the_longer_detail():
         _ev('Ethical Culture Fieldston School: Halloween Costume Swap',
             '2026-10-06', 'e1', time='8:25 AM', description='Room 104.'),
         _ev('EC Halloween Costume Swap', None, 'e2', time='8:25 AM',
+            source_sender='news@ecfs.org',
             description='Green Committee invites all EC families to shop.'),
     ])
     sections = _sections(_sender(), data)
@@ -379,10 +387,18 @@ def test_different_explicit_sender_domains_are_two_senders():
     dated = dict(DATED, source_sender='office@ecfs.org')
     other = dict(UNDATED, source_sender='news@eastcoastacademy.org')
     assert not _twin(other, dated)
-    # the same domain, or an absent one, is not a conflict
+    # the same domain is the same sender
     assert _twin(dict(UNDATED, source_sender='news@ecfs.org'), dated)
     assert _twin(UNDATED, dated)
-    assert _twin(dict(UNDATED, source_sender='news@eastcoastacademy.org'), DATED)
+    # an absent domain is no evidence either way: it neither conflicts nor
+    # proves, so the row's own words have to say which school it is
+    assert not _twin(UNDATED_BARE, dated)
+    assert _twin(dict(UNDATED_BARE, description='All Ethical Culture families.'),
+                 dated)
+    # a domain that is not the school's, with nothing on the other row to
+    # match it, proves nothing
+    assert not _twin(dict(UNDATED, source_sender='news@eastcoastacademy.org'),
+                     DATED)
 
 
 def test_the_undated_leading_initials_row_needs_the_same_identity():
@@ -394,6 +410,12 @@ def test_the_undated_leading_initials_row_needs_the_same_identity():
     # ...unless the same email says both
     assert _twin(dict(UNDATED, gmail_id='g1'), dict(DATED, gmail_id='g1'),
                  orgs=())
+    # ...and a shared email never beats another school named in either case
+    assert not _twin(dict(other, gmail_id='g1'), dict(DATED, gmail_id='g1'),
+                     orgs=())
+    lower = dict(UNDATED_BARE, description='east coast academy parents',
+                 gmail_id='g1')
+    assert not _twin(lower, dict(DATED, gmail_id='g1'))
 
 
 def test_two_same_day_candidates_mean_no_fold():
@@ -406,7 +428,8 @@ def test_two_same_day_candidates_mean_no_fold():
                                              KIDS, [SCHOOL])
     assert len(kept) == 3 and not pairs
     # a clock on the undated row picks ONE occurrence, so it may fold
-    timed = _ev('EC Halloween Costume Swap', None, 'e4', time='8:25 AM')
+    timed = _ev('EC Halloween Costume Swap', None, 'e4', time='8:25 AM',
+                source_sender='news@ecfs.org')
     kept, pairs = ls.fold_undated_into_dated([morning, afternoon, timed],
                                              KIDS, [SCHOOL])
     assert [e['event_id'] for e in kept] == ['e1', 'e3']

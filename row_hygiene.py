@@ -908,41 +908,97 @@ def _distinctive_org_words(text: str) -> frozenset:
     return frozenset(out)
 
 
-def _registered_school_prefix(prefix: str, org_names=()) -> str:
-    """The canonical registered school a WHOLE organisation prefix names
-    (no grade or program after it), '' when it is not one of this family's
-    own schools. Only the family's registered names count here, never the
-    global alias list: a school the family does not attend proves nothing
-    about who sent a row."""
-    words = ' '.join(str(prefix or '').lower().split())
-    if not words or not org_names:
-        return ''
-    return _registered_aliases(org_names).get(words, '')
+# Words that end a run of words read as one organisation's name when the
+# text is lowercase (nothing to tell a name from a sentence but the words).
+_ORG_RUN_STOP = _ORG_PHRASE_NOISE | frozenset({
+    'the', 'a', 'an', 'of', 'is', 'are', 'was', 'were', 'be', 'by', 'from',
+    'as', 'we', 'you', 'will', 'can', 'may', 'has', 'have', 'its', 'it',
+    'his', 'her', 'my', 'please', 'join', 'visit', 'see', 'via', 'near',
+})
+_LOWER_WORD_RE = re.compile(r"[a-z0-9][a-z0-9'’-]*")
+_CLAUSE_BREAK_RE = re.compile(r'[.;:,!?()\[\]|·–—]+')
 
 
-def _row_names_other_org(row, own_title: str, canon: str, org_names=()) -> bool:
-    """True when the row's OWN text (its title after the colon, its detail
-    and its place) names an organisation that is not the registered school
-    ``canon``: "East Coast Academy" in a detail line. Capitalised phrases
-    that end in a school or club word only; a phrase whose distinctive
-    words are all inside one of the family's registered school names is
-    that school."""
-    parts = [str((row or {}).get('description') or ''),
-             str((row or {}).get('location') or '')]
+def _row_own_text(row, own_title: str) -> str:
+    """What the row itself says: its title after any organisation prefix,
+    its detail, its place and the sender's own subject line."""
+    row = row if isinstance(row, dict) else {}
+    parts = [str(row.get('description') or ''),
+             str(row.get('location') or ''),
+             str(row.get('source_subject') or '')]
     m = _ORG_PREFIX_RE.match(own_title or '')
     parts.append((own_title or '')[m.end(1) + 1:] if m else (own_title or ''))
-    text = ' . '.join(p for p in parts if p)
+    return ' . '.join(p for p in parts if p)
+
+
+def _alias_in_text(alias: str, folded: str) -> bool:
+    """A registered school's name or alias appears in the text as whole
+    words, any case. A single short word ("ecf") is not a name."""
+    alias = ' '.join(str(alias or '').split())
+    if not alias or (' ' not in alias and len(alias) < 4):
+        return False
+    return re.search(r'(?<![a-z0-9])' + re.escape(alias) + r'(?![a-z0-9])',
+                     folded) is not None
+
+
+def _lowercase_org_phrases(folded: str):
+    """Organisation-shaped runs in case-folded text: a school, academy or
+    club word with the words just before it, up to a word that cannot be
+    part of a name ("east coast academy parent meeting" -> "east coast
+    academy"). Capitalisation is gone, so only the words decide; a run
+    with nothing distinctive in it ("our school", "high school") is not a
+    name. Used only to RULE OUT a fold, never to prove identity."""
+    # A name never runs across a field, a sentence or a clause.
+    for segment in _CLAUSE_BREAK_RE.split(folded):
+        words = _LOWER_WORD_RE.findall(segment)
+        for i, w in enumerate(words):
+            if w not in _ORG_NAME_WORDS:
+                continue
+            run = []
+            j = i - 1
+            while j >= 0 and len(run) < 4 and words[j] not in _ORG_RUN_STOP:
+                run.insert(0, words[j])
+                j -= 1
+            if run:
+                yield ' '.join(run + [w])
+
+
+def _row_names_other_org(row, own_title: str, canon: str, org_names=(),
+                         own_prefix: str = '') -> bool:
+    """True when the row's OWN text (its title after the colon, its detail,
+    its place, the sender's subject) names an organisation other than the
+    one the pair is about: ``canon`` when it is a registered school, else
+    the words of ``own_prefix``. Any capitalisation:
+
+      * a registered school of this family that is not ``canon``, by name
+        or alias ("east coast academy" typed in lowercase counts);
+      * a capitalised phrase ending in a school or club word;
+      * a lowercase run of words ending in a school or club word.
+
+    A phrase whose distinctive words are all inside the school's own name
+    is that school. Detection only: it can keep two rows apart, it never
+    proves two rows are one."""
+    text = _row_own_text(row, own_title)
+    if not text:
+        return False
+    folded = ' '.join(text.casefold().split())
     aliases = _registered_aliases(org_names)
     own_words = set()
     for alias, c in aliases.items():
-        if c == canon:
+        if canon and c == canon:
             own_words |= _distinctive_org_words(alias)
-    for hit in _ORG_PHRASE_RE.finditer(text):
-        phrase = hit.group(1)
+    if not canon:
+        own_words |= _distinctive_org_words(own_prefix)
+    for alias, c in aliases.items():
+        if canon and c != canon and _alias_in_text(alias, folded):
+            return True
+    phrases = [hit.group(1) for hit in _ORG_PHRASE_RE.finditer(text)]
+    phrases.extend(_lowercase_org_phrases(folded))
+    for phrase in phrases:
         distinct = _distinctive_org_words(phrase)
         if not distinct:
             continue
-        if aliases.get(' '.join(phrase.lower().split())) == canon:
+        if canon and aliases.get(' '.join(phrase.lower().split())) == canon:
             continue
         if own_words and distinct <= own_words:
             continue
@@ -950,23 +1006,99 @@ def _row_names_other_org(row, own_title: str, canon: str, org_names=()) -> bool:
     return False
 
 
+def _registered_names_by_canon(org_names) -> dict:
+    from school_aliases import normalize_school_name
+
+    out = {}
+    for name in org_names or ():
+        n = ' '.join(str(name or '').split())
+        canon = normalize_school_name(n.lower()).casefold() if n else ''
+        if canon:
+            out[n] = canon
+    return out
+
+
+def _school_names(org_names, canon: str) -> frozenset:
+    """Every way a registered school is named: how the family typed it
+    (``_registered_aliases``) plus the shared alias registry's names for the
+    same school ("Ethical Culture" for Ethical Culture Fieldston School).
+    Nothing new is kept here."""
+    from school_aliases import _SCHOOL_ALIASES, normalize_school_name
+
+    out = {a for a, c in _registered_aliases(org_names).items() if c == canon}
+    out |= {a for a in _SCHOOL_ALIASES
+            if normalize_school_name(a).casefold() == canon}
+    return frozenset(out)
+
+
+def _school_domains(org_names, canon: str) -> frozenset:
+    """The sender domains the published school presets know for a
+    registered school: ``school_calendar.PRESETS`` already lists them
+    (ecfs.org for Ethical Culture Fieldston). Nothing new is kept here, and
+    a school with no preset has no domain."""
+    if not canon:
+        return frozenset()
+    try:
+        from school_calendar import preset_for_school
+    except Exception:  # noqa: BLE001
+        return frozenset()
+    out = set()
+    for name, c in _registered_names_by_canon(org_names).items():
+        if c != canon:
+            continue
+        try:
+            preset = preset_for_school(name)
+        except Exception:  # noqa: BLE001
+            preset = None
+        out.update(str(d).lower().strip()
+                   for d in ((preset or {}).get('domains') or ()) if d)
+    return frozenset(out)
+
+
+def _domain_is(domain: str, wanted) -> bool:
+    return bool(domain) and any(domain == d or domain.endswith('.' + d)
+                                for d in wanted)
+
+
 def leading_initials_identity(ra, rb, title_a: str, title_b: str,
                               org_names=()) -> bool:
     """The two ROWS are provably the same organisation's, which is what a
     leading-initials name match ("EC" / "Ethical Culture Fieldston School")
     needs before it may fold or nest anything. Initials are shared between
-    schools, so the name shape never counts alone. At least one of:
+    schools ("EC" is also East Coast Academy), so the name shape never
+    counts alone, and "no conflict found" is never proof (Astra, PR 612).
 
+    Step 1, conflict first, before any shortcut and in any capitalisation:
+    if either row's own title, detail, place or source subject names an
+    organisation other than the longer name's (a registered school that is
+    not it, or any school / academy / club phrase that is not it), the
+    answer is False, whatever else agrees.
+
+    Step 2, positive identity, at least one of:
       (a) the same source email id;
-      (b) the same sender domain, both present (an absent domain never
-          counts as the same);
-      (c) the longer name is a school this family has REGISTERED, and the
-          short row's own words name no other organisation.
+      (b) the same sender domain, both present;
+      (c) the short row's OWN words (detail, place, source subject) name
+          the longer name's registered school, by full name or alias;
+      (d) the short row's sender domain is that registered school's own
+          (the published school presets list it).
 
-    False when the titles are not a leading-initials pair at all."""
+    Anything else is unresolved, and unresolved means two rows. False when
+    the titles are not a leading-initials pair at all."""
     side = _leading_initials_side(title_a, title_b)
     if side is None or not isinstance(ra, dict) or not isinstance(rb, dict):
         return False
+    short_row, long_row = (ra, rb) if side == 0 else (rb, ra)
+    short_title, long_title = ((title_a, title_b) if side == 0
+                               else (title_b, title_a))
+    long_prefix = org_prefix(long_title)
+    school, scope = _school_prefix(long_prefix, org_names)
+    registered = set(_registered_aliases(org_names).values())
+    canon = school if (school and not scope and school in registered) else ''
+    # 1. Conflict first.
+    for row, title in ((short_row, short_title), (long_row, long_title)):
+        if _row_names_other_org(row, title, canon, org_names, long_prefix):
+            return False
+    # 2. Positive identity.
     ia, ib = source_id(ra), source_id(rb)
     if ia and ia == ib:
         return True
@@ -974,12 +1106,13 @@ def leading_initials_identity(ra, rb, title_a: str, title_b: str,
     db_ = sender_domain(str(rb.get('source_sender') or ''))
     if da and db_ and da == db_:
         return True
-    short_row = ra if side == 0 else rb
-    short_title, long_title = ((title_a, title_b) if side == 0
-                               else (title_b, title_a))
-    canon = _registered_school_prefix(org_prefix(long_title), org_names)
-    return bool(canon and not _row_names_other_org(
-        short_row, short_title, canon, org_names))
+    if not canon:
+        return False
+    folded = ' '.join(_row_own_text(short_row, short_title).casefold().split())
+    if any(_alias_in_text(alias, folded) for alias in _school_names(org_names, canon)):
+        return True
+    short_domain = sender_domain(str(short_row.get('source_sender') or ''))
+    return _domain_is(short_domain, _school_domains(org_names, canon))
 
 
 def sender_domains_conflict(ra, rb) -> bool:
