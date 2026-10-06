@@ -371,3 +371,175 @@ def test_the_one_fact_pass_the_answer_key_runs_folds_the_pair():
     kept, _actions, dropped = ls.one_fact_one_row(events, [], KIDS, [SCHOOL])
     assert [e['event_id'] for e in kept] == ['d']
     assert [(g['event_id'], k['event_id']) for g, k in dropped] == [('u', 'd')]
+
+
+# ================================================== Astra's review of PR 612
+# 2. The undated matcher meets the same guards as every other fold.
+def test_different_explicit_sender_domains_are_two_senders():
+    dated = dict(DATED, source_sender='office@ecfs.org')
+    other = dict(UNDATED, source_sender='news@eastcoastacademy.org')
+    assert not _twin(other, dated)
+    # the same domain, or an absent one, is not a conflict
+    assert _twin(dict(UNDATED, source_sender='news@ecfs.org'), dated)
+    assert _twin(UNDATED, dated)
+    assert _twin(dict(UNDATED, source_sender='news@eastcoastacademy.org'), DATED)
+
+
+def test_the_undated_leading_initials_row_needs_the_same_identity():
+    # "EC" naming another school in its own detail is not Ethical Culture.
+    other = dict(UNDATED, description='East Coast Academy parents are invited.')
+    assert not _twin(other, DATED)
+    # a family that never registered the school gets no proof from initials
+    assert not _twin(UNDATED, DATED, orgs=())
+    # ...unless the same email says both
+    assert _twin(dict(UNDATED, gmail_id='g1'), dict(DATED, gmail_id='g1'),
+                 orgs=())
+
+
+def test_two_same_day_candidates_mean_no_fold():
+    morning = _ev('Ethical Culture Fieldston School: Halloween Costume Swap',
+                  '2026-10-06', 'e1', time='8:25 AM')
+    afternoon = _ev('Ethical Culture Fieldston School: Halloween Costume Swap',
+                    '2026-10-06', 'e3', time='3:30 PM')
+    und = _ev('EC Halloween Costume Swap', None, 'e2')
+    kept, pairs = ls.fold_undated_into_dated([morning, afternoon, und],
+                                             KIDS, [SCHOOL])
+    assert len(kept) == 3 and not pairs
+    # a clock on the undated row picks ONE occurrence, so it may fold
+    timed = _ev('EC Halloween Costume Swap', None, 'e4', time='8:25 AM')
+    kept, pairs = ls.fold_undated_into_dated([morning, afternoon, timed],
+                                             KIDS, [SCHOOL])
+    assert [e['event_id'] for e in kept] == ['e1', 'e3']
+    assert [(g['event_id'], k['event_id']) for g, k in pairs] == [('e4', 'e1')]
+
+
+def test_two_same_day_candidates_in_the_letter_keep_the_undated_row():
+    data = _data([
+        _ev('Ethical Culture Fieldston School: Halloween Costume Swap',
+            '2026-10-06', 'e1', time='8:25 AM'),
+        _ev('Ethical Culture Fieldston School: Halloween Costume Swap',
+            '2026-10-06', 'e3', time='3:30 PM'),
+        _ev('EC Halloween Costume Swap', None, 'e2'),
+    ])
+    sections = _sections(_sender(), data)
+    assert len(_titles(sections)) == 3
+    assert _titles(sections, 'Also mentioned') == ['EC Halloween Costume Swap']
+
+
+# 3. The calendar resolution respects a last day the row already states.
+def _recess_with(description, **kw):
+    return _ev('Fall Recess - school closed', None, 'e5',
+               child='Jack,Lucie', description=description, **kw)
+
+
+def test_a_stated_last_day_that_disagrees_with_the_calendar_stays_undated():
+    # "through 11/29" against a calendar span that ends 11/27
+    cal = dict(_calendar_row(), end_date='2026-11-27')
+    row = _recess_with('Ethical Culture Fieldston School · School closed '
+                       'through 11/29; classes resume Monday 11/30.')
+    data = _data([_ev('Picture day', '2026-10-08', 'e2'), row, cal])
+    sections = _sections(_sender(day=(2026, 11, 20)), data)
+    titles = _titles(sections)
+    assert titles.count('Fall Recess - school closed') == 2
+    undated = [i for _h, rows in sections for _k, i in rows
+               if i.get('event_id') == 'e5'][0]
+    assert not undated.get('date')
+    assert 'through 11/29' in undated['description']
+    assert undated['description'].endswith('resume Monday 11/30.')
+    assert 'Also mentioned' in _headings(sections)
+
+
+def test_a_stated_end_date_field_must_match_the_calendar_too():
+    stored = [{'date': '2026-11-25', 'end_date': '2026-11-27',
+               'title': 'Fall Recess - school closed', 'kind': 'no_school',
+               'school_key': 'ecfs.org', 'school_name': SCHOOL}]
+    row = _recess_with('School closed.', end_date='2026-11-29')
+    sections = _sections(_sender(FakeDb(stored=stored), day=(2026, 11, 20)),
+                         _data([_ev('Picture day', '2026-10-08', 'e2'), row]))
+    got = [i for _h, rows in sections for _k, i in rows
+           if i.get('event_id') == 'e5'][0]
+    assert not got.get('date')                     # no dates taken
+    assert got['end_date'] == '2026-11-29'         # its own end untouched
+
+
+def test_a_stated_last_day_that_agrees_still_takes_the_calendar_dates():
+    stored = [{'date': '2026-11-25', 'end_date': '2026-11-29',
+               'title': 'Fall Recess - school closed', 'kind': 'no_school',
+               'school_key': 'ecfs.org', 'school_name': SCHOOL}]
+    sections = _sections(_sender(FakeDb(stored=stored), day=(2026, 11, 20)),
+                         _data([_ev('Picture day', '2026-10-08', 'e2'),
+                                _recess_row()]))
+    got = [i for _h, rows in sections for _k, i in rows
+           if 'Fall Recess' in str(i.get('title'))][0]
+    assert got['date'] == '2026-11-25' and got['end_date'] == '2026-11-29'
+
+
+def test_the_end_is_read_with_the_date_reader_not_a_word_pattern():
+    assert ls._stated_last_days(
+        {'description': 'closed through 11/29'}, '2026-11-25') == {'2026-11-29'}
+    assert ls._stated_last_days(
+        {'description': 'Closed Nov 25-29'}, '2026-11-25') == {'2026-11-29'}
+    # a resume day is not an end
+    assert ls._stated_last_days(
+        {'description': 'classes resume Monday 11/30'}, '2026-11-25') == set()
+    assert ls._stated_last_days({'description': 'School closed'},
+                                '2026-11-25') == set()
+
+
+def test_extra_detail_survives_when_the_closure_folds_into_the_calendar_row():
+    row = _recess_with('Ethical Culture Fieldston School · School closed '
+                       'through 11/29. Aftercare remains open until 6 PM.')
+    data = _data([_ev('Picture day', '2026-10-08', 'e2'), row,
+                  _calendar_row()])
+    sections = _sections(_sender(day=(2026, 11, 20)), data)
+    rows = [i for _h, rws in sections for _k, i in rws
+            if 'Fall Recess' in str(i.get('title'))]
+    assert len(rows) == 1
+    assert rows[0]['date'] == '2026-11-25'
+    assert 'Aftercare remains open until 6 PM' in rows[0]['description']
+    html, text = _render(_sender(day=(2026, 11, 20)), data)
+    assert 'Aftercare remains open until 6 PM' in html
+    assert 'Aftercare remains open until 6 PM' in text
+
+
+# 4. A row with no day sits in its own neutral group, not under a time.
+def _undated_letter():
+    return _data(
+        [_ev('Soccer practice', '2026-10-05', 'e1', time='4:00 PM'),
+         _ev('Picture day', '2026-10-08', 'e2'),
+         _ev('Book fair', '2026-11-20', 'e3'),            # a far row
+         _ev('Mystery thing', None, 'e9', description='Somebody mentioned it.')],
+        [_todo('Return library books', '2026-10-09', 'a1')])
+
+
+def test_undated_rows_have_their_own_group_before_the_to_do_list():
+    sections = _sections(_sender(), _undated_letter())
+    names = _headings(sections)
+    assert names[-2:] == ['Also mentioned', 'To do']
+    assert _titles(sections, 'Also mentioned') == ['Mystery thing']
+    for heading in ('Later', 'Further out', 'Today', 'Tomorrow'):
+        assert 'Mystery thing' not in _titles(sections, heading)
+    assert 'Date to confirm' not in names
+
+
+def test_the_also_mentioned_group_prints_in_html_and_text_as_full_rows():
+    sender = _sender()
+    html, text = _render(sender, _undated_letter())
+    assert html.count('Also mentioned') == 1
+    assert 'Date to confirm' not in html and 'DATE TO CONFIRM' not in text
+    assert 'ALSO MENTIONED' in text
+    assert text.index('ALSO MENTIONED') < text.index('Mystery thing')
+    assert text.index('Mystery thing') < text.index('TO DO')
+    row = [r for r in re.split(r'(?=<table class="dn-row")', html)
+           if 'Mystery thing' in r][0]
+    assert 'data-dn-compact' not in row
+    assert 'Somebody mentioned it.' in row
+    # the group heading comes after every dated group and before To do
+    assert html.index('Also mentioned') < html.index('Return library books')
+    assert html.index('Soccer practice') < html.index('Also mentioned')
+
+
+def test_a_letter_with_no_far_rows_still_groups_undated_rows_neutrally():
+    data = _data([_ev('Mystery thing', None, 'e9'),
+                  _ev('Soccer practice', '2026-10-05', 'e1', time='4:00 PM')])
+    assert _headings(_sections(_sender(), data)) == ['Today', 'Also mentioned']

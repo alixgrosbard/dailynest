@@ -33,17 +33,84 @@ def _dup(a, b, orgs=ORGS):
     return rh.are_duplicates(a, b, 'event', KIDS, orgs)
 
 
-def test_the_cause_was_the_prefix_comparison():
-    assert not rh.org_prefixes_conflict(ECFS, EC)
-    assert not rh.org_prefixes_conflict(EC, ECFS, ORGS)
+def test_the_name_shape_alone_proves_nothing():
+    # The shape is recognised, but a comparator only counts it when the
+    # ROWS vouch for it (leading_ok), because EC is also East Coast Academy.
+    assert rh._leading_initials_org(ECFS, EC)
+    assert rh.org_prefixes_conflict(ECFS, EC, ORGS)
+    assert not rh.org_prefixes_conflict(ECFS, EC, ORGS, leading_ok=True)
 
 
 def test_ec_and_the_full_school_name_are_one_row():
+    # the family is registered at the school and the short row names no
+    # other organisation
     assert _dup(_ev(ECFS), _ev(EC))
     assert _dup(_ev(EC), _ev(ECFS))
-    assert _dup(_ev(ECFS), _ev(EC), orgs=())
     kept, _acts, folded = letter_standard.one_fact_one_row(
         [_ev(ECFS), _ev(EC)], [], KIDS, ORGS)
+    assert len(kept) == 1 and len(folded) == 1
+
+
+def test_a_family_who_never_registered_the_school_gets_no_proof_from_initials():
+    assert not _dup(_ev(ECFS), _ev(EC), orgs=())
+    assert not _dup(_ev(ECFS), _ev(EC), orgs=['Riverdale Country School'])
+
+
+EAST_COAST_DETAIL = 'East Coast Academy invites parents to a meeting.'
+
+
+def test_east_coast_academy_is_not_ethical_culture():
+    # Astra's repro (PR 612): same initials, different school. Different
+    # source ids, no sender domains; the short row's detail names the other
+    # school, so nothing vouches for the pair.
+    a = _ev('Ethical Culture Fieldston School: Parent Meeting',
+            description='Ethical Culture Fieldston School Parent Association.',
+            gmail_id='g1')
+    b = _ev('EC: Parent Meeting', description=EAST_COAST_DETAIL, gmail_id='g2')
+    assert not _dup(a, b)
+    assert not _dup(b, a)
+    kept, _acts, folded = letter_standard.one_fact_one_row([a, b], [], KIDS, ORGS)
+    assert len(kept) == 2 and not folded
+
+
+def test_the_other_schools_name_in_the_title_or_place_also_blocks():
+    a = _ev('Ethical Culture Fieldston School: Parent Meeting')
+    assert not _dup(a, _ev('EC: Parent Meeting', location='East Coast Academy'))
+    assert not _dup(a, _ev('EC: Parent Meeting at East Coast Academy'))
+
+
+def test_the_registered_schools_own_name_in_the_detail_does_not_block():
+    a = _ev('Ethical Culture Fieldston School: Parent Meeting')
+    b = _ev('EC: Parent Meeting',
+            description='All Ethical Culture Fieldston School families. '
+                        'Open School Night follows.')
+    assert _dup(a, b)
+
+
+def test_the_same_source_email_vouches_for_the_initials():
+    a = _ev('Ethical Culture Fieldston School: Parent Meeting', gmail_id='g1')
+    b = _ev('EC: Parent Meeting', description=EAST_COAST_DETAIL, gmail_id='g1')
+    assert _dup(a, b, orgs=())
+
+
+def test_an_absent_domain_is_not_the_same_domain():
+    a = _ev('Ethical Culture Fieldston School: Parent Meeting',
+            source_sender='office@ecfs.org')
+    b = _ev('EC: Parent Meeting', description=EAST_COAST_DETAIL)
+    assert not _dup(a, b, orgs=())
+    # both present and the same: the same sender
+    b2 = _ev('EC: Parent Meeting', description=EAST_COAST_DETAIL,
+             source_sender='news@ecfs.org')
+    assert _dup(a, b2, orgs=())
+
+
+def test_the_founders_real_case_still_folds():
+    # "EC: Pre-K Open School Night" from the school's own mail, a family
+    # registered at Ethical Culture Fieldston School.
+    a = _ev(ECFS, gmail_id='g1', source_sender='office@ecfs.org')
+    b = _ev(EC, gmail_id='g2', description='Pre-K families are invited.')
+    assert _dup(a, b)
+    kept, _acts, folded = letter_standard.one_fact_one_row([a, b], [], KIDS, ORGS)
     assert len(kept) == 1 and len(folded) == 1
 
 
@@ -112,9 +179,19 @@ def test_a_numbered_school_is_never_initials():
 
 
 # --------------------------------------------------- the letter, both shapes
+class _Db:
+    """The family is registered at the school."""
+
+    def get_user_children(self, _uid):
+        return [{'name': 'Lucie', 'school': 'Ethical Culture Fieldston School'}]
+
+    def __getattr__(self, _name):
+        return lambda *a, **k: None
+
+
 def _sender(email):
     sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
-                          database=None, user_id='u1')
+                          database=_Db(), user_id='u1')
     sender._v2_local_now_cache = datetime(2026, 10, 5, 7, 0)
     sender._evening_letter_active_cache = False
     sender._cached_user_email = email

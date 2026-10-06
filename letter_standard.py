@@ -1727,9 +1727,10 @@ def fold_undated_into_dated(events, kid_names=(), org_names=()):
     """An undated event that is the same fact as a dated row folds into the
     dated row (founder 2026-10-06: "we should know those dates"). The
     comparator is ``row_hygiene.undated_twin_of_dated``; the dated row stays
-    and takes the longer description (``absorb_twin``). One dated twin only:
-    if the undated row matches dated rows on two different days it is
-    ambiguous and is left alone (it prints at the end of the events, never
+    and takes the longer description (``absorb_twin``). ONE dated twin
+    only: if more than one dated row qualifies (two days, or two same-day
+    meetings at different times) the occurrence is ambiguous and the
+    undated row is left alone (it prints under "Also mentioned", never
     dropped). Returns ``(events, [(gone, kept)])``."""
     import row_hygiene as rh
     events = list(events or [])
@@ -1749,7 +1750,7 @@ def fold_undated_into_dated(events, kid_names=(), org_names=()):
         twins = [d for d in dated
                  if rh.undated_twin_of_dated(row, d, 'event', kid_names,
                                              org_names)]
-        if not twins or len({rh.row_date(d, 'event') for d in twins}) != 1:
+        if len(twins) != 1:
             continue
         rh.absorb_twin(twins[0], row, 'event', org_names=org_names)
         gone.add(id(row))
@@ -1798,6 +1799,42 @@ def _roster_school_keys(row, children):
     return keys or every
 
 
+# The neutral group at the end of the events for a row nothing proves a day
+# for (never "Date to confirm", never under a time heading).
+ALSO_MENTIONED_HEADING = 'Also mentioned'
+
+_END_CUES = ('through', 'thru', 'until', 'till', 'to')
+
+
+def _stated_last_days(row, anchor_day):
+    """The last day(s) an undated row already states for itself: its own
+    ``end_date``, and any end its title or detail gives ("closed through
+    11/29", "Nov 25-29"), read with ``date_reader`` only. ``anchor_day``
+    (the calendar candidate's first day) settles a year-less date. Empty
+    when the row states no end."""
+    import date_reader
+    out = set()
+    own = str((row or {}).get('end_date') or '').strip()[:10]
+    if own:
+        out.add(own)
+    try:
+        anchor = date.fromisoformat(str(anchor_day)[:10])
+    except (TypeError, ValueError):
+        anchor = None
+    text = ' . '.join(str((row or {}).get(k) or '')
+                      for k in ('title', 'description'))
+    if not text.strip() or anchor is None:
+        return out
+    ranged = date_reader.parse_range(text, anchor=anchor)
+    if ranged:
+        out.add(ranged[1])
+    for hit in date_reader.find_dates(text, anchor=anchor):
+        before = text[:hit['start']].split()
+        if before and before[-1].lower().strip(',;:') in _END_CUES:
+            out.add(hit['date'])
+    return out
+
+
 def fold_undated_closure_into_calendar(events, calendar_rows, children=()):
     """An undated school closure whose published-calendar row has dates.
 
@@ -1816,12 +1853,18 @@ def fold_undated_closure_into_calendar(events, calendar_rows, children=()):
       row takes the calendar's dates IN PLACE (same row object) and stays
       one row.
 
-    A date is never guessed from the undated row's own words ("through
-    Nov 29" alone is an end date only). Returns
+    A date is never guessed from the undated row's own words. A last day the
+    row already states (an ``end_date``, or "through Nov 29" read by
+    ``date_reader``) is a known partial date: the calendar span's last day
+    has to be that same day, or the row neither folds nor takes dates and
+    stays as it was. A row that folds into the letter's calendar row hands
+    over any detail that row does not already say (``absorb_twin``:
+    "Aftercare remains open until 6 PM"). Returns
     ``(events, [(gone, kept)])``."""
     import school_calendar as sc
     import row_hygiene as rh
     events = list(events or [])
+    org_names = rh.org_names_from_children(children)
     pool = [c for c in calendar_rows or []
             if isinstance(c, dict) and rh.row_date(c, 'event')]
     undated = [e for e in events
@@ -1856,7 +1899,15 @@ def fold_undated_closure_into_calendar(events, calendar_rows, children=()):
         if len(spans) != 1:
             continue
         cal = found[0]
+        stated = _stated_last_days(row, rh.row_date(cal, 'event'))
+        cal_last = (str(cal.get('end_date') or '')[:10]
+                    or rh.row_date(cal, 'event'))
+        if stated and stated != {cal_last}:
+            # The row already says when it ends and the calendar says
+            # otherwise (11/29 against 11/27): neither is taken on faith.
+            continue
         if any(cal is e for e in events):
+            rh.absorb_twin(cal, row, 'event', org_names=org_names)
             gone.add(id(row))
             pairs.append((row, cal))
         else:

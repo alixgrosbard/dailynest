@@ -306,7 +306,8 @@ def pull_to_top(sections: List[Tuple[str, list]], today: date,
             if kind == 'event' and is_closure(item)}
         seen_breaks.discard('')
         for title, rows in sections:
-            if title in ('Earlier', 'Date to confirm', 'To do'):
+            if title in ('Earlier', 'Date to confirm', 'Also mentioned',
+                         'To do'):
                 out.append((title, rows))
                 continue
             keep = []

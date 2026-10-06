@@ -825,22 +825,13 @@ def _prefix_initials(words: Sequence[str]) -> frozenset:
     return frozenset(i for i in out if len(i) >= 3)
 
 
-def _leading_initials_org(title_a: str, title_b: str) -> bool:
-    """One title's organisation is a SHORT ALL-CAPS token and it is exactly
-    the initials of the LEADING words of the other title's longer
-    organisation: "EC" in front of the colon and "Ethical Culture Fieldston
-    School" (E, C, the first two words) on the other (founder's Oct 5
-    letter, Oct 8: "EC: Pre-K Open School Night" printed beside "Ethical
-    Culture Fieldston School: Pre-K Open School Night"). The full-initials
-    rule (_prefix_initials) never saw it: it wants every word's initial and
-    three letters at least, and "ECFS" is not "EC". Read off the title as
-    written: a lowercase "ec" is a word, not initials. The initials of
-    "Eastchester Middle" are EM, so "EC" is not that school, and two long
-    names ("Early Childhood", "Ethical Culture Fieldston School") never
-    match each other on initials. It only vouches for the NAME before the
-    colon; the day, the clock, the kids and the words still decide the
-    fold."""
-    for short_title, long_title in ((title_a, title_b), (title_b, title_a)):
+def _leading_initials_side(title_a: str, title_b: str):
+    """0 when ``title_a`` is the SHORT all-caps organisation and ``title_b``
+    the longer name whose leading words it abbreviates, 1 for the reverse,
+    None when neither is. The NAME SHAPE only: it proves nothing about who
+    sent either row (see ``leading_initials_identity``)."""
+    for side, (short_title, long_title) in enumerate(((title_a, title_b),
+                                                      (title_b, title_a))):
         m = _ORG_PREFIX_RE.match(short_title or '')
         if not m:
             continue
@@ -854,15 +845,163 @@ def _leading_initials_org(title_a: str, title_b: str) -> bool:
         count = len(initials)
         if (count <= len(long_words)
                 and ''.join(w[0] for w in long_words[:count]) == initials):
-            return True
+            return side
         kept = [w for w in long_words if w not in _INITIALISM_SKIP]
         if (count <= len(kept)
                 and ''.join(w[0] for w in kept[:count]) == initials):
-            return True
+            return side
+    return None
+
+
+def _leading_initials_org(title_a: str, title_b: str) -> bool:
+    """One title's organisation is a SHORT ALL-CAPS token and it is exactly
+    the initials of the LEADING words of the other title's longer
+    organisation: "EC" in front of the colon and "Ethical Culture Fieldston
+    School" (E, C, the first two words) on the other (founder's Oct 5
+    letter, Oct 8: "EC: Pre-K Open School Night" printed beside "Ethical
+    Culture Fieldston School: Pre-K Open School Night"). The full-initials
+    rule (_prefix_initials) never saw it: it wants every word's initial and
+    three letters at least, and "ECFS" is not "EC". Read off the title as
+    written: a lowercase "ec" is a word, not initials. The initials of
+    "Eastchester Middle" are EM, so "EC" is not that school, and two long
+    names ("Early Childhood", "Ethical Culture Fieldston School") never
+    match each other on initials.
+
+    This is the NAME SHAPE only. Two schools can share initials ("EC" is
+    also East Coast Academy), so the shape alone never proves anything:
+    ``leading_initials_identity`` has to vouch for the two ROWS before
+    ``leading_ok`` lets any comparator count it (Astra's review of PR 612)."""
+    return _leading_initials_side(title_a, title_b) is not None
+
+
+# Words that make a capitalised phrase read as an organisation's name.
+_ORG_NAME_WORDS = frozenset({
+    'school', 'academy', 'elementary', 'middle', 'high', 'prep', 'preschool',
+    'college', 'university', 'institute', 'montessori', 'church', 'temple',
+    'synagogue', 'jcc', 'ymca', 'center', 'centre', 'club', 'league', 'camp',
+    'daycare', 'conservatory',
+})
+_ORG_PHRASE_RE = re.compile(
+    r"\b((?:[A-Z][\w'’&.-]*\s+){1,4}(?:"
+    + '|'.join(w.upper() if w in ('jcc', 'ymca') else w.capitalize()
+               for w in sorted(_ORG_NAME_WORDS)) + r")\b)")
+# Capitalised words that open an ordinary event name, not an organisation.
+_ORG_PHRASE_NOISE = frozenset({
+    'open', 'pre-k', 'prek', 'pk', 'kindergarten', 'parent', 'parents',
+    'back', 'night', 'family', 'families', 'all', 'every', 'next', 'last',
+    'this', 'that', 'our', 'your', 'their', 'fall', 'spring', 'winter',
+    'summer', 'after', 'before', 'early', 'late', 'welcome', 'meet',
+    'greet', 'info', 'information', 'orientation', 'curriculum', 'grade',
+    'class', 'classes', 'new', 'at', 'to', 'in', 'on', 'for', 'and', 'with',
+    'first', 'second', 'third', 'fourth', 'fifth', 'lower', 'upper',
+})
+
+
+def _distinctive_org_words(text: str) -> frozenset:
+    out = set()
+    for w in re.findall(r"[a-z0-9][a-z0-9'’-]*", str(text or '').lower()):
+        w = w.split("'")[0].split('’')[0]
+        if (len(w) < 2 or w in _ORG_GENERIC_WORDS or w in _ORG_NAME_WORDS
+                or w in _ORG_PHRASE_NOISE or w.isdigit()):
+            continue
+        out.add(w)
+    return frozenset(out)
+
+
+def _registered_school_prefix(prefix: str, org_names=()) -> str:
+    """The canonical registered school a WHOLE organisation prefix names
+    (no grade or program after it), '' when it is not one of this family's
+    own schools. Only the family's registered names count here, never the
+    global alias list: a school the family does not attend proves nothing
+    about who sent a row."""
+    words = ' '.join(str(prefix or '').lower().split())
+    if not words or not org_names:
+        return ''
+    return _registered_aliases(org_names).get(words, '')
+
+
+def _row_names_other_org(row, own_title: str, canon: str, org_names=()) -> bool:
+    """True when the row's OWN text (its title after the colon, its detail
+    and its place) names an organisation that is not the registered school
+    ``canon``: "East Coast Academy" in a detail line. Capitalised phrases
+    that end in a school or club word only; a phrase whose distinctive
+    words are all inside one of the family's registered school names is
+    that school."""
+    parts = [str((row or {}).get('description') or ''),
+             str((row or {}).get('location') or '')]
+    m = _ORG_PREFIX_RE.match(own_title or '')
+    parts.append((own_title or '')[m.end(1) + 1:] if m else (own_title or ''))
+    text = ' . '.join(p for p in parts if p)
+    aliases = _registered_aliases(org_names)
+    own_words = set()
+    for alias, c in aliases.items():
+        if c == canon:
+            own_words |= _distinctive_org_words(alias)
+    for hit in _ORG_PHRASE_RE.finditer(text):
+        phrase = hit.group(1)
+        distinct = _distinctive_org_words(phrase)
+        if not distinct:
+            continue
+        if aliases.get(' '.join(phrase.lower().split())) == canon:
+            continue
+        if own_words and distinct <= own_words:
+            continue
+        return True
     return False
 
 
-def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
+def leading_initials_identity(ra, rb, title_a: str, title_b: str,
+                              org_names=()) -> bool:
+    """The two ROWS are provably the same organisation's, which is what a
+    leading-initials name match ("EC" / "Ethical Culture Fieldston School")
+    needs before it may fold or nest anything. Initials are shared between
+    schools, so the name shape never counts alone. At least one of:
+
+      (a) the same source email id;
+      (b) the same sender domain, both present (an absent domain never
+          counts as the same);
+      (c) the longer name is a school this family has REGISTERED, and the
+          short row's own words name no other organisation.
+
+    False when the titles are not a leading-initials pair at all."""
+    side = _leading_initials_side(title_a, title_b)
+    if side is None or not isinstance(ra, dict) or not isinstance(rb, dict):
+        return False
+    ia, ib = source_id(ra), source_id(rb)
+    if ia and ia == ib:
+        return True
+    da = sender_domain(str(ra.get('source_sender') or ''))
+    db_ = sender_domain(str(rb.get('source_sender') or ''))
+    if da and db_ and da == db_:
+        return True
+    short_row = ra if side == 0 else rb
+    short_title, long_title = ((title_a, title_b) if side == 0
+                               else (title_b, title_a))
+    canon = _registered_school_prefix(org_prefix(long_title), org_names)
+    return bool(canon and not _row_names_other_org(
+        short_row, short_title, canon, org_names))
+
+
+def sender_domains_conflict(ra, rb) -> bool:
+    """Both rows name a sender domain and they are different ones. An
+    absent domain is no evidence either way."""
+    da = sender_domain(str((ra or {}).get('source_sender') or ''))
+    db_ = sender_domain(str((rb or {}).get('source_sender') or ''))
+    return bool(da and db_ and da != db_)
+
+
+def orgs_conflict_for_rows(ra, rb, title_a: str, title_b: str,
+                           org_names=()) -> bool:
+    """``org_prefixes_conflict`` for two ROWS: a leading-initials name match
+    counts only when ``leading_initials_identity`` vouches for the pair."""
+    return org_prefixes_conflict(
+        title_a, title_b, org_names,
+        leading_ok=leading_initials_identity(ra, rb, title_a, title_b,
+                                             org_names))
+
+
+def _same_org_proven(title_a: str, title_b: str, org_names=(),
+                     leading_ok: bool = False) -> bool:
     """Both titles name an organisation before the colon and it is provably
     the same one: the same words, a known school or organisation alias, or
     one side is the other's initials. "Same first word" is not proof
@@ -883,10 +1022,12 @@ def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
     # not "Packer School", "MS 51" is not "Montessori School".
     return bool(wa and wb and ((len(wb) == 1 and wb[0] in _prefix_initials(wa))
                                or (len(wa) == 1 and wa[0] in _prefix_initials(wb))
-                               or _leading_initials_org(title_a, title_b)))
+                               or (leading_ok
+                                   and _leading_initials_org(title_a, title_b))))
 
 
-def _initials_only_org_match(title_a: str, title_b: str, org_names=()) -> bool:
+def _initials_only_org_match(title_a: str, title_b: str, org_names=(),
+                             leading_ok: bool = False) -> bool:
     """The two organisations before the colon are the same ONLY because one
     is the other's initials ("WGES" for "Walnut Grove Elementary School"):
     no shared words, no registered school, no named alias vouches for it."""
@@ -904,11 +1045,13 @@ def _initials_only_org_match(title_a: str, title_b: str, org_names=()) -> bool:
         return False
     return bool((len(wb) == 1 and wb[0] in _prefix_initials(wa))
                 or (len(wa) == 1 and wa[0] in _prefix_initials(wb))
-                or _leading_initials_org(title_a, title_b))
+                or (leading_ok
+                    and _leading_initials_org(title_a, title_b)))
 
 
 def org_prefixes_conflict(title_a: str, title_b: str,
-                          org_names: Iterable[str] = ()) -> bool:
+                          org_names: Iterable[str] = (),
+                          leading_ok: bool = False) -> bool:
     """True when BOTH titles name an organisation before the colon and
     those organisations are different ones. "LMMS Band" vs "Harrison HS
     Band" conflict; "Harrison HS Band" vs "Harrison High School Band" do
@@ -937,7 +1080,8 @@ def org_prefixes_conflict(title_a: str, title_b: str,
     if (wb[0] == ia or wa[0] == ib
             or (len(wb) == 1 and wb[0] in _prefix_initials(wa))
             or (len(wa) == 1 and wa[0] in _prefix_initials(wb))
-            or _leading_initials_org(title_a, title_b)):
+            or (leading_ok
+                and _leading_initials_org(title_a, title_b))):
         # "Champions Martial Arts" and "CMA Upper West Side" (Karyn
         # Marciniak 2026-09-20): one side leads with the other's initials
         # and the rest names a branch, not a different organisation.
@@ -1020,7 +1164,7 @@ def canceled_twin(live, canceled, kid_names: Iterable[str] = (),
     if not _kids_compatible(effective_kid(live, 'event', kid_names),
                             effective_kid(canceled, 'event', kid_names)):
         return False
-    if org_prefixes_conflict(lt, ct, org_names):
+    if orgs_conflict_for_rows(live, canceled, lt, ct, org_names):
         return False
     # Compare with the organisation set aside on both sides, and again
     # with it kept on both sides: "West Side Little League game" names its
@@ -2410,7 +2554,10 @@ def _one_word_evidence(ra, rb, kind, kid_names, org_names, ca, cb) -> bool:
         # Day" / "Ethical Culture: Photo Day" (the colon-on-both case is
         # _same_org_proven below; two colon-less titles stay as they were).
         return True
-    return _same_org_proven(row_title(ra, kind), row_title(rb, kind), org_names)
+    ta_, tb_ = row_title(ra, kind), row_title(rb, kind)
+    return _same_org_proven(
+        ta_, tb_, org_names,
+        leading_ok=leading_initials_identity(ra, rb, ta_, tb_, org_names))
 
 
 _TEMPORAL_TAIL_RE = re.compile(
@@ -2546,15 +2693,18 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         return False
     orgs = _keep_orgs(org_names)
     prefix_a, prefix_b = org_prefix(ta_raw), org_prefix(tb_raw)
-    if _initials_only_org_match(ta_raw, tb_raw, orgs):
+    # "EC" and "Ethical Culture Fieldston School" are one organisation only
+    # when the ROWS say so (same source, same sender domain, or the long
+    # name is this family's own school and the short row names no other):
+    # initials are shared between schools (Astra, PR 612).
+    lead_ok = leading_initials_identity(ra, rb, ta_raw, tb_raw, orgs)
+    if _initials_only_org_match(ta_raw, tb_raw, orgs, leading_ok=lead_ok):
         # Initials alone are only as good as the senders agree: "WGES" from
         # westgate.k12.us is not "Walnut Grove Elementary" from
         # walnutgrove.org. With no sender domain on a side, the old rule.
-        dom_a = sender_domain(str(ra.get('source_sender') or ''))
-        dom_b = sender_domain(str(rb.get('source_sender') or ''))
-        if dom_a and dom_b and dom_a != dom_b:
+        if sender_domains_conflict(ra, rb):
             return False
-    if org_prefixes_conflict(ta_raw, tb_raw, orgs):
+    if org_prefixes_conflict(ta_raw, tb_raw, orgs, leading_ok=lead_ok):
         # One email can name its organisation two ways: "RE@Fourth U" and
         # "Fourth Universalist" (Marciniak, Oct 4). Same source and a shared
         # distinctive word is enough for the prefix; the words still decide.
@@ -2568,7 +2718,7 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
     # other's initials), read before the prefix is stripped below. A shared
     # first word is not proof: "Greenwich Pediatric Dental" is not
     # "Greenwich Orthodontics".
-    proven_org = _same_org_proven(ta_raw, tb_raw, orgs)
+    proven_org = _same_org_proven(ta_raw, tb_raw, orgs, leading_ok=lead_ok)
     # When BOTH titles name the organisation before the colon and it is
     # the same one ("St. Paul's Day School:" / "SPDS:"), the prefix is
     # presentation and the words after it are the fact. With a prefix on
@@ -2813,12 +2963,19 @@ def undated_twin_of_dated(und, dated, kind: str = 'event',
     tu_raw, td_raw = spelled_alike(tu_raw, td_raw)
     if status_conflict(tu_raw, td_raw):
         return False
+    # The same conflict guard are_duplicates applies: two explicit sender
+    # domains that differ are two senders, whatever the words say.
+    if sender_domains_conflict(und, dated):
+        return False
     orgs = _keep_orgs(org_names)
     pu, pd = org_prefix(tu_raw), org_prefix(td_raw)
     drop_token = ''
     if pu and pd:
         if not (_prefix_words(pu) == _prefix_words(pd)
-                or _same_org_proven(tu_raw, td_raw, orgs)):
+                or _same_org_proven(
+                    tu_raw, td_raw, orgs,
+                    leading_ok=leading_initials_identity(
+                        und, dated, tu_raw, td_raw, orgs))):
             return False
     elif pu and not pd:
         return False
@@ -2826,9 +2983,10 @@ def undated_twin_of_dated(und, dated, kind: str = 'event',
         m = _LEADING_CAPS_RE.match(tu_raw)
         if m:
             token = m.group(1)
-            synthetic = f'{token}: x'
+            synthetic = f'{token}: {m.group(2)}'
             if (_same_org_proven(synthetic, td_raw, orgs)
-                    or _leading_initials_org(synthetic, td_raw)
+                    or leading_initials_identity(und, dated, synthetic,
+                                                 td_raw, orgs)
                     or token.lower() in _prefix_words(pd)):
                 drop_token = token
     rest_u = tu_raw
@@ -2937,7 +3095,7 @@ def event_is_its_own_todo(event, action, kid_names: Iterable[str] = (),
     if not _kids_compatible(effective_kid(event, 'event', kid_names),
                             effective_kid(action, 'action', kid_names)):
         return False
-    if status_conflict(te, ta_) or org_prefixes_conflict(te, ta_):
+    if status_conflict(te, ta_) or orgs_conflict_for_rows(event, action, te, ta_, org_names):
         return False
     ce, ca = row_clock(event), row_clock(action)
     if ce and ca and ce != ca:
@@ -2988,7 +3146,8 @@ def _group_conflict(a, b, kind, org_names=()) -> bool:
     two organisations, two clocks, or two days. Otherwise a bare
     "Practice" would chain "Soccer: practice" at 4 and "Hockey: practice"
     at 6 into one row."""
-    if org_prefixes_conflict(row_title(a, kind), row_title(b, kind), org_names):
+    if orgs_conflict_for_rows(a, b, row_title(a, kind), row_title(b, kind),
+                              org_names):
         return True
     ca, cb = row_clock(a), row_clock(b)
     if ca and cb and ca != cb and not clocks_are_minutes_apart(ca, cb):

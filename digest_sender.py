@@ -7717,9 +7717,12 @@ class DigestSender:
             _tonight = False
         # No "Date to confirm" heading (founder 2026-10-06: "we should know
         # those dates"): an event still undated after the folds in
-        # _one_brain_resolve_undated prints at the end of the events in the
-        # ordinary full row, never dropped. The clean letter's shape still
-        # reads the heading, so it keeps it.
+        # _one_brain_resolve_undated prints in the ordinary full row, never
+        # dropped, in its own neutral "Also mentioned" group after every
+        # dated group and before To do. Never under Later or Further out
+        # (that implies a time it does not have), never "Date to confirm".
+        # The clean letter's shape still reads the old heading, so it keeps
+        # it.
         _undated_tail = []
         try:
             import letter_standard as _ls_undated
@@ -7734,18 +7737,10 @@ class DigestSender:
             _letter_fit.FURTHER_OUT_HEADING,
             'Date to confirm', 'To do') if grouped.get(heading)]
         if _undated_tail:
-            _slot = None
-            for _i in range(len(ordered) - 1, -1, -1):
-                if ordered[_i][0] in ('Later', _letter_fit.FURTHER_OUT_HEADING):
-                    _slot = _i
-                    break
-            if _slot is not None:
-                ordered[_slot] = (ordered[_slot][0],
-                                  list(ordered[_slot][1]) + _undated_tail)
-            else:
-                _at = next((i for i, (h, _r) in enumerate(ordered)
-                            if h == 'To do'), len(ordered))
-                ordered.insert(_at, ('Later', _undated_tail))
+            _at = next((i for i, (h, _r) in enumerate(ordered)
+                        if h == 'To do'), len(ordered))
+            ordered.insert(_at, (_ls_undated.ALSO_MENTIONED_HEADING,
+                                 _undated_tail))
         # A cancellation or schedule change in the next week is the first
         # thing in the letter (Jen Himmel 2026-10-01: Ari's canceled
         # after-school sat second under Today). Same rows, printed once.
