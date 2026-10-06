@@ -57,7 +57,9 @@ twin, the subject and the preview all read the same rows):
    closed for the holiday", "ECFS: Holiday / Aftercare open 8-6" all stay).
    The existing say-it-once passes (letter_standard.one_fact_one_row) run
    once more on exactly the printed rows.
-8. Undated events print only if the writer marked them must-know.
+8. Undated events print only if the writer marked them must-know, they are
+   a school closure or break ("Fall Recess (school closed through Nov 29)"),
+   or their end date is today or later; they print under "Date to confirm".
 9. Never empty: if the shape would print nothing while the letter had rows,
    the letter is left as it was.
 
@@ -390,6 +392,35 @@ def is_closure(item) -> bool:
         return bool(_scl.is_closure(item) or _scl.is_planned_day_off(item))
     except Exception:
         return False
+
+
+_UNDATED_CLOSURE_RE = re.compile(
+    r"\b(?:holiday|closed|closure|no\s+school|no\s+classes|day\s+off|break|"
+    r"recess|vacation)\b", re.I)
+
+
+def _end_day(item):
+    value = str((item or {}).get('end_date') or '').strip()
+    try:
+        return datetime.strptime(value[:10], '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return None
+
+
+def undated_prints(item, today: date) -> bool:
+    """An event with no start day prints (under Date to confirm) when it is
+    must-know, when it is a school closure or break (the published-calendar
+    kinds, the shared closure tests, or closure words in its title), or when
+    its end date is today or later: a "through Nov 29" row must never
+    vanish just because nobody gave it a first day."""
+    if is_must_know(item):
+        return True
+    end = _end_day(item)
+    if end is not None and end >= today:
+        return True
+    if is_closure(item):
+        return True
+    return bool(_UNDATED_CLOSURE_RE.search(str((item or {}).get('title') or '')))
 
 
 def important_far(item, day, today: date) -> bool:
@@ -795,7 +826,7 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
                     # To do already.
                     report['held'].append((kind, item, 'not_in_todo'))
                 elif heading == _UNDATED_HEADING:
-                    if is_must_know(item):
+                    if undated_prints(item, today):
                         undated.append((kind, item))
                     else:
                         report['held'].append((kind, item, 'undated'))

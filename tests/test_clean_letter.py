@@ -1069,6 +1069,63 @@ _HOMEWORK = ['Complete the Unit 1 Test', 'Finish the book report',
              'Complete the Unit 2 Quiz']
 
 
+def _undated_data(*events):
+    return {'_one_brain_two_layer': True,
+            'events': [_ev('Soccer practice', '2026-10-05', 'k1')]
+            + list(events),
+            'action_items': []}
+
+
+def test_an_undated_school_closure_prints_in_html_and_text():
+    def data():
+        return _undated_data(
+            _ev('Fall Recess (school closed through Nov 29)', None, 'r1'))
+    _sender_, html, text, _subject = _render(FOUNDER, data)
+    assert 'Fall Recess (school closed through Nov 29)' in html
+    assert 'Fall Recess (school closed through Nov 29)' in text
+    assert 'Date to confirm' in html
+    assert 'r1' not in clean_letter.held_event_ids(html)
+    sections = _sections(_sender(), data())
+    assert 'Fall Recess (school closed through Nov 29)' in _titles(
+        sections, 'Date to confirm')
+
+
+@pytest.mark.parametrize('title', ['Winter Vacation', 'Spring Break',
+                                   'No school', 'Holiday', 'School closed'])
+def test_undated_closure_words_print(title):
+    sections = _sections(_sender(), _undated_data(_ev(title, None, 'r2')))
+    assert title in _titles(sections, 'Date to confirm')
+
+
+def test_a_published_closure_kind_with_no_date_prints():
+    row = _ev('Teacher day', None, 'r3', _school_calendar_kind='pd_day')
+    sections = _sections(_sender(), _undated_data(row))
+    assert 'Teacher day' in _titles(sections, 'Date to confirm')
+
+
+def test_an_undated_non_closure_non_must_know_event_still_waits():
+    data = _undated_data(_ev('Mystery thing', None, 'u1'))
+    html = _sender()._generate_html_v2_one_brain(data, 10)
+    assert 'Mystery thing' not in html
+    assert 'u1' in clean_letter.held_event_ids(html)
+
+
+def test_an_event_with_only_a_future_end_date_prints():
+    data = _undated_data(_ev('Camp session', None, 'u2',
+                             end_date='2026-11-29'))
+    _sender_, html, text, _subject = _render(FOUNDER, lambda: data)
+    assert 'Camp session' in html and 'Camp session' in text
+    assert 'u2' not in clean_letter.held_event_ids(html)
+
+
+def test_an_undated_event_whose_end_date_has_passed_still_waits():
+    data = _undated_data(_ev('Camp session', None, 'u3',
+                             end_date='2026-09-29'))
+    html = _sender()._generate_html_v2_one_brain(data, 10)
+    assert 'Camp session' not in html
+    assert 'u3' in clean_letter.held_event_ids(html)
+
+
 def _fuzz_data(rng, n):
     day0 = date(2026, 10, 5)
 
@@ -1089,6 +1146,8 @@ def _fuzz_data(rng, n):
             row['description'] = f'detail {n}x{i}'
         if rng.random() < 0.15:
             row['_editorial_layer'] = 'must_know'
+        if row.get('date') is None and rng.random() < 0.5:
+            row['end_date'] = iso(rng.randint(-3, 30))
         events.append(row)
     for i in range(rng.randint(2, 14)):
         pool = rng.choice([_ASKS, _ASKS, _PREPS, _HOMEWORK])
@@ -1132,6 +1191,8 @@ def test_randomized_nothing_the_ordinary_letter_needs_is_lost(hour):
                 day = clean_letter._day(item, kind)
                 must = (heading in ('Today', 'Tonight', 'Tomorrow')
                         or clean_letter.is_must_know(item)
+                        or (kind == 'event' and heading == 'Date to confirm'
+                            and clean_letter.undated_prints(item, today))
                         or (kind == 'action' and day is not None
                             and day < today))
                 shown = title in html and title in text
