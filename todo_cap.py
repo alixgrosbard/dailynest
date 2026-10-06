@@ -129,6 +129,32 @@ def _day(value):
         return None
 
 
+# Row hygiene hides a to-do three days after its date, so a to-do overdue
+# up to that long is still owed and still prints.
+OVERDUE_GRACE_DAYS = 3
+
+
+def prep_needs_own_row(action, event, today):
+    """A prep to-do linked to a LATER event whose OWN deadline is today,
+    tomorrow or overdue within the three-day grace prints as a dated To do
+    row, never only as the gray line under its event (founder 2026-10-06):
+    the gray line carries no date, so the costume is due today and the
+    letter would only say the concert is Saturday. Dates and the explicit
+    event link only, no words. A to-do due the same day as its event, or
+    after it, stays the gray line. An event with no day has nothing the
+    deadline could be later than, so the to-do's own deadline is the only
+    date there is and it prints."""
+    today = today if isinstance(today, date) else date.today()
+    due = _day((action or {}).get('deadline'))
+    if due is None:
+        return False
+    if not (today - timedelta(days=OVERDUE_GRACE_DAYS)
+            <= due <= today + timedelta(days=1)):
+        return False
+    event_day = _day((event or {}).get('date'))
+    return event_day is None or due < event_day
+
+
 def most_urgent_v2(rows, today, count=None):
     """Soonest due first, then undated by urgency. Five at most, but a
     to-do due today or tomorrow (or overdue) is never cut."""

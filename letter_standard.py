@@ -43,6 +43,7 @@ Pure: no network, no database, no model call. Fail-open to an explicit
 
 from __future__ import annotations
 
+import os
 import html as _htmllib
 import re
 from datetime import date, datetime, timedelta
@@ -1722,6 +1723,160 @@ def fold_same_fact(rows, kind, kid_names=(), org_names=()):
     return kept, pairs
 
 
+def fold_undated_into_dated(events, kid_names=(), org_names=()):
+    """An undated event that is the same fact as a dated row folds into the
+    dated row (founder 2026-10-06: "we should know those dates"). The
+    comparator is ``row_hygiene.undated_twin_of_dated``; the dated row stays
+    and takes the longer description (``absorb_twin``). One dated twin only:
+    if the undated row matches dated rows on two different days it is
+    ambiguous and is left alone (it prints at the end of the events, never
+    dropped). Returns ``(events, [(gone, kept)])``."""
+    import row_hygiene as rh
+    events = list(events or [])
+    # A published-calendar row is never the survivor here: it is a day of
+    # one school's calendar, and whether an undated closure belongs to it is
+    # decided by school (fold_undated_closure_into_calendar), not by words.
+    dated = [e for e in events
+             if isinstance(e, dict) and rh.row_date(e, 'event')
+             and not rh.is_published_calendar_row(e)]
+    undated = [e for e in events
+               if isinstance(e, dict) and not rh.row_date(e, 'event')
+               and not rh.is_curated(e)]
+    if not dated or not undated:
+        return events, []
+    gone, pairs = set(), []
+    for row in undated:
+        twins = [d for d in dated
+                 if rh.undated_twin_of_dated(row, d, 'event', kid_names,
+                                             org_names)]
+        if not twins or len({rh.row_date(d, 'event') for d in twins}) != 1:
+            continue
+        rh.absorb_twin(twins[0], row, 'event', org_names=org_names)
+        gone.add(id(row))
+        pairs.append((row, twins[0]))
+    return [e for e in events if id(e) not in gone], pairs
+
+
+def _closure_title(row):
+    """The row's title with the closure words the published calendar's own
+    titles carry; a title that only says it in its detail line ("Fall
+    Recess", detail "School closed through 11/29") is read as closed."""
+    import school_calendar as sc
+    title = str((row or {}).get('title') or '').strip()
+    if sc._PUBLISHED_CLOSURE_RE.search(title):
+        return title
+    detail = str((row or {}).get('description') or '').strip()
+    if detail and sc._PUBLISHED_CLOSURE_RE.search(detail):
+        return title + ' - school closed'
+    return title
+
+
+def _calendar_key_of(row):
+    return (row.get('_school_calendar_key') or row.get('school_calendar_key')
+            or row.get('school_key') or '')
+
+
+def _calendar_name_of(row):
+    return str(row.get('school_name') or row.get('location') or '').strip()
+
+
+def _roster_school_keys(row, children):
+    """The school keys of the kids a row names; every registered school
+    when it names none."""
+    import school_calendar as sc
+    from row_hygiene import kid_set
+    named = kid_set(str((row or {}).get('child') or ''))
+    keys, every = set(), set()
+    for child in children or []:
+        key = sc.school_key(str((child or {}).get('school') or ''))
+        if not key:
+            continue
+        every.add(key)
+        first = str((child or {}).get('name') or '').strip().lower().split()
+        if first and first[0] in named:
+            keys.add(key)
+    return keys or every
+
+
+def fold_undated_closure_into_calendar(events, calendar_rows, children=()):
+    """An undated school closure whose published-calendar row has dates.
+
+    "Fall Recess - school closed" with no day, detail "closed through 11/29",
+    beside the school's published calendar row Nov 25 to 29 (founder
+    2026-10-06). Reuses the calendar's own matching: ``school_calendar``'s
+    strict published-closure title test and its school identity helpers, no
+    word list of its own. Both rows have to be closures of the SAME school
+    (the calendar row's school is one of the kids' schools the row names, or
+    of every registered school when it names none) with agreeing kids, and
+    exactly one upcoming calendar span may match. Then:
+
+    - the calendar row is one of the letter's own ``events``: the undated
+      row folds into it and leaves;
+    - it is not (a stored calendar row read from the store): the undated
+      row takes the calendar's dates IN PLACE (same row object) and stays
+      one row.
+
+    A date is never guessed from the undated row's own words ("through
+    Nov 29" alone is an end date only). Returns
+    ``(events, [(gone, kept)])``."""
+    import school_calendar as sc
+    import row_hygiene as rh
+    events = list(events or [])
+    pool = [c for c in calendar_rows or []
+            if isinstance(c, dict) and rh.row_date(c, 'event')]
+    undated = [e for e in events
+               if isinstance(e, dict) and not rh.row_date(e, 'event')
+               and not rh.is_curated(e)]
+    if not pool or not undated:
+        return events, []
+    gone, pairs = set(), []
+    for row in undated:
+        title = _closure_title(row)
+        if not sc._PUBLISHED_CLOSURE_RE.search(title):
+            continue
+        schools = _roster_school_keys(row, children)
+        if not schools:
+            continue
+        kids = rh.kid_set(str(row.get('child') or ''))
+        found = []
+        for cal in pool:
+            key = _calendar_key_of(cal)
+            if not key or sc.school_key(key) not in schools:
+                continue
+            if not sc._published_closure_titles_match(
+                    title, str(cal.get('title') or ''), _calendar_name_of(cal)):
+                continue
+            audience = cal.get('_school_calendar_children')
+            if kids and isinstance(audience, list) and audience:
+                if not kids <= rh.kid_set(','.join(audience)):
+                    continue
+            found.append(cal)
+        spans = {(rh.row_date(c, 'event'), str(c.get('end_date') or '')[:10])
+                 for c in found}
+        if len(spans) != 1:
+            continue
+        cal = found[0]
+        if any(cal is e for e in events):
+            gone.add(id(row))
+            pairs.append((row, cal))
+        else:
+            # Takes the calendar's dates in place (same row object, same
+            # place in the letter); nothing is guessed from its own words.
+            row['date'] = rh.row_date(cal, 'event')
+            end = str(cal.get('end_date') or '')[:10]
+            if end and end != row['date']:
+                row['end_date'] = end
+            row['_date_from_calendar'] = True
+    return [e for e in events if id(e) not in gone], pairs
+
+
+def undated_fold_enabled() -> bool:
+    """Kill switch UNDATED_FOLD, unset = ON for every family, `0` = the old
+    letter (undated events under "Date to confirm", never folded)."""
+    raw = str(os.environ.get('UNDATED_FOLD') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
 def one_fact_one_row(events, actions, kid_names=(), org_names=()):
     """Every render-time "say it once" pass, in the order the one-brain
     renderer runs them, on exactly the rows about to print. Returns
@@ -1750,6 +1905,15 @@ def one_fact_one_row(events, actions, kid_names=(), org_names=()):
     dropped = (list(canceled) + list(copies) + list(twin_spans)
                + list(span_days) + list(stale_times) + list(run_days)
                + list(late_copies))
+    # An undated event that is the same fact as a dated row folds into the
+    # dated row (founder 2026-10-06: "we should know those dates").
+    try:
+        if undated_fold_enabled():
+            events, undated_twins = fold_undated_into_dated(
+                events, kid_names, org_names)
+            dropped += list(undated_twins)
+    except Exception as e:  # noqa: BLE001  the earlier passes still stand
+        print(f'[one-brain] undated fold skipped (non-fatal): {e}')
     try:
         if enforce_enabled():
             folded_events, ev_twins = fold_same_fact(

@@ -825,6 +825,43 @@ def _prefix_initials(words: Sequence[str]) -> frozenset:
     return frozenset(i for i in out if len(i) >= 3)
 
 
+def _leading_initials_org(title_a: str, title_b: str) -> bool:
+    """One title's organisation is a SHORT ALL-CAPS token and it is exactly
+    the initials of the LEADING words of the other title's longer
+    organisation: "EC" in front of the colon and "Ethical Culture Fieldston
+    School" (E, C, the first two words) on the other (founder's Oct 5
+    letter, Oct 8: "EC: Pre-K Open School Night" printed beside "Ethical
+    Culture Fieldston School: Pre-K Open School Night"). The full-initials
+    rule (_prefix_initials) never saw it: it wants every word's initial and
+    three letters at least, and "ECFS" is not "EC". Read off the title as
+    written: a lowercase "ec" is a word, not initials. The initials of
+    "Eastchester Middle" are EM, so "EC" is not that school, and two long
+    names ("Early Childhood", "Ethical Culture Fieldston School") never
+    match each other on initials. It only vouches for the NAME before the
+    colon; the day, the clock, the kids and the words still decide the
+    fold."""
+    for short_title, long_title in ((title_a, title_b), (title_b, title_a)):
+        m = _ORG_PREFIX_RE.match(short_title or '')
+        if not m:
+            continue
+        raw = m.group(1).strip()
+        if not (raw.isalpha() and raw.isupper() and 2 <= len(raw) <= 5):
+            continue
+        long_words = _prefix_words(org_prefix(long_title))
+        if len(long_words) < 2:
+            continue
+        initials = raw.lower()
+        count = len(initials)
+        if (count <= len(long_words)
+                and ''.join(w[0] for w in long_words[:count]) == initials):
+            return True
+        kept = [w for w in long_words if w not in _INITIALISM_SKIP]
+        if (count <= len(kept)
+                and ''.join(w[0] for w in kept[:count]) == initials):
+            return True
+    return False
+
+
 def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
     """Both titles name an organisation before the colon and it is provably
     the same one: the same words, a known school or organisation alias, or
@@ -845,7 +882,8 @@ def _same_org_proven(title_a: str, title_b: str, org_names=()) -> bool:
     # Three letters at least, and never a numbered school: "PS 321" is
     # not "Packer School", "MS 51" is not "Montessori School".
     return bool(wa and wb and ((len(wb) == 1 and wb[0] in _prefix_initials(wa))
-                               or (len(wa) == 1 and wa[0] in _prefix_initials(wb))))
+                               or (len(wa) == 1 and wa[0] in _prefix_initials(wb))
+                               or _leading_initials_org(title_a, title_b)))
 
 
 def _initials_only_org_match(title_a: str, title_b: str, org_names=()) -> bool:
@@ -865,7 +903,8 @@ def _initials_only_org_match(title_a: str, title_b: str, org_names=()) -> bool:
     if _org_alias(pa) and _org_alias(pa) == _org_alias(pb):
         return False
     return bool((len(wb) == 1 and wb[0] in _prefix_initials(wa))
-                or (len(wa) == 1 and wa[0] in _prefix_initials(wb)))
+                or (len(wa) == 1 and wa[0] in _prefix_initials(wb))
+                or _leading_initials_org(title_a, title_b))
 
 
 def org_prefixes_conflict(title_a: str, title_b: str,
@@ -897,7 +936,8 @@ def org_prefixes_conflict(title_a: str, title_b: str,
     ib = ''.join(w[0] for w in wb)
     if (wb[0] == ia or wa[0] == ib
             or (len(wb) == 1 and wb[0] in _prefix_initials(wa))
-            or (len(wa) == 1 and wa[0] in _prefix_initials(wb))):
+            or (len(wa) == 1 and wa[0] in _prefix_initials(wb))
+            or _leading_initials_org(title_a, title_b)):
         # "Champions Martial Arts" and "CMA Upper West Side" (Karyn
         # Marciniak 2026-09-20): one side leads with the other's initials
         # and the rest names a branch, not a different organisation.
@@ -2721,6 +2761,89 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
                     large - small, kid_firsts):
                 return False
     return overlap >= UNDATED_OVERLAP
+
+
+_LEADING_CAPS_RE = re.compile(r"^\s*([A-Z]{2,5})\b\s+(\S.*)$")
+
+
+def undated_twin_of_dated(und, dated, kind: str = 'event',
+                          kid_names: Iterable[str] = (),
+                          org_names: Iterable[str] = ()) -> bool:
+    """An EVENT with no day that is the same fact as a dated event.
+
+    ``are_duplicates`` refuses this pair for one reason only: it wants a
+    named kid or one source email to tie an undated row to a dated one, or
+    one title strictly inside the other. Alix's Oct 5 letter printed "EC
+    Halloween Costume Swap" (8:25 AM, no date) in "Date to confirm" right
+    beside the same swap with its date, and the founder's rule is "we
+    should know those dates": the undated row IS the dated one.
+
+    The narrowest change that lets it fold, events only, exactly one side
+    undated: the kids are compatible, no clock time disagrees, no status
+    word (canceled, moved) differs, the ORGANISATION agrees, and every
+    significant word of the undated title is inside the dated one (at least
+    ``UNDATED_MIN_TOKENS`` of them), with whatever the dated row adds being
+    only a place, its organisation or a kid's name (the same bar the
+    existing short-twin rule uses, so "Piano lesson" is not "Piano lesson
+    recital").
+
+    The organisation agrees when: neither title names one before the colon;
+    or both do and it is provably the same one (``_same_org_proven``, which
+    includes the leading-initials rule: "EC" is Ethical Culture Fieldston
+    School); or only the dated title names one and the undated title opens
+    with a short ALL-CAPS token that is that organisation's initials, an
+    alias, or a word of its name ("EC Halloween Costume Swap" beside
+    "Fieldston EC: Halloween Costume Swap"). An undated title that names an
+    organisation the dated one does not is never a twin. Never a cancel
+    pair, never a curated row."""
+    if kind != 'event' or not isinstance(und, dict) or not isinstance(dated, dict):
+        return False
+    if row_date(und, kind) or not row_date(dated, kind):
+        return False
+    tu_raw = without_kid_prefix(row_title(und, kind), kid_names)
+    td_raw = without_kid_prefix(row_title(dated, kind), kid_names)
+    if not tu_raw or not td_raw:
+        return False
+    if not _kids_compatible(effective_kid(und, kind, kid_names),
+                            effective_kid(dated, kind, kid_names)):
+        return False
+    cu, cd = row_clock(und), row_clock(dated)
+    if cu and cd and cu != cd:
+        return False
+    tu_raw, td_raw = spelled_alike(tu_raw, td_raw)
+    if status_conflict(tu_raw, td_raw):
+        return False
+    orgs = _keep_orgs(org_names)
+    pu, pd = org_prefix(tu_raw), org_prefix(td_raw)
+    drop_token = ''
+    if pu and pd:
+        if not (_prefix_words(pu) == _prefix_words(pd)
+                or _same_org_proven(tu_raw, td_raw, orgs)):
+            return False
+    elif pu and not pd:
+        return False
+    elif pd and not pu:
+        m = _LEADING_CAPS_RE.match(tu_raw)
+        if m:
+            token = m.group(1)
+            synthetic = f'{token}: x'
+            if (_same_org_proven(synthetic, td_raw, orgs)
+                    or _leading_initials_org(synthetic, td_raw)
+                    or token.lower() in _prefix_words(pd)):
+                drop_token = token
+    rest_u = tu_raw
+    if pu and pd:
+        rest_u = strip_org_prefix(tu_raw, orgs)
+    elif drop_token:
+        rest_u = _LEADING_CAPS_RE.match(tu_raw).group(2)
+    rest_d = strip_org_prefix(td_raw, orgs) if pd else td_raw
+    tok_u = significant_tokens(rest_u, kid_names, orgs)
+    tok_d = significant_tokens(rest_d, kid_names, orgs)
+    if len(tok_u) < UNDATED_MIN_TOKENS or not (tok_u <= tok_d):
+        return False
+    kid_firsts = {str(n or '').split()[0].casefold()
+                  for n in kid_names or () if str(n or '').strip()}
+    return _dated_extras_are_only_place(dated, td_raw, tok_d - tok_u, kid_firsts)
 
 
 def is_carried_row(row) -> bool:
