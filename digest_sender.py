@@ -6217,6 +6217,7 @@ class DigestSender:
         related event is beyond the selected horizon.
         """
         today = self._v2_now_local().date()
+        parsed_data = self._one_brain_resolve_undated(parsed_data, today)
         projected = one_brain_render_projection(parsed_data, today)
         self._render_horizon_days = projected['_render_horizon_days']
         self._render_horizon_source_count = projected[
@@ -6224,6 +6225,109 @@ class DigestSender:
         self._render_horizon_deferred_count = projected[
             '_render_deferred_row_count']
         return self._one_brain_conform_to_standard(projected, today)
+
+    def _one_brain_resolve_undated(self, parsed_data: Dict, today) -> Dict:
+        """An event with no day is never left to a "Date to confirm"
+        heading when the letter or the family's published calendar knows its
+        date (founder 2026-10-06: "we should know those dates").
+
+        Runs on the full letter BEFORE the 30/60/90 window, so a row that
+        is the same fact as one the window leaves out leaves with it:
+
+        1. an undated event that is the same fact as a dated row folds into
+           the dated row (``letter_standard.fold_undated_into_dated``);
+        2. an undated school closure that matches a published-calendar row
+           folds into it, or, when that row is not in the letter, takes its
+           dates from the family's stored calendar
+           (``letter_standard.fold_undated_closure_into_calendar``).
+
+        Render-local: no store write. Fail-open to the letter as it was.
+        Kill switch UNDATED_FOLD (unset = ON, `0` = off). Cached per letter
+        object so every surface agrees and the store is read at most once."""
+        try:
+            import letter_standard as _ls
+            import row_hygiene as _rh
+            if not isinstance(parsed_data, dict) or not _ls.undated_fold_enabled():
+                return parsed_data
+            cached = getattr(self, '_undated_resolution', None)
+            if cached and cached[0] is parsed_data:
+                return cached[1]
+            events = parsed_data.get('events') or []
+            visible = [e for e in events
+                       if isinstance(e, dict) and self._one_brain_row_is_visible(e)]
+            result = parsed_data
+            if visible and any(not _rh.row_date(e, 'event') for e in visible):
+                result = self._one_brain_fold_undated(
+                    parsed_data, events, visible, today)
+            self._undated_resolution = (parsed_data, result)
+            return result
+        except Exception as e:
+            print(f'[one-brain] undated resolution skipped (non-fatal): {e}')
+            return parsed_data
+
+    def _one_brain_fold_undated(self, parsed_data, events, visible, today):
+        import letter_standard as _ls
+        import row_hygiene as _rh
+        try:
+            family = ((self.db.get_user_children(self.user_id) or [])
+                      if self.db and self.user_id else [])
+        except Exception:
+            family = []
+        kid_names = [str(c.get('name') or '').strip() for c in family
+                     if str(c.get('name') or '').strip()]
+        org_names = _rh.org_names_from_children(family)
+        after, pairs = _ls.fold_undated_into_dated(visible, kid_names, org_names)
+        # Pass 1: the letter's own published-calendar rows.
+        import schedule_change_lead as _scl
+        published = [e for e in after if _scl._published_calendar_row(e)]
+        if published:
+            after, closure_pairs = _ls.fold_undated_closure_into_calendar(
+                after, published, family)
+            pairs = list(pairs) + list(closure_pairs)
+        import school_calendar as _sc
+        _sc_closure = _sc._PUBLISHED_CLOSURE_RE
+        # Pass 2: a closure still undated takes its dates from the stored
+        # calendar when the letter does not carry that row.
+        left = [e for e in after
+                if not _rh.row_date(e, 'event') and not _rh.is_curated(e)
+                and _sc_closure.search(_ls._closure_title(e))]
+        if left and self.db and self.user_id:
+            stored = self._one_brain_stored_closure_rows(today)
+            if stored:
+                after, more = _ls.fold_undated_closure_into_calendar(
+                    after, stored, family)
+                pairs = list(pairs) + list(more)
+        kept_ids = {id(e) for e in after}
+        gone = {id(e) for e in visible if id(e) not in kept_ids}
+        for row, kept in pairs:
+            print(f"[one-brain] undated row folded: "
+                  f"{str(row.get('title') or '')[:70]!r} into "
+                  f"{str(kept.get('title') or '')[:70]!r} "
+                  f"({str(kept.get('date') or '')[:10]})")
+        if not gone:
+            return parsed_data
+        return dict(parsed_data,
+                    events=[e for e in events if id(e) not in gone])
+
+    def _one_brain_stored_closure_rows(self, today):
+        """The family's stored published school-closure rows from today on
+        (read once per sender), or []."""
+        cached = getattr(self, '_stored_closure_rows', None)
+        if cached is not None and cached[0] == today:
+            return cached[1]
+        rows = []
+        try:
+            import school_calendar as _sc
+            rows = self.db.get_school_calendar_events_for_user(
+                self.user_id, start=today.isoformat(),
+                end=(today + timedelta(days=400)).isoformat(),
+                kinds=sorted(_sc.STRUCTURE_KINDS)) or []
+            rows = [r for r in rows if isinstance(r, dict)]
+        except Exception as e:
+            print(f'[one-brain] stored closure read skipped (non-fatal): {e}')
+            rows = []
+        self._stored_closure_rows = (today, rows)
+        return rows
 
     def _one_brain_conform_to_standard(self, projected: Dict, today) -> Dict:
         """THE LETTER STANDARD at the source (docs/LETTER_STANDARD.md,
@@ -7439,6 +7543,21 @@ class DigestSender:
                              if not _todo_layout.is_real_ask(a)]
                     _moved.extend(a for a in _nested
                                   if _todo_layout.is_real_ask(a))
+                    # A prep to-do due today, tomorrow or just overdue,
+                    # earlier than its event's day, is a dated To do (in
+                    # one place only, not also the gray line): the line
+                    # has no date, so the deadline would be lost
+                    # (founder 2026-10-06). Dates and the link only.
+                    try:
+                        _early = [a for a in _prep
+                                  if _todo_layout.prep_needs_own_row(
+                                      a, _event, today)]
+                    except Exception:
+                        _early = []
+                    if _early:
+                        _prep = [a for a in _prep
+                                 if not any(a is e for e in _early)]
+                        _moved.extend(_early)
                 _line = _todo_layout.context_line(_prep)
                 if _line:
                     _event['_context_line'] = _line
@@ -7596,11 +7715,32 @@ class DigestSender:
             _tonight = bool(self._evening_letter_active())
         except Exception:
             _tonight = False
+        # No "Date to confirm" heading (founder 2026-10-06: "we should know
+        # those dates"): an event still undated after the folds in
+        # _one_brain_resolve_undated prints in the ordinary full row, never
+        # dropped, in its own neutral "Also mentioned" group after every
+        # dated group and before To do. Never under Later or Further out
+        # (that implies a time it does not have), never "Date to confirm".
+        # The clean letter's shape still reads the old heading, so it keeps
+        # it.
+        _undated_tail = []
+        try:
+            import letter_standard as _ls_undated
+            if not _clean and _ls_undated.undated_fold_enabled():
+                _undated_tail = list(grouped.get('Date to confirm') or [])
+                grouped['Date to confirm'] = []
+        except Exception:
+            _undated_tail = []
         ordered = [('Tonight' if (_tonight and heading == 'Today') else heading,
                     grouped[heading]) for heading in (
             'Earlier', 'Today', 'Tomorrow', 'Later',
             _letter_fit.FURTHER_OUT_HEADING,
             'Date to confirm', 'To do') if grouped.get(heading)]
+        if _undated_tail:
+            _at = next((i for i, (h, _r) in enumerate(ordered)
+                        if h == 'To do'), len(ordered))
+            ordered.insert(_at, (_ls_undated.ALSO_MENTIONED_HEADING,
+                                 _undated_tail))
         # A cancellation or schedule change in the next week is the first
         # thing in the letter (Jen Himmel 2026-10-01: Ari's canceled
         # after-school sat second under Today). Same rows, printed once.

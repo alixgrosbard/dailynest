@@ -22,8 +22,15 @@ FOUNDER = 'alixgrosbard@gmail.com'
 STRANGER = 'parent@example.com'
 
 
+# The shipped default: EMPTY since 2026-10-06 (the clean layout is off for
+# everyone). The behaviour tests below exercise the shape itself, so they run
+# with the founder put back on the list; the switch test reads this.
+SHIPPED_ALLOWLIST = clean_letter.ALLOWLIST
+
+
 @pytest.fixture(autouse=True)
 def _defaults(monkeypatch):
+    monkeypatch.setattr(clean_letter, 'ALLOWLIST', frozenset({FOUNDER}))
     for name in ('CLEAN_LETTER', 'CLEAN_LETTER_ACCOUNTS', 'TODO_CAP',
                  'TODO_CAP_COUNT', 'TODO_LAYOUT_V2', 'SCHEDULE_CHANGE_FIRST',
                  'ONE_BRAIN_FIT_LETTER', 'LETTER_STANDARD_ENFORCE'):
@@ -112,16 +119,20 @@ def _render(email, data_fn=_letter, hour=7):
 
 
 # ------------------------------------------------------------ switch
-def test_allowlist_is_the_founder_only_and_default_on_for_her_only():
-    assert clean_letter.ALLOWLIST == frozenset({'alixgrosbard@gmail.com'})
-    for other in ('beckykatzdavis@gmail.com', 'jpkafenbaum@gmail.com',
-                  'rachel.senio@gmail.com'):
-        assert not clean_letter.enabled_for(other)
-    for email in clean_letter.ALLOWLIST:
-        assert clean_letter.enabled_for(email)
-        assert clean_letter.enabled_for(email.upper())
-    assert not clean_letter.enabled_for(STRANGER)
-    assert not clean_letter.enabled_for('')
+def test_allowlist_is_empty_so_the_clean_letter_is_off_for_everyone(monkeypatch):
+    assert SHIPPED_ALLOWLIST == frozenset()
+    monkeypatch.setattr(clean_letter, 'ALLOWLIST', SHIPPED_ALLOWLIST)
+    for email in (FOUNDER, FOUNDER.upper(), 'beckykatzdavis@gmail.com',
+                  'jpkafenbaum@gmail.com', 'rachel.senio@gmail.com',
+                  STRANGER, ''):
+        assert not clean_letter.enabled_for(email)
+    # And the switch cannot widen an empty list.
+    monkeypatch.setenv('CLEAN_LETTER', '1')
+    monkeypatch.setenv('CLEAN_LETTER_ACCOUNTS', FOUNDER)
+    assert not clean_letter.enabled_for(FOUNDER)
+    # The founder's letter is the ordinary letter.
+    sender = _sender(FOUNDER)
+    assert not sender._clean_letter_active()
 
 
 def test_switch_off_and_narrow_only(monkeypatch):

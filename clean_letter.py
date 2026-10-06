@@ -73,7 +73,7 @@ retyping it from memory. The comment never rides to Resend
 
 Switch: ``CLEAN_LETTER``. Render's web service is at its 300-variable cap,
 so the default lives here: unset = ON for the accounts in ``ALLOWLIST``
-(the founder alone for now), ``CLEAN_LETTER=0`` turns it off for everyone, and
+(EMPTY since 2026-10-06: off for everyone), ``CLEAN_LETTER=0`` turns it off for everyone, and
 ``CLEAN_LETTER_ACCOUNTS`` may only narrow the list. Every other family's
 letter is byte-identical.
 SUNSET: widen to the fleet after two clean weeks graded off delivered
@@ -86,12 +86,11 @@ import os
 import re
 from datetime import date, datetime, timedelta
 
-# Founder only until she has seen it on her own letter (2026-10-05: "show me
-# how this would work for me before anyone else"). Becky, Jordan and Rachel
-# were the planned next three; add them back on her yes.
-ALLOWLIST = frozenset({
-    'alixgrosbard@gmail.com',
-})
+# EMPTY since 2026-10-06 (founder dropped the separate clean layout: to her
+# the only visible difference was fewer events, and the fixes that mattered
+# went into the ordinary letter for every family). The shape is off for
+# everyone; the module stays until it is removed in a later cleanup.
+ALLOWLIST = frozenset()
 
 FLAG = 'CLEAN_LETTER'
 ACCOUNTS_ENV = 'CLEAN_LETTER_ACCOUNTS'
