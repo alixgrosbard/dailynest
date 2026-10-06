@@ -4270,7 +4270,10 @@ def admin_gmail_renewals():
     if not expected or not hmac.compare_digest(request.args.get('key', ''), expected):
         return {'error': 'not found'}, 404
     from datetime import date
-    rows = Database().list_gmail_renewal_cycles()
+    from gmail_renewal_tracking import build_renewal_roster
+    db = Database()
+    rows = db.list_gmail_renewal_cycles()
+    roster = build_renewal_roster(db)
     today = date.today()
     summary = {'noticed': len(rows), 'consent_completed': 0,
                'link_opened_without_completion': 0, 'unresolved': 0,
@@ -4284,7 +4287,11 @@ def admin_gmail_renewals():
                 summary['link_opened_without_completion'] += 1
             if date.fromisoformat(str(row['expiry_date'])) < today:
                 summary['past_deadline_without_completion'] += 1
-    return {'summary': summary, 'cycles': rows,
+    summary['signup_based_candidates'] = sum(
+        row['deadline_source'] == 'signup_estimate' for row in roster)
+    summary['google_notice_candidates'] = sum(
+        row['deadline_source'] == 'google_notice' for row in roster)
+    return {'summary': summary, 'cycles': rows, 'outreach_roster': roster,
             'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'}
 
 

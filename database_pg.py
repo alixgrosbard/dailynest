@@ -1155,7 +1155,7 @@ class PostgresDatabase:
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute("""
-                SELECT u.id, u.email, u.display_name, u.timezone
+                SELECT u.id, u.email, u.display_name, u.timezone, u.created_at
                 FROM users u
                 WHERE u.id > %s AND u.is_active = 1
                   AND u.google_id IS NOT NULL AND u.google_id != ''

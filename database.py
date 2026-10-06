@@ -6797,7 +6797,7 @@ class Database:
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("""
-                SELECT u.id, u.email, u.display_name, u.timezone
+                SELECT u.id, u.email, u.display_name, u.timezone, u.created_at
                 FROM users u
                 WHERE u.id > ? AND u.is_active = 1
                   AND u.google_id IS NOT NULL AND u.google_id != ''

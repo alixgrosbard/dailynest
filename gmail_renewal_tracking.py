@@ -4,6 +4,7 @@ The scanner never follows links in a message and never sends customer mail.
 """
 
 import base64
+import calendar
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -24,6 +25,60 @@ def tracking_enabled():
     Sunset: remove after a real Google notice is detected correctly in production.
     """
     return os.environ.get('GMAIL_RENEWAL_TRACKING_ENABLED', '').lower() in ('1', 'true', 'yes', 'on')
+
+
+def six_month_date(created_at):
+    """First expected check-in from the day Gmail was connected at signup."""
+    started = date.fromisoformat(str(created_at)[:10])
+    month_index = started.year * 12 + started.month - 1 + 6
+    year, month_index = divmod(month_index, 12)
+    month = month_index + 1
+    return date(year, month, min(started.day, calendar.monthrange(year, month)[1]))
+
+
+def build_renewal_roster(db, *, today=None):
+    """Read-only outreach list, using signup as estimate and Google as truth.
+
+    This is for private review. A projected date alone does not authorize a
+    customer send; Google can have a different date after prior renewal.
+    """
+    today = today or date.today()
+    cycles_by_user = {}
+    for cycle in db.list_gmail_renewal_cycles():
+        cycles_by_user.setdefault(str(cycle['user_id']), []).append(cycle)
+    roster = []
+    cursor = ''
+    while True:
+        users = db.list_gmail_renewal_scan_candidates(limit=500, after_user_id=cursor)
+        for user in users:
+            cursor = user['id']
+            if not user.get('created_at'):
+                continue
+            projected = six_month_date(user['created_at'])
+            cycles = cycles_by_user.get(str(user['id']), [])
+            upcoming = [c for c in cycles if
+                        today <= date.fromisoformat(str(c['expiry_date'])) <= today + timedelta(days=45)]
+            cycle = min(upcoming, key=lambda c: str(c['expiry_date'])) if upcoming else None
+            if cycle:
+                deadline = date.fromisoformat(str(cycle['expiry_date']))
+            else:
+                deadline = projected
+            if not today <= deadline <= today + timedelta(days=45):
+                continue
+            if cycle and cycle.get('consent_completed_at'):
+                continue
+            roster.append({
+                'user_id': user['id'], 'email': user['email'],
+                'signup_date': str(user['created_at'])[:10],
+                'projected_deadline': projected.isoformat(),
+                'deadline': deadline.isoformat(),
+                'deadline_source': 'google_notice' if cycle else 'signup_estimate',
+                'outreach_window_open': today >= deadline - timedelta(days=30),
+                'consent_completed_in_dailynest': bool(cycle and cycle.get('consent_completed_at')),
+            })
+        if len(users) < 500:
+            break
+    return sorted(roster, key=lambda row: (row['deadline'], row['user_id']))
 
 
 def _body_text(payload):

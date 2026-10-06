@@ -3,7 +3,9 @@
 import base64
 from datetime import date
 
-from gmail_renewal_tracking import SUBJECT, parse_verified_notice
+from gmail_renewal_tracking import (
+    SUBJECT, build_renewal_roster, parse_verified_notice, six_month_date,
+)
 
 
 def _notice(*, recipient='parent@example.com', auth=True, body=None):
@@ -36,3 +38,30 @@ def test_spoof_or_wrong_account_does_not_create_tracking():
 def test_implausible_deadline_is_ignored():
     assert parse_verified_notice(_notice(), 'parent@example.com',
                                  date(2026, 8, 1)) is None
+
+
+def test_six_month_projection_clamps_end_of_month():
+    assert six_month_date('2026-08-31 09:00:00') == date(2027, 2, 28)
+
+
+def test_roster_uses_signup_until_google_notice_corrects_deadline():
+    class DB:
+        def list_gmail_renewal_scan_candidates(self, *, limit, after_user_id):
+            if after_user_id:
+                return []
+            return [
+                {'id': 'a', 'email': 'a@example.com', 'created_at': '2026-04-30'},
+                {'id': 'b', 'email': 'b@example.com', 'created_at': '2026-05-01'},
+                {'id': 'c', 'email': 'c@example.com', 'created_at': '2026-07-01'},
+            ]
+
+        def list_gmail_renewal_cycles(self):
+            return [{'user_id': 'b', 'expiry_date': '2026-10-31',
+                     'consent_completed_at': None}]
+
+    rows = build_renewal_roster(DB(), today=date(2026, 10, 5))
+    assert [(r['user_id'], r['deadline'], r['deadline_source']) for r in rows] == [
+        ('a', '2026-10-30', 'signup_estimate'),
+        ('b', '2026-10-31', 'google_notice'),
+    ]
+    assert all(r['outreach_window_open'] for r in rows)
