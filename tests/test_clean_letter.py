@@ -112,10 +112,11 @@ def _render(email, data_fn=_letter, hour=7):
 
 
 # ------------------------------------------------------------ switch
-def test_allowlist_is_the_four_and_default_on_for_them_only():
-    assert clean_letter.ALLOWLIST == frozenset({
-        'alixgrosbard@gmail.com', 'beckykatzdavis@gmail.com',
-        'jpkafenbaum@gmail.com', 'rachel.senio@gmail.com'})
+def test_allowlist_is_the_founder_only_and_default_on_for_her_only():
+    assert clean_letter.ALLOWLIST == frozenset({'alixgrosbard@gmail.com'})
+    for other in ('beckykatzdavis@gmail.com', 'jpkafenbaum@gmail.com',
+                  'rachel.senio@gmail.com'):
+        assert not clean_letter.enabled_for(other)
     for email in clean_letter.ALLOWLIST:
         assert clean_letter.enabled_for(email)
         assert clean_letter.enabled_for(email.upper())
@@ -131,9 +132,11 @@ def test_switch_off_and_narrow_only(monkeypatch):
     assert not clean_letter.enabled_for(STRANGER)
     monkeypatch.setenv('CLEAN_LETTER_ACCOUNTS',
                        f'beckykatzdavis@gmail.com,{STRANGER}')
-    assert not clean_letter.enabled_for(FOUNDER)
-    assert clean_letter.enabled_for('beckykatzdavis@gmail.com')
+    assert not clean_letter.enabled_for(FOUNDER)      # narrowed out
+    assert not clean_letter.enabled_for('beckykatzdavis@gmail.com')  # never widens
     assert not clean_letter.enabled_for(STRANGER)     # never widens
+    monkeypatch.setenv('CLEAN_LETTER_ACCOUNTS', FOUNDER)
+    assert clean_letter.enabled_for(FOUNDER)
 
 
 def test_everyone_else_is_byte_identical(monkeypatch):

@@ -72,9 +72,9 @@ retyping it from memory. The comment never rides to Resend
 (letter_fit.mailed_html strips it).
 
 Switch: ``CLEAN_LETTER``. Render's web service is at its 300-variable cap,
-so the default lives here: unset = ON for the four accounts in ``ALLOWLIST``
-only, ``CLEAN_LETTER=0`` turns it off for everyone, and
-``CLEAN_LETTER_ACCOUNTS`` may only narrow the four. Every other family's
+so the default lives here: unset = ON for the accounts in ``ALLOWLIST``
+(the founder alone for now), ``CLEAN_LETTER=0`` turns it off for everyone, and
+``CLEAN_LETTER_ACCOUNTS`` may only narrow the list. Every other family's
 letter is byte-identical.
 SUNSET: widen to the fleet after two clean weeks graded off delivered
 Resend HTML; delete the switch once it is the only letter shape.
@@ -86,11 +86,11 @@ import os
 import re
 from datetime import date, datetime, timedelta
 
+# Founder only until she has seen it on her own letter (2026-10-05: "show me
+# how this would work for me before anyone else"). Becky, Jordan and Rachel
+# were the planned next three; add them back on her yes.
 ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
-    'beckykatzdavis@gmail.com',
-    'jpkafenbaum@gmail.com',
-    'rachel.senio@gmail.com',
 })
 
 FLAG = 'CLEAN_LETTER'
@@ -115,8 +115,8 @@ _ID_OK = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
 
 
 def enabled_for(email) -> bool:
-    """On for the four allowlisted accounts unless switched off. Read at
-    call time. The env list can only narrow the four, never widen."""
+    """On for the allowlisted accounts unless switched off. Read at
+    call time. The env list can only narrow, never widen."""
     addr = (email or '').strip().lower()
     if not addr or addr not in ALLOWLIST:
         return False
