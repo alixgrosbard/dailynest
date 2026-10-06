@@ -229,6 +229,74 @@ def test_only_dated_events_come_back_never_todos():
     assert counts['undated'] == 1
 
 
+def _held_comment(events='', actions=''):
+    parts = ([f'e={events}'] if events else []) + (
+        [f'a={actions}'] if actions else [])
+    return '<!--dn-clean-held:' + ';'.join(parts) + '-->'
+
+
+def test_only_the_to_dos_in_the_clean_held_comment_come_back():
+    """The clean letter lists the to-dos it held back (``a=``). Exactly
+    those come back; a stored to-do the comment never named, and a to-do
+    that was merely shipped, do not."""
+    db = FakeDb(
+        actions=[_ac('ac-held', 'Pay the field trip fee', '2026-10-25'),
+                 _ac('ac-loose', 'Order the yearbook', '2026-10-25'),
+                 _ac('ac-shown', 'Sign the dismissal form', '2026-10-08')],
+        history=[])
+    html = ('<html>' + _track('action', 'ac-shown') + _held_comment(
+        actions='ac-held') + '</html>')
+    out = cf.carry_forward(db, 'u1', {'events': [], 'action_items': []},
+                           TODAY, letter_html=html)
+    assert [a['task'] for a in out['action_items']] == [
+        'Pay the field trip fee']
+    counts = out['_carry_forward']
+    assert counts['todo_not_carried'] == 1          # the shipped one
+    assert counts['carried'] == 1
+    assert counts['held_back'] == 1
+
+
+@pytest.mark.parametrize('stored, reason', [
+    ({'done': 1}, 'parent_done'),
+    ({'dismissed_at': '2026-10-05'}, 'parent_hid'),
+    ({'hidden_at': '2026-10-05'}, 'machine_hid'),
+    ({'deadline': '2026-10-01', 'task': 'Bring a snack'}, 'date_passed'),
+])
+def test_a_closed_held_to_do_stays_out(stored, reason):
+    row = _ac('ac-1', 'Pay the field trip fee', '2026-10-25')
+    row.update(stored)
+    out = cf.carry_forward(
+        FakeDb(actions=[row]), 'u1', {'events': [], 'action_items': []},
+        TODAY, letter_html=_held_comment(actions='ac-1'))
+    assert out['action_items'] == []
+    assert out['_carry_forward'].get(reason) == 1
+
+
+def test_a_held_to_do_skips_the_second_reader(monkeypatch):
+    """The reader's prompt judges events; a to-do the ordinary letter
+    would show is not asked about."""
+    def _boom(*a, **k):
+        raise AssertionError('the reader must not see a held to-do')
+
+    monkeypatch.setattr(cf, 'ai_filter', _boom)
+    db = FakeDb(actions=[_ac('ac-1', 'Pay the field trip fee', '2026-10-25')])
+    out = cf.carry_forward(db, 'u1', {'events': [], 'action_items': []},
+                           TODAY, letter_html=_held_comment(actions='ac-1'))
+    assert [a['task'] for a in out['action_items']] == [
+        'Pay the field trip fee']
+
+
+def test_the_writer_already_wrote_a_held_to_do_no_twin():
+    db = FakeDb(actions=[_ac('ac-1', 'Pay the field trip fee', '2026-10-25')])
+    parsed = {'events': [], 'action_items': [
+        {'task': 'Pay the field trip fee', 'deadline': '2026-10-25',
+         'child': 'Lucie'}]}
+    out = cf.carry_forward(db, 'u1', parsed, TODAY,
+                           letter_html=_held_comment(actions='ac-1'))
+    assert len(out['action_items']) == 1
+    assert out['_carry_forward']['already_written'] == 1
+
+
 # Pairs from Cursor's replays: the next letter already said it.
 @pytest.mark.parametrize('stored, written, kind, written_kind', [
     ('Club of Riverdale session booking',

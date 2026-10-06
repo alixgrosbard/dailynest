@@ -34,6 +34,15 @@ add plus the lines the letter already has, and drops business notices,
 non-kid rows and repeats. It only ever removes a carried row; a failed
 call keeps them all. Mornings with nothing to carry make no call.
 
+The clean letter (clean_letter.py) holds some rows back and lists their
+ids in an invisible comment in the stored letter: ``e=`` events (far-off,
+past, folded) and ``a=`` to-dos (due more than 14 days out, cut by the
+five-item cap, or the gray prep line under a held event). Both come back
+here under the same closed rules (done, dismissed, hidden, date passed
+beyond the grace). A to-do comes back ONLY when its id is in that comment:
+the founder's "only dated events carry" rule still governs every other
+to-do. Held to-dos skip the second reader (its prompt judges events).
+
 Switch: CARRY_FORWARD_ENABLED (unset = ON for every family since
 2026-10-04, 0 = off); CARRY_FORWARD_ACCOUNTS may only narrow.
 OFF = byte-identical.
@@ -200,7 +209,7 @@ def closed_reason(row, kind, today_iso):
     return ''
 
 
-def skip_reason(row, kind, today_iso):
+def skip_reason(row, kind, today_iso, held=False):
     """Why an open row still would not come back, or '' if it would.
 
     Only dated events come back (founder 2026-10-01, after four replays:
@@ -208,11 +217,18 @@ def skip_reason(row, kind, today_iso):
     don't want junk"). Every replay's wrongly-returned noise was a loose
     to-do (WhatsApp posts, everyday rules, a mold inspection) while the
     dated events it saved were real. A to-do or an undated event is left
-    to the writer, exactly as before this module existed."""
+    to the writer, exactly as before this module existed.
+
+    The one exception is a to-do the clean letter itself HELD BACK and
+    listed in its invisible held comment (``held=True``): it was a real
+    to-do the ordinary letter would have shown, so it comes back under
+    the same closed rules as an event (done, dismissed, hidden, its day
+    passed beyond the grace). Only those ids; never any other stored
+    to-do."""
     if not isinstance(row, dict):
         return ''
     if kind != 'event':
-        return 'todo_not_carried'
+        return '' if held else 'todo_not_carried'
     if not (_day(row.get('end_time')) or _day(row.get('start_time'))):
         return 'undated'
     return ''
@@ -528,14 +544,24 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
         # it lists the ones it held back invisibly, so they still come back
         # as their day gets near instead of depending on the writer.
         held_back = 0
+        held_actions = set()
         try:
             import clean_letter
             for held_id in clean_letter.held_event_ids(letter_html):
                 if held_id not in event_ids:
                     event_ids.append(held_id)
                     held_back += 1
+            # The to-dos it held back (far-off, cut by the cap, or the gray
+            # prep line under a held event) come back too: exactly the ids
+            # in the comment, and nothing else.
+            for held_id in clean_letter.held_action_ids(letter_html):
+                held_actions.add(held_id)
+                if held_id not in action_ids:
+                    action_ids.append(held_id)
+                    held_back += 1
         except Exception:
             held_back = 0
+            held_actions = set()
         if not event_ids and not action_ids:
             parsed['_carry_forward'] = {'shipped': 0, 'carried': 0}
             return parsed
@@ -546,6 +572,7 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
         if held_back:
             counts['held_back'] = held_back
         candidates = []
+        held_rows = set()
         existing = (
             [(t, c, 'event') for t, c in zip(
                 _visible_titles(events, 'event'),
@@ -561,8 +588,10 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
                 if not _owned(stored, user_id, household_id):
                     counts['not_owned'] = counts.get('not_owned', 0) + 1
                     continue
+                is_held = kind == 'action' and str(item_id) in held_actions
                 reason = (closed_reason(stored, kind, today_iso)
-                          or skip_reason(stored, kind, today_iso))
+                          or skip_reason(stored, kind, today_iso,
+                                         held=is_held))
                 if reason:
                     counts[reason] = counts.get(reason, 0) + 1
                     continue
@@ -572,19 +601,34 @@ def carry_forward(db, user_id, parsed, today_iso, children=None,
                 row['_carried_id'] = str(item_id)
                 if not row.get(key):
                     continue
-                if topic_covered(row[key], row.get('child'), existing,
+                # An event never covers a to-do the clean letter held back:
+                # "Bring a costume for the Winter Concert" under "Winter
+                # Concert" is its own row (the gray line under the event
+                # when it prints). Another to-do can still cover it.
+                compare = ([r for r in existing if r[2] == 'action']
+                           if is_held else existing)
+                if topic_covered(row[key], row.get('child'), compare,
                                  children=children, kind=kind):
                     counts['already_written'] += 1
                     continue
                 candidates.append((kind, rows, key, row))
                 existing.append((row[key], row.get('child'), kind))
+                if is_held:
+                    held_rows.add(id(row))
         if candidates:
             letter_now = existing[:len(existing) - len(candidates)]
-            kept, dropped = ai_filter(
-                [row for _, _, _, row in candidates], letter_now,
-                children=children, today_iso=today_iso, user_id=user_id,
-                client=client, model=model)
-            kept_ids = {id(row) for row in kept}
+            # A held to-do is not asked about: the reader's prompt judges
+            # events, and these were real to-dos the ordinary letter shows.
+            to_judge = [row for _, _, _, row in candidates
+                        if id(row) not in held_rows]
+            if to_judge:
+                kept, dropped = ai_filter(
+                    to_judge, letter_now,
+                    children=children, today_iso=today_iso, user_id=user_id,
+                    client=client, model=model)
+            else:
+                kept, dropped = [], []
+            kept_ids = {id(row) for row in kept} | held_rows
             if dropped:
                 counts['ai_dropped'] = len(dropped)
             for kind, rows, key, row in candidates:

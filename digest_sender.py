@@ -7285,7 +7285,6 @@ class DigestSender:
         # for them only; every other family is byte-identical.
         _clean = self._clean_letter_active()
         _kid_names, _org_names = [], []
-        _restated_todos = []
         # An event row is always an event: only a to-do can be prep, so a
         # writer event titled like an instruction ("Dress Rehearsal for the
         # Fall Play", "Field Day: wear sneakers") is never turned into one.
@@ -7396,49 +7395,19 @@ class DigestSender:
                 # but is a gray line only when it is not a real ask. Belt and
                 # braces: a payment, hand-in or RSVP keeps its Done button and
                 # its date as a To do row whatever a model said.
+                # The clean letter uses exactly the ordinary rule: only a
+                # to-do that is not a real ask is the gray line. The ones
+                # that became a gray line are remembered on the event, so
+                # that if the event is held back its prep to-dos are held
+                # (and carried back) with it.
+                _prep = [a for a in _nested
+                         if not _todo_layout.is_real_ask(a)]
+                _moved.extend(a for a in _nested
+                              if _todo_layout.is_real_ask(a))
                 if _clean:
-                    # Clean letter: a to-do that is pure prep or homework
-                    # (bring, wear, pack, return library books, study) is
-                    # the gray line under its event, and one that only
-                    # restates its event ("Complete ELA Unit 1 Test") says
-                    # nothing new; everything else, a must-know to-do
-                    # included, is a To do row. The gray ones are kept on
-                    # the event so the clean letter can still print one due
-                    # today or tomorrow if the event itself does not print.
-                    import clean_letter as _clean_letter
-                    _prep = [a for a in _nested
-                             if _clean_letter.is_holdback(a)
-                             or (not _clean_letter.is_must_know(a)
-                                 and not _clean_letter.is_real_ask(a)
-                                 and _clean_letter.restates_event(
-                                     a, _event, _kid_names))]
-                    _asks = [a for a in _nested
-                             if not any(a is p for p in _prep)]
-                    # A to-do due before its event's day (due today or
-                    # tomorrow, or just overdue) would only show as a gray
-                    # line on the event's day, after it is due: it is a To
-                    # do row, whatever it restates.
-                    _early = [a for a in _prep
-                              if _clean_letter.due_before_event(
-                                  a, _event, today)]
-                    _prep = [a for a in _prep
-                             if not any(a is e for e in _early)]
-                    _moved.extend(_asks)
-                    _moved.extend(_early)
                     _event.pop('_clean_prep_actions', None)
                     if _prep:
                         _event['_clean_prep_actions'] = list(_prep)
-                    _restated_todos.extend(
-                        a for a in _prep
-                        if _clean_letter.restates_event(a, _event, _kid_names))
-                    _prep = [a for a in _prep
-                             if not _clean_letter.restates_event(
-                                 a, _event, _kid_names)]
-                else:
-                    _prep = [a for a in _nested
-                             if not _todo_layout.is_real_ask(a)]
-                    _moved.extend(a for a in _nested
-                                  if _todo_layout.is_real_ask(a))
                 _line = _todo_layout.context_line(_prep)
                 if _line:
                     _event['_context_line'] = _line
@@ -7553,18 +7522,17 @@ class DigestSender:
         # is hidden or stored differently; the rest wait their turn.
         _held_todos = []
         if _clean and grouped.get('To do'):
-            # Clean letter: every to-do except pure prep and homework, due
-            # within 14 days or undated (a must-know one at any date), fed
-            # to the existing cap unchanged (it puts undated after dated).
-            # Prep or homework with no event to be the gray line under
-            # prints only when due today or tomorrow.
+            # Clean letter: the To do list is the ordinary letter's, with
+            # one hold: a to-do due more than 14 days out that is not
+            # must-know waits (listed in the held comment, carried back by
+            # carry_forward as its day gets near).
             try:
                 import clean_letter as _clean_letter
                 _all_todo = list(grouped['To do'])
                 grouped['To do'] = [
                     (kind, item) for kind, item in _all_todo
-                    if kind == 'action'
-                    and _clean_letter.todo_prints(item, today)]
+                    if not (kind == 'action'
+                            and _clean_letter.todo_held_far(item, today))]
                 _held_todos = [row for row in _all_todo
                                if not any(row[1] is kept[1]
                                           for kept in grouped['To do'])]
@@ -7618,7 +7586,7 @@ class DigestSender:
                              for _k, item in rows}
             for _row in list(_held_todos) + [
                     r for r in _pre_cap_todo if id(r[1]) not in _printed_todo
-            ] + [('action', a) for a in _restated_todos]:
+            ]:
                 if id(_row[1]) not in _printed_todo:
                     _clean_report['held'].append(
                         ('action', _row[1], 'todo_not_printed'))

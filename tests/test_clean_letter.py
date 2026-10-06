@@ -8,7 +8,7 @@ byte-identical.
 """
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -158,7 +158,8 @@ def test_everyone_else_is_byte_identical(monkeypatch):
 def test_shape_of_the_clean_letter():
     sections = _sections(_sender())
     headings = [name for name, _rows in sections]
-    assert headings == ['Today', 'Tomorrow', 'This week', 'Coming up', 'To do']
+    assert headings == ['Today', 'Tomorrow', 'This week', 'Coming up',
+                        'Date to confirm', 'To do']
     assert _titles(sections, 'Today') == ['Soccer practice']
     # An event row is always an event, even one titled like an instruction.
     assert _titles(sections, 'Tomorrow') == ['8th Grade ELA: Unit 1 Test',
@@ -168,13 +169,17 @@ def test_shape_of_the_clean_letter():
     # Beyond this week only a closure within 14 days or a must-know row.
     assert _titles(sections, 'Coming up') == ['Holiday - schools closed',
                                               'Book fair']
-    assert _titles(sections, 'To do') == ['RSVP for Fall festival']
+    # To do is the ordinary letter's list; the only hold is a to-do due more
+    # than 14 days out ("Pay field trip fee", Oct 30).
+    assert _titles(sections, 'To do') == [
+        'Complete 8th Grade ELA Unit 1 Test', 'Wear red Friday',
+        'RSVP for Fall festival', 'Return library books']
     printed = _titles(sections)
-    for gone in ('Fall festival', 'Mystery thing',
-                 'Wear red Friday', 'Complete 8th Grade ELA Unit 1 Test',
-                 'Pay field trip fee', 'Return library books',
+    for gone in ('Fall festival', 'Pay field trip fee',
                  'Northwestern Middle School: Holiday'):
         assert gone not in printed
+    # An undated event always prints, under Date to confirm.
+    assert _titles(sections, 'Date to confirm') == ['Mystery thing']
 
 
 def test_this_week_has_no_cap_and_is_compact_and_sorted():
@@ -228,7 +233,7 @@ def test_email_closure_that_says_more_stays():
     assert clean_letter.closure_duplicates(events) == []
 
 
-def test_to_do_is_real_asks_with_dates_through_the_existing_cap():
+def test_to_do_is_the_ordinary_list_through_the_existing_cap():
     data = _letter()
     data['action_items'] = [
         _todo(f'Pay lunch account {n}', f'2026-10-{8 + n:02d}', f'p{n}')
@@ -241,111 +246,45 @@ def test_to_do_is_real_asks_with_dates_through_the_existing_cap():
     ]
     todo = dict(_sections(_sender(), data))['To do']
     tasks = [item['task'] for _k, item in todo]
+    ordinary = [i['task'] for _k, i in dict(
+        _sections(_sender(STRANGER), _letter() | {'action_items': [
+            dict(a) for a in data['action_items']]}))['To do']]
     # Today and tomorrow are never cut; five at most otherwise (todo_cap).
     assert tasks[:2] == ['Sign permission slip', 'RSVP to Ari party']
     assert len(tasks) == 5
     # Past the cap of five, an undated to-do waits behind the dated ones.
     assert 'Submit the health form' not in tasks
-    # Pure prep with no event to sit under waits (not due today/tomorrow).
-    assert 'Study for the spelling test' not in tasks
-    # Anything that is not pure prep or homework is a to-do.
-    assert 'Buy a costume' in tasks
+    # What the ordinary letter shows first is what the clean letter shows.
+    assert tasks == ordinary[:5]
 
 
-def test_undated_real_ask_prints_after_the_dated_ones():
+def test_undated_to_do_prints_after_the_dated_ones_with_no_word_tests():
     data = _letter()
     data['action_items'] = [
         _todo('Register Imogen for WyldLife Weekend Camp', None, 'u1'),
         _todo('Pay lunch account', '2026-10-09', 'u2'),
-        _todo('Return library books', None, 'u3'),     # pure prep
-        _todo('Bring a water bottle', None, 'u4'),     # pure prep
+        _todo('Return library books', None, 'u3'),
+        _todo('Bring a water bottle', None, 'u4'),
         _todo('Sign the field trip form', '2026-10-07', 'u5'),
     ]
     todo = dict(_sections(_sender(), data))['To do']
     assert [item['task'] for _k, item in todo] == [
         'Sign the field trip form', 'Pay lunch account',
-        'Register Imogen for WyldLife Weekend Camp']
+        'Register Imogen for WyldLife Weekend Camp',
+        'Return library books', 'Bring a water bottle']
 
 
-def test_undated_real_ask_with_unreadable_date_still_prints():
-    assert clean_letter.todo_in_window({'deadline': 'soon'}, TODAY)
-    assert clean_letter.todo_in_window({}, TODAY)
-    assert not clean_letter.todo_in_window({'deadline': '2026-11-30'}, TODAY)
-
-
-@pytest.mark.parametrize('task,ask', [
-    ('Pay the field trip fee', True),
-    ('RSVP for the bake sale', True),
-    ('Sign and return the permission slip', True),
-    ('Register Charlie for winter soccer', True),
-    ('Reply to Daya on Sunday soccer', True),
-    ('Book a parent-teacher conference slot', True),
-    ('Submit the health form', True),
-    ('Return the medical form to the nurse', True),
-    ('Complete the 8th Grade ELA Unit 1 Test', False),
-    ('Read chapter 3', False),
-    ('Bring sneakers', False),
-    ('Wear red', False),
-    ('Return library books', False),
-    ('Make a sign for the game', False),
-    ('Book report due', False),
-    ('Review notes for the quiz', False),
-])
-def test_real_ask(task, ask):
-    assert clean_letter.is_real_ask({'task': task}) is ask
-
-
-@pytest.mark.parametrize('title,prep', [
-    ('Bring shoes', True),
-    ('Wear red for spirit day', True),
-    ('Pack a snack', True),
-    ('Send Eddie in athletic shoes for Green Chimneys', True),
-    ('Dress warm for the field trip', True),
-    ('Study for the spelling test', True),
-    ('Eddie: Bring your library book', True),
-    ('Reminder: Bring a water bottle', True),
-    ('Return library books', True),
-    ('Return Sheffield library books', True),
-    ('Return the medical form to the nurse', False),
-    ('Field Day: wear sneakers and bring water', True),   # a TO-DO, so prep
-    ('Soccer practice', False),
-    ('Practice at Field 3', False),
-    ('Bring and sign the permission slip', False),
-    ('Picture day', False),
-    # word-bounded: none of these starts with the verb
-    ('Packet pickup for the Fun Run', False),
-    ('Dressage lesson', False),
-    ('Wearable art show', False),
-    ('Packers watch party', False),
-    ('Dressing room tour', False),
-])
-def test_prep(title, prep):
-    assert clean_letter.is_prep({'task': title}) is prep
-
-
-@pytest.mark.parametrize('title', [
-    'Bring shoes', 'Pack 12: Pack Meeting', 'Packet pickup for the Fun Run',
-    'Dress Rehearsal for the Fall Play', 'Dressage lesson',
-    'Wearable art show', 'Packers watch party',
-    'Bring Your Child to Work Day',
-    'Field Day: wear sneakers and bring water',
-    'Halloween Parade: dress in costume',
-    'Picture Day: dress nicely',
-    'Spirit Week: Wear your favorite jersey',
-])
-def test_an_event_is_never_prep(title):
-    assert clean_letter.is_prep({'title': title}, 'event') is False
-
-
-def test_a_must_know_to_do_is_never_prep_or_homework():
-    row = {'task': 'Bring the signed form and a check',
-           '_editorial_layer': 'must_know'}
-    assert not clean_letter.is_holdback(row)
-    assert not clean_letter.is_holdback(
-        {'task': 'Study for the quiz', '_editorial_layer': 'must_know'})
-    assert clean_letter.todo_prints(
-        {'task': 'Study for the quiz', 'deadline': '2027-02-01',
-         '_editorial_layer': 'must_know'}, TODAY)
+def test_the_one_hold_on_a_to_do_is_dated_beyond_fourteen_days():
+    held = clean_letter.todo_held_far
+    assert not held({'deadline': 'soon'}, TODAY)       # unreadable: undated
+    assert not held({}, TODAY)                         # undated
+    assert not held({'deadline': '2026-10-19'}, TODAY)  # day+14
+    assert held({'deadline': '2026-10-20'}, TODAY)     # day+15
+    assert held({'deadline': '2026-11-30'}, TODAY)
+    assert not held({'deadline': '2026-09-01'}, TODAY)  # overdue stays
+    assert not held({'deadline': '2026-11-30',
+                     '_editorial_layer': 'must_know'}, TODAY)
+    assert not held({'deadline': '2026-11-30', '_asked_again': True}, TODAY)
 
 
 def test_prep_prints_only_as_the_gray_line_under_its_event():
@@ -366,20 +305,14 @@ def test_prep_prints_only_as_the_gray_line_under_its_event():
     assert [r.get('title') for r in rows] == ['Green Chimneys field trip']
     line = rows[0].get('_context_line') or ''
     assert 'bag lunch' in line and 'Pack sneakers' in line
-
-
-def test_a_to_do_that_restates_its_event_does_not_print():
-    data = {
-        '_one_brain_two_layer': True,
-        'events': [_ev('Physical Science: Chemistry Quiz #2', '2026-10-06',
-                       'q1', child='Jack')],
-        'action_items': [_todo('Complete Physical Science Chemistry Quiz #2',
-                               '2026-10-06', 'q2', child='Jack')],
-    }
-    sections = _sections(_sender(), data)
-    rows = [item for _h, rows in sections for _k, item in rows]
-    assert len(rows) == 1
-    assert 'Complete' not in (rows[0].get('_context_line') or '')
+    # Exactly what the ordinary letter does with the same rows.
+    ordinary = _sections(_sender(STRANGER), {
+        **data, 'events': [dict(e) for e in data['events']],
+        'action_items': [dict(a) for a in data['action_items']]})
+    ordinary_rows = [item for _h, rows in ordinary for _k, item in rows]
+    assert [r.get('title') for r in ordinary_rows] == [
+        'Green Chimneys field trip']
+    assert ordinary_rows[0].get('_context_line') == line
 
 
 # ------------------------------------------------------------ surfaces
@@ -396,7 +329,7 @@ def test_text_twin_matches_html_and_subject_is_printed():
         assert title in text
     shown = [t.strip() for t in _visible_titles_html(html)]
     assert 'Soccer practice' in shown and 'Picture day' in shown
-    for gone in ('Fall festival', 'Mystery thing', 'Wear red Friday'):
+    for gone in ('Fall festival', 'Pay field trip fee'):
         assert gone not in text.splitlines()
         assert gone not in [t.strip() for t in _visible_titles_html(html)]
     assert subject.startswith('DailyNest: ')
@@ -496,10 +429,11 @@ def test_never_empties_a_letter_that_had_only_far_rows():
 # ------------------------------------------------------------ memory
 def test_held_back_far_rows_are_listed_for_carry_forward_and_never_mailed():
     _s, html, _text, _subject = _render(FOUNDER)
-    # Every event not printed is listed: the far one (e7), the undated one
-    # (e9) and the school email's copy of the closure (e6).
-    assert sorted(clean_letter.held_event_ids(html)) == ['e6', 'e7', 'e9']
-    assert set(clean_letter.held_action_ids(html)) >= {'a1', 'a3', 'a4', 'a5'}
+    # Every event not printed is listed: the far one (e7) and the school
+    # email's copy of the closure (e6). The undated one (e9) prints.
+    assert sorted(clean_letter.held_event_ids(html)) == ['e6', 'e7']
+    # The only to-do held is the one dated more than 14 days out.
+    assert clean_letter.held_action_ids(html) == ['a4']
     mailed = letter_fit.mailed_html(html)
     assert 'dn-clean-held' not in mailed
     assert 'e7' not in re.findall(r'event_id=([^&"]+)', mailed)
@@ -562,12 +496,6 @@ REAL_ASKS = [
 
 
 @pytest.mark.parametrize('task', REAL_ASKS)
-def test_every_common_ask_is_an_ask_and_is_never_held_back(task):
-    assert clean_letter.is_real_ask({'task': task})
-    assert not clean_letter.is_holdback({'task': task})
-
-
-@pytest.mark.parametrize('task', REAL_ASKS)
 def test_every_common_ask_prints_in_to_do(task):
     data = {'_one_brain_two_layer': True,
             'events': [_ev('Soccer practice', '2026-10-05', 'e1')],
@@ -579,9 +507,15 @@ def test_every_common_ask_prints_in_to_do(task):
 
 def test_a_to_do_past_the_window_waits_unless_must_know():
     far = _todo('Order yearbook by Dec 10', '2026-12-10', 'f1')
-    assert not clean_letter.todo_prints(far, TODAY)
+    assert clean_letter.todo_held_far(far, TODAY)
     far['_editorial_layer'] = 'must_know'
-    assert clean_letter.todo_prints(far, TODAY)
+    assert not clean_letter.todo_held_far(far, TODAY)
+
+
+def test_a_must_know_to_do_is_never_held_whatever_it_says():
+    row = {'task': 'Study for the quiz', 'deadline': '2027-02-01',
+           '_editorial_layer': 'must_know'}
+    assert not clean_letter.todo_held_far(row, TODAY)
 
 
 @pytest.mark.parametrize('title', [
@@ -600,18 +534,41 @@ def test_nothing_due_today_or_tomorrow_prints_nowhere(title, due):
     assert title in _titles(_sections(_sender(), data), 'To do')
 
 
-def test_pick_up_is_not_prep():
-    assert not clean_letter.is_prep(
-        {'task': 'Pick up Jack at 12:00 (early dismissal)'})
+def test_a_to_do_with_no_event_prints_whatever_its_words_say():
+    # No title-word test decides anything: a to-do the ordinary letter shows
+    # in To do is in the clean To do (only dated beyond 14 days waits).
+    for title in ('Wear pink for Pink Out Day', 'Study for the quiz',
+                  'Complete the Unit 1 Test', 'Return library books'):
+        data = {'_one_brain_two_layer': True,
+                'events': [_ev('Soccer practice', '2026-10-05', 'e1')],
+                'action_items': [_todo(title, '2026-10-09', 'a1')]}
+        assert title in _titles(_sections(_sender(), data), 'To do'), title
 
 
-def test_prep_with_no_event_and_not_due_soon_waits():
+@pytest.mark.parametrize('title,detail', [
+    ('Bring Jack home after school and return at 6 for the concert', None),
+    ('Complete Unit 1 Test', 'Please submit the accommodation form by Friday'),
+    ('Return the library books and sign the slip', None),
+])
+def test_reviewer_to_dos_print(title, detail):
+    extra = {'description': detail} if detail else {}
     data = {'_one_brain_two_layer': True,
             'events': [_ev('Soccer practice', '2026-10-05', 'e1')],
-            'action_items': [_todo('Wear pink for Pink Out Day',
-                                   '2026-10-09', 'a1')]}
-    assert 'Wear pink for Pink Out Day' not in _titles(
-        _sections(_sender(), data))
+            'action_items': [_todo(title, '2026-10-05', 'a1', **extra)]}
+    sections = _sections(_sender(), data)
+    assert title in _titles(sections, 'To do')
+    html = _sender()._generate_html_v2_one_brain(data, 10)
+    assert title in html
+    assert 'a1' not in clean_letter.held_action_ids(html)
+
+
+def test_an_undated_real_ask_prints():
+    data = {'_one_brain_two_layer': True,
+            'events': [_ev('Soccer practice', '2026-10-05', 'e1')],
+            'action_items': [_todo('Register Imogen for WyldLife camp', None,
+                                   'a1')]}
+    assert 'Register Imogen for WyldLife camp' in _titles(
+        _sections(_sender(), data), 'To do')
 
 
 def test_prep_under_an_event_that_is_held_back_prints_if_due_soon():
@@ -1103,27 +1060,46 @@ def test_a_published_closure_kind_with_no_date_prints():
     assert 'Teacher day' in _titles(sections, 'Date to confirm')
 
 
-def test_an_undated_non_closure_non_must_know_event_still_waits():
-    data = _undated_data(_ev('Mystery thing', None, 'u1'))
-    html = _sender()._generate_html_v2_one_brain(data, 10)
-    assert 'Mystery thing' not in html
-    assert 'u1' in clean_letter.held_event_ids(html)
+def test_an_undated_event_always_prints_under_date_to_confirm():
+    # Whatever it is called and whatever end date it carries (or none): the
+    # ordinary letter shows it, so the clean letter does too.
+    for kw in ({}, {'end_date': '2026-11-29'}, {'end_date': '2026-09-29'}):
+        data = _undated_data(_ev('Mystery thing', None, 'u1', **kw))
+        _sender_, html, text, _subject = _render(FOUNDER, lambda: data)
+        assert 'Mystery thing' in html and 'Mystery thing' in text, kw
+        assert 'u1' not in clean_letter.held_event_ids(html), kw
+        assert 'Mystery thing' in _titles(
+            _sections(_sender(), _undated_data(
+                _ev('Mystery thing', None, 'u1', **kw))), 'Date to confirm')
 
 
-def test_an_event_with_only_a_future_end_date_prints():
-    data = _undated_data(_ev('Camp session', None, 'u2',
-                             end_date='2026-11-29'))
-    _sender_, html, text, _subject = _render(FOUNDER, lambda: data)
-    assert 'Camp session' in html and 'Camp session' in text
-    assert 'u2' not in clean_letter.held_event_ids(html)
+def test_closure_title_regex_for_undated_rows_is_gone():
+    assert not hasattr(clean_letter, '_UNDATED_CLOSURE_RE')
+    assert not hasattr(clean_letter, 'undated_prints')
 
 
-def test_an_undated_event_whose_end_date_has_passed_still_waits():
-    data = _undated_data(_ev('Camp session', None, 'u3',
-                             end_date='2026-09-29'))
-    html = _sender()._generate_html_v2_one_brain(data, 10)
-    assert 'Camp session' not in html
-    assert 'u3' in clean_letter.held_event_ids(html)
+@pytest.mark.parametrize('title,detail,printed', [
+    # The reviewer's case: nothing in the title says closure.
+    ('Staff Professional Development Day', 'No school for students', True),
+    # Titles no closure helper recognises: only the detail line says it.
+    ('Staff Training Day', 'No school for students', True),
+    ('Student-free day', 'Students do not attend; school is closed', True),
+    ('Staff Training Day', None, False),
+    ('Staff Training Day', 'Staff meet at 9, lunch provided', False),
+])
+def test_a_closure_is_read_on_the_detail_line_too(title, detail, printed):
+    extra = {'description': detail} if detail else {}
+    data = _undated_data(_ev(title, '2026-10-13', 'c1', **extra))   # day+8
+    sections = _sections(_sender(), data)
+    assert (title in _titles(sections, 'Coming up')) is printed
+
+
+def test_a_closure_detail_beyond_fourteen_days_still_waits():
+    data = _undated_data(_ev('Staff Professional Development Day',
+                             '2026-10-25', 'c2',
+                             description='No school for students'))
+    assert 'Staff Professional Development Day' not in _titles(
+        _sections(_sender(), data))
 
 
 def _fuzz_data(rng, n):
@@ -1171,7 +1147,9 @@ def test_randomized_nothing_the_ordinary_letter_needs_is_lost(hour):
     """Every row the ordinary letter shows that is today, tomorrow, overdue
     or must-know appears in the clean HTML and text (as a row or a gray
     line); every other ordinary row is printed or listed in the held
-    comment."""
+    comment. And the To do list: nothing the ordinary letter shows in To do
+    is missing from the clean one, except a to-do dated more than 14 days
+    out that is not must-know (which is listed in the held comment)."""
     rng = _random.Random(20261005 + hour)
     for n in range(40):
         data = _fuzz_data(rng, n)
@@ -1180,6 +1158,11 @@ def test_randomized_nothing_the_ordinary_letter_needs_is_lost(hour):
         clean_sender = _sender(FOUNDER, hour)
         html = clean_sender._generate_html_v2_one_brain(_clone(data), 10)
         text = _sender(FOUNDER, hour)._generate_text_one_brain(_clone(data))
+        clean = _sender(FOUNDER, hour)._one_brain_chronological_sections(
+            _clone(data))
+        clean_todo = {item.get('_action_id')
+                      for h, rows in clean if h == 'To do'
+                      for _k, item in rows}
         held_events = set(clean_letter.held_event_ids(html))
         held_actions = set(clean_letter.held_action_ids(html))
         today = TODAY
@@ -1189,10 +1172,21 @@ def test_randomized_nothing_the_ordinary_letter_needs_is_lost(hour):
                 row_id = (item.get('event_id') if kind == 'event'
                           else item.get('_action_id'))
                 day = clean_letter._day(item, kind)
+                if heading == 'To do':
+                    far = (day is not None
+                           and day > today + timedelta(
+                               days=clean_letter.TODO_DAYS)
+                           and not clean_letter.is_must_know(item))
+                    if far:
+                        assert row_id in held_actions, (n, hour, title)
+                    else:
+                        assert row_id in clean_todo, (n, hour, title)
+                        assert title in html and title in text, (
+                            n, hour, title)
+                    continue
                 must = (heading in ('Today', 'Tonight', 'Tomorrow')
                         or clean_letter.is_must_know(item)
-                        or (kind == 'event' and heading == 'Date to confirm'
-                            and clean_letter.undated_prints(item, today))
+                        or (kind == 'event' and heading == 'Date to confirm')
                         or (kind == 'action' and day is not None
                             and day < today))
                 shown = title in html and title in text
@@ -1202,3 +1196,151 @@ def test_randomized_nothing_the_ordinary_letter_needs_is_lost(hour):
                     assert shown, (n, hour, heading, title)
                 else:
                     assert shown or listed, (n, hour, heading, title)
+
+
+# ------------------------------------- held to-dos come back (Astra, Oct 5)
+class _StoreDb:
+    """The stored rows, as carry_forward reads them."""
+
+    def __init__(self, events, actions):
+        self.events = events
+        self.actions = actions
+
+    def get_pending_event(self, item_id):
+        return self.events.get(item_id)
+
+    def get_action_item(self, item_id):
+        return self.actions.get(item_id)
+
+
+def _sender_on(day, hour=7, email=FOUNDER):
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=None, user_id='u1')
+    sender._v2_local_now_cache = datetime(day.year, day.month, day.day, hour)
+    sender._evening_letter_active_cache = False
+    sender._cached_user_email = email
+    return sender
+
+
+def _day_one_letter():
+    """Oct 5: a far event with a prep to-do under it, a far to-do, and a
+    far to-do the parent will mark done."""
+    return {
+        '_one_brain_two_layer': True,
+        'events': [
+            _ev('Soccer practice', '2026-10-05', 'e1', time='4:00 PM'),
+            _ev('Winter Concert', '2026-10-22', 'w1'),
+        ],
+        'action_items': [
+            _todo('Bring a costume for the Winter Concert', '2026-10-22',
+                  'p1'),
+            _todo('Pay the field trip fee', '2026-10-25', 'f1'),
+            _todo('Order the yearbook', '2026-10-24', 'y1'),
+        ],
+    }
+
+
+def _stored(done_yearbook=False, dismissed_fee=False):
+    events = {'w1': {'id': 'w1', 'user_id': 'u1', 'title': 'Winter Concert',
+                     'start_time': '2026-10-22 00:00:00'}}
+    actions = {
+        'p1': {'id': 'p1', 'user_id': 'u1', 'done': 0,
+               'task': 'Bring a costume for the Winter Concert',
+               'deadline': '2026-10-22'},
+        'f1': {'id': 'f1', 'user_id': 'u1', 'done': 0,
+               'task': 'Pay the field trip fee', 'deadline': '2026-10-25',
+               'dismissed_at': '2026-10-06' if dismissed_fee else None},
+        'y1': {'id': 'y1', 'user_id': 'u1', 'done': 1 if done_yearbook else 0,
+               'task': 'Order the yearbook', 'deadline': '2026-10-24'},
+        # A stored to-do that was NEVER in the held comment.
+        'z9': {'id': 'z9', 'user_id': 'u1', 'done': 0,
+               'task': 'Loose stored to-do nobody listed',
+               'deadline': '2026-10-24'},
+    }
+    return events, actions
+
+
+def _carry(monkeypatch, html, today_iso, stored):
+    monkeypatch.setattr(carry_forward, 'ai_filter',
+                        lambda rows, *a, **k: (list(rows), []))
+    return carry_forward.carry_forward(
+        _StoreDb(*stored), 'u1', {'events': [], 'action_items': []},
+        today_iso, letter_html=html)
+
+
+def test_day_one_holds_the_far_to_dos_and_the_prep_under_the_held_event():
+    html = _sender_on(date(2026, 10, 5))._generate_html_v2_one_brain(
+        _day_one_letter(), 10)
+    visible = clean_letter._HELD_RE.sub('', html)
+    assert 'Winter Concert' not in visible
+    assert clean_letter.held_event_ids(html) == ['w1']
+    # The far to-dos AND the prep to-do that was the gray line under the
+    # held event: all three are in the comment.
+    assert sorted(clean_letter.held_action_ids(html)) == ['f1', 'p1', 'y1']
+    assert 'dn-clean-held' not in letter_fit.mailed_html(html)
+
+
+def test_the_next_morning_brings_the_held_to_dos_back(monkeypatch):
+    html = _sender_on(date(2026, 10, 5))._generate_html_v2_one_brain(
+        _day_one_letter(), 10)
+    parsed = _carry(monkeypatch, html, '2026-10-06', _stored())
+    tasks = sorted(a['task'] for a in parsed['action_items'])
+    assert tasks == ['Bring a costume for the Winter Concert',
+                     'Order the yearbook', 'Pay the field trip fee']
+    assert [e['title'] for e in parsed['events']] == ['Winter Concert']
+    # Never any other stored to-do.
+    assert 'Loose stored to-do nobody listed' not in tasks
+    assert parsed['_carry_forward']['carried'] == 4
+    # Day 2's letter holds them again (still far) and lists the same ids,
+    # so they keep coming back until their day is near. (The writer wrote
+    # today's soccer practice, so the letter is not empty.)
+    parsed['events'].append(_ev('Soccer practice', '2026-10-06', 'e2'))
+    html2 = _sender_on(date(2026, 10, 6))._generate_html_v2_one_brain(
+        parsed, 10)
+    assert clean_letter.held_event_ids(html2) == ['w1']
+    assert sorted(clean_letter.held_action_ids(html2)) == ['f1', 'p1', 'y1']
+
+
+def test_when_the_event_comes_into_the_window_the_prep_is_its_gray_line_again(
+        monkeypatch):
+    html = _sender_on(date(2026, 10, 5))._generate_html_v2_one_brain(
+        _day_one_letter(), 10)
+    parsed = _carry(monkeypatch, html, '2026-10-16', _stored())
+    sender = _sender_on(date(2026, 10, 16))
+    sections = sender._one_brain_chronological_sections(parsed)
+    headings = [name for name, _rows in sections]
+    assert 'This week' in headings                     # Oct 22 is day+6
+    concert = next(item for _h, rows in sections for k, item in rows
+                   if k == 'event')
+    assert concert['title'] == 'Winter Concert'
+    assert 'Bring a costume' in (concert.get('_context_line') or '')
+    todo = _titles(sections, 'To do')
+    assert 'Bring a costume for the Winter Concert' not in todo
+    # The fee (Oct 25) and yearbook (Oct 24) are now inside 14 days.
+    assert 'Pay the field trip fee' in todo
+    assert 'Order the yearbook' in todo
+    assert 'Loose stored to-do nobody listed' not in todo
+    html2 = _sender_on(date(2026, 10, 16))._generate_html_v2_one_brain(
+        _carry(monkeypatch, html, '2026-10-16', _stored()), 10)
+    assert 'Bring a costume for the Winter Concert' in html2
+
+
+def test_a_held_to_do_the_parent_marked_done_does_not_come_back(monkeypatch):
+    html = _sender_on(date(2026, 10, 5))._generate_html_v2_one_brain(
+        _day_one_letter(), 10)
+    parsed = _carry(monkeypatch, html, '2026-10-06',
+                    _stored(done_yearbook=True, dismissed_fee=True))
+    tasks = [a['task'] for a in parsed['action_items']]
+    assert 'Order the yearbook' not in tasks          # marked done
+    assert 'Pay the field trip fee' not in tasks      # dismissed
+    assert tasks == ['Bring a costume for the Winter Concert']
+    counts = parsed['_carry_forward']
+    assert counts.get('parent_done') == 1 and counts.get('parent_hid') == 1
+
+
+def test_a_held_to_do_whose_day_has_passed_does_not_come_back(monkeypatch):
+    html = _sender_on(date(2026, 10, 5))._generate_html_v2_one_brain(
+        _day_one_letter(), 10)
+    parsed = _carry(monkeypatch, html, '2026-10-30', _stored())
+    assert [a for a in parsed['action_items']
+            if a['task'] == 'Bring a costume for the Winter Concert'] == []

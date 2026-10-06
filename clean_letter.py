@@ -20,34 +20,36 @@ twin, the subject and the preview all read the same rows):
 3. This week (day+2 through day+6): every event, as a compact row, sorted
    by day. No cap.
 4. Coming up (beyond day+6): ONLY an important item, as a compact row: a
-   school closure / no-school day within 14 days, or a writer must-know row.
-   Every other far-off event does not print in the daily letter.
-5. To do (bottom): every to-do EXCEPT pure prep and homework, dated within
-   14 days (an overdue one still owed counts) or undated, through the
-   existing to-do cap untouched (todo_cap.most_urgent_v2: five, soonest
-   first, undated after the dated ones, today and tomorrow never cut). A
-   must-know to-do always prints at any date; if the cap would cut one it
-   follows the five. The test is inverted on purpose: a list of "real ask"
-   verbs misses asks ("Order yearbook", "Schedule Jack's physical", "Venmo
-   the coach"), and a missed ask is a lost to-do. Pure prep (bring, wear,
-   pack, dress, send in, return library books, study, practice, read) and
-   homework turn-ins ("Complete the unit test", "make a sign") are the only
-   things held back, and never a to-do with a real ask in it.
-6. Only a TO-DO can be prep. An event row is always an event, whatever it is
-   titled ("Dress Rehearsal for the Fall Play", "Pack 12: Pack Meeting",
+   school closure / no-school day within 14 days (read on the row's title
+   AND its detail line, by the existing closure helpers), or a writer
+   must-know row. Every other far-off event does not print in the daily
+   letter.
+5. To do (bottom): exactly what the ordinary letter shows in To do, and
+   nothing decided by a to-do's words. The ordinary layout (TODO_LAYOUT_V2)
+   already makes a to-do that only prepares for its event ("bring shoes") a
+   small gray line under that event and sends every real ask to To do; the
+   existing five-item cap (todo_cap.most_urgent_v2: soonest first, undated
+   after the dated ones, today and tomorrow never cut) is unchanged, and a
+   must-know to-do the cap would cut follows the five. The ONLY new hold: a
+   to-do due more than 14 days out that is not must-know waits
+   (``todo_held_far``); an undated, overdue, must-know or asked-again to-do
+   always prints. A first version classified to-dos by their title words
+   ("prep", "homework", "restates its event"); a review found it holding
+   "Bring Jack home after school and return at 6 for the concert" and
+   "Complete Unit 1 Test" whose detail asked to submit a form, so every
+   such test was deleted.
+6. Only a TO-DO can be prep. An event row is always an event, whatever it
+   is titled ("Dress Rehearsal for the Fall Play", "Pack 12: Pack Meeting",
    "Field Day: wear sneakers" print as events). ONE narrow exception, for
    the founder's "no standalone 'Bring shoes' events": an event nests as the
    gray line under another event only when its FULL title starts with a prep
    phrase (bring but not "bring your child", wear, pack a/your/lunch/snack,
    dress in/up/as/nicely, send in; word-bounded), it is not must-know, it has
    no clock time, and a different event PRINTS the same day that it provably
-   belongs to (``nest_prep_events``). Otherwise it prints as an event. A prep to-do nests as the
-   small gray line under its event through event_context. With no printed
-   event to sit under, it prints in To do when it is due today or tomorrow
-   (nothing due those days prints nowhere); otherwise it waits. A to-do that
-   merely restates its event ("Complete 8th Grade ELA Unit 1 Test" under
-   "8th Grade ELA: Unit 1 Test") adds nothing and is not printed unless its
-   event is not printed and it is due today or tomorrow.
+   belongs to (``nest_prep_events``). Otherwise it prints as an event. A
+   gray-line to-do under an event the letter did not print is held with that
+   event (its id in ``a=``), except one due today or tomorrow (or must-know),
+   which prints in To do rather than nowhere.
 7. No repeats: a school email's copy of a closure the published school
    calendar already shows on the same day prints once, as the calendar row,
    but only when the two are provably the same school (same name or alias
@@ -57,20 +59,21 @@ twin, the subject and the preview all read the same rows):
    closed for the holiday", "ECFS: Holiday / Aftercare open 8-6" all stay).
    The existing say-it-once passes (letter_standard.one_fact_one_row) run
    once more on exactly the printed rows.
-8. Undated events print only if the writer marked them must-know, they are
-   a school closure or break ("Fall Recess (school closed through Nov 29)"),
-   or their end date is today or later; they print under "Date to confirm".
+8. Undated events always print, under "Date to confirm", exactly as the
+   ordinary letter shows them (a missing date is a gap in the writer's row,
+   never a reason to hide it).
 9. Never empty: if the shape would print nothing while the letter had rows,
    the letter is left as it was.
 
 Nothing is marked compact unless the whole shape succeeds (all or nothing).
-Every row not printed (far-off, undated or past events, a repeat or prep event
-that folded into another row, every to-do that waits or is cut by the cap) is
-listed in an invisible comment in the stored letter (``held_ids_comment``) so
-carry_forward can still bring them back on a later morning: carry_forward
-only carries rows it finds in the last DELIVERED letter, and a far-off row
-the clean letter did not print would otherwise depend on the writer
-retyping it from memory. The comment never rides to Resend
+Every row not printed (far-off or past events, a repeat or prep event that
+folded into another row, a to-do held more than 14 days out or cut by the
+cap, a gray-line to-do under a held event) is listed in an invisible comment
+in the stored letter (``held_ids_comment``: ``e=`` event ids, ``a=`` to-do
+ids) so carry_forward can still bring them back on a later morning:
+carry_forward reads ONLY ids it finds in the last DELIVERED letter, events
+and (since this comment carries them) exactly the to-dos listed under
+``a=``, never any other stored to-do. The comment never rides to Resend
 (letter_fit.mailed_html strips it).
 
 Switch: ``CLEAN_LETTER``. Render's web service is at its 300-variable cap,
@@ -155,115 +158,8 @@ def _core(text: str) -> str:
     return out.strip()
 
 
-_ASK_RE = re.compile(
-    r"\b(?:rsvp|r\.s\.v\.p|pay(?!\s+attention)|payment|payments|deposit|"
-    r"tuition|fees?\s+(?:due|owed|by)|register|registration|re-?enroll|"
-    r"enroll|enrollment|sign[\s-]?up|signup|reply|respond|signature|"
-    r"sign(?:ed)?|waiver|permission\s+slip|venmo|zelle|paypal|cash\s?app|"
-    r"opt\s+(?:in|out)|add\s+funds|buy\s+tickets?|online\s+check[\s-]?in)\b",
-    re.I)
-# An ask led by its verb ("Order yearbook by Oct 10", "Schedule Jack's
-# physical", "Renew membership"). Read on the core, so an "Org:" prefix does
-# not hide it.
-_ASK_LEAD_RE = re.compile(
-    r"^(?:order|purchase|schedule|confirm|submit|upload|apply|renew|update|"
-    r"fill\s+(?:out|in)|check[\s-]in|opt\s+(?:in|out)|add\s+funds)\b", re.I)
-_SIGN_NOUN_RE = re.compile(
-    r"\b(?:make|making|made|draw|paint|bring|hold|carry|poster|a|the)\s+"
-    r"(?:a\s+|the\s+)?signs?\b(?!\s+(?:up|the|and|this|your|his|her))", re.I)
-_BOOK_RE = re.compile(
-    r"(?:^|\bto\s+)book\b(?!\s+(?:report|fair|club|order|swap|drive|bag|"
-    r"look|list|bin|exchange))", re.I)
-_FORM_RE = re.compile(
-    r"\b(?:submit|return|turn\s+in|hand\s+in|send\s+in|send\s+back|"
-    r"fill\s+out|fill\s+in|complete|upload|sign)\b[^.;]*?\b(?:form|forms|"
-    r"application|applications|paperwork|questionnaire|survey|contract|"
-    r"slip|waiver|documents?)\b", re.I)
-
-
-def is_real_ask(item) -> bool:
-    """Pay, sign, RSVP, reply, register, book, order, schedule, confirm,
-    submit, upload, apply, renew, update, opt in, add funds, return a form.
-
-    Used to keep an ask OFF the gray prep line and to veto the prep and
-    homework tests below. It is no longer the gate for the To do list (the
-    list is "everything but pure prep or homework"), so a miss here costs a
-    Done button on a gray line, never a lost to-do. "Complete the unit
-    test", "read chapter 3" and "bring shoes" are still not asks. Asked
-    about again (reminder_memory) always counts, as it does for the to-do
-    cap."""
-    if not isinstance(item, dict):
-        return False
-    if item.get('_asked_again'):
-        return True
-    text = _text(item)
-    if not text.strip():
-        return False
-    core = _core(text)
-    if _FORM_RE.search(text):
-        return True
-    if _BOOK_RE.search(core):
-        return True
-    if _ASK_LEAD_RE.match(core):
-        return True
-    match = _ASK_RE.search(text)
-    if not match:
-        return False
-    word = match.group(0).lower()
-    if word in ('sign', 'signed') and _SIGN_NOUN_RE.search(text):
-        # "Make a sign for the game" is not "sign the form".
-        if not _ASK_RE.search(_SIGN_NOUN_RE.sub(' ', text)):
-            return False
-    return True
-
-
-_PREP_RE = re.compile(
-    r"^(?:(?:bring|wear|pack|dress)\b|"
-    r"send\s+in\b|send\s+(?:\w+\s+){1,2}(?:in|with)\b|"
-    r"return\s+(?:(?:[\w']+\s+){0,3}?library\s+books?|"
-    r"(?:the\s+|your\s+|his\s+|her\s+|their\s+)?books?)\b|"
-    r"(?:study|practice|read|review)\s+(?:for|the|your|his|her|their|a|an|"
-    r"at\s+home|\d|spelling|vocab\w*|math|words|lines|notes|chapters?|"
-    r"pages?|books?|minutes?|daily|nightly|every|each)\b)", re.I)
-# Homework and turn-in style items the letter holds back ("Complete 8th
-# Grade ELA Unit 1 Test"). Never a form: a form is an ask.
-_HOMEWORK_RE = re.compile(
-    r"^(?:(?:complete|finish|do|work\s+on|write|memorize|prepare|prep)\s+"
-    r"[\w\s#.\-']{0,60}?\b(?:test|quiz|exam|homework|assignment|worksheet|"
-    r"reading|essay|chapters?|unit)\b|book\s+report\b|make\s+a\s+sign\b)",
-    re.I)
-
-
 def is_must_know(item) -> bool:
     return str((item or {}).get('_editorial_layer') or '').strip() == 'must_know'
-
-
-def is_prep(item, kind='action') -> bool:
-    """Pure prep: an instruction to bring, wear, pack, send in, dress,
-    return library books, study, practice or read, with no real ask in it.
-
-    ONLY A TO-DO CAN BE PREP. An event row is always an event, whatever it
-    is titled ("Dress Rehearsal for the Fall Play", "Pack 12: Pack Meeting",
-    "Field Day: wear sneakers and bring water" are events). A must-know row
-    is never prep."""
-    if kind == 'event' or not isinstance(item, dict):
-        return False
-    if is_must_know(item) or is_real_ask(item):
-        return False
-    return bool(_PREP_RE.match(_core(_text(item, kind))))
-
-
-def is_homework(item) -> bool:
-    if not isinstance(item, dict) or is_must_know(item) or is_real_ask(item):
-        return False
-    return bool(_HOMEWORK_RE.match(_core(_text(item))))
-
-
-def is_holdback(item) -> bool:
-    """A to-do the letter keeps off the To do list (it is the gray line
-    under its event, or nothing): pure prep or homework, no real ask, never
-    a must-know row."""
-    return is_prep(item) or is_homework(item)
 
 
 _STOP = frozenset("""
@@ -285,19 +181,6 @@ def _tokens(text, drop=()):
     return out
 
 
-def restates_event(action, event, kid_names=()) -> bool:
-    """A to-do whose own words are all already in its event's title
-    ("Complete Physical Science Chemistry Quiz #2" under "Physical Science:
-    Chemistry Quiz #2"). Structural: every distinctive word, no new one."""
-    try:
-        drop = {str(n or '').strip().lower() for n in kid_names or () if n}
-        mine = _tokens(_text(action), drop)
-        theirs = _tokens(_text(event, 'event'), drop)
-        return len(mine) >= 2 and mine <= theirs
-    except Exception:
-        return False
-
-
 def _day(item, kind):
     value = str((item or {}).get('date' if kind == 'event' else 'deadline')
                 or '').strip()
@@ -305,21 +188,6 @@ def _day(item, kind):
         return datetime.strptime(value[:10], '%Y-%m-%d').date()
     except (TypeError, ValueError):
         return None
-
-
-def todo_in_window(item, today: date) -> bool:
-    """A to-do with no due date, or one due no more than TODO_DAYS away
-    (overdue counts: the standard already dropped anything more than three
-    days late). The caller decides whether it is a real ask; the existing
-    cap puts undated ones after the dated ones."""
-    value = str((item or {}).get('deadline') or '').strip()
-    if not value:
-        return True
-    due = _day(item, 'action')
-    if due is None:
-        # An unreadable date is not "far off": treat it as undated.
-        return True
-    return due <= today + timedelta(days=TODO_DAYS)
 
 
 # The ordinary letter keeps a to-do that is overdue for up to three days
@@ -336,30 +204,24 @@ def due_soon(item, today: date) -> bool:
             <= today + timedelta(days=1))
 
 
-def due_before_event(action, event, today: date) -> bool:
-    """A due-soon to-do whose deadline is earlier than its event's day.
-    Its gray line would only show on the event's day, after it is due, so it
-    is a To do row instead."""
-    due = _day(action, 'action')
-    day = _day(event, 'event')
-    return (due is not None and day is not None and due < day
-            and due_soon(action, today))
+def todo_held_far(item, today: date) -> bool:
+    """The ONE hold the clean letter puts on a to-do: due more than
+    TODO_DAYS from now and not must-know. It is listed in the held comment
+    (``a=``) and comes back through carry_forward as its day gets near.
 
-
-def todo_prints(item, today: date) -> bool:
-    """Does an UN-NESTED to-do print in the To do list (before the cap)?
-
-    Everything prints unless it is pure prep or homework: a to-do that is
-    only "bring / wear / pack / dress / return library books" or "complete
-    the unit test" has no event to be the gray line under, so it waits,
-    EXCEPT when it is due today or tomorrow (nothing due those days prints
-    nowhere). A must-know to-do always prints, at any date. Everything else
-    prints when it is undated or due within TODO_DAYS (overdue included)."""
+    Nothing else about a to-do's words decides anything here. What the
+    ordinary letter shows in To do (TODO_LAYOUT_V2's gray prep line, the
+    five-item cap) is what the clean letter shows. An undated to-do, an
+    unreadable date, an overdue one, a must-know one and one asked about
+    again are never held."""
     if is_must_know(item) or (item or {}).get('_asked_again'):
-        return True
-    if is_holdback(item):
-        return due_soon(item, today)
-    return todo_in_window(item, today)
+        return False
+    if not str((item or {}).get('deadline') or '').strip():
+        return False
+    due = _day(item, 'action')
+    if due is None:
+        return False
+    return due > today + timedelta(days=TODO_DAYS)
 
 
 def cap_keeping_must_know(rows, today: date):
@@ -380,7 +242,7 @@ def cap_keeping_must_know(rows, today: date):
             if id(row[1]) in kept_ids or id(row[1]) in extra]
 
 
-def is_closure(item) -> bool:
+def _closure_check(item) -> bool:
     try:
         import letter_fit as _lf
         if _lf.is_school_closure(item):
@@ -394,33 +256,21 @@ def is_closure(item) -> bool:
         return False
 
 
-_UNDATED_CLOSURE_RE = re.compile(
-    r"\b(?:holiday|closed|closure|no\s+school|no\s+classes|day\s+off|break|"
-    r"recess|vacation)\b", re.I)
-
-
-def _end_day(item):
-    value = str((item or {}).get('end_date') or '').strip()
-    try:
-        return datetime.strptime(value[:10], '%Y-%m-%d').date()
-    except (TypeError, ValueError):
-        return None
-
-
-def undated_prints(item, today: date) -> bool:
-    """An event with no start day prints (under Date to confirm) when it is
-    must-know, when it is a school closure or break (the published-calendar
-    kinds, the shared closure tests, or closure words in its title), or when
-    its end date is today or later: a "through Nov 29" row must never
-    vanish just because nobody gave it a first day."""
-    if is_must_know(item):
+def is_closure(item) -> bool:
+    """A school day off, by the existing helpers (letter_fit's no-school
+    test, schedule_change_lead's closure and planned-day-off tests, the
+    published-calendar kinds), read on the title AND on the detail line:
+    "Staff Professional Development Day" with "No school for students"
+    under it is a closure. The same helpers are simply run again with the
+    detail line as the row's words; no word list of its own."""
+    if not isinstance(item, dict):
+        return False
+    if _closure_check(item):
         return True
-    end = _end_day(item)
-    if end is not None and end >= today:
-        return True
-    if is_closure(item):
-        return True
-    return bool(_UNDATED_CLOSURE_RE.search(str((item or {}).get('title') or '')))
+    detail = str(item.get('description') or '').strip()
+    if not detail:
+        return False
+    return _closure_check(dict(item, title=detail, description=''))
 
 
 def important_far(item, day, today: date) -> bool:
@@ -826,10 +676,11 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
                     # To do already.
                     report['held'].append((kind, item, 'not_in_todo'))
                 elif heading == _UNDATED_HEADING:
-                    if undated_prints(item, today):
-                        undated.append((kind, item))
-                    else:
-                        report['held'].append((kind, item, 'undated'))
+                    # An event with no day always prints under Date to
+                    # confirm, exactly as the ordinary letter shows it:
+                    # a missing date is the writer's gap, never a reason
+                    # to hide the row.
+                    undated.append((kind, item))
                 elif heading == 'Earlier':
                     report['held'].append((kind, item, 'earlier'))
                 else:
@@ -927,6 +778,20 @@ def shape(sections, today: date, kid_names=(), org_names=(), clock_rank=None):
             except Exception as cap_error:
                 print(f'[clean-letter] rescue cap skipped (non-fatal): '
                       f'{cap_error}')
+        # A prep to-do that is the gray line under an event the letter did
+        # not print (held far out, or folded into another row) is held with
+        # it: its id goes in the held comment (``a=``), so it comes back
+        # through carry_forward beside its event instead of vanishing.
+        final_todo_ids = {id(i) for _k, i in todo_rows}
+        held_actions = {id(h[1]) for h in report['held'] if h[0] == 'action'}
+        for kind, item, _why in list(report['held']):
+            if kind != 'event':
+                continue
+            for action in item.get('_clean_prep_actions') or ():
+                if id(action) in final_todo_ids or id(action) in held_actions:
+                    continue
+                held_actions.add(id(action))
+                report['held'].append(('action', action, 'prep_of_held_event'))
         out = []
         if change:
             out.append((_scl.heading_for(len(change)), change))
