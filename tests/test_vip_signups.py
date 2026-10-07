@@ -87,6 +87,8 @@ class TestCheckout:
         monkeypatch.setattr(billing, 'STRIPE_PRICE_ID', 'price_annual')
         monkeypatch.setattr(billing, 'STRIPE_PRICE_ID_MONTHLY', 'price_monthly')
         monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1' if sale_on else '0')
+        # The sale coupon only rides on the old $240 list price.
+        monkeypatch.setattr(billing, '_list_price_cents', lambda pid: 24000)
         captured = {}
 
         def _create(**kwargs):

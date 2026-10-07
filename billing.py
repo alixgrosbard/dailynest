@@ -4,7 +4,11 @@ DailyNest Billing Module (Stripe Integration)
 Handles checkout sessions, subscription management, trial tracking,
 and webhook processing for the DailyNest subscription.
 
-Plan: $240/year with a 30-day free trial (was 14 until 2026-07-30).
+Plan (founder, 2026-10-07): $119/year (shown as $9.99/month billed
+annually) or $12.99/month, with a 14-day free trial. Was $240/year or
+$24/month with a 30-day trial. The Stripe prices themselves are the
+STRIPE_PRICE_ID / STRIPE_PRICE_ID_MONTHLY env values; existing
+subscriptions keep the price they were created with.
 """
 
 import os
@@ -44,7 +48,10 @@ RETENTION_COUPON_MONTHLY_ID = 'dailynest-retention-free-year-monthly'
 EXTENDED_TRIAL_COHORTS = ('mothersday_2026', 'demo_funnel')
 
 # One constant so the number appears exactly once in the codebase.
-TRIAL_DAYS = 30
+# 14 days for everyone (founder, 2026-10-07: "change to 2 weeks free").
+# Was 30 from 2026-07-30. A customer already mid-trial keeps the
+# users.trial_ends_at she was given; only new signups get 14.
+TRIAL_DAYS = 14
 
 
 def card_free_trial_enabled() -> bool:
@@ -203,6 +210,35 @@ def promo_locked_at_signup(signed_up_at) -> bool:
         print(f"[back-to-school] signup-date check failed for "
               f"{signed_up_at!r}, defaulting OFF: {e}")
         return False
+
+
+# The list prices the sale coupon was built against.
+LEGACY_ANNUAL_CENTS = 24000
+LEGACY_MONTHLY_CENTS = 2400
+
+
+def _list_price_cents(price_id):
+    """unit_amount of a Stripe price (read-only), or None if unreadable."""
+    if not price_id:
+        return None
+    try:
+        price = stripe.Price.retrieve(price_id)
+        amount = price['unit_amount']
+        return int(amount) if amount is not None else None
+    except Exception as e:                            # noqa: BLE001
+        print(f"[Billing] could not read price {price_id}: {e}")
+        return None
+
+
+def _back_to_school_coupon_fits(price_id, cadence: str = 'annual') -> bool:
+    """True only when price_id is still the old $240 / $24 list price.
+
+    Unreadable means no coupon: a failed read can only ever bill the plain
+    list price, never $121 off a $119 price.
+    """
+    floor = LEGACY_MONTHLY_CENTS if cadence == 'monthly' else LEGACY_ANNUAL_CENTS
+    amount = _list_price_cents(price_id)
+    return amount is not None and amount >= floor
 
 
 def ensure_back_to_school_coupon(cadence: str = 'annual') -> str:
@@ -472,6 +508,13 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
         if _public_promo:
             print(f"[back-to-school] honoring signup-date promo for "
                   f"user={user_id} signed_up={signed_up_at}")
+    # The 2026-10-07 price ($119/yr, $12.99/mo) already equals or beats the
+    # sale, and the sale coupon on it would be $121 off $119 (free) or $10
+    # off $12.99. So the coupon only goes on the OLD $240 / $24 price.
+    if _public_promo and not _back_to_school_coupon_fits(price_id, _promo_cadence):
+        print(f"[back-to-school] user={user_id}: price {price_id} is not the "
+              f"old list price, so no sale coupon")
+        _public_promo = False
     # Named partner invite (Lindsay): 20% off, unless the public
     # back-to-school price is cheaper — that compare lives in
     # partner_deals.checkout_coupon_id and must weigh the SAME public promo
