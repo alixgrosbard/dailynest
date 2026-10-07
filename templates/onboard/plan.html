@@ -89,7 +89,7 @@
   {% endif %}
 
   <div class="ls-bar">
-    <button type="submit" class="btn btn-primary">Start my free trial</button>
+    <button type="submit" class="btn btn-primary">Start free trial</button>
     <p>{% if card_free_on %}No credit card needed. Cancel any time from your dashboard.{% else %}Next: add a card. $0 today. Cancel any time before day {{ charge_day }}.{% endif %}</p>
   </div>
 </form>
@@ -225,7 +225,7 @@
             {# Back goes to the schedule step, the step that actually precedes
                this one. #}
             <a href="{{ url_for('onboard_schedule') }}" class="btn btn-secondary">Back</a>
-            <button type="submit" class="btn btn-primary">Start my free trial →</button>
+            <button type="submit" class="btn btn-primary">Start free trial →</button>
         </div>
         <p style="font-size: 13px; color: var(--text-mute); text-align: right; margin: 10px 0 0;">{% if card_free_on %}No credit card required.{% else %}$0 until day {{ charge_day }}, cancel anytime.{% endif %}</p>
     </form>

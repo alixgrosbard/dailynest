@@ -69,16 +69,15 @@ class TestHomepageCta:
         assert pricing_start != -1
         assert html.index(HERO_OFFER) > pricing_start
 
-    def test_chrome_hero_says_try_it_free(self, client):
-        """First button used to say start a trial. That reads like paying.
-        Hero is Try it free. Pricing card can still say the 2-week line."""
+    def test_chrome_hero_says_start_free_trial(self, client):
+        """Founder 2026-10-07: every main button just says "Start free trial"."""
         html = _body(client.get('/', headers={'User-Agent': CHROME}))
         hero_start = html.find('<section class="lp-hero')
         hero_end = html.find('</section>', hero_start)
         hero = html[hero_start:hero_end]
         assert hero_start != -1 and hero_end != -1
-        assert 'Try it free' in hero
-        assert 'Start my 14-day free trial' not in hero
+        assert 'Start free trial' in hero
+        assert 'Try it free' not in hero
         assert 'Start before the first bell' not in hero
         assert 'Read-only Gmail access.' in hero
         assert 'Takes about a minute. No new app.' not in hero
@@ -174,7 +173,7 @@ class TestPricingPage:
         resp = client.get('/pricing')
         assert resp.status_code == 200
         html = _body(resp)
-        assert 'Start my 14-day free trial' in html
+        assert 'Start free trial' in html
         assert CARD_LINE in html
 
     def test_pricing_matches_the_homepage_offer(self, client):
@@ -363,8 +362,7 @@ class TestAdLandings:
         assert 'href="/onboard/kids"' in html
         assert 'href="/pricing"' in html
         assert 'href="/start"' not in html
-        assert 'class="lp-cta-btn">Try it free</a>' in html
-        assert 'Start free trial' not in html
+        assert 'class="lp-cta-btn">Start free trial</a>' in html
         assert 'https://dailynest.io/class-chat' in html
         assert 'https://dailynest.io/skylight' not in html
         assert 'https://dailynest.io/family-calendar' not in html

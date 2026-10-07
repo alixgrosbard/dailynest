@@ -298,7 +298,8 @@ def test_both_press_references_link_to_the_real_article(app):
     html = _r2_html(app)
     url = ('https://nypost.com/2026/05/15/lifestyle/'
           'working-mom-vibe-codes-app-with-claude-for-maycember-madness/')
-    assert html.count(url) == 2
+    # Three: the red strip at the top (2026-10-07), the credit and the quote.
+    assert html.count(url) == 3
 
 
 def test_press_placements_sit_after_pricing_not_before(app):
@@ -321,3 +322,20 @@ def test_press_placements_excluded_from_mothers_day(app):
     html = app.test_client().get('/mothers-day').get_data(as_text=True)
     assert 'Jordan K.' not in html
     assert 'As featured in' not in html
+
+
+# ---- NY Post strip at the very top (founder 2026-10-07, option A) ---------
+
+def test_nypost_strip_sits_above_the_nav_with_their_masthead(app):
+    html = app.test_client().get('/').get_data(as_text=True)
+    strip = html.find('class="dn-nypost-strip"')
+    assert strip != -1
+    assert strip < html.find('class="lp-nav"')
+    assert 'aria-label="New York Post"' in html      # their wordmark, not our font
+    assert '#C60800' in html                           # their red
+    assert 'As seen in' in html
+
+
+def test_nypost_strip_not_on_mothers_day(app):
+    html = app.test_client().get('/mothers-day').get_data(as_text=True)
+    assert 'dn-nypost-strip' not in html

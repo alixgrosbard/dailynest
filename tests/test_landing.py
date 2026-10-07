@@ -207,7 +207,7 @@ class TestLandingV3Flag:
         onboard/plan.html screen 2026-08-03; this button lives there now."""
         src = open('templates/onboard/plan.html').read()
         assert 'Continue to payment' not in src
-        assert 'Start my free trial' in src
+        assert 'Start free trial' in src
         # The old hardcoded "14-day" / "day 15" literals must be gone — the
         # number now comes from trial_days_for_cohort so it can't contradict
         # the Stripe grant.

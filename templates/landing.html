@@ -748,6 +748,7 @@
 </style>
 
 <!-- NAV -->
+{% if hero_variant != 'mothers-day' %}{% include "_nypost_strip.html" %}{% endif %}
 <div class="lp-nav">
     <a class="lp-lockup" href="/">
         <img src="/static/brand/logo-horizontal.svg" alt="DailyNest">
@@ -828,7 +829,7 @@
             from the footer, ten screens down. Pattern borrowed from
             /mothers-day, which forks demo-first then "or" to the real trial. #}
         <div class="lp-cta-pair">
-            <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 2 weeks free{% else %}Try it free{% endif %}</a>
+            <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 2 weeks free{% else %}Start free trial{% endif %}</a>
             {%- if preview_r2 %}
             <a href="{{ url_for('sample_digest') }}" class="lp-cta-secondary">See a real DailyNest briefing</a>
             {%- endif %}
@@ -1675,7 +1676,7 @@
             {% endif %}
         </ul>
         {%- endif %}
-        <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 2 weeks free{% else %}Start my 14-day free trial{% endif %}</a>
+        <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 2 weeks free{% else %}Start free trial{% endif %}</a>
         <div class="micro">{% if hero_variant == 'mothers-day' %}2 weeks free. $0 charged for 2 weeks. Cancel anytime.{% else %}{% include "_signup_offer_line.html" %}{% endif %}</div>
         {%- if preview_r2 and hero_variant != 'mothers-day' %}
         {#- PRESS (2026-08-01, founder mockup "dailynest-nypost-placements",
@@ -1738,7 +1739,7 @@
     <div class="note">Card on file. $0 charged for 2 weeks. Cancel anytime from your dashboard.</div>
     {% else %}
     <h2>The chaos, handled.</h2>
-    <a href="{{ signup_cta_url }}" class="cta">Start my 14-day free trial</a>
+    <a href="{{ signup_cta_url }}" class="cta">Start free trial</a>
     {#- "Never forward another email" was the closer H2. It still kills
         the forward-to-us competitors, so it moves under the button with
         the trial facts rather than disappearing. -#}

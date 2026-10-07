@@ -107,7 +107,7 @@
 {% if not session.user_id %}
 <div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: var(--cream); border-bottom: 1px solid var(--line);">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
-    <a href="{{ signup_cta_url }}" style="font-size: 14px; font-weight: 700; color: #fff; background: var(--blue); padding: 8px 18px; border-radius: 999px; text-decoration: none;">Start my 14-day free trial</a>
+    <a href="{{ signup_cta_url }}" style="font-size: 14px; font-weight: 700; color: #fff; background: var(--blue); padding: 8px 18px; border-radius: 999px; text-decoration: none;">Start free trial</a>
 </div>
 {% endif %}
 {% endblock %}
@@ -139,7 +139,7 @@
         <li>One-tap add to your calendar</li>
         <li>Sitters and grandparents included at no extra cost</li>
     </ul>
-    <a href="{{ signup_cta_url }}" id="lp-card-cta" class="cta">Start my 14-day free trial</a>
+    <a href="{{ signup_cta_url }}" id="lp-card-cta" class="cta">Start free trial</a>
     {# trial_card_experiment_on: "Card required" comes off during the
        trial_card_required 50/50 test so both arms see the same promise. #}
     <div class="micro">{% if trial_card_experiment_on or card_free_on %}2 weeks free. Cancel anytime.{% else %}2 weeks free. Card required. You won't be charged until the trial ends.{% endif %}</div>
