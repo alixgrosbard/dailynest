@@ -942,6 +942,8 @@ If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ..
   wiped another session's uncommitted work). Save state with LOCAL COMMITS on
   the current branch; the hub owns history integration before any push.
 
+- **Every customer email carries a visible unsubscribe link (HTML and text) and the `List-Unsubscribe` headers, signed for that person** (founder 2026-10-07). Send customer mail with `email_service.send_customer_email` (the letter uses the per-recipient swap in `digest_sender`), never bare `send_email`; add a line to `tests/test_every_customer_email_unsubscribes.py` when you add a new email (it also fails on an unclassified send site). `HOLDER_UNSUBSCRIBE_FIX` is now a kill switch, unset = ON.
+
 - **Every new flag gets a sunset condition at birth** (founder directive
   2026-08-04, after an external review counted ~30 new flags shipped in one
   week against a stated moratorium — THE_PLAN itself admits ~17 added, zero

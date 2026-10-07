@@ -2860,12 +2860,14 @@ def mothers_day_lead():
     return render_template('mothers_day.html', submitted=True, lead_email=email)
 
 
-@app.route('/mothers-day/stop')
+@app.route('/mothers-day/stop', methods=['GET', 'POST'])
 def mothers_day_stop():
     """Lead-driven opt-out from the demo briefing sequence. Linked
     from inside every demo briefing email. Token-authenticated.
     One-click — no confirmation needed. Renders a small thank-you
-    page with the door left open if they want to come back via OAuth."""
+    page with the door left open if they want to come back via OAuth.
+    POST is the mail client's RFC 8058 one-click (the briefings carry
+    List-Unsubscribe-Post); it does the same write as the link."""
     from demo_funnel import verify_lead_token
     token = (request.args.get('t') or '').strip()
     db = Database()
@@ -3625,9 +3627,10 @@ def waitlist_signup():
                     subject="You're on the DailyNest waitlist!",
                     html_body=html_body,
                     text_body=text_body,
+                    # A mailto: can't take RFC 8058's one-click POST (it
+                    # must be https), so this carries the plain header only.
                     extra_headers={
                         'List-Unsubscribe': f'<{unsubscribe_url}>',
-                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
                     },
                 )
             except Exception as e:
@@ -21698,7 +21701,7 @@ def admin_lup_send_heads_up():
             print(f"[lup-heads-up] name lookup failed: {e}")
 
     from email_service import (
-        send_email,
+        send_customer_email as send_email,
         _build_lup_announcement_v2_html,
         _build_lup_announcement_v2_text,
     )
@@ -22542,7 +22545,7 @@ def admin_send_waitlist_launch():
         )
         return subject, html, text
 
-    from email_service import send_email
+    from email_service import send_customer_email as send_email
     from datetime import datetime as _dt
 
     results = []
@@ -22795,7 +22798,7 @@ def admin_send_waitlist_postlaunch():
             continue
         plan.append(email_addr)
 
-    from email_service import send_email
+    from email_service import send_customer_email as send_email
     from datetime import datetime as _dt
 
     subject, html_body, text_body = _build_email()
@@ -40472,6 +40475,44 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
                     # Always, even with the footer flag off: a co-parent must
                     # not get the holder's Cancel link.
                     html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
+                elif addr == holder:
+                    # The account holder's own copy of a released letter gets
+                    # the same signed link and header a live send gives them
+                    # (HOLDER_UNSUBSCRIBE_FIX). A released snapshot, a hand
+                    # letter and a live-ledger advance letter all come
+                    # through here, and each used to mail the bare footer link
+                    # with no List-Unsubscribe header at all.
+                    from digest_sender import apply_holder_unsubscribe_footer
+                    base_url = 'https://dailynest.io'
+                    hu = (email_service.signed_unsubscribe_url(
+                        hold.get('user_id'), base_url)
+                        if hold.get('user_id') else '')
+                    if hu and email_service.holder_unsubscribe_fix_enabled():
+                        html_to_send, text_to_send = (
+                            apply_holder_unsubscribe_footer(
+                                html_to_send, text_to_send, base_url, hu))
+                        extra_headers = email_service.unsubscribe_headers(
+                            hu + '&a=digest')
+                else:
+                    # Neither the holder nor a recipient row: the link for
+                    # that address's own account or single recipient row.
+                    from digest_sender import (apply_holder_unsubscribe_footer,
+                                               apply_recipient_unsubscribe_footer,
+                                               strip_holder_cancel_footer)
+                    base_url = 'https://dailynest.io'
+                    ou =email_service.unsubscribe_url_for_email(addr)
+                    if ou and 't=' in ou:
+                        if '/unsubscribe/recipient' in ou:
+                            html_to_send, text_to_send = (
+                                apply_recipient_unsubscribe_footer(
+                                    html_to_send, text_to_send, base_url, ou))
+                            html_to_send = strip_holder_cancel_footer(
+                                html_to_send, base_url)
+                        else:
+                            html_to_send, text_to_send = (
+                                apply_holder_unsubscribe_footer(
+                                    html_to_send, text_to_send, base_url, ou))
+                        extra_headers = email_service.unsubscribe_headers(ou)
             except Exception as e:  # noqa: BLE001
                 print(f"[held-send] recipient footer skipped for {recipient} "
                       f"(non-fatal): {e}")
@@ -46207,7 +46248,10 @@ _KNOWN_FLAGS = (
     # stop link. Set 0 to restore the old footer. SUNSET: delete once
     # this is the only footer, or keep as a never-rewrite kill switch.
     ('RECIPIENT_UNSUBSCRIBE_ENABLED', 'killsw', None),
-    ('HOLDER_UNSUBSCRIBE_FIX', 'bool', None),
+    # 2026-10-07: the holder's footer link and List-Unsubscribe point at the
+    # choice page that can stop the emails. Unset = ON; set 0 for the old
+    # announcement-only page. SUNSET: keep as the never-rewrite kill switch.
+    ('HOLDER_UNSUBSCRIBE_FIX', 'killsw', None),
     # 2026-09-01: twice-daily founder email reading the first-letter freeze
     # drawer (parked_letter_review.py) before each wave — past dates,
     # near-duplicate rows, fragment titles, one-click discard. Unset = ON;

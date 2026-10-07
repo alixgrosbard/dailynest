@@ -124,6 +124,14 @@ def stop_url_for_lead(lead: Dict, base_url: str = None) -> str:
     return f"{base}/mothers-day/stop?t={token}"
 
 
+def unsubscribe_headers_for_lead(lead: Dict, base_url: str = None) -> dict:
+    """List-Unsubscribe headers for a demo briefing: the lead's own signed
+    stop link (the same one printed in the footer), with the RFC 8058
+    one-click marker. /mothers-day/stop accepts the POST."""
+    from email_service import unsubscribe_headers
+    return unsubscribe_headers(stop_url_for_lead(lead, base_url))
+
+
 # ============================================================
 # Briefing content — fictional Lily/Ethan family
 # ============================================================
@@ -620,6 +628,7 @@ def send_demo_briefing(lead_id: int, briefing_num: int) -> bool:
             html_body=html,
             from_email='briefing@dailynest.io',
             from_name='DailyNest',
+            extra_headers=unsubscribe_headers_for_lead(lead),
         )
         db.mark_demo_funnel_briefing_sent(lead_id, briefing_num)
         print(f"[demo_funnel] sent briefing #{briefing_num} to {lead['email']} "

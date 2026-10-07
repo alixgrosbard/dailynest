@@ -79,7 +79,12 @@ class TestUnsubscribeDB:
 
 
 class TestUnsubscribeRoute:
-    def test_valid_token_get_marks_unsubscribed(self, app, temp_db):
+    def test_valid_token_get_marks_unsubscribed(self, app, temp_db, monkeypatch):
+        # The legacy announcement-only route, kept behind the kill switch
+        # (HOLDER_UNSUBSCRIBE_FIX=0). With the switch at its default (ON since
+        # 2026-10-07) a GET shows the choice page and writes nothing; that
+        # path is covered by test_holder_unsubscribe.py.
+        monkeypatch.setenv("HOLDER_UNSUBSCRIBE_FIX", "0")
         from web_server import unsubscribe
         from email_service import signed_unsubscribe_url
         uid = temp_db.create_user("ru@x.com", "g-ru", "RU")
@@ -87,6 +92,17 @@ class TestUnsubscribeRoute:
         with app.test_request_context(f"/unsubscribe?u={uid}&t={token}", method="GET"):
             resp = unsubscribe()
         assert temp_db.is_user_unsubscribed(uid) is True
+
+    def test_valid_token_get_is_safe_by_default(self, app, temp_db, monkeypatch):
+        monkeypatch.delenv("HOLDER_UNSUBSCRIBE_FIX", raising=False)
+        from web_server import unsubscribe
+        from email_service import signed_unsubscribe_url
+        uid = temp_db.create_user("rg@x.com", "g-rg", "RG")
+        token = signed_unsubscribe_url(uid).split("&t=")[1]
+        with app.test_request_context(f"/unsubscribe?u={uid}&t={token}", method="GET"):
+            page = unsubscribe()
+        assert "Pause for a vacation" in page
+        assert temp_db.is_user_unsubscribed(uid) is False
 
     def test_one_click_post_returns_2xx_and_marks(self, app, temp_db):
         # Gmail's List-Unsubscribe-Post sends a POST and expects a 2xx.

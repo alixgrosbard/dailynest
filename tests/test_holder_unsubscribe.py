@@ -16,7 +16,8 @@ token, GET never writes, each POST action does exactly its own thing, RFC 8058
 one-click keeps working and stops the DIGEST, billing is never touched, and
 with the flag off every byte is what ships today.
 
-Everything new is behind HOLDER_UNSUBSCRIBE_FIX (default OFF).
+Everything new is behind HOLDER_UNSUBSCRIBE_FIX (kill switch; unset = ON since
+2026-10-07, `0` restores the pre-fix behavior).
 """
 
 import pytest
@@ -72,7 +73,7 @@ def _run_digest(db, uid, to_emails, monkeypatch, flag_on):
     """Drive the CANONICAL send path (DigestSender.generate_and_send) and
     return the captured per-recipient sends. Not /admin/render-digest."""
     from digest_sender import DigestSender
-    monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1' if flag_on else '')
+    monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1' if flag_on else '0')
     sent = _capture_sends(monkeypatch)
     sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
                           database=db, user_id=uid)
@@ -142,14 +143,16 @@ class TestHolderTokenIdentity:
 
 class TestFlagDefault:
 
-    def test_flag_defaults_off(self, monkeypatch):
+    def test_flag_defaults_on(self, monkeypatch):
+        # 2026-10-07: every customer email carries a link that can stop it.
         from email_service import holder_unsubscribe_fix_enabled
         monkeypatch.delenv('HOLDER_UNSUBSCRIBE_FIX', raising=False)
-        assert holder_unsubscribe_fix_enabled() is False
+        assert holder_unsubscribe_fix_enabled() is True
 
     @pytest.mark.parametrize('val,expected', [
         ('1', True), ('true', True), ('YES', True), ('on', True),
-        ('0', False), ('false', False), ('', False), ('maybe', False),
+        ('0', False), ('false', False), ('no', False), ('OFF', False),
+        ('', True), ('maybe', True),
     ])
     def test_flag_parsing(self, monkeypatch, val, expected):
         from email_service import holder_unsubscribe_fix_enabled
@@ -822,7 +825,7 @@ class TestFlagOffIsTodaysBehavior:
     def test_get_still_mutates_announcements_with_flag_off(self, app, temp_db,
                                                            monkeypatch):
         """Today's behavior, warts and all. Rollback must restore it."""
-        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '')
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '0')
         from email_service import signed_unsubscribe_url
         from web_server import unsubscribe
         uid = temp_db.create_user('off1@example.com', 'g-f1', 'Off')
@@ -852,7 +855,7 @@ class TestFlagOffIsTodaysBehavior:
 
     def test_one_click_with_flag_off_never_stops_a_digest(self, app, temp_db,
                                                           monkeypatch):
-        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '')
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '0')
         from email_service import signed_unsubscribe_url
         from web_server import unsubscribe
         uid = temp_db.create_user('off2@example.com', 'g-f2', 'Off')
