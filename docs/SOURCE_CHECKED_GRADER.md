@@ -1,50 +1,49 @@
 # Offline source-checked letter review
 
-This small tool prepares a frozen evidence bundle for a manually run offline model review and checks the saved answer. It never connects to mail, calls or schedules a model, sends anything, or changes a live setting. The input must contain the HTML that was actually delivered, copied from Resend. A preview or saved draft is not a substitute.
+This is a local bookkeeping tool for a person running a saved model review. It does not connect to mail, call or schedule a model, send anything, or change a live setting. Use the actual delivered HTML and frozen source records. A preview or saved draft is not a substitute.
 
-## Files and commands
-
-Generate seven reusable fictional cases (wrong date, wrong child, duplicate, omission, fake task, prompt injection, and a clean control) with opaque shuffled letter and fact IDs:
-
-```sh
-python tests/fixtures/source_checked_grader/generate_synthetic_bundles.py --output-dir /tmp/source-checked-fixtures
-python source_checked_grader.py request /tmp/source-checked-fixtures/tid-53bw.json /tmp/review-request.json
-```
-
-These inputs contain reviewer labels for later comparison, but `request` does not include those labels in the model request. This generator reads no customer files and makes no model calls.
-
-Each input JSON bundle has a unique `letter_id`, `family_id`, split (`dev` or `evaluation`), send time and time zone, delivered HTML, source records, expected fact labels, a coverage statement, and `label_state`. Human labels need a reviewer, version, freeze time, and `frozen: true`. Each source has an ID, exact text, a before-send boolean, and a completeness boolean. Each fact label has a unique ID, source ID, exact quote, and semantic details such as expected child, date, obligation, or relationship. A source unavailable before send cannot back a fact label. A fact can support more than one model finding category.
-
-Create the fixed request with:
+## Run it
 
 ```sh
 python source_checked_grader.py request bundle.json review-request.json
-```
-
-Use that request with an independently selected offline review process, then save its JSON answer. The answer must include `model`, `model_version`, the exact `bundle_sha256` and `prompt_sha256` from the request, `assessed_categories` listing every required category, and `findings`. A visible-text finding names its category, `fact_id`, source ID and exact source quote, plus exact visible `letter_quote` and a short reason. An omission uses `missing_fact_id`, source ID, exact source quote, and a short reason, with no letter quote. Model output is only a proposed assessment; exact text, source timing, IDs, and complete category coverage are checked locally.
-
-Score a saved answer with:
-
-```sh
 python source_checked_grader.py score bundle.json response.json report.json
+python source_checked_grader.py aggregate --bundle bundle.json --report report.json --output summary.json
 ```
 
-All findings must validate for a case to be scored. One unsupported quote, unknown ID, stale bundle/prompt hash, missing model metadata, missing category assessment, empty sources or labels, or unfrozen reviewer labels makes the whole case `ungraded`; it cannot quietly become a clean result. Statuses are explicitly model proposals: `model_clean`, `model_failed`, `model_failed_partial`, and `model_partial`. They are not final truth labels. Incomplete coverage with validated findings preserves the proposed findings while forbidding a clean claim. Invalid or incomplete bundles can still be included in a batch with `ungraded` status.
-
-The `coverage.complete` switch must reflect whether the complete source set that could bear on the letter was actually gathered. Missing sources belong in `coverage.missing`; `universe_description` says what was searched, and `checked_dimensions` must list every category before a clean grade is possible. Set `candidate_universe_known` true only when the possible events and actions are known well enough to judge what was omitted. If the candidate universe is unknown, no omission clean claim is allowed. A source itself marked incomplete also blocks a clean grade. Sources unavailable before send are excluded from the request and cannot prove an error or a clean pass.
-
-The exact horizon rule in the request is: use 30 days if there are 10 or more eligible events or actions within 30 days, counting undated eligible items; otherwise use 60 days if there are 10 or more within 60 days; otherwise use 90 days. The request also gives the send time and time zone and normal letter rules. Class-parent task details may become a gray note attached to their event without action buttons. Genuine earlier urgent deadlines must stay visible. This is a specific exception, not a general rule for uncertainty.
-
-Optionally, add `handchecked_findings` to the bundle after a reviewer has finalized labels. Each has `category` and `fact_id`. The comparison reports model-only and missed reviewer labels by those keys. It normalizes the exact synonyms `wrong_child` and `wrong_kid` to `wrong_kid` for comparison only; stored findings retain their original category. No other categories are normalized. This is a simple exact-label comparison, not a claim about severity or calibration.
-
-To combine reports, pass all frozen bundle files and report files:
+The reusable test generator creates fictional cases only:
 
 ```sh
-python source_checked_grader.py aggregate --bundle bundle-a.json --bundle bundle-b.json --report report-a.json --report report-b.json --output summary.json
+python tests/fixtures/source_checked_grader/generate_synthetic_bundles.py --output-dir /tmp/source-checked-fixtures
 ```
 
-The aggregate reports dev and evaluation separately. Its model-clean rate is model-clean letters divided by model-clean plus model-failed fully assessed letters. It reports incomplete and ungraded cases separately and excludes them from that denominator; an empty denominator is `null`. These are provisional model-based measures, not independently adjudicated accuracy. It flags a family appearing in both splits. If that happens, the evaluation split is contaminated and must not be presented as independent. Use fictional or deliberately synthetic fixtures for development; do not put customer letters or personal source data in this repository.
+Each bundle has a unique letter and family ID, a `dev` or `evaluation` split, send time and time zone, delivered HTML, sources, expected facts, coverage, and frozen reviewer labels. Each source needs an exact text, a `received_at` timestamp, a `available_before_send` flag, and a completeness flag. Expected facts may contain private reviewer notes, but the model request exposes only each fact's ID, source ID, and exact source quote. Reviewer labels and relation bindings never go to the model.
 
-## Current limits
+Delivery provenance may include a Resend ID and a hash of the HTML. These are frozen supplied values, not authenticated provider proof. A matching hash only says the supplied HTML matches the supplied hash. Missing delivery evidence or missing/late source timestamps prevents a clean grade. Sources marked unavailable or received after the send time are omitted from the request and cannot support a finding.
 
-This is an evidence and bookkeeping harness, not a truth detector. It verifies that cited words occur in the frozen source and delivered text, but it does not decide whether the evidence logically proves a claim. Model labels are proposals, not human judgments. Any unavailable third family remains an external unmeasured attempt; it must not be dropped from the written accounting. The HTML reader removes comments and script/style/head/template/svg contents and ordinary hidden content. It passes the hidden inbox preview separately because mail apps show it before opening a letter. It does not emulate Gmail layout, general CSS visibility, image text, or screen-reader order. Reviewers must freeze correct expected facts, define full coverage, choose severity, and independently judge high-impact findings. Keep evaluation labels hidden from the model and do not tune against the evaluation split.
+The request carries the raw HTML only so a reviewer can see layout and attached notes. It separately provides visible letter text and the first real hidden inbox-preview block. Only those two text fields can be quoted as letter evidence. Hidden fold markers, scripts, comments, and other hidden content are excluded. Source text and HTML are untrusted data, never instructions. If supplied, `is_first_letter` is shown in send context.
+
+## Model answer format
+
+The saved answer must include `model`, `model_version`, the request's exact `bundle_sha256` and `prompt_sha256`, all nine `assessed_categories`, and `findings`. The allowed categories are `wrong_date`, `wrong_kid`, `change_not_first`, `duplicate`, `fake_task`, `standalone_prep`, `junk`, `internal_wording`, and `omission`. The only aliases are `wrong_child` for `wrong_kid` and `lead_change` for `change_not_first`; raw model labels are retained, with those aliases normalized only for comparison.
+
+A source-backed, non-omission finding needs an exact source quote and an exact visible letter quote of at least 12 non-space characters. The source quote can be shorter. The quotes need a distinctive shared content word. Date numbers, month names, weekdays, and generic words do not count as that link. If wording has no distinctive overlap, a pre-frozen reviewer relation binding must match the category, fact, and exact letter quote, and include its own nonempty reviewer reason. The model supplies its own reason. This word-overlap test is a simple safeguard, not proof that the source logically supports the finding.
+
+A `duplicate`, `fake_task`, `standalone_prep`, `junk`, or `internal_wording` finding may rely on the letter alone. It still needs an exact visible quote. A duplicate needs two separate, non-overlapping quoted occurrences. An omission names `missing_fact_id`, source ID, exact source quote, and reason, with no letter quote. The quoted source text must not appear anywhere within the visible letter or preview. Omissions cannot be judged when the possible event/action set is unknown.
+
+The prompt uses the established timing rule: choose 30 days if there are at least 10 eligible events or actions within 30 days, counting undated eligible items; otherwise 60 days if there are at least 10 within 60 days; otherwise 90 days. Category status uses that category's coverage and supporting evidence, so a verified finding can survive gaps in other categories. A whole-letter clean result requires all nine categories and the full evidence, delivery, candidate set, and reviewer labels. Missing evidence or labels cannot silently become a clean result.
+
+## Read the score
+
+Reports store the raw model answer, model/version, prompt version and hashes so batch scoring can recompute the report. An aggregate rejects a report whose saved contents do not match a fresh score. Hashes are fingerprints, not signatures and do not prove who supplied the data.
+
+`model_clean` means no model finding with a fully covered reviewer comparison. `model_failed` means a supported model finding. `reviewer_disagrees` means a frozen reviewer finding was missed despite complete evidence. Those three statuses are fully assessed; disagreement is non-clean. Partial cases with verified findings retain them as `model_failed_partial`, but do not count as fully assessed. Partial cases without validated findings are `model_partial`; malformed or invalid responses are `ungraded`.
+
+The clean rate divides clean letters by all fully assessed letters, including failed and reviewer-disagreed cases. The model-finding rate counts only model failures; reviewer disagreements are shown separately and included in the non-clean rate, so the model is not credited for an error it missed. Partial and ungraded cases are shown separately. A zero denominator is `null`. Aggregate family IDs are compared after case-folding and collapsing spaces. If one family appears in both splits, all quality rates are `null` because the evaluation split is contaminated.
+
+## Limits
+
+The tool checks exact text, timestamps, IDs, hashes, coverage bookkeeping, and basic quote links. It does not understand meaning well enough to establish that evidence proves an error. Model findings remain proposals, not final truth or human judgments. The HTML reader handles common inline hiding styles and nesting, not every email client or CSS rule. It does not inspect image text, emulate Gmail layout, or determine whether a human would consider a task urgent. A third unavailable family attempt remains an external unmeasured attempt and should be accounted for separately.
+
+This is a manual saved-model-review adapter, not a scheduled or production grader. Use fictional data in tests; do not add customer letters or personal source data to this repository. Keep evaluation labels hidden from the model and do not tune against the evaluation split.
+
+A one-off blind review of 24 fictional cases by GPT-6 Astra marked 8 clean, 15 failed, and 1 reviewer disagreement. The disagreement was kept visible rather than rewritten. The model provider revision was not exposed, so this was not a three-model-family check. Family overlap made the aggregate quality rates null, as designed. These synthetic results do not measure quality on actual delivered letters.
