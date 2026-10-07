@@ -1,6 +1,6 @@
 # DailyNest
 
-DailyNest is a Gmail-powered "school inbox digest" for working parents of kids aged 5 to 12. A parent connects their Gmail, DailyNest scans for school and activity email, uses Claude to pull out events, action items, and schedule changes, flags what actually needs a parent's attention, and sends one clean summary email on the parent's own schedule. It is a hosted subscription product ($240/year, 30-day free trial) live at dailynest.io, not a script you run on your laptop.
+DailyNest is a Gmail-powered "school inbox digest" for working parents of kids aged 5 to 12. A parent connects their Gmail, DailyNest scans for school and activity email, uses Claude to pull out events, action items, and schedule changes, flags what actually needs a parent's attention, and sends one clean summary email on the parent's own schedule. It is a hosted subscription product ($119/year, or $12.99/month; 14-day free trial) live at dailynest.io, not a script you run on your laptop.
 
 The product is built around a household rather than a single account. Every customer belongs to a household, and two parents can pair their inboxes so events, action items, kids, and dismissals are shared across both. Beyond the daily digest, DailyNest learns which kinds of items a user dismisses and quietly stops surfacing them (always visible and reversible), runs a founder-facing Chief of Staff briefing and content pipeline, and accepts email and photos from parents through two additional inbound doors described below.
 

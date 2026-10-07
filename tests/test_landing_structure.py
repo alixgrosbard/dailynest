@@ -218,12 +218,13 @@ def test_cadence_toggle_is_present_with_annual_preselected(app):
 
 
 def test_pricing_card_opens_on_the_annual_price(app, monkeypatch):
-    # Forced OFF: this asserts the REGULAR price, which the back-to-school
-    # promo (2026-08-01) would otherwise override for the real dates this
-    # test happens to run on.
-    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
-    html = _r2_html(app)
-    assert 'id="lp-price-amount">$20<' in html
+    # The back-to-school promo is over (2026-10-07); the flag no longer
+    # changes the page, in either state.
+    for force in ('0', '1'):
+        monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', force)
+        html = _r2_html(app)
+        assert 'id="lp-price-amount">$9.99<' in html
+        assert 'Back to school pricing' not in html
 
 
 def test_server_cadence_copy_matches_the_js_default(app, monkeypatch):
@@ -231,15 +232,16 @@ def test_server_cadence_copy_matches_the_js_default(app, monkeypatch):
     visibly rewrites itself a beat after the page paints."""
     monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
     html = _r2_html(app)
-    assert 'id="lp-price-cadence">when billed annually. Save 17% vs. ' \
-           'paying monthly.<' in html
-    # priceFor() gained `was`/`save` fields 2026-08-01 for the promo.
-    assert "return {amt: '$20', was: '', cad: 'when billed annually. " \
-           "Save 17% vs. paying monthly.', save: ''};" in html
+    cad = ('when billed annually ($119 a year). Save over 20% vs. '
+           'paying monthly.')
+    assert 'id="lp-price-cadence">%s<' % cad in html
+    # priceFor() carries `was`/`save` fields (kept from the 2026-08-01 promo).
+    assert ("return {amt: '$9.99', was: '', cad: '%s', save: ''};" % cad) in html
+    assert "if (cadence === 'monthly') return {amt: '$12.99'" in html
 
 
 def test_monthly_selection_reaches_every_cta_not_just_the_card(app):
-    """THE MONEY BUG: showing $24 and charging $20. A visitor who picks
+    """THE MONEY BUG: showing $12.99 and charging $9.99. A visitor who picks
     Monthly at the pricing card and then clicks the HERO button must still
     land on the monthly plan."""
     html = _r2_html(app)
@@ -249,10 +251,13 @@ def test_monthly_selection_reaches_every_cta_not_just_the_card(app):
 
 
 def test_the_advertised_saving_is_arithmetically_true(app):
-    """$20/mo annual = $240/yr; $24/mo = $288/yr; $48 saved = 17%."""
+    """$9.99/mo annual = $119/yr; $12.99/mo = $155.88/yr; $36.88 saved =
+    23.7%, so "over 20%" is true."""
     html = _r2_html(app)
-    assert 'Save 17%' in html
-    assert round((24 - 20) / 24 * 100) == 17
+    assert 'Save over 20%' in html
+    assert 'Save 17%' not in html
+    saved = (12.99 * 12 - 119) / (12.99 * 12) * 100
+    assert 20 < saved < 25
 
 
 def test_hero_eyebrow_carries_the_emotional_hook(app):

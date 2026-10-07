@@ -51,18 +51,15 @@ class TestLandingTierToggle:
         assert 'lp-toggle-annual' in body
         assert 'lp-toggle-monthly' in body
 
-    def test_default_price_is_still_20(self, client, app, monkeypatch):
-        """Default selection is one-inbox annual — list price reads $20.
-
-        Force the promo off so this pins the regular price. During the
-        back-to-school window the same span reads $9.99, and the old
-        struck-through $20 is gone on purpose (it was not a plan anyone
-        could buy). Promo copy is pinned in test_back_to_school_promo.
-        """
-        monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
-        resp = client.get('/')
-        body = resp.get_data(as_text=True)
-        assert 'id="lp-price-amount">$20<' in body
+    def test_default_price_is_9_99_billed_annually(self, client, app, monkeypatch):
+        """Default selection is annual. Regular price since 2026-10-07 is
+        $9.99/month billed annually ($119/year); the back-to-school promo is
+        over, so the promo flag no longer changes the page."""
+        for force in ('0', '1'):
+            monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', force)
+            body = client.get('/').get_data(as_text=True)
+            assert 'id="lp-price-amount">$9.99<' in body
+            assert 'Back to school pricing' not in body
 
 
 class TestLandingV3Flag:
@@ -213,7 +210,7 @@ class TestLandingV3Flag:
         assert 'Start my free trial' in src
         # The old hardcoded "14-day" / "day 15" literals must be gone — the
         # number now comes from trial_days_for_cohort so it can't contradict
-        # the Stripe grant for 30-day cohorts.
+        # the Stripe grant.
         assert '14-day free trial' not in src
         assert 'day 15' not in src
         assert '{{ trial_days }}' in src
@@ -245,8 +242,8 @@ class TestApprovedHomepageIntegration:
         assert 'href="/sample-digest" class="lp-cta-secondary"' in body
         assert 'index.html#family' not in body
         assert 'current-home.html' not in body
-        assert 'id="lp-price-amount">$20<' in body
-        assert "if (cadence === 'monthly') return {amt: '$24'" in body
+        assert 'id="lp-price-amount">$9.99<' in body
+        assert "if (cadence === 'monthly') return {amt: '$12.99'" in body
 
     def test_default_home_has_single_phone_direct_inbox_to_digest_demo(
             self, client, monkeypatch):
@@ -303,24 +300,24 @@ class TestTrialDaysForCohort:
     column (auth), and the onboarding screen copy. All three must agree, so
     all three call this."""
 
-    def test_default_cohort_is_30(self):
-        """14 -> 30 for everyone, 2026-07-30 (founder). The dedicated drift
-        guard lives in tests/test_trial_length_consistency.py."""
+    def test_default_cohort_is_14(self):
+        """30 -> 14 for everyone, 2026-10-07 (founder, "2 weeks free"). The
+        dedicated drift guard lives in tests/test_trial_length_consistency.py."""
         from billing import trial_days_for_cohort
-        assert trial_days_for_cohort(None) == 30
-        assert trial_days_for_cohort('') == 30
-        assert trial_days_for_cohort('organic') == 30
+        assert trial_days_for_cohort(None) == 14
+        assert trial_days_for_cohort('') == 14
+        assert trial_days_for_cohort('organic') == 14
 
-    def test_extended_cohorts_are_30(self):
+    def test_extended_cohorts_are_14(self):
         from billing import trial_days_for_cohort
-        assert trial_days_for_cohort('demo_funnel') == 30
-        assert trial_days_for_cohort('mothersday_2026') == 30
+        assert trial_days_for_cohort('demo_funnel') == 14
+        assert trial_days_for_cohort('mothersday_2026') == 14
 
 
 class TestOnboardingTrialCopy:
     """The payment-setup copy on the final onboarding screen must state the
     real trial length for the customer's cohort. A demo_funnel lead promised
-    '30 days free' must not read a 14-day claim here (the bug this fixes).
+    '2 weeks free' must not read a 30-day claim here (the bug this fixes).
 
     That screen is onboard/plan.html as of the 2026-08-03 two-screen split."""
 
@@ -335,27 +332,26 @@ class TestOnboardingTrialCopy:
                 trial_days=td, charge_day=td + 1,
             )
 
-    def test_default_cohort_renders_30_and_day_31(self, app):
-        """Trial went 14 -> 30 days for everyone on 2026-07-30 (founder), so
-        the default cohort now renders the same numbers the extended cohorts
-        always did. The point of the test is unchanged: the screen's numbers
-        come from trial_days_for_cohort and must match the Stripe grant."""
+    def test_default_cohort_renders_14_and_day_15(self, app):
+        """Trial went 30 -> 14 days for everyone on 2026-10-07 (founder).
+        The point of the test is unchanged: the screen's numbers come from
+        trial_days_for_cohort and must match the Stripe grant."""
         html = self._render(app, None)
-        assert '30-day free trial' in html
-        assert 'until day 31' in html
-        assert '14-day' not in html
+        assert '14-day free trial' in html
+        assert 'until day 15' in html
+        assert '30-day' not in html
 
-    def test_demo_funnel_renders_30_and_day_31(self, app):
+    def test_demo_funnel_renders_14_and_day_15(self, app):
         html = self._render(app, 'demo_funnel')
-        assert '30-day free trial' in html
-        assert 'until day 31' in html
-        assert '$0 until day 31' in html
-        assert '14-day' not in html
+        assert '14-day free trial' in html
+        assert 'until day 15' in html
+        assert '$0 until day 15' in html
+        assert '30-day' not in html
 
-    def test_mothersday_renders_30_and_day_31(self, app):
+    def test_mothersday_renders_14_and_day_15(self, app):
         html = self._render(app, 'mothersday_2026')
-        assert '30-day free trial' in html
-        assert 'until day 31' in html
+        assert '14-day free trial' in html
+        assert 'until day 15' in html
 
 
 class TestRememberHeadlineVariant:

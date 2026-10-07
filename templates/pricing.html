@@ -2,19 +2,18 @@
 
 {% block title %}Pricing - DailyNest{% endblock %}
 
-{% block meta_description %}{% if back_to_school_promo_on %}DailyNest is $9.99/month when billed annually ($119 a year), or $14 billed monthly. 30 days free.{% else %}DailyNest is $20/month when billed annually, or $24 billed monthly. 30 days free.{% endif %}{% endblock %}
+{% block meta_description %}DailyNest is $9.99/month when billed annually ($119 a year), or $12.99 billed monthly. 2 weeks free.{% endblock %}
 
 {% block canonical_url %}https://dailynest.io/pricing{% endblock %}
 
 {% block og_title %}Pricing | DailyNest{% endblock %}
-{% block og_description %}{% if back_to_school_promo_on %}30 days free, then $9.99/month when billed annually.{% else %}30 days free, then $20/month when billed annually.{% endif %}{% endblock %}
+{% block og_description %}2 weeks free, then $9.99/month when billed annually.{% endblock %}
 {% block og_url %}https://dailynest.io/pricing{% endblock %}
 
 {% block twitter_title %}Pricing | DailyNest{% endblock %}
-{% block twitter_description %}{% if back_to_school_promo_on %}30 days free, then $9.99/month when billed annually.{% else %}30 days free, then $20/month when billed annually.{% endif %}{% endblock %}
+{% block twitter_description %}2 weeks free, then $9.99/month when billed annually.{% endblock %}
 
 {% block structured_data %}
-{%- set show_promo = back_to_school_promo_on -%}
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -27,9 +26,9 @@
     "@type": "Offer",
     "url": "https://dailynest.io/pricing",
     "priceCurrency": "USD",
-    "price": "{% if show_promo %}9.99{% else %}20.00{% endif %}",
+    "price": "9.99",
     "availability": "https://schema.org/InStock",
-    "description": "{% if show_promo %}$9.99/month when billed annually. 30-day free trial.{% else %}$20/month when billed annually. 30-day free trial.{% endif %}"
+    "description": "$9.99/month when billed annually. 14-day free trial."
   }
 }
 </script>
@@ -108,42 +107,31 @@
 {% if not session.user_id %}
 <div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; background: var(--cream); border-bottom: 1px solid var(--line);">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
-    <a href="{{ signup_cta_url }}" style="font-size: 14px; font-weight: 700; color: #fff; background: var(--blue); padding: 8px 18px; border-radius: 999px; text-decoration: none;">Start my 30-day free trial</a>
+    <a href="{{ signup_cta_url }}" style="font-size: 14px; font-weight: 700; color: #fff; background: var(--blue); padding: 8px 18px; border-radius: 999px; text-decoration: none;">Start my 14-day free trial</a>
 </div>
 {% endif %}
 {% endblock %}
 
 {% block content %}
-{%- set show_promo = back_to_school_promo_on -%}
 <div style="padding: 40px 0 12px; max-width: 640px; margin: 0 auto; text-align: center;">
     <div style="font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800; letter-spacing: 2.4px; text-transform: uppercase; color: var(--coral); margin-bottom: 12px;">Pricing</div>
     <h1 style="font-family: Fraunces, Georgia, serif; font-size: 34px; font-weight: 600; color: var(--ink); line-height: 1.2; margin: 0 0 10px;">One plan. <em style="font-style: italic; color: var(--blue);">Both parents.</em></h1>
-    <p style="font-size: 16px; line-height: 1.55; color: var(--text); margin: 0 auto; max-width: 480px;">30 days free. Then one membership covers every kid, every school, and a co-parent briefing.</p>
+    <p style="font-size: 16px; line-height: 1.55; color: var(--text); margin: 0 auto; max-width: 480px;">2 weeks free. Then one membership covers every kid, every school, and a co-parent briefing.</p>
 </div>
 
 <div class="lp-pricing-card">
-    {%- if show_promo %}
-    <div class="lp-promo-badge">Back to school pricing, until Sept 15</div>
-    {%- endif %}
     <div class="lp-toggle" role="tablist" aria-label="Billing cadence">
         <button type="button" id="lp-toggle-annual" class="active" role="tab" aria-selected="true">Annual</button>
         <button type="button" id="lp-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
     </div>
     <div class="lp-zero-banner">
-        <div class="lp-zero-head">Pay nothing for 30 days.</div>
-        <div class="lp-zero-sub">Free for 30 days. Cancel any time before then and you pay nothing.</div>
+        <div class="lp-zero-head">Pay nothing for 2 weeks.</div>
+        <div class="lp-zero-sub">Free for 2 weeks. Cancel any time before then and you pay nothing.</div>
     </div>
-    {%- if show_promo %}
     <div class="lp-price-row">
         <span class="lp-price" id="lp-price-amount">$9.99</span><span class="lp-per" id="lp-price-per">/month</span>
     </div>
-    <div class="lp-cadence"><span id="lp-price-cadence">$119 billed annually.</span> <span class="lp-save-pill" id="lp-price-save">Save $49 a year vs monthly</span></div>
-    {%- else %}
-    <div class="lp-price-row">
-        <span class="lp-price" id="lp-price-amount">$20</span><span class="lp-per" id="lp-price-per">/month</span>
-    </div>
-    <div class="lp-cadence" id="lp-price-cadence">when billed annually. Save 17% vs. paying monthly.</div>
-    {%- endif %}
+    <div class="lp-cadence" id="lp-price-cadence">when billed annually ($119 a year). Save over 20% vs. paying monthly.</div>
     <div class="lp-rule"></div>
     <ul>
         <li>Both parents read the same briefing, built from both inboxes, even if only one of you ever signs up</li>
@@ -151,10 +139,10 @@
         <li>One-tap add to your calendar</li>
         <li>Sitters and grandparents included at no extra cost</li>
     </ul>
-    <a href="{{ signup_cta_url }}" id="lp-card-cta" class="cta">Start my 30-day free trial</a>
+    <a href="{{ signup_cta_url }}" id="lp-card-cta" class="cta">Start my 14-day free trial</a>
     {# trial_card_experiment_on: "Card required" comes off during the
        trial_card_required 50/50 test so both arms see the same promise. #}
-    <div class="micro">{% if trial_card_experiment_on or card_free_on %}30 days free. Cancel anytime.{% else %}30 days free. Card required. You won't be charged until the trial ends.{% endif %}</div>
+    <div class="micro">{% if trial_card_experiment_on or card_free_on %}2 weeks free. Cancel anytime.{% else %}2 weeks free. Card required. You won't be charged until the trial ends.{% endif %}</div>
 </div>
 
 <p style="text-align: center; font-size: 14px; color: var(--text-mute); margin: 8px 0 40px;">
@@ -170,22 +158,13 @@
     var cad = document.getElementById('lp-price-cadence');
     var was = document.getElementById('lp-price-was');
     var save = document.getElementById('lp-price-save');
-    var PROMO_ACTIVE = {{ 'true' if show_promo else 'false' }};
     var cardCta = document.getElementById('lp-card-cta');
     var cardCtaBase = cardCta ? cardCta.getAttribute('href').split('?')[0] : '';
     var state = {cadence: 'annual'};
 
     function priceFor(cadence) {
-        if (PROMO_ACTIVE) {
-            if (cadence === 'monthly') {
-                return {amt: '$14', was: '', cad: 'Billed monthly. Cancel anytime.',
-                       save: ''};
-            }
-            return {amt: '$9.99', was: '', cad: '$119 billed annually.',
-                   save: 'Save $49 a year vs monthly'};
-        }
-        if (cadence === 'monthly') return {amt: '$24', was: '', cad: 'Billed monthly. Cancel anytime.', save: ''};
-        return {amt: '$20', was: '', cad: 'when billed annually. Save 17% vs. paying monthly.', save: ''};
+        if (cadence === 'monthly') return {amt: '$12.99', was: '', cad: 'Billed monthly. Cancel anytime.', save: ''};
+        return {amt: '$9.99', was: '', cad: 'when billed annually ($119 a year). Save over 20% vs. paying monthly.', save: ''};
     }
 
     function renderPrice() {

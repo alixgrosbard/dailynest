@@ -5,13 +5,13 @@
 {#- CARD-FREE TRIAL: this page means two different things depending on the flag.
 
     Card-required: the visitor bailed at Stripe and her trial has NOT started, so
-    "Almost there / One more step / Add a card to start your free 30-day trial"
+    "Almost there / One more step / Add a card to start your free 14-day trial"
     is accurate.
 
     Card-free: her trial started at signup and is already running, or has lapsed
     and the entitlement gate has stopped her digests. She is a CUSTOMER deciding
     whether to keep us, not a signup finishing. Every line of the original copy
-    was false for her, including "we don't charge until day 30" when she may be
+    was false for her, including "we don't charge until day 14" when she may be
     on day 22. trial_view comes from web_server._setup_required_trial_view. -#}
 {% block content %}
 <div style="padding: 40px 0; text-align: center;">
@@ -36,10 +36,10 @@
     <div class="step-indicator">Your trial has ended</div>
     <h1>Pick up where you left off</h1>
     <div style="background: var(--blue-soft, #DCE7FB); border-radius: 10px; padding: 12px 14px; margin-bottom: 16px;">
-        <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">Your free month ended on {{ trial_view.ends }}.</div>
+        <div style="font-size: 15px; font-weight: 800; color: var(--blue-deep, #3565C7);">Your free trial ended on {{ trial_view.ends }}.</div>
         <div style="font-size: 13px; color: var(--text-secondary); line-height: 1.5; margin-top: 3px;">Your briefings are paused, not deleted. Adding a card starts them again tomorrow morning.</div>
     </div>
-    <p class="text-muted mb-20">$20/month, billed annually. Cancel anytime from your dashboard.</p>
+    <p class="text-muted mb-20">$9.99/month, billed annually. Cancel anytime from your dashboard.</p>
 
     {% elif card_free_on %}
     {#- Card-free on but no trial stamp (older account, odd state). Say the least
@@ -50,14 +50,14 @@
 
     {% else %}
     {#- CARD-REQUIRED. This branch used to say her trial had not started ("Add a
-        card to start your free 30-day trial", "we don't charge until day 30").
+        card to start your free 14-day trial", "we don't charge until day 14").
         Both are false for everyone who actually lands here.
         web_server.py:3109 calls _fire_first_digest_async UNCONDITIONALLY at the
         end of /onboard/schedule, before the Stripe redirect, so a visitor who
         bailed at checkout already has a briefing in her inbox. And the clock is
         already running: /billing/checkout pins Stripe's trial_end to
         users.trial_ends_at, which was stamped back at account creation, so
-        Stripe renders 29 days on day one and fewer the longer she waits. This
+        Stripe renders 13 days on day one and fewer the longer she waits. This
         screen was promising 30 three times and then handing her to a page that
         said 29. See tests/test_trial_days_shown_at_checkout.py.
         No day count is named here on purpose: it cannot contradict Stripe if it
@@ -85,7 +85,7 @@
         {% if card_free_on and trial_view and trial_view.state == 'active' %}
         Nothing is charged until {{ trial_view.ends }}.
         {% elif card_free_on and trial_view and trial_view.state == 'expired' %}
-        $20/month, billed annually. Cancel anytime.
+        $9.99/month, billed annually. Cancel anytime.
         {% else %}
         $0 today. Cancel anytime before your trial ends.
         {% endif %}
@@ -110,28 +110,28 @@
         she types one and the only place the sentence can do its job. It is
         scoped to the card-REQUIRED state deliberately. Under CARD_FREE_TRIAL
         her trial is already running (possibly on day 22), so "you'll add a
-        payment method to start your trial" and "you won't be charged for 30
+        payment method to start your trial" and "you won't be charged for 14
         days" would both be false, and the branches above already tell her the
         truth for that state. -#}
     {% if not card_free_on %}
     <p class="dn-trial-promise" style="color: var(--text); font-size: 15px; font-weight: 700; margin-bottom: 20px; line-height: 1.6;">
-        You'll add a payment method to start your trial; you won't be charged for 30 days, and you can cancel anytime before then.
+        You'll add a payment method to start your trial; you won't be charged for 14 days, and you can cancel anytime before then.
     </p>
     {% endif %}
     <form action="{{ url_for('billing_checkout') }}" method="POST">
         <button type="submit" class="btn btn-primary">{% if card_free_on %}Add card{% else %}Add card and keep my briefings{% endif %}</button>
     </form>
     {#- PRICING FRAME (founder rule 2026-07-31): the monthly figure never
-        appears bare, because monthly-only is $24 and "$20/month" on its own
+        appears bare, because monthly-only is $12.99 and "$9.99/month" on its own
         is a number she cannot actually get. The annual total is not stated
         anywhere on this page: nothing is being charged yet. -#}
     <p style="color: #AEAEB2; font-size: 12px; margin-top: 16px;">
         {% if card_free_on and trial_view and trial_view.state == 'active' %}
-        Nothing is charged until {{ trial_view.ends }}. $20/month, billed annually, after that. Cancel anytime from your dashboard.
+        Nothing is charged until {{ trial_view.ends }}. $9.99/month, billed annually, after that. Cancel anytime from your dashboard.
         {% elif card_free_on and trial_view and trial_view.state == 'expired' %}
-        $20/month, billed annually. Cancel anytime from your dashboard.
+        $9.99/month, billed annually. Cancel anytime from your dashboard.
         {% else %}
-        $0 today. $20/month, billed annually, after your free trial. Cancel anytime from your dashboard.
+        $0 today. $9.99/month, billed annually, after your free trial. Cancel anytime from your dashboard.
         {% endif %}
     </p>
 </div>

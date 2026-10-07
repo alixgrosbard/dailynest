@@ -30,26 +30,26 @@ def _get_plan(app, uid):
         return ws.onboard_plan()
 
 
-def test_promo_off_shows_list_price_no_badge(app, temp_db, monkeypatch):
-    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
-    uid = _make_user(temp_db)
-    html = _get_plan(app, uid)
-    assert 'Back to school pricing' not in html
-    assert '$20/month when billed annually' in html
-    assert '$9.99/month' not in html
-
-
-def test_promo_on_shows_badge_and_discounted_price(app, temp_db, monkeypatch):
-    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
-    uid = _make_user(temp_db, email='b2s2@example.com', gid='g-b2s-2')
-    html = _get_plan(app, uid)
-    assert 'Back to school pricing' in html
-    assert '$9.99/month when billed annually' in html
-    assert '$119 billed annually' in html
-    assert '$14/month' in html
-    assert 'Save $49 a year vs monthly' in html
-    assert 'Save $121' not in html
-    assert 'Save $120' not in html
+def test_plan_screen_shows_the_regular_price_whatever_the_promo_flag(
+        app, temp_db, monkeypatch):
+    """The back-to-school promo ended Sept 15 and its $9.99 / $119 numbers are
+    now simply the regular price (2026-10-07: $9.99/month billed annually,
+    $12.99/month monthly, 2 weeks free). The plan screen must read the same
+    with the promo flag forced either way, and never show the badge."""
+    for force, email, gid in (('0', 'b2s1@example.com', 'g-b2s-1'),
+                              ('1', 'b2s2@example.com', 'g-b2s-2')):
+        monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', force)
+        uid = _make_user(temp_db, email=email, gid=gid)
+        html = _get_plan(app, uid)
+        assert 'Back to school pricing' not in html
+        assert 'Sept 15' not in html
+        assert '$9.99/month when billed annually' in html
+        assert '$119 billed annually' in html
+        assert '$12.99/month, paid monthly' in html
+        assert '$14/month' not in html
+        assert 'Save over 20% vs monthly' in html
+        assert 'Save 17%' not in html
+        assert 'Pay nothing for 2 weeks' in html
 
 
 def test_promo_flag_is_the_same_gate_checkout_uses(monkeypatch):

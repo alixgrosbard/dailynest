@@ -34,7 +34,7 @@ BLOG_POSTS = [
 
 <h2>When you're past that</h2>
 
-<p>DailyNest is for the part after that. It reads the school emails, sorts them by kid, and sends one briefing in the morning. Not another app to check. An email. The same place the problem started, except now it's six lines instead of forty-seven. $20 a month, billed annually. Thirty days to decide. If the filter and the Sunday fifteen are still holding, keep them. They're free and they work. When they stop, we're here.</p>
+<p>DailyNest is for the part after that. It reads the school emails, sorts them by kid, and sends one briefing in the morning. Not another app to check. An email. The same place the problem started, except now it's six lines instead of forty-seven. $9.99 a month, billed annually. Two weeks to decide. If the filter and the Sunday fifteen are still holding, keep them. They're free and they work. When they stop, we're here.</p>
 """,
     },
     {
@@ -200,7 +200,7 @@ BLOG_POSTS = [
 
 <p>What you'll miss: Milo did more. It read your texts. It photographed the paper flyer Ethan handed you at drop-off. DailyNest doesn't do either. It reads Gmail. If the school still sends paper, the school still sends paper.</p>
 
-<p>What you won't miss: $60 a month. DailyNest is $20 a month, billed annually, with thirty days to decide. If it hasn't made your mornings quieter, email and get a refund.</p>
+<p>What you won't miss: $60 a month. DailyNest is $9.99 a month, billed annually, with two weeks to decide. If it hasn't made your mornings quieter, email and get a refund.</p>
 
 <h2>The category isn't dead. The pitch was.</h2>
 
@@ -313,7 +313,7 @@ BLOG_POSTS = [
 
 <h2>Three differences that show up in the math</h2>
 
-<p>Cozi is a calendar app. DailyNest is the email that reads your calendar context out loud. Cozi wants you to live inside its surface. We want you to keep using whatever calendar you already have (we send events to your existing Google Calendar with one tap) and let us handle the inbox part. Cozi makes you find the relevant email and translate it. DailyNest assumes you already get the email and want someone to translate it for you. The work shifts from your shoulders to ours. Cozi is free with ads or $39 a year. DailyNest is $20 a month, billed annually. The case for the higher price is that the time you save on inbox triage is worth more than that. If it isn't, this isn't your product.</p>
+<p>Cozi is a calendar app. DailyNest is the email that reads your calendar context out loud. Cozi wants you to live inside its surface. We want you to keep using whatever calendar you already have (we send events to your existing Google Calendar with one tap) and let us handle the inbox part. Cozi makes you find the relevant email and translate it. DailyNest assumes you already get the email and want someone to translate it for you. The work shifts from your shoulders to ours. Cozi is free with ads or $39 a year. DailyNest is $9.99 a month, billed annually. The case for the higher price is that the time you save on inbox triage is worth more than that. If it isn't, this isn't your product.</p>
 
 <h2>When Cozi is the right answer</h2>
 
@@ -358,7 +358,7 @@ BLOG_POSTS = [
 
 <h2>The straight version</h2>
 
-<p>Skylight is a good product with a real Pinterest moment, a strong kid-facing feature set, a Wi-Fi dependency that occasionally frustrates its users, and a Google-first sync situation that frustrates the rest. DailyNest is not a device, not a calendar, and not a chore chart. It reads the emails. It finds the buried events. It sends the briefing to the people who need to know. It costs $20 a month, billed annually, with thirty days to decide. If you want the artifact in the kitchen, get the artifact in the kitchen. If you want to stop manually turning school emails into family logistics, that's us.</p>
+<p>Skylight is a good product with a real Pinterest moment, a strong kid-facing feature set, a Wi-Fi dependency that occasionally frustrates its users, and a Google-first sync situation that frustrates the rest. DailyNest is not a device, not a calendar, and not a chore chart. It reads the emails. It finds the buried events. It sends the briefing to the people who need to know. It costs $9.99 a month, billed annually, with two weeks to decide. If you want the artifact in the kitchen, get the artifact in the kitchen. If you want to stop manually turning school emails into family logistics, that's us.</p>
 """,
     },
     {
@@ -401,7 +401,7 @@ BLOG_POSTS = [
 
 <p>The thing I eventually landed on works from the opposite end. Instead of a screen you mount and feed by hand, it starts inside the email you already read all day.</p>
 
-<p>DailyNest connects to your Gmail, scans for the school and kid emails automatically, and sends you one clean briefing every morning with the events and action items already pulled out. No forwarding. No mounting anything. No remembering to hand it each email, because it's already reading the inbox. The half day next Thursday, the form due Friday, the concert that moved, all extracted and waiting for you over coffee. It reads both parents' inboxes at no extra cost, so the email that landed in your husband's account doesn't vanish just because it didn't come to you. It shows you exactly what it did and lets you undo anything it got wrong. It's $20 a month, billed annually, with a 30-day free trial, and there's no hardware to buy.</p>
+<p>DailyNest connects to your Gmail, scans for the school and kid emails automatically, and sends you one clean briefing every morning with the events and action items already pulled out. No forwarding. No mounting anything. No remembering to hand it each email, because it's already reading the inbox. The half day next Thursday, the form due Friday, the concert that moved, all extracted and waiting for you over coffee. It reads both parents' inboxes at no extra cost, so the email that landed in your husband's account doesn't vanish just because it didn't come to you. It shows you exactly what it did and lets you undo anything it got wrong. It's $20 a month, billed annually, with a 14-day free trial, and there's no hardware to buy.</p>
 
 <p>I don't think of it as competing with Kate's Skylight, really. Her wall screen answers "what does our week look like." The digest answers "what did I miss in my inbox this morning." Those are two different questions, and most of us have been trying to answer the second one with a tool built for the first.</p>
 

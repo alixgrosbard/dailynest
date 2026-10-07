@@ -21,6 +21,16 @@ from datetime import datetime
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _old_list_price(monkeypatch):
+    """These tests model the sale coupon on the OLD $240 / $24 list price,
+    the only price billing will put it on since the 2026-10-07 reprice."""
+    import billing
+    monkeypatch.setattr(
+        billing, '_list_price_cents',
+        lambda pid: 2400 if 'monthly' in str(pid or '') else 24000)
+
+
 # ---------------------------------------------------------------------------
 # Date window
 # ---------------------------------------------------------------------------
@@ -490,7 +500,7 @@ def test_partner_signup_keeps_the_cheaper_public_price_after_the_cutoff(
         cohort='partner_lindsay', signed_up_at=PROMO_WINDOW_SIGNUP)
     assert captured['discounts'] == [{'coupon': 'coupon-annual'}]
     # The extra month is hers either way.
-    assert captured['subscription_data']['trial_period_days'] == 60
+    assert captured['subscription_data']['trial_period_days'] == 44
 
 
 def test_partner_signup_after_the_promo_gets_twenty_percent_off(monkeypatch):
@@ -615,3 +625,55 @@ def test_the_fix_is_on_when_nobody_sets_anything(monkeypatch):
     for off in ('0', 'false', 'no', 'off', 'OFF'):
         monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', off)
         assert billing.promo_honors_signup_date() is False, off
+
+
+# ---------------------------------------------------------------------------
+# 2026-10-07 reprice: $119/yr and $12.99/mo are the list price now
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('cadence,new_cents', [('annual', 11900), ('monthly', 1299)])
+def test_sale_coupon_never_rides_on_the_new_price(monkeypatch, cadence, new_cents):
+    """$121 off $119 is a free year, and $10 off $12.99 is $2.99/mo. A
+    no-card customer promised the sale already gets that price or better."""
+    import billing
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setattr(billing, '_list_price_cents', lambda pid: new_cents)
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/', cadence=cadence,
+        signed_up_at=PROMO_WINDOW_SIGNUP)
+    assert 'discounts' not in captured
+    assert captured['allow_promotion_codes'] is True
+
+
+def test_unreadable_price_gets_no_sale_coupon(monkeypatch):
+    """A failed Stripe read bills plain list price, never a stacked coupon."""
+    import billing
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    monkeypatch.setattr(billing, '_list_price_cents', lambda pid: None)
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session('u1', 'p@example.com', 'https://dailynest.io/')
+    assert 'discounts' not in captured
+
+
+def test_partner_gets_twenty_percent_off_the_new_price(monkeypatch):
+    """With the sale coupon out of the picture, Lindsay's 20% applies."""
+    import billing
+    import partner_deals
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setattr(billing, '_list_price_cents', lambda pid: 11900)
+    monkeypatch.setattr(partner_deals, 'ensure_partner_percent_coupon',
+                        lambda percent: 'coupon-20pct')
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        cohort='partner_lindsay', signed_up_at=PROMO_WINDOW_SIGNUP)
+    assert captured['discounts'] == [{'coupon': 'coupon-20pct'}]
+
+
+def test_trial_is_two_weeks():
+    import billing
+    assert billing.TRIAL_DAYS == 14
+    assert billing.trial_days_for_cohort(None) == 14

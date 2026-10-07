@@ -1,23 +1,20 @@
 {# Hero offer line for Search landings and the homepage. Search clicks
    never scroll to the pricing card, so the card-and-price sentence has
    to sit above the first button. Gate on card_free_on so a card-free
-   flip cannot lie. Promo numbers come from back_to_school_promo_on,
-   the same flag the pricing card already uses.
+   flip cannot lie.
 
-   $9.99/mo is the annual plan ($119/year), not month-to-month ($14).
-   Say "billed annually" next to $9.99 so a visitor who wants monthly
-   does not think $9.99 is the monthly price. Those numbers are the
-   back-to-school sale, not the regular price ($20/mo billed annually
-   or $24/mo), so the sale line has to say until Sept 15. After the
-   cutoff this include already falls back to the regular line.
+   Regular price (2026-10-07): $9.99/mo billed annually ($119/year), or
+   $12.99/mo billed monthly, after a 2 week free trial. Say "billed
+   annually" next to $9.99 so a visitor who wants monthly does not think
+   $9.99 is the monthly price. The back-to-school sale ended Sept 15 and
+   its numbers are now simply the regular price, so there is no promo
+   branch here any more.
 
    trial_card_experiment_on (trial_card_required 50/50 test, 2026-08-21):
    while the test runs, "Card required" comes off so both arms see the
-   same promise — the card arm still meets the card form after Gmail.
-   Sentence is the founder's, verbatim. Falls back to the regular
-   no-card-mention line if the test outlives the promo. #}
+   same promise — the card arm still meets the card form after Gmail. #}
 {%- if trial_card_experiment_on or card_free_on -%}
-{%- if trial_card_experiment_on and back_to_school_promo_on -%}30 days free. Then $9.99/mo or $119/year.{%- elif back_to_school_promo_on -%}30 days free. Then $9.99/mo billed annually, or $14/mo, until Sept 15.{%- else -%}30 days free. Then $20/mo billed annually.{%- endif -%}
+2 weeks free. Then $9.99/mo billed annually.
 {%- else -%}
-{%- if back_to_school_promo_on -%}30 days free. Card required. Then $9.99/mo billed annually, or $14/mo, until Sept 15.{%- else -%}30 days free. Card required. Then $20/mo billed annually.{%- endif -%}
+2 weeks free. Card required. Then $9.99/mo billed annually.
 {%- endif -%}

@@ -12,7 +12,7 @@ user id, so the same human always lands in the same arm:
   card    — today's flow, unchanged. Card collected at Stripe Checkout /
             /billing/setup-required before the trial is active. No charge
             until day 30.
-  no_card — payment collection is skipped. The 30-day trial runs on
+  no_card — payment collection is skipped. The free trial runs on
             users.trial_ends_at alone (stamped at signup, same as the
             card-free trial). The card is asked for on day 30, when the
             billing gate + entitlement gate wall an expired no-card trial.
@@ -291,14 +291,14 @@ def _parse_trial_end(raw):
 
 
 def trial_clock_passed(user, now=None) -> bool:
-    """True once this user's free month is over."""
+    """True once this user's free trial is over."""
     now = now or datetime.now()
     end = _parse_trial_end((user or {}).get('trial_ends_at'))
     return bool(end and now >= end)
 
 
 def record_expired_if_due(db, user) -> bool:
-    """Stamp expired_at if the free month is over and they never paid
+    """Stamp expired_at if the free trial is over and they never paid
     and never canceled. False if they stayed, quit, or are still in it.
 
     A later card (and paid_at) can still land after this — paid wins in

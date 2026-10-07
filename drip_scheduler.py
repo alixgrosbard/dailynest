@@ -953,11 +953,11 @@ def process_incomplete_onboarding_emails(db: Database = None, now_utc: datetime 
 
 def _trial_ending_charge_label(subscription_id: str):
     """The real amount a card-on-file customer is about to be charged, e.g.
-    '$20 a month, billed annually as one payment of $240'. Returns None when we
+    '$9.99 a month, billed annually as one payment of $119'. Returns None when we
     should NOT send her the courtesy notice at all.
 
     PRICING FRAME (founder rule 2026-07-31): everywhere else on the product the
-    annual total does not appear at all, because '$240' reads as expensive to a
+    annual total does not appear at all, because '$119' reads as expensive to a
     parent deciding in thirty seconds. This is the one exception, and it is not
     a loophole: this email tells her what is about to hit her statement, and a
     notice about a real charge that hides the real number is the kind of small
@@ -1018,7 +1018,10 @@ def _trial_ending_charge_label(subscription_id: str):
             # Lead with the monthly frame, then name the payment that actually
             # lands. Rounded to cents; the exact total sits right beside it, so
             # nothing here can mislead about what gets charged.
-            return (f"{_money(round(dollars / 12, 2))} a month, billed "
+            # The regular annual plan is marketed as $9.99/month ($119 a
+            # year); 119 / 12 is 9.92, so name the price the page names.
+            monthly = '$9.99' if amount == 11900 else _money(round(dollars / 12, 2))
+            return (f"{monthly} a month, billed "
                     f"annually as one payment of {money}")
         return f"{money} for the month"
     except Exception as e:
