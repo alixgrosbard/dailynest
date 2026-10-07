@@ -24,6 +24,9 @@ def _old_list_price(monkeypatch):
     monkeypatch.setattr(
         billing, '_list_price_cents',
         lambda pid: 2400 if 'monthly' in str(pid or '') else 24000)
+    # The switch-over safety net has its own tests below; here the sale
+    # coupon follows the promo dates alone.
+    monkeypatch.setattr(billing, '_old_price_still_live', lambda pid, c='annual': False)
 
 
 class _Sub:

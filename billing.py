@@ -241,6 +241,11 @@ def _back_to_school_coupon_fits(price_id, cadence: str = 'annual') -> bool:
     return amount is not None and amount >= floor
 
 
+def _old_price_still_live(price_id, cadence: str = 'annual') -> bool:
+    """Is checkout still pointed at the pre-2026-10-07 $240 / $24 price?"""
+    return _back_to_school_coupon_fits(price_id, cadence)
+
+
 def ensure_back_to_school_coupon(cadence: str = 'annual') -> str:
     """Idempotent create-if-absent, same pattern as ensure_retention_coupon.
     annual  -> $121 off a $240 list price, forever (effective $119/yr)
@@ -508,6 +513,18 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
         if _public_promo:
             print(f"[back-to-school] honoring signup-date promo for "
                   f"user={user_id} signed_up={signed_up_at}")
+    # Safety net for the switch-over: the site says $119 a year from the
+    # 2026-10-07 deploy, but checkout bills whatever STRIPE_PRICE_ID points
+    # at. While that is still the old $240 / $24 price, put the sale coupon on
+    # it so a new customer is charged $119 (or $14 monthly), never $240.
+    # BACK_TO_SCHOOL_PROMO_FORCE=0 still turns every sale coupon off.
+    _force = (os.environ.get('BACK_TO_SCHOOL_PROMO_FORCE') or '').strip().lower()
+    if (not _public_promo and _force not in ('0', 'false', 'no', 'off')
+            and _old_price_still_live(price_id, _promo_cadence)):
+        print(f"[Billing] WARNING: user={user_id} checkout price {price_id} "
+              f"is still the old list price; applying the $119 coupon. "
+              f"Point STRIPE_PRICE_ID / STRIPE_PRICE_ID_MONTHLY at the new prices.")
+        _public_promo = True
     # The 2026-10-07 price ($119/yr, $12.99/mo) already equals or beats the
     # sale, and the sale coupon on it would be $121 off $119 (free) or $10
     # off $12.99. So the coupon only goes on the OLD $240 / $24 price.
