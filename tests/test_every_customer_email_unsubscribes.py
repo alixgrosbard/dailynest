@@ -45,6 +45,12 @@ BASE = 'https://dailynest.io'
 HOLDER = 'holder@example.com'
 COPARENT = 'coparent@example.com'
 STRANGER = 'stranger@example.com'
+PARTNER = 'partner@example.com'
+
+# 10:30 in the fixture family's own timezone (America/New_York, EDT), so the
+# routine-window steps (founder check-in, reconnect) send whatever hour the
+# suite runs at. lifecycle takes a naive UTC clock.
+IN_THE_SEND_WINDOW = datetime(2026, 10, 7, 14, 30)
 
 
 # ------------------------------------------------------------- fixtures ----
@@ -153,6 +159,13 @@ def assert_right_person(url, w, who):
         assert email_service.verify_recipient_unsubscribe_token(
             w['rid'], q['t'][0])
         assert not email_service.verify_unsubscribe_token(w['uid'], q['t'][0])
+
+
+def _join_waitlist(web_server, email):
+    """POST the join page's JSON signup (its Origin is the CSRF defence)."""
+    return web_server.app.test_client().post(
+        '/waitlist', json={'email': email, 'source': 'main_site'},
+        headers={'Origin': 'https://join.dailynest.io'})
 
 
 def _by_to(sent, addr):
@@ -360,7 +373,7 @@ CUSTOMER_EMAILS = {
     'partner_invite': (lambda w, to: email_service.send_partner_invite(
         to, 'Holly Holder', HOLDER), COPARENT, 'recipient'),
     'household_invite': (lambda w, to: email_service.send_household_invite(
-        'Holly Holder', 'Sam', to, 'tok123', BASE), STRANGER, 'bare'),
+        'Holly Holder', 'Sam', to, 'tok123', BASE), STRANGER, 'address'),
     'abandoned_billing': (lambda w, to: email_service.send_abandoned_billing_email(
         to, 'Holly Holder'), HOLDER, 'holder'),
     'incomplete_onboarding': (
@@ -430,21 +443,18 @@ class TestEmailServiceEmails:
         msg = sent[0]
         assert msg['to'] == to
         if who == 'holder':
-            expected, signed = holder_url(world), True
+            expected = holder_url(world)
         elif who == 'recipient':
-            expected, signed = recipient_url(world), True
+            expected = recipient_url(world)
         else:
-            expected, signed = email_service.BARE_UNSUBSCRIBE_URL, False
-        if signed:
+            # A person with no account: their own address link.
+            expected = email_service.signed_address_unsubscribe_url(to)
+            token = parse_qs(urlparse(expected).query)['t'][0]
+            assert email_service.verify_address_unsubscribe_token(to, token)
+            assert not email_service.verify_address_unsubscribe_token(
+                COPARENT, token)
+        if who != 'address':
             assert_right_person(expected, world, who)
-        if who == 'bare':
-            # A stranger's link is the page that mails them a working one.
-            hrefs = _unsub_hrefs(msg['html'])
-            assert hrefs and set(hrefs) == {expected}
-            assert _header_url(msg['headers']) == expected
-            # No one-click POST is advertised for a link with no token.
-            assert 'List-Unsubscribe-Post' not in msg['headers']
-            return
         assert_unsubscribes(msg, expected, text_part=name not in NO_TEXT_PART)
 
     def test_anything_with_no_unsubscribe_gets_one_small_footer_line(self):
@@ -473,7 +483,8 @@ class TestLifecycleAndDrips:
         out = lifecycle._send_lifecycle(
             world['db'], user, 'onboarding', 'welcome',
             episode_id='ep1', trigger='test', subject=built['subject'],
-            html_body=built['html_body'], text_body=built['text_body'])
+            html_body=built['html_body'], text_body=built['text_body'],
+            now=IN_THE_SEND_WINDOW)
         assert out == 'sent', out
         assert_unsubscribes(sent[0], holder_url(world))
 
@@ -481,7 +492,7 @@ class TestLifecycleAndDrips:
         import lifecycle
         user = world['db'].get_user(world['uid'])
         out = lifecycle._send_founder_checkin_step(
-            world['db'], user, 'test')
+            world['db'], user, 'test', now=IN_THE_SEND_WINDOW)
         assert out == 'sent', out
         assert_unsubscribes(sent[0], holder_url(world))
 
@@ -492,7 +503,8 @@ class TestLifecycleAndDrips:
         lifecycle._send_lifecycle(
             world['db'], user, 'reconnect', 'reconnect_1', episode_id='e',
             trigger='t', subject=built['subject'],
-            html_body=built['html_body'], text_body=built['text_body'])
+            html_body=built['html_body'], text_body=built['text_body'],
+            now=IN_THE_SEND_WINDOW)
         assert_unsubscribes(sent[0], holder_url(world))
 
     @pytest.mark.parametrize('drip', [4, 7, 8, 9])
@@ -561,12 +573,14 @@ class TestOtherSenders:
         assert '?u=' in _header_url(mine['headers'])
         assert '?u=' in (_unsub_urls_in_text(mine['text']) or [''])[0]
 
-    def test_waitlist_confirmation_header_is_not_a_fake_one_click(self):
-        """A mailto: cannot take RFC 8058's POST; the route must not claim it."""
-        src = open(os.path.join(REPO, 'web_server.py')).read()
-        block = src[src.index("unsubscribe_url = f\"mailto:unsubscribe@"):]
-        block = block[:block.index('except Exception as e:')]
-        assert "'List-Unsubscribe-Post'" not in block
+    def test_waitlist_confirmation_carries_the_addresses_own_link(
+            self, world, sent):
+        import web_server
+        resp = _join_waitlist(web_server, STRANGER)
+        assert resp.status_code == 200, resp.status_code
+        msg = _by_to(sent, STRANGER)
+        expected = email_service.signed_address_unsubscribe_url(STRANGER)
+        assert_unsubscribes(msg, expected)
 
 
 class TestHoldersLinkLeadsToAPageThatStopsTheEmails:
@@ -603,6 +617,251 @@ class TestHoldersLinkLeadsToAPageThatStopsTheEmails:
         assert world['db'].get_recipient(world['rid'])['is_active'] == 0
         assert world['db'].get_recipient(other)['is_active'] == 1
         assert not world['db'].digests_stopped(world['uid'])
+
+
+class TestHouseholdPartnerCopy:
+    """A paired household partner is an ACCOUNT on the household's one letter.
+    Their stop link must stop their copy only; the household letter belongs to
+    the primary (Astra's review of PR 616)."""
+
+    def _partner(self, world):
+        db = world['db']
+        pid = db.create_user(PARTNER, 'g-partner', 'Pat Partner')
+        hh = db.get_user(world['uid']).get('household_id')
+        assert hh
+        db.update_user(pid, household_id=hh, role='partner')
+        return pid
+
+    def test_partner_copy_of_the_letter_carries_their_own_link(
+            self, world, sent):
+        pid = self._partner(world)
+        _sender(world).generate_and_send(
+            [HOLDER, PARTNER], one_brain_parsed(), 1)
+        mine = _by_to(sent, PARTNER)
+        theirs = email_service.signed_unsubscribe_url(pid)
+        assert _unsub_hrefs(mine['html']) == [theirs]
+        assert holder_url(world) not in mine['html']
+        # The header presses "stop this digest", which for a partner the route
+        # turns into a stop of THEIR copy only.
+        assert _header_url(mine['headers']) == theirs + '&a=digest'
+        assert_unsubscribes(mine, theirs)
+
+    def test_partner_stop_leaves_the_primary_and_others_untouched(
+            self, world, sent):
+        import web_server
+        pid = self._partner(world)
+        client = web_server.app.test_client()
+        url = email_service.signed_unsubscribe_url(pid).replace(BASE, '')
+        page = client.get(url).get_data(as_text=True)
+        assert 'to this address only' in page
+        assert not world['db'].digest_copy_stopped(pid)          # GET: no write
+        client.post(url, data={'action': 'stop_my_copy'})
+        db = world['db']
+        assert db.digest_copy_stopped(pid) is True
+        assert db.digests_stopped(world['uid']) is False
+        assert db.get_recipient(world['rid'])['is_active'] == 1
+
+        # Tomorrow's letter: the partner is skipped, nobody else is.
+        assert _sender(world).generate_and_send(
+            [HOLDER, PARTNER, COPARENT], one_brain_parsed(), 1) is True
+        assert sorted(m['to'] for m in sent) == sorted([HOLDER, COPARENT])
+        assert_unsubscribes(_by_to(sent, HOLDER), holder_url(world))
+        assert_unsubscribes(_by_to(sent, COPARENT), recipient_url(world))
+
+        # And they can start it again.
+        client.post(url, data={'action': 'start_my_copy'})
+        assert db.digest_copy_stopped(pid) is False
+        sent.clear()
+        _sender(world).generate_and_send(
+            [HOLDER, PARTNER], one_brain_parsed(), 1)
+        assert PARTNER in [m['to'] for m in sent]
+
+    def test_partner_one_click_from_the_letter_header_stops_only_their_copy(
+            self, world, sent):
+        import web_server
+        pid = self._partner(world)
+        _sender(world).generate_and_send(
+            [HOLDER, PARTNER], one_brain_parsed(), 1)
+        header = _header_url(_by_to(sent, PARTNER)['headers'])
+        resp = web_server.app.test_client().post(header.replace(BASE, ''))
+        assert resp.status_code == 200
+        assert world['db'].digest_copy_stopped(pid) is True
+        assert world['db'].digests_stopped(world['uid']) is False
+
+    def test_released_letter_skips_a_stopped_partner_only(self, world):
+        import web_server
+        pid = self._partner(world)
+        db = world['db']
+        hold_id = db.create_held_digest(
+            world['uid'], HOLDER, 'first_letter_freeze|{}',
+            '<html><body>letter</body></html>', subject='Your daily briefing',
+            text_body='letter',
+            recipients=json.dumps([HOLDER, PARTNER, COPARENT]))
+        before = web_server._held_digest_recipients(db.get_held_digest(hold_id))
+        assert before == [HOLDER, PARTNER, COPARENT]
+        db.set_digest_copy_stopped(pid, True)
+        after = web_server._held_digest_recipients(db.get_held_digest(hold_id))
+        assert after == [HOLDER, COPARENT]
+
+    def test_the_primary_is_never_dropped_by_the_partner_mark(
+            self, world, sent):
+        # Even a mark on the primary's own row (it should never be set) can't
+        # stop the holder's own copy: the filter only ever drops OTHER addresses.
+        world['db'].set_digest_copy_stopped(world['uid'], True)
+        _sender(world).generate_and_send(
+            [HOLDER, COPARENT], one_brain_parsed(), 1)
+        assert HOLDER in [m['to'] for m in sent]
+
+
+class TestAddressOptOut:
+    """People with no account (invite targets, the waitlist, sample leads)
+    get a signed, address-specific link, and the next send to that address is
+    skipped. Other addresses are unaffected."""
+
+    OTHER = 'other.invitee@example.com'
+
+    def _url(self, addr):
+        return email_service.signed_address_unsubscribe_url(addr).replace(
+            BASE, '')
+
+    def test_link_get_is_safe_and_post_opts_out(self, world):
+        import web_server
+        client = web_server.app.test_client()
+        url = self._url(STRANGER)
+        page = client.get(url).get_data(as_text=True)
+        assert 'Yes, stop them' in page
+        assert world['db'].is_email_suppressed(STRANGER) is False   # GET: no write
+        resp = client.post(url, data={'confirm': '1'})
+        assert "You're unsubscribed" in resp.get_data(as_text=True)
+        assert world['db'].is_email_suppressed(STRANGER) is True
+        assert world['db'].is_email_suppressed(self.OTHER) is False
+
+    def test_one_click_post_opts_out_with_a_bare_2xx(self, world):
+        import web_server
+        resp = web_server.app.test_client().post(
+            self._url(STRANGER), data={'List-Unsubscribe': 'One-Click'})
+        assert resp.status_code == 200 and resp.get_data() == b''
+        assert world['db'].is_email_suppressed(STRANGER) is True
+
+    def test_a_token_for_one_address_opts_out_no_other(self, world):
+        import web_server
+        mine = email_service.signed_address_unsubscribe_url(STRANGER)
+        forged = mine.replace(
+            'stranger%40example.com', 'victim%40example.com')
+        assert 'victim' in forged
+        resp = web_server.app.test_client().post(
+            forged.replace(BASE, ''), data={'confirm': '1'})
+        assert resp.status_code == 200          # the bad-link page
+        assert world['db'].is_email_suppressed('victim@example.com') is False
+        assert world['db'].is_email_suppressed(STRANGER) is False
+
+    def test_household_invite_to_an_opted_out_address_is_skipped(
+            self, world, sent, capsys):
+        world['db'].suppress_email(STRANGER, source='test')
+        out = email_service.send_household_invite(
+            'Holly Holder', 'Sam', STRANGER, 'tok1', BASE)
+        assert out == {'skipped': 'suppressed'}
+        assert sent == []
+        assert 'opted out' in capsys.readouterr().out
+        # A different invitee is unaffected.
+        email_service.send_household_invite(
+            'Holly Holder', 'Olive', self.OTHER, 'tok2', BASE)
+        assert [m['to'] for m in sent] == [self.OTHER]
+
+    def test_partner_invite_to_an_opted_out_address_is_skipped(
+            self, world, sent):
+        world['db'].suppress_email(COPARENT, source='test')
+        out = email_service.send_partner_invite(COPARENT, 'Holly Holder', HOLDER)
+        assert out == {'skipped': 'suppressed'}
+        assert sent == []
+        email_service.send_partner_invite(self.OTHER, 'Holly Holder', HOLDER)
+        assert [m['to'] for m in sent] == [self.OTHER]
+
+    def test_waitlist_confirmation_is_skipped_after_opt_out(self, world, sent):
+        import web_server
+        world['db'].suppress_email(STRANGER, source='test')
+        _join_waitlist(web_server, STRANGER)
+        assert sent == []
+        _join_waitlist(web_server, self.OTHER)
+        assert [m['to'] for m in sent] == [self.OTHER]
+
+    def test_demo_briefing_is_skipped_after_the_address_opts_out(
+            self, world, sent):
+        import demo_funnel
+        lead_id = world['db'].upsert_demo_funnel_lead(STRANGER, utm_source='t')
+        world['db'].suppress_email(STRANGER, source='address_link')
+        assert demo_funnel.send_demo_briefing(lead_id, 1) is False
+        assert sent == []
+        other_id = world['db'].upsert_demo_funnel_lead(self.OTHER, utm_source='t')
+        assert demo_funnel.send_demo_briefing(other_id, 1) is True
+        assert [m['to'] for m in sent] == [self.OTHER]
+
+    def test_rescue_form_now_mails_an_unknown_address_its_link(
+            self, world, sent):
+        import web_server
+        web_server._UNSUB_RESCUE_BY_IP.clear()
+        web_server._UNSUB_RESCUE_BY_EMAIL.clear()
+        resp = web_server.app.test_client().post(
+            '/unsubscribe', data={'rescue': '1', 'rescue_email': STRANGER})
+        assert 'Check your inbox' in resp.get_data(as_text=True)
+        msg = _by_to(sent, STRANGER)
+        expected = email_service.signed_address_unsubscribe_url(STRANGER)
+        assert expected in html_lib.unescape(msg['html'])
+        assert expected in msg['text']
+
+    def test_invite_and_waitlist_emails_use_the_signed_link_not_the_bare_page(
+            self, world, sent):
+        email_service.send_household_invite(
+            'Holly Holder', 'Sam', STRANGER, 'tok', BASE)
+        hrefs = _unsub_hrefs(sent[0]['html'])
+        assert hrefs and all('/unsubscribe/address?e=' in h for h in hrefs)
+        assert email_service.BARE_UNSUBSCRIBE_URL not in hrefs
+
+
+class TestDemoStopRouteGetNeverWrites:
+
+    def _lead(self, world):
+        import demo_funnel
+        lead_id = world['db'].upsert_demo_funnel_lead(STRANGER, utm_source='t')
+        lead = world['db'].get_demo_funnel_lead(lead_id)
+        return lead_id, demo_funnel.token_for_lead(lead)
+
+    def test_get_shows_a_confirmation_and_changes_nothing(self, world):
+        import web_server
+        lead_id, token = self._lead(world)
+        before = world['db'].get_demo_funnel_lead(lead_id)['status']
+        resp = web_server.app.test_client().get(f'/mothers-day/stop?t={token}')
+        page = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        assert 'Yes, stop the samples' in page
+        assert world['db'].get_demo_funnel_lead(lead_id)['status'] == before
+        assert world['db'].is_email_suppressed(STRANGER) is False
+
+    def test_confirm_post_stops_the_lead_and_the_address(self, world):
+        import web_server
+        lead_id, token = self._lead(world)
+        resp = web_server.app.test_client().post(
+            f'/mothers-day/stop?t={token}', data={'confirm': '1'})
+        assert "sample list" in resp.get_data(as_text=True)
+        assert world['db'].get_demo_funnel_lead(lead_id)['status'] != 'demo_funnel'
+        assert world['db'].is_email_suppressed(STRANGER) is True
+
+    def test_one_click_post_stops_the_lead_with_a_bare_200(self, world):
+        import web_server
+        lead_id, token = self._lead(world)
+        resp = web_server.app.test_client().post(
+            f'/mothers-day/stop?t={token}',
+            data={'List-Unsubscribe': 'One-Click'})
+        assert resp.status_code == 200 and resp.get_data() == b''
+        assert world['db'].get_demo_funnel_lead(lead_id)['status'] != 'demo_funnel'
+
+    def test_bad_token_writes_nothing(self, world):
+        import web_server
+        lead_id, _ = self._lead(world)
+        resp = web_server.app.test_client().post(
+            '/mothers-day/stop?t=bogus', data={'confirm': '1'})
+        assert resp.status_code == 404
+        assert world['db'].get_demo_funnel_lead(lead_id)['status'] == 'demo_funnel'
 
 
 # ------------------------------------------------------------- ratchet -----

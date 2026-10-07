@@ -2860,24 +2860,55 @@ def mothers_day_lead():
     return render_template('mothers_day.html', submitted=True, lead_email=email)
 
 
+class _WaitlistOptedOut(Exception):
+    """The waitlist address opted out; its confirmation is not sent."""
+
+
 @app.route('/mothers-day/stop', methods=['GET', 'POST'])
 def mothers_day_stop():
     """Lead-driven opt-out from the demo briefing sequence. Linked
     from inside every demo briefing email. Token-authenticated.
-    One-click — no confirmation needed. Renders a small thank-you
-    page with the door left open if they want to come back via OAuth.
-    POST is the mail client's RFC 8058 one-click (the briefings carry
-    List-Unsubscribe-Post); it does the same write as the link."""
+    Token-authenticated. GET IS SAFE: a mail scanner or link preview that
+    GETs every URL in an email must not opt a lead out, so GET shows a
+    one-button confirmation and only POST writes. The mail client's RFC 8058
+    one-click (the briefings carry List-Unsubscribe-Post) is a POST with no
+    form field and gets a bare 200; the confirmation button POSTs `confirm`
+    and gets the thank-you page with the door left open to come back via
+    OAuth. A POST also records the ADDRESS as opted out, so no other sample
+    or waitlist send reaches it."""
     from demo_funnel import verify_lead_token
     token = (request.args.get('t') or '').strip()
     db = Database()
     lead = verify_lead_token(token, db) if token else None
     if not lead:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
+    if request.method == 'GET':
+        return _unsub_recipient_page(
+            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+            "color:#E8726A;font-size:28px;\">Stop the sample briefings?</h1>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+            "font-size:16px;line-height:1.6;\">You asked for a sample "
+            "DailyNest briefing. Confirm below and we won't send you any "
+            "more.</p>"
+            f"<form method=\"post\" action=\"{html.escape(request.full_path, quote=True)}\" "
+            "style=\"margin:24px 0 0;\">"
+            "<input type=\"hidden\" name=\"confirm\" value=\"1\">"
+            "<button type=\"submit\" style=\"font-family:'Nunito',sans-serif;"
+            "font-size:15px;font-weight:700;color:#FFFFFF;background:#4A7AE5;"
+            "border:0;border-radius:999px;padding:13px 26px;cursor:pointer;\">"
+            "Yes, stop the samples</button></form>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
+            "font-size:14px;padding-top:18px;\">Didn't mean to click? Just "
+            "close this page. Nothing changes until you confirm.</p>")
     try:
         db.mark_demo_funnel_lead_unsubscribed(lead['id'])
+        db.suppress_email(lead.get('email'), source='demo_stop')
     except Exception as e:
         print(f"[mothers_day_stop] mark_unsubscribed failed: {e}")
+        if not (request.form.get('confirm') or '').strip():
+            return ('', 500)
+    if not (request.form.get('confirm') or '').strip():
+        return ('', 200)  # RFC 8058 one-click
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -3618,8 +3649,12 @@ def waitlist_signup():
         # remaining waitlist traffic.
         if not provider_notify:
             try:
-                from urllib.parse import quote
-                unsubscribe_url = f"mailto:unsubscribe@dailynest.io?subject={quote('Unsubscribe ' + email)}"
+                from email_service import (signed_address_unsubscribe_url,
+                                           address_suppressed)
+                if address_suppressed(email):
+                    print(f"[Waitlist] {email} opted out; confirmation skipped")
+                    raise _WaitlistOptedOut()
+                unsubscribe_url = signed_address_unsubscribe_url(email)
                 html_body = render_template('emails/waitlist-confirmation.html', unsubscribe_url=unsubscribe_url)
                 text_body = render_template('emails/waitlist-confirmation.txt', unsubscribe_url=unsubscribe_url)
                 send_email(
@@ -3627,12 +3662,13 @@ def waitlist_signup():
                     subject="You're on the DailyNest waitlist!",
                     html_body=html_body,
                     text_body=text_body,
-                    # A mailto: can't take RFC 8058's one-click POST (it
-                    # must be https), so this carries the plain header only.
                     extra_headers={
                         'List-Unsubscribe': f'<{unsubscribe_url}>',
+                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
                     },
                 )
+            except _WaitlistOptedOut:
+                pass
             except Exception as e:
                 print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
 
@@ -15667,8 +15703,16 @@ def _unsubscribe_rescue():
                 'url': url,
                 'label': first[0] if first else '',
             })
+        # An address with no account and no recipient row (a waitlist or
+        # invite address) used to get nothing and the same "check your inbox"
+        # page. It gets a link that records the opt-out against the address.
+        address_url = ''
+        if not holder_url and not recipient_links:
+            from email_service import signed_address_unsubscribe_url
+            address_url = signed_address_unsubscribe_url(email)
         send_unsubscribe_rescue_email(
-            email, holder_url=holder_url, recipient_links=recipient_links)
+            email, holder_url=holder_url, recipient_links=recipient_links,
+            address_url=address_url)
     except Exception as e:
         print(f"[unsub-rescue] lookup/send failed (non-fatal): {e}")
     return _unsub_rescue_done_page()
@@ -15715,6 +15759,61 @@ def _unsub_holder_button(action: str, label: str, query: str,
         f"<button type=\"submit\" style=\"{style}\">"
         f"{label}</button></form>"
     )
+
+
+def _is_household_partner(db, user) -> bool:
+    """True for a paired household member who is NOT the household primary."""
+    if not user or (user.get('role') or 'primary') != 'partner':
+        return False
+    owner = _resolve_state_owner_uid(db, user)
+    return bool(owner) and owner != user.get('id')
+
+
+def _unsubscribe_partner_copy(db, user, user_id, email, query):
+    """The partner's /unsubscribe landing page. One choice: stop (or restart)
+    THIS address's copy of the household letter. Writes only the partner's own
+    users.digest_copy_stopped_at; the primary's letter, the pause, the
+    billing and every other recipient are untouched. POST only; GET shows."""
+    action = (request.form.get('action') or '').strip()
+    if request.method == 'POST' and action in ('stop_my_copy', 'start_my_copy'):
+        stopping = action == 'stop_my_copy'
+        db.set_digest_copy_stopped(user_id, stopping)
+        print(f"[unsubscribe] partner u={user_id} "
+              f"{'stopped' if stopping else 'restarted'} their own copy")
+        if stopping:
+            return _unsub_holder_page(
+                _unsub_holder_h1("Your copy is stopped")
+                + _unsub_holder_p(
+                    f"We won't email the daily digest to {email} anymore. "
+                    "Everyone else on the household still gets theirs.")
+                + _unsub_holder_button('start_my_copy', "Start my copy again",
+                                       query)
+                + _unsub_holder_small(
+                    "Nothing about the household's plan or anyone else's "
+                    "briefing changed."))
+        return _unsub_holder_page(
+            _unsub_holder_h1("Your copy is back on")
+            + _unsub_holder_p(
+                f"The daily digest will arrive at {email} again."))
+    stopped = db.digest_copy_stopped(user_id)
+    body = (
+        _unsub_holder_h1("Stop your copy?")
+        + _unsub_holder_p(f"This is the DailyNest account for {email}.")
+        + _unsub_holder_p(
+            "This stops the daily digest from being emailed to this address "
+            "only. The other parent and everyone else on the household still "
+            "get theirs.")
+    )
+    if stopped:
+        body += (_unsub_holder_p("Your copy is currently stopped.")
+                 + _unsub_holder_button('start_my_copy',
+                                        "Start my copy again", query))
+    else:
+        body += _unsub_holder_button('stop_my_copy', "Stop my copy", query)
+    body += _unsub_holder_small(
+        "Didn't mean to click? Close this page. Nothing changes until you "
+        "pick one.")
+    return _unsub_holder_page(body)
 
 
 def _unsubscribe_holder_v2(user_id: str, valid: bool):
@@ -15816,11 +15915,18 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
                 # write lands on the household state owner (one household,
                 # one digest), same resolution as the pause actions below.
                 _oc_db = Database()
-                _oc_owner = _resolve_state_owner_uid(
-                    _oc_db, _oc_db.get_user(user_id)) or user_id
-                _oc_db.set_digests_stopped(_oc_owner, True)
-                print(f"[unsubscribe] one-click stopped digest u={user_id} "
-                      f"(owner={_oc_owner})")
+                _oc_user = _oc_db.get_user(user_id)
+                if _is_household_partner(_oc_db, _oc_user):
+                    # A partner's press stops THEIR copy, never the primary's.
+                    _oc_db.set_digest_copy_stopped(user_id, True)
+                    print(f"[unsubscribe] one-click stopped partner copy "
+                          f"u={user_id}")
+                else:
+                    _oc_owner = _resolve_state_owner_uid(
+                        _oc_db, _oc_user) or user_id
+                    _oc_db.set_digests_stopped(_oc_owner, True)
+                    print(f"[unsubscribe] one-click stopped digest u={user_id} "
+                          f"(owner={_oc_owner})")
             else:
                 Database().mark_user_unsubscribed(user_id)
                 print(f"[unsubscribe] one-click announcements-off u={user_id}")
@@ -15839,6 +15945,13 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         # to turn off; don't render a page addressed to nobody.
         return _unsub_holder_page(_UNSUB_HOLDER_BAD_LINK)
     email = html.escape((user.get('email') or '').strip())
+
+    # A household PARTNER's link stops THEIR OWN copy and nothing shared. The
+    # pause / stop / cancel actions below write to the household state owner
+    # (the primary), so a partner who pressed them would stop the primary's
+    # letter and every other recipient's with it.
+    if _is_household_partner(db, user):
+        return _unsubscribe_partner_copy(db, user, user_id, email, query)
 
     today = _dt.now().date()
     earliest = today + _td(days=1)
@@ -16387,6 +16500,64 @@ def unsubscribe_recipient():
             "DailyNest email and we'll help.</p>"
         )
     return _unsub_recipient_page(body)
+
+
+@app.route('/unsubscribe/address', methods=['GET', 'POST'])
+def unsubscribe_address():
+    """Self-serve opt-out for an ADDRESS with no account: a household-invite or
+    partner-invite target, a waitlist signup, a Mother's Day sample lead.
+
+    Keyed to the lower-cased address and an HMAC token (no new scheme: the
+    same SECRET_KEY signing as the holder and recipient links). POST records
+    the address in email_suppressions; the invite, waitlist and sample send
+    paths skip it from then on. GET is safe (confirmation only, never a
+    write), for the same prefetch reason as /unsubscribe/recipient; the mail
+    client's RFC 8058 one-click is a POST with no form field and gets a bare
+    2xx. Idempotent. Touches nothing else: not an account, not a digest."""
+    from email_service import verify_address_unsubscribe_token
+    addr = (request.args.get('e') or '').strip().lower()
+    token = (request.args.get('t') or '').strip()
+    valid = bool(addr) and verify_address_unsubscribe_token(addr, token)
+
+    if request.method == 'GET':
+        if not valid:
+            return _unsubscribe_rescue()
+        return _unsub_recipient_page(
+            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+            "color:#E8726A;font-size:28px;\">Stop DailyNest emails to "
+            "this address?</h1>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+            "font-size:16px;line-height:1.6;\">Confirm below and DailyNest "
+            "will not send invitations, waitlist notes or sample briefings "
+            f"to {html.escape(addr)}.</p>"
+            f"<form method=\"post\" action=\"{html.escape(request.full_path, quote=True)}\" "
+            "style=\"margin:24px 0 0;\">"
+            "<input type=\"hidden\" name=\"confirm\" value=\"1\">"
+            "<button type=\"submit\" style=\"font-family:'Nunito',sans-serif;"
+            "font-size:15px;font-weight:700;color:#FFFFFF;background:#4A7AE5;"
+            "border:0;border-radius:999px;padding:13px 26px;cursor:pointer;\">"
+            "Yes, stop them</button></form>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
+            "font-size:14px;padding-top:18px;\">Didn't mean to click? Just "
+            "close this page. Nothing changes until you confirm.</p>")
+
+    ok = False
+    if valid:
+        try:
+            ok = Database().suppress_email(addr, source='address_link')
+            print(f"[unsub-address] suppressed {addr}")
+        except Exception as e:
+            print(f"[unsub-address] suppress failed for {addr}: {e}")
+    if not (request.form.get('confirm') or '').strip():
+        return ('', 200) if (valid and ok) else ('', 400 if not valid else 500)
+    if not (valid and ok):
+        return _unsub_recipient_page(_UNSUB_RECIPIENT_BAD_LINK)
+    return _unsub_recipient_page(
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "color:#E8726A;font-size:28px;\">You're unsubscribed</h1>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+        "font-size:16px;line-height:1.6;\">We won't email this address "
+        "again about invitations, the waitlist or samples.</p>")
 
 
 @app.route('/admin/summer-blast')
@@ -22568,6 +22739,13 @@ def admin_send_waitlist_launch():
 
         subject, html_body, text_body = _build_email(first_name)
 
+        from email_service import address_suppressed as _suppressed
+        if _suppressed(email_addr):
+            print(f'[WaitlistLaunch] {email_addr} opted out; skipped')
+            results.append({'email': email_addr, 'status': 'skipped',
+                            'reason': 'opted out'})
+            continue
+
         if dry_run:
             results.append({
                 'email': email_addr,
@@ -22814,6 +22992,11 @@ def admin_send_waitlist_postlaunch():
 
     results = []
     for email_addr in plan:
+        from email_service import address_suppressed as _suppressed
+        if _suppressed(email_addr):
+            print(f'[WaitlistPostLaunch] {email_addr} opted out; skipped')
+            skipped.append({'email': email_addr, 'reason': 'opted out'})
+            continue
         # Take this address's send BEFORE mailing it, so two runs at once
         # cannot both send. A claim we cannot record means no send.
         try:
@@ -40350,6 +40533,20 @@ def _held_digest_recipients(hold):
         if clean and key not in seen:
             seen.add(key)
             out.append(clean)
+    # A household partner who stopped THEIR OWN copy is left off, that address
+    # only (the holder, listed first, and every other recipient still get the
+    # letter). Evaluated when the release runs, so a stop pressed after the
+    # letter was parked still takes effect. Fail-open: an error keeps everyone.
+    try:
+        holder_key = str(hold.get('user_email') or '').strip().lower()
+        stop_db = Database()
+        kept = [a for a in out
+                if a.lower() == holder_key
+                or stop_db.digest_copy_stopped_for_email(a) is not True]
+        if kept:
+            out = kept
+    except Exception as e:  # noqa: BLE001
+        print(f"[held-send] stopped-copy filter skipped (non-fatal): {e}")
     return out
 
 
@@ -40500,8 +40697,9 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
                                                apply_recipient_unsubscribe_footer,
                                                strip_holder_cancel_footer)
                     base_url = 'https://dailynest.io'
-                    ou =email_service.unsubscribe_url_for_email(addr)
-                    if ou and 't=' in ou:
+                    ou = email_service.unsubscribe_url_for_email(addr)
+                    if (ou and 't=' in ou
+                            and '/unsubscribe/address' not in ou):
                         if '/unsubscribe/recipient' in ou:
                             html_to_send, text_to_send = (
                                 apply_recipient_unsubscribe_footer(
@@ -40512,7 +40710,12 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
                             html_to_send, text_to_send = (
                                 apply_holder_unsubscribe_footer(
                                     html_to_send, text_to_send, base_url, ou))
-                        extra_headers = email_service.unsubscribe_headers(ou)
+                        # &a=digest: for a household partner this stops THEIR
+                        # copy only (the route never touches the primary's
+                        # letter).
+                        extra_headers = email_service.unsubscribe_headers(
+                            ou if '/unsubscribe/recipient' in ou
+                            else ou + '&a=digest')
             except Exception as e:  # noqa: BLE001
                 print(f"[held-send] recipient footer skipped for {recipient} "
                       f"(non-fatal): {e}")

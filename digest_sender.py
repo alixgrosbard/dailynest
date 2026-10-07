@@ -5127,10 +5127,39 @@ class DigestSender:
             raise RuntimeError(
                 'source controls unavailable: hold_store_failed') from hold_error
 
+    def _without_stopped_partner_copies(self, to_emails):
+        """Drop the address of a household partner who stopped THEIR OWN copy
+        (users.digest_copy_stopped_at). Only that address goes; the account
+        holder's copy, every co-parent and the rest of the household still get
+        the letter. Fail-open: any error, or a result that would leave nobody,
+        keeps the list as it was."""
+        try:
+            holder = ''
+            try:
+                holder = ((self.db.get_user(self.user_id) or {})
+                          .get('email') or '').strip().lower()
+            except Exception:
+                holder = ''
+            kept = []
+            for addr in to_emails or []:
+                key = (addr or '').strip().lower()
+                if (key and key != holder
+                        and self.db.digest_copy_stopped_for_email(key) is True):
+                    print(f"[digest] {key} stopped their own copy; "
+                          f"skipping that address only")
+                    continue
+                kept.append(addr)
+            return kept or to_emails
+        except Exception as e:  # noqa: BLE001
+            print(f"[digest] stopped-copy filter skipped (non-fatal): {e}")
+            return to_emails
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
+        if not dry_run:
+            to_emails = self._without_stopped_partner_copies(to_emails)
         self._horizon_empty_skipped = False
 
         self._anchor_live_ledger_render_clock(parsed_data)
@@ -6017,8 +6046,15 @@ class DigestSender:
                     from email_service import unsubscribe_url_for_email
                     _ou = unsubscribe_url_for_email(
                         _addr, base_url=self.base_url)
-                    if _ou and 't=' in _ou:
-                        _unsub_target = _ou
+                    if (_ou and 't=' in _ou
+                            and '/unsubscribe/address' not in _ou):
+                        # &a=digest: this press stops THEIR copy of the
+                        # letter. For a household partner the route turns it
+                        # into a stop of their own address only, never the
+                        # primary's letter.
+                        _unsub_target = (
+                            _ou if '/unsubscribe/recipient' in _ou
+                            else _ou + '&a=digest')
                         if '/unsubscribe/recipient' in _ou:
                             html_to_send, text_to_send = (
                                 apply_recipient_unsubscribe_footer(

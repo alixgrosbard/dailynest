@@ -181,9 +181,11 @@ def unsubscribe_url_for_email(email: str, user_id: str = None,
     An account holder gets their own holder link (the choice page that can
     pause or stop their emails). An address that is not an account but is on
     exactly one active digest_recipients row gets that recipient's link, which
-    stops only their own copy. Anyone else, or any lookup error, gets the bare
-    /unsubscribe page, which mails them a working link when they type their
-    address. Never raises."""
+    stops only their own copy. An address with neither (an invitee, a waitlist
+    signup) gets its own address link, which opts that address out of invite /
+    waitlist / sample mail. Several recipient rows, or any lookup error, get
+    the bare /unsubscribe page, which mails them working links when they type
+    their address. Never raises."""
     uid = (user_id or '').strip()
     if uid:
         return signed_unsubscribe_url(uid, base_url) or BARE_UNSUBSCRIBE_URL
@@ -202,9 +204,15 @@ def unsubscribe_url_for_email(email: str, user_id: str = None,
         if len(rows) == 1:
             return signed_recipient_unsubscribe_url(rows[0]['id'], base_url) \
                 or BARE_UNSUBSCRIBE_URL
+        if len(rows) > 1:
+            # On several families' digests: the bare page lists every one.
+            return BARE_UNSUBSCRIBE_URL
     except Exception as e:  # noqa: BLE001 - a lookup must never stop a send
         print(f"[unsubscribe] address lookup skipped (non-fatal): {e}")
-    return BARE_UNSUBSCRIBE_URL
+        return BARE_UNSUBSCRIBE_URL
+    # No account, no recipient row: an invitee, a waitlist address. Their own
+    # signed link records the opt-out against the address itself.
+    return signed_address_unsubscribe_url(addr, base_url) or BARE_UNSUBSCRIBE_URL
 
 
 def unsubscribe_headers(url: str) -> dict:
@@ -282,7 +290,7 @@ def with_unsubscribe(html_body, text_body, url: str):
 def send_customer_email(to: str, subject: str, html_body: str,
                         text_body: str = None, extra_headers: dict = None,
                         unsubscribe_url: str = None, user_id: str = None,
-                        **kwargs):
+                        suppressible: bool = False, **kwargs):
     """send_email for anything that reaches a customer or a digest recipient.
 
     Same arguments and return value as send_email, plus the unsubscribe
@@ -290,7 +298,15 @@ def send_customer_email(to: str, subject: str, html_body: str,
     it, `user_id` when it knows the account, else it is found from the address.
     The HTML gets a visible link (the template's own bare one is repointed, or
     one footer line is added), the text gets a line, and the List-Unsubscribe
-    headers are set. Founder-only alerts keep using send_email."""
+    headers are set. Founder-only alerts keep using send_email.
+
+    suppressible=True is for mail to people who may have no account
+    (household-invite, partner-invite, waitlist): an address that opted out
+    through its address link is skipped with a log line and the call returns
+    {'skipped': 'suppressed'} instead of a Resend response."""
+    if suppressible and address_suppressed(to):
+        print(f"[unsubscribe] skipped {subject[:40]!r}: {to} opted out")
+        return {'skipped': 'suppressed'}
     url = (unsubscribe_url or '').strip() or unsubscribe_url_for_email(
         to, user_id=user_id)
     html_body, text_body = with_unsubscribe(html_body, text_body, url)
@@ -300,7 +316,55 @@ def send_customer_email(to: str, subject: str, html_body: str,
         **kwargs)
 
 
-def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=None):
+def signed_address_unsubscribe_url(email: str,
+                                   base_url: str = 'https://dailynest.io') -> str:
+    """Tamper-proof one-click unsubscribe URL for an ADDRESS that has no
+    account: a household-invite or partner-invite target, a waitlist signup.
+    Same HMAC-over-SECRET_KEY scheme as the holder and recipient links, bound
+    to the lower-cased address, so a leaked link opts out that one address and
+    nothing else.
+
+    URL format: {base_url}/unsubscribe/address?e={email}&t={hmac}
+    """
+    from urllib.parse import quote
+    addr = (email or '').strip().lower()
+    if not addr:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unsub-address:{addr}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return (f"{base_url.rstrip('/')}/unsubscribe/address"
+            f"?e={quote(addr, safe='')}&t={sig}")
+
+
+def verify_address_unsubscribe_token(email: str, token: str) -> bool:
+    """Counterpart used by the /unsubscribe/address route."""
+    addr = (email or '').strip().lower()
+    if not addr or not token:
+        return False
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"unsub-address:{addr}".encode('utf-8')
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(expected, token)
+
+
+def address_suppressed(email: str) -> bool:
+    """True iff this address opted out of invite / waitlist / sample mail
+    through its address link. Fails CLOSED (a database error skips the send;
+    an invite can be re-sent, an unwanted email cannot be recalled)."""
+    addr = (email or '').strip().lower()
+    if not addr:
+        return False
+    try:
+        from database import Database
+        return bool(Database().is_email_suppressed(addr))
+    except Exception as e:  # noqa: BLE001
+        print(f"[unsubscribe] suppression check failed (skipping send): {e}")
+        return True
+
+
+def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=None,
+                                  address_url=None):
     """Mail working unsubscribe links after someone typed their address
     on the bare /unsubscribe page.
 
@@ -311,8 +375,9 @@ def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=Non
     """
     to_email = (to_email or '').strip()
     holder_url = (holder_url or '').strip()
+    address_url = (address_url or '').strip()
     links = [l for l in (recipient_links or []) if l and l.get('url')]
-    if not to_email or (not holder_url and not links):
+    if not to_email or (not holder_url and not links and not address_url):
         return False
 
     pills = []
@@ -328,6 +393,20 @@ def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=Non
             'font-weight:700;color:#FFFFFF;background:#4A7AE5;'
             'text-decoration:none;border-radius:999px;padding:13px 26px;'
             'display:inline-block;">Stop my DailyNest emails</a></p>'
+        )
+    if address_url and not holder_url and not links:
+        safe_addr = html_lib.escape(address_url, quote=True)
+        pills.append(
+            '<p style="font-family:Nunito,sans-serif;font-size:16px;'
+            'color:#2D2A26;line-height:1.6;margin:0 0 16px;">'
+            'Tap below and DailyNest will not email this address again '
+            'about invitations, the waitlist or samples.</p>'
+            f'<p style="margin:0 0 24px;"><a href="{safe_addr}" '
+            'style="font-family:Nunito,sans-serif;font-size:15px;'
+            'font-weight:700;color:#FFFFFF;background:#4A7AE5;'
+            'text-decoration:none;border-radius:999px;padding:13px 26px;'
+            'display:inline-block;">Stop DailyNest emails to this address'
+            '</a></p>'
         )
     for item in links:
         url = html_lib.escape(item['url'], quote=True)
@@ -363,6 +442,8 @@ def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=Non
     text_bits = ['Confirm you want off DailyNest emails.\n']
     if holder_url:
         text_bits.append(f'Stop your DailyNest emails: {holder_url}\n')
+    if address_url and not holder_url and not links:
+        text_bits.append(f'Stop DailyNest emails to this address: {address_url}\n')
     for item in links:
         text_bits.append(f"Stop this briefing: {item['url']}\n")
     text_bits.append('\nDid not ask for this? Ignore it.')
@@ -602,12 +683,15 @@ def send_partner_invite(to_email: str, inviter_name: str, inviter_email: str):
         "Manage preferences: https://dailynest.io/settings"
     )
 
-    send_customer_email(
+    result = send_customer_email(
         to=to_email,
         subject=subject,
         html_body=html_body,
         text_body=text_body,
+        suppressible=True,
     )
+    if isinstance(result, dict) and result.get('skipped'):
+        return result
     print(f"[Invite] Partner invite sent to {to_email} (invited by {inviter_email})")
 
 
@@ -672,6 +756,7 @@ def send_household_invite(inviter_name: str, partner_first_name: str,
         to=partner_email,
         subject=subject,
         html_body=html_body,
+        suppressible=True,
     )
 
 

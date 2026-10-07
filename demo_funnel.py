@@ -604,6 +604,11 @@ def send_demo_briefing(lead_id: int, briefing_num: int) -> bool:
         print(f"[demo_funnel] send_demo_briefing: lead {lead_id} status="
               f"{lead.get('status')}, skipping briefing #{briefing_num}")
         return False
+    from email_service import address_suppressed
+    if address_suppressed(lead.get('email')):
+        print(f"[demo_funnel] briefing #{briefing_num} skipped for lead "
+              f"{lead_id}: that address opted out")
+        return False
     sent_at = lead.get(f'briefing_{briefing_num}_sent_at')
     if sent_at:
         print(f"[demo_funnel] briefing #{briefing_num} already sent for lead "
