@@ -2,7 +2,7 @@
 
 {% block title %}Your first DailyNest briefing — see what your mornings could look like{% endblock %}
 
-{% block meta_description %}One short briefing every morning. We send you a sample first, no Gmail connection needed. Then 30 days free when you connect your inbox.{% endblock %}
+{% block meta_description %}One short briefing every morning. We send you a sample first, no Gmail connection needed. Then 2 weeks free when you connect your inbox.{% endblock %}
 
 {% block canonical_url %}https://dailynest.io/mothers-day{% endblock %}
 
@@ -216,7 +216,7 @@
     .md-footer .copy { margin-top: 12px; color: rgba(160,160,168,0.6); font-size: 11px; }
 
     /* Promoted fork — sits directly under the email-capture form.
-       Gives ad-driven visitors who clicked "30 days free" a one-tap
+       Gives ad-driven visitors who clicked "2 weeks free" a one-tap
        path to the real trial without scrolling. The "or" divider
        reads as a calm alternative, not a competing CTA. */
     .md-fork-promoted {
@@ -490,8 +490,8 @@
             <div class="md-info-section">
                 <div class="md-eyebrow">The offer</div>
                 <div class="md-offer">
-                    <h3>30 days free when you connect your real Gmail.</h3>
-                    <p>Each briefing has a button to connect your real inbox. Free for 30 days. Cancel in two clicks. No charge until your trial ends.</p>
+                    <h3>2 weeks free when you connect your real Gmail.</h3>
+                    <p>Each briefing has a button to connect your real inbox. Free for 2 weeks. Cancel in two clicks. No charge until your trial ends.</p>
                 </div>
             </div>
         </div>
@@ -543,15 +543,15 @@
         </form>
 
         {# Promoted fork — high visibility for ad-driven visitors who
-           clicked through on the "30 days free" promo. Sits directly
+           clicked through on the "2 weeks free" promo. Sits directly
            under the demo capture so the real-trial path is one tap
            away with no scroll. #}
         <div class="md-fork-promoted">
             <div class="md-fork-or">or</div>
             <a href="{{ url_for('auth_login') }}?cohort=mothersday_2026" class="md-fork-cta">
-                Start my 30-day free trial
+                Start free trial
             </a>
-            <div class="md-fork-note">Connect Gmail. Free for 30 days. No charge until your trial ends.</div>
+            <div class="md-fork-note">Connect Gmail. Free for 2 weeks. No charge until your trial ends.</div>
         </div>
     </section>
 
@@ -618,8 +618,8 @@
 
     <section class="md-final">
         <h2>Ready when you are.</h2>
-        <p>Connect Gmail and your first real briefing arrives tomorrow morning. 30 days free, no charge until your trial ends.</p>
-        <a href="{{ url_for('auth_login') }}?cohort=mothersday_2026" class="scroll-link">Start my 30-day free trial</a>
+        <p>Connect Gmail and your first real briefing arrives tomorrow morning. 2 weeks free, no charge until your trial ends.</p>
+        <a href="{{ url_for('auth_login') }}?cohort=mothersday_2026" class="scroll-link">Start free trial</a>
     </section>
 {% endif %}
 

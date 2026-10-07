@@ -384,13 +384,9 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
         <h1>Screenshot it. Snap it. Text it. <em>Consider it remembered.</em></h1>
         <p class="lede">You're on the go and you just remembered&hellip; Text DailyNest: &ldquo;remind me to pack shin guards for Ethan tomorrow&rdquo; or a PDF of what you need for this fall's soccer league.</p>
         <p class="lp-hero-offer">
-            {%- if back_to_school_promo_on -%}
-            Back to school special until 9/15: 30 days free. Then $9.99/mo billed annually, or $14/mo.
-            {%- else -%}
             {% include "_signup_offer_line.html" %}
-            {%- endif -%}
         </p>
-        <a href="{{ signup_cta_url }}" class="lp-cta-btn">Try it free</a>
+        <a href="{{ signup_cta_url }}" class="lp-cta-btn">Start free trial</a>
     </div>
     <div class="lp-phone-wrap">
         {#- Outer thread is DailyNest. Nested card is the screenshot she
@@ -591,8 +587,8 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
 
 <div class="lp-closer">
     <h2>Text the next flyer. <em>We'll take it from there.</em></h2>
-    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day free trial</a>
-    <div class="note">30-day trial. One short email every morning.</div>
+    <a href="{{ signup_cta_url }}" class="cta">Start free trial</a>
+    <div class="note">14-day trial. One short email every morning.</div>
 </div>
 
 <div class="lp-footer">

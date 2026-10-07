@@ -31,9 +31,10 @@ CHROME = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 )
-CARD_LINE = "30 days free. Card required. You won't be charged until the trial ends."
-HERO_OFFER = "30 days free. Card required. Then $9.99/mo billed annually, or $14/mo, until Sept 15."
-CLASS_CHAT_OFFER = "Back to school special until 9/15: 30 days free. Then $9.99/mo billed annually, or $14/mo."
+CARD_LINE = "2 weeks free. Card required. You won't be charged until the trial ends."
+HERO_OFFER = "2 weeks free. Card required. Then $9.99/mo billed annually."
+# The back-to-school special is over (2026-10-07); class-chat uses the same line.
+CLASS_CHAT_OFFER = HERO_OFFER
 
 
 @pytest.fixture(autouse=True)
@@ -68,16 +69,15 @@ class TestHomepageCta:
         assert pricing_start != -1
         assert html.index(HERO_OFFER) > pricing_start
 
-    def test_chrome_hero_says_try_it_free(self, client):
-        """First button used to say start a trial. That reads like paying.
-        Hero is Try it free. Pricing card can still say the 30-day line."""
+    def test_chrome_hero_says_start_free_trial(self, client):
+        """Founder 2026-10-07: every main button just says "Start free trial"."""
         html = _body(client.get('/', headers={'User-Agent': CHROME}))
         hero_start = html.find('<section class="lp-hero')
         hero_end = html.find('</section>', hero_start)
         hero = html[hero_start:hero_end]
         assert hero_start != -1 and hero_end != -1
-        assert 'Try it free' in hero
-        assert 'Start my 30-day free trial' not in hero
+        assert 'Start free trial' in hero
+        assert 'Try it free' not in hero
         assert 'Start before the first bell' not in hero
         assert 'Read-only Gmail access.' in hero
         assert 'Takes about a minute. No new app.' not in hero
@@ -164,7 +164,7 @@ class TestGoogleAuthFallback:
         pytest.importorskip('stripe')
         monkeypatch.setenv('CARD_FREE_TRIAL_ENABLED', '1')
         html = _body(client.get('/auth/login', headers={'User-Agent': CHROME}))
-        assert '30 days free.' in html
+        assert '2 weeks free.' in html
         assert 'Card required' not in html
 
 
@@ -173,7 +173,7 @@ class TestPricingPage:
         resp = client.get('/pricing')
         assert resp.status_code == 200
         html = _body(resp)
-        assert 'Start my 30-day free trial' in html
+        assert 'Start free trial' in html
         assert CARD_LINE in html
 
     def test_pricing_matches_the_homepage_offer(self, client):
@@ -181,20 +181,21 @@ class TestPricingPage:
         without the annual qualifier."""
         home = _body(client.get('/'))
         pricing = _body(client.get('/pricing'))
-        for needle in ('$9.99', '$119 billed annually', '$20',
+        for needle in ('$9.99', '$12.99', '$119',
                        'when billed annually'):
             if needle in home:
                 assert needle in pricing, needle
 
     def test_pricing_annual_save_is_vs_monthly_not_list(self, client):
         html = _body(client.get('/pricing'))
-        assert 'Save $49 a year vs monthly' in html
+        assert 'Save over 20% vs. paying monthly' in html
+        assert 'Save $49' not in html
         assert 'Save $121' not in html
         assert 'Save $120' not in html
-        # Monthly JS must not advertise a savings pill.
+        # Monthly JS must not advertise a savings line.
         monthly = html.split("if (cadence === 'monthly')")[1].split('return')[1].split('};')[0]
         assert "save: ''" in monthly
-        assert 'Save $49' not in monthly
+        assert 'Save' not in monthly
 
     def test_pricing_cta_is_the_same_door_as_the_homepage(self, client):
         html = _body(client.get('/pricing', headers={'User-Agent': CHROME}))
@@ -361,8 +362,7 @@ class TestAdLandings:
         assert 'href="/onboard/kids"' in html
         assert 'href="/pricing"' in html
         assert 'href="/start"' not in html
-        assert 'class="lp-cta-btn">Try it free</a>' in html
-        assert 'Start free trial' not in html
+        assert 'class="lp-cta-btn">Start free trial</a>' in html
         assert 'https://dailynest.io/class-chat' in html
         assert 'https://dailynest.io/skylight' not in html
         assert 'https://dailynest.io/family-calendar' not in html

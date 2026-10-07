@@ -146,7 +146,7 @@ Duet-style or stitch concept: react to a viral "mom life is chaos" video with "o
 By now you've been in groups for 3 weeks. Share more directly when relevant. If a parent posts "does anyone else feel like they can't keep up with school emails," that's the opening. Be helpful first, mention DailyNest second.
 
 **Day 26 (Friday) / Instagram Feed**
-Pricing transparency post. "DailyNest is $20/month. Here's what that gets you." List the value plainly: daily digest, calendar sync, to-do extraction, covers all your kids. Compare to: one missed field trip, one duplicate sports registration, one "I didn't know school was closed" day of scrambling for childcare. "The 30-day trial is free. You'll know if it's worth it."
+Pricing transparency post. "DailyNest is $9.99/month billed annually. Here's what that gets you." List the value plainly: daily digest, calendar sync, to-do extraction, covers all your kids. Compare to: one missed field trip, one duplicate sports registration, one "I didn't know school was closed" day of scrambling for childcare. "The 14-day trial is free. You'll know if it's worth it."
 
 **Day 27 (Saturday) / Instagram Stories**
 Weekend content: "Things DailyNest reminded me about this week that I definitely would have missed." List 3-4 specific, funny, real examples.

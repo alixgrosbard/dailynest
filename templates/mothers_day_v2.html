@@ -2,16 +2,16 @@
 
 {% block title %}Moms do nothing. Picture day still gets remembered. DailyNest.{% endblock %}
 
-{% block meta_description %}DailyNest reads every school, camp, and activity email and sends you one short briefing each morning. Mother's Day cohort: 30 days free, card on file, $0 charged until June 9.{% endblock %}
+{% block meta_description %}DailyNest reads every school, camp, and activity email and sends you one short briefing each morning. Mother's Day cohort: 2 weeks free, card on file, $0 charged until June 9.{% endblock %}
 
 {% block canonical_url %}https://dailynest.io/mothers-day-v2{% endblock %}
 
 {% block og_title %}Moms do nothing. Picture day still gets remembered. DailyNest.{% endblock %}
-{% block og_description %}DailyNest reads every kid email and sends you one short briefing each morning. Mother's Day cohort: 30 days free, $0 charged until June 9.{% endblock %}
+{% block og_description %}DailyNest reads every kid email and sends you one short briefing each morning. Mother's Day cohort: 2 weeks free, $0 charged until June 9.{% endblock %}
 {% block og_url %}https://dailynest.io/mothers-day-v2{% endblock %}
 
 {% block twitter_title %}Moms do nothing. Picture day still gets remembered. DailyNest.{% endblock %}
-{% block twitter_description %}DailyNest reads every kid email and sends you one short briefing each morning. Mother's Day cohort: 30 days free.{% endblock %}
+{% block twitter_description %}DailyNest reads every kid email and sends you one short briefing each morning. Mother's Day cohort: 2 weeks free.{% endblock %}
 
 {% block container_class %}landing-container{% endblock %}
 
@@ -593,8 +593,8 @@
     <div>
         <div class="lp-countdown-pill" id="lp-countdown" data-deadline="{{ mothers_day_deadline_iso }}">OFFER ENDS IN <span id="lp-cd-timer">--D --H --M</span></div>
         <h1>Moms do nothing. Picture day still gets remembered.</h1>
-        <p class="lede" id="lp-lede"><strong style="color: var(--blue); font-weight: 700;">Free for 30 days.</strong> DailyNest reads every school, camp, and activity email and sends <span data-utm-pronoun="you">you</span> one short briefing each morning.</p>
-        <a href="{{ url_for('mothers_day_v2_connect') }}" id="lp-hero-cta" class="lp-cta-btn">Connect Gmail and start your 30 days</a>
+        <p class="lede" id="lp-lede"><strong style="color: var(--blue); font-weight: 700;">Free for 2 weeks.</strong> DailyNest reads every school, camp, and activity email and sends <span data-utm-pronoun="you">you</span> one short briefing each morning.</p>
+        <a href="{{ url_for('mothers_day_v2_connect') }}" id="lp-hero-cta" class="lp-cta-btn">Connect Gmail and start your free trial</a>
         <div class="lp-trust">
             <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 <path d="M10 1L3 5v4c0 4.5 3 8.7 7 10 4-1.3 7-5.5 7-10V5l-7-4z" stroke="#8a8a94" stroke-width="1.4" fill="none"/>
@@ -826,16 +826,16 @@
 
 <!-- RISK-REVERSAL CLOSER (replaces both old pricing card + old closer) -->
 <div class="lp-closer-v2">
-    <h2 id="lp-closer-heading">30 days. <em style="color:rgba(255,255,255,0.85);font-style:italic;">Not a penny.</h2>
+    <h2 id="lp-closer-heading">2 weeks. <em style="color:rgba(255,255,255,0.85);font-style:italic;">Not a penny.</h2>
     <p class="closer-sub" id="lp-closer-sub">If DailyNest doesn&rsquo;t change your mornings, cancel before June 9. No charge, no questions.</p>
     <div class="lp-closer-pricing-block">
         <div class="lp-closer-toggle" role="tablist" aria-label="Pick your plan">
             <button type="button" id="lp-closer-toggle-annual" class="active" role="tab" aria-selected="true">Annual <span class="save">SAVE $48</span></button>
             <button type="button" id="lp-closer-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
         </div>
-        <div class="lp-closer-price" id="lp-closer-price">$20/month <span class="lp-closer-cadence">billed annually</span></div>
+        <div class="lp-closer-price" id="lp-closer-price">$9.99/month <span class="lp-closer-cadence">billed annually</span></div>
     </div>
-    <a href="{{ url_for('mothers_day_v2_connect') }}" id="lp-closer-cta" class="cta">Connect Gmail and start your 30 days</a>
+    <a href="{{ url_for('mothers_day_v2_connect') }}" id="lp-closer-cta" class="cta">Connect Gmail and start your free trial</a>
 </div>
 
 <!-- FOOTER -->
@@ -913,16 +913,16 @@
     if (utm === 'partner_picture_day') {
         if (pronounEl) pronounEl.textContent = 'her';
         if (closerHeading) {
-            closerHeading.innerHTML = 'Give her 30 days. <em style="color:rgba(255,255,255,0.85);font-style:italic;">Not a penny.';
+            closerHeading.innerHTML = 'Give her 2 weeks. <em style="color:rgba(255,255,255,0.85);font-style:italic;">Not a penny.';
         }
         if (closerSub) {
             closerSub.innerHTML = 'If DailyNest doesn’t change her mornings, cancel before June 9. No charge, no questions.';
         }
-        if (heroCta) heroCta.textContent = 'Connect Gmail and give her 30 days';
-        if (closerCta) closerCta.textContent = 'Connect Gmail and give her 30 days';
+        if (heroCta) heroCta.textContent = 'Connect Gmail and give her 2 weeks';
+        if (closerCta) closerCta.textContent = 'Connect Gmail and give her 2 weeks';
     }
     // mom_picture_day / no UTM → leaves the server-rendered defaults
-    // (lede with "you" pronoun, closer with "your mornings" + "30 days. Not a penny.")
+    // (lede with "you" pronoun, closer with "your mornings" + "2 weeks. Not a penny.")
     // untouched. The default IS the mom version.
 
     // ============ CLOSER PRICING TOGGLE ============
@@ -941,14 +941,14 @@
         function ctSetAnnual() {
             ctA.classList.add('active'); ctA.setAttribute('aria-selected', 'true');
             ctM.classList.remove('active'); ctM.setAttribute('aria-selected', 'false');
-            ctPrice.innerHTML = '$20/month <span class="lp-closer-cadence">billed annually</span>';
+            ctPrice.innerHTML = '$9.99/month <span class="lp-closer-cadence">billed annually</span>';
             var href = ctBaseHref + (ctQueryRest ? '?' + ctQueryRest : '');
             closerCta.setAttribute('href', href);
         }
         function ctSetMonthly() {
             ctM.classList.add('active'); ctM.setAttribute('aria-selected', 'true');
             ctA.classList.remove('active'); ctA.setAttribute('aria-selected', 'false');
-            ctPrice.innerHTML = '$24/month <span class="lp-closer-cadence">billed monthly</span>';
+            ctPrice.innerHTML = '$12.99/month <span class="lp-closer-cadence">billed monthly</span>';
             var href = ctBaseHref + '?' + (ctQueryRest ? ctQueryRest + '&' : '') + 'plan=monthly';
             closerCta.setAttribute('href', href);
         }

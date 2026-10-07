@@ -618,7 +618,7 @@ def _build_rescue_v2_html(
         </div>
 
         <p style="font-family:'Fraunces',Georgia,serif;font-size:14px;line-height:1.6;color:#8a8a94;margin:0 0 6px 0;font-weight:400;font-style:italic;">
-          30 days free. Then $20/month, billed annually. Cancel anytime.
+          2 weeks free. Then $9.99/month, billed annually. Cancel anytime.
         </p>
 
         <div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;margin:36px 0 22px;">&nbsp;</div>
@@ -651,7 +651,7 @@ def _build_rescue_v2_text(
         f"{intro_line}\n\n"
         f"{body_paragraph}\n\n"
         f"Finish setup: {finish_url}\n\n"
-        "30 days free. Then $20/month, billed annually. Cancel anytime.\n\n"
+        "2 weeks free. Then $9.99/month, billed annually. Cancel anytime.\n\n"
         "If you decided DailyNest isn't for you, no need to do anything. "
         "We won't email you about this again.\n\n"
         "Alix\n\n"
@@ -988,9 +988,9 @@ TRIAL_ENDING_MANAGE_URL = 'https://dailynest.io/settings/account'
 #
 # Monthly frame, no annual total (founder rule 2026-07-31). Nothing is being
 # charged to this reader, so there is no charge to name honestly; the only
-# thing "$240" does here is make the same price read as expensive.
+# thing "$119" does here is make the same price read as expensive.
 TRIAL_ENDING_PRICE_FINEPRINT = (
-    "$20 a month, billed annually. Or $24 a month if you'd rather pay "
+    "$9.99 a month, billed annually. Or $12.99 a month if you'd rather pay "
     "monthly. Cancel anytime."
 )
 
@@ -1138,8 +1138,8 @@ def build_trial_ending_email(variant: str, first_name: str,
     preview renders exactly what a customer would receive.
 
     variant: 'no_card' | 'no_card_final' | 'card_on_file'
-    charge_label: REQUIRED for 'card_on_file', e.g. '$20 a month, billed
-    annually as one payment of $240'. It is read off the customer's real Stripe
+    charge_label: REQUIRED for 'card_on_file', e.g. '$9.99 a month, billed
+    annually as one payment of $119'. It is read off the customer's real Stripe
     subscription by the caller; this function refuses to invent one, because a
     wrong amount in a you-will-be-charged email is worse than no email. This is
     the ONE surface where the annual total is allowed to appear, because it is
@@ -1157,7 +1157,7 @@ def build_trial_ending_email(variant: str, first_name: str,
             'html_body': _build_trial_ending_html(
                 first_name,
                 eyebrow='Heads up',
-                headline_lead=f"Your free month ends {ends}.",
+                headline_lead=f"Your free trial ends {ends}.",
                 headline_em="Here's what happens next.",
                 paragraphs=[
                     f"There's nothing for you to do. On {ends} the card you "
@@ -1187,7 +1187,7 @@ def build_trial_ending_email(variant: str, first_name: str,
 
     if variant == 'no_card_final':
         paragraphs = [
-            f"Quick note. Your free 30 days end on {ends}. After that the "
+            f"Quick note. Your free 2 weeks end on {ends}. After that the "
             "digests stop unless there's a card on file.",
             "If you'd rather stop here, you don't have to do anything. They "
             "end on their own and you're never charged.",
@@ -1196,8 +1196,8 @@ def build_trial_ending_email(variant: str, first_name: str,
             'subject': "Your DailyNest trial ends tomorrow",
             'html_body': _build_trial_ending_html(
                 first_name,
-                eyebrow='Your free month',
-                headline_lead="Your free month ends tomorrow.",
+                eyebrow='Your free trial',
+                headline_lead="Your free trial ends tomorrow.",
                 headline_em="Add a card to keep your mornings.",
                 paragraphs=paragraphs,
                 cta_label='Add a card',
@@ -1211,7 +1211,7 @@ def build_trial_ending_email(variant: str, first_name: str,
 
     if variant == 'no_card':
         paragraphs = [
-            f"Your free 30 days end on {ends}. Add a card before then and "
+            f"Your free 2 weeks end on {ends}. Add a card before then and "
             "nothing changes. Your digest keeps landing at the time you "
             "picked, with the same school emails, the same practice updates, "
             "the same permission slips you'd otherwise be digging for.",
@@ -1220,11 +1220,11 @@ def build_trial_ending_email(variant: str, first_name: str,
             "back up whenever you want.",
         ]
         return {
-            'subject': f"Your free month ends {ends}",
+            'subject': f"Your free trial ends {ends}",
             'html_body': _build_trial_ending_html(
                 first_name,
-                eyebrow='Your free month',
-                headline_lead="Your free month is nearly up.",
+                eyebrow='Your free trial',
+                headline_lead="Your free trial is nearly up.",
                 headline_em="Add a card to keep your mornings.",
                 paragraphs=paragraphs,
                 cta_label='Add a card',
@@ -1465,7 +1465,7 @@ def build_signup_confirmation_email(first_name: str, when: str, cadence: str,
     safe_first = (first_name or '').strip().split()[0] \
         if (first_name or '').strip() else ''
     dash = SIGNUP_CONFIRMATION_DASHBOARD_URL
-    fine_print = ("$0 today. $20/month, billed annually, after your 30 days. "
+    fine_print = ("$0 today. $9.99/month, billed annually, after your 2 weeks. "
                   "Cancel anytime from your dashboard.")
 
     lines = [

@@ -37,7 +37,7 @@
 
 ## What DailyNest is
 
-A Gmail-powered "school inbox digest" for working parents (kids 5-12). Connects to a parent's Gmail, scans for school/activity emails, uses Claude to extract events + action items + flag what matters, and sends a clean daily summary email. Subscription: $240/year ($20/month billed annually, or $24/month), **30-day free trial** (was 14; changed 2026-07-30, single source of truth is `billing.TRIAL_DAYS`). One plan covers both parents' inboxes — the separate household tier was retired 2026-07-29. Audience: suburban moms in NYC/LA/DC. Live at **dailynest.io**.
+A Gmail-powered "school inbox digest" for working parents (kids 5-12). Connects to a parent's Gmail, scans for school/activity emails, uses Claude to extract events + action items + flag what matters, and sends a clean daily summary email. Subscription: $119/year ($9.99/month billed annually, or $12.99/month), **14-day free trial** (founder 2026-10-07; was $240/year or $24/month with 30 days; single source of truth is `billing.TRIAL_DAYS`; the Stripe prices are the `STRIPE_PRICE_ID` / `STRIPE_PRICE_ID_MONTHLY` values). One plan covers both parents' inboxes — the separate household tier was retired 2026-07-29. Audience: suburban moms in NYC/LA/DC. Live at **dailynest.io**.
 
 ## Brand
 

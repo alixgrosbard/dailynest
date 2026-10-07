@@ -68,7 +68,7 @@ Day 28-30: Compile results. Calculate CAC by channel. Calculate trial-to-paid ra
 
 PTAs are volunteer-run and perpetually overwhelmed. The PTA president is your dream distribution partner because she's already the person other parents go to with "did you see that email about..."
 
-Offer: DailyNest gives every family at the school a free 30-day trial. The PTA gets $5 per conversion (paid as a donation to the PTA, not to an individual). Frame it as a fundraiser, not a sponsorship. PTAs run fundraisers constantly. This is just a digital one.
+Offer: DailyNest gives every family at the school a free 14-day trial. The PTA gets $5 per conversion (paid as a donation to the PTA, not to an individual). Frame it as a fundraiser, not a sponsorship. PTAs run fundraisers constantly. This is just a digital one.
 
 Start with 3-5 PTAs in your strongest market. If the conversion rate is above 10%, scale it.
 
@@ -130,7 +130,7 @@ Email 2 (Day 3): "Last week, DailyNest users were reminded about 847 school even
 
 Email 3 (Day 7): A customer story. "Sarah in Westchester signed up because she missed her daughter's field trip permission slip deadline. Here's her first week." Real name, real story (with permission).
 
-Email 4 (Day 10): "Your inbox got 23 school emails this week. (We checked.)" Obviously you didn't check their specific inbox, but the average parent gets 20-30 school-related emails per week. The number lands because it feels true. CTA: "Let us read them for you. 30-day free trial."
+Email 4 (Day 10): "Your inbox got 23 school emails this week. (We checked.)" Obviously you didn't check their specific inbox, but the average parent gets 20-30 school-related emails per week. The number lands because it feels true. CTA: "Let us read them for you. 14-day free trial."
 
 Email 5 (Day 14): Last chance framing. "We'll stop emailing you about this. But your school won't stop emailing you about everything. Start your free trial."
 
@@ -232,7 +232,7 @@ Hi [Name],
 
 I'm [Your Name], a parent in [area/town]. I built an app called DailyNest that scans parents' inboxes and sends them a daily summary of everything school-related: events, deadlines, permission slips, schedule changes. All the stuff that gets buried.
 
-I'd love to offer every [School Name] family a free 30-day trial. For every family that subscribes afterward, we'll donate $5 to the PTA. No work on your end. I'd just need a mention in the next PTA newsletter or email blast.
+I'd love to offer every [School Name] family a free 14-day trial. For every family that subscribes afterward, we'll donate $5 to the PTA. No work on your end. I'd just need a mention in the next PTA newsletter or email blast.
 
 Would you be open to a quick call this week? Happy to show you how it works. Takes about 5 minutes.
 

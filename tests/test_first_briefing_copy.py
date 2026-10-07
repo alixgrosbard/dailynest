@@ -129,8 +129,8 @@ class TestSignupConfirmationEmail:
                     "already landed gets missed." in blob)
             assert ("Want it at a different time, or someone else on it too?"
                     in blob)
-            assert ("$0 today. $20/month, billed annually, after your 30 "
-                    "days. Cancel anytime from your dashboard." in blob)
+            assert ("$0 today. $9.99/month, billed annually, after your 2 "
+                    "weeks. Cancel anytime from your dashboard." in blob)
 
     def test_it_never_promises_a_full_first_briefing(self):
         """Founder rejected "so it's fuller than a normal day". The 30-day

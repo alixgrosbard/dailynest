@@ -270,7 +270,7 @@
         {% endif %}
 
         {% if v2 %}
-        <p class="v2-under">30 days free. Use a school-only inbox if you have one.</p>
+        <p class="v2-under">2 weeks free. Use a school-only inbox if you have one.</p>
         <p class="v2-under"><a href="{{ url_for('signup_start') }}">Not ready? Start without Gmail</a> and forward or text things in.</p>
         <div class="v2-founder">
             <img src="/static/brand/contact-photo-240.png" alt="" width="40" height="40">
@@ -293,9 +293,9 @@
            card form, so promising one here would poison the no_card arm. #}
         <div style="font-size: 13px; color: var(--text-secondary); margin-top: 20px; line-height: 1.5;{% if v2 %} display: none;{% endif %}">
             {% if trial_card_experiment_on or card_free_on %}
-            30 days free.
+            2 weeks free.
             {% else %}
-            30 days free. Card required. You won't be charged until the trial ends.
+            2 weeks free. Card required. You won't be charged until the trial ends.
             {% endif %}
         </div>
         {% if meta_email_signup|default(false) %}
