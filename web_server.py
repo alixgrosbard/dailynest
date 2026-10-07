@@ -1227,6 +1227,7 @@ def _start_scheduler():
             process_trial_ending_emails,
         )
         from lifecycle import process_money_protection, process_onboarding_lifecycle
+        from gmail_renewal_tracking import scheduled_scan as scan_gmail_renewals
         from founder_notify import process_account_alert_retries
         import trial_experiment as _trial_exp
         from apscheduler.triggers.interval import IntervalTrigger
@@ -1247,6 +1248,14 @@ def _start_scheduler():
                 ).start()
             wrapper.__name__ = f'_threaded_{label}'
             return wrapper
+
+        scheduler.scheduler.add_job(
+            func=_threaded(scan_gmail_renewals, 'gmail_renewal_scan'),
+            trigger=IntervalTrigger(hours=1),
+            id='gmail_renewal_scan',
+            name='Gmail renewal notice tracking',
+            replace_existing=True,
+        )
 
         scheduler.scheduler.add_job(
             func=_threaded(process_pending_drips, 'drip_processor'),
@@ -4177,6 +4186,9 @@ def auth_google():
     potential information leak.
     """
     force = (request.args.get('force_consent') or '').strip() in ('1', 'true', 'yes')
+    session.pop('gmail_renewal_user_id', None)
+    session.pop('gmail_renewal_complete', None)
+    session.pop('gmail_renewal_expiry_date', None)
     # Stash ?plan / ?cadence from a landing CTA that skipped /auth/login.
     _capture_signup_plan_params()
     # Optional ?prompt= override. Used by /auth/login's silent-recovery
@@ -4222,6 +4234,69 @@ def auth_google():
     resp.headers['Location'] = authorization_url
     resp.headers['Content-Length'] = '0'
     return resp
+
+
+@app.route('/renew-gmail/<token>')
+def renew_gmail(token):
+    """Take the account named in a signed email straight to Google consent."""
+    from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+
+    serializer = URLSafeTimedSerializer(app.secret_key, salt='gmail-renewal-v1')
+    try:
+        payload = serializer.loads(token, max_age=30 * 24 * 60 * 60)
+    except (BadSignature, SignatureExpired):
+        return "This link has expired. Please contact hi@dailynest.io for a new one.", 400
+    user_id = payload.get('user_id') if isinstance(payload, dict) else payload
+    expiry_date = payload.get('expiry_date') if isinstance(payload, dict) else None
+    db = Database()
+    user = db.get_user(user_id)
+    if not user or not user.get('email'):
+        return "This link is unavailable. Please contact hi@dailynest.io.", 404
+
+    session['gmail_renewal_user_id'] = str(user_id)
+    session.pop('gmail_renewal_expiry_date', None)
+    if expiry_date and db.get_gmail_renewal_cycle(str(user_id), expiry_date):
+        db.mark_gmail_renewal_link_opened(str(user_id), expiry_date)
+        session['gmail_renewal_expiry_date'] = expiry_date
+    session['oauth_login_hint'] = user['email']
+    authorization_url, _ = get_authorization_url(force_consent=True)
+    resp = make_response('', 302)
+    resp.headers['Location'] = authorization_url
+    resp.headers['Content-Length'] = '0'
+    return resp
+
+
+@app.route('/admin/gmail-renewals')
+def admin_gmail_renewals():
+    """Private read-only view of notice, click, and consent status."""
+    import hmac
+    expected = os.environ.get('ADMIN_KEY', '')
+    if not expected or not hmac.compare_digest(request.args.get('key', ''), expected):
+        return {'error': 'not found'}, 404
+    from datetime import date
+    from gmail_renewal_tracking import build_renewal_roster
+    db = Database()
+    rows = db.list_gmail_renewal_cycles()
+    roster = build_renewal_roster(db)
+    today = date.today()
+    summary = {'noticed': len(rows), 'consent_completed': 0,
+               'link_opened_without_completion': 0, 'unresolved': 0,
+               'past_deadline_without_completion': 0}
+    for row in rows:
+        if row.get('consent_completed_at'):
+            summary['consent_completed'] += 1
+        else:
+            summary['unresolved'] += 1
+            if row.get('link_opened_at'):
+                summary['link_opened_without_completion'] += 1
+            if date.fromisoformat(str(row['expiry_date'])) < today:
+                summary['past_deadline_without_completion'] += 1
+    summary['signup_based_candidates'] = sum(
+        row['deadline_source'] == 'signup_estimate' for row in roster)
+    summary['google_notice_candidates'] = sum(
+        row['deadline_source'] == 'google_notice' for row in roster)
+    return {'summary': summary, 'cycles': rows, 'outreach_roster': roster,
+            'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'}
 
 
 @app.route('/fix-account')
@@ -4585,6 +4660,7 @@ def auth_callback():
             flash("Google didn't finish adding Calendar. Try again.", 'error')
             return redirect(url_for('calendar_connect'))
     if error:
+        session.pop('gmail_renewal_user_id', None)
         if kids_first.kids_ready_for_gmail(session):
             flash(
                 "We still need Gmail to find the school emails. "
@@ -4739,6 +4815,9 @@ def auth_callback():
                     resp = redirect(_post_signup_landing())
                 else:
                     resp = redirect(url_for('billing_setup_required'))
+        elif session.pop('gmail_renewal_complete', False):
+            flash('Your Gmail is connected to DailyNest.', 'success')
+            resp = redirect(url_for('dashboard'))
         elif result['is_new_user']:
             # 2026-07-30 (founder: "remove the preview digest builder which is
             # the current first step in the flow. That's critical."). New users

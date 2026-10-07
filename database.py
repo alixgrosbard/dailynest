@@ -2752,6 +2752,26 @@ class Database:
                 "ON email_events(user_id, event_type, occurred_at)"
             )
 
+            # One verified Google renewal notice per account and deadline.
+            # Store only notice metadata, never its body or links.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS gmail_renewal_cycles (
+                    user_id TEXT NOT NULL,
+                    expiry_date TEXT NOT NULL,
+                    notice_message_id TEXT NOT NULL,
+                    notice_received_at TEXT NOT NULL,
+                    detected_at TEXT NOT NULL,
+                    link_opened_at TEXT,
+                    consent_completed_at TEXT,
+                    deadline_verified_at TEXT,
+                    PRIMARY KEY (user_id, expiry_date)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_gmail_renewal_cycles_due "
+                "ON gmail_renewal_cycles(expiry_date, consent_completed_at)"
+            )
+
             # Money-protection / CRM lifecycle send log (2026-08-13). Unique
             # on (user_id, campaign, step, episode_id) so a re-run of the
             # hourly job cannot duplicate a send. episode_id is the Gmail
@@ -5652,6 +5672,7 @@ class Database:
         # Stored picture transcriptions (0051). Text of a family's own
         # attachments, encrypted; leaves with the account.
         'attachment_transcripts',
+        'gmail_renewal_cycles',
     ]
 
     def delete_user(self, user_id: str) -> bool:
@@ -6730,6 +6751,131 @@ class Database:
     def get_native_source(self, user_id, source_id, mailbox_user_id):
         from native_sources import get_native_source
         return get_native_source(self, user_id, source_id, mailbox_user_id)
+
+    def upsert_gmail_renewal_notice(
+            self, user_id: str, expiry_date: str, notice_message_id: str,
+            notice_received_at: str, detected_at: str = None,
+            deadline_verified_at: str = None) -> bool:
+        """Save a verified Google notice without reopening a completed cycle.
+
+        The caller must verify the notice before calling this method. No
+        message body, link, or OAuth credential is stored here.
+        """
+        if not all((user_id, expiry_date, notice_message_id,
+                    notice_received_at)):
+            return False
+        try:
+            if datetime.strptime(expiry_date, '%Y-%m-%d').strftime(
+                    '%Y-%m-%d') != expiry_date:
+                return False
+        except (TypeError, ValueError):
+            return False
+        detected_at = detected_at or datetime.utcnow().isoformat()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO gmail_renewal_cycles (
+                    user_id, expiry_date, notice_message_id,
+                    notice_received_at, detected_at, deadline_verified_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, expiry_date) DO UPDATE SET
+                    notice_message_id = excluded.notice_message_id,
+                    notice_received_at = excluded.notice_received_at,
+                    deadline_verified_at = COALESCE(
+                        excluded.deadline_verified_at,
+                        gmail_renewal_cycles.deadline_verified_at)
+            """, (user_id, expiry_date, notice_message_id,
+                  notice_received_at, detected_at, deadline_verified_at))
+            conn.commit()
+            return True
+
+    def list_gmail_renewal_scan_candidates(
+            self, *, limit: int = 100,
+            after_user_id: str = '') -> List[Dict]:
+        """Page through established active Gmail accounts, without tokens."""
+        limit = max(1, min(int(limit), 500))
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT u.id, u.email, u.display_name, u.timezone, u.created_at
+                FROM users u
+                WHERE u.id > ? AND u.is_active = 1
+                  AND u.google_id IS NOT NULL AND u.google_id != ''
+                  AND u.google_id NOT LIKE 'pending:%'
+                  AND u.reauth_required_at IS NULL
+                  AND u.digests_stopped_at IS NULL
+                  AND EXISTS (
+                      SELECT 1 FROM user_tokens t
+                      WHERE t.user_id = u.id
+                        AND t.refresh_token IS NOT NULL
+                        AND t.refresh_token != '')
+                ORDER BY u.id LIMIT ?
+            """, (after_user_id, limit)).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_gmail_renewal_cycle(self, user_id: str,
+                                expiry_date: str) -> Optional[Dict]:
+        """Return one account-bound renewal cycle, if recorded."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM gmail_renewal_cycles "
+                "WHERE user_id = ? AND expiry_date = ?",
+                (user_id, expiry_date)).fetchone()
+            return dict(row) if row else None
+
+    def list_gmail_renewal_cycles(self, *, due_before: str = None,
+                                  open_only: bool = False) -> List[Dict]:
+        """List renewal cycles; optional deadline and incomplete filters."""
+        clauses = []
+        params = []
+        if due_before is not None:
+            clauses.append('expiry_date <= ?')
+            params.append(due_before)
+        if open_only:
+            clauses.append('consent_completed_at IS NULL')
+        where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                'SELECT * FROM gmail_renewal_cycles' + where +
+                ' ORDER BY expiry_date, user_id', params).fetchall()
+            return [dict(row) for row in rows]
+
+    def mark_gmail_renewal_completed(
+            self, user_id: str, expiry_date: str,
+            completed_at: str = None) -> bool:
+        """Close one account's verified cycle after its OAuth callback."""
+        if not user_id or not expiry_date:
+            return False
+        completed_at = completed_at or datetime.utcnow().isoformat()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE gmail_renewal_cycles "
+                "SET consent_completed_at = ? "
+                "WHERE user_id = ? AND expiry_date = ? "
+                "AND consent_completed_at IS NULL",
+                (completed_at, user_id, expiry_date))
+            conn.commit()
+            return cursor.rowcount == 1
+
+    def mark_gmail_renewal_link_opened(
+            self, user_id: str, expiry_date: str,
+            opened_at: str = None) -> bool:
+        """Record first link click. A click does not prove Google consent."""
+        if not user_id or not expiry_date:
+            return False
+        opened_at = opened_at or datetime.utcnow().isoformat()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE gmail_renewal_cycles "
+                "SET link_opened_at = COALESCE(link_opened_at, ?) "
+                "WHERE user_id = ? AND expiry_date = ?",
+                (opened_at, user_id, expiry_date))
+            conn.commit()
+            return cursor.rowcount == 1
 
     def upsert_user_tokens(self, user_id: str, access_token: str, refresh_token: str,
                           token_expiry: datetime = None, scopes: str = None):
