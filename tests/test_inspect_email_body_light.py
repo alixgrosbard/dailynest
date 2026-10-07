@@ -6,6 +6,7 @@ download an attachment, run OCR, call a model or follow a link, and every
 failure must come back as a JSON body with a short non-secret `error` code.
 GmailClient is mocked; no network."""
 import base64
+import importlib.util
 import os
 import sys
 import tempfile
@@ -110,6 +111,17 @@ def _message(plain=None, html=None, attachments=True):
     }
 
 
+def _real_gmail_client_module():
+    """The real gmail_client, loaded under its own name (conftest may have
+    stubbed `gmail_client`), so the light route's body choice is tested
+    against the real GmailClient._extract_body the writer's gather uses."""
+    path = os.path.join(os.path.dirname(__file__), '..', 'gmail_client.py')
+    spec = importlib.util.spec_from_file_location('gmail_client_real', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _fake_gmail(message=None, get_side_effect=None):
     gmail = MagicMock()
     request = MagicMock()
@@ -118,7 +130,9 @@ def _fake_gmail(message=None, get_side_effect=None):
     else:
         request.execute.return_value = message
     gmail.service.users.return_value.messages.return_value.get.return_value = request
-    gmail._html_to_text.side_effect = lambda h: 'TEXT:' + h.replace('<p>', '').replace('</p>', '')
+    real = _real_gmail_client_module().GmailClient
+    gmail._extract_body.side_effect = lambda p: real._extract_body(gmail, p)
+    gmail._html_to_text.side_effect = lambda h: real._html_to_text(gmail, h)
     return gmail
 
 
@@ -150,7 +164,7 @@ def test_light_still_requires_admin_key(client, seeded_db):
 def test_light_returns_fields_and_never_touches_heavy_helpers(
         client, admin_key, seeded_db):
     _, uid = seeded_db
-    gmail = _fake_gmail(_message(plain='Picture day is Sept 9.', html='<p>x</p>'))
+    gmail = _fake_gmail(_message(plain='Picture day is Sept 9.'))
     r = _run(client, admin_key, uid, gmail)
     assert r.status_code == 200
     d = r.get_json()
@@ -181,9 +195,35 @@ def test_light_html_only_uses_text_extraction(client, admin_key, seeded_db):
     _, uid = seeded_db
     gmail = _fake_gmail(_message(plain=None, html='<p>Hello</p>', attachments=False))
     d = _run(client, admin_key, uid, gmail).get_json()
-    assert d['body'] == 'TEXT:Hello'
+    assert d['body'] == 'Hello'
     assert d['body_source'] == 'text/html'
     assert d['attachments'] == []
+
+
+def test_light_teaser_plain_part_loses_to_html_like_the_writer(
+        client, admin_key, seeded_db):
+    """Bulk-mail platforms send a thin text/plain teaser and the real content
+    in text/html. The writer's gather (_extract_body) takes the html there, so
+    the answer set must too, and say so in body_source."""
+    _, uid = seeded_db
+    teaser = 'Having trouble viewing this email? Click here.'
+    html = '<html><body><p>Picture Day is Wednesday, Sept 9 at 9am.</p></body></html>'
+    gmail = _fake_gmail(_message(plain=teaser, html=html, attachments=False))
+    d = _run(client, admin_key, uid, gmail).get_json()
+    assert d['body_source'] == 'text/html'
+    assert 'Picture Day is Wednesday, Sept 9 at 9am.' in d['body']
+    assert 'Having trouble viewing' not in d['body']
+    gmail._extract_body.assert_called_once()
+
+
+def test_light_substantial_plain_part_wins_over_thin_html(
+        client, admin_key, seeded_db):
+    _, uid = seeded_db
+    plain = 'Full plain text newsletter. ' * 40
+    gmail = _fake_gmail(_message(plain=plain, html='<p>Short</p>', attachments=False))
+    d = _run(client, admin_key, uid, gmail).get_json()
+    assert d['body_source'] == 'text/plain'
+    assert d['body'] == plain.strip()
 
 
 def test_light_truncates_large_body(client, admin_key, seeded_db):

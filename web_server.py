@@ -33669,13 +33669,21 @@ def _inspect_email_light(db, user_id, user_email, gmail_id):
 
         _walk(payload)
 
-        if plain and plain[0].strip():
-            text, source = plain[0], 'text/plain'
+        # The body is the SAME text the Digest 2.0 gather hands the writer:
+        # _get_email_details builds it with GmailClient._extract_body (the
+        # richer of plain vs html, so a bulk-mail "view in browser" teaser
+        # in text/plain loses to the real html). Only the attachment text it
+        # appends afterwards is left out here. body_source reports which part
+        # that choice came from.
+        text = (gmail._extract_body(payload) or '').strip()
+        if not text:
+            source = 'none'
+        elif plain and text == plain[0].strip():
+            source = 'text/plain'
         elif html_part:
-            text, source = gmail._html_to_text(html_part[0]), 'text/html'
+            source = 'text/html'
         else:
-            text, source = '', 'none'
-        text = (text or '').strip()
+            source = 'unknown'
         total = len(text)
         truncated = total > INSPECT_EMAIL_LIGHT_MAX_BODY_CHARS
         if truncated:
