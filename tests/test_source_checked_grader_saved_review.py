@@ -1,9 +1,4 @@
-"""Replay independent blind-review responses as a regression check.
-
-These saved responses check request hashing, evidence validation, scoring, and
-aggregation. They are not an accuracy claim. The review artifact does not
-expose a separately verified model version, so this replay makes no such claim.
-"""
+"""Prove historical v3 responses are stale under the new v4 request."""
 import json
 import sys
 from pathlib import Path
@@ -11,41 +6,30 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures" / "source_checked_grader"))
 
-from source_checked_grader import aggregate, compare, request_for
+from source_checked_grader import PROMPT_VERSION, compare, request_for
 from generate_synthetic_bundles import synthetic_bundles
 
 
 ARTIFACT = Path(__file__).resolve().parent / "fixtures" / "source_checked_grader" / "review_v3_responses.json"
 
 
-def test_saved_blind_review_responses_replay_against_exact_frozen_requests():
-    """Check the saved independent review as regression data, not AI accuracy."""
+def test_historical_v3_blind_responses_are_rejected_as_stale_under_v4():
+    """Keep the raw v3 run as history, never treat it as a v4 review result."""
     saved = json.loads(ARTIFACT.read_text(encoding="utf-8"))
-    assert isinstance(saved, dict)
+    assert isinstance(saved, dict) and len(saved) == 24
 
     bundles = synthetic_bundles()
-    expected_names = {f"{bundle['letter_id'].lower()}.json" for bundle in bundles}
-    assert set(saved) == expected_names
+    by_name = {f"{bundle['letter_id'].lower()}.json": bundle for bundle in bundles}
+    assert set(saved) <= set(by_name)
+    assert all(request_for(bundle)["prompt_version"] == PROMPT_VERSION for bundle in bundles)
 
-    reports = []
-    for bundle in bundles:
-        filename = f"{bundle['letter_id'].lower()}.json"
+    for filename, response in saved.items():
+        bundle = by_name[filename]
         request = request_for(bundle)
-        response = saved[filename]
-        assert response["bundle_sha256"] == request["bundle_sha256"], filename
-        assert response["prompt_sha256"] == request["prompt_sha256"], filename
-        reports.append(compare(bundle, response))
-
-    summary = aggregate(reports, bundles)
-    assert summary["assessment_type"] == "model_proposed_unadjudicated"
-    assert summary["letters_total"] == 24
-    assert summary["fully_assessed"] == 24
-    assert summary["model_clean"] == 8
-    assert summary["model_failed"] == 15
-    assert summary["reviewer_disagrees"] == 1
-    assert summary["family_split_overlap_prevents_evaluation"] is True
-    assert summary["model_finding_rate"] is None
-    assert summary["model_clean_rate"] is None
-    assert summary["by_split"]["dev"]["model_finding_rate"] is None
-    assert summary["by_split"]["evaluation"]["model_finding_rate"] is None
+        assert response["bundle_sha256"] != request["bundle_sha256"], filename
+        assert response["prompt_sha256"] != request["prompt_sha256"], filename
+        report = compare(bundle, response)
+        assert report["status"] == "ungraded", filename
+        assert not report["cleanliness_claim_allowed"], filename
+        assert any("stale" in error or "mismatched" in error for error in report["validation_errors"]), filename
 

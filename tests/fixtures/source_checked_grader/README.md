@@ -6,30 +6,39 @@ synthetic. The private reviewer labels and facts exist for local comparison
 tests only; `request_for` must omit those labels and limit facts sent to a
 reviewer to `id`, `source_id`, and `source_quote`.
 
-The set preserves the original seven cases and adds framing, mixed-source,
-chronology, child identity, misleading content, injection, clean-control, and
-split-overlap examples. The saved-response checks exercise the grader's
-validation and reporting path. They do not measure how well an AI can spot an
-issue. A separate independent run must use a fresh reviewer that did not write
-these fixtures.
+The current generator creates v4 bundles with fictional subjects and adds
+framing, source conflicts, chronology, child identity, misleading content,
+injection, clean controls, and split-overlap examples. Controlled responses in
+the challenge tests exercise validation and reporting. They do not measure AI
+accuracy.
 
 ## Saved blind review
 
-`review_v3_responses.json` contains the 24 raw responses from independent
-review round `challenge-v3-r2`. That round changed only the hidden preview
-markup for one case. The test rebuilds the current fictional requests, checks
-their request hashes, and replays the responses through the grader:
+`review_v3_responses.json` preserves the 24 raw responses from `challenge-v3-r2`.
+That same-model run was not an independent external review. A separate fresh
+agent did not see the labels, but that still does not meet the independent
+review or third-provider requirement. The model version was not exposed. The
+old responses are historical evidence only. The current test proves their
+hashes are stale under v4 and the grader rejects them instead of treating them
+as v4 results:
 
 ```sh
 python3 -m pytest -q tests/test_source_checked_grader_saved_review.py
 ```
 
-This replay produced 24 fully assessed cases: 8 clean, 15 failed, and 1 where
-the reviewer and the frozen fixture labels differed. There were 0 ungraded
-cases. The grader proposed 17 evidence-checked findings: 15 matched the frozen
-labels, it missed the first-letter change, and it added two findings (a
-`fake_task` label for standalone preparation and `internal_wording` for the
-preview injection). The dev and evaluation sets share one fictional family, so
-all quality rates are null. The review service did not disclose a separately
-verified model version. These numbers describe this synthetic regression
-round only; they are not an accuracy claim about real family letters.
+The historical v3 round had 24 assessed cases: 8 clean, 15 failed, and 1 where
+the reviewer and frozen fixture labels differed; 0 were ungraded. It proposed
+17 evidence-checked findings: 15 matched frozen labels, it missed the
+first-letter change, and it added two proposals (`fake_task` on standalone
+preparation and `internal_wording` on preview text). The dev and evaluation
+sets shared one fictional family, so all quality rates were null. These counts
+describe that synthetic run only. They are not an accuracy claim about real
+letters or an independent review result.
+
+The v4 fixtures add error versions of the evening-relative date, corrected
+closure conflict, and undated “Also mentioned” cases; a non-overlapping
+evaluation family; answer-format injection; subject-only change ordering; the
+current one-brain preheader; signed-link and hidden-text removal; and negative
+probes for unrelated quotes, paraphrased omissions, same-row duplicates, and
+late sources. The v4 tests use controlled responses to check the grader's
+plumbing. No new AI responses or real-letter accuracy result are claimed.
