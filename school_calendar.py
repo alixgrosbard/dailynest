@@ -2449,7 +2449,7 @@ def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
                 'time': '',
                 'child': _kid_label(eligible),
                 'location': school_name,
-                'description': 'Published school calendar',
+                'description': '',  # the See calendar link says it; never print a label
                 'source_subject': 'published school calendar',
                 'source_email_num': None,
                 'gmail_id': '',
@@ -3829,7 +3829,7 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
             'time': '',
             'child': _kid_label(eligible),
             'location': school_name,
-            'description': 'Published school calendar',
+            'description': '',  # the See calendar link says it; never print a label
             'source_subject': 'published school calendar',
             'source_email_num': None,
             'gmail_id': '',

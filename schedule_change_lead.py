@@ -78,7 +78,8 @@ _LEADING_NO_RE = re.compile(r"^\s*no\s+\w", re.I)
 # A day the school planned. Named holidays, breaks and structure days: the
 # parent has had these on the calendar since August.
 _PLANNED_RE = re.compile(
-    r"\b(?:indigenous\s+peoples?'?s?\s+day|columbus\s+day|"
+    r"\b(?:(?:indigenous\s+peoples?'?s?|columbus)"
+    r"(?:\s*[/&-]\s*(?:indigenous\s+peoples?'?s?|columbus))?\s+day|"
     r"italian\s+heritage\s+day|yom\s+kippur|rosh\s+hashanah|sukkot|"
     r"simchat\s+torah|shemini\s+atzeret|passover|diwali|eid(?:\s+al-\w+)?|"
     r"good\s+friday|easter|thanksgiving|veterans'?\s+day|election\s+day|"
@@ -89,7 +90,8 @@ _PLANNED_RE = re.compile(
     r"(?:break|recess)|fall\s+weekend|long\s+weekend|"
     r"teacher\s+(?:planning|work\s*day|in-?service)|faculty\s+work|"
     r"professional\s+development|in-?service|staff\s+development|"
-    r"parent-?\s*teacher\s+conferences?|conference\s+day|"
+    r"parent[\s/&-]*(?:and\s+)?teacher\s+conferences?|conference\s+day|"
+    r"conferences?\s*[(:\u2013\u2014-]\s*(?:no\s+school|schools?\s+closed)|"
     r"holidays?\s*[-:\u2013\u2014]?\s*(?:no\s+school|schools?\s+(?:are\s+)?closed))\b",
     re.I)
 
@@ -110,6 +112,39 @@ _UNPLANNED_RE = re.compile(
     r"boiler|no\s+heat|closed\s+due\s+to(?!\s+(?:the\s+)?(?:holiday|"
     r"observance))|due\s+to\s+(?:the\s+)?(?:weather|snow|storm|an?\s+"
     r"emergency|flood\w*|power|a\s+water))\b", re.I)
+
+# The description is looser prose than the title, so a bare weather noun in
+# it ("weather permitting", "ice cream") does not turn a named holiday into
+# news. Only a stated change, or a stated unplanned cause, does.
+_DESC_UNPLANNED_RE = re.compile(
+    r"\b(?:cancell?(?:ed|ation|ations)|canceling|cancelling|called\s+off|"
+    r"postponed|rescheduled|moved|delayed|changed|new\s+(?:time|date|day|"
+    r"location|place|venue)|unexpected|unplanned|emergency|"
+    r"closed\s+due\s+to(?!\s+(?:the\s+)?(?:holiday|observance))|"
+    r"due\s+to\s+(?:the\s+)?(?:weather|snow|storm|an?\s+emergency|"
+    r"flood\w*|power|a\s+water)|power\s+(?:outage|failure)|water\s+main|"
+    # A stated cause, however it is phrased. Bare "weather" is not one
+    # ("weather permitting"); a named hazard is.
+    # "Closed today / tomorrow" alone is not a cause: a holiday notice says
+    # it too ("School is closed today for Columbus Day").
+    r"outages?|broke|broken|burst|leak\w*|boiler|no\s+heat|no\s+power|"
+    r"no\s+water|snow\s*(?:day|storm|emergency)|heavy\s+snow|"
+    r"(?:due\s+to|because\s+of)\s+(?:the\s+)?(?:snow|ice|storm)|"
+    r"ice\s+storm|icy\s+(?:roads|conditions)|storms?|hurricane|"
+    r"tornado|flood\w*|unsafe|hazard\w*|lockdown|threat|outbreak|"
+    r"illness|closed\s+unexpectedly|until\s+further\s+notice)\b", re.I)
+
+_QUOTE_TABLE = {ord(c): "'" for c in "\u2018\u2019\u02bc\u2032\u00b4`"}
+_QUOTE_TABLE.update({ord(c): '-' for c in '\u2010\u2011\u2012'})
+_QUOTE_TABLE[0xa0] = ' '
+
+
+def _plain(text) -> str:
+    """Curly apostrophes, non-breaking hyphens and spaces read as the ASCII
+    ones the patterns are written with. Classification input only; the row's
+    own words are never changed."""
+    return str(text or '').translate(_QUOTE_TABLE)
+
 
 # Strong phrases only, for the detail line.
 _DETAIL_RE = re.compile(
@@ -167,14 +202,23 @@ def is_planned_day_off(item) -> bool:
         for key in ('status', '_state_status'):
             if str(item.get(key) or '').strip().lower() in _STATUS_CHANGED:
                 return False
-        title = str(item.get('title') or '')
-        if _UNPLANNED_RE.search(title) or _UNPLANNED_RE.search(
-                str(item.get('description') or '')):
+        title = _plain(item.get('title'))
+        desc = _plain(item.get('description'))
+        if _UNPLANNED_RE.search(title) or _DESC_UNPLANNED_RE.search(desc):
             return False
         if _published_calendar_row(item):
             return True
-        return bool(_PLANNED_RE.search(title)) and not _ACTIVITY_OFF_RE.search(
-            title)
+        if _ACTIVITY_OFF_RE.search(title):
+            return False
+        if _PLANNED_RE.search(title):
+            return True
+        # The title is only a closure phrase ("Allen-Stevenson: no camp"):
+        # planned only when the detail names the holiday. A date that merely
+        # falls on a holiday proves nothing; a boiler can break on Columbus
+        # Day, and an unexpected closure must still lead.
+        if _CLOSURE_RE.search(title) and _PLANNED_RE.search(desc):
+            return True
+        return False
     except Exception:
         return False
 
