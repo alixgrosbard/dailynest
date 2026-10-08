@@ -4313,7 +4313,7 @@ def admin_gmail_renewals():
     if not expected or not hmac.compare_digest(request.args.get('key', ''), expected):
         return {'error': 'not found'}, 404
     from datetime import date
-    from gmail_renewal_tracking import build_renewal_roster
+    from gmail_renewal_tracking import build_renewal_roster, grant_tracking_rows
     db = Database()
     rows = db.list_gmail_renewal_cycles()
     roster = build_renewal_roster(db)
@@ -4335,7 +4335,8 @@ def admin_gmail_renewals():
     summary['google_notice_candidates'] = sum(
         row['deadline_source'] == 'google_notice' for row in roster)
     return {'summary': summary, 'cycles': rows, 'outreach_roster': roster,
-            'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'}
+            'renewed_grants': grant_tracking_rows(db),
+            'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google. A next deadline is an estimate only when Google reported a lifetime; Google can end access earlier.'}
 
 
 @app.route('/fix-account')

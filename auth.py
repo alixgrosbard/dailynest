@@ -465,6 +465,16 @@ def _require_durable_reconnect(db, user_id, credentials):
             "again using the full consent screen and tap Allow.")
 
 
+def _gmail_grant_metadata(token_data):
+    """Return Google's reported refresh-grant lifetime without guessing."""
+    value = (token_data or {}).get('refresh_token_expires_in')
+    if value is None:
+        return None, 'not_reported'
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None, 'invalid_duration'
+    return value, 'reported'
+
+
 def handle_oauth_callback(callback_args: dict) -> dict:
     """
     Handle the OAuth callback.
@@ -694,6 +704,11 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     token_manager.store_tokens(user_id, credentials)
     print("[Auth] Tokens stored")
     if renewal_user_id:
+        # Google may report the lifetime of a limited refresh grant. Record
+        # only after the renewal account's Google identity was verified above.
+        grant_lifetime, grant_status = _gmail_grant_metadata(token_data)
+        db.record_gmail_grant_metadata(
+            user_id, google_id, grant_lifetime, grant_status, datetime.utcnow())
         if renewal_expiry_date:
             db.mark_gmail_renewal_completed(user_id, renewal_expiry_date)
         session['gmail_renewal_complete'] = True

@@ -1259,6 +1259,39 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def record_gmail_grant_metadata(self, user_id: str, google_id: str,
+                                    expires_in_seconds: Optional[int],
+                                    status: str, consent_completed_at) -> bool:
+        """Record renewal metadata only if the account still owns this Google identity."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE user_tokens
+                      SET gmail_grant_expires_in_seconds = %s,
+                          gmail_grant_status = %s,
+                          gmail_consent_completed_at = %s
+                    WHERE user_id = %s
+                      AND EXISTS (SELECT 1 FROM users u
+                                   WHERE u.id = user_tokens.user_id
+                                     AND u.google_id = %s)""",
+                (expires_in_seconds, status, consent_completed_at, user_id, google_id))
+            return cursor.rowcount == 1
+
+    def list_gmail_grant_metadata(self) -> List[Dict]:
+        """Read-only renewal results without exposing token values."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT u.id AS user_id, u.email,
+                       t.gmail_consent_completed_at,
+                       t.gmail_grant_status,
+                       t.gmail_grant_expires_in_seconds
+                  FROM user_tokens t JOIN users u ON u.id = t.user_id
+                 WHERE t.gmail_grant_status IS NOT NULL
+              ORDER BY t.gmail_consent_completed_at DESC
+            """)
+            return [dict(row) for row in cursor.fetchall()]
+
     def delete_user_tokens(self, user_id: str):
         """Delete OAuth tokens for a user."""
         with self._connection() as conn:

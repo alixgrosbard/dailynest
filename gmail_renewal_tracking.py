@@ -36,6 +36,27 @@ def six_month_date(created_at):
     return date(year, month, min(started.day, calendar.monthrange(year, month)[1]))
 
 
+def grant_tracking_rows(db):
+    """Show Google's reported next deadline, if any, after a mailed renewal."""
+    results = []
+    for row in db.list_gmail_grant_metadata():
+        completed = row['gmail_consent_completed_at']
+        seconds = row['gmail_grant_expires_in_seconds']
+        estimated = None
+        if row['gmail_grant_status'] == 'reported' and completed and seconds:
+            started = datetime.fromisoformat(str(completed).replace('Z', '+00:00'))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            estimated = (started + timedelta(seconds=int(seconds))).isoformat()
+        results.append({
+            'user_id': row['user_id'], 'email': row['email'],
+            'consent_completed_at': str(completed) if completed else None,
+            'google_lifetime_status': row['gmail_grant_status'],
+            'estimated_next_deadline': estimated,
+        })
+    return results
+
+
 def build_renewal_roster(db, *, today=None):
     """Read-only outreach list, using signup as estimate and Google as truth.
 

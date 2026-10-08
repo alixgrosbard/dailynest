@@ -1311,9 +1311,24 @@ class Database:
                     refresh_token TEXT,
                     token_expiry TIMESTAMP,
                     scopes TEXT,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    gmail_grant_expires_in_seconds INTEGER,
+                    gmail_grant_status TEXT,
+                    gmail_consent_completed_at TIMESTAMP
                 )
             """)
+
+            # Current grant metadata is learned only from account-specific
+            # renewal consent. Keep this additive for existing SQLite files.
+            cursor.execute("PRAGMA table_info(user_tokens)")
+            _token_columns = {row[1] for row in cursor.fetchall()}
+            for _name, _type in (
+                ('gmail_grant_expires_in_seconds', 'INTEGER'),
+                ('gmail_grant_status', 'TEXT'),
+                ('gmail_consent_completed_at', 'TIMESTAMP'),
+            ):
+                if _name not in _token_columns:
+                    cursor.execute(f'ALTER TABLE user_tokens ADD COLUMN {_name} {_type}')
 
             # Migration: make refresh_token nullable on existing databases
             try:
@@ -1328,11 +1343,21 @@ class Database:
                             refresh_token TEXT,
                             token_expiry TIMESTAMP,
                             scopes TEXT,
-                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                            gmail_grant_expires_in_seconds INTEGER,
+                            gmail_grant_status TEXT,
+                            gmail_consent_completed_at TIMESTAMP
                         )
                     """)
                     cursor.execute("""
-                        INSERT INTO user_tokens SELECT * FROM user_tokens_old
+                        INSERT INTO user_tokens
+                            (user_id, access_token, refresh_token, token_expiry,
+                             scopes, updated_at, gmail_grant_expires_in_seconds,
+                             gmail_grant_status, gmail_consent_completed_at)
+                        SELECT user_id, access_token, refresh_token, token_expiry,
+                               scopes, updated_at, gmail_grant_expires_in_seconds,
+                               gmail_grant_status, gmail_consent_completed_at
+                          FROM user_tokens_old
                     """)
                     cursor.execute("DROP TABLE user_tokens_old")
                     conn.commit()
@@ -6927,6 +6952,40 @@ class Database:
             cursor.execute("SELECT * FROM user_tokens WHERE user_id = ?", (user_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def record_gmail_grant_metadata(self, user_id: str, google_id: str,
+                                    expires_in_seconds: Optional[int],
+                                    status: str, consent_completed_at) -> bool:
+        """Record renewal metadata only if the account still owns this Google identity."""
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE user_tokens
+                      SET gmail_grant_expires_in_seconds = ?,
+                          gmail_grant_status = ?,
+                          gmail_consent_completed_at = ?
+                    WHERE user_id = ?
+                      AND EXISTS (SELECT 1 FROM users u
+                                   WHERE u.id = user_tokens.user_id
+                                     AND u.google_id = ?)""",
+                (expires_in_seconds, status, consent_completed_at, user_id, google_id))
+            conn.commit()
+            return cursor.rowcount == 1
+
+    def list_gmail_grant_metadata(self) -> List[Dict]:
+        """Read-only renewal results without exposing token values."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT u.id AS user_id, u.email,
+                       t.gmail_consent_completed_at,
+                       t.gmail_grant_status,
+                       t.gmail_grant_expires_in_seconds
+                  FROM user_tokens t JOIN users u ON u.id = t.user_id
+                 WHERE t.gmail_grant_status IS NOT NULL
+              ORDER BY t.gmail_consent_completed_at DESC
+            """).fetchall()
+            return [dict(row) for row in rows]
 
     @staticmethod
     def _token_snapshot_values(snapshot):
