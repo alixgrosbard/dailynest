@@ -2457,8 +2457,7 @@ Rules:{classroom_rule}
    dates in titles.
 6. Deduplicate: one entry per real-world event or task, even if several
    emails mention it; a Welcome Picnic plus Link Family picnic is one event, and one newsletter naming the same picnic twice is still ONE picnic. Reconcile an explicit schedule change only when the source proves the same event and clear supersession; then use the latest.
-   Preserve distinct events, children, and institutions. Conflicting times without clear supersession must state the uncertainty, never two confirmed instructions or a guessed time.
-   Keep each date and time with its named activity in a multi-event newsletter. RSVP is a to-do, not a second calendar row.
+   Preserve distinct events, children, and institutions. Conflicting times without clear supersession follow rule 12a: never two confirmed instructions or a guessed time. Keep each date and time with its named activity in a multi-event newsletter. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.
@@ -2477,6 +2476,7 @@ its body -- it proves the link; never paraphrase.
     was stored.
 12. Put a place in location. An org goes on a title only when it RUNS it;
     a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
+12a. Write what is true, never how you know it. Never describe our sources, notes, listings, storage or conflicts between them, and never use words like "stored", "listed", "another note", "notices list", or "the calendar says X but the email says Y". When two times disagree, give the one the most recent primary email states; if you truly cannot tell, write the single phrase "time to confirm" and nothing else.
 {evidence_rule_text}{source_rule_text}
 {extra_rules}
 """

@@ -78,7 +78,8 @@ _LEADING_NO_RE = re.compile(r"^\s*no\s+\w", re.I)
 # A day the school planned. Named holidays, breaks and structure days: the
 # parent has had these on the calendar since August.
 _PLANNED_RE = re.compile(
-    r"\b(?:indigenous\s+peoples?'?s?\s+day|columbus\s+day|"
+    r"\b(?:(?:indigenous\s+peoples?'?s?|columbus)"
+    r"(?:\s*[/&-]\s*(?:indigenous\s+peoples?'?s?|columbus))?\s+day|"
     r"italian\s+heritage\s+day|yom\s+kippur|rosh\s+hashanah|sukkot|"
     r"simchat\s+torah|shemini\s+atzeret|passover|diwali|eid(?:\s+al-\w+)?|"
     r"good\s+friday|easter|thanksgiving|veterans'?\s+day|election\s+day|"
@@ -89,7 +90,8 @@ _PLANNED_RE = re.compile(
     r"(?:break|recess)|fall\s+weekend|long\s+weekend|"
     r"teacher\s+(?:planning|work\s*day|in-?service)|faculty\s+work|"
     r"professional\s+development|in-?service|staff\s+development|"
-    r"parent-?\s*teacher\s+conferences?|conference\s+day|"
+    r"parent[\s/&-]*(?:and\s+)?teacher\s+conferences?|conference\s+day|"
+    r"conferences?\s*[(:\u2013\u2014-]\s*(?:no\s+school|schools?\s+closed)|"
     r"holidays?\s*[-:\u2013\u2014]?\s*(?:no\s+school|schools?\s+(?:are\s+)?closed))\b",
     re.I)
 
@@ -110,6 +112,54 @@ _UNPLANNED_RE = re.compile(
     r"boiler|no\s+heat|closed\s+due\s+to(?!\s+(?:the\s+)?(?:holiday|"
     r"observance))|due\s+to\s+(?:the\s+)?(?:weather|snow|storm|an?\s+"
     r"emergency|flood\w*|power|a\s+water))\b", re.I)
+
+# The description is looser prose than the title, so a bare weather noun in
+# it ("weather permitting", "ice cream") does not turn a named holiday into
+# news. Only a stated change, or a stated unplanned cause, does.
+_DESC_UNPLANNED_RE = re.compile(
+    r"\b(?:cancell?(?:ed|ation|ations)|canceling|cancelling|called\s+off|"
+    r"postponed|rescheduled|moved|delayed|changed|new\s+(?:time|date|day|"
+    r"location|place|venue)|unexpected|unplanned|emergency|"
+    r"closed\s+due\s+to(?!\s+(?:the\s+)?(?:holiday|observance))|"
+    r"due\s+to\s+(?:the\s+)?(?:weather|snow|storm|an?\s+emergency|"
+    r"flood\w*|power|a\s+water)|power\s+(?:outage|failure)|water\s+main)"
+    r"\b", re.I)
+
+_QUOTE_TABLE = {ord(c): "'" for c in "\u2018\u2019\u02bc\u2032\u00b4`"}
+_QUOTE_TABLE.update({ord(c): '-' for c in '\u2010\u2011\u2012'})
+_QUOTE_TABLE[0xa0] = ' '
+
+
+def _plain(text) -> str:
+    """Curly apostrophes, non-breaking hyphens and spaces read as the ASCII
+    ones the patterns are written with. Classification input only; the row's
+    own words are never changed."""
+    return str(text or '').translate(_QUOTE_TABLE)
+
+
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    first = date(year, month, 1)
+    return first + timedelta(days=(weekday - first.weekday()) % 7
+                             + 7 * (n - 1))
+
+
+def _is_named_holiday_date(day: date) -> bool:
+    """A school-holiday date the calendar fixes by rule (second Monday of
+    October is Indigenous Peoples' / Columbus Day, and so on). A closure
+    phrase on one of these days is the holiday, even when the row never
+    says the holiday's name ("Allen-Stevenson: no camp")."""
+    y = day.year
+    thanksgiving = _nth_weekday(y, 11, 3, 4)
+    last_monday_may = _nth_weekday(y, 5, 0, 1)
+    while (last_monday_may + timedelta(days=7)).month == 5:
+        last_monday_may += timedelta(days=7)
+    return day in {
+        _nth_weekday(y, 9, 0, 1), _nth_weekday(y, 10, 0, 2),
+        _nth_weekday(y, 1, 0, 3), _nth_weekday(y, 2, 0, 3),
+        last_monday_may, thanksgiving, thanksgiving + timedelta(days=1),
+        date(y, 11, 11), date(y, 6, 19), date(y, 12, 24),
+        date(y, 12, 25), date(y, 1, 1)}
+
 
 # Strong phrases only, for the detail line.
 _DETAIL_RE = re.compile(
@@ -167,14 +217,25 @@ def is_planned_day_off(item) -> bool:
         for key in ('status', '_state_status'):
             if str(item.get(key) or '').strip().lower() in _STATUS_CHANGED:
                 return False
-        title = str(item.get('title') or '')
-        if _UNPLANNED_RE.search(title) or _UNPLANNED_RE.search(
-                str(item.get('description') or '')):
+        title = _plain(item.get('title'))
+        desc = _plain(item.get('description'))
+        if _UNPLANNED_RE.search(title) or _DESC_UNPLANNED_RE.search(desc):
             return False
         if _published_calendar_row(item):
             return True
-        return bool(_PLANNED_RE.search(title)) and not _ACTIVITY_OFF_RE.search(
-            title)
+        if _ACTIVITY_OFF_RE.search(title):
+            return False
+        if _PLANNED_RE.search(title):
+            return True
+        # The title is only a closure phrase ("Allen-Stevenson: no camp"):
+        # the holiday is named in the detail, or it is the holiday's date.
+        if _CLOSURE_RE.search(title):
+            if _PLANNED_RE.search(desc):
+                return True
+            day = _day(item)
+            if day is not None and _is_named_holiday_date(day):
+                return True
+        return False
     except Exception:
         return False
 
