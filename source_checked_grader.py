@@ -16,17 +16,17 @@ from pathlib import Path
 import re
 import sys
 from urllib.parse import unquote
-from collections import Counter, defaultdict
+from collections import defaultdict
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-PROMPT_VERSION = "source-checked-letter-review-v5"
+PROMPT_VERSION = "source-checked-letter-review-v6"
 CATEGORIES = {"wrong_date", "wrong_kid", "change_not_first", "duplicate", "fake_task", "standalone_prep", "junk", "internal_wording", "omission"}
 TAXONOMY_NORMALIZATIONS = {"wrong_child": "wrong_kid", "lead_change": "change_not_first"}
 ASSESSMENT_CATEGORIES = CATEGORIES | set(TAXONOMY_NORMALIZATIONS)
 LETTER_ONLY_CATEGORIES = {"duplicate", "fake_task", "standalone_prep", "junk", "internal_wording"}
 STOPWORDS = {"about", "after", "again", "all", "and", "are", "before", "by", "for", "from", "has", "have", "her", "his", "into", "its", "may", "more", "must", "not", "one", "our", "out", "over", "school", "than", "that", "the", "their", "them", "then", "there", "these", "this", "through", "to", "under", "was", "were", "will", "with", "you", "your", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december", "today", "tomorrow", "yesterday", "am", "pm", "class", "trip", "event", "form", "practice", "party", "meeting", "lesson", "activity", "program", "team", "thing", "night", "day"}
-STOPWORDS |= {"bring", "return", "send", "sign", "file", "please", "need", "come", "go", "take", "make", "check", "read", "submit", "attend", "fri", "mon", "tue", "wed", "thu", "sat", "sun"}
+STOPWORDS |= {"remember", "pack", "complete", "turn", "register", "pay", "wear", "pick", "tues", "thurs", "weds", "sept", "noon", "next", "until", "every", "do", "due", "bring", "return", "send", "sign", "file", "please", "need", "come", "go", "take", "make", "check", "read", "submit", "attend", "fri", "mon", "tue", "wed", "thu", "sat", "sun"}
 OMISSION_FUNCTION_WORDS = {"a", "an", "the", "of", "by", "on", "in", "at", "to", "and", "for", "with", "from", "is", "are", "was", "were"}
 WEEKDAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -157,6 +157,7 @@ class _OutlineHTML(HTMLParser):
         self.rows = []
         self.counter = 0
         self.last_primary = None
+        self.orphan_row = None
 
     def _new_row(self, kind, parent=None):
         self.counter += 1
@@ -168,6 +169,8 @@ class _OutlineHTML(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
+        if tag in {"p", "div", "li", "tr", "td", "table", "h1", "h2", "h3"}:
+            self.orphan_row = None
         attrs = dict(attrs)
         styles = {part.split(":", 1)[0].strip(): part.split(":", 1)[1].split("!important", 1)[0].strip()
                   for part in (attrs.get("style") or "").lower().split(";") if ":" in part}
@@ -212,7 +215,7 @@ class _OutlineHTML(HTMLParser):
         elif kind:
             row = self._new_row(kind)
             self.last_primary = row["row_id"]
-        text_row = row or active
+        text_row = row or active or (self.orphan_row if tag == "br" else None)
         if tag in {"br", "p", "div", "li", "tr", "td", "h1", "h2", "h3", "h4", "h5", "h6"} and text_row and not hidden:
             text_row["text"] += "\n" if tag == "br" else " "
         if tag not in self.void_tags:
@@ -236,6 +239,10 @@ class _OutlineHTML(HTMLParser):
         if any(frame["hidden"] for frame in self.stack):
             return
         row = next((frame["row"] for frame in reversed(self.stack) if frame["row"] is not None), None)
+        if row is None and data.strip():
+            if self.orphan_row is None:
+                self.orphan_row = self._new_row("text_block")
+            row = self.orphan_row
         if row is not None:
             row["text"] += data
 
@@ -264,23 +271,97 @@ def _need(condition: bool, message: str):
         raise ValueError(message)
 
 
+class ProjectionAmbiguity(ValueError):
+    """Uncertain link boundaries must stop review rather than destroy evidence."""
+
+
+_LINK_SPAN_RE = re.compile(
+    r"(?i)(?<![\w])[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[\w-]+\.)+[^\W\d_]{2,}"
+    r"|(?<![\w@])(?:[a-z][a-z0-9+.-]*://|//|www\.)[^\s<>\"']+"
+    r"|(?<![\w@])(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?/[^\s<>\"']+"
+    r"|(?<![\w@])(?:[^\W_][\w-]*\.)+[^\W\d_]{2,}(?::\d+)?(?:/[^\s<>\"']*)?(?:\?[^\s<>\"']*|#[^\s<>\"']*)?"
+    r"|(?<![\w:])/[a-z_][a-z0-9_-]*/[^\s<>\"']+"
+    r"|(?<![\w:])/[\w./%-]+\?[^\s<>\"']+"
+    r"|(?<![\w])(?:[\w./%-]+)?\?(?:[\w.-]+=)[^\s<>\"']*"
+    r"|(?<![\w])(?:[a-z_][a-z0-9_.-]*=[^\s<>\"'&]+)(?:&[a-z_][a-z0-9_.-]*=[^\s<>\"'&]+)*"
+    r"|(?:mailto:|tel:)[^\s<>\"']+"
+)
+
+
 def _sanitize_text(value: str) -> str:
-    # Decode encoded links before stripping; never send address/query tokens to the model.
-    for _ in range(3):
+    # Decode complete layered encodings, with an explicit bound instead of
+    # leaking deeper encodings or silently removing neighbouring prose.
+    for _ in range(16):
         decoded = unquote(value)
         if decoded == value:
             break
         value = decoded
-    value = re.sub(r"(?i)(?<!\S)(?:[^\s<>\"']*\?[^\s<>\"']*|(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"']*)(?:\r?\n[ \t]*[^\s<>\"']+)+", "", value)
-    value = re.sub(r"(?i)(?:[a-z][a-z0-9+.-]*://|//|www\.)[^\s<>\"']*(?:\r?\n[ \t]*[^\s<>\"']+)+", "", value)
-    value = re.sub(r"(?i)(?:mailto:|tel:)[^\s<>\"']+", "", value)
-    value = re.sub(r"(?i)\bjavascript:[^\r\n<>]+", "", value)
-    value = re.sub(r"(?i)\b[a-z][a-z0-9+.-]{1,}:[^\s<>\"']+", "", value)
-    value = re.sub(r"(?i)(?<![\w@])localhost(?::\d+)?(?:/[^\s<>\"']*)?", "", value)
-    value = re.sub(r"(?i)(?<![\w@])[^\s<>\"']*\?[^\s<>\"']+", "", value)
-    value = re.sub(r"(?i)(?<![\w])(?:[a-z_][a-z0-9_.-]*=[^\s<>\"'&]+)(?:&[a-z_][a-z0-9_.-]*=[^\s<>\"'&]+)*", "", value)
-    value = re.sub(r"(?i)\b[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}\b", "", value)
-    return re.sub(r"\s+", " ", URL_RE.sub("", value)).strip()
+    else:
+        raise ProjectionAmbiguity("encoded text exceeds safe decoding depth")
+    # Only unmistakable domain/email punctuation can join a wrapped token.
+    value = re.sub(r"(?<=\w)\r?\n[ \t]*(?=\.[^\W\d_]{2,}(?:/|\b))", "", value)
+    value = re.sub(r"(?<=@)\s*\r?\n[ \t]*(?=[\w-]+\.)", "", value)
+    value = re.sub(r"(?<=\w)\r?\n[ \t]*(?=@[\w-]+\.)", "", value)
+    # Script/data schemes are explicit executable/link forms. Colon labels
+    # such as Date:Friday, Time:3pm and Reminder:Bring remain ordinary text.
+    value = re.sub(r"(?i)\bjavascript:[a-z_][a-z0-9_]*\([^\r\n<>]*?\)", "", value)
+    value = re.sub(r"(?i)\bdata:[^\s<>\"',]*,[^\s<>\"']*", "", value)
+    if re.search(r"\bdata:[^\s]+", value):
+        raise ProjectionAmbiguity("opaque data URI boundary; review input withheld")
+    spans = []
+    for match in _LINK_SPAN_RE.finditer(value):
+        if re.fullmatch(r"(?:Dr|Mr|Mrs|Ms|Prof|Rev)\.[A-Z][a-z]+", match.group(0)):
+            continue
+        end = match.end()
+        bare_token = match.group(0)
+        if not any(char in bare_token for char in "/@?#=:") and "." in bare_token:
+            # A narrow recognized suffix set permits common bare domains.
+            # Unknown word.word strings may be prose, so withhold instead of
+            # deleting either an unknown domain or a sentence's words.
+            known_suffixes = {"com", "org", "net", "edu", "gov", "mil", "io", "co", "us", "uk", "ca", "au", "test", "invalid", "example", "info", "app", "dev", "ai", "school", "health"}
+            if bare_token.rstrip(".").rsplit(".", 1)[-1].casefold() not in known_suffixes:
+                raise ProjectionAmbiguity("domain or sentence punctuation boundary is ambiguous; review input withheld")
+        if "/" not in match.group(0) and "@" not in match.group(0) and re.search(r"\.[A-Z][a-z]+", match.group(0)):
+            raise ProjectionAmbiguity("domain or sentence punctuation boundary is ambiguous; review input withheld")
+        # A joined sentence after punctuation may be prose or part of a URL.
+        # Never guess by consuming it along with a private token.
+        if re.search(r"[.)][A-Za-z][a-z]+", match.group(0)) and re.search(r"(?:/|@)", match.group(0)):
+            # Dots in the authority/domain are ordinary link syntax; only
+            # inspect path text, or the text following an email domain.
+            token = match.group(0)
+            path_start = token.find("/", token.find("://") + 3) if "://" in token else token.find("/", 2) if token.startswith("//") else token.find("/")
+            suspect = token[path_start:] if path_start >= 0 else token.split("@", 1)[-1]
+            if path_start >= 0 and re.search(r"[.)][A-Za-z][a-z]+", suspect):
+                raise ProjectionAmbiguity("punctuation link boundary is ambiguous; review input withheld")
+        if "@" in match.group(0):
+            suffix = match.group(0).rsplit(".", 1)[-1].casefold()
+            if suffix not in {"com", "org", "net", "edu", "gov", "mil", "io", "co", "us", "uk", "ca", "au", "test", "invalid", "example", "info", "app", "dev", "ai", "school", "health"}:
+                raise ProjectionAmbiguity("email or sentence punctuation boundary is ambiguous; review input withheld")
+        tail = value[end:]
+        if re.match(r"\r?\n", tail):
+            continuation = re.match(r"\r?\n[ \t]*([^\s<>\"']+)", tail)
+            if continuation:
+                token = continuation.group(1)
+                # An explicit continuation parameter is part of the link.
+                if token.startswith(("?", "&")) and "=" in token:
+                    end += continuation.end()
+                else:
+                    raise ProjectionAmbiguity("wrapped link boundary is ambiguous; review input withheld")
+        # Sentence punctuation belongs to the prose outside the matched span.
+        while end > match.start() and value[end - 1] in ".,;!":
+            end -= 1
+        spans.append((match.start(), end))
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    for start, end in reversed(merged):
+        value = value[:start] + value[end:]
+    if re.search(r"(?i)javascript:|\burn:|[^\s]@|@[^\s]", value):
+        raise ProjectionAmbiguity("unresolved script or email boundary; review input withheld")
+    return re.sub(r"\s+", " ", value).strip()
 
 
 _HTML_TAG_RE = re.compile(r"(?is)<!--|<!doctype\b|</?[a-z][a-z0-9:-]*(?:\s[^<>]*?)?/?>")
@@ -501,10 +582,10 @@ def _build_request(bundle: dict) -> tuple[dict, dict]:
             "The outline contains only generated row IDs, generic row types, projected row text, and optional note-parent relationships. Multiple plausible inbox previews are marked ambiguous and prevent a complete clean assessment. It has no HTML, links, URLs, CSS, attributes, comments, or scripts. The local parser removes known hidden markers and common inline hiding styles but does not emulate every CSS rule or email client. Quote only text actually supplied in sanitized source text, subject, letter_visible_text, inbox_preview_text, or the outline. "
             "Return JSON with model, model_version, bundle_sha256, prompt_sha256, assessed_categories, and findings. "
             f"Canonical categories are: {', '.join(sorted(CATEGORIES))}. Category aliases accepted: wrong_child=wrong_kid; lead_change=change_not_first. "
-            "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters and at least two distinctive content words shared with the source quote, excluding child names and ordinary action verbs. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
-            "For junk, internal_wording, fake_task, duplicate, and standalone_prep, letter-only evidence is allowed: give an exact meaningful quote of at least 12 non-whitespace characters and a reason. For duplicate, provide two exact letter_quotes and aligned row_ids for separate outline rows with at least two meaningful shared content words, excluding child names, dates, and ordinary verbs; the same event row or an attached note and its parent do not count as two rows. Similar action wording across source-supported distinct events is not automatically a duplicate. "
+            "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters and at least two distinctive content words shared with the source quote when registered_child_names_available is true, excluding names, ordinary action verbs and date words. Without valid registered child names, automatic word overlap cannot establish a source-letter relation: only the narrow date-only rule or an existing private frozen exact reviewer binding can validate a proposal locally. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
+            "For junk, internal_wording, fake_task, duplicate, and standalone_prep, letter-only evidence is allowed: give an exact meaningful quote of at least 12 non-whitespace characters and a reason. For duplicate, provide two exact letter_quotes and aligned row_ids for separate outline rows with at least two meaningful shared content words and registered_child_names_available true; registered names, dates and ordinary verbs do not count. Without valid registered children, duplicate proposals remain ungraded because the private binding format cannot establish a two-row relation; the same event row or an attached note and its parent do not count as two rows. Similar action wording across source-supported distinct events is not automatically a duplicate. "
             "If source and letter wording has no distinctive word overlap, a model cannot assert its own relationship. Such a finding is usable only if the bundle already contains a frozen reviewer binding for the same category, fact_id, and exact letter_quote; the binding's nonempty reason documents that relation, and your reason need not copy it. "
-            "An omission uses missing_fact_id, source_id, source_quote, and reason with no letter_quote. Do not call an obligation omitted if its meaningful words, date, and negation already appear in one letter row or the subject, including reordered deadlines. Small function-word and punctuation changes do not make it an omission. If the possible event/action set is unknown, do not assess omission. "
+            "An omission uses missing_fact_id, source_id, source_quote, and reason with no letter_quote. Do not call an obligation omitted if its meaningful words, date, and scoped negation already appear in one sentence or clause inside a letter row or the subject; only an explicit leading by/on deadline may be reordered. Small function-word and punctuation changes do not make it an omission. If the possible event/action set is unknown, do not assess omission. "
             "Assess only the nine listed error categories. Do not turn must_print, may_wait, or prep_relationship into errors. "
             "Choose the horizon exactly: 30 days if there are at least 10 eligible events or actions within 30 days including undated eligible items; else 60 days if at least 10 within 60 days; else 90 days. If the candidate universe is unknown, omissions cannot be judged. "
             "Class-parent task details may become a gray note attached to an event without action buttons; genuine earlier urgent deadlines stay visible. Do not apply a general uncertainty-gray-note rule."
@@ -516,6 +597,7 @@ def _build_request(bundle: dict) -> tuple[dict, dict]:
         "inbox_preview_ambiguous": inbox_preview_ambiguous(bundle["delivered_html"]),
         "letter_outline": letter_outline(bundle["delivered_html"]),
         "delivery_html_verified": _delivery_verified(bundle),
+        "registered_child_names_available": bool(_registered_person_tokens(bundle)),
         "sources": sources,
         "expected_facts": facts,
         "coverage": {"complete": bool(bundle["coverage"].get("complete")),
@@ -541,8 +623,21 @@ def _tokens(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z]+", text.casefold()) if len(w) >= 4 and w not in STOPWORDS}
 
 
-def _has_overlap(source_quote: str, letter_quote: str, excluded: set[str] | None = None) -> bool:
-    return len((_tokens(source_quote) & _tokens(letter_quote)) - (excluded or set())) >= 2
+def _has_overlap(source_quote: str, letter_quote: str, excluded: set[str] | None = None, *, minimum: int = 2) -> bool:
+    return len((_tokens(source_quote) & _tokens(letter_quote)) - (excluded or set())) >= minimum
+
+
+def _registered_person_tokens(bundle: dict) -> set[str]:
+    names = set()
+    for key in ("kids", "children", "kid_names", "child_names"):
+        children = bundle.get(key)
+        if not isinstance(children, list):
+            continue
+        for child in children:
+            name = child.get("name") if isinstance(child, dict) else child
+            if isinstance(name, str) and name.strip():
+                names.update(re.findall(r"[a-z]+", name.casefold()))
+    return names
 
 
 def _person_tokens(bundle: dict) -> set[str]:
@@ -551,11 +646,13 @@ def _person_tokens(bundle: dict) -> set[str]:
     texts = [bundle.get("subject", ""), visible_text(bundle["delivered_html"])]
     texts.extend(source["text"] for source in bundle["sources"])
     names = {name.casefold() for text in texts for name in re.findall(r"\b([A-Z][a-z]+)[’']s\b", text)}
-    for key in ("kids", "children", "kid_names", "child_names"):
-        for child in bundle.get(key, []) or []:
-            name = child.get("name", "") if isinstance(child, dict) else child
-            if isinstance(name, str):
-                names.update(re.findall(r"[a-z]+", name.casefold()))
+    names.update(_registered_person_tokens(bundle))
+    # Unregistered title-case full names are uncertain identity evidence.
+    # Conservatively exclude both words rather than letting the model invent
+    # a relation from a name; a frozen exact binding can restore the relation.
+    for text in texts:
+        for full_name in re.findall(r"\b[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+)+\b", text):
+            names.update(full_name.casefold().split())
     return names
 
 
@@ -593,7 +690,7 @@ def _occurrence_spans(text: str, quote: str) -> list[tuple[int, int]]:
     return starts
 
 
-def _distinct_nonoverlap_quotes(quotes: list[str], row_ids: list[str], outline: list[dict], excluded: set[str] | None = None) -> bool:
+def _distinct_nonoverlap_quotes(quotes: list[str], row_ids: list[str], outline: list[dict], excluded: set[str] | None = None, *, minimum: int = 2) -> bool:
     if len(quotes) != 2 or len(row_ids) != 2 or row_ids[0] == row_ids[1] or not all(isinstance(q, str) and _text_len(q) >= 12 for q in quotes):
         return False
     by_id = {row.get("row_id"): row for row in outline}
@@ -609,13 +706,32 @@ def _distinct_nonoverlap_quotes(quotes: list[str], row_ids: list[str], outline: 
     if root_id(first) == root_id(second):
         return False
     names = {name.casefold() for quote in quotes for name in re.findall(r"\b([A-Z][a-z]+)[’']s\b", quote)}
-    return (len((_tokens(quotes[0]) & _tokens(quotes[1])) - names - (excluded or set())) >= 2
+    return (len((_tokens(quotes[0]) & _tokens(quotes[1])) - names - (excluded or set())) >= minimum
             and all(quote in row.get("text", "") for quote, row in zip(quotes, (first, second))))
 
 
+def _canonical_obligation(value: str) -> str:
+    value = value.casefold().replace("’", "'")
+    value = re.sub(r"\bdon't\b", "do not", value)
+    value = re.sub(r"\bdoesn't\b", "does not", value)
+    value = re.sub(r"\bneedn't\b", "need not", value)
+    value = re.sub(r"\bcan't\b", "cannot", value)
+    value = re.sub(r"\b([a-z]+)n't\b", r"\1 not", value)
+    return value
+
+
 def _omission_tokens(value: str) -> list[str]:
+    # Calendar dates stay atomic: Oct 9 cannot match Oct 19 plus day 9.
+    value = _canonical_obligation(value)
+    value = re.sub(r"\b(20\d{2})-(\d{1,2})-(\d{1,2})\b", lambda m: f" date_{int(m.group(2))}_{int(m.group(3))} {m.group(1)} ", value)
+    value = re.sub(r"\b(\d{1,2})/(\d{1,2})/(20\d{2})\b", lambda m: f" date_{int(m.group(1))}_{int(m.group(2))} {m.group(3)} ", value)
+    months = {name.casefold(): number for number, name in enumerate(calendar.month_name) if name}
+    months.update({name.casefold(): number for number, name in enumerate(calendar.month_abbr) if name})
+    months["sept"] = 9
+    value = re.sub(r"\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sep|sept|october|oct|november|nov|december|dec)\s+(\d{1,2})\b",
+                   lambda m: f" date_{months[m.group(1)]}_{int(m.group(2))} ", value)
     return [token.removesuffix("'s") if token.endswith("'s") else token
-            for token in re.findall(r"[a-z]+(?:'[a-z]+)?|\d+", value.casefold().replace("’", "'"))
+            for token in re.findall(r"date_[a-z0-9_]+|[a-z]+(?:'[a-z]+)?|\d+", value)
             if token not in OMISSION_FUNCTION_WORDS]
 
 
@@ -626,22 +742,51 @@ def _contains_in_order(needles: list[str], haystack: list[str]) -> bool:
     return any(haystack[i:i + width] == needles for i in range(len(haystack) - width + 1))
 
 
+def _obligation_clauses(value: str) -> list[str]:
+    # Never pool words or negations across sentences or comma clauses.
+    # Calendar commas and abbreviation dots do not divide an obligation.
+    value = re.sub(r"(?i)\b(jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.", r"\1", value)
+    value = re.sub(r"(?<=\d),[ \t]*(?=20\d{2}\b)", " ", value)
+    value = re.sub(r"(?i)\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday),[ \t]*(?=[a-z]+[ \t]+\d)", r"\1 ", value)
+    # A comma after an explicit leading deadline keeps the same obligation.
+    value = re.sub(r"(?i)^(by|on)[ \t]+(monday|tuesday|wednesday|thursday|friday|saturday|sunday),[ \t]*", r"\1 \2 ", value)
+    value = re.sub(r"(?i)^(by|on)[ \t]+([a-z]+[ \t]+\d{1,2}(?:[ \t]+20\d{2})?|20\d{2}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/20\d{2}),[ \t]*",
+                   lambda m: f"{m.group(1)} {m.group(2)} " if _date_expressions(m.group(2)) else m.group(0), value)
+    value = re.sub(r"(?i)\b(?:but|however|although|yet)\b", ";", value)
+    return [part.strip() for part in re.split(r"[.!?;\n]|,(?![ \t]*\d)", value) if part.strip()]
+
+
+def _deadline_reorder(tokens: list[str]) -> list[str]:
+    # Only move an explicit leading 'by/on Friday' deadline to the end.
+    # Arbitrary action-word reordering remains uncertain.
+    if len(tokens) >= 3 and (tokens[0] in WEEKDAYS or tokens[0].startswith("date_")):
+        width = 2 if tokens[0].startswith("date_") and re.fullmatch(r"20\d{2}", tokens[1]) else 1
+        return tokens[width:] + tokens[:width]
+    return tokens
+
+
 def _printed_in_one_surface(source_quote: str, surfaces: list[str]) -> bool:
-    expected = _omission_tokens(source_quote)
+    expected_clauses = _obligation_clauses(source_quote)
+    if len(expected_clauses) != 1:
+        return False
+    expected = _omission_tokens(expected_clauses[0])
     if not expected:
         return False
     negations = {"no", "not", "never", "cannot", "without"}
-    negations.update(token for surface in [source_quote, *surfaces] for token in _omission_tokens(surface) if token.endswith("n't"))
     for surface in surfaces:
-        tokens = _omission_tokens(surface)
-        # Reordering a deadline does not remove the action. Preserve word counts
-        # and negation, and do not combine evidence from separate rows.
-        expected_counts, actual_counts = Counter(expected), Counter(tokens)
-        if not all(actual_counts[word] >= count for word, count in expected_counts.items()):
-            continue
-        if set(tokens) & negations != set(expected) & negations:
-            continue
-        return True
+        clauses = _obligation_clauses(surface)
+        for clause in clauses:
+            actual = _omission_tokens(clause)
+            if bool(set(expected) & negations) != bool(set(actual) & negations):
+                continue
+            if _contains_in_order(expected, actual):
+                # Negation belongs to the matching action, not other text.
+                if set(expected) & negations == set(actual) & negations:
+                    return True
+            if re.match(r"(?i)^(?:by|on)\s+", clause):
+                reordered = _deadline_reorder(actual)
+                if _contains_in_order(expected, reordered):
+                    return True
     return False
 
 
@@ -654,6 +799,9 @@ def _bundle_source_map(bundle: dict) -> dict[str, dict]:
 
 
 def _binding_matches(bundle: dict, category: str, fact_id: str, letter_quote: str) -> bool:
+    state = bundle.get("label_state", {})
+    if not isinstance(state, dict) or state.get("frozen") is not True or not all(isinstance(state.get(key), str) and state[key].strip() for key in ("reviewer", "version", "frozen_at")):
+        return False
     return any(_canonical_category(b.get("category", "")) == category and b.get("fact_id") == fact_id
                and _sanitize_text(b.get("letter_quote", "")) == letter_quote and isinstance(b.get("reason"), str) and bool(b["reason"].strip())
                for b in bundle.get("reviewer_bindings", []) if isinstance(b, dict))
@@ -716,11 +864,13 @@ def _validate_finding(bundle: dict, finding: dict, request: dict, local: dict) -
         errors.append("duplicate needs two letter_quotes")
         quotes = []
     if cat == "duplicate":
+        if not _registered_person_tokens(bundle):
+            errors.append("duplicate relation requires valid registered child names; no frozen two-row binding is supported")
         row_ids = finding.get("row_ids")
         if not isinstance(row_ids, list) or not all(isinstance(row_id, str) for row_id in row_ids):
             errors.append("duplicate needs two outline row_ids")
             row_ids = []
-        if not _distinct_nonoverlap_quotes(quotes, row_ids, request["letter_outline"], _person_tokens(bundle)):
+        if not _distinct_nonoverlap_quotes(quotes, row_ids, request["letter_outline"], _person_tokens(bundle), minimum=2):
             errors.append("duplicate needs two exact quotes from different independent outline rows")
     if cat != "duplicate" and (not isinstance(quotes[0], str) or _text_len(quotes[0]) < 12):
         errors.append("letter quote must contain at least 12 non-whitespace characters")
@@ -747,7 +897,7 @@ def _validate_finding(bundle: dict, finding: dict, request: dict, local: dict) -
         errors.append("source receipt time is not verified before send")
     if source_present:
         letter_quote = finding.get("letter_quote")
-        if isinstance(letter_quote, str) and not (_has_overlap(sq, letter_quote, _person_tokens(bundle)) or (cat == "wrong_date" and _date_overlap(sq, letter_quote))):
+        if isinstance(letter_quote, str) and not ((_registered_person_tokens(bundle) and _has_overlap(sq, letter_quote, _person_tokens(bundle), minimum=2)) or (cat == "wrong_date" and _date_overlap(sq, letter_quote))):
             if not _binding_matches(bundle, cat, original_fact_id, letter_quote):
                 errors.append("source and letter have no distinctive word overlap and no reviewer relation binding")
     return errors
@@ -941,6 +1091,7 @@ def compare(bundle: dict, response: dict) -> dict:
         "raw_response": original_response, "response_sha256": digest(original_response),
         "model": response.get("model"), "model_version": response.get("model_version"),
         "delivery_verified": delivery_verified,
+        "registered_child_names_available": bool(_registered_person_tokens(bundle)),
         "source_time_verified": {sid: _source_time_verified(s, send_time) for sid, s in source_map.items()},
         "coverage_complete": coverage_complete, "category_coverage": category_coverage,
         "assessed_categories": sorted(assessed), "unassessed_categories": sorted(CATEGORIES - assessed),
