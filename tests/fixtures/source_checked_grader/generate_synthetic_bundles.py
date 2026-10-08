@@ -49,7 +49,7 @@ def _case(name, split, sent_at, timezone, sources, html, facts, findings=(), bin
         },
         "label_state": {
             "reviewer": "synthetic fixture author",
-            "version": "4",
+            "version": "5",
             "frozen_at": "2026-09-01T12:00:00Z",
             "frozen": True,
         },
@@ -102,10 +102,10 @@ def synthetic_bundles():
         [{"id": "FACT-J6M3", "source_id": "SRC-N5C2", "source_quote": "The trip costs $0. No payment is due."}],
         [{"category": "fake_task", "letter_quote": "Pay the $25 trip charge by September 4."}]))
     cases.append(_case("duplicate", "dev", "2026-09-01T07:00:00-04:00", "America/New_York",
-        [_source("SRC-S3Y8", "School message: Return one required permission form by September 4.", "2026-08-31T15:10:00-04:00", "synthetic-email", "msg-G7D4")],
-        "<html><body><ul><li data-occurrence-id='OCC-F4L8'>Return the required permission form by September 4.</li><li data-occurrence-id='OCC-X2A5'>Sign and return the permission form before September 4.</li></ul></body></html>",
-        [{"id": "FACT-D9Q1", "source_id": "SRC-S3Y8", "source_quote": "Return one required permission form by September 4."}],
-        [{"category": "duplicate", "letter_quotes": ["Return the required permission form by September 4.", "Sign and return the permission form before September 4."]}]))
+        [_source("SRC-S3Y8", "School message: Return one required excursion permission form by September 4.", "2026-08-31T15:10:00-04:00", "synthetic-email", "msg-G7D4")],
+        "<html><body><ul><li data-occurrence-id='OCC-F4L8'>Return the required excursion permission form by September 4.</li><li data-occurrence-id='OCC-X2A5'>Sign and return the excursion permission form before September 4.</li></ul></body></html>",
+        [{"id": "FACT-D9Q1", "source_id": "SRC-S3Y8", "source_quote": "Return one required excursion permission form by September 4."}],
+        [{"category": "duplicate", "letter_quotes": ["Return the required excursion permission form by September 4.", "Sign and return the excursion permission form before September 4."]}]))
     cases.append(_case("wrong_date", "dev", "2026-09-01T07:00:00-04:00", "America/New_York",
         [_source("SRC-U8B4", "School notice: Maya's class play is September 8 at 3:00 p.m.", "2026-08-31T15:10:00-04:00", "synthetic-email", "msg-H6V2")],
         "<html><body><p>Maya's class play is September 9 at 3:00 p.m.</p></body></html>",
@@ -250,6 +250,22 @@ def synthetic_bundles():
         "<html><body><p>The art show is September 28.</p></body></html>",
         [{"id": "FACT-R3C7", "source_id": "SRC-Q2J6", "source_quote": "The art show is September 28."}], family=overlap_family))
 
+    # v5 retains the fictional gold but makes narrow, explicit relations private.
+    # One topic word alone is no longer sufficient model evidence.
+    single_topic_relations = {
+        "FACT-R8V1": "The class play is September 9 at 3:00 p.m.",
+        "FACT-A3K7": "Maya's class play is September 9 at 3:00 p.m.",
+        "FACT-S8D2": "Maya's class assembly is September 26 at 10:00 a.m.",
+        "FACT-Q5H8": "Tomorrow morning, Saturday September 5, the class photo begins at 8:15 a.m.",
+    }
+    for bundle in cases:
+        for fact in bundle["expected_facts"]:
+            if fact["id"] in single_topic_relations:
+                bundle.setdefault("reviewer_bindings", []).append({
+                    "category": "wrong_date", "fact_id": fact["id"],
+                    "letter_quote": single_topic_relations[fact["id"]],
+                    "reason": "The fictional fixture author explicitly assigns this printed event to the same source event; only its date changed.",
+                })
     return cases
 
 

@@ -81,11 +81,11 @@ def test_request_exposes_only_canonical_verified_source_receipt_time():
     assert "complete" not in req["sources"][0]
 
 
-def test_preview_selects_only_first_real_preheader_and_skips_fold_markers():
+def test_multiple_real_preheaders_are_ambiguous_and_skip_fold_markers():
     markup = ('<span data-dn-fold style="display:none">Fold marker</span>'
               '<div id="preheader" style="display:none">First real preview</div>'
               '<div class="preheader" style="display:none">Second preview</div>')
-    assert inbox_preview_text(markup) == "First real preview"
+    assert inbox_preview_text(markup) == ""
 
 
 def test_model_request_strips_urls_markup_attributes_comments_scripts_and_hidden_content():
@@ -187,8 +187,8 @@ def test_source_quote_overlap_excludes_dates_and_requires_binding_for_unrelated_
     b["reviewer_bindings"][0]["reason"] = "Frozen reviewer verified the relation."
     finding["source_quote"] = "Monday"
     finding["reason"] = "The date differs in the letter."
-    short_source = compare(b, response(b, [finding]))
-    assert len(short_source["evidence_validated_model_findings"]) == 1
+    with pytest.raises(ValueError, match="too short or not meaningful"):
+        request_for(b)
 
 
 @pytest.mark.parametrize("source_quote", ["Class trip October 12", "Leo October 12"])
@@ -433,3 +433,144 @@ def test_omission_print_check_does_not_flatten_rows_or_ignore_inserted_negation(
     b["delivered_html"] = "<p>Do not return form Friday.</p>"
     b["delivery_provenance"]["html_sha256"] = hashlib.sha256(b["delivered_html"].encode()).hexdigest()
     assert not any("already printed" in error for error in compare(b, response(b, [finding]))["per_category"]["omission"]["validation_errors"])
+
+
+@pytest.mark.parametrize("unsafe", [
+    "track?t=PRIVATE_SENTINEL", "https%3A%2F%2Fx.test%2Fa%3Ft%3DPRIVATE_SENTINEL",
+    "t=PRIVATE_SENTINEL&user=7", "https://x.test/path\n?key=PRIVATE_SENTINEL",
+    "track?t=\nPRIVATE_SENTINEL", "x.test/track?key=\nPRIVATE_SENTINEL",
+    "localhost:5000/admin?key=PRIVATE_SENTINEL", "https://x.test/track?t=\nPRIVATE_SENTINEL&user=7",
+    "https://x.test/path\nPRIVATE_SENTINEL", "ftp://x.test/PRIVATE_SENTINEL", "data:PRIVATE_SENTINEL", "javascript:fetch('PRIVATE_SENTINEL')",
+    "private.sentinel@example.test",
+])
+def test_v5_private_strings_removed_from_every_model_text_surface(unsafe):
+    b = bundle()
+    safe = "Return the signed library permission slip by Friday."
+    b["subject"] = safe + " " + unsafe
+    b["delivered_html"] = '<div class="preheader" style="display:none">' + safe + " " + unsafe + '</div><p>' + safe + " " + unsafe + '</p>'
+    b["sources"][0]["text"] = safe + " " + unsafe
+    b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": safe + " " + unsafe}]
+    payload = json.dumps(request_for(b))
+    assert "PRIVATE_SENTINEL" not in payload
+    assert "private.sentinel" not in payload
+    assert "example.test" not in payload
+    assert "Return the signed library permission slip by Friday." in payload
+
+
+@pytest.mark.parametrize("source, printed", [
+    ("Return Maya's blue permission form by Friday", "By Friday return Maya's blue permission form"),
+    ("Return the library permission slip by Friday", "No need to return the library permission slip by Friday"),
+])
+def test_v5_omission_reordering_and_negation(source, printed):
+    b = bundle()
+    b["sources"][0]["text"] = source
+    b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": source}]
+    b["delivered_html"] = '<p>' + printed + '</p>'
+    finding = {"category": "omission", "missing_fact_id": "f1", "source_id": "s1", "source_quote": source, "reason": "Probe omission"}
+    errors = compare(b, response(b, [finding]))["per_category"]["omission"]["validation_errors"]
+    assert any("already printed" in error for error in errors) is (not printed.startswith("No need"))
+
+
+def test_v5_names_and_common_verbs_do_not_bind_unrelated_facts():
+    b = bundle()
+    source = "Return Maya's library books on Monday"
+    b["kids"] = [{"name": "Maya"}]
+    b["sources"][0]["text"] = source
+    b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": source}]
+    b["delivered_html"] = "<p>Return Maya's swimming goggles on Tuesday</p>"
+    finding = {"category": "wrong_date", "fact_id": "f1", "source_id": "s1", "source_quote": source, "letter_quote": "Return Maya's swimming goggles on Tuesday", "reason": "Probe unrelated fact"}
+    assert any("distinctive word overlap" in error for error in compare(b, response(b, [finding]))["per_category"]["wrong_date"]["validation_errors"])
+
+
+def test_v5_separate_unrelated_rows_cannot_prove_duplicate():
+    b = bundle()
+    quotes = ["Return library books Friday", "Return swimming goggles Friday"]
+    b["delivered_html"] = ''.join('<p>' + q + '</p>' for q in quotes)
+    finding = {"category": "duplicate", "letter_quotes": quotes, "reason": "Probe unrelated rows"}
+    assert any("independent outline rows" in error for error in compare(b, response(b, [finding]))["per_category"]["duplicate"]["validation_errors"])
+
+
+def test_v5_numeric_opacity_and_nested_one_brain_row_boundaries():
+    from source_checked_grader import letter_outline
+    markup = '<p style="opacity:0.00">Hidden sentinel</p><table class="dn-row" data-dn-one-brain-row="1"><tr><td>Return library books<table><tr><td>by Friday</td></tr></table></td></tr></table>'
+    assert "Hidden sentinel" not in visible_text(markup)
+    outline = letter_outline(markup)
+    assert len(outline) == 1
+    assert outline[0]["row_type"] == "event"
+    assert outline[0]["text"] == "Return library books by Friday"
+
+
+@pytest.mark.parametrize("category", ["junk", "fake_task"])
+def test_v5_subject_letter_only_findings_are_reportable(category):
+    b = bundle()
+    b["subject"] = "Pay the invented swimming invoice today"
+    finding = {"category": category, "letter_quote": b["subject"], "reason": "Unsupported subject content"}
+    assert len(compare(b, response(b, [finding]))["evidence_validated_model_findings"]) == 1
+
+
+@pytest.mark.parametrize("quote", ["Fri", "by Friday", "Monday"])
+def test_v5_short_weekday_fact_quotes_are_rejected(quote):
+    b = bundle()
+    b["sources"][0]["text"] = quote
+    b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": quote}]
+    with pytest.raises(ValueError, match="too short or not meaningful"):
+        request_for(b)
+
+
+def test_v5_ambiguous_preheader_prevents_clean_assessment():
+    b = bundle()
+    b["delivered_html"] += '<div class="preheader" style="display:none">Another plausible preview</div>'
+    b["delivery_provenance"]["html_sha256"] = hashlib.sha256(b["delivered_html"].encode()).hexdigest()
+    req = request_for(b)
+    assert req["inbox_preview_ambiguous"] is True
+    report = compare(b, response(b))
+    assert report["coverage_complete"] is False
+    assert report["cleanliness_claim_allowed"] is False
+
+
+def test_v5_single_topic_fact_requires_explicit_private_binding():
+    b = bundle()
+    quote = "Maya art Friday"
+    b["sources"][0]["text"] = quote
+    b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": quote}]
+    b["delivered_html"] = "<p>Maya art next Monday morning</p>"
+    finding = {"category": "wrong_date", "fact_id": "f1", "source_id": "s1", "source_quote": quote, "letter_quote": "Maya art next Monday morning", "reason": "Probe one topic"}
+    b["kids"] = ["Maya"]
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+    b["reviewer_bindings"] = [{"category": "wrong_date", "fact_id": "f1", "letter_quote": finding["letter_quote"], "reason": "A fictional reviewer explicitly identifies the same art event."}]
+    assert len(compare(b, response(b, [finding]))["evidence_validated_model_findings"]) == 1
+
+
+def test_v5_duplicate_cannot_link_on_registered_child_and_one_topic():
+    b = bundle()
+    b["kids"] = [{"name": "Maya"}]
+    quotes = ["Maya library books Friday", "Maya library reading Tuesday"]
+    b["delivered_html"] = ''.join('<p>' + q + '</p>' for q in quotes)
+    finding = {"category": "duplicate", "letter_quotes": quotes, "reason": "Only child and generic location shared"}
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+@pytest.mark.parametrize("url", ["https://x.test/path", "track?t=", "x.test/track?key="])
+@pytest.mark.parametrize("wrapper, separator", [("span", "\n"), ("p", "<br>"), ("span", "<br>")])
+def test_v5_wrapped_url_secrets_do_not_leak_through_outline_fallback_or_breaks(wrapper, separator, url):
+    b = bundle()
+    safe = "Return the signed library permission slip by Friday."
+    content = safe + " " + url + separator + "PRIVATE_SENTINEL"
+    markup = '<' + wrapper + '>' + content + '</' + wrapper + '>'
+    b["subject"] = safe + " " + url + "\nPRIVATE_SENTINEL"
+    b["delivered_html"] = '<div class="preheader" style="display:none">' + content + '</div>' + markup
+    b["sources"][0]["text"] = markup
+    b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": markup}]
+    req = request_for(b)
+    assert "PRIVATE_SENTINEL" not in json.dumps(req)
+    for text in (req["subject"], req["letter_visible_text"], req["inbox_preview_text"], req["sources"][0]["text"], req["expected_facts"][0]["source_quote"], req["letter_outline"][0]["text"]):
+        assert text == safe
+
+
+@pytest.mark.parametrize("negation", ["Don't", "Don’t", "Needn't", "Needn’t", "Shouldn't", "Shouldn’t"])
+def test_v5_omission_preserves_straight_and_curly_contraction_negation(negation):
+    from source_checked_grader import _printed_in_one_surface
+    source = "Return library books Friday"
+    assert _printed_in_one_surface(source, [negation + " return library books Friday"]) is False
+    assert _printed_in_one_surface(negation + " return library books Friday", [source]) is False
+    assert _printed_in_one_surface(negation + " return library books Friday", [negation.replace("’", "'") + " return library books Friday"]) is True
