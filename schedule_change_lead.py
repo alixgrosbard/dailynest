@@ -122,8 +122,14 @@ _DESC_UNPLANNED_RE = re.compile(
     r"location|place|venue)|unexpected|unplanned|emergency|"
     r"closed\s+due\s+to(?!\s+(?:the\s+)?(?:holiday|observance))|"
     r"due\s+to\s+(?:the\s+)?(?:weather|snow|storm|an?\s+emergency|"
-    r"flood\w*|power|a\s+water)|power\s+(?:outage|failure)|water\s+main)"
-    r"\b", re.I)
+    r"flood\w*|power|a\s+water)|power\s+(?:outage|failure)|water\s+main|"
+    # A stated cause, however it is phrased. Bare "weather" is not one
+    # ("weather permitting"); a named hazard is.
+    r"outages?|broke|broken|burst|leak\w*|boiler|no\s+heat|no\s+power|"
+    r"no\s+water|heating|snow\w*|ice\s+storm|icy|storms?|hurricane|"
+    r"tornado|flood\w*|unsafe|hazard\w*|lockdown|threat|outbreak|"
+    r"illness|closed\s+(?:today|tomorrow|unexpectedly)|until\s+further\s+"
+    r"notice)\b", re.I)
 
 _QUOTE_TABLE = {ord(c): "'" for c in "\u2018\u2019\u02bc\u2032\u00b4`"}
 _QUOTE_TABLE.update({ord(c): '-' for c in '\u2010\u2011\u2012'})
@@ -135,30 +141,6 @@ def _plain(text) -> str:
     ones the patterns are written with. Classification input only; the row's
     own words are never changed."""
     return str(text or '').translate(_QUOTE_TABLE)
-
-
-def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
-    first = date(year, month, 1)
-    return first + timedelta(days=(weekday - first.weekday()) % 7
-                             + 7 * (n - 1))
-
-
-def _is_named_holiday_date(day: date) -> bool:
-    """A school-holiday date the calendar fixes by rule (second Monday of
-    October is Indigenous Peoples' / Columbus Day, and so on). A closure
-    phrase on one of these days is the holiday, even when the row never
-    says the holiday's name ("Allen-Stevenson: no camp")."""
-    y = day.year
-    thanksgiving = _nth_weekday(y, 11, 3, 4)
-    last_monday_may = _nth_weekday(y, 5, 0, 1)
-    while (last_monday_may + timedelta(days=7)).month == 5:
-        last_monday_may += timedelta(days=7)
-    return day in {
-        _nth_weekday(y, 9, 0, 1), _nth_weekday(y, 10, 0, 2),
-        _nth_weekday(y, 1, 0, 3), _nth_weekday(y, 2, 0, 3),
-        last_monday_may, thanksgiving, thanksgiving + timedelta(days=1),
-        date(y, 11, 11), date(y, 6, 19), date(y, 12, 24),
-        date(y, 12, 25), date(y, 1, 1)}
 
 
 # Strong phrases only, for the detail line.
@@ -228,13 +210,11 @@ def is_planned_day_off(item) -> bool:
         if _PLANNED_RE.search(title):
             return True
         # The title is only a closure phrase ("Allen-Stevenson: no camp"):
-        # the holiday is named in the detail, or it is the holiday's date.
-        if _CLOSURE_RE.search(title):
-            if _PLANNED_RE.search(desc):
-                return True
-            day = _day(item)
-            if day is not None and _is_named_holiday_date(day):
-                return True
+        # planned only when the detail names the holiday. A date that merely
+        # falls on a holiday proves nothing; a boiler can break on Columbus
+        # Day, and an unexpected closure must still lead.
+        if _CLOSURE_RE.search(title) and _PLANNED_RE.search(desc):
+            return True
         return False
     except Exception:
         return False

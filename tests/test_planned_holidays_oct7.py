@@ -4,8 +4,7 @@ changes". Titles are the ones that shipped.
 Causes (schedule_change_lead.is_planned_day_off):
 - a curly apostrophe ("Peoples’") and non-ASCII hyphens or slashes that
   the holiday / conference patterns never read;
-- a bare "no camp" title whose holiday sat only in its detail line or in its
-  date (the second Monday of October);
+- a bare "no camp" title whose holiday sat only in its detail line;
 - bare weather words in a detail line turning a named holiday into news.
 """
 from datetime import date
@@ -16,7 +15,6 @@ import schedule_change_lead as scl
 
 
 @pytest.mark.parametrize('item', [
-    {'title': 'Allen-Stevenson: no camp'},
     {'title': 'Allen-Stevenson: no camp', 'date': '2026-10-14',
      'description': "Camp closed for Indigenous Peoples' Day"},
     {'title': 'Allen-Stevenson: Indigenous Peoples’ Day - building closed'},
@@ -49,6 +47,16 @@ def test_oct7_planned_holidays_never_lead(item):
      'description': 'Now closed due to a power outage as well.'},
     {'title': 'Parent-teacher conferences (no school) moved to Thursday'},
     {'title': 'Cross Country: no practice Columbus Day'},
+    # Astra's review of ed46f1a2: a date that falls on a holiday is not
+    # proof the closure was planned.
+    {'title': 'Allen-Stevenson: no camp'},
+    {'title': 'School closed'},
+    {'title': 'School closed', 'description': 'The boiler broke overnight.'},
+    {'title': 'School closed',
+     'description': 'Snow has made the roads unsafe.'},
+    {'title': 'School closed', 'description': 'The building has no heat.'},
+    {'title': "Indigenous Peoples' Day - school closed",
+     'description': 'The building has no heat, so the make-up day is off.'},
 ])
 def test_oct7_real_changes_still_lead(item):
     item = dict({'date': '2026-10-12'}, **item)
@@ -57,9 +65,16 @@ def test_oct7_real_changes_still_lead(item):
     assert scl.subject_lead([item], date(2026, 10, 7)) == item['title']
 
 
-def test_named_holiday_dates_are_the_ones_the_calendar_fixes():
-    assert scl._is_named_holiday_date(date(2026, 10, 12))   # 2nd Mon Oct
-    assert scl._is_named_holiday_date(date(2026, 5, 25))    # Memorial Day
-    assert scl._is_named_holiday_date(date(2026, 11, 26))   # Thanksgiving
-    assert not scl._is_named_holiday_date(date(2026, 10, 13))
-    assert not scl._is_named_holiday_date(date(2026, 10, 19))
+def test_published_calendar_holiday_stays_planned_on_the_same_date():
+    """The source-backed path: the school's own calendar row is planned."""
+    item = {'title': 'School closed', 'date': '2026-10-12',
+            '_school_calendar': True, 'source': 'school_calendar',
+            'kind': 'no_school'}
+    assert scl.is_planned_day_off(item)
+    assert not scl.is_schedule_change(item)
+
+
+def test_weather_permitting_is_not_a_cause():
+    item = {'title': 'Columbus Day - no school', 'date': '2026-10-12',
+            'description': 'Weather permitting, the fair is Saturday.'}
+    assert scl.is_planned_day_off(item)
