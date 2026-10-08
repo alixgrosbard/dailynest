@@ -195,8 +195,8 @@ def send_guinea_pig_email(to_email, first_name='Alix', connect_url=CONNECT_URL,
     built = build_guinea_pig_email(first_name=first_name, connect_url=connect_url)
     send = sender
     if send is None:
-        from email_service import send_email
-        send = send_email
+        from email_service import send_customer_email
+        send = send_customer_email
     kwargs = dict(
         to=email,
         subject=built['subject'],

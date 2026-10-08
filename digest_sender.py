@@ -1447,6 +1447,30 @@ def verify_hidden_review_token(user_id: str, token: str) -> bool:
     return hmac.compare_digest(expected, token)
 
 
+# The letter's visible unsubscribe anchor, whatever host the renderer printed
+# and whatever case or spacing its inline style used. The one-brain footer
+# prints `color:#8A8A94` and the older v2 footer `color:#8a8a94`; the swap used
+# to match one exact lowercase string, so a co-parent's copy of the one-brain
+# letter kept the account holder's dead link (Oct 7 2026) while the plain-text
+# part, appended unconditionally, carried the right one. Match the anchor by
+# what it IS (an <a> to a bare /unsubscribe whose label is "Unsubscribe"),
+# keep every attribute the renderer wrote, and change only the href and,
+# for a co-parent, the label.
+_LETTER_UNSUB_ANCHOR_RE = re.compile(
+    r"""<a\b(?P<pre>[^>]*?)\bhref\s*=\s*(?P<q>["'])"""
+    r"""(?:https?://[^"'?#\s]*)?/unsubscribe/?(?P=q)"""
+    r"""(?P<post>[^>]*)>\s*Unsubscribe\s*</a>""",
+    re.IGNORECASE)
+_LETTER_V1_MANAGE_ANCHOR_RE = re.compile(
+    r"""<a\b(?P<pre>[^>]*?)\bhref\s*=\s*(?P<q>["'])"""
+    r"""https?://(?:www\.)?dailynest\.io/settings/?(?P=q)"""
+    r"""(?P<post>[^>]*)>\s*Manage preferences or unsubscribe\s*</a>""",
+    re.IGNORECASE)
+_LETTER_UNSUB_TEXT_LINE_RE = re.compile(
+    r"^(?P<label>[ \t]*Unsubscribe:[ \t]*)https?://\S*?/unsubscribe/?[ \t]*$",
+    re.IGNORECASE | re.MULTILINE)
+
+
 def apply_recipient_unsubscribe_footer(html: str, text: str, base_url: str,
                                        unsub_url: str):
     """Rewrite the in-body Unsubscribe footer for a DIGEST RECIPIENT's copy.
@@ -1463,6 +1487,11 @@ def apply_recipient_unsubscribe_footer(html: str, text: str, base_url: str,
     RECIPIENT_UNSUBSCRIBE_ENABLED is on, so the account holder's copy is never
     touched. Returns (html, text).
 
+    The anchor is found by shape (see _LETTER_UNSUB_ANCHOR_RE), not by one exact
+    string: the one-brain letter prints its footer in a different case than the
+    older v2 footer, and a miss here leaves the co-parent's HTML with the
+    holder's dead link while the text part still gets the right one.
+
     Fully fail-open: any error, empty input, or an unrecognized footer shape
     returns the inputs UNCHANGED. A missed swap costs the recipient the body
     link (they still have the header link); it must never break a send.
@@ -1470,38 +1499,57 @@ def apply_recipient_unsubscribe_footer(html: str, text: str, base_url: str,
     if not unsub_url:
         return html, text
     try:
-        base = (base_url or 'https://dailynest.io').rstrip('/')
+        safe_url = html_escape_attr(unsub_url)
         out_html = html
         if isinstance(out_html, str) and out_html:
-            # v2 footer (every live digest): the quiet standalone line.
-            out_html = out_html.replace(
-                f'<a href="{base}/unsubscribe" '
-                'style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>',
-                f'<a href="{unsub_url}" '
-                'style="color:#8a8a94;text-decoration:none;">'
-                'Unsubscribe from this digest</a>',
-            )
+            # v2 / one-brain footer (every live digest): the quiet line.
+            out_html = _LETTER_UNSUB_ANCHOR_RE.sub(
+                lambda m: (f'<a{m.group("pre")}href={m.group("q")}{safe_url}'
+                           f'{m.group("q")}{m.group("post")}>'
+                           'Unsubscribe from this digest</a>'),
+                out_html)
             # v1 fallback footer (only renders if the v2 assembly raised).
             # Points at /settings, which needs the holder's login.
-            out_html = out_html.replace(
-                '<a href="https://dailynest.io/settings" '
-                'style="color: #C7C7CC; text-decoration: underline;">'
-                'Manage preferences or unsubscribe</a>',
-                f'<a href="{unsub_url}" '
-                'style="color: #C7C7CC; text-decoration: underline;">'
-                'Unsubscribe from this digest</a>',
-            )
+            out_html = _LETTER_V1_MANAGE_ANCHOR_RE.sub(
+                lambda m: (f'<a{m.group("pre")}href={m.group("q")}{safe_url}'
+                           f'{m.group("q")}{m.group("post")}>'
+                           'Unsubscribe from this digest</a>'),
+                out_html)
         out_text = text
-        if isinstance(out_text, str) and out_text:
-            # The text part has no unsubscribe line at all today; give the
-            # recipient one rather than leaving plain-text readers stranded.
-            out_text = out_text + (
-                f"\n\nStop receiving this digest: {unsub_url}\n"
-            )
+        if isinstance(out_text, str) and out_text and unsub_url not in out_text:
+            # The one-brain text already ends with the holder's bare
+            # `Unsubscribe: <base>/unsubscribe`; that line becomes the
+            # recipient's own. Older text parts have none, so one is added.
+            swapped = _LETTER_UNSUB_TEXT_LINE_RE.sub(
+                lambda m: f"Stop receiving this digest: {unsub_url}", out_text)
+            if swapped == out_text:
+                swapped = out_text + (
+                    f"\n\nStop receiving this digest: {unsub_url}\n")
+            out_text = swapped
         return out_html, out_text
     except Exception as e:
         print(f"[digest] recipient unsub footer skipped (non-fatal): {e}")
         return html, text
+
+
+def html_escape_attr(value: str) -> str:
+    """An href value safe to place inside a quoted attribute. The signed links
+    are plain ASCII with a bare `&` between parameters, exactly as the
+    letter has always printed them, so only a quote or angle bracket (never
+    present in a real link) is neutralised."""
+    return (value or '').replace('"', '%22').replace("'", '%27') \
+        .replace('<', '%3C').replace('>', '%3E')
+
+
+def _letter_unsubscribe_headers(target: str) -> dict:
+    """List-Unsubscribe headers for one recipient's copy of the letter.
+
+    `target` is the recipient's signed link (account holder, co-parent, or
+    another account on the send). The RFC 8058 one-click marker rides only on
+    a signed link: it is a POST the target must be able to verify, and
+    /settings or a bare page cannot."""
+    from email_service import unsubscribe_headers
+    return unsubscribe_headers(target)
 
 
 def cancel_anytime_footer_html(base_url: str) -> str:
@@ -1550,6 +1598,9 @@ def apply_holder_unsubscribe_footer(html: str, text: str, base_url: str,
     instead, so the two never cross: a recipient must never receive a link
     keyed to the holder's user_id. Returns (html, text).
 
+    Like the recipient swap, the anchor is matched by shape so the one-brain
+    footer (`#8A8A94`) and the older v2 footer (`#8a8a94`) both take it.
+
     Fully fail-open: any error, empty input, or an unrecognized footer shape
     returns the inputs UNCHANGED. A missed swap leaves today's broken link,
     which is bad but survivable; it must never break a send.
@@ -1557,25 +1608,24 @@ def apply_holder_unsubscribe_footer(html: str, text: str, base_url: str,
     if not unsub_url:
         return html, text
     try:
-        base = (base_url or 'https://dailynest.io').rstrip('/')
+        safe_url = html_escape_attr(unsub_url)
         out_html = html
         if isinstance(out_html, str) and out_html:
-            # v2 footer (every live digest): the quiet standalone line. Only
-            # the Unsubscribe href changes. "Cancel anytime" sits next to it
-            # and is a different URL (/settings/account), so this swap
+            # Only the Unsubscribe href changes. "Cancel anytime" sits next to
+            # it and is a different URL (/settings/account), so this swap
             # leaves it alone.
-            out_html = out_html.replace(
-                f'<a href="{base}/unsubscribe" '
-                'style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>',
-                f'<a href="{unsub_url}" '
-                'style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>',
-            )
+            out_html = _LETTER_UNSUB_ANCHOR_RE.sub(
+                lambda m: (f'<a{m.group("pre")}href={m.group("q")}{safe_url}'
+                           f'{m.group("q")}{m.group("post")}>Unsubscribe</a>'),
+                out_html)
         out_text = text
-        if isinstance(out_text, str) and out_text:
-            # The text part carries no unsubscribe line at all today.
-            out_text = out_text + (
-                f"\n\nManage or stop these emails: {unsub_url}\n"
-            )
+        if isinstance(out_text, str) and out_text and unsub_url not in out_text:
+            swapped = _LETTER_UNSUB_TEXT_LINE_RE.sub(
+                lambda m: f"{m.group('label')}{unsub_url}", out_text)
+            if swapped == out_text:
+                swapped = out_text + (
+                    f"\n\nManage or stop these emails: {unsub_url}\n")
+            out_text = swapped
         return out_html, out_text
     except Exception as e:
         print(f"[digest] holder unsub footer skipped (non-fatal): {e}")
@@ -5077,10 +5127,39 @@ class DigestSender:
             raise RuntimeError(
                 'source controls unavailable: hold_store_failed') from hold_error
 
+    def _without_stopped_partner_copies(self, to_emails):
+        """Drop the address of a household partner who stopped THEIR OWN copy
+        (users.digest_copy_stopped_at). Only that address goes; the account
+        holder's copy, every co-parent and the rest of the household still get
+        the letter. Fail-open: any error, or a result that would leave nobody,
+        keeps the list as it was."""
+        try:
+            holder = ''
+            try:
+                holder = ((self.db.get_user(self.user_id) or {})
+                          .get('email') or '').strip().lower()
+            except Exception:
+                holder = ''
+            kept = []
+            for addr in to_emails or []:
+                key = (addr or '').strip().lower()
+                if (key and key != holder
+                        and self.db.digest_copy_stopped_for_email(key) is True):
+                    print(f"[digest] {key} stopped their own copy; "
+                          f"skipping that address only")
+                    continue
+                kept.append(addr)
+            return kept or to_emails
+        except Exception as e:  # noqa: BLE001
+            print(f"[digest] stopped-copy filter skipped (non-fatal): {e}")
+            return to_emails
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
             to_emails = [to_emails]
+        if not dry_run:
+            to_emails = self._without_stopped_partner_copies(to_emails)
         self._horizon_empty_skipped = False
 
         self._anchor_live_ledger_render_clock(parsed_data)
@@ -5958,6 +6037,36 @@ class DigestSender:
                                 apply_holder_unsubscribe_footer(
                                     html_to_send, text_to_send,
                                     self.base_url, _hu))
+                else:
+                    # An address that is neither this sender's account holder
+                    # nor a digest_recipients row (a household member, or a
+                    # row that lost its id). It still gets a link that works
+                    # for THAT address: their own account's or their one
+                    # recipient row's. Never the holder's token.
+                    from email_service import unsubscribe_url_for_email
+                    _ou = unsubscribe_url_for_email(
+                        _addr, base_url=self.base_url)
+                    if (_ou and 't=' in _ou
+                            and '/unsubscribe/address' not in _ou):
+                        # &a=digest: this press stops THEIR copy of the
+                        # letter. For a household partner the route turns it
+                        # into a stop of their own address only, never the
+                        # primary's letter.
+                        _unsub_target = (
+                            _ou if '/unsubscribe/recipient' in _ou
+                            else _ou + '&a=digest')
+                        if '/unsubscribe/recipient' in _ou:
+                            html_to_send, text_to_send = (
+                                apply_recipient_unsubscribe_footer(
+                                    html_to_send, text_to_send,
+                                    self.base_url, _ou))
+                            html_to_send = strip_holder_cancel_footer(
+                                html_to_send, self.base_url)
+                        else:
+                            html_to_send, text_to_send = (
+                                apply_holder_unsubscribe_footer(
+                                    html_to_send, text_to_send,
+                                    self.base_url, _ou))
             except Exception as _unsub_err:
                 print(f"[digest] recipient unsub-url skipped (non-fatal): "
                       f"{_unsub_err}")
@@ -6135,10 +6244,7 @@ class DigestSender:
                     subject=subject_to_send,
                     html_body=html_to_send,
                     text_body=text_to_send,
-                    extra_headers={
-                        'List-Unsubscribe': f'<{_unsub_target}>',
-                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                    },
+                    extra_headers=_letter_unsubscribe_headers(_unsub_target),
                     idempotency_key=idem_key,
                 )
                 # Capture the Resend message_id for the FIRST recipient

@@ -70,6 +70,10 @@ def _run_digest(db, uid, to_emails, monkeypatch, flag_on):
     return the captured per-recipient sends. Not /admin/render-digest."""
     from digest_sender import DigestSender
     monkeypatch.setenv('RECIPIENT_UNSUBSCRIBE_ENABLED', '1' if flag_on else '0')
+    # These tests pin the RECIPIENT flag against the older holder footer. The
+    # holder fix (default ON since 2026-10-07) has its own tests in
+    # test_holder_unsubscribe.py and test_every_customer_email_unsubscribes.py.
+    monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '0')
     sent = _capture_sends(monkeypatch)
     sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
                           database=db, user_id=uid)

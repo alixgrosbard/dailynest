@@ -1829,6 +1829,30 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # A household PARTNER who stops THEIR OWN copy of the household
+            # letter (2026-10-07). digests_stopped_at lives on the household
+            # primary and stops the whole letter; this one lives on the
+            # partner's own row and the send path honours it for that address
+            # only. NULL = still receiving.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN digest_copy_stopped_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
+            # Addresses that opted out of mail we send to people who have no
+            # account (household-invite and partner-invite targets, the
+            # waitlist, Mother's Day sample leads). Written by the signed,
+            # address-specific /unsubscribe/address link and its one-click
+            # POST; the invite / waitlist / sample send paths skip an address
+            # found here. Never consulted for an account holder's own mail.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS email_suppressions (
+                    email TEXT PRIMARY KEY,
+                    source TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
             # PREVIEW MODE (2026-07-25, founder-ordered). A family in preview
             # mode has their digest built exactly as normal, but DELIVERED to
             # the review address instead of to them — so we find errors in
@@ -18968,6 +18992,115 @@ class Database:
         if not user_id:
             return False
         return self.get_digests_stopped_at(user_id) is not None
+
+    # -------- A PARTNER'S OWN COPY (per-user, not the household) ---------- #
+
+    def set_digest_copy_stopped(self, user_id: str, stopped: bool) -> bool:
+        """Set (True) or clear (False) users.digest_copy_stopped_at on THIS
+        user's own row. The send path skips this address and no other; the
+        household primary's letter and every other recipient are untouched.
+        Returns True if a row was updated."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                if stopped:
+                    cursor.execute(
+                        "UPDATE users SET digest_copy_stopped_at = "
+                        "COALESCE(digest_copy_stopped_at, CURRENT_TIMESTAMP) "
+                        "WHERE id = ?", (user_id,))
+                else:
+                    cursor.execute(
+                        "UPDATE users SET digest_copy_stopped_at = NULL "
+                        "WHERE id = ?", (user_id,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] set_digest_copy_stopped failed: {e}")
+            return False
+
+    def digest_copy_stopped(self, user_id: str) -> bool:
+        """True iff this user stopped their own copy. Fail-OPEN to False."""
+        if not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT digest_copy_stopped_at FROM users WHERE id = ?",
+                    (user_id,))
+                row = cursor.fetchone()
+                return bool(row and row[0])
+        except Exception as e:
+            print(f"[DB] digest_copy_stopped failed: {e}")
+            return False
+
+    def digest_copy_stopped_for_email(self, email: str) -> bool:
+        """True iff an account with this address stopped its own copy.
+        Fail-OPEN to False so a read error never drops a letter."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM users WHERE LOWER(email) = ? "
+                    "AND digest_copy_stopped_at IS NOT NULL LIMIT 1",
+                    (addr,))
+                return cursor.fetchone() is not None
+        except Exception as e:
+            print(f"[DB] digest_copy_stopped_for_email failed: {e}")
+            return False
+
+    # -------- ADDRESS-LEVEL SUPPRESSION (people with no account) ---------- #
+
+    def suppress_email(self, email: str, source: str = None) -> bool:
+        """Record that this ADDRESS opted out of invite / waitlist / sample
+        mail. Idempotent; the first source and time are kept."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT OR IGNORE INTO email_suppressions "
+                    "(email, source) VALUES (?, ?)", (addr, source))
+                return True
+        except Exception as e:
+            print(f"[DB] suppress_email failed: {e}")
+            return False
+
+    def is_email_suppressed(self, email: str) -> bool:
+        """True iff the address opted out. Fail-OPEN would SEND to someone who
+        opted out, so this fails CLOSED: a read error reads as suppressed."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM email_suppressions WHERE email = ?",
+                    (addr,))
+                return cursor.fetchone() is not None
+        except Exception as e:
+            print(f"[DB] is_email_suppressed failed (treating as suppressed): {e}")
+            return True
+
+    def unsuppress_email(self, email: str) -> bool:
+        """Lift an address-level opt-out (admin / the person asking again)."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM email_suppressions WHERE email = ?", (addr,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] unsuppress_email failed: {e}")
+            return False
 
     # -------- REPORT A MISTAKE (/report-mistake) -------------------------- #
 
