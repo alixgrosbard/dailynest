@@ -8049,6 +8049,121 @@ class DigestSender:
                 print(f'[weather] park date unreadable (non-fatal): {e}')
         return local_now.date()
 
+    # ------------------------------------------------------------------
+    # SINCE YESTERDAY (2026-10-08, founder-only): what is new or changed
+    # since the last delivered letter, as one block under the weather.
+    # Deterministic, no model call, fail-open to no block. since_yesterday.py.
+    def _one_brain_since_rows(self, sections) -> list:
+        """Every (kind, item) about to print, nested to-dos included."""
+        rows = []
+        try:
+            for _title, items in sections or []:
+                for kind, item in items or []:
+                    if not isinstance(item, dict):
+                        continue
+                    rows.append((kind, item))
+                    if kind == 'event':
+                        for action in item.get('_context_actions') or []:
+                            if isinstance(action, dict):
+                                rows.append(('action', action))
+        except Exception:
+            return []
+        return rows
+
+    def _one_brain_since_yesterday_active(self) -> bool:
+        try:
+            import since_yesterday
+            return since_yesterday.enabled_for(self._cached_user_email)
+        except Exception:
+            return False
+
+    def _one_brain_since_yesterday_baseline(self):
+        """The last delivered letter's note, read once per sender."""
+        if hasattr(self, '_since_yesterday_note'):
+            return self._since_yesterday_note
+        note = None
+        try:
+            import since_yesterday
+            today_iso = self._one_brain_letter_day().isoformat()
+            _sent, note = since_yesterday.baseline(
+                self.db, self.user_id, today_iso)
+        except Exception as exc:
+            print(f'[since-yesterday] baseline skipped (non-fatal): {exc}')
+            note = None
+        self._since_yesterday_note = note
+        return note
+
+    def _one_brain_since_yesterday_lines(self, rows) -> list:
+        if not self._one_brain_since_yesterday_active():
+            return []
+        try:
+            import since_yesterday
+            note = self._one_brain_since_yesterday_baseline()
+            if not note:
+                return []
+            own = {str(self._cached_user_email or '').lower()}
+            try:
+                user = self.db.get_user(self.user_id) if self.db else None
+                if user and user.get('email'):
+                    own.add(str(user['email']).lower())
+            except Exception:
+                pass
+            lines = since_yesterday.compare(
+                note, rows, self._one_brain_letter_day(), own_emails=own)
+            if lines:
+                print(f'[since-yesterday] user={self._cached_user_email or self.user_id} '
+                      f'lines={len(lines)} '
+                      f'kinds={",".join(line["kind"] for line in lines)}')
+            return lines
+        except Exception as exc:
+            print(f'[since-yesterday] skipped (non-fatal): {exc}')
+            return []
+
+    def _one_brain_since_yesterday_html(self, rows) -> str:
+        lines = self._one_brain_since_yesterday_lines(rows)
+        if not lines:
+            return ''
+        try:
+            import since_yesterday
+
+            def _url(item):
+                return self._v2_source_url(
+                    str(item.get('gmail_id') or item.get('source_email_id') or ''),
+                    str(item.get('source_subject') or ''), item=item)
+
+            return since_yesterday.render_html(
+                lines, self._one_brain_since_yesterday_baseline(),
+                self._one_brain_letter_day(), source_url_for=_url,
+                kid_pill=self._v2_kid_pill)
+        except Exception as exc:
+            print(f'[since-yesterday] render skipped (non-fatal): {exc}')
+            return ''
+
+    def _one_brain_since_yesterday_text(self, rows) -> list:
+        lines = self._one_brain_since_yesterday_lines(rows)
+        if not lines:
+            return []
+        try:
+            import since_yesterday
+            return since_yesterday.render_text(
+                lines, self._one_brain_since_yesterday_baseline(),
+                self._one_brain_letter_day())
+        except Exception:
+            return []
+
+    def _one_brain_since_yesterday_embed(self, html: str, rows) -> str:
+        """Write tomorrow's baseline into the stored letter. OFF = untouched."""
+        if not self._one_brain_since_yesterday_active():
+            return html
+        try:
+            import since_yesterday
+            return since_yesterday.embed(
+                html, since_yesterday.snapshot_rows(rows),
+                self._v2_now_local().isoformat())
+        except Exception as exc:
+            print(f'[since-yesterday] note skipped (non-fatal): {exc}')
+            return html
+
     def _one_brain_weather_sentence(self) -> str:
         """WEATHER_LINE_ENABLED -- one line of real forecast numbers and
         what to put the kids in. '' when off, when there is no ZIP on
@@ -8238,6 +8353,10 @@ class DigestSender:
         change_lines = []
         lines.append('')  # placeholder, replaced below
         change_at = len(lines) - 1
+        # SINCE YESTERDAY: same lines as the HTML block, same place (after
+        # a schedule-change lead, before the day highlights).
+        lines.extend(self._one_brain_since_yesterday_text(
+            self._one_brain_since_rows(change_sections + sections)))
         lines.extend(self._one_brain_day_highlights_text(parsed_data))
         opening_text = self._classroom_opening_parts(parsed_data).get('text', '')
         if opening_text:
@@ -27408,6 +27527,11 @@ class DigestSender:
 
         self._clean_letter_report = None
         chronological = self._one_brain_chronological_sections(parsed_data)
+        # SINCE YESTERDAY (2026-10-08, founder-only): the rows about to
+        # print, flattened once, for the opener's comparison and for the
+        # invisible note the next letter compares against (since_yesterday.py).
+        since_rows = self._one_brain_since_rows(chronological)
+        since_html = self._one_brain_since_yesterday_html(since_rows)
         # A schedule-change section sits above everything else in the body,
         # day highlights and the Sunday blocks included.
         import schedule_change_lead as _change_lead
@@ -27593,7 +27717,7 @@ class DigestSender:
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
             f'</div>{self._one_brain_weather_html()}'
-            f'{changes_html}'
+            f'{changes_html}{since_html}'
             f'{self._one_brain_day_highlights_html(parsed_data)}'
             f'{self._classroom_opening_parts(parsed_data).get("html", "")}'
             f'{explanation_html}{sections}{held_comment}{hidden_html}'
@@ -27609,6 +27733,8 @@ class DigestSender:
             f'<a href="{self.base_url}/unsubscribe" style="color:#8A8A94;'
             'text-decoration:none;">Unsubscribe</a></div>'
             '</td></tr></table></td></tr></table></body></html>')
+        one_brain_html = self._one_brain_since_yesterday_embed(
+            one_brain_html, since_rows)
         return self._briefing_changes_finalize(one_brain_html)[0]
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
