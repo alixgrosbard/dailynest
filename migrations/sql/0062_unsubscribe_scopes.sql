@@ -1,4 +1,4 @@
--- 0061_unsubscribe_scopes
+-- 0062_unsubscribe_scopes
 --
 -- Every customer email carries a working unsubscribe (2026-10-07).
 --

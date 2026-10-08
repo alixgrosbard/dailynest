@@ -1,13 +1,13 @@
 """unsubscribe_scopes
 
 A household partner's own-copy stop (users.digest_copy_stopped_at) and the
-address-level suppression table for people with no account. Revision 0061,
-chained off 0060.
+address-level suppression table for people with no account. Revision 0062,
+chained off 0061 (Gmail renewal cycles).
 
-See migrations/sql/0061_unsubscribe_scopes.sql for the DDL.
+See migrations/sql/0062_unsubscribe_scopes.sql for the DDL.
 
-Revision ID: 0061
-Revises: 0060
+Revision ID: 0062
+Revises: 0061
 Create Date: 2026-10-07 00:00:00.000000
 
 """
@@ -18,13 +18,13 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = '0061'
-down_revision: Union[str, Sequence[str], None] = '0060'
+revision: str = '0062'
+down_revision: Union[str, Sequence[str], None] = '0061'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 _SQL_PATH = os.path.join(
-    os.path.dirname(__file__), '..', 'sql', '0061_unsubscribe_scopes.sql')
+    os.path.dirname(__file__), '..', 'sql', '0062_unsubscribe_scopes.sql')
 
 
 def _statements():

@@ -7750,7 +7750,7 @@ class PostgresDatabase:
         return self.get_digests_stopped_at(user_id) is not None
 
     def set_digest_copy_stopped(self, user_id: str, stopped: bool) -> bool:
-        """Mirror of the SQLite method; column added in migration 0061."""
+        """Mirror of the SQLite method; column added in migration 0062."""
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
@@ -7802,7 +7802,7 @@ class PostgresDatabase:
             return False
 
     def suppress_email(self, email: str, source: str = None) -> bool:
-        """Mirror of the SQLite method; table added in migration 0061."""
+        """Mirror of the SQLite method; table added in migration 0062."""
         addr = (email or '').strip().lower()
         if not addr:
             return False

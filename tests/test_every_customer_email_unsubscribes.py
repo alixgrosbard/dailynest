@@ -688,6 +688,37 @@ class TestHouseholdPartnerCopy:
         assert world['db'].digest_copy_stopped(pid) is True
         assert world['db'].digests_stopped(world['uid']) is False
 
+    def test_failed_partner_save_never_says_it_worked(
+            self, world, sent, monkeypatch):
+        import web_server
+        from database import Database
+        pid = self._partner(world)
+        monkeypatch.setattr(Database, 'set_digest_copy_stopped',
+                            lambda self, uid, stopped: False)
+        client = web_server.app.test_client()
+        url = email_service.signed_unsubscribe_url(pid).replace(BASE, '')
+        resp = client.post(url, data={'action': 'stop_my_copy'})
+        page = resp.get_data(as_text=True)
+        assert resp.status_code == 500
+        assert "didn't save" in page
+        assert 'Your copy is stopped' not in page
+        assert world['db'].digest_copy_stopped(pid) is False
+
+    def test_failed_partner_one_click_is_not_a_2xx(
+            self, world, sent, monkeypatch):
+        import web_server
+        from database import Database
+        pid = self._partner(world)
+        _sender(world).generate_and_send(
+            [HOLDER, PARTNER], one_brain_parsed(), 1)
+        header = _header_url(_by_to(sent, PARTNER)['headers'])
+        monkeypatch.setattr(Database, 'set_digest_copy_stopped',
+                            lambda self, uid, stopped: False)
+        resp = web_server.app.test_client().post(header.replace(BASE, ''))
+        assert resp.status_code == 500
+        assert world['db'].digest_copy_stopped(pid) is False
+        assert world['db'].digests_stopped(world['uid']) is False
+
     def test_released_letter_skips_a_stopped_partner_only(self, world):
         import web_server
         pid = self._partner(world)

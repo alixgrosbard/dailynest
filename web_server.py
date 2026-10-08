@@ -15856,7 +15856,21 @@ def _unsubscribe_partner_copy(db, user, user_id, email, query):
     action = (request.form.get('action') or '').strip()
     if request.method == 'POST' and action in ('stop_my_copy', 'start_my_copy'):
         stopping = action == 'stop_my_copy'
-        db.set_digest_copy_stopped(user_id, stopping)
+        if not db.set_digest_copy_stopped(user_id, stopping):
+            # Never tell someone their copy stopped when nothing was saved.
+            print(f"[unsubscribe] partner u={user_id} save FAILED "
+                  f"({'stop' if stopping else 'restart'})")
+            return _unsub_holder_page(
+                _unsub_holder_h1("That didn't save")
+                + _unsub_holder_p(
+                    "Something went wrong on our side and nothing changed. "
+                    "Please try again in a minute.")
+                + _unsub_holder_button(action,
+                                       "Stop my copy" if stopping
+                                       else "Start my copy again", query)
+                + _unsub_holder_small(
+                    "Still stuck? Reply to any DailyNest email and we'll "
+                    "do it for you.")), 500
         print(f"[unsubscribe] partner u={user_id} "
               f"{'stopped' if stopping else 'restarted'} their own copy")
         if stopping:
@@ -15997,7 +16011,12 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
                 _oc_user = _oc_db.get_user(user_id)
                 if _is_household_partner(_oc_db, _oc_user):
                     # A partner's press stops THEIR copy, never the primary's.
-                    _oc_db.set_digest_copy_stopped(user_id, True)
+                    if not _oc_db.set_digest_copy_stopped(user_id, True):
+                        # A one-click client must not hear "done" when
+                        # nothing was saved; a non-2xx lets it retry.
+                        print(f"[unsubscribe] one-click partner copy save "
+                              f"FAILED u={user_id}")
+                        return ('', 500)
                     print(f"[unsubscribe] one-click stopped partner copy "
                           f"u={user_id}")
                 else:
