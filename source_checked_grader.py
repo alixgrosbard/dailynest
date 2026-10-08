@@ -15,30 +15,20 @@ import json
 from pathlib import Path
 import re
 import sys
-from urllib.parse import unquote
 from collections import defaultdict
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-PROMPT_VERSION = "source-checked-letter-review-v6"
+PROMPT_VERSION = "source-checked-letter-review-v7"
 CATEGORIES = {"wrong_date", "wrong_kid", "change_not_first", "duplicate", "fake_task", "standalone_prep", "junk", "internal_wording", "omission"}
 TAXONOMY_NORMALIZATIONS = {"wrong_child": "wrong_kid", "lead_change": "change_not_first"}
 ASSESSMENT_CATEGORIES = CATEGORIES | set(TAXONOMY_NORMALIZATIONS)
 LETTER_ONLY_CATEGORIES = {"duplicate", "fake_task", "standalone_prep", "junk", "internal_wording"}
 STOPWORDS = {"about", "after", "again", "all", "and", "are", "before", "by", "for", "from", "has", "have", "her", "his", "into", "its", "may", "more", "must", "not", "one", "our", "out", "over", "school", "than", "that", "the", "their", "them", "then", "there", "these", "this", "through", "to", "under", "was", "were", "will", "with", "you", "your", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december", "today", "tomorrow", "yesterday", "am", "pm", "class", "trip", "event", "form", "practice", "party", "meeting", "lesson", "activity", "program", "team", "thing", "night", "day"}
-STOPWORDS |= {"remember", "pack", "complete", "turn", "register", "pay", "wear", "pick", "tues", "thurs", "weds", "sept", "noon", "next", "until", "every", "do", "due", "bring", "return", "send", "sign", "file", "please", "need", "come", "go", "take", "make", "check", "read", "submit", "attend", "fri", "mon", "tue", "wed", "thu", "sat", "sun"}
+STOPWORDS |= {"remember", "remembering", "pack", "packing", "complete", "turn", "register", "registration", "registrations", "pay", "payment", "wear", "pick", "pickup", "pickups", "tues", "thurs", "weds", "sept", "noon", "next", "until", "every", "do", "due", "bring", "return", "send", "sign", "signed", "file", "please", "need", "come", "go", "take", "make", "check", "read", "submit", "attend", "fri", "mon", "tue", "wed", "thu", "sat", "sun", "morning", "mornings", "afternoon", "afternoons", "evening", "evenings", "last", "weekdays", "weekday", "weekends", "weekend", "thursdays", "mondays", "tuesdays", "wednesdays", "fridays", "saturdays", "sundays"}
 OMISSION_FUNCTION_WORDS = {"a", "an", "the", "of", "by", "on", "in", "at", "to", "and", "for", "with", "from", "is", "are", "was", "were"}
 WEEKDAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-URL_RE = re.compile(
-    r"(?i)(?:https?://|//|www\.)[^\s<>\"']+"
-    r"|(?<![\w@])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?(?:\?[^\s<>\"']*|#[^\s<>\"']*)?"
-    r"|(?<![\w:])/(?:[A-Za-z0-9._~!$&'()*+,;=:@%/-]+)(?:\?[^\s<>\"']+|#[^\s<>\"']+)"
-    r"|(?<!\S)\?[^\s<>\"']+"
-    r"|(?i:mailto:|tel:)[^\s<>\"']+"
-)
-
-
 def _css_zero(value: str) -> bool:
     return bool(re.fullmatch(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:px|pt|em|rem|%)?", value.strip()))
 
@@ -90,7 +80,7 @@ class _VisibleHTML(HTMLParser):
         if preheader:
             self.preview_found = True
             self.preview_count += 1
-        if not parent_hidden and own_kind is None and tag in {"br", "p", "div", "li", "tr", "td", "h1", "h2", "h3"}:
+        if not parent_hidden and own_kind is None and tag in {"br", "p", "div", "li", "tr", "td", "th", "dt", "dd", "h1", "h2", "h3", "h4", "h5", "h6"}:
             self.parts.append("\n" if tag == "br" else " ")
         if tag == "br" and "preview" in [kind for _, kind in self.stack]:
             self.preview_parts.append("\n")
@@ -106,7 +96,7 @@ class _VisibleHTML(HTMLParser):
         match = next((i for i in range(len(self.stack) - 1, -1, -1) if self.stack[i][0] == tag), None)
         if match is not None:
             del self.stack[match:]
-        if not any(kind for _, kind in self.stack) and tag in {"p", "div", "li", "tr", "td", "h1", "h2", "h3"}:
+        if not any(kind for _, kind in self.stack) and tag in {"p", "div", "li", "tr", "td", "th", "dt", "dd", "h1", "h2", "h3", "h4", "h5", "h6"}:
             self.parts.append(" ")
 
     def handle_data(self, data):
@@ -169,7 +159,7 @@ class _OutlineHTML(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
-        if tag in {"p", "div", "li", "tr", "td", "table", "h1", "h2", "h3"}:
+        if tag in {"p", "div", "li", "tr", "td", "th", "dt", "dd", "table", "h1", "h2", "h3", "h4", "h5", "h6"}:
             self.orphan_row = None
         attrs = dict(attrs)
         styles = {part.split(":", 1)[0].strip(): part.split(":", 1)[1].split("!important", 1)[0].strip()
@@ -216,7 +206,7 @@ class _OutlineHTML(HTMLParser):
             row = self._new_row(kind)
             self.last_primary = row["row_id"]
         text_row = row or active or (self.orphan_row if tag == "br" else None)
-        if tag in {"br", "p", "div", "li", "tr", "td", "h1", "h2", "h3", "h4", "h5", "h6"} and text_row and not hidden:
+        if tag in {"br", "p", "div", "li", "tr", "td", "th", "dt", "dd", "h1", "h2", "h3", "h4", "h5", "h6"} and text_row and not hidden:
             text_row["text"] += "\n" if tag == "br" else " "
         if tag not in self.void_tags:
             self.stack.append({"tag": tag, "hidden": hidden, "row": row, "class_names": class_names,
@@ -231,8 +221,10 @@ class _OutlineHTML(HTMLParser):
         match = next((i for i in range(len(self.stack) - 1, -1, -1) if self.stack[i]["tag"] == tag), None)
         if match is not None:
             active = next((frame["row"] for frame in reversed(self.stack[:match + 1]) if frame["row"] is not None), None)
-            if tag in {"p", "div", "li", "tr", "td", "h1", "h2", "h3", "h4", "h5", "h6"} and active and not self.stack[match]["hidden"]:
-                active["text"] += " "
+            if tag in {"p", "div", "li", "tr", "td", "th", "dt", "dd", "h1", "h2", "h3", "h4", "h5", "h6"} and not self.stack[match]["hidden"]:
+                boundary_row = active or self.orphan_row
+                if boundary_row:
+                    boundary_row["text"] += " "
             del self.stack[match:]
 
     def handle_data(self, data):
@@ -272,85 +264,98 @@ def _need(condition: bool, message: str):
 
 
 class ProjectionAmbiguity(ValueError):
-    """Uncertain link boundaries must stop review rather than destroy evidence."""
+    """An unresolved secret-shaped link boundary prevents safe grading."""
 
 
-_LINK_SPAN_RE = re.compile(
-    r"(?i)(?<![\w])[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[\w-]+\.)+[^\W\d_]{2,}"
-    r"|(?<![\w@])(?:[a-z][a-z0-9+.-]*://|//|www\.)[^\s<>\"']+"
-    r"|(?<![\w@])(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?/[^\s<>\"']+"
-    r"|(?<![\w@])(?:[^\W_][\w-]*\.)+[^\W\d_]{2,}(?::\d+)?(?:/[^\s<>\"']*)?(?:\?[^\s<>\"']*|#[^\s<>\"']*)?"
-    r"|(?<![\w:])/[a-z_][a-z0-9_-]*/[^\s<>\"']+"
-    r"|(?<![\w:])/[\w./%-]+\?[^\s<>\"']+"
-    r"|(?<![\w])(?:[\w./%-]+)?\?(?:[\w.-]+=)[^\s<>\"']*"
-    r"|(?<![\w])(?:[a-z_][a-z0-9_.-]*=[^\s<>\"'&]+)(?:&[a-z_][a-z0-9_.-]*=[^\s<>\"'&]+)*"
-    r"|(?:mailto:|tel:)[^\s<>\"']+"
-)
+LINK_SPANS = [
+    re.compile(r"(?i)(?<![\w@])(?:[a-z][a-z0-9+.-]*://|//|www\.)[^\s<>\"']+"),
+    re.compile(r"(?i)(?<![\w@])https?%3a%2f%2f[^\s<>\"']+"),
+    re.compile(r"(?i)(?<![\w@])https(?:%25)*%3a(?:%25)*%2f(?:%25)*%2f[^\s<>\"']+"),
+    re.compile(r"(?is)(?<![\w])javascript:[^\r\n]*?\([^)]*\)"),
+    re.compile(r"(?i)(?<![\w])(?:mailto:|(?<![a-z0-9])tel:)[^\s<>\"']+"),
+    re.compile(r"(?i)(?<![\w.!#$%&'*+/=^_`{|}~-])[a-z0-9.!#$%&'*+/=^_`{|}~-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}"),
+    re.compile(r"(?i)(?<![\w@])(?:[\w-]+(?:\.|\\{1,2}|．|。|｡))+[\w-]+(?::\d+)?(?:/[^\s\"']+|\?[^\s\"']+|#[^\s\"']+)"),
+    re.compile(r"(?i)(?<![\w@])(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?/[^\s\"']+"),
+    re.compile(r"(?i)(?<![\w:])/(?:pair|reset|connect|try/result|_replay|r)(?:/|[A-Z0-9_-]+)[^\s\"']*"),
+    re.compile(r"(?i)(?<![\w])(?:[\w./%-]+)?[?&](?:token|t|sig|signature|key|auth|code|session|state|nonce|secret|access[_-]?token|api[_-]?key|reset)=[^\s<>\"']*"),
+    re.compile(r"(?i)(?<![\w?&])(?:token|t|sig|signature|key|auth|code|session|state|nonce|secret|access[_-]?token|api[_-]?key|reset)=[^\s<>\"'&]+(?:&[\w-]+=[^\s<>\"'&]+)*"),
+    re.compile(r"(?i)(?<![\w:])(?:javascript|urn):[^\s<>\"']+|(?<![\w:])data:[a-z0-9.+-]+/[a-z0-9.+-]+(?:;[a-z0-9=._-]+)?,[^\s<>\"']+"),
+]
 
 
 def _sanitize_text(value: str) -> str:
-    # Decode complete layered encodings, with an explicit bound instead of
-    # leaking deeper encodings or silently removing neighbouring prose.
-    for _ in range(16):
-        decoded = unquote(value)
-        if decoded == value:
-            break
-        value = decoded
-    else:
-        raise ProjectionAmbiguity("encoded text exceeds safe decoding depth")
-    # Only unmistakable domain/email punctuation can join a wrapped token.
-    value = re.sub(r"(?<=\w)\r?\n[ \t]*(?=\.[^\W\d_]{2,}(?:/|\b))", "", value)
-    value = re.sub(r"(?<=@)\s*\r?\n[ \t]*(?=[\w-]+\.)", "", value)
-    value = re.sub(r"(?<=\w)\r?\n[ \t]*(?=@[\w-]+\.)", "", value)
-    # Script/data schemes are explicit executable/link forms. Colon labels
-    # such as Date:Friday, Time:3pm and Reminder:Bring remain ordinary text.
-    value = re.sub(r"(?i)\bjavascript:[a-z_][a-z0-9_]*\([^\r\n<>]*?\)", "", value)
-    value = re.sub(r"(?i)\bdata:[^\s<>\"',]*,[^\s<>\"']*", "", value)
-    if re.search(r"\bdata:[^\s]+", value):
-        raise ProjectionAmbiguity("opaque data URI boundary; review input withheld")
+    # Decode URL candidates token-by-token only, never surrounding prose.
+    # Join a domain/email split across a line only when the continuation
+    # completes a recognizable host or address. Ordinary following prose stays.
+    value = re.sub(r"(?i)([a-z0-9-]+\.[a-z]{2,})\r?\n[ \t]*(\.[a-z]{2,}/)", r"\1\2", value)
+    value = re.sub(r"(?i)([a-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[a-z0-9-]+\.)*[a-z0-9-]+)\r?\n[ \t]*([.][a-z]{2,})", r"\1\2", value)
+    value = re.sub(r"(?i)([a-z0-9.!#$%&'*+/=^_`{|}~-]+@[a-z0-9-]{2,})\r?\n[ \t]*([a-z][a-z0-9-]*\.[a-z]{2,})", r"\1\2", value)
+    value = re.sub(r"(?i)([a-z0-9.!#$%&'*+/=?^_`{|}~-]+)\r?\n[ \t]*(@(?:[a-z0-9-]+\.)+[a-z]{2,})", r"\1\2", value)
+    value = re.sub(r"(?i)([a-z0-9.!#$%&'*+/=?^_`{|}~-]+@)\r?\n[ \t]*((?:[a-z0-9-]+\.)+[a-z]{2,})", r"\1\2", value)
+    decoded_spans = []
+    from urllib.parse import unquote
+    for token_match in re.finditer(r"[^\s<>\"']*%[0-9a-f]{2}[^\s<>\"']*", value, re.IGNORECASE):
+        candidate = token_match.group(0)
+        decoded = candidate
+        for _ in range(5):
+            try:
+                next_value = unquote(decoded, errors="strict")
+            except UnicodeDecodeError:
+                break
+            if next_value == decoded:
+                break
+            decoded = next_value
+        decoded_url = re.search(r"(?i)(?:[a-z][a-z0-9+.-]*://|//|www\.|(?:[\w-]+\.)+[a-z]{2,}/|/(?:pair|reset|connect|r|_replay|try/result)/)", decoded)
+        if decoded != candidate and decoded_url:
+            original_start = candidate.lower().find(decoded_url.group(0).split("://")[0].split("//")[0])
+            if original_start < 0:
+                original_start = 0
+            decoded_spans.append((token_match.start() + original_start, token_match.end()))
     spans = []
-    for match in _LINK_SPAN_RE.finditer(value):
-        if re.fullmatch(r"(?:Dr|Mr|Mrs|Ms|Prof|Rev)\.[A-Z][a-z]+", match.group(0)):
-            continue
-        end = match.end()
-        bare_token = match.group(0)
-        if not any(char in bare_token for char in "/@?#=:") and "." in bare_token:
-            # A narrow recognized suffix set permits common bare domains.
-            # Unknown word.word strings may be prose, so withhold instead of
-            # deleting either an unknown domain or a sentence's words.
-            known_suffixes = {"com", "org", "net", "edu", "gov", "mil", "io", "co", "us", "uk", "ca", "au", "test", "invalid", "example", "info", "app", "dev", "ai", "school", "health"}
-            if bare_token.rstrip(".").rsplit(".", 1)[-1].casefold() not in known_suffixes:
-                raise ProjectionAmbiguity("domain or sentence punctuation boundary is ambiguous; review input withheld")
-        if "/" not in match.group(0) and "@" not in match.group(0) and re.search(r"\.[A-Z][a-z]+", match.group(0)):
-            raise ProjectionAmbiguity("domain or sentence punctuation boundary is ambiguous; review input withheld")
-        # A joined sentence after punctuation may be prose or part of a URL.
-        # Never guess by consuming it along with a private token.
-        if re.search(r"[.)][A-Za-z][a-z]+", match.group(0)) and re.search(r"(?:/|@)", match.group(0)):
-            # Dots in the authority/domain are ordinary link syntax; only
-            # inspect path text, or the text following an email domain.
-            token = match.group(0)
-            path_start = token.find("/", token.find("://") + 3) if "://" in token else token.find("/", 2) if token.startswith("//") else token.find("/")
-            suspect = token[path_start:] if path_start >= 0 else token.split("@", 1)[-1]
-            if path_start >= 0 and re.search(r"[.)][A-Za-z][a-z]+", suspect):
-                raise ProjectionAmbiguity("punctuation link boundary is ambiguous; review input withheld")
-        if "@" in match.group(0):
-            suffix = match.group(0).rsplit(".", 1)[-1].casefold()
-            if suffix not in {"com", "org", "net", "edu", "gov", "mil", "io", "co", "us", "uk", "ca", "au", "test", "invalid", "example", "info", "app", "dev", "ai", "school", "health"}:
-                raise ProjectionAmbiguity("email or sentence punctuation boundary is ambiguous; review input withheld")
-        tail = value[end:]
-        if re.match(r"\r?\n", tail):
-            continuation = re.match(r"\r?\n[ \t]*([^\s<>\"']+)", tail)
-            if continuation:
-                token = continuation.group(1)
-                # An explicit continuation parameter is part of the link.
-                if token.startswith(("?", "&")) and "=" in token:
+    for pattern in LINK_SPANS:
+        for match in pattern.finditer(value):
+            start, end = match.span()
+            # Keep sentence punctuation after the matched link.
+            while end > start and value[end - 1] in ".,;!":
+                if value[start:end].lower().endswith("&gt;"):
+                    break
+                end -= 1
+            token = value[start:end]
+            # If punctuation follows a long opaque token inside a signed route,
+            # the sentence boundary cannot be determined safely.
+            if re.search(r"(?i)(?:/(?:pair|reset|connect)[^\s?]*|[?&](?:t|token|key|sig|signature|auth|code)=[^\s&]*)\)?\.(?:return|please|bring|thanks)\b", token):
+                raise ProjectionAmbiguity("signed relative link boundary is ambiguous")
+            # If a sentence starts immediately after a signed path, preserve
+            # that sentence instead of swallowing it as path text.
+            path_index = token.find("/", token.find("://") + 3) if "://" in token else token.find("/")
+            if path_index >= 0:
+                if re.search(r"[.)][A-Z0-9_-]{10,}", token[path_index:]):
+                    raise ProjectionAmbiguity("signed link punctuation boundary is ambiguous")
+            # A signed token continued after a newline is removed when the
+            # query key already makes that continuation part of the link.
+            if token.endswith(("?t=", "&t=", "?token=", "&token=", "?key=", "&key=", "?sig=", "&sig=")):
+                continuation = re.match(r"\r?\n[ \t]*[A-Za-z0-9_.%-]+", value[end:])
+                if continuation:
                     end += continuation.end()
-                else:
-                    raise ProjectionAmbiguity("wrapped link boundary is ambiguous; review input withheld")
-        # Sentence punctuation belongs to the prose outside the matched span.
-        while end > match.start() and value[end - 1] in ".,;!":
-            end -= 1
-        spans.append((match.start(), end))
+            # A route token followed by sentence-like punctuation is ambiguous:
+            # the suffix may be private token material, so withhold this case.
+            if re.search(r"(?i)(?:/(?:pair|reset|connect)[^\s?]*|[?&](?:t|token|key|sig|signature|auth|code)=[^\s&]*)\)?\.(?:return|please|bring|thanks)\b", token):
+                raise ProjectionAmbiguity("signed relative link boundary is ambiguous")
+            # Signed relative paths may contain a quoted opaque token.
+            if re.search(r"(?i)(?:/pair/|/reset/|/connect/|\.example/(?:pair|reset|connect)/)", token) and end < len(value) and value[end] in "\"'":
+                quote_char = value[end]
+                quoted = re.match(re.escape(quote_char) + r"[^\s" + re.escape(quote_char) + r"]+" + re.escape(quote_char), value[end:])
+                if quoted:
+                    end += quoted.end()
+            # A query continued on the next line remains part of the link only
+            # for known secret-bearing parameter names.
+            continuation = re.match(
+                r"\r?\n[ \t]*([?&](?:token|t|sig|signature|key|auth|code|session|state|nonce|secret|access[_-]?token|api[_-]?key)=\S+)",
+                value[end:], re.IGNORECASE)
+            if continuation:
+                end += continuation.end()
+            spans.append((start, end))
+    spans.extend(decoded_spans)
     merged = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
@@ -359,8 +364,6 @@ def _sanitize_text(value: str) -> str:
             merged.append((start, end))
     for start, end in reversed(merged):
         value = value[:start] + value[end:]
-    if re.search(r"(?i)javascript:|\burn:|[^\s]@|@[^\s]", value):
-        raise ProjectionAmbiguity("unresolved script or email boundary; review input withheld")
     return re.sub(r"\s+", " ", value).strip()
 
 
@@ -406,9 +409,11 @@ def _date_expressions(value: str) -> set[tuple[int, int, int | None]]:
 
 def _source_quote_meaningful(value: str) -> bool:
     words = {word for word in re.findall(r"[a-z]+", value.casefold()) if len(word) >= 3 and word not in STOPWORDS}
-    action_words = {"bring", "return", "send", "sign", "file", "submit", "read", "attend"}
-    action_anchor = bool(set(re.findall(r"[a-z]+", value.casefold())) & action_words) and _text_len(value) >= 12
-    return _text_len(value) >= 3 and (bool(words) or action_anchor or bool(_date_expressions(value)))
+    words_all = set(re.findall(r"[a-z]+", value.casefold()))
+    closure_anchor = bool(re.search(r"\bno\s+school\b", value, re.IGNORECASE)) and bool(words_all & (WEEKDAYS | {"today", "tomorrow"}))
+    money_action = bool(re.search(r"\b(?:pay|bring)\s+\$\s*\d+(?:\.\d{1,2})?\b", value, re.IGNORECASE))
+    action_anchor = bool(words_all & {"bring", "return", "send", "sign", "file", "submit", "read", "attend"}) and _text_len(value) >= 12
+    return _text_len(value) >= 3 and (bool(words) or action_anchor or money_action or closure_anchor or bool(_date_expressions(value)))
 
 
 def validate_bundle(bundle: dict) -> None:
@@ -585,7 +590,7 @@ def _build_request(bundle: dict) -> tuple[dict, dict]:
             "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters and at least two distinctive content words shared with the source quote when registered_child_names_available is true, excluding names, ordinary action verbs and date words. Without valid registered child names, automatic word overlap cannot establish a source-letter relation: only the narrow date-only rule or an existing private frozen exact reviewer binding can validate a proposal locally. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
             "For junk, internal_wording, fake_task, duplicate, and standalone_prep, letter-only evidence is allowed: give an exact meaningful quote of at least 12 non-whitespace characters and a reason. For duplicate, provide two exact letter_quotes and aligned row_ids for separate outline rows with at least two meaningful shared content words and registered_child_names_available true; registered names, dates and ordinary verbs do not count. Without valid registered children, duplicate proposals remain ungraded because the private binding format cannot establish a two-row relation; the same event row or an attached note and its parent do not count as two rows. Similar action wording across source-supported distinct events is not automatically a duplicate. "
             "If source and letter wording has no distinctive word overlap, a model cannot assert its own relationship. Such a finding is usable only if the bundle already contains a frozen reviewer binding for the same category, fact_id, and exact letter_quote; the binding's nonempty reason documents that relation, and your reason need not copy it. "
-            "An omission uses missing_fact_id, source_id, source_quote, and reason with no letter_quote. Do not call an obligation omitted if its meaningful words, date, and scoped negation already appear in one sentence or clause inside a letter row or the subject; only an explicit leading by/on deadline may be reordered. Small function-word and punctuation changes do not make it an omission. If the possible event/action set is unknown, do not assess omission. "
+            "An omission uses missing_fact_id, source_id, source_quote, and reason with no letter_quote. Do not call an obligation omitted if its meaningful words, date, and scoped negation already appear in one sentence or clause inside a letter row or the subject; only an explicit leading by/on deadline may be reordered. An explicit cancellation or changed negation does not prove the original action is present; keep any omission proposal visible for review. Small function-word and punctuation changes do not make it an omission. If the possible event/action set is unknown, do not assess omission. "
             "Assess only the nine listed error categories. Do not turn must_print, may_wait, or prep_relationship into errors. "
             "Choose the horizon exactly: 30 days if there are at least 10 eligible events or actions within 30 days including undated eligible items; else 60 days if at least 10 within 60 days; else 90 days. If the candidate universe is unknown, omissions cannot be judged. "
             "Class-parent task details may become a gray note attached to an event without action buttons; genuine earlier urgent deadlines stay visible. Do not apply a general uncertainty-gray-note rule."
@@ -773,10 +778,13 @@ def _printed_in_one_surface(source_quote: str, surfaces: list[str]) -> bool:
     if not expected:
         return False
     negations = {"no", "not", "never", "cannot", "without"}
+    cancellation_markers = {"cancelled", "canceled", "cancellation"}
     for surface in surfaces:
         clauses = _obligation_clauses(surface)
         for clause in clauses:
             actual = _omission_tokens(clause)
+            if bool(set(expected) & cancellation_markers) != bool(set(actual) & cancellation_markers):
+                continue
             if bool(set(expected) & negations) != bool(set(actual) & negations):
                 continue
             if _contains_in_order(expected, actual):

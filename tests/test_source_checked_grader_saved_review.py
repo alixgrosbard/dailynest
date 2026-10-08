@@ -1,4 +1,4 @@
-"""Prove historical v3 responses are stale under the new v4 request."""
+"""Prove historical v3 responses are stale under the v7 request."""
 import json
 import sys
 from pathlib import Path
@@ -13,8 +13,8 @@ from generate_synthetic_bundles import synthetic_bundles
 ARTIFACT = Path(__file__).resolve().parent / "fixtures" / "source_checked_grader" / "review_v3_responses.json"
 
 
-def test_historical_v3_blind_responses_are_rejected_as_stale_under_v4():
-    """Keep the raw v3 run as history, never treat it as a v4 review result."""
+def test_historical_v3_blind_responses_are_rejected_as_stale_under_v7():
+    """Keep the raw v3 run as history, never treat it as a v7 review result."""
     saved = json.loads(ARTIFACT.read_text(encoding="utf-8"))
     assert isinstance(saved, dict) and len(saved) == 24
 
@@ -22,6 +22,7 @@ def test_historical_v3_blind_responses_are_rejected_as_stale_under_v4():
     by_name = {f"{bundle['letter_id'].lower()}.json": bundle for bundle in bundles}
     assert set(saved) <= set(by_name)
     assert all(request_for(bundle)["prompt_version"] == PROMPT_VERSION for bundle in bundles)
+    assert PROMPT_VERSION.endswith("-v7")
 
     for filename, response in saved.items():
         bundle = by_name[filename]
@@ -32,4 +33,3 @@ def test_historical_v3_blind_responses_are_rejected_as_stale_under_v4():
         assert report["status"] == "ungraded", filename
         assert not report["cleanliness_claim_allowed"], filename
         assert any("stale" in error or "mismatched" in error for error in report["validation_errors"]), filename
-

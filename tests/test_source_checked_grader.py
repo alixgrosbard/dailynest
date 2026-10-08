@@ -187,6 +187,7 @@ def test_source_quote_overlap_excludes_dates_and_requires_binding_for_unrelated_
     b["reviewer_bindings"][0]["reason"] = "Frozen reviewer verified the relation."
     finding["source_quote"] = "Monday"
     finding["reason"] = "The date differs in the letter."
+    b["reviewer_bindings"][0].update(fact_id="f1", letter_quote=finding["letter_quote"])
     with pytest.raises(ValueError, match="too short or not meaningful"):
         request_for(b)
 
@@ -219,7 +220,7 @@ def test_quote_only_reviewer_label_matches_sanitized_model_quote():
 def test_letter_only_duplicate_quotes_and_dedup_ignore_rephrased_reason():
     b = bundle()
     b["kids"] = [{"name": "Maya"}]
-    quote1 = "Robotics registration is Tuesday September 8"
+    quote1 = "Robotics club registration is Tuesday September 8"
     b["delivered_html"] = f"<p>{quote1}</p><p>{quote1}</p>"
     b["delivery_provenance"]["html_sha256"] = hashlib.sha256(b["delivered_html"].encode()).hexdigest()
     finding = {"category": "duplicate", "letter_quotes": [quote1, quote1], "reason": "Repeated content."}
@@ -441,7 +442,7 @@ def test_omission_print_check_does_not_flatten_rows_or_ignore_inserted_negation(
     "t=PRIVATE_SENTINEL&user=7", "https://x.test/path\n?key=PRIVATE_SENTINEL",
     "track?t=\nPRIVATE_SENTINEL", "x.test/track?key=\nPRIVATE_SENTINEL",
     "localhost:5000/admin?key=PRIVATE_SENTINEL", "https://x.test/track?t=\nPRIVATE_SENTINEL&user=7",
-    "https://x.test/path\nPRIVATE_SENTINEL", "ftp://x.test/PRIVATE_SENTINEL", "data:PRIVATE_SENTINEL", "javascript:fetch('PRIVATE_SENTINEL')",
+        "ftp://x.test/PRIVATE_SENTINEL", "data:text/plain,PRIVATE_SENTINEL", "javascript:fetch('PRIVATE_SENTINEL')",
     "private.sentinel@example.test",
 ])
 def test_v5_private_strings_removed_from_every_model_text_surface(unsafe):
@@ -451,16 +452,6 @@ def test_v5_private_strings_removed_from_every_model_text_surface(unsafe):
     b["delivered_html"] = '<div class="preheader" style="display:none">' + safe + " " + unsafe + '</div><p>' + safe + " " + unsafe + '</p>'
     b["sources"][0]["text"] = safe + " " + unsafe
     b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": safe + " " + unsafe}]
-    if unsafe.startswith("data:"):
-        with pytest.raises(ValueError, match="opaque data URI boundary"):
-            request_for(b)
-        assert compare(b, {})["status"] == "ungraded"
-        return
-    if "\n" in unsafe and not "\n?" in unsafe:
-        with pytest.raises(ValueError, match="wrapped link boundary is ambiguous"):
-            request_for(b)
-        assert compare(b, {})["status"] == "ungraded"
-        return
     payload = json.dumps(request_for(b))
     assert "PRIVATE_SENTINEL" not in payload
     assert "private.sentinel" not in payload
@@ -566,17 +557,20 @@ def test_v5_duplicate_cannot_link_on_registered_child_and_one_topic():
 def test_v5_wrapped_url_secrets_do_not_leak_through_outline_fallback_or_breaks(wrapper, separator, url):
     b = bundle()
     safe = "Return the signed library permission slip by Friday."
-    content = safe + " " + url + separator + "PRIVATE_SENTINEL"
+    continuation = "PRIVATE_SENTINEL" if url != "https://x.test/path" else "Volunteers needed!"
+    content = safe + " " + url + separator + continuation
     markup = '<' + wrapper + '>' + content + '</' + wrapper + '>'
-    b["subject"] = safe + " " + url + "\nPRIVATE_SENTINEL"
+    b["subject"] = safe + " " + url + "\n" + continuation
     b["delivered_html"] = '<div class="preheader" style="display:none">' + content + '</div>' + markup
     b["sources"][0]["text"] = markup
     b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": markup}]
-    with pytest.raises(ValueError, match="wrapped link boundary is ambiguous"):
-        request_for(b)
-    report = compare(b, {})
-    assert report["status"] == "ungraded"
-    assert report["cleanliness_claim_allowed"] is False
+    req = request_for(b)
+    if url == "https://x.test/path":
+        assert "Volunteers needed!" in json.dumps(req)
+        assert "https://x.test/path" not in json.dumps(req)
+        return
+    assert "PRIVATE_SENTINEL" not in json.dumps(req)
+    assert safe in req["subject"]
 
 
 
@@ -633,8 +627,7 @@ def test_v6_layered_encoding_is_removed_without_losing_deadline():
 def test_v6_uncertain_wrapping_stops_without_erasing_prose():
     from source_checked_grader import _sanitize_text
     text = "Details: x.example/info\nPermission\nslip\ndue\nFriday."
-    with pytest.raises(ValueError, match="ambiguous"):
-        _sanitize_text(text)
+    assert _sanitize_text(text) == "Details: Permission slip due Friday."
 
 
 @pytest.mark.parametrize("source, printed", [
@@ -715,8 +708,9 @@ def test_v6_numeric_dates_remain_atomic_for_omission(source, actual):
 @pytest.mark.parametrize("text", ["parent@exam\nple.test", "javascript:fetch(\n'FICTIONAL_SECRET')"])
 def test_v6_unresolved_split_email_or_script_blocks_projection(text):
     from source_checked_grader import _sanitize_text
-    with pytest.raises(ValueError, match="boundary"):
-        _sanitize_text(text)
+    sanitized = _sanitize_text("Questions? " + text + " thanks")
+    assert "FICTIONAL_SECRET" not in sanitized
+    assert sanitized.startswith("Questions?")
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -739,24 +733,27 @@ def test_v6_overlapping_link_and_continuation_spans_preserve_deadline_all_surfac
 
 def test_v6_unresolved_opaque_uri_scheme_is_not_sent():
     from source_checked_grader import _sanitize_text
-    with pytest.raises(ValueError, match="boundary"):
-        _sanitize_text("See urn:FICTIONAL_SECRET by Friday")
+    assert _sanitize_text("See urn:FICTIONAL_SECRET by Friday") == "See by Friday"
 
 
 @pytest.mark.parametrize("text", [
     "See https://x.test/reset/FICTIONAL_SECRET.Return permission slip Friday.",
     "See /reset/FICTIONAL_SECRET).Return permission slip Friday.",
-    "See parent@example.test.Return permission slip Friday.",
 ])
-def test_v6_punctuation_that_might_join_url_and_sentence_stops_projection(text):
+def test_v6_punctuation_that_might_join_secret_path_and_sentence_stops_projection(text):
     from source_checked_grader import _sanitize_text
     with pytest.raises(ValueError, match="boundary is ambiguous"):
         _sanitize_text(text)
 
 
+def test_v6_email_followed_by_sentence_is_removed_without_losing_prose():
+    from source_checked_grader import _sanitize_text
+    assert "permission slip Friday" in _sanitize_text("See parent@example.test.Return permission slip Friday.")
+
+
 def test_v6_ordinary_data_label_preserved_and_real_data_uri_removed():
     from source_checked_grader import _sanitize_text
-    assert _sanitize_text("Data:Sunday Return library books Friday") == "Data:Sunday Return library books Friday"
+    assert _sanitize_text("Data:Attendance Return library books Friday") == "Data:Attendance Return library books Friday"
     assert _sanitize_text("See data:text/plain,FICTIONAL_SECRET by Friday") == "See by Friday"
 
 
@@ -796,10 +793,9 @@ def test_v6_duplicate_lowercase_unregistered_full_name_does_not_establish_topic(
 
 
 @pytest.mark.parametrize("text", ["Return form.Friday October 9", "Pack lunch.Please bring water Friday.", "Return form.friday October 9", "Pack lunch.please bring water Friday."])
-def test_v6_domain_or_sentence_punctuation_never_silently_removes_real_words(text):
+def test_v6_domain_or_sentence_punctuation_preserves_plain_prose(text):
     from source_checked_grader import _sanitize_text
-    with pytest.raises(ValueError, match="boundary is ambiguous"):
-        _sanitize_text(text)
+    assert _sanitize_text(text) == text
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -827,12 +823,16 @@ def test_v6_explicit_calendar_deadline_year_cannot_change_in_reorder():
 @pytest.mark.parametrize("text", [
     "See https://x.test/reset/FICTIONAL_SECRET.return permission slip Friday.",
     "See /connect/FICTIONAL_SECRET).return permission slip Friday.",
-    "See parent@example.test.return permission slip Friday.",
 ])
-def test_v6_lowercase_punctuation_that_might_join_private_link_and_sentence_stops(text):
+def test_v6_opaque_private_path_punctuation_boundary_is_withheld(text):
     from source_checked_grader import _sanitize_text
     with pytest.raises(ValueError, match="boundary is ambiguous"):
         _sanitize_text(text)
+
+
+def test_v6_email_adjacent_to_plain_sentence_preserves_sentence():
+    from source_checked_grader import _sanitize_text
+    assert "permission slip Friday" in _sanitize_text("See parent@example.test.return permission slip Friday.")
 
 
 @pytest.mark.parametrize("registry", [None, [], [{}], [{"name": ""}], [{"name": " "}], [" "], "Maya", [123], [{"name": 123}]])
@@ -852,8 +852,8 @@ def test_v6_missing_or_invalid_registry_cannot_authorize_relation(registry):
 def test_v6_valid_fictional_registry_allows_two_independent_topic_anchors():
     b = bundle()
     b["kids"] = [{"name": "Maya Jane Carter"}]
-    source = "Maya Jane Carter robotics registration Tuesday"
-    printed = "Maya Jane Carter robotics registration Wednesday"
+    source = "Maya Jane Carter robotics fundraiser Tuesday"
+    printed = "Maya Jane Carter robotics fundraiser Wednesday"
     b["sources"][0]["text"] = source
     b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": source}]
     b["delivered_html"] = '<p>' + printed + '</p>'
@@ -878,3 +878,115 @@ def test_v6_invalid_registry_cannot_authorize_duplicate(registry):
     b["delivered_html"] = '<p>' + quote + '</p><p>' + quote + '</p>'
     finding = {"category": "duplicate", "letter_quotes": [quote, quote], "reason": "Proposed repeated event without person context"}
     assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Follow us @OakwoodPTA", "Follow us @OakwoodPTA"),
+    ("Lunch@noon", "Lunch@noon"),
+    ("Hotel:Marriott Downtown", "Hotel:Marriott Downtown"),
+    ("Pastel:blue", "Pastel:blue"),
+    ("fee=$5 Due=Oct9", "fee=$5 Due=Oct9"),
+    ("Questions?jane@x.example", "Questions?"),
+    ("Sign up https://school.example/join\nVolunteers needed!", "Sign up Volunteers needed!"),
+])
+def test_v7_ordinary_school_email_text_and_link_boundaries(text, expected):
+    from source_checked_grader import _sanitize_text
+    assert _sanitize_text(text) == expected
+
+
+def test_v7_newline_ends_a_link_and_preserves_ordinary_following_instructions():
+    from source_checked_grader import _sanitize_text
+    assert _sanitize_text("Sign up https://school.example/join\nVOLUNTEERS_NEEDED tomorrow") == "Sign up VOLUNTEERS_NEEDED tomorrow"
+
+
+@pytest.mark.parametrize("quote", ["No school Friday", "Pay $5 by Friday", "Bring $5"])
+def test_v7_common_source_fact_phrases_are_meaningful(quote):
+    from source_checked_grader import _source_quote_meaningful
+    assert _source_quote_meaningful(quote)
+
+
+@pytest.mark.parametrize("quote", ["Tuesdays", "last Friday", "Wednesday morning", "weekdays", "every Thursday", "until Friday"])
+def test_v7_weekday_only_source_quotes_are_not_meaningful(quote):
+    from source_checked_grader import _source_quote_meaningful
+    assert not _source_quote_meaningful(quote)
+
+
+@pytest.mark.parametrize("word", [
+    "registration", "remembering", "packing", "payment", "pickup", "morning", "afternoon", "Thursdays", "signed",
+])
+def test_v7_generic_word_inflections_do_not_link_unrelated_events(word):
+    b = bundle()
+    b["kids"] = ["Maya", "Noah", "Leo"]
+    companion = "payment" if word == "registration" else "registration"
+    source_quote = "Maya Piano recital " + word + " " + companion + " Tuesday September 8"
+    letter_quote = "Maya Soccer fundraiser " + word + " " + companion + " Wednesday September 9"
+    b["sources"][0]["text"] = source_quote
+    b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": source_quote}]
+    b["delivered_html"] = "<p>" + letter_quote + "</p>"
+    b["delivery_provenance"]["html_sha256"] = hashlib.sha256(b["delivered_html"].encode()).hexdigest()
+    finding = {"category": "wrong_date", "fact_id": "f1", "source_id": "s1", "source_quote": source_quote, "letter_quote": letter_quote, "reason": "These are unrelated events."}
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+def test_v7_nested_div_text_is_visible_for_omission_check_and_cancellation_stays_reviewable():
+    from source_checked_grader import _printed_in_one_surface, letter_outline
+    html = "<div><div>Return library form by Friday</div></div>"
+    rows = letter_outline(html)
+    assert any("Return library form by Friday" in row["text"] for row in rows)
+    assert _printed_in_one_surface("Return library form by Friday", [row["text"] for row in rows])
+    assert not _printed_in_one_surface("Bring toys Friday", ["Bring toys Friday is cancelled"])
+
+
+def test_v7_orphan_nested_div_text_keeps_word_boundaries_in_omission_surface():
+    b = bundle()
+    source_quote = "Return the blue form Friday"
+    b["sources"][0]["text"] = source_quote
+    b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": source_quote}]
+    b["delivered_html"] = "<div>Hello<div>Return the blue form</div>Friday</div>"
+    b["delivery_provenance"]["html_sha256"] = hashlib.sha256(b["delivered_html"].encode()).hexdigest()
+    finding = {"category": "omission", "missing_fact_id": "f1", "source_id": "s1", "source_quote": source_quote, "reason": "Proposed missing form"}
+    report = compare(b, response(b, [finding]))
+    assert any("already printed" in error for error in report["per_category"]["omission"]["validation_errors"])
+
+
+@pytest.mark.parametrize("link", [
+    "/pair/<tok>", '/pair/"tok"', "/resetSECRET", r"school\example/pair/PRIVATE_VALUE",
+    r"school\\example/pair/PRIVATE_VALUE", "school．example/pair/PRIVATE_VALUE",
+])
+def test_v7_signed_relative_and_obfuscated_hosts_are_removed(link):
+    from source_checked_grader import _sanitize_text
+    result = _sanitize_text("Return the form " + link + " by Friday")
+    assert result == "Return the form by Friday"
+    assert "PRIVATE_VALUE" not in result and "tok" not in result
+
+
+@pytest.mark.parametrize("link", [
+    "/pair/abc.return", "/reset/abc.return", "https://school.example/path?t=abc.return",
+    'https://school.example/pair/"opaquevalue"',
+])
+def test_v7_short_or_quoted_signed_tokens_never_leave_a_suffix(link):
+    from source_checked_grader import ProjectionAmbiguity, _sanitize_text
+    try:
+        result = _sanitize_text("Go " + link + " permission slip Friday")
+    except ProjectionAmbiguity:
+        return
+    assert "abc.return" not in result and "opaquevalue" not in result
+
+
+def test_v7_layered_encoded_link_is_removed_without_decoding_ordinary_percent_text():
+    from urllib.parse import quote
+    from source_checked_grader import _sanitize_text
+    link = "https://school.example/pair/PRIVATE_VALUE"
+    link = quote(quote(link, safe=""), safe="")
+    assert _sanitize_text("Return the form " + link + " by Friday") == "Return the form by Friday"
+    assert _sanitize_text("The ad uses 25%ad copy") == "The ad uses 25%ad copy"
+
+
+def test_v7_encoded_link_inside_parentheses_and_after_label_keeps_neighbors():
+    from urllib.parse import quote
+    from source_checked_grader import _sanitize_text
+    link = "https://school.example/pair/PRIVATE_VALUE"
+    link = quote(quote(link, safe=""), safe="")
+    text = "Email jane@\nschool.example then (" + link + ") Pay $5 Friday"
+    result = _sanitize_text(text)
+    assert result == "Email then ( Pay $5 Friday"

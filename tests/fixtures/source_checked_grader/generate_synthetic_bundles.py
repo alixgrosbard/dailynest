@@ -30,6 +30,8 @@ def _case(name, split, sent_at, timezone, sources, html, facts, findings=(), bin
         "sent_at": sent_at,
         "timezone": timezone,
         "is_first_letter": bool((send_context or {}).get("is_first_letter")),
+        # Fictional roster exercises the normal, registry-available path.
+        "kids": [{"name": "Maya"}, {"name": "Noah"}, {"name": "Leo"}],
         "subject": subject or "School bulletin",
         "delivered_html": html,
         "delivery_provenance": {
@@ -49,7 +51,7 @@ def _case(name, split, sent_at, timezone, sources, html, facts, findings=(), bin
         },
         "label_state": {
             "reviewer": "synthetic fixture author",
-            "version": "5",
+            "version": "7",
             "frozen_at": "2026-09-01T12:00:00Z",
             "frozen": True,
         },
