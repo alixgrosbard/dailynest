@@ -15,7 +15,7 @@ What these tests hold:
 """
 import os
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -29,6 +29,11 @@ from digest_sender import DigestSender
 FOUNDER = 'alixgrosbard@gmail.com'
 STRANGER = 'someone.else@example.com'
 TODAY = date(2026, 10, 9)
+# The previous letter went out Oct 8, 7:01am ET (11:01 UTC). An email Gmail
+# received after that is fresh; one before it is not news, whatever its id.
+SINCE = '2026-10-08 11:01:00'
+FRESH_MS = str(int(datetime(2026, 10, 8, 15, 0, tzinfo=timezone.utc).timestamp() * 1000))
+STALE_MS = str(int(datetime(2026, 10, 7, 15, 0, tzinfo=timezone.utc).timestamp() * 1000))
 
 
 @pytest.fixture(autouse=True)
@@ -64,6 +69,7 @@ def test_the_account_list_can_only_narrow(monkeypatch):
 def _event(eid, title, day, src, **extra):
     row = {'event_id': eid, 'title': title, 'date': day,
            'source_email_id': src, 'gmail_id': src,
+           '_source_received_at': FRESH_MS,
            'source_subject': title, 'source_sender': 'office@school.org'}
     row.update(extra)
     return row
@@ -72,6 +78,7 @@ def _event(eid, title, day, src, **extra):
 def _todo(aid, task, due, src, **extra):
     row = {'action_id': aid, 'task': task, 'deadline': due,
            'source_email_id': src, 'gmail_id': src,
+           '_source_received_at': FRESH_MS,
            'source_subject': task, 'source_sender': 'office@school.org'}
     row.update(extra)
     return row
@@ -117,7 +124,7 @@ def test_a_new_row_from_a_new_email_is_news():
         ('event', _event('e1', 'Homecoming', '2026-10-24', 'g1')),
         ('action', _todo('a9', 'RSVP for ECFS Homecoming', '2026-10-20', 'g7')),
     ]
-    lines = sy.compare(note, current, TODAY)
+    lines = sy.compare(note, current, TODAY, since=SINCE)
     assert [(l['kind'], l['row_kind']) for l in lines] == [('new', 'action')]
     assert sy.render_text(lines, note, TODAY)[2] == (
         'RSVP for ECFS Homecoming: New to-do, due Tue, Oct 20.')
@@ -128,7 +135,7 @@ def test_a_new_row_minted_from_an_email_the_last_letter_knew_is_not_news():
                    't': '', 'loc': '', 'title': 'Homecoming', 'child': ''}])
     # The writer re-emitted the same email as a second row with a new id.
     current = [('event', _event('e2', 'Homecoming carnival', '2026-10-24', 'g1'))]
-    assert sy.compare(note, current, TODAY) == []
+    assert sy.compare(note, current, TODAY, since=SINCE) == []
 
 
 def test_rows_we_carried_or_curated_or_from_the_calendar_are_not_news():
@@ -142,7 +149,7 @@ def test_rows_we_carried_or_curated_or_from_the_calendar_are_not_news():
                          source_sender='admin manual add')),
         ('event', _event('e5', 'Filled', '2026-10-13', 'g5', _empty_fill=True)),
     ]
-    assert sy.compare(note, current, TODAY) == []
+    assert sy.compare(note, current, TODAY, since=SINCE) == []
 
 
 def test_a_parents_own_forward_or_text_is_not_news():
@@ -153,7 +160,57 @@ def test_a_parents_own_forward_or_text_is_not_news():
         ('event', _event('e3', 'Family trip', '2026-10-10', 'g9',
                          source_sender=f'Alix <{FOUNDER}>')),
     ]
-    assert sy.compare(note, current, TODAY, own_emails={FOUNDER}) == []
+    assert sy.compare(note, current, TODAY, own_emails={FOUNDER}, since=SINCE) == []
+
+
+def test_an_older_email_the_writer_only_noticed_today_is_not_news():
+    # Codex, 2026-10-08: a different email id is not proof of freshness.
+    note = _note([])
+    current = [
+        ('event', _event('e1', 'Old flyer', '2026-10-20', 'g1',
+                         _source_received_at=STALE_MS)),
+        ('event', _event('e2', 'No clock at all', '2026-10-20', 'g2',
+                         _source_received_at='')),
+    ]
+    assert sy.compare(note, current, TODAY, since=SINCE) == []
+
+
+def test_without_the_last_letters_send_time_nothing_can_be_proven():
+    note = _note([])
+    current = [('event', _event('e1', 'Fresh', '2026-10-20', 'g1'))]
+    assert sy.compare(note, current, TODAY) == []
+    assert sy.compare(note, current, TODAY, since='garbage') == []
+
+
+def test_the_receipt_clock_reads_gmail_ms_and_iso_stamps():
+    assert sy.received_at({'_source_received_at': FRESH_MS}) == \
+        datetime(2026, 10, 8, 15, 0, tzinfo=timezone.utc)
+    assert sy.received_at({'_source_received_at': '2026-10-08T15:00:00Z'}) == \
+        datetime(2026, 10, 8, 15, 0, tzinfo=timezone.utc)
+    assert sy.received_at({'_source_received_at': ''}) is None
+    assert sy.parse_sent_at(SINCE) == datetime(2026, 10, 8, 11, 1, tzinfo=timezone.utc)
+
+
+def test_a_change_from_an_older_amendment_is_not_news():
+    note = _note([{'k': 'event', 'id': 'e1', 'src': 'g1', 'd': '2026-10-15',
+                   't': '', 'loc': '', 'title': 'Picture retake day',
+                   'child': ''}])
+    current = [('event', _event('e1', 'Picture retake day', '2026-10-22', 'g0',
+                                _source_received_at=STALE_MS))]
+    assert sy.compare(note, current, TODAY, since=SINCE) == []
+
+
+def test_a_moved_todo_deadline_from_a_newer_email_is_a_change():
+    note = _note([{'k': 'action', 'id': 'a1', 'src': 'g1', 'd': '2026-10-10',
+                   't': '', 'loc': '', 'title': 'Pay the field trip fee',
+                   'child': 'Jack'}])
+    current = [('action', _todo('a1', 'Pay the field trip fee', '2026-10-17', 'g2',
+                                child='Jack'))]
+    lines = sy.compare(note, current, TODAY, since=SINCE)
+    assert len(lines) == 1 and lines[0]['diffs'] == [
+        ('deadline', '2026-10-10', '2026-10-17')]
+    assert sy.render_text(lines, note, TODAY)[2] == (
+        'Pay the field trip fee (Jack): now due Sat, Oct 17, was tomorrow.')
 
 
 def test_a_date_a_newer_email_moved_is_a_change():
@@ -162,7 +219,7 @@ def test_a_date_a_newer_email_moved_is_a_change():
                    'child': 'Jack'}])
     current = [('event', _event('e1', 'Picture retake day', '2026-10-22', 'g2',
                                 child='Jack'))]
-    lines = sy.compare(note, current, TODAY)
+    lines = sy.compare(note, current, TODAY, since=SINCE)
     assert len(lines) == 1 and lines[0]['kind'] == 'changed'
     assert lines[0]['diffs'] == [('date', '2026-10-15', '2026-10-22')]
     text = sy.render_text(lines, note, TODAY)
@@ -176,7 +233,7 @@ def test_a_date_that_moved_with_no_new_email_is_our_edit_not_news():
                    't': '', 'loc': '', 'title': 'Picture retake day',
                    'child': ''}])
     current = [('event', _event('e1', 'Picture retake day', '2026-10-22', 'g1'))]
-    assert sy.compare(note, current, TODAY) == []
+    assert sy.compare(note, current, TODAY, since=SINCE) == []
 
 
 def test_a_time_or_place_a_newer_email_moved_is_a_change():
@@ -185,7 +242,7 @@ def test_a_time_or_place_a_newer_email_moved_is_a_change():
                    'child': ''}])
     current = [('event', _event('e1', 'Town Hall', '2026-10-14', 'g2',
                                 time='8:45 AM', location='Library'))]
-    lines = sy.compare(note, current, TODAY)
+    lines = sy.compare(note, current, TODAY, since=SINCE)
     assert lines[0]['diffs'] == [('time', '8:15 AM', '8:45 AM'),
                                  ('place', 'Auditorium', 'Library')]
     assert sy.render_text(lines, note, TODAY)[2] == (
@@ -199,7 +256,7 @@ def test_a_cancellation_is_left_to_the_schedule_change_lead():
                                 _state_status='canceled')),
                ('event', _event('e2', 'Game canceled', '2026-10-15', 'g3',
                                 cancelled=True))]
-    assert sy.compare(note, current, TODAY) == []
+    assert sy.compare(note, current, TODAY, since=SINCE) == []
 
 
 def test_past_rows_far_rows_and_prep_todos_do_not_print():
@@ -211,7 +268,7 @@ def test_past_rows_far_rows_and_prep_todos_do_not_print():
         ('action', _todo('a1', 'Pack the white jersey', '2026-10-10', 'g4')),
         ('action', _todo('a2', 'Sign the permission slip', '', 'g5')),
     ]
-    lines = sy.compare(note, current, TODAY)
+    lines = sy.compare(note, current, TODAY, since=SINCE)
     assert [(l['row_kind'], sy._title(l)) for l in lines] == [
         ('action', 'Sign the permission slip')]
     assert sy.render_text(lines, note, TODAY)[2] == (
@@ -227,7 +284,7 @@ def test_at_most_three_lines_changes_first_then_soonest():
         ('event', _event('e7', 'Middle', '2026-10-15', 'n3')),
         ('event', _event('e1', 'Moved', '2026-10-21', 'g2')),
     ]
-    lines = sy.compare(note, current, TODAY)
+    lines = sy.compare(note, current, TODAY, since=SINCE)
     assert [sy._title(l) for l in lines] == ['Moved', 'Soon', 'Middle']
 
 
@@ -243,7 +300,7 @@ def test_the_html_block_carries_the_same_lines_and_a_see_email_link():
     note = _note([])
     current = [('event', _event('e8', 'Fall Harvest Festival', '2026-10-17',
                                 'n2', time='11:00 AM', child='Jack,Lucie'))]
-    lines = sy.compare(note, current, TODAY)
+    lines = sy.compare(note, current, TODAY, since=SINCE)
     html = sy.render_html(lines, note, TODAY,
                           source_url_for=lambda item: 'https://x/see',
                           kid_pill=lambda child: f'<pill>{child}</pill>')

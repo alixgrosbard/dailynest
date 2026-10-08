@@ -7561,6 +7561,10 @@ class DigestSender:
                 _line = _todo_layout.context_line(_prep)
                 if _line:
                     _event['_context_line'] = _line
+                    # The prep to-dos behind the gray line, kept whole so
+                    # the opener can name tomorrow's prep with its source
+                    # (tomorrow_prep.py). Render-local, never persisted.
+                    _event['_prep_actions'] = list(_prep)
                     # Measurement only (row_origin.py): the prep to-dos
                     # folded into this event's gray line.
                     try:
@@ -8081,16 +8085,18 @@ class DigestSender:
         """The last delivered letter's note, read once per sender."""
         if hasattr(self, '_since_yesterday_note'):
             return self._since_yesterday_note
-        note = None
+        note, since = None, None
         try:
             import since_yesterday
             today_iso = self._one_brain_letter_day().isoformat()
-            _sent, note = since_yesterday.baseline(
+            sent, note = since_yesterday.baseline(
                 self.db, self.user_id, today_iso)
+            since = since_yesterday.parse_sent_at(sent)
         except Exception as exc:
             print(f'[since-yesterday] baseline skipped (non-fatal): {exc}')
-            note = None
+            note, since = None, None
         self._since_yesterday_note = note
+        self._since_yesterday_since = since
         return note
 
     def _one_brain_since_yesterday_lines(self, rows) -> list:
@@ -8109,7 +8115,8 @@ class DigestSender:
             except Exception:
                 pass
             lines = since_yesterday.compare(
-                note, rows, self._one_brain_letter_day(), own_emails=own)
+                note, rows, self._one_brain_letter_day(), own_emails=own,
+                since=getattr(self, '_since_yesterday_since', None))
             if lines:
                 print(f'[since-yesterday] user={self._cached_user_email or self.user_id} '
                       f'lines={len(lines)} '
@@ -8163,6 +8170,45 @@ class DigestSender:
         except Exception as exc:
             print(f'[since-yesterday] note skipped (non-fatal): {exc}')
             return html
+
+    # ------------------------------------------------------------------
+    # TOMORROW PREP (2026-10-08, founder-only): one sentence under the
+    # weather naming what tomorrow needs, from the printing to-dos and
+    # their sources. Morning letters only. tomorrow_prep.py.
+    def _one_brain_tomorrow_prep_sentence(self, rows) -> str:
+        if hasattr(self, '_tomorrow_prep_cache'):
+            return self._tomorrow_prep_cache
+        text = ''
+        try:
+            import tomorrow_prep
+            if (tomorrow_prep.enabled_for(self._cached_user_email)
+                    and not self._evening_letter_active()):
+                tomorrow = tomorrow_prep.tomorrow_of(self._one_brain_letter_day())
+                text = tomorrow_prep.build(rows, tomorrow)
+                if text:
+                    print(f'[tomorrow-prep] user={self._cached_user_email or self.user_id} '
+                          f'items={text.count(";") + 1}')
+        except Exception as exc:
+            print(f'[tomorrow-prep] skipped (non-fatal): {exc}')
+            text = ''
+        self._tomorrow_prep_cache = text
+        return text
+
+    def _one_brain_tomorrow_prep_html(self, rows) -> str:
+        try:
+            import tomorrow_prep
+            return tomorrow_prep.render_html(
+                self._one_brain_tomorrow_prep_sentence(rows))
+        except Exception:
+            return ''
+
+    def _one_brain_tomorrow_prep_text(self, rows) -> list:
+        try:
+            import tomorrow_prep
+            return tomorrow_prep.render_text(
+                self._one_brain_tomorrow_prep_sentence(rows))
+        except Exception:
+            return []
 
     def _one_brain_weather_sentence(self) -> str:
         """WEATHER_LINE_ENABLED -- one line of real forecast numbers and
@@ -8345,6 +8391,10 @@ class DigestSender:
         lines = ['DAILYNEST', today, '', heading, '']
         lines.extend(self._one_brain_weather_text())
         sections = self._one_brain_chronological_sections(parsed_data)
+        # TOMORROW PREP (founder-only): one line under the weather, same
+        # place as the HTML (tomorrow_prep.py).
+        lines.extend(self._one_brain_tomorrow_prep_text(
+            self._one_brain_since_rows(sections)))
         # A schedule-change section prints first, as in the HTML.
         import schedule_change_lead as _change_lead
         change_sections = []
@@ -27717,6 +27767,7 @@ class DigestSender:
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
             f'</div>{self._one_brain_weather_html()}'
+            f'{self._one_brain_tomorrow_prep_html(since_rows)}'
             f'{changes_html}{since_html}'
             f'{self._one_brain_day_highlights_html(parsed_data)}'
             f'{self._classroom_opening_parts(parsed_data).get("html", "")}'

@@ -5,20 +5,30 @@ read the briefing, they do not tap it ("that is proven"), so the one thing
 a read-only letter can add is to say what moved since yesterday without her
 having to compare the two. Two kinds of line earn a place, and nothing else:
 
-  CHANGED  a row the last letter already carried, whose date, time or
-           place is different today BECAUSE A NEWER EMAIL SAID SO (the
-           row's source email is not the one it had yesterday). A date
-           our own date check moved, a row our own fold reworded, a
-           to-do we dropped: never. Those are our mistakes to fix, not
-           news to report (Alix: "why would we flag it that way? ... your
-           explanation is that we're flagging our own mistake").
+  CHANGED  a row the last letter already carried, whose date, time,
+           place (an event) or deadline (a to-do) is different today
+           BECAUSE A NEWER EMAIL SAID SO: the row's source email is not
+           the one it had yesterday AND Gmail received that email after
+           the last letter went out. A date our own date check moved, a
+           row our own fold reworded, a to-do we dropped: never. Those
+           are our mistakes to fix, not news to report (Alix: "why would
+           we flag it that way? ... your explanation is that we're
+           flagging our own mistake").
   NEW      a row that arrived from a school or program since the last
            letter: an email the last letter did not know (not its row,
-           not its source email), from a real sender, dated today or in
-           the next NEW_HORIZON_DAYS, or an undated real ask. A row the
-           store carried back, a published-calendar day, a hand-curated
-           row and a parent's own forward or text are not news: she
-           already knows about her own trip to Austin.
+           not its source email) AND that Gmail received after the last
+           letter went out, from a real sender, dated today or in the
+           next NEW_HORIZON_DAYS, or an undated real ask. A row the store
+           carried back, a published-calendar day, a hand-curated row and
+           a parent's own forward or text are not news: she already knows
+           about her own trip to Austin.
+
+The arrival proof is Gmail's own receipt clock (`internalDate`), stamped on
+the row as `_source_received_at` when its source email is resolved
+(`oneshot_digest.attach_source_from_emails`). A different email id is not
+proof of freshness: an older email the writer only picked up today would
+read as "new", and an older amendment as a "change" (Codex review,
+2026-10-08). A row with no receipt clock is never news.
 
 Rendered as one block under the weather line, after a schedule-change
 lead (a cancellation still comes first), before the day highlights. At
@@ -53,7 +63,7 @@ import html as _html
 import json
 import os
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 FLAG = 'SINCE_YESTERDAY'
 ACCOUNTS_ENV = 'SINCE_YESTERDAY_ACCOUNTS'
@@ -183,6 +193,51 @@ def _from_us(item) -> bool:
     return False
 
 
+def parse_sent_at(value):
+    """A digest_history sent_at ('YYYY-MM-DD HH:MM:SS', UTC) or an ISO
+    stamp, as an aware UTC datetime; None when unreadable."""
+    raw = _text(value).replace('Z', '+00:00')
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        try:
+            parsed = datetime.strptime(raw[:19], '%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def received_at(item):
+    """When Gmail received the row's source email, as an aware UTC
+    datetime: `_source_received_at` is Gmail's internalDate (ms since the
+    epoch) or an ISO stamp. None when the row carries no clock."""
+    raw = _text((item or {}).get('_source_received_at'))
+    if not raw:
+        return None
+    if raw.isdigit():
+        try:
+            value = int(raw)
+            if value > 10 ** 11:  # milliseconds
+                value = value / 1000.0
+            return datetime.fromtimestamp(value, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    return parse_sent_at(raw)
+
+
+def is_fresh(item, since) -> bool:
+    """True only when the row's source email provably arrived after the
+    last letter went out. No clock on either side is NOT fresh."""
+    if since is None:
+        return False
+    got = received_at(item)
+    return bool(got and got > since)
+
+
 def _own_mail(item, own_emails) -> bool:
     sender = _text((item or {}).get('source_sender')).lower()
     if not sender:
@@ -264,12 +319,18 @@ def baseline(db, user_id, today_iso):
 
 # ------------------------------------------------------------------ compare
 
-def compare(note, current_items, today, own_emails=()):
+def compare(note, current_items, today, own_emails=(), since=None):
     """The lines worth printing, changes first then the soonest new rows.
 
     `note` is the previous letter's extracted note; `current_items` the
-    (kind, item) pairs about to print; `today` the letter's own day."""
+    (kind, item) pairs about to print; `today` the letter's own day;
+    `since` the UTC moment the previous letter went out (its
+    digest_history sent_at). Without `since` nothing can be proven fresh
+    and nothing prints."""
     if not note or not isinstance(note, dict):
+        return []
+    since = since if isinstance(since, datetime) else parse_sent_at(since)
+    if since is None:
         return []
     prev_rows = [r for r in note.get('rows') or [] if isinstance(r, dict)]
     prev_by_id = {(r.get('k'), r.get('id')): r for r in prev_rows}
@@ -294,6 +355,11 @@ def compare(note, current_items, today, own_emails=()):
         sid = source_id(item)
         if not _is_email_source(sid) or _own_mail(item, own):
             continue
+        # The one proof that matters: Gmail received this email after
+        # the last letter went out. An older email the writer only
+        # noticed today is not news, and nothing without a clock is.
+        if not is_fresh(item, since):
+            continue
         day = _day(item.get('date' if kind == 'event' else 'deadline'))
         day_d = _parse_day(day)
         if day_d and day_d < today_d:
@@ -302,17 +368,20 @@ def compare(note, current_items, today, own_emails=()):
         if old is not None:
             if not old.get('src') or old.get('src') == sid:
                 continue  # same email as yesterday: any difference is ours
-            if kind != 'event':
-                continue
             diffs = []
-            if old.get('d') and day and old.get('d') != day:
-                diffs.append(('date', old.get('d'), day))
-            now_t = _clock(item, kind)
-            if old.get('t') and now_t and old.get('t') != now_t:
-                diffs.append(('time', old.get('t'), now_t))
-            loc = _text(item.get('location'))
-            if old.get('loc') and loc and _norm(old.get('loc')) != _norm(loc):
-                diffs.append(('place', old.get('loc'), loc))
+            if kind == 'event':
+                if old.get('d') and day and old.get('d') != day:
+                    diffs.append(('date', old.get('d'), day))
+                now_t = _clock(item, kind)
+                if old.get('t') and now_t and old.get('t') != now_t:
+                    diffs.append(('time', old.get('t'), now_t))
+                loc = _text(item.get('location'))
+                if old.get('loc') and loc and _norm(old.get('loc')) != _norm(loc):
+                    diffs.append(('place', old.get('loc'), loc))
+            else:
+                # A moved RSVP, payment or form deadline is news too.
+                if old.get('d') and day and old.get('d') != day:
+                    diffs.append(('deadline', old.get('d'), day))
             if diffs:
                 changed.append({'kind': 'changed', 'row_kind': kind,
                                 'item': item, 'diffs': diffs, 'day': day})
@@ -387,6 +456,8 @@ def _sentence(line, today) -> str:
         for field, old, now in line['diffs']:
             if field == 'date':
                 parts.append(f'now {_say_day(now, today)}, was {_say_day(old, today)}')
+            elif field == 'deadline':
+                parts.append(f'now due {_say_day(now, today)}, was {_say_day(old, today)}')
             elif field == 'time':
                 parts.append(f'now {now}, was {old}')
             else:
