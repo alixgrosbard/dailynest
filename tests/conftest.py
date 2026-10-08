@@ -350,6 +350,11 @@ def _clean_letter_off_unless_asked(monkeypatch):
     her address to pin the ordinary letter. Off here; tests/test_clean_letter.py
     turns it back on for itself."""
     monkeypatch.setenv('CLEAN_LETTER', '0')
+    # Same for the founder-only openers (since_yesterday.py,
+    # tomorrow_prep.py): on by default for her address, off for the
+    # suite; their own test files turn them back on.
+    monkeypatch.setenv('SINCE_YESTERDAY', '0')
+    monkeypatch.setenv('TOMORROW_PREP', '0')
 
 
 @pytest.fixture(autouse=True)

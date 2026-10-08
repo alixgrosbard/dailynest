@@ -46362,6 +46362,26 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: widen after two clean founder
     #     weeks; delete when it is the only way a letter carries yesterday.
     ('CARRY_FORWARD_ENABLED', 'killsw', None),
+    #   SINCE_YESTERDAY (2026-10-08, kill switch, unset = ON for the
+    #     founder-first list in since_yesterday.ALLOWLIST; the env list
+    #     SINCE_YESTERDAY_ACCOUNTS may only narrow it) — the letter opens
+    #     with what is new or changed since the last delivered letter: a
+    #     date, time or place a NEWER email moved, or a row from a school
+    #     or program the last letter did not know. Never our own edits,
+    #     never a parent's own forward. Set 0 to turn off for everyone.
+    #     OFF = byte-identical. SUNSET: widen after two clean founder
+    #     weeks graded off delivered HTML; delete when it is the default.
+    ('SINCE_YESTERDAY', 'killsw', None),
+    #   TOMORROW_PREP (2026-10-08, kill switch, unset = ON for the
+    #     founder-first list in tomorrow_prep.ALLOWLIST; the env list
+    #     TOMORROW_PREP_ACCOUNTS may only narrow it) — one sentence under
+    #     the weather in a morning letter naming what tomorrow needs,
+    #     from the printing to-dos (due tomorrow, or the prep line under
+    #     tomorrow's event), each backed by one of her emails, in the
+    #     row's own words. Set 0 to turn off for everyone. OFF =
+    #     byte-identical. SUNSET: widen after two clean founder weeks
+    #     graded off delivered HTML; delete when it is the default opener.
+    ('TOMORROW_PREP', 'killsw', None),
     #   REMINDER_MEMORY_ENABLED (2026-10-01, default OFF, founder-only,
     #     reminder_memory.enabled_for) — a to-do a newer email asks about
     #     again is tagged "Asked again" and moved up; a to-do her mail
