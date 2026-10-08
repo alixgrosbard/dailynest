@@ -11235,6 +11235,7 @@ def reconcile_source_backed_schedule_amendments(
         row['source_subject'] = proof_tuple[1]
         row['source_sender'] = proof_tuple[2]
         row['source_mailbox_user_id'] = source_mailbox
+        row['_source_received_at'] = str(source.get('received_at') or '')
         row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
         row['_source_quote_proof_source'] = proof_tuple
         row['_source_mailbox_proof'] = (_VERIFIED_SOURCE_MAILBOX, proof_tuple)
@@ -11433,6 +11434,11 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
                     or _placeholder_gmail_id(item.get('gmail_id'))):
             item['gmail_id'] = gid
             item['source_email_id'] = gid
+            # Gmail's own receipt clock for this source (internalDate, ms).
+            # since_yesterday.py reads it to PROVE an email arrived after
+            # the last letter before calling a row "new" or "changed"; a
+            # row with no clock is never news (Codex review 2026-10-08).
+            item['_source_received_at'] = str(em.get('received_at') or '')
         subj = (em.get('subject') or '').strip()
         if subj and (authoritative
                      or not (item.get('source_subject') or '').strip()):
