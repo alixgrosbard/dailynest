@@ -27898,32 +27898,37 @@ def admin_briefing_regenerate():
 def admin_blog_draft_next():
     """
     Trigger this week's content engine. Called by the weekly Render cron
-    and from a browser for manual runs. Returns JSON with the pick so
-    cron logs are useful.
+    and from a browser for manual runs. Returns 202 with an authenticated
+    status path immediately; poll that path for the finished pick.
 
     The engine emails Alix one timely post (from the existing pile, from
     Growth Decisions, or a newly drafted seasonal topic). Pass
     &legacy=1 to run the old "next Queued row" drafter instead.
     """
-    admin_key = request.args.get('key', '')
+    admin_key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
-    if (request.args.get('legacy') or '').strip() in ('1', 'true', 'yes'):
-        try:
-            from blog_drafter import draft_next_post
-            return draft_next_post(), 200
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            return {'error': f'Blog draft failed: {e}'}, 500
-    try:
-        from blog_drafter import run_blog_cron
-        return run_blog_cron(), 200
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'error': f'Blog draft failed: {e}'}, 500
+    legacy = (request.args.get('legacy') or '').strip() in ('1', 'true', 'yes')
+
+    def run():
+        from blog_drafter import draft_next_post, run_blog_cron
+        return draft_next_post() if legacy else run_blog_cron()
+
+    from blog_background_jobs import jobs
+    return jobs.submit(app, 'legacy-draft' if legacy else 'draft', run)
+
+
+@app.route('/admin/blog/jobs/<job_id>')
+def admin_blog_job_status(job_id):
+    """Read a background blog job. Restarted/lost jobs are never success."""
+    admin_key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    from blog_background_jobs import jobs
+    result = jobs.get(job_id)
+    return (result, 200) if result else ({'error': 'blog job not found'}, 404)
 
 
 @app.route('/admin/blog/publish', methods=['GET', 'POST'])
@@ -31766,19 +31771,19 @@ REGRESSION_CHECKS_TEMPLATE = """
 def admin_blog_publish_reminders():
     """
     Send publish-day reminder emails for any post publishing today that
-    hasn't already received one. Called by the daily Render cron.
+    hasn't already received one. Called by the daily Render cron. Returns
+    202 immediately; the shared blog job status reports completion.
     """
-    admin_key = request.args.get('key', '')
+    admin_key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
-    try:
+    def run():
         from blog_drafter import send_publish_reminders
-        return send_publish_reminders(), 200
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'error': f'Publish reminders failed: {e}'}, 500
+        return send_publish_reminders()
+
+    from blog_background_jobs import jobs
+    return jobs.submit(app, 'publish-reminders', run)
 
 
 @app.route('/admin/waitlist.csv')
