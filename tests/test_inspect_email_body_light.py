@@ -342,3 +342,80 @@ def test_light_zero_is_not_light(client, admin_key, seeded_db):
     r = _run(client, admin_key, uid, gmail, extra='&light=0')
     assert r.status_code == 200
     gmail._get_email_details.assert_called_once()
+
+
+# ----- Astra's review of af914752 -------------------------------------
+
+def _payload_message(parts):
+    msg = _message(plain=None, html=None, attachments=False)
+    msg['payload']['parts'] = parts
+    return msg
+
+
+def test_light_inline_text_attachment_never_becomes_the_body(
+        client, admin_key, seeded_db):
+    """A small notes.txt marked Content-Disposition: attachment arrives with
+    its bytes inline. It is attachment metadata, never the email body."""
+    _, uid = seeded_db
+    body = 'Field trip forms are due Friday. Please send $10.'
+    # Long enough that the shared chooser would prefer it over the short
+    # nested body if it were offered (it was, before this fix).
+    note = 'PRIVATE NOTES do not show. ' * 40
+    parts = [
+        {'mimeType': 'multipart/alternative', 'filename': '', 'body': {'size': 0},
+         'parts': [
+             {'mimeType': 'text/plain', 'filename': '',
+              'body': {'size': len(body), 'data': _b64(body)}},
+         ]},
+        {'mimeType': 'text/plain', 'filename': 'notes.txt',
+         'headers': [{'name': 'Content-Disposition',
+                      'value': 'attachment; filename="notes.txt"'}],
+         'body': {'size': len(note), 'data': _b64(note)}},
+    ]
+    gmail = _fake_gmail(_payload_message(parts))
+    d = _run(client, admin_key, uid, gmail).get_json()
+    assert 'PRIVATE NOTES' not in d['body']
+    assert d['body'] == body
+    assert d['attachments'] == [
+        {'filename': 'notes.txt', 'mimetype': 'text/plain', 'size': len(note)}]
+
+
+def test_light_unnamed_part_marked_attachment_is_excluded(
+        client, admin_key, seeded_db):
+    _, uid = seeded_db
+    body = 'Picture day is Tuesday at 9am for every class.'
+    att = 'unnamed attachment text'
+    parts = [
+        {'mimeType': 'text/plain', 'filename': '',
+         'body': {'size': len(body), 'data': _b64(body)}},
+        {'mimeType': 'text/plain', 'filename': '',
+         'headers': [{'name': 'content-disposition', 'value': 'ATTACHMENT'}],
+         'body': {'size': len(att), 'data': _b64(att)}},
+    ]
+    d = _run(client, admin_key, uid, _fake_gmail(_payload_message(parts))).get_json()
+    assert d['body'] == body
+    assert [a['mimetype'] for a in d['attachments']] == ['text/plain']
+
+
+def test_light_nested_plain_winner_is_reported_as_plain(
+        client, admin_key, seeded_db):
+    """A short top-level plain part loses to a richer nested plain part. The
+    body is plain text, so body_source must say text/plain even though an
+    html part also exists."""
+    _, uid = seeded_db
+    short = 'See below.'
+    nested = 'The fall concert is Thursday, Oct 22 at 6pm in the gym. ' * 20
+    parts = [
+        {'mimeType': 'text/plain', 'filename': '',
+         'body': {'size': len(short), 'data': _b64(short)}},
+        {'mimeType': 'multipart/alternative', 'filename': '', 'body': {'size': 0},
+         'parts': [
+             {'mimeType': 'text/plain', 'filename': '',
+              'body': {'size': len(nested), 'data': _b64(nested)}},
+             {'mimeType': 'text/html', 'filename': '',
+              'body': {'size': 12, 'data': _b64('<p>Tiny</p>')}},
+         ]},
+    ]
+    d = _run(client, admin_key, uid, _fake_gmail(_payload_message(parts))).get_json()
+    assert d['body'] == nested.strip()
+    assert d['body_source'] == 'text/plain'

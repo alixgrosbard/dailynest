@@ -33649,25 +33649,43 @@ def _inspect_email_light(db, user_id, user_email, gmail_id):
 
         plain, html_part, attachments = [], [], []
 
+        def _is_attachment(part):
+            # A named part, or one the sender marked as an attachment, is
+            # never the email body, even when Gmail hands its bytes inline
+            # (a small notes.txt arrives with body.data set).
+            if part.get('filename'):
+                return True
+            for h in part.get('headers') or []:
+                if (h.get('name') or '').lower() == 'content-disposition':
+                    if (h.get('value') or '').strip().lower().startswith(
+                            'attachment'):
+                        return True
+            return False
+
         def _walk(part):
+            """Collect attachment metadata, and return a copy of `part` with
+            every attachment leaf removed, for the body chooser."""
             mime = part.get('mimeType', '') or ''
             body = part.get('body') or {}
-            filename = part.get('filename') or ''
-            if filename:
+            if _is_attachment(part):
                 attachments.append({
-                    'filename': filename,
+                    'filename': part.get('filename') or '',
                     'mimetype': mime,
                     'size': body.get('size', 0),
                 })
-            elif body.get('data'):
+                return None
+            if body.get('data'):
                 if mime == 'text/plain':
-                    plain.append(_decode(body['data']))
+                    plain.append(_decode(body['data']).strip())
                 elif mime == 'text/html':
                     html_part.append(_decode(body['data']))
-            for sub in part.get('parts') or []:
-                _walk(sub)
+            kept = dict(part)
+            if part.get('parts'):
+                kept['parts'] = [k for k in (_walk(sub) for sub in part['parts'])
+                                 if k is not None]
+            return kept
 
-        _walk(payload)
+        body_payload = _walk(payload) or {}
 
         # The body is the SAME text the Digest 2.0 gather hands the writer:
         # _get_email_details builds it with GmailClient._extract_body (the
@@ -33675,10 +33693,11 @@ def _inspect_email_light(db, user_id, user_email, gmail_id):
         # in text/plain loses to the real html). Only the attachment text it
         # appends afterwards is left out here. body_source reports which part
         # that choice came from.
-        text = (gmail._extract_body(payload) or '').strip()
+        text = (gmail._extract_body(body_payload) or '').strip()
         if not text:
             source = 'none'
-        elif plain and text == plain[0].strip():
+        elif text in plain:
+            # Any plain part the chooser could have picked, nested ones too.
             source = 'text/plain'
         elif html_part:
             source = 'text/html'
