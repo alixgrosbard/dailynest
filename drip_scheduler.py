@@ -350,7 +350,7 @@ def send_drip(user_id: str, drip_number: int, db: Database = None,
         return False
 
     try:
-        from email_service import (send_email as sendgrid_send,
+        from email_service import (send_customer_email as sendgrid_send,
                                    signed_unsubscribe_url)
         unsub = signed_unsubscribe_url(user_id)
         sendgrid_send(
@@ -358,6 +358,7 @@ def send_drip(user_id: str, drip_number: int, db: Database = None,
             subject=email['subject'],
             html_body=email['html_body'],
             text_body=email['text_body'],
+            unsubscribe_url=unsub,
             extra_headers={
                 'List-Unsubscribe': f'<{unsub}>',
                 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',

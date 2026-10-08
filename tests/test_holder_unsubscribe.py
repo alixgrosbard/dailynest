@@ -16,7 +16,8 @@ token, GET never writes, each POST action does exactly its own thing, RFC 8058
 one-click keeps working and stops the DIGEST, billing is never touched, and
 with the flag off every byte is what ships today.
 
-Everything new is behind HOLDER_UNSUBSCRIBE_FIX (default OFF).
+Everything new is behind HOLDER_UNSUBSCRIBE_FIX (kill switch; unset = ON since
+2026-10-07, `0` restores the pre-fix behavior).
 """
 
 import pytest
@@ -72,7 +73,7 @@ def _run_digest(db, uid, to_emails, monkeypatch, flag_on):
     """Drive the CANONICAL send path (DigestSender.generate_and_send) and
     return the captured per-recipient sends. Not /admin/render-digest."""
     from digest_sender import DigestSender
-    monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1' if flag_on else '')
+    monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1' if flag_on else '0')
     sent = _capture_sends(monkeypatch)
     sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
                           database=db, user_id=uid)
@@ -142,14 +143,16 @@ class TestHolderTokenIdentity:
 
 class TestFlagDefault:
 
-    def test_flag_defaults_off(self, monkeypatch):
+    def test_flag_defaults_on(self, monkeypatch):
+        # 2026-10-07: every customer email carries a link that can stop it.
         from email_service import holder_unsubscribe_fix_enabled
         monkeypatch.delenv('HOLDER_UNSUBSCRIBE_FIX', raising=False)
-        assert holder_unsubscribe_fix_enabled() is False
+        assert holder_unsubscribe_fix_enabled() is True
 
     @pytest.mark.parametrize('val,expected', [
         ('1', True), ('true', True), ('YES', True), ('on', True),
-        ('0', False), ('false', False), ('', False), ('maybe', False),
+        ('0', False), ('false', False), ('no', False), ('OFF', False),
+        ('', True), ('maybe', True),
     ])
     def test_flag_parsing(self, monkeypatch, val, expected):
         from email_service import holder_unsubscribe_fix_enabled
@@ -571,33 +574,89 @@ class TestPostActions:
         # GET wrote nothing: still stopped until they press the button.
         assert temp_db.digests_stopped(uid) is True
 
-    def test_partner_stop_lands_on_the_household_state_owner(
-            self, app, temp_db, monkeypatch):
-        """One household, one digest: a partner pressing stop must set the
-        marker on the primary, the row every send gate reads."""
-        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+    def _household(self, temp_db):
         primary = temp_db.create_user('sprimary@example.com', 'g-sp1', 'P')
         partner = temp_db.create_user('spartner@example.com', 'g-sp2', 'Q')
         hh_id = temp_db.get_user(primary).get('household_id')
         assert hh_id
         temp_db.update_user(partner, household_id=hh_id, role='partner')
-        self._post(app, partner, 'stop_digest')
-        assert temp_db.digests_stopped(primary) is True
-        assert temp_db.digests_stopped(partner) is False
+        return primary, partner
 
-    def test_partner_pause_lands_on_the_household_state_owner(
+    def test_partner_stop_never_stops_the_household_primary(
             self, app, temp_db, monkeypatch):
-        """Pause is a household concept; a partner pressing it must set
-        pause_until on the primary, the row the scheduler reads."""
+        """A partner's link stops THEIR OWN copy. The pause / stop actions
+        resolve shared state to the primary, so they must not run for a
+        partner at all (Astra review of PR 616)."""
         monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
-        primary = temp_db.create_user('primary@example.com', 'g-hh1', 'P')
-        partner = temp_db.create_user('partner@example.com', 'g-hh2', 'Q')
-        hh_id = temp_db.get_user(primary).get('household_id')
-        assert hh_id
-        temp_db.update_user(partner, household_id=hh_id, role='partner')
-        self._post(app, partner, 'pause_2weeks')
-        assert temp_db.get_pause_until(primary) is not None
+        primary, partner = self._household(temp_db)
+        for action in ('stop_digest', 'cancel_finish', 'pause_2weeks',
+                       'pause_1month', 'cancel_stay'):
+            self._post(app, partner, action)
+        assert temp_db.digests_stopped(primary) is False
+        assert temp_db.digests_stopped(partner) is False
+        assert temp_db.get_pause_until(primary) is None
         assert temp_db.get_pause_until(partner) is None
+        assert temp_db.digest_copy_stopped(partner) is False
+
+    def test_partner_stop_my_copy_writes_only_their_own_row(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        primary, partner = self._household(temp_db)
+        page = self._post(app, partner, 'stop_my_copy')
+        assert temp_db.digest_copy_stopped(partner) is True
+        assert temp_db.digest_copy_stopped(primary) is False
+        assert temp_db.digests_stopped(primary) is False
+        assert 'Everyone else on the household still gets theirs' in page
+        self._post(app, partner, 'start_my_copy')
+        assert temp_db.digest_copy_stopped(partner) is False
+
+    def test_partner_landing_page_says_it_stops_only_their_copy(
+            self, app, temp_db, monkeypatch):
+        from web_server import unsubscribe
+        from email_service import signed_unsubscribe_url
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        primary, partner = self._household(temp_db)
+        url = signed_unsubscribe_url(partner).replace(
+            'https://dailynest.io', '')
+        with app.test_request_context(url, method='GET'):
+            page = unsubscribe()
+        assert 'Stop your copy?' in page
+        assert 'to this address only' in page
+        assert 'value="stop_my_copy"' in page
+        # No household-wide controls on a partner's page, and GET writes nothing.
+        for household_action in ('pause_menu', 'summer_menu', 'cancel_menu',
+                                 'stop_digest'):
+            assert f'value="{household_action}"' not in page
+        assert temp_db.digest_copy_stopped(partner) is False
+
+    def test_primarys_own_link_still_offers_pause_and_cancel(
+            self, app, temp_db, monkeypatch):
+        from web_server import unsubscribe
+        from email_service import signed_unsubscribe_url
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        primary, partner = self._household(temp_db)
+        url = signed_unsubscribe_url(primary).replace(
+            'https://dailynest.io', '')
+        with app.test_request_context(url, method='GET'):
+            page = unsubscribe()
+        assert 'value="pause_menu"' in page
+        assert 'value="cancel_menu"' in page
+        assert 'value="stop_my_copy"' not in page
+
+    def test_partner_one_click_header_stops_their_copy_only(
+            self, app, temp_db, monkeypatch):
+        from web_server import unsubscribe
+        from email_service import signed_unsubscribe_url
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        primary, partner = self._household(temp_db)
+        url = signed_unsubscribe_url(partner).replace(
+            'https://dailynest.io', '') + '&a=digest'
+        with app.test_request_context(url, method='POST'):
+            resp = unsubscribe()
+        assert resp == ('', 200)
+        assert temp_db.digest_copy_stopped(partner) is True
+        assert temp_db.digests_stopped(primary) is False
+        assert temp_db.digests_stopped(partner) is False
 
 
 class TestUnsubscribeRetentionLadder:
@@ -822,7 +881,7 @@ class TestFlagOffIsTodaysBehavior:
     def test_get_still_mutates_announcements_with_flag_off(self, app, temp_db,
                                                            monkeypatch):
         """Today's behavior, warts and all. Rollback must restore it."""
-        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '')
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '0')
         from email_service import signed_unsubscribe_url
         from web_server import unsubscribe
         uid = temp_db.create_user('off1@example.com', 'g-f1', 'Off')
@@ -852,7 +911,7 @@ class TestFlagOffIsTodaysBehavior:
 
     def test_one_click_with_flag_off_never_stops_a_digest(self, app, temp_db,
                                                           monkeypatch):
-        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '')
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '0')
         from email_service import signed_unsubscribe_url
         from web_server import unsubscribe
         uid = temp_db.create_user('off2@example.com', 'g-f2', 'Off')

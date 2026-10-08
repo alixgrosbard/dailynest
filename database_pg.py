@@ -7749,6 +7749,105 @@ class PostgresDatabase:
             return False
         return self.get_digests_stopped_at(user_id) is not None
 
+    def set_digest_copy_stopped(self, user_id: str, stopped: bool) -> bool:
+        """Mirror of the SQLite method; column added in migration 0062."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                if stopped:
+                    cursor.execute(
+                        "UPDATE users SET digest_copy_stopped_at = "
+                        "COALESCE(digest_copy_stopped_at, NOW()) "
+                        "WHERE id = %s", (user_id,))
+                else:
+                    cursor.execute(
+                        "UPDATE users SET digest_copy_stopped_at = NULL "
+                        "WHERE id = %s", (user_id,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] set_digest_copy_stopped failed: {e}")
+            return False
+
+    def digest_copy_stopped(self, user_id: str) -> bool:
+        """True iff this user stopped their own copy. Fail-OPEN to False."""
+        if not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT digest_copy_stopped_at FROM users WHERE id = %s",
+                    (user_id,))
+                row = cursor.fetchone()
+                return bool(row and row[0])
+        except Exception as e:
+            print(f"[DB] digest_copy_stopped failed: {e}")
+            return False
+
+    def digest_copy_stopped_for_email(self, email: str) -> bool:
+        """True iff an account with this address stopped its own copy."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM users WHERE LOWER(email) = %s "
+                    "AND digest_copy_stopped_at IS NOT NULL LIMIT 1",
+                    (addr,))
+                return cursor.fetchone() is not None
+        except Exception as e:
+            print(f"[DB] digest_copy_stopped_for_email failed: {e}")
+            return False
+
+    def suppress_email(self, email: str, source: str = None) -> bool:
+        """Mirror of the SQLite method; table added in migration 0062."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO email_suppressions (email, source) "
+                    "VALUES (%s, %s) ON CONFLICT (email) DO NOTHING",
+                    (addr, source))
+                return True
+        except Exception as e:
+            print(f"[DB] suppress_email failed: {e}")
+            return False
+
+    def is_email_suppressed(self, email: str) -> bool:
+        """Fails CLOSED: a read error reads as suppressed."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM email_suppressions WHERE email = %s",
+                    (addr,))
+                return cursor.fetchone() is not None
+        except Exception as e:
+            print(f"[DB] is_email_suppressed failed (treating as suppressed): {e}")
+            return True
+
+    def unsuppress_email(self, email: str) -> bool:
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM email_suppressions WHERE email = %s", (addr,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] unsuppress_email failed: {e}")
+            return False
+
     def count_user_reports_today(self, user_id: str) -> int:
         """Number of kind='user_reported' quality events this user logged
         today (UTC day) — the rate-limit counter. Fail-safe -> 0 (the

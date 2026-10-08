@@ -456,7 +456,7 @@ class TestSettingsPauseButton:
 
     def test_flag_off_is_todays_is_active_flip(self, app, temp_db,
                                                monkeypatch):
-        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '')
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '0')
         uid = self._make_user(temp_db, 'sp4@example.com', 'g-sp4')
         self._toggle(app, uid)
         assert temp_db.get_user(uid)['is_active'] == 0
@@ -469,7 +469,7 @@ class TestSettingsPauseButton:
         """A marker can only exist if the fix was ever on. If the flag is
         then rolled back, Resume must still honor the undo instead of
         flipping is_active to 0 and trapping them."""
-        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '')
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '0')
         uid = self._make_user(temp_db, 'sp5@example.com', 'g-sp5')
         temp_db.set_digests_stopped(uid, True)   # stopped while flag was on
         self._toggle(app, uid)                   # pressed with flag now OFF

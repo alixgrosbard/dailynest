@@ -75,8 +75,14 @@ def test_each_recipient_of_a_released_snapshot_gets_their_own_footer(db, monkeyp
 
     holder_links = _unsub_hrefs(by_to[holder]['html'])
     partner_links = _unsub_hrefs(by_to[coparent]['html'])
-    assert holder_links == [f'{BASE}/unsubscribe'], holder_links
-    assert by_to[holder]['html'] == html          # holder byte-identical
+    # The holder's own copy carries THEIR signed link (2026-10-07: every
+    # customer email carries a working unsubscribe link), and nothing else
+    # about their bytes moves.
+    import email_service
+    holder_url = email_service.signed_unsubscribe_url(uid, BASE)
+    assert holder_links == [holder_url], holder_links
+    assert by_to[holder]['html'] == html.replace(f'{BASE}/unsubscribe"',
+                                                 f'{holder_url}"')
     assert len(partner_links) == 1
     assert partner_links[0] != holder_links[0]
     assert '/unsubscribe/recipient?r=' in partner_links[0]
@@ -86,4 +92,7 @@ def test_each_recipient_of_a_released_snapshot_gets_their_own_footer(db, monkeyp
     # And their List-Unsubscribe header points at their own link.
     assert by_to[coparent]['headers'].get('List-Unsubscribe') == (
         f'<{partner_links[0]}>')
-    assert by_to[holder]['headers'] == {}
+    assert by_to[holder]['headers'] == {
+        'List-Unsubscribe': f'<{holder_url}&a=digest>',
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    }
