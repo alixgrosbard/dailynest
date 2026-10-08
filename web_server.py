@@ -33868,6 +33868,159 @@ def _run_source_link_repair(_slr, db, user_id, rows, max_ids,
     }
 
 
+INSPECT_EMAIL_LIGHT_MAX_BODY_CHARS = 200_000
+
+
+def _inspect_email_light(db, user_id, user_email, gmail_id):
+    """`light=1` mode of /admin/inspect-email-body. Returns (payload, status).
+
+    One Gmail messages.get(format='full') through the family's own token and
+    nothing else: no attachment download, no PDF/OCR/model call, no link
+    following, no cache. Attachments come back as filename, mimetype and size
+    only (read off the part metadata Gmail already returned). The only write
+    anywhere on this path is the OAuth token refresh TokenManager itself does
+    for every Gmail caller; this function writes to no table.
+
+    Every failure is a short, non-secret code in `error` (never the exception
+    text, which can carry tokens or addresses): credentials_unavailable,
+    not_found, gmail_error, timeout, exception:<Type>.
+    """
+    import base64 as _b64
+    import socket as _socket
+    from datetime import datetime as _dt, timezone as _tz
+
+    def _err(code, status):
+        return {'error': code, 'gmail_id': gmail_id}, status
+
+    try:
+        creds = TokenManager(db).get_credentials(user_id)
+    except Exception:
+        return _err('credentials_unavailable', 502)
+    if not creds:
+        return _err('credentials_unavailable', 502)
+
+    from googleapiclient.errors import HttpError
+    try:
+        from gmail_client import GmailClient, _execute_read
+        gmail = GmailClient(credentials=creds)
+        message = _execute_read(gmail.service.users().messages().get(
+            userId='me', id=gmail_id, format='full'))
+    except HttpError as e:
+        resp = getattr(e, 'resp', None) or (e.args[0] if e.args else None)
+        status = getattr(resp, 'status', None) or getattr(e, 'status_code', None)
+        if str(status) == '404':
+            return _err('not_found', 404)
+        return _err('gmail_error', 502)
+    except (TimeoutError, _socket.timeout):
+        return _err('timeout', 502)
+    except Exception as e:
+        return _err(f'exception:{type(e).__name__}', 502)
+
+    if not message:
+        return _err('not_found', 404)
+
+    try:
+        payload = message.get('payload') or {}
+        headers = {}
+        for h in payload.get('headers') or []:
+            name = (h.get('name') or '').lower()
+            if name and name not in headers:
+                headers[name] = h.get('value', '')
+
+        def _decode(data):
+            return _b64.urlsafe_b64decode(
+                data + '=' * (-len(data) % 4)).decode('utf-8', 'replace')
+
+        plain, html_part, attachments = [], [], []
+
+        def _is_attachment(part):
+            # A named part, or one the sender marked as an attachment, is
+            # never the email body, even when Gmail hands its bytes inline
+            # (a small notes.txt arrives with body.data set).
+            if part.get('filename'):
+                return True
+            for h in part.get('headers') or []:
+                if (h.get('name') or '').lower() == 'content-disposition':
+                    if (h.get('value') or '').strip().lower().startswith(
+                            'attachment'):
+                        return True
+            return False
+
+        def _walk(part):
+            """Collect attachment metadata, and return a copy of `part` with
+            every attachment leaf removed, for the body chooser."""
+            mime = part.get('mimeType', '') or ''
+            body = part.get('body') or {}
+            if _is_attachment(part):
+                attachments.append({
+                    'filename': part.get('filename') or '',
+                    'mimetype': mime,
+                    'size': body.get('size', 0),
+                })
+                return None
+            if body.get('data'):
+                if mime == 'text/plain':
+                    plain.append(_decode(body['data']).strip())
+                elif mime == 'text/html':
+                    html_part.append(_decode(body['data']))
+            kept = dict(part)
+            if part.get('parts'):
+                kept['parts'] = [k for k in (_walk(sub) for sub in part['parts'])
+                                 if k is not None]
+            return kept
+
+        body_payload = _walk(payload) or {}
+
+        # The body is the SAME text the Digest 2.0 gather hands the writer:
+        # _get_email_details builds it with GmailClient._extract_body (the
+        # richer of plain vs html, so a bulk-mail "view in browser" teaser
+        # in text/plain loses to the real html). Only the attachment text it
+        # appends afterwards is left out here. body_source reports which part
+        # that choice came from.
+        text = (gmail._extract_body(body_payload) or '').strip()
+        if not text:
+            source = 'none'
+        elif text in plain:
+            # Any plain part the chooser could have picked, nested ones too.
+            source = 'text/plain'
+        elif html_part:
+            source = 'text/html'
+        else:
+            source = 'unknown'
+        total = len(text)
+        truncated = total > INSPECT_EMAIL_LIGHT_MAX_BODY_CHARS
+        if truncated:
+            text = text[:INSPECT_EMAIL_LIGHT_MAX_BODY_CHARS]
+
+        internal_date = ''
+        try:
+            internal_date = _dt.fromtimestamp(
+                int(message.get('internalDate')) / 1000, tz=_tz.utc
+            ).strftime('%Y-%m-%dT%H:%M:%SZ')
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+
+        return {
+            'light': True,
+            'user_id': user_id,
+            'user_email': user_email,
+            'gmail_id': message.get('id') or gmail_id,
+            'thread_id': message.get('threadId', ''),
+            'internal_date': internal_date,
+            'from': headers.get('from', ''),
+            'to': headers.get('to', ''),
+            'cc': headers.get('cc', ''),
+            'subject': headers.get('subject', ''),
+            'body': text,
+            'body_source': source,
+            'body_length': total,
+            'body_truncated': truncated,
+            'attachments': attachments,
+        }, 200
+    except Exception as e:
+        return _err(f'exception:{type(e).__name__}', 502)
+
+
 @app.route('/admin/inspect-email-body')
 def admin_inspect_email_body():
     """READ-ONLY diagnostic: fetch and return the RAW BODY TEXT of one Gmail
@@ -33887,6 +34040,12 @@ def admin_inspect_email_body():
     Usage:
       /admin/inspect-email-body?key=...&user=<email|user_id>&gmail_id=<id>
       /admin/inspect-email-body?key=...&user=...&gmail_id=...&raw_html=1  (also include raw_html)
+      /admin/inspect-email-body?key=...&user=...&gmail_id=...&light=1
+          LIGHT mode: one messages.get, headers + text body (capped at
+          INSPECT_EMAIL_LIGHT_MAX_BODY_CHARS) + attachment filename/mimetype/
+          size only. No attachment download, OCR, model call or link
+          following. Failures are JSON {'error': <short code>}. Everything
+          without light=1 is unchanged.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -33898,6 +34057,7 @@ def admin_inspect_email_body():
     if not user_arg or not gmail_id:
         return {'error': 'missing required params: user, gmail_id'}, 400
     include_raw_html = (request.args.get('raw_html') or '').strip() in ('1', 'true', 'yes')
+    light = (request.args.get('light') or '').strip() in ('1', 'true', 'yes')
 
     db = Database()
 
@@ -33915,7 +34075,14 @@ def admin_inspect_email_body():
         if row:
             user_id, user_email = row[0], row[1]
     if not user_id:
+        if light:
+            return {'error': 'user_not_found', 'gmail_id': gmail_id}, 404
         return {'error': f'user not found: {user_arg!r}'}, 404
+
+    if light:
+        light_payload, light_status = _inspect_email_light(
+            db, user_id, user_email, gmail_id)
+        return light_payload, light_status
 
     try:
         token_manager = TokenManager(db)
