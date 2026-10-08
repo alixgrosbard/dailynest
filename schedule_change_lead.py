@@ -125,11 +125,14 @@ _DESC_UNPLANNED_RE = re.compile(
     r"flood\w*|power|a\s+water)|power\s+(?:outage|failure)|water\s+main|"
     # A stated cause, however it is phrased. Bare "weather" is not one
     # ("weather permitting"); a named hazard is.
+    # "Closed today / tomorrow" alone is not a cause: a holiday notice says
+    # it too ("School is closed today for Columbus Day").
     r"outages?|broke|broken|burst|leak\w*|boiler|no\s+heat|no\s+power|"
-    r"no\s+water|heating|snow\w*|ice\s+storm|icy|storms?|hurricane|"
+    r"no\s+water|snow\s*(?:day|storm|emergency)|heavy\s+snow|"
+    r"(?:due\s+to|because\s+of)\s+(?:the\s+)?(?:snow|ice|storm)|"
+    r"ice\s+storm|icy\s+(?:roads|conditions)|storms?|hurricane|"
     r"tornado|flood\w*|unsafe|hazard\w*|lockdown|threat|outbreak|"
-    r"illness|closed\s+(?:today|tomorrow|unexpectedly)|until\s+further\s+"
-    r"notice)\b", re.I)
+    r"illness|closed\s+unexpectedly|until\s+further\s+notice)\b", re.I)
 
 _QUOTE_TABLE = {ord(c): "'" for c in "\u2018\u2019\u02bc\u2032\u00b4`"}
 _QUOTE_TABLE.update({ord(c): '-' for c in '\u2010\u2011\u2012'})
