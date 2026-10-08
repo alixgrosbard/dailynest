@@ -19,16 +19,26 @@ from collections import defaultdict
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-PROMPT_VERSION = "source-checked-letter-review-v7"
+PROMPT_VERSION = "source-checked-letter-review-v8"
 CATEGORIES = {"wrong_date", "wrong_kid", "change_not_first", "duplicate", "fake_task", "standalone_prep", "junk", "internal_wording", "omission"}
 TAXONOMY_NORMALIZATIONS = {"wrong_child": "wrong_kid", "lead_change": "change_not_first"}
 ASSESSMENT_CATEGORIES = CATEGORIES | set(TAXONOMY_NORMALIZATIONS)
 LETTER_ONLY_CATEGORIES = {"duplicate", "fake_task", "standalone_prep", "junk", "internal_wording"}
 STOPWORDS = {"about", "after", "again", "all", "and", "are", "before", "by", "for", "from", "has", "have", "her", "his", "into", "its", "may", "more", "must", "not", "one", "our", "out", "over", "school", "than", "that", "the", "their", "them", "then", "there", "these", "this", "through", "to", "under", "was", "were", "will", "with", "you", "your", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december", "today", "tomorrow", "yesterday", "am", "pm", "class", "trip", "event", "form", "practice", "party", "meeting", "lesson", "activity", "program", "team", "thing", "night", "day"}
-STOPWORDS |= {"remember", "remembering", "pack", "packing", "complete", "turn", "register", "registration", "registrations", "pay", "payment", "wear", "pick", "pickup", "pickups", "tues", "thurs", "weds", "sept", "noon", "next", "until", "every", "do", "due", "bring", "return", "send", "sign", "signed", "file", "please", "need", "come", "go", "take", "make", "check", "read", "submit", "attend", "fri", "mon", "tue", "wed", "thu", "sat", "sun", "morning", "mornings", "afternoon", "afternoons", "evening", "evenings", "last", "weekdays", "weekday", "weekends", "weekend", "thursdays", "mondays", "tuesdays", "wednesdays", "fridays", "saturdays", "sundays"}
+STOPWORDS |= {"remember", "remembering", "pack", "packing", "complete", "turn", "register", "registration", "registrations", "pay", "payment", "wear", "pick", "pickup", "pickups", "tues", "thurs", "weds", "sept", "noon", "next", "until", "every", "do", "due", "bring", "return", "send", "sign", "signed", "file", "please", "need", "come", "go", "take", "make", "check", "read", "submit", "attend", "fri", "mon", "tue", "wed", "thu", "sat", "sun", "morning", "mornings", "afternoon", "afternoons", "evening", "evenings", "last", "weekdays", "weekday", "weekends", "weekend", "thursdays", "mondays", "tuesdays", "wednesdays", "fridays", "saturdays", "sundays", "permission", "permissions", "slip", "slips", "trip", "trips", "signup", "signups", "deadline", "deadlines", "lunch", "ticket", "tickets", "day", "bookfair", "oct", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "nov", "dec"}
+STOPWORDS |= {"as", "be", "he", "if", "me", "my", "no", "or", "so", "us", "we", "it", "his", "her", "him", "our", "their"}
 OMISSION_FUNCTION_WORDS = {"a", "an", "the", "of", "by", "on", "in", "at", "to", "and", "for", "with", "from", "is", "are", "was", "were"}
 WEEKDAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def _email_boundary_needs_space(previous: str, data: str) -> bool:
+    if not previous or not data or previous[-1].isspace() or data[0].isspace():
+        return False
+    if previous.endswith("@") or data.startswith("@"):
+        return False
+    first_word = data.split(maxsplit=1)[0]
+    return "@" in first_word
 def _css_zero(value: str) -> bool:
     return bool(re.fullmatch(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:px|pt|em|rem|%)?", value.strip()))
 
@@ -102,8 +112,14 @@ class _VisibleHTML(HTMLParser):
     def handle_data(self, data):
         hidden = [kind for _, kind in self.stack if kind is not None]
         if "preview" in hidden and all(kind == "preview" for kind in hidden):
+            previous = "".join(self.preview_parts)
+            if _email_boundary_needs_space(previous, data):
+                self.preview_parts.append(" ")
             self.preview_parts.append(data)
         elif not hidden:
+            previous = "".join(self.parts)
+            if _email_boundary_needs_space(previous, data):
+                self.parts.append(" ")
             self.parts.append(data)
 
     def handle_comment(self, data):
@@ -236,6 +252,8 @@ class _OutlineHTML(HTMLParser):
                 self.orphan_row = self._new_row("text_block")
             row = self.orphan_row
         if row is not None:
+            if _email_boundary_needs_space(row["text"], data):
+                row["text"] += " "
             row["text"] += data
 
     def handle_comment(self, data):
@@ -273,8 +291,8 @@ LINK_SPANS = [
     re.compile(r"(?i)(?<![\w@])https(?:%25)*%3a(?:%25)*%2f(?:%25)*%2f[^\s<>\"']+"),
     re.compile(r"(?is)(?<![\w])javascript:[^\r\n]*?\([^)]*\)"),
     re.compile(r"(?i)(?<![\w])(?:mailto:|(?<![a-z0-9])tel:)[^\s<>\"']+"),
-    re.compile(r"(?i)(?<![\w.!#$%&'*+/=^_`{|}~-])[a-z0-9.!#$%&'*+/=^_`{|}~-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}"),
-    re.compile(r"(?i)(?<![\w@])(?:[\w-]+(?:\.|\\{1,2}|．|。|｡))+[\w-]+(?::\d+)?(?:/[^\s\"']+|\?[^\s\"']+|#[^\s\"']+)"),
+    re.compile(r"(?i)(?<![a-z0-9._%+-])[a-z0-9.!#$%&'*+/=^_`{|}~-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}"),
+    re.compile(r"(?i)(?<![\w@])(?:[\w-]+(?:\.|\\{1,2}|．|。|｡))+[a-z]{2,}(?::\d+)?(?:/[^\s\"']+|\?[^\s\"']+|#[^\s\"']+)"),
     re.compile(r"(?i)(?<![\w@])(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?/[^\s\"']+"),
     re.compile(r"(?i)(?<![\w:])/(?:pair|reset|connect|try/result|_replay|r)(?:/|[A-Z0-9_-]+)[^\s\"']*"),
     re.compile(r"(?i)(?<![\w])(?:[\w./%-]+)?[?&](?:token|t|sig|signature|key|auth|code|session|state|nonce|secret|access[_-]?token|api[_-]?key|reset)=[^\s<>\"']*"),
@@ -284,6 +302,7 @@ LINK_SPANS = [
 
 
 def _sanitize_text(value: str) -> str:
+    paired_honorific = re.compile(r"(?:Mr|Mrs|Ms|Dr|St)\.[A-Z][a-z]+/(?:Mr|Mrs|Ms|Dr|St)\.[A-Z][a-z]+")
     # Decode URL candidates token-by-token only, never surrounding prose.
     # Join a domain/email split across a line only when the continuation
     # completes a recognizable host or address. Ordinary following prose stays.
@@ -291,7 +310,7 @@ def _sanitize_text(value: str) -> str:
     value = re.sub(r"(?i)([a-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[a-z0-9-]+\.)*[a-z0-9-]+)\r?\n[ \t]*([.][a-z]{2,})", r"\1\2", value)
     value = re.sub(r"(?i)([a-z0-9.!#$%&'*+/=^_`{|}~-]+@[a-z0-9-]{2,})\r?\n[ \t]*([a-z][a-z0-9-]*\.[a-z]{2,})", r"\1\2", value)
     value = re.sub(r"(?i)([a-z0-9.!#$%&'*+/=?^_`{|}~-]+)\r?\n[ \t]*(@(?:[a-z0-9-]+\.)+[a-z]{2,})", r"\1\2", value)
-    value = re.sub(r"(?i)([a-z0-9.!#$%&'*+/=?^_`{|}~-]+@)\r?\n[ \t]*((?:[a-z0-9-]+\.)+[a-z]{2,})", r"\1\2", value)
+    value = re.sub(r"(?i)([a-z0-9.!#$%&'*+/=?^_`{|}~-]+@)[ \t\r\n]+((?:[a-z0-9-]+\.)+[a-z]{2,})", r"\1\2", value)
     decoded_spans = []
     from urllib.parse import unquote
     for token_match in re.finditer(r"[^\s<>\"']*%[0-9a-f]{2}[^\s<>\"']*", value, re.IGNORECASE):
@@ -315,11 +334,21 @@ def _sanitize_text(value: str) -> str:
     for pattern in LINK_SPANS:
         for match in pattern.finditer(value):
             start, end = match.span()
+            if pattern is LINK_SPANS[5]:
+                at_position = value.find("@", start, end)
+                punctuation = max(value.rfind("!", start, at_position), value.rfind("?", start, at_position))
+                if punctuation >= start and value[start:punctuation].strip():
+                    start = punctuation + 1
             # Keep sentence punctuation after the matched link.
             while end > start and value[end - 1] in ".,;!":
                 if value[start:end].lower().endswith("&gt;"):
                     break
                 end -= 1
+            before = value[start - 1] if start else " "
+            after = value[end] if end < len(value) else " "
+            if (pattern is LINK_SPANS[6] and paired_honorific.fullmatch(value[start:end])
+                    and before not in "/\\?#@" and after not in "/\\?#@"):
+                continue
             token = value[start:end]
             # If punctuation follows a long opaque token inside a signed route,
             # the sentence boundary cannot be determined safely.
@@ -404,6 +433,13 @@ def _date_expressions(value: str) -> set[tuple[int, int, int | None]]:
         except ValueError:
             continue
         found.add((month, day, year))
+    for match in re.finditer(r"(?<![\d/])(0?[1-9]|1[0-2])/(0?[1-9]|[12]\d|3[01])(?![/\d])", value):
+        month, day = int(match.group(1)), int(match.group(2))
+        try:
+            date(2000, month, day)
+        except ValueError:
+            continue
+        found.add((month, day, None))
     return found
 
 
@@ -587,8 +623,8 @@ def _build_request(bundle: dict) -> tuple[dict, dict]:
             "The outline contains only generated row IDs, generic row types, projected row text, and optional note-parent relationships. Multiple plausible inbox previews are marked ambiguous and prevent a complete clean assessment. It has no HTML, links, URLs, CSS, attributes, comments, or scripts. The local parser removes known hidden markers and common inline hiding styles but does not emulate every CSS rule or email client. Quote only text actually supplied in sanitized source text, subject, letter_visible_text, inbox_preview_text, or the outline. "
             "Return JSON with model, model_version, bundle_sha256, prompt_sha256, assessed_categories, and findings. "
             f"Canonical categories are: {', '.join(sorted(CATEGORIES))}. Category aliases accepted: wrong_child=wrong_kid; lead_change=change_not_first. "
-            "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters and at least two distinctive content words shared with the source quote when registered_child_names_available is true, excluding names, ordinary action verbs and date words. Without valid registered child names, automatic word overlap cannot establish a source-letter relation: only the narrow date-only rule or an existing private frozen exact reviewer binding can validate a proposal locally. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
-            "For junk, internal_wording, fake_task, duplicate, and standalone_prep, letter-only evidence is allowed: give an exact meaningful quote of at least 12 non-whitespace characters and a reason. For duplicate, provide two exact letter_quotes and aligned row_ids for separate outline rows with at least two meaningful shared content words and registered_child_names_available true; registered names, dates and ordinary verbs do not count. Without valid registered children, duplicate proposals remain ungraded because the private binding format cannot establish a two-row relation; the same event row or an attached note and its parent do not count as two rows. Similar action wording across source-supported distinct events is not automatically a duplicate. "
+            "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters. When registered child names are available, source and letter quotes must have the same set of at least two distinctive topic words; names, dates, generic terms and ordinary action words do not count. A few shared generic words do not establish that two events are the same. Without valid registered child names, automatic word overlap cannot establish a source-letter relation: only the narrow date-only rule or an existing private frozen exact reviewer binding can validate a proposal locally. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
+            "For junk, internal_wording, fake_task, duplicate, and standalone_prep, letter-only evidence is allowed: give an exact meaningful quote of at least 12 non-whitespace characters and a reason. For duplicate, provide two exact letter_quotes and aligned row_ids for separate outline rows with the same set of at least two distinctive topic words in both row contexts and quotes, plus registered_child_names_available true; registered names, dates and ordinary verbs do not count. Rows with conflicting dates do not establish a duplicate. Without valid registered children, duplicate proposals remain ungraded because the private binding format cannot establish a two-row relation; the same event row or an attached note and its parent do not count as two rows. Similar action wording across source-supported distinct events is not automatically a duplicate. "
             "If source and letter wording has no distinctive word overlap, a model cannot assert its own relationship. Such a finding is usable only if the bundle already contains a frozen reviewer binding for the same category, fact_id, and exact letter_quote; the binding's nonempty reason documents that relation, and your reason need not copy it. "
             "An omission uses missing_fact_id, source_id, source_quote, and reason with no letter_quote. Do not call an obligation omitted if its meaningful words, date, and scoped negation already appear in one sentence or clause inside a letter row or the subject; only an explicit leading by/on deadline may be reordered. An explicit cancellation or changed negation does not prove the original action is present; keep any omission proposal visible for review. Small function-word and punctuation changes do not make it an omission. If the possible event/action set is unknown, do not assess omission. "
             "Assess only the nine listed error categories. Do not turn must_print, may_wait, or prep_relationship into errors. "
@@ -625,11 +661,35 @@ def _text_len(text: str) -> int:
 
 
 def _tokens(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z]+", text.casefold()) if len(w) >= 4 and w not in STOPWORDS}
+    return {w for w in re.findall(r"[a-z]+", text.casefold()) if len(w) >= 2 and w not in STOPWORDS and w not in OMISSION_FUNCTION_WORDS}
 
 
-def _has_overlap(source_quote: str, letter_quote: str, excluded: set[str] | None = None, *, minimum: int = 2) -> bool:
-    return len((_tokens(source_quote) & _tokens(letter_quote)) - (excluded or set())) >= minimum
+def _same_topic_words(left: str, right: str, excluded: set[str] | None = None, *, minimum: int = 2) -> bool:
+    left_topics = _tokens(left) - (excluded or set())
+    right_topics = _tokens(right) - (excluded or set())
+    return len(left_topics) >= minimum and left_topics == right_topics
+
+
+def _dates_compatible(left: str, right: str) -> bool:
+    left_dates, right_dates = _date_expressions(left), _date_expressions(right)
+    def compatible(date_a, date_b):
+        month, day, year = date_a
+        other_month, other_day, other_year = date_b
+        return month == other_month and day == other_day and (year is None or other_year is None or year == other_year)
+    if left_dates and right_dates:
+        if (not all(any(compatible(a, b) for b in right_dates) for a in left_dates)
+                or not all(any(compatible(b, a) for a in left_dates) for b in right_dates)):
+            return False
+    left_weekdays = {value.casefold()[:3] for value in re.findall(r"(?i)\b(?:Mon(?:day)?|Tues?(?:day)?|Weds?(?:nesday)?|Thurs?(?:day)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)\b", left)}
+    right_weekdays = {value.casefold()[:3] for value in re.findall(r"(?i)\b(?:Mon(?:day)?|Tues?(?:day)?|Weds?(?:nesday)?|Thurs?(?:day)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)\b", right)}
+    if left_weekdays and right_weekdays and left_weekdays != right_weekdays:
+        return False
+    labels = r"(?i)\b(grade|gr\.?|room|rm\.?|class|team|session|week|level)\s*#?\s*(\d+)\b"
+    def numbered_labels(text):
+        normalized = {"gr": "grade", "gr.": "grade", "rm": "room", "rm.": "room"}
+        return {(normalized.get(label.casefold(), label.casefold()), number) for label, number in re.findall(labels, text)}
+    left_labels, right_labels = numbered_labels(left), numbered_labels(right)
+    return not (left_labels and right_labels and left_labels != right_labels)
 
 
 def _registered_person_tokens(bundle: dict) -> set[str]:
@@ -711,7 +771,15 @@ def _distinct_nonoverlap_quotes(quotes: list[str], row_ids: list[str], outline: 
     if root_id(first) == root_id(second):
         return False
     names = {name.casefold() for quote in quotes for name in re.findall(r"\b([A-Z][a-z]+)[’']s\b", quote)}
-    return (len((_tokens(quotes[0]) & _tokens(quotes[1])) - names - (excluded or set())) >= minimum
+    excluded_words = names | (excluded or set())
+    first_topics, second_topics = _tokens(first["text"]) - excluded_words, _tokens(second["text"]) - excluded_words
+    quote_topics = [_tokens(quote) - excluded_words for quote in quotes]
+    left_context = first["text"] + " " + quotes[0]
+    right_context = second["text"] + " " + quotes[1]
+    return (len(first_topics) >= minimum and first_topics == second_topics
+            and len(quote_topics[0]) >= minimum and quote_topics[0] == quote_topics[1]
+            and quote_topics[0] <= first_topics and quote_topics[1] <= second_topics
+            and _dates_compatible(left_context, right_context)
             and all(quote in row.get("text", "") for quote, row in zip(quotes, (first, second))))
 
 
@@ -905,7 +973,7 @@ def _validate_finding(bundle: dict, finding: dict, request: dict, local: dict) -
         errors.append("source receipt time is not verified before send")
     if source_present:
         letter_quote = finding.get("letter_quote")
-        if isinstance(letter_quote, str) and not ((_registered_person_tokens(bundle) and _has_overlap(sq, letter_quote, _person_tokens(bundle), minimum=2)) or (cat == "wrong_date" and _date_overlap(sq, letter_quote))):
+        if isinstance(letter_quote, str) and not ((_registered_person_tokens(bundle) and _same_topic_words(sq, letter_quote, _person_tokens(bundle), minimum=2)) or (cat == "wrong_date" and _date_overlap(sq, letter_quote))):
             if not _binding_matches(bundle, cat, original_fact_id, letter_quote):
                 errors.append("source and letter have no distinctive word overlap and no reviewer relation binding")
     return errors

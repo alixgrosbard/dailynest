@@ -13,8 +13,8 @@ from generate_synthetic_bundles import synthetic_bundles
 ARTIFACT = Path(__file__).resolve().parent / "fixtures" / "source_checked_grader" / "review_v3_responses.json"
 
 
-def test_historical_v3_blind_responses_are_rejected_as_stale_under_v7():
-    """Keep the raw v3 run as history, never treat it as a v7 review result."""
+def test_historical_v3_blind_responses_are_rejected_as_stale_under_v8():
+    """Keep the raw v3 run as history, never treat it as a v8 review result."""
     saved = json.loads(ARTIFACT.read_text(encoding="utf-8"))
     assert isinstance(saved, dict) and len(saved) == 24
 
@@ -22,7 +22,7 @@ def test_historical_v3_blind_responses_are_rejected_as_stale_under_v7():
     by_name = {f"{bundle['letter_id'].lower()}.json": bundle for bundle in bundles}
     assert set(saved) <= set(by_name)
     assert all(request_for(bundle)["prompt_version"] == PROMPT_VERSION for bundle in bundles)
-    assert PROMPT_VERSION.endswith("-v7")
+    assert PROMPT_VERSION.endswith("-v8")
 
     for filename, response in saved.items():
         bundle = by_name[filename]
