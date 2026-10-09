@@ -12,8 +12,10 @@ Each test is a problem seen on the real screens, at phone and desktop width:
      every login / OAuth / signup-account key is still cleared, and a
      logged-in session is still reset completely.
   3. Continue with Google sat ~1.5 phone screens down on the Connect screen.
-  4. The approved homepage hero showed no price on a phone's first screen.
-  5. "+ Add another kid" was a loud coral button ABOVE Continue.
+  4. "+ Add another kid" was a loud coral button ABOVE Continue.
+
+(The homepage price line was built and then dropped at Alix's call,
+2026-10-09: the approved hero stays as it was.)
 
 Nothing here sends mail, touches Gmail, Stripe or a real customer.
 """
@@ -250,19 +252,6 @@ class TestConnectButtonComesFirst:
         assert html.index('We never store your email content') < \
             html.index('Continue with Google')
         assert 'later=1' not in html
-
-
-# ------------------------------------------------- 4. price on the hero
-
-class TestHeroShowsThePrice:
-    def test_approved_hero_carries_the_offer_line(self, client):
-        html = _body(client.get('/?landing_v3=1', headers={'User-Agent': SAFARI_PHONE}))
-        start = html.index('class="lp-hero-price"')
-        line = html[start:start + 200]
-        assert '$9.99/mo billed annually' in line
-        assert '2 weeks free' in line
-        # it sits under the hero buttons, ahead of the phone demo
-        assert html.index('Start free trial') < start
 
 
 # ------------------------------------------------- 5. quiet Add another kid
