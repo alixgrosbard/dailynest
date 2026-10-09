@@ -89,8 +89,13 @@ _PLANNED_RE = re.compile(
     r"thanksgiving|holiday|teacher|presidents'?|mea|summer)\s+"
     r"(?:break|recess)|fall\s+weekend|long\s+weekend|"
     r"teacher\s+(?:planning|work\s*day|in-?service)|faculty\s+work|"
-    r"professional\s+development|in-?service|staff\s+development|"
+    r"professional\s+development|pd\s+days?|in-?service|staff\s+development|"
     r"parent[\s/&-]*(?:and\s+)?teacher\s+conferences?|conference\s+day|"
+    # A teacher / staff institute day: planned, but only with "no school"
+    # or "day" beside it ("Madison County Institute (no school)", "Teacher
+    # institute day"). A bare "Institute" names too many real places.
+    r"(?:teachers?'?|staff|faculty)\s+institute(?:\s+day)?|institute\s+day|"
+    r"institute\s*[(:\u2013\u2014-]?\s*(?:no\s+school|schools?\s+closed)|"
     r"conferences?\s*[(:\u2013\u2014-]\s*(?:no\s+school|schools?\s+closed)|"
     r"holidays?\s*[-:\u2013\u2014]?\s*(?:no\s+school|schools?\s+(?:are\s+)?closed))\b",
     re.I)
@@ -101,6 +106,15 @@ _ACTIVITY_OFF_RE = re.compile(
     r"\bno\s+(?:\w+\s+)?(?:practice|game|lesson|lessons|session|sessions|"
     r"rehearsal|aftercare|after-?school|asp|pickup|pick-up|bus|hebrew|"
     r"sunday\s+school|awana)\b", re.I)
+
+# An EXTRA or make-up class on a holiday is an activity the family signed
+# up for, not a day off (Allison Grant, Oct 2026: "Momentum Sports: extra
+# Indigenous Peoples Day class" was cancelled for low enrollment and was
+# read as the holiday itself).
+_EXTRA_ACTIVITY_RE = re.compile(
+    r"\b(?:extra|bonus|make-?up)\s+(?:[\w'\u2019]+\s+){0,5}?"
+    r"(?:class|classes|session|sessions|practice|practices|clinic|clinics|"
+    r"lesson|lessons|camp)\b", re.I)
 
 # Words that make a day off news again: someone changed it, or it was not
 # on the calendar (weather, an emergency).
@@ -132,7 +146,12 @@ _DESC_UNPLANNED_RE = re.compile(
     r"(?:due\s+to|because\s+of)\s+(?:the\s+)?(?:snow|ice|storm)|"
     r"ice\s+storm|icy\s+(?:roads|conditions)|storms?|hurricane|"
     r"tornado|flood\w*|unsafe|hazard\w*|lockdown|threat|outbreak|"
-    r"illness|closed\s+unexpectedly|until\s+further\s+notice)\b", re.I)
+    r"illness|closed\s+unexpectedly|until\s+further\s+notice|"
+    # Not enough people signed up: someone called it off.
+    r"(?:will\s+)?not\s+be\s+held|"
+    r"not\s+enough\s+(?:participants|players|registrations|registrants|"
+    r"sign-?ups|kids|students|enrollment)|"
+    r"(?:low|insufficient)\s+(?:enrollment|registration|sign-?ups))\b", re.I)
 
 _QUOTE_TABLE = {ord(c): "'" for c in "\u2018\u2019\u02bc\u2032\u00b4`"}
 _QUOTE_TABLE.update({ord(c): '-' for c in '\u2010\u2011\u2012'})
@@ -190,12 +209,19 @@ def _published_calendar_row(item) -> bool:
     return False
 
 
-def is_planned_day_off(item) -> bool:
+def is_planned_day_off(item, letter_rows=None) -> bool:
     """A school day off that was always on the schedule: a day from the
     published calendar or a named holiday / break / planning / conference
     day. Never news (Alix 2026-10-05). A row someone cancelled, moved or
     closed for weather or an emergency is not planned, and neither is an
-    activity that is off."""
+    activity that is off.
+
+    ``letter_rows`` (optional) are the other rows of the same letter. A
+    BARE closure ("Wildwood Schoolmates closed", nothing else said) is
+    planned when another row of that letter on the same day names the
+    holiday or is the school's published calendar day: source evidence
+    from the letter itself, never the date alone. Without ``letter_rows``
+    the answer is the same as before."""
     try:
         if not isinstance(item, dict):
             return False
@@ -210,6 +236,10 @@ def is_planned_day_off(item) -> bool:
             return True
         if _ACTIVITY_OFF_RE.search(title):
             return False
+        # An extra class on the holiday is the family's activity, not the
+        # school's day off.
+        if _EXTRA_ACTIVITY_RE.search(title):
+            return False
         if _PLANNED_RE.search(title):
             return True
         # The title is only a closure phrase ("Allen-Stevenson: no camp"):
@@ -218,7 +248,114 @@ def is_planned_day_off(item) -> bool:
         # Day, and an unexpected closure must still lead.
         if _CLOSURE_RE.search(title) and _PLANNED_RE.search(desc):
             return True
+        if letter_rows and _bare_closure(item) and _letter_names_day_off(
+                item, letter_rows):
+            return True
         return False
+    except Exception:
+        return False
+
+
+# Words that say nothing about WHY a day is off: dates, weekdays, filler.
+_FILLER_WORDS = frozenset({
+    'the', 'is', 'are', 'will', 'be', 'for', 'all', 'on', 'this', 'next',
+    'day', 'today', 'tomorrow', 'and', 'observed', 'monday', 'tuesday',
+    'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'mon', 'tue',
+    'tues', 'wed', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun', 'january',
+    'february', 'march', 'april', 'may', 'june', 'july', 'august',
+    'september', 'october', 'november', 'december', 'jan', 'feb', 'mar',
+    'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+    'holiday', 'holidays', 'observance'})
+_WORD_RE = re.compile(r"[a-z][a-z'\-]*")
+
+
+def _residual_words(text: str, pattern) -> list:
+    """The words of ``text`` left once every ``pattern`` match and the
+    filler are set aside."""
+    rest = pattern.sub(' ', _plain(text).lower())
+    return [w for w in _WORD_RE.findall(rest) if w.strip("'-")
+            and w.strip("'-") not in _FILLER_WORDS]
+
+
+def _bare_closure(item) -> bool:
+    """The row says only that something is closed: a closure phrase plus at
+    most the place's own name ("Wildwood Schoolmates closed", "School
+    closed"), no clock time, no detail of its own, no activity."""
+    title = _plain(item.get('title'))
+    if not _CLOSURE_RE.search(title):
+        return False
+    if _ACTIVITY_OFF_RE.search(title) or _EXTRA_ACTIVITY_RE.search(title):
+        return False
+    if str(item.get('time') or '').strip():
+        return False
+    if _plain(item.get('description')).strip():
+        return False
+    return len(_residual_words(_after_prefix(title), _CLOSURE_RE)) <= 3
+
+
+def _covers(row, day: date) -> bool:
+    start = _day(row)
+    if start is None:
+        return False
+    try:
+        end = datetime.strptime(str(row.get('end_date') or '')[:10],
+                                '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        end = start
+    return start <= day <= max(start, end)
+
+
+def _letter_names_day_off(item, letter_rows) -> bool:
+    """Another row of the same letter, on the same day, is itself a planned
+    day off that says so: a published calendar closure, or a row naming the
+    holiday as a day off (not an activity that happens on it)."""
+    day = _day(item)
+    if day is None:
+        return False
+    for other in letter_rows or ():
+        if isinstance(other, tuple) and len(other) == 2:
+            other = other[1]
+        if not isinstance(other, dict) or other is item:
+            continue
+        if not _covers(other, day):
+            continue
+        if not is_planned_day_off(other):
+            continue
+        title = _plain(other.get('title'))
+        if _published_calendar_row(other) and (
+                is_closure(other) or _PLANNED_RE.search(title)):
+            return True
+        if is_closure(other):
+            return True
+        # The row is the holiday itself ("Indigenous Peoples' Day"), not
+        # a parade or a class that happens on it.
+        if (_PLANNED_RE.search(title)
+                and not _residual_words(_after_prefix(title),
+                                        _PLANNED_RE)):
+            return True
+    return False
+
+
+def is_planned_day_off_subject(item, letter_rows=None) -> bool:
+    """True when the row is a planned day OFF (a closure, a break, or the
+    holiday itself) and so should not be the letter's subject while any
+    other row could be (2026-10-09: six of twelve letters led with "Packer:
+    No school (PD Day)", "Bright Horizons: closed for Columbus/Indigenous
+    People's Day" and the like). An event that merely happens on a holiday
+    ("Columbus Day parade") is not a day off and stays eligible."""
+    try:
+        if not isinstance(item, dict):
+            return False
+        if not is_planned_day_off(item, letter_rows):
+            return False
+        if is_closure(item):
+            return True
+        if _published_calendar_row(item) and str(
+                item.get('_school_calendar_kind') or '') in _CLOSURE_KINDS:
+            return True
+        title = _plain(item.get('title'))
+        return bool(_PLANNED_RE.search(title)) and not _residual_words(
+            _after_prefix(title), _PLANNED_RE)
     except Exception:
         return False
 
@@ -230,10 +367,11 @@ def _after_prefix(title: str) -> str:
     return (title or '').strip()
 
 
-def is_schedule_change(item, kind: str = 'event') -> bool:
+def is_schedule_change(item, kind: str = 'event', letter_rows=None) -> bool:
     """True when this event row's own words say it was canceled, moved or
     changed. To-dos never count: a to-do is something to do, and the change
-    it reacts to is its own row."""
+    it reacts to is its own row. ``letter_rows``: the letter's other rows,
+    read only by `is_planned_day_off`."""
     if kind != 'event' or not isinstance(item, dict):
         return False
     try:
@@ -245,7 +383,7 @@ def is_schedule_change(item, kind: str = 'event') -> bool:
             return False
         if _POLICY_RE.search(title):
             return False
-        if is_planned_day_off(item):
+        if is_planned_day_off(item, letter_rows):
             return False
         detail = str(item.get('description') or '')
         if _TITLE_RE.search(title):
@@ -349,6 +487,8 @@ def pull_to_top(sections: List[Tuple[str, list]], today: date,
             for kind, item in rows
             if kind == 'event' and is_closure(item)}
         seen_breaks.discard('')
+        letter_rows = [item for _title, rows in sections
+                       for kind, item in rows if kind == 'event']
         for title, rows in sections:
             if title in ('Earlier', 'Date to confirm', 'Also mentioned',
                          'To do'):
@@ -356,7 +496,8 @@ def pull_to_top(sections: List[Tuple[str, list]], today: date,
                 continue
             keep = []
             for kind, item in rows:
-                lead = is_schedule_change(item, kind) and in_window(item, today)
+                lead = (is_schedule_change(item, kind, letter_rows)
+                        and in_window(item, today))
                 if lead and is_closure(item):
                     topic = _closure_topic(item)
                     if topic and topic in seen_breaks:
@@ -401,7 +542,8 @@ def subject_lead(items: Iterable, today: date,
         # Same rule as the section: a break already under way never leads.
         seen_breaks = past_break_topics(items, today) | set(past_topics or ())
         for item in items:
-            if not is_schedule_change(item, 'event') or not in_window(item, today):
+            if (not is_schedule_change(item, 'event', items)
+                    or not in_window(item, today)):
                 continue
             if is_closure(item) and _closure_topic(item) in seen_breaks:
                 continue
