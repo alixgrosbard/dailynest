@@ -92,12 +92,14 @@ _PLANNED_RE = re.compile(
     r"(?:break|recess)|fall\s+weekend|long\s+weekend|"
     r"teacher\s+(?:planning|work\s*day|in-?service)|faculty\s+work|"
     r"professional\s+development|pd\s+days?|in-?service|staff\s+development|"
-    r"parent[\s/&-]*(?:and\s+)?teacher\s+conferences?|conference\s+day|"
+    r"parent[\s/&-]*(?:and\s+)?teacher\s+(?:conferences?|check-?\s?ins?)|"
+    r"conference\s+day|"
     # A teacher / staff institute day: planned, but only with "no school"
     # or "day" beside it ("Madison County Institute (no school)", "Teacher
     # institute day"). A bare "Institute" names too many real places.
     r"(?:teachers?'?|staff|faculty)\s+institute(?:\s+day)?|institute\s+day|"
     r"institute\s*[(:\u2013\u2014-]?\s*(?:no\s+school|schools?\s+closed)|"
+    r"no\s+school\s*[(:\u2013\u2014-]\s*(?:[\w']+\s+){0,3}institute\b|"
     r"conferences?\s*[(:\u2013\u2014-]\s*(?:no\s+school|schools?\s+closed)|"
     r"(?:school|student)\s+holiday|"
     # The title says the holiday IS why it is closed ("Little Acres:

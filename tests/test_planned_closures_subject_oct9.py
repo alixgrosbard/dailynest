@@ -524,3 +524,23 @@ def test_a_detail_that_says_why_keeps_the_closure_news(description):
     rows = [bare, holiday]
     assert not scl.is_planned_day_off(bare, rows)
     assert scl.subject_lead(rows, TODAY) == bare['title']
+
+
+def test_no_school_for_the_institute_in_either_order_is_planned():
+    """Oct 7 delivered: "Mitchell School: no school (Madison County
+    Institute)" still led after the Oct 9 fix read only the other order."""
+    item = {'title': 'Mitchell School: no school (Madison County Institute)',
+            'date': MONDAY}
+    assert scl.is_planned_day_off(item)
+    assert not scl.is_schedule_change(item)
+    assert scl.subject_lead([item], TODAY) == ''
+
+
+def test_parent_teacher_check_ins_are_conferences():
+    """Oct 8 delivered subject: "Sunnyside: Parent Teacher Check-Ins (no
+    school)"."""
+    item = {'title': 'Sunnyside: Parent Teacher Check-Ins (no school)',
+            'date': MONDAY, 'time': '8:00 AM'}
+    assert scl.is_planned_day_off(item)
+    assert scl.is_planned_day_off_subject(item)
+    assert not scl.is_schedule_change(item)
