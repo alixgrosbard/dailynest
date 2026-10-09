@@ -89,8 +89,9 @@ class TestNotReadyForGmail:
         assert r.status_code == 200, r.headers.get('Location')
         page = _body(r)
         assert 'name="email"' in page
-        assert 'Your kids are saved.' in page
+        assert 'Open it on this device and your kids come with you.' in page
         assert 'Your briefing starts once Gmail is connected.' in page
+        assert 'name="later" value="1"' in page
 
     def test_bare_start_still_goes_to_kids_in_an_ordinary_browser(self, client, on):
         r = client.get('/start', headers={'User-Agent': CHROME})
@@ -100,7 +101,7 @@ class TestNotReadyForGmail:
     def test_later_without_kids_does_not_claim_kids_are_saved(self, client, on):
         page = _body(client.get('/start?later=1', headers={'User-Agent': CHROME}))
         assert 'name="email"' in page
-        assert 'Your kids are saved.' not in page
+        assert 'your kids come with you' not in page
 
     def test_submit_saves_kids_and_mails_the_connect_link(self, client, on, mailed):
         _type_kid(client)
@@ -188,6 +189,7 @@ class TestServerErrorKeepsSignupProgress:
         assert after['signup_cohort'] == 'lindsay'
         assert 'oauth_state' not in after
         assert 'connect_account_id' not in after
+        assert after['_error_kept_signup'] == 1
         body, status = resp
         assert status == 500
         assert 'Your kids are still saved.' in body
@@ -202,6 +204,25 @@ class TestServerErrorKeepsSignupProgress:
         body, _ = resp
         assert 'Your session has been reset' in body
         assert 'href="/"' in body
+
+    def test_a_second_error_in_a_row_clears_everything(self, app):
+        """If the kept kids are what crashes, Back to signup must not loop."""
+        after, resp = self._error_in(app, {
+            kids_first.PENDING_KIDS_KEY: [{'name': 'Maya'}],
+            'utm_source': 'meta', '_error_kept_signup': 1,
+        })
+        assert after == {}
+        body, _ = resp
+        assert 'Your session has been reset' in body
+
+    def test_kid_form_rendering_clears_the_loop_marker(self, client, on):
+        with client.session_transaction() as s:
+            s[kids_first.PENDING_KIDS_KEY] = [{'name': 'Maya'}]
+            s['_error_kept_signup'] = 1
+        r = client.get('/onboard/kids', headers={'User-Agent': CHROME})
+        assert r.status_code == 200
+        with client.session_transaction() as s:
+            assert '_error_kept_signup' not in s
 
     def test_no_kids_reads_as_before(self, app):
         after, resp = self._error_in(app, {'utm_source': 'google'})
@@ -260,6 +281,20 @@ class TestAddAnotherKidIsQuiet:
 
 
 # ------------------------------------------------- retry keeps typing
+
+class TestLaterSurvivesATypo:
+    def test_bad_email_keeps_the_not_ready_box(self, client, on):
+        _type_kid(client)
+        r = client.post('/start', data={'email': 'nope', 'send_link': '1', 'later': '1'},
+                        headers={'User-Agent': CHROME})
+        page = _body(r)
+        assert "That doesn" in page
+        assert 'Your briefing starts once Gmail is connected.' in page
+
+    def test_box_never_shows_without_the_softer_signup(self, client):
+        page = _body(client.get('/start?later=1', headers={'User-Agent': CHROME}))
+        assert 'Your briefing starts once Gmail is connected.' not in page
+
 
 class TestKidFormRetryKeepsWhatSheTyped:
     def test_missing_name_keeps_school_and_saved_kids(self, client, on):

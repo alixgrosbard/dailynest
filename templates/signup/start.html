@@ -36,11 +36,11 @@
   </p>
   {% endif %}
 
-  {% if later|default(false) %}
+  {% if later|default(false) and signup_v2_on %}
   {#- Reached from "Not ready to connect Gmail?" (2026-10-09). Say plainly
       what happens: nothing is lost, and the briefing needs Gmail. -#}
   <p style="font-family:Nunito,sans-serif;font-size:15px;line-height:1.5;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:0 0 18px;">
-    No rush. {% if pending_kids_saved|default(false) %}Your kids are saved. {% endif %}We'll email you a link so you can connect Gmail when you're ready. Your briefing starts once Gmail is connected.
+    No rush. We'll email you a link so you can connect Gmail when you're ready.{% if pending_kids_saved|default(false) %} Open it on this device and your kids come with you.{% endif %} Your briefing starts once Gmail is connected.
   </p>
   {% endif %}
 
@@ -52,6 +52,7 @@
 
   <form method="post" action="{{ url_for('signup_start') }}" style="margin:0;">
     {% if signup_v2_on %}<input type="hidden" name="send_link" value="1">{% endif %}
+    {% if later|default(false) %}<input type="hidden" name="later" value="1">{% endif %}
     <label for="signup-email" style="display:block;font-family:Nunito,sans-serif;font-weight:800;font-size:12px;letter-spacing:2.4px;text-transform:uppercase;color:var(--coral);margin:0 0 8px;">
       Your email
     </label>

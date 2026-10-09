@@ -5190,8 +5190,12 @@ def onboard_kids():
             return redirect(url_for('signup_start', **_signup_carry_args()))
         # skip=1 used to stamp the step done and hop to Connect Gmail
         # with zero kids. Ignore it. The form is the only way forward.
-        return _funnel_page(_render_onboard_kids(inapp_cookies=inapp_cookies),
+        page = _funnel_page(_render_onboard_kids(inapp_cookies=inapp_cookies),
                             'kids')
+        # The kid form rendered with her kept kids, so they were not what
+        # broke: the 500 page may keep them again next time.
+        session.pop(_ERROR_KEPT_MARKER, None)
+        return page
 
     action = (request.form.get('action') or '').strip()
     if action == 'remove':
@@ -9477,6 +9481,9 @@ def _render_signup_start(**kw):
     kw.setdefault('inapp', inapp)
     kw.setdefault('pending_kids_saved',
                   bool(kids_first.get_pending_kids(session)))
+    # The "not ready for Gmail" box rides a hidden field on POST, so a typo
+    # re-render keeps it.
+    kw.setdefault('later', (request.values.get('later') or '').strip() == '1')
     return render_template('signup/start.html', **kw)
 
 
@@ -47298,12 +47305,18 @@ def internal_error(e):
     # server error mid-signup meant retyping every kid and an untagged
     # signup. Only the pre-account keys in _ERROR_SAFE_SESSION_KEYS
     # survive; every login, OAuth and signup-account key is still cleared.
+    # A second error right after a kept one means the kept keys may be the
+    # cause (a malformed kid, say), and "Back to signup" would loop back
+    # here. The second time, clear everything as before.
     kept_signup = False
     try:
-        kept = _signup_progress_to_keep(session)
+        kept = ({} if session.get(_ERROR_KEPT_MARKER)
+                else _signup_progress_to_keep(session))
         session.clear()
         session.update(kept)
         kept_signup = bool(kept.get(kids_first.PENDING_KIDS_KEY))
+        if kept_signup:
+            session[_ERROR_KEPT_MARKER] = 1
     except Exception:
         try:
             session.clear()
@@ -47365,6 +47378,9 @@ _ERROR_SAFE_SESSION_KEYS = (
     'referer_url', 'landing_path', 'referrer_id', 'signup_cohort',
     'signup_plan', 'signup_cadence', signup_v2.PREVIEW_KEY,
 )
+
+
+_ERROR_KEPT_MARKER = '_error_kept_signup'
 
 
 def _signup_progress_to_keep(sess) -> dict:
