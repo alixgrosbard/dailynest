@@ -91,6 +91,7 @@
     .trust-tile { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; text-align: center; font-family: Nunito, sans-serif; font-size: 12.5px; font-weight: 800; color: var(--ink); line-height: 1.25; }
     .v2-under { font-size: 14px; color: var(--text-dim); line-height: 1.5; margin: 0 0 8px; }
     .v2-under a { color: var(--blue); font-weight: 700; text-decoration: none; }
+    .login-permissions .v2-under-btn { font-size: 14px; color: var(--text-dim); margin: 10px 0 18px; text-align: center; }
     .v2-founder { display: flex; align-items: center; gap: 12px; text-align: left; font-size: 13.5px; color: var(--text-dim); line-height: 1.45; margin: 16px 0 18px; }
     .v2-founder img { width: 40px; height: 40px; border-radius: 999px; object-fit: cover; flex: none; }
     .v2-founder a { color: var(--blue); font-weight: 700; text-decoration: none; }
@@ -245,6 +246,24 @@
             </div>
             {% endif %}
             {% if v2 %}
+            {#- 2026-10-09: Continue with Google used to sit under the whole
+                animation card and the trust tiles, about one and a half
+                phone screens down (measured at 390x844: top of the button at
+                1284px). It now sits right under her kids, so the one thing
+                this screen asks for is visible without scrolling. -#}
+            {% if not hide_google_button|default(false) %}
+            <a href="{{ google_href }}" class="google-btn">
+                <svg width="20" height="20" viewBox="0 0 48 48">
+                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+                    <path fill="none" d="M0 0h48v48H0z"/>
+                </svg>
+                Continue with Google
+            </a>
+            <p class="v2-under v2-under-btn">2 weeks free. Use a school-only inbox if you have one.</p>
+            {% endif %}
             {% include "_signup_anim_card.html" %}
             <div class="trust-tiles">
                 <div class="trust-tile"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4A7AE5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path><circle cx="12" cy="12" r="3"></circle></svg><span>Read-only</span></div>
@@ -256,7 +275,7 @@
             {% endif %}
         </div>
 
-        {% if not hide_google_button|default(false) %}
+        {% if not hide_google_button|default(false) and not v2 %}
         <a href="{{ google_href }}" class="google-btn{% if inapp %} google-btn-quiet{% endif %}">
             <svg width="20" height="20" viewBox="0 0 48 48">
                 <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
@@ -270,8 +289,12 @@
         {% endif %}
 
         {% if v2 %}
-        <p class="v2-under">2 weeks free. Use a school-only inbox if you have one.</p>
-        <p class="v2-under"><a href="{{ url_for('signup_start') }}">Not ready? Start without Gmail</a> and forward or text things in.</p>
+        {#- "Start without Gmail ... forward or text things in" (until
+            2026-10-09) bounced Chrome and Safari back to the kid form, and
+            promised a way to use DailyNest that does not exist: the briefing
+            is built from Gmail. The honest offer is the email-first path:
+            her kids are saved and a link to connect later lands in her inbox. -#}
+        <p class="v2-under"><a href="{{ url_for('signup_start', later=1) }}">Not ready to connect Gmail? Email me a link to finish later.</a></p>
         <div class="v2-founder">
             <img src="/static/brand/contact-photo-240.png" alt="" width="40" height="40">
             <span>Built by Alix, a mom of two in New York. Questions? <a href="mailto:hi@dailynest.io">hi@dailynest.io</a></span>

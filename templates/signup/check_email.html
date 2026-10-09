@@ -33,7 +33,7 @@
 
   <p style="font-size:14px;color:var(--text-mute);margin:0;">
     {{ copy.CHECK_EMAIL_WRONG }}
-    <a href="{{ url_for('signup_start') }}" style="color:var(--blue);text-decoration:none;font-weight:700;">Use a different address</a>
+    <a href="{{ url_for('signup_start', edit=1) }}" style="color:var(--blue);text-decoration:none;font-weight:700;">Use a different address</a>
   </p>
 </div>
 {% endblock %}
