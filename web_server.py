@@ -9475,6 +9475,8 @@ def _render_signup_start(**kw):
     if inapp and signup_v2.active(request, session) and not inapp.get('send_link'):
         inapp = None
     kw.setdefault('inapp', inapp)
+    kw.setdefault('pending_kids_saved',
+                  bool(kids_first.get_pending_kids(session)))
     return render_template('signup/start.html', **kw)
 
 
@@ -9524,13 +9526,24 @@ def signup_start():
     if request.method == 'GET':
         # Search/web: kids first, then Gmail. In-app, or a half-finished
         # email-first session, stay on this form (the emailed-link door).
+        # ?later=1 is "Not ready to connect Gmail?" on the Connect Gmail
+        # screen (2026-10-09). Before this, that link sent Chrome and Safari
+        # straight back to the kid form: the button promised a way through
+        # and bounced her one screen back. It now opens this same email form,
+        # which saves her kids and mails a link to connect Gmail later.
+        # ?edit=1 is "Use a different address" on check-your-email, which
+        # bounced the same way once the signup session was gone.
+        later = (request.args.get('later') or '').strip() == '1'
+        edit = (request.args.get('edit') or '').strip() == '1'
         if (not _wants_email_first_signup()
                 and not (request.args.get('inapp') or '').strip()
+                and not later and not edit
                 and not _signup_session_active()):
             return redirect(url_for('onboard_kids', **_signup_carry_args()))
         return _render_signup_start(
             prefill=(session.get(SIGNUP_PENDING_EMAIL_KEY)
-                     if _signup_session_active() else ''))
+                     if _signup_session_active() else ''),
+            later=later)
 
     ip = (request.remote_addr or '').strip()
     email = signup_link.normalize_email(request.form.get('email'))
@@ -47279,11 +47292,30 @@ def internal_error(e):
     """Branded 500 page. Clears session to break redirect loops."""
     import traceback
     traceback.print_exc()
-    # Clear session to break any redirect loops caused by stale auth
+    # Clear session to break any redirect loops caused by stale auth, but
+    # keep what a visitor typed before she had an account (2026-10-09).
+    # session.clear() used to wipe her kids and the ad tags with it, so one
+    # server error mid-signup meant retyping every kid and an untagged
+    # signup. Only the pre-account keys in _ERROR_SAFE_SESSION_KEYS
+    # survive; every login, OAuth and signup-account key is still cleared.
+    kept_signup = False
     try:
+        kept = _signup_progress_to_keep(session)
         session.clear()
+        session.update(kept)
+        kept_signup = bool(kept.get(kids_first.PENDING_KIDS_KEY))
     except Exception:
-        pass
+        try:
+            session.clear()
+        except Exception:
+            pass
+    if kept_signup:
+        message = "We hit an unexpected error. Your kids are still saved."
+        button_href, button_text = '/onboard/kids', 'Back to signup'
+    else:
+        message = ("We hit an unexpected error. Your session has been "
+                   "reset. Click below to start fresh.")
+        button_href, button_text = '/', 'Go to homepage'
     return render_template_string("""
 <!DOCTYPE html>
 <html>
@@ -47312,13 +47344,39 @@ def internal_error(e):
 <body>
     <div class="container">
         <h1>Something went wrong</h1>
-        <p>We hit an unexpected error. Your session has been reset. Click below to start fresh.</p>
-        <a href="/" class="btn">Go to homepage</a>
+        <p>{{ message }}</p>
+        <a href="{{ button_href }}" class="btn">{{ button_text }}</a>
         <a href="/auth/logout" class="logout-link">Log out and try again</a>
     </div>
 </body>
 </html>
-"""), 500
+""", message=message, button_href=button_href, button_text=button_text), 500
+
+
+# Pre-account signup progress the 500 page keeps. Nothing here signs anyone
+# in or points at an account: typed kids, the ad tags and landing page, the
+# referral / partner cohort, the plan the homepage toggle chose, and the
+# SIGNUP_V2 preview switch. user_id, oauth_state, connect_* and the
+# email-first signup-session keys are deliberately absent.
+_ERROR_SAFE_SESSION_KEYS = (
+    kids_first.PENDING_KIDS_KEY,
+    kids_first.PENDING_KIDS_DONE_KEY,
+    'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
+    'referer_url', 'landing_path', 'referrer_id', 'signup_cohort',
+    'signup_plan', 'signup_cadence', signup_v2.PREVIEW_KEY,
+)
+
+
+def _signup_progress_to_keep(sess) -> dict:
+    """The pre-account keys to put back after the 500 page clears a session.
+
+    Only for a visitor who has no account in this session yet: a logged-in
+    session that errored is reset completely, as before, because that reset
+    is what breaks a stale-login redirect loop.
+    """
+    if sess.get('user_id'):
+        return {}
+    return {k: sess[k] for k in _ERROR_SAFE_SESSION_KEYS if k in sess}
 
 
 # ============ Google Calendar guinea pig (founder only) =====

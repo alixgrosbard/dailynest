@@ -91,6 +91,10 @@
         margin-top: 18px; font-size: 13px; color: var(--text-mute);
         display: flex; gap: 6px; align-items: center; max-width: 460px;
     }
+    .lp-hero-price {
+        margin: 6px 0 0 20px; font-size: 13px; color: var(--text-mute);
+        line-height: 1.45; max-width: 460px;
+    }
 
     /* HERO PHONE — live structure with brand alignments */
     /* HERO DIGEST MOCK (design system: "Digest Phone Mockup - Fall.html",
@@ -841,6 +845,15 @@
             </svg>
             <span>{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}Read-only Gmail access.{% else %}Takes about a minute. No new app.{% endif %}</span>
         </div>
+        {%- if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}
+        {#- 2026-10-09: the approved hero showed no price anywhere on a
+            phone's first screen; the price card is ten screens down. One
+            quiet line under the buttons, from the same include every other
+            landing page uses, so the price and the card promise can never
+            drift from billing. Same small grey as the trust line, so the
+            approved hero still reads the same. -#}
+        <p class="lp-hero-price">{% include "_signup_offer_line.html" %}</p>
+        {%- endif %}
     </div>
 
     {%- if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}

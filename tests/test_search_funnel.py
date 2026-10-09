@@ -65,9 +65,14 @@ class TestHomepageCta:
         hero = html[hero_start:hero_end]
         pricing_start = html.find('class="lp-pricing-card"')
         assert HERO_OFFER in html
-        assert HERO_OFFER not in hero
         assert pricing_start != -1
-        assert html.index(HERO_OFFER) > pricing_start
+        assert html.index(HERO_OFFER, pricing_start) > pricing_start
+        # 2026-10-09 (signup card): the approved hero showed no price on a
+        # phone's first screen. The same offer line now sits once, quietly,
+        # under the hero buttons, never above them.
+        assert hero.count(HERO_OFFER) == 1
+        assert 'class="lp-hero-price"' in hero
+        assert hero.index('Start free trial') < hero.index(HERO_OFFER)
 
     def test_chrome_hero_says_start_free_trial(self, client):
         """Founder 2026-10-07: every main button just says "Start free trial"."""

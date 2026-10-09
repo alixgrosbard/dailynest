@@ -24,13 +24,23 @@
   <div class="st-v2-logo"><img src="/static/logo.svg" alt="DailyNest"></div>
   <h1 class="st-v2-head">Every kid email. <em>One daily briefing.</em></h1>
   <p class="st-v2-sub">We read the school, camp and activity emails so you don't have to.</p>
-  <div class="st-v2-anim">{% include "_signup_anim_card.html" %}</div>
+  {#- From "Not ready to connect Gmail?" she has already seen the pitch on
+      the Connect screen; skip the card so the address box is on screen. -#}
+  {% if not later|default(false) %}<div class="st-v2-anim">{% include "_signup_anim_card.html" %}</div>{% endif %}
   {% else %}
   <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:34px;line-height:1.2;color:var(--ink);margin:0 0 14px;">
     {{ copy.START_HEADLINE_LEAD }} <em style="font-style:italic;color:var(--blue);">{{ copy.START_HEADLINE_EM }}</em>
   </h1>
   <p style="font-size:17px;line-height:1.55;color:var(--text);margin:0 0 26px;">
     {{ copy.START_SUB }}
+  </p>
+  {% endif %}
+
+  {% if later|default(false) %}
+  {#- Reached from "Not ready to connect Gmail?" (2026-10-09). Say plainly
+      what happens: nothing is lost, and the briefing needs Gmail. -#}
+  <p style="font-family:Nunito,sans-serif;font-size:15px;line-height:1.5;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:0 0 18px;">
+    No rush. {% if pending_kids_saved|default(false) %}Your kids are saved. {% endif %}We'll email you a link so you can connect Gmail when you're ready. Your briefing starts once Gmail is connected.
   </p>
   {% endif %}
 
