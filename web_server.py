@@ -27,6 +27,7 @@ import referral_codes
 import partner_deals
 import inapp_browser
 import signup_link
+import funnel_events
 import kids_first
 import signup_v2
 import spend_report
@@ -2342,6 +2343,21 @@ def format_datetime_filter(value):
 
 
 # ============ AUTHENTICATION ROUTES =====
+def _is_own_site_url(url: str) -> bool:
+    """True when a referrer is one of our own pages (dailynest.io, join.,
+    or the host serving this request)."""
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(url).hostname or '').lower()
+        if not host:
+            return False
+        own = {'dailynest.io', 'www.dailynest.io', 'join.dailynest.io',
+               (request.host or '').split(':')[0].lower()}
+        return host in own
+    except Exception:
+        return False
+
+
 def _capture_attribution(landing_path: str = None):
     """Stash UTM params + referer + landing path into the session so
     create_user can persist them on signup. No-op if the user is
@@ -2363,12 +2379,22 @@ def _capture_attribution(landing_path: str = None):
     if 'user_id' in session:
         return  # already a user; don't overwrite original attribution
     partner_deals.restore_into_session(session, request)
-    for key in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content'):
+    for key in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content',
+                'utm_term'):
         v = (request.args.get(key) or '').strip()
         if v:
             session[key] = v[:120]  # cap to avoid pathological lengths
+    # Ad click ids (2026-10-09): the Meta and Google ids that tie this signup
+    # to the exact ad click. Saved onto the account at creation.
+    for key in ('fbclid', 'gclid'):
+        v = (request.args.get(key) or '').strip()
+        if v:
+            session[key] = v[:255]
     ref = (request.referrer or '').strip()
-    if ref:
+    # Our own pages are not where she came from (2026-10-09): with capture
+    # now also running on the kids page and the email door, an internal hop
+    # from the homepage must not overwrite the real outside referrer.
+    if ref and not _is_own_site_url(ref):
         session['referer_url'] = ref[:500]
     if landing_path:
         # Only set landing_path on the FIRST landing — preserve original
@@ -4842,9 +4868,14 @@ def auth_callback():
                 _exp_db = Database()
                 _exp_user = _exp_db.get_user(_uid)
                 if trial_experiment.user_skips_card(_exp_user):
-                    if trial_experiment.record_trial_started(
-                            _exp_db, _exp_user):
+                    _trial_now = trial_experiment.record_trial_started(
+                        _exp_db, _exp_user)
+                    if _trial_now:
                         _queue_gads_event('purchase')
+                        # Only the connect that STARTS the trial; a later
+                        # reconnect through the mailed link is not a signup.
+                        funnel_events.queue_trial_started(
+                            session, _uid, start_trial=True)
                     # Same confirmation the onboarding no-card end fires;
                     # the atomic send-once claim makes the pair safe.
                     _send_signup_confirmation_async(
@@ -5171,6 +5202,10 @@ def onboard_kids():
     one saved kid before /onboard/connect.
     """
     _capture_signup_plan_params()
+    # Ad links sometimes point straight here; until 2026-10-09 their tags
+    # were dropped because only the landing pages captured them.
+    if request.method == 'GET':
+        _capture_attribution(landing_path='/onboard/kids')
     inapp_cookies = []
     if (request.args.get(inapp_browser.MARKER) or '') == '1':
         inapp_cookies = []
@@ -6138,7 +6173,8 @@ def onboard_plan():
             # Meta Pixel: grandfathered users finish onboarding without
             # going through Stripe, so CompleteRegistration fires on the
             # dashboard render they're about to land on.
-            session['fb_events'] = ['CompleteRegistration']
+            funnel_events.queue(
+                session, funnel_events.COMPLETE_REGISTRATION, user_id)
             return redirect(url_for('dashboard'))
 
         # Non-grandfathered users: redirect to Stripe Checkout. Card is
@@ -6206,8 +6242,10 @@ def onboard_plan():
                 # not on any click, and once ever per subject via the
                 # atomic trial_started_at claim. Non-subjects (a fleet-wide
                 # CARD_FREE_TRIAL flip) keep the old no-conversion behavior.
-                if trial_experiment.record_trial_started(db, user):
+                _trial_now = trial_experiment.record_trial_started(db, user)
+                if _trial_now:
                     _queue_gads_event('purchase')
+                funnel_events.queue_trial_started(session, user_id, _trial_now)
                 flash('You\'re in. Your first digest is on its way.', 'success')
                 return redirect(_post_signup_landing())
 
@@ -6248,10 +6286,11 @@ def onboard_plan():
     # not tell a visitor who balked at the consent screen from one who got
     # all the way to the card and stopped. Queued for base.html to fire on
     # this render; deduped so a reload doesn't double-count.
-    _q = list(session.get('fb_events') or [])
-    if 'InitiateCheckout' not in _q:
-        _q.append('InitiateCheckout')
-    session['fb_events'] = _q
+    # 2026-10-09: once per account in this browser, with a stable id, so a
+    # refresh or a back-and-forth is not a second checkout. The homepage
+    # button no longer fires it (a click is not a checkout).
+    funnel_events.queue(session, funnel_events.INITIATE_CHECKOUT, user_id,
+                        once_per_account=True)
     # trial_card_required experiment: a no_card-arm user finishes signup on
     # this screen with no Stripe page after it, so the card-required copy
     # ("your card isn't charged until day 14") would promise a step that
@@ -9524,6 +9563,8 @@ def signup_start():
     proves she reads that mailbox.
     """
     _capture_signup_plan_params()
+    if request.method == 'GET':
+        _capture_attribution(landing_path='/start')
 
     # A real customer must never be routed into signup. Anyone with a live
     # session or a remember cookie is one; send them where they were going.
@@ -9610,6 +9651,9 @@ def signup_start():
             utm_content=session.get('utm_content'),
             landing_path=session.get('landing_path'),
             referer_url=session.get('referer_url'),
+            utm_term=session.get('utm_term'),
+            fbclid=session.get('fbclid'),
+            gclid=session.get('gclid'),
         )
     except Exception as e:
         print(f"[Signup] create_user failed for {email}: {e!r}")
@@ -9640,6 +9684,11 @@ def signup_start():
     # not on the submit click. Existing / claimed addresses above never
     # reach here.
     _queue_gads_event('lead')
+    # Meta Lead on the email door too (2026-10-09): until now only the Google
+    # door counted, so every Instagram signup was invisible to the ad set.
+    # Same stable id as the Google door, so an account that later connects
+    # Gmail is still one lead.
+    funnel_events.queue(session, funnel_events.LEAD, user_id)
     response = _signup_after_account(
         db, db.get_user(user_id) or {'id': user_id, 'email': email},
         ip, send_link_now)
@@ -10875,11 +10924,8 @@ def billing_success():
     # Meta deduplicates it against the server-side CAPI StartTrial (fired from
     # billing._on_checkout_completed with the same id). CompleteRegistration
     # has no server-side twin, so it stays a plain string entry.
-    start_trial_event = (
-        {'name': 'StartTrial', 'event_id': session_id}
-        if session_id else 'StartTrial'
-    )
-    session['fb_events'] = ['CompleteRegistration', start_trial_event]
+    # 2026-10-09: decided below, once we know whether the trial starts now.
+    # A no-card subject adding a card weeks later already sent both.
     # Google Ads purchase: Stripe just confirmed. This route redirects, so
     # the conversion fires on the dashboard page that actually loads — not
     # on the checkout button click, and not on refresh (session queue is
@@ -10900,6 +10946,9 @@ def billing_success():
         trial_experiment.record_event(db, _exp_user, 'card_collected_at')
         if trial_experiment.record_trial_started(db, _exp_user):
             _queue_gads_event('purchase')
+            funnel_events.queue_trial_started(
+                session, user_id, start_trial=True,
+                start_trial_event_id=session_id or None)
         # Spec: the arm must ride the Stripe customer as metadata. This is
         # the first moment a customer id reliably exists for this user.
         trial_experiment.stamp_stripe_customer(
@@ -10907,6 +10956,9 @@ def billing_success():
             trial_experiment.stored_arm(_exp_user))
     else:
         _queue_gads_event('purchase')
+        funnel_events.queue_trial_started(
+            session, user_id, start_trial=True,
+            start_trial_event_id=session_id or None)
     return redirect(_post_signup_landing())
 
 
@@ -27661,6 +27713,17 @@ def _acquisition_bucket(user: dict, billing_detail: dict) -> tuple:
     utm_campaign = (user.get('utm_campaign') or '').strip()
     sub = utm_campaign or '(no campaign)'
 
+    # 2026-10-09: Instagram and Facebook short tags. A paid medium is a
+    # Meta ad; anything else from those sources is a creator or organic post.
+    # Before this, utm_source=ig showed up as its own "Ig" bucket.
+    _paid = utm_medium in ('cpc', 'paid', 'paid_social', 'paidsocial', 'ppc',
+                           'cpm', 'ads', 'ad')
+    if utm_source in ('ig', 'instagram', 'fb') and _paid:
+        sub = f"{sub} · {utm_source}"
+        return ("Meta Ads", sub)
+    if utm_source in ('ig', 'fb'):
+        return ("Organic Social", f"{utm_source}{(' · ' + utm_campaign) if utm_campaign else ''}")
+
     if utm_source == 'meta' or utm_source == 'facebook':
         # Bucket as Meta Ads regardless of utm_medium — flag in
         # sub_source if the medium isn't 'cpc' (e.g., organic post
@@ -27682,6 +27745,10 @@ def _acquisition_bucket(user: dict, billing_detail: dict) -> tuple:
 
     if utm_source == 'referral':
         return ("Referral", utm_campaign or 'unspecified')
+
+    if not utm_source and (user.get('gclid') or '').strip():
+        # A Google click id with no tags is still a Google ad click.
+        return ("Google Ads", '(auto-tagged)')
 
     if utm_source:
         # Unrecognized utm_source — surface raw so we can spot new
@@ -47375,7 +47442,7 @@ _ERROR_SAFE_SESSION_KEYS = (
     kids_first.PENDING_KIDS_KEY,
     kids_first.PENDING_KIDS_DONE_KEY,
     'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
-    'referer_url', 'landing_path', 'referrer_id', 'signup_cohort',
+    'fbclid', 'gclid', 'referer_url', 'landing_path', 'referrer_id', 'signup_cohort',
     'signup_plan', 'signup_cadence', signup_v2.PREVIEW_KEY,
 )
 
