@@ -60,7 +60,7 @@ _GENERIC_TOKENS = frozenset({
     'program', 'night', 'week', 'session', 'practice', 'game', 'lesson',
     'club', 'team', 'high', 'elementary', 'middle', 'public', 'center'})
 
-def enabled() -> bool:
+def enabled(user_id=None) -> bool:
     """SAME_FACT_JUDGE_ENABLED, default OFF, read at call time. The judge
     has never run against a real model (every test uses a fake client), so
     it stays off until a real-model trial on delivered letters. Render's
@@ -70,7 +70,29 @@ def enabled() -> bool:
     (judge always on) after two clean founder weeks graded off delivered
     Resend HTML, or delete the judge if the trial says no."""
     raw = (os.environ.get('SAME_FACT_JUDGE_ENABLED') or '').strip().lower()
-    return raw in ('1', 'true', 'yes', 'on')
+    if raw in ('1', 'true', 'yes', 'on'):
+        return True
+    if raw in ('0', 'false', 'no', 'off'):
+        return False
+    # The real-model trial (founder 2026-10-09: "we really need to fix
+    # repeats asap"): on for the pilot accounts before anyone else. An
+    # explicit 0 above still turns it off for everyone. Fails closed.
+    return _pilot_user(user_id)
+
+
+# Founder first; widen after her delivered letters are graded clean.
+PILOT_ACCOUNTS = frozenset({'alixgrosbard@gmail.com'})
+
+
+def _pilot_user(user_id) -> bool:
+    if not user_id or not PILOT_ACCOUNTS:
+        return False
+    try:
+        from database import Database
+        user = Database().get_user(user_id) or {}
+        return (user.get('email') or '').strip().lower() in PILOT_ACCOUNTS
+    except Exception:  # noqa: BLE001
+        return False
 
 
 _NUMBER_RE = re.compile(r'\d+')
@@ -635,7 +657,7 @@ def apply(parsed, children, emails=None, client=None, model=None,
         asked = 0
         if todo:
             ask = [pairs[i] for i in todo]
-            if client is None and not enabled():
+            if client is None and not enabled(user_id):
                 # Belt and braces: nothing in production builds a judge
                 # client while the switch is off, even if called directly.
                 return 0

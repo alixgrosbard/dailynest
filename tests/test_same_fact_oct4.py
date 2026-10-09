@@ -714,3 +714,60 @@ class TestJudgeSwitchOff:
             judge_ctx={'emails': [], 'user_id': 1})
         visible = [r for r in parsed['events'] if not r.get('_check_hidden')]
         assert len(visible) == 1
+
+
+class TestJudgePilot:
+    """Real-model trial (2026-10-09): the founder's account first. Unset env
+    = pilot only; explicit 0 = nobody; 1 = everybody. Fails closed."""
+
+    @pytest.fixture(autouse=True)
+    def _clean(self, monkeypatch):
+        monkeypatch.delenv('SAME_FACT_JUDGE_ENABLED', raising=False)
+        sfj._CACHE.clear()
+
+    def _users(self, monkeypatch, table):
+        import database
+
+        def _get_user(self, uid):
+            if table == 'boom':
+                raise RuntimeError('db down')
+            return table.get(uid)
+        monkeypatch.setattr(database.Database, '__init__',
+                            lambda self, *a, **k: None)
+        monkeypatch.setattr(database.Database, 'get_user', _get_user)
+
+    def test_pilot_account_on_when_unset(self, monkeypatch):
+        self._users(monkeypatch, {'u1': {'email': 'AlixGrosbard@gmail.com'}})
+        assert sfj.enabled('u1') is True
+
+    def test_other_family_off_when_unset(self, monkeypatch):
+        self._users(monkeypatch, {'u2': {'email': 'someone@example.com'}})
+        assert sfj.enabled('u2') is False
+        assert sfj.enabled() is False
+
+    def test_explicit_zero_turns_off_the_pilot_too(self, monkeypatch):
+        self._users(monkeypatch, {'u1': {'email': 'alixgrosbard@gmail.com'}})
+        monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', '0')
+        assert sfj.enabled('u1') is False
+
+    def test_one_turns_on_everyone(self, monkeypatch):
+        self._users(monkeypatch, {'u2': {'email': 'someone@example.com'}})
+        monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', '1')
+        assert sfj.enabled('u2') is True
+
+    def test_unreadable_user_fails_closed(self, monkeypatch):
+        self._users(monkeypatch, 'boom')
+        assert sfj.enabled('u1') is False
+
+    def test_pilot_letter_reaches_the_judge(self, monkeypatch):
+        self._users(monkeypatch, {'u1': {'email': 'alixgrosbard@gmail.com'}})
+        a, b = _near_miss_pair()
+        client = FakeJudge(_verdicts(('same', 'Orthodontist visit with Dr. Patel')))
+        import llm_client
+        monkeypatch.setattr(llm_client, 'make_check_client',
+                            lambda *a, **k: client)
+        parsed = _parsed([dict(a), dict(b)])
+        od.finalize_one_brain_letter(
+            parsed, BECKY, today_iso='2026-10-04',
+            judge_ctx={'emails': [], 'user_id': 'u1'})
+        assert client.prompts
