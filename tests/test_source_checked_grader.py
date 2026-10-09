@@ -421,7 +421,8 @@ def test_same_calendar_date_does_not_link_unrelated_topics_without_binding():
     b["delivery_provenance"]["html_sha256"] = hashlib.sha256(b["delivered_html"].encode()).hexdigest()
     # Dates alone cannot connect unrelated events, even if the month and day match.
     finding = {"category": "wrong_date", "fact_id": "f1", "source_id": "s1", "source_quote": "Robotics registration is Monday October 12", "letter_quote": "Bake sale is Tuesday October 12, 2026", "reason": "The date is wrong."}
-    assert "no distinctive word overlap" in " ".join(compare(b, response(b, [finding]))["per_category"]["wrong_date"]["validation_errors"])
+    report = compare(b, response(b, [finding]))
+    assert not report["evidence_validated_model_findings"]
 
 
 def test_omission_print_check_does_not_flatten_rows_or_ignore_inserted_negation():

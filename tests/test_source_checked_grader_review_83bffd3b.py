@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from source_checked_grader import compare, request_for, _sanitize_text, _same_topic_words  # noqa: E402
+from source_checked_grader import compare, request_for, _sanitize_text, _same_topic_words, _identity_conflict  # noqa: E402
 from test_source_checked_grader import bundle, response  # noqa: E402
 
 
@@ -207,6 +207,130 @@ def test_duplicate_rejects_different_dates_for_same_topic():
     second = "Maya robotics fundraiser October 23"
     b, finding = _duplicate_case(first, second)
     assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+@pytest.mark.parametrize("source, letter", [
+    ("Picture day retakes October 9", "Picture day October 23"),
+    ("Book fair preview October 9", "Book fair October 23"),
+    ("Parent teacher conference October 9", "Parent teacher conference sign-up deadline October 23"),
+    ("Soccer practice October 9", "Soccer practice canceled October 23"),
+    ("Halloween parade October 9", "Halloween parade rain date October 23"),
+    ("Bake sale October 9", "Bake sale donations due October 23"),
+    ("Flu shot clinic October 9", "Flu shot clinic consent form due October 23"),
+    ("Band concert October 9", "Band concert tickets on sale October 23"),
+    ("Soccer tryouts October 9", "Soccer tryouts results posted October 23"),
+    ("Science fair October 9", "Science fair volunteer meeting October 23"),
+    ("Art show October 9", "Art show setup October 23"),
+    ("Fun run October 9", "Fun run pledge envelopes due October 23"),
+])
+def test_source_relation_rejects_typed_event_mismatch(source, letter):
+    b, finding = _source_letter_case(source, letter)
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+@pytest.mark.parametrize("first, second", [
+    ("Picture day retakes October 9", "Picture day October 9"),
+    ("Book fair preview October 9", "Book fair October 9"),
+    ("Parent teacher conference October 9", "Parent teacher conference sign-up deadline October 9"),
+    ("Soccer practice October 9", "Soccer practice canceled October 9"),
+    ("Halloween parade October 9", "Halloween parade rain date October 9"),
+    ("Bake sale October 9", "Bake sale donations due October 9"),
+    ("Flu shot clinic October 9", "Flu shot clinic consent form due October 9"),
+    ("Band concert October 9", "Band concert tickets on sale October 9"),
+    ("Soccer tryouts October 9", "Soccer tryouts results posted October 9"),
+    ("Science fair October 9", "Science fair volunteer meeting October 9"),
+    ("Art show October 9", "Art show setup October 9"),
+    ("Fun run October 9", "Fun run pledge envelopes due October 9"),
+])
+def test_duplicate_rejects_typed_event_mismatch(first, second):
+    b, finding = _duplicate_case(first, second)
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+@pytest.mark.parametrize("source, letter", [
+    ("3rd grade science fair October 9", "4th grade science fair October 12"),
+    ("Grades 3 and 4 science fair October 9", "Grade 3 science fair October 12"),
+    ("3rd-grade science fair October 9", "4th-grade science fair October 12"),
+    ("Grades 3-4 science fair October 9", "Grade 3 science fair October 12"),
+])
+def test_source_relation_rejects_conflicting_ordinal_and_group_labels(source, letter):
+    b, finding = _source_letter_case(source, letter)
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+@pytest.mark.parametrize("first, second", [
+    ("3rd grade science fair October 9", "4th grade science fair October 9"),
+    ("Grades 3 and 4 science fair October 9", "Grade 3 science fair October 9"),
+    ("3rd-grade science fair October 9", "4th-grade science fair October 9"),
+    ("Grades 3-4 science fair October 9", "Grade 3 science fair October 9"),
+])
+def test_duplicate_rejects_conflicting_ordinal_and_group_labels(first, second):
+    b, finding = _duplicate_case(first, second)
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+def test_matching_typed_markers_and_grade_sets_remain_compatible():
+    assert not _identity_conflict("Blue robotics workshops retakes", "Blue robotics workshop retake")
+    assert not _identity_conflict("Grades 3 and 4 science fair", "Grades 4 and 3 science fair")
+    assert not _identity_conflict("Grade 3 science fair", "3rd grade science fair")
+    assert not _identity_conflict("3rd and 4th grade science fair", "Grades 3 and 4 science fair")
+    assert not _identity_conflict("Grade 3-4 science fair", "Grades 3 and 4 science fair")
+    assert not _identity_conflict("3rd-5th grade science fair", "Grades 3 to 5 science fair")
+    assert _identity_conflict("3rd-5th grade science fair", "Grades 3 and 5 science fair")
+    assert not _identity_conflict("Grade 3 and Grade 4 science fair", "Grades 3 and 4 science fair")
+    assert not _identity_conflict("Grade 3 science fair", "Grade 3 science fair Room 4")
+    assert _identity_conflict("Class 3 science fair", "Classes 3 and 4 science fair")
+    assert _identity_conflict("Grades 3-30 science fair", "Grades 3-40 science fair")
+    assert not _identity_conflict("Science fair October 9 Grade 3", "Science fair October 12 Grade 3")
+
+
+@pytest.mark.parametrize("marked, plain", [
+    ("Soccer practice canceled", "Soccer practice"),
+    ("Soccer practice cancelling", "Soccer practice"),
+    ("Soccer practice cancellation", "Soccer practice"),
+    ("Soccer practice canceling", "Soccer practice"),
+    ("Soccer practice postponement", "Soccer practice"),
+    ("Soccer practice rescheduling", "Soccer practice"),
+])
+def test_status_marker_inflections_block_a_relation(marked, plain):
+    assert _identity_conflict(marked, plain)
+
+
+def test_preview_context_cannot_hide_a_conflicting_event_marker():
+    b, finding = _source_letter_case("Picture day retakes October 9", "Picture day October 23")
+    b["delivered_html"] = (
+        '<div style="display:none;overflow:hidden;line-height:1;max-height:0px;max-width:0;'
+        'opacity:0.0;font-size:1px">Picture day retakes October 23</div><p>School update</p>'
+    )
+    b["delivery_provenance"]["html_sha256"] = hashlib.sha256(b["delivered_html"].encode()).hexdigest()
+    finding["letter_quote"] = "Picture day October 23"
+    report = compare(b, response(b, [finding]))
+    assert not report["evidence_validated_model_findings"]
+
+
+@pytest.mark.parametrize("source, row, quote", [
+    ("Picture day October 9", "Picture day October 23 retakes", "Picture day October 23"),
+    ("Grade 3 science fair October 9", "4th grade science fair October 12", "Science fair October 12"),
+    ("Grades 3 and 4 science fair October 9", "Grade 3 science fair October 12", "Science fair October 12"),
+])
+def test_short_source_link_quote_cannot_hide_identity_conflict_in_its_row(source, row, quote):
+    b, finding = _source_letter_case(source, quote)
+    b["delivered_html"] = f"<p>{row}</p>"
+    b["delivery_provenance"]["html_sha256"] = hashlib.sha256(b["delivered_html"].encode()).hexdigest()
+    finding["letter_quote"] = quote
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+def test_subject_quote_cannot_hide_identity_conflict_for_change_not_first():
+    source = "Parent teacher conference October 9"
+    b, finding = _source_letter_case(source, "Parent teacher conference October 12")
+    b["delivered_html"] = "<p>General classroom update for families today</p>"
+    b["subject"] = "Parent teacher conference sign-up deadline October 12"
+    b["delivery_provenance"]["html_sha256"] = hashlib.sha256(b["delivered_html"].encode()).hexdigest()
+    finding["category"] = "change_not_first"
+    finding["letter_quote"] = "Parent teacher conference October 12"
+    report = compare(b, response(b, [finding]))
+    assert not report["evidence_validated_model_findings"]
 
 
 def test_short_initialisms_are_distinct_topics_for_duplicate_linking():
