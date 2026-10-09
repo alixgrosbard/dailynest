@@ -64,7 +64,8 @@ _TITLE_RE = re.compile(
 # break is not the break.
 _CLOSURE_RE = re.compile(
     r"\b(?:no\s+(?:school|class(?:es)?|camp)|school\s+(?:is\s+)?closed|"
-    r"closed(?!-toe)|closure|day\s+off|school\s+holiday|half[\s-]day|"
+    r"closed(?!-toe)|closure|day\s+off|(?:school|student)\s+holiday|"
+    r"half[\s-]day|"
     r"(?:fall|winter|spring|mid-?winter|thanksgiving|holiday|february|mea|"
     r"teacher|presidents'?|summer|october|november|april)\s+"
     r"(?:break|recess)"
@@ -98,7 +99,12 @@ _PLANNED_RE = re.compile(
     r"(?:teachers?'?|staff|faculty)\s+institute(?:\s+day)?|institute\s+day|"
     r"institute\s*[(:\u2013\u2014-]?\s*(?:no\s+school|schools?\s+closed)|"
     r"conferences?\s*[(:\u2013\u2014-]\s*(?:no\s+school|schools?\s+closed)|"
-    r"holidays?\s*[-:\u2013\u2014]?\s*(?:no\s+school|schools?\s+(?:are\s+)?closed))\b",
+    r"(?:school|student)\s+holiday|"
+    # The title says the holiday IS why it is closed ("Little Acres:
+    # Holiday - closed", "Donald Elementary: holiday (no school)").
+    r"holidays?\s*[-:(\u2013\u2014]?\s*(?:no\s+(?:school|childcare|care|"
+    r"classes?|camp)|(?:schools?\s+|(?:are\s+)?)closed)|"
+    r"closed\s+for\s+(?:the\s+)?holiday)\b",
     re.I)
 
 # An activity that is off ("no practice", "no Awana") is a change even on a
@@ -269,7 +275,12 @@ def _published_calendar_row(item) -> bool:
     if str(item.get('_school_calendar_kind') or '') in _CLOSURE_KINDS:
         return True
     for key in ('description', 'source_subject'):
-        if str(item.get(key) or '').strip().lower() == 'published school calendar':
+        text = str(item.get(key) or '').strip().lower()
+        # "Published school calendar" is our own stock detail; delivered
+        # rows sometimes carry more after it ("Published school calendar;
+        # no school.").
+        if text == 'published school calendar' or re.match(
+                r'published school calendar\b[;:,.]', text):
             return True
     return False
 
@@ -347,7 +358,8 @@ def _residual_words(text: str, pattern) -> list:
 def _bare_closure(item) -> bool:
     """The row says only that something is closed: a closure phrase plus at
     most the place's own name ("Wildwood Schoolmates closed", "School
-    closed"), no clock time, no detail of its own, no activity."""
+    closed"), no clock time, no activity, and no detail beyond a short line
+    that only restates the closure (`_quiet_detail`)."""
     title = _plain(item.get('title'))
     if not _CLOSURE_RE.search(title):
         return False
@@ -355,9 +367,32 @@ def _bare_closure(item) -> bool:
         return False
     if str(item.get('time') or '').strip():
         return False
-    if _plain(item.get('description')).strip():
+    desc = _plain(item.get('description')).strip()
+    if desc and not _quiet_detail(desc):
         return False
     return len(_residual_words(_after_prefix(title), _CLOSURE_RE)) <= 3
+
+
+# A detail line that gives a reason, a clock, a reopening or an apology is
+# saying WHY or HOW it is closed, so the row is not bare: the letter's other
+# rows cannot speak for it.
+_DETAIL_SAYS_WHY_RE = re.compile(
+    r"\b(?:because|due|since|owing|result|reason|sorry|apolog\w*|notice|"
+    r"until|reopen\w*|repair\w*|maintenance|construction|renovat\w*|"
+    r"shortage|staff(?:ing)?|issue|problem|instead|last[\s-]minute|"
+    r"inspection|cleaning|sanitiz\w*|gas|smoke|fire|pest|mold|"
+    r"\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|noon|early|late)\b", re.I)
+
+
+def _quiet_detail(desc: str) -> bool:
+    """A short detail that only restates the closure ("No Schoolmates that
+    day during the October service period."): one sentence, under 20
+    words, no reason, clock, reopening or apology. Stated unplanned causes
+    were already ruled out by `is_planned_day_off`."""
+    sentences = [x for x in re.split(r'[.!?;]+\s*', desc) if x.strip()]
+    if len(sentences) > 1 or len(desc.split()) >= 20:
+        return False
+    return not _DETAIL_SAYS_WHY_RE.search(desc)
 
 
 def _covers(row, day: date) -> bool:

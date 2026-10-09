@@ -460,3 +460,67 @@ def test_activity_off_without_the_holiday_as_reason_still_leads(title,
     assert not scl.is_planned_day_off(item)
     assert scl.is_schedule_change(item)
     assert scl.subject_lead([item], TODAY) == title
+
+
+# ------------------------------------- shapes from the Oct 9 delivered replay
+
+@pytest.mark.parametrize('title, description', [
+    ('Little Acres: Holiday - closed', 'No school and no childcare.'),
+    ('Donald Elementary: student holiday (teacher workday)',
+     'No school for a teacher workday.'),
+    ('Donald Elementary: holiday (no school)',
+     'Published school calendar; no school.'),
+    ('Bradfield: Professional exchange day - student holiday', ''),
+    ('Holiday - schools closed', ''),
+])
+def test_rows_that_say_holiday_are_planned_and_never_the_subject(
+        title, description):
+    item = {'title': title, 'date': MONDAY, 'description': description,
+            '_editorial_layer': 'must_know'}
+    assert scl.is_planned_day_off(item)
+    assert scl.is_planned_day_off_subject(item)
+    assert not scl.is_schedule_change(item)
+    assert _subject(_letter(item, PICTURE_DAY)) == (
+        'DailyNest: Riverside: picture day')
+
+
+@pytest.mark.parametrize('title', ['Holiday party canceled',
+                                   'Holiday camp: no camp due to snow'])
+def test_a_holiday_event_that_is_off_still_leads(title):
+    item = {'title': title, 'date': MONDAY}
+    assert not scl.is_planned_day_off(item)
+    assert scl.is_schedule_change(item)
+
+
+def test_bare_closure_with_a_short_restating_line_uses_its_schools_holiday():
+    """Lauren Freeman's Oct 9 letter: the subject was "Wildwood Schoolmates
+    closed" ("No Schoolmates that day during the October service period.")
+    beside "Wildwood: no school (Indigenous Peoples' Day)"."""
+    bare = {'title': 'Wildwood Schoolmates closed', 'date': MONDAY,
+            'description': 'No Schoolmates that day during the October '
+                           'service period.', '_editorial_layer': 'must_know'}
+    holiday = {'title': "Wildwood: no school (Indigenous Peoples' Day)",
+               'date': MONDAY, 'child': 'Family',
+               'location': 'Wildwood Elementary (Piedmont Unified)',
+               'description': 'Wildwood Elementary (Piedmont Unified) is '
+                              'closed.'}
+    _assert_planned(bare, holiday, [bare, holiday])
+
+
+@pytest.mark.parametrize('description', [
+    'Closed because the gym floor is being refinished.',
+    'Closing at noon.',
+    'Reopens Wednesday.',
+    'Sorry for the short notice.',
+    'Closed for a gas leak inspection.',
+    'Staff shortage.',
+    'Closed. Families have been told.',
+])
+def test_a_detail_that_says_why_keeps_the_closure_news(description):
+    bare = {'title': 'Wildwood Schoolmates closed', 'date': MONDAY,
+            'description': description, '_editorial_layer': 'must_know'}
+    holiday = {'title': "Wildwood: no school (Indigenous Peoples' Day)",
+               'date': MONDAY}
+    rows = [bare, holiday]
+    assert not scl.is_planned_day_off(bare, rows)
+    assert scl.subject_lead(rows, TODAY) == bare['title']
