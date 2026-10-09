@@ -10,7 +10,11 @@ Rules (schedule_change_lead):
   of the SAME letter, on the same day, is the holiday or the school's
   published calendar day. Never the date alone (Astra: "a date that merely
   falls on a holiday proves nothing");
-- a holiday-named extra class that "will not be held" is a cancellation.
+- a holiday-named extra class that "will not be held" is a cancellation;
+- the same-day evidence must be the SAME school: one shared word ("Brooklyn",
+  "Saint", "Country Day") is two places (Astra, PR 624);
+- an activity off because of a holiday its own words name is planned (Alix:
+  "Planned, if it says holiday").
 """
 from datetime import date, datetime
 
@@ -326,3 +330,133 @@ def test_extra_holiday_class_is_an_activity_not_a_day_off():
     assert not scl.is_planned_day_off(item)
     # Nothing in its words says it changed: an ordinary event.
     assert not scl.is_schedule_change(item)
+
+
+# ------------------------------- two schools, one day: one word is not proof
+# Astra, PR 624: a holiday at one school must never make a real closure at
+# another school look planned. Sharing one word ("Brooklyn", "Saint",
+# "West Side", "Country Day", "Montgomery County") is two places.
+
+@pytest.mark.parametrize('bare_title, holiday_title', [
+    ('Brooklyn Friends closed',
+     "Brooklyn Tech: Indigenous Peoples' Day - no school"),
+    ("Saint Ann's closed", "Saint Paul's: Columbus Day (no school)"),
+    ("St. Ann's closed", "St. Paul's: Columbus Day (no school)"),
+    ('West Side YMCA closed',
+     'West Side Montessori: Columbus Day (school closed)'),
+    ('Rye Country Day closed',
+     'Greenwich Country Day: Columbus Day (no school)'),
+    ('New York Kids Club closed',
+     'New York City Public Schools: Columbus Day (no school)'),
+    ('Montgomery County Rec closed',
+     "Montgomery County Public Schools: Indigenous Peoples' Day (no school)"),
+    ('PS 321 closed', "PS 267: Indigenous Peoples' Day - no school"),
+])
+def test_a_shared_word_is_not_the_same_school(bare_title, holiday_title):
+    bare = {'title': bare_title, 'date': MONDAY,
+            '_editorial_layer': 'must_know'}
+    holiday = {'title': holiday_title, 'date': MONDAY}
+    rows = [bare, holiday]
+    assert not scl.is_planned_day_off(bare, rows)
+    assert scl.is_schedule_change(bare, 'event', rows)
+    assert scl.subject_lead(rows, TODAY) == bare_title
+    # The named school's own holiday is still planned.
+    assert scl.is_planned_day_off(holiday, rows)
+
+
+def test_two_kids_two_schools_the_other_kids_holiday_proves_nothing():
+    bare = {'title': 'School closed', 'date': MONDAY, 'child': 'Jack',
+            '_editorial_layer': 'must_know'}
+    lucie_off = {'title': "Riverside: Indigenous Peoples' Day - no school",
+                 'date': MONDAY, 'child': 'Lucie'}
+    rows = [bare, lucie_off]
+    assert not scl.is_planned_day_off(bare, rows)
+    assert scl.subject_lead(rows, TODAY) == 'School closed'
+
+
+def test_same_kid_but_two_named_places_proves_nothing():
+    """Jack's school is off; Jack's daycare being closed is its own news."""
+    bare = {'title': 'Wildwood Schoolmates closed', 'date': MONDAY,
+            'child': 'Jack', '_editorial_layer': 'must_know'}
+    jack_off = {'title': "Riverside: Indigenous Peoples' Day - no school",
+                'date': MONDAY, 'child': 'Jack'}
+    assert not scl.is_planned_day_off(bare, [bare, jack_off])
+
+
+def test_same_kid_school_closed_beside_his_schools_holiday_is_planned():
+    bare = {'title': 'School closed', 'date': MONDAY, 'child': 'Jack'}
+    jack_off = {'title': "Riverside: Indigenous Peoples' Day - no school",
+                'date': MONDAY, 'child': 'Jack'}
+    assert scl.is_planned_day_off(bare, [bare, jack_off])
+
+
+@pytest.mark.parametrize('bare_title, holiday_title', [
+    ('ECFS closed',
+     "Ethical Culture Fieldston School: Indigenous Peoples' Day (no school)"),
+    ("St. Paul's closed", "Saint Paul's: Columbus Day (no school)"),
+    ('Packer Collegiate closed', 'Packer Collegiate: No school (PD Day)'),
+])
+def test_the_same_school_by_another_spelling_is_planned(bare_title,
+                                                         holiday_title):
+    bare = {'title': bare_title, 'date': MONDAY}
+    holiday = {'title': holiday_title, 'date': MONDAY}
+    assert scl.is_planned_day_off(bare, [bare, holiday])
+
+
+def test_published_calendar_keys_that_differ_prove_nothing():
+    bare = {'title': 'Wildwood Schoolmates closed', 'date': MONDAY,
+            '_school_calendar_key': 'riverside'}
+    holiday = {'title': 'Wildwood: Columbus Day - no school',
+               'date': MONDAY, '_school_calendar': True,
+               '_school_calendar_key': 'wildwood-schoolmates'}
+    assert not scl.is_planned_day_off(bare, [bare, holiday])
+
+
+# ------------------------- an activity off BECAUSE of the holiday it names
+# Alix 2026-10-09, on "PYA Fall Baseball: no session" and "PYA: intramurals
+# canceled Columbus Day weekend": "Planned, if it says holiday."
+
+@pytest.mark.parametrize('title, description', [
+    ('PYA: intramurals canceled Columbus Day weekend', ''),
+    ('PYA Fall Baseball: no session',
+     'No session this weekend for Columbus Day.'),
+    ('WSLL Bulls: no game (holiday weekend)', ''),
+    ('No practice Monday (Columbus Day)', ''),
+    ('Hebrew school: no class (Yom Kippur)', ''),
+    ('Robotics: no practice over the long weekend', ''),
+])
+def test_activity_off_for_the_named_holiday_is_planned(title, description):
+    item = {'title': title, 'date': MONDAY, 'description': description,
+            '_editorial_layer': 'must_know'}
+    assert scl.is_planned_day_off(item)
+    assert scl.is_planned_day_off_subject(item)
+    assert not scl.is_schedule_change(item)
+    assert scl.subject_lead([item], TODAY) == ''
+    assert _subject(_letter(item, PICTURE_DAY)) == (
+        'DailyNest: Riverside: picture day')
+    # A writer's "canceled" status does not make it news when the row's own
+    # words say the holiday is why.
+    assert not scl.is_schedule_change(dict(item, status='canceled'))
+
+
+@pytest.mark.parametrize('title, description', [
+    # No reason given: still news.
+    ('PYA Fall Baseball: no session', ''),
+    # The holiday is the event, not the reason.
+    ('Columbus Day Parade canceled', ''),
+    ('Columbus Day Weekend Tournament canceled', ''),
+    # Another cause stated beside the holiday.
+    ('Soccer canceled for Columbus Day due to rain', ''),
+    ('Soccer: no practice', 'Rained out over the holiday weekend.'),
+    ('Chess: no class (holiday)', 'Not enough sign-ups this week.'),
+    # Moved, not off.
+    ('Practice moved for Columbus Day', ''),
+    # An extra class held ON the holiday, then canceled.
+    ('Momentum Sports: extra Indigenous Peoples Day class canceled', ''),
+])
+def test_activity_off_without_the_holiday_as_reason_still_leads(title,
+                                                                description):
+    item = {'title': title, 'date': MONDAY, 'description': description}
+    assert not scl.is_planned_day_off(item)
+    assert scl.is_schedule_change(item)
+    assert scl.subject_lead([item], TODAY) == title
