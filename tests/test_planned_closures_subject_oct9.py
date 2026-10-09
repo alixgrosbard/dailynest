@@ -115,22 +115,124 @@ WILDWOOD = {'title': 'Wildwood Schoolmates closed', 'date': MONDAY,
             '_editorial_layer': 'must_know'}
 
 
+WILDWOOD_MAYA = dict(WILDWOOD, child='Maya')
+
+
 @pytest.mark.parametrize('evidence', [
-    HOLIDAY_ROW,
-    {'title': "Indigenous Peoples' Day", 'date': MONDAY},
-    {'title': 'Columbus Day - no school', 'date': MONDAY},
-    {'title': 'Fall break', 'date': '2026-10-12', 'end_date': '2026-10-13'},
+    dict(HOLIDAY_ROW,
+         title="Wildwood: Indigenous Peoples' Day - school closed"),
+    {'title': 'Wildwood: Columbus Day - no school', 'date': MONDAY},
+    {'title': 'Wildwood: Fall break', 'date': '2026-10-09',
+     'end_date': '2026-10-13'},
+    {'title': "Indigenous Peoples' Day", 'date': MONDAY,
+     'location': 'Wildwood Schoolmates'},
 ])
 def test_bare_closure_is_planned_with_a_holiday_row_the_same_day(evidence):
-    rows = [WILDWOOD, evidence]
-    assert scl.is_planned_day_off(WILDWOOD, rows)
-    assert not scl.is_schedule_change(WILDWOOD, 'event', rows)
+    bare = dict(WILDWOOD)
+    if evidence.get('location'):
+        bare['location'] = evidence['location']
+    _assert_planned(bare, evidence, [bare, evidence])
+
+
+def test_bare_closure_is_planned_by_the_same_kids_school_day():
+    evidence = dict(HOLIDAY_ROW, child='Maya')
+    _assert_planned(WILDWOOD_MAYA, evidence, [WILDWOOD_MAYA, evidence])
+    evidence = dict(HOLIDAY_ROW, _school_calendar_children=['Maya'])
+    _assert_planned(WILDWOOD_MAYA, evidence, [WILDWOOD_MAYA, evidence])
+    evidence = dict(HOLIDAY_ROW,
+                    school_calendar_audience='["Maya", "Jack"]')
+    _assert_planned(WILDWOOD_MAYA, evidence, [WILDWOOD_MAYA, evidence])
+
+
+def _assert_planned(bare, evidence, rows):
+    assert scl.is_planned_day_off(bare, rows)
+    assert not scl.is_schedule_change(bare, 'event', rows)
     assert scl.subject_lead(rows, TODAY) == ''
-    sections = [('Monday, Oct 12', [('event', dict(WILDWOOD)),
+    sections = [('Monday, Oct 12', [('event', dict(bare)),
                                     ('event', dict(evidence))])]
     assert scl.pull_to_top(sections, TODAY) == sections
-    subject = _subject(_letter(WILDWOOD, evidence, PICTURE_DAY))
+    subject = _subject(_letter(bare, evidence, PICTURE_DAY))
     assert subject == 'DailyNest: Riverside: picture day'
+
+
+def test_location_on_the_holiday_row_matches_the_bare_name():
+    """The school can live only on the holiday row's place line."""
+    evidence = {'title': "Indigenous Peoples' Day - school closed",
+                'date': MONDAY, 'location': 'Wildwood Schoolmates',
+                '_school_calendar': True}
+    _assert_planned(dict(WILDWOOD), evidence, [dict(WILDWOOD), evidence])
+
+
+def test_nameless_holiday_row_does_not_plan_a_bare_closure():
+    """The bug: a holiday row naming no school, no location and no shared
+    kid could be another school's day off."""
+    rows = [WILDWOOD, HOLIDAY_ROW]
+    assert not scl.is_planned_day_off(WILDWOOD, rows)
+    assert scl.is_schedule_change(WILDWOOD, 'event', rows)
+    assert scl.subject_lead(rows, TODAY) == WILDWOOD['title']
+    for generic in ({'title': "Indigenous Peoples' Day", 'date': MONDAY},
+                    {'title': 'Columbus Day - no school', 'date': MONDAY},
+                    {'title': 'Fall break', 'date': MONDAY,
+                     'end_date': '2026-10-13'}):
+        assert not scl.is_planned_day_off(WILDWOOD, [WILDWOOD, generic])
+
+
+def test_two_schools_one_day_only_the_named_school_is_planned():
+    riverside = {'title': "Riverside: Indigenous Peoples' Day - school closed",
+                 'date': MONDAY, '_editorial_layer': 'must_know'}
+    rows = [WILDWOOD, riverside]
+    assert not scl.is_planned_day_off(WILDWOOD, rows)
+    assert scl.is_planned_day_off(riverside, rows)
+    assert scl.subject_lead(rows, TODAY) == WILDWOOD['title']
+    assert _subject(_letter(WILDWOOD, riverside)) == (
+        'DailyNest: Wildwood Schoolmates closed')
+    # Riverside is planned, so it never leads even with Wildwood as a peer.
+    assert not scl.is_schedule_change(riverside, 'event', rows)
+
+
+def test_same_school_stays_planned_and_another_school_still_leads():
+    packer = {'title': 'Packer: No school (PD Day)', 'date': MONDAY}
+    packer_bare = {'title': 'Packer closed', 'date': MONDAY}
+    mitchell = {'title': 'Mitchell School closed', 'date': MONDAY,
+                '_editorial_layer': 'must_know'}
+    assert scl.is_planned_day_off(packer_bare, [packer_bare, packer])
+    rows = [packer, packer_bare, mitchell]
+    assert not scl.is_planned_day_off(mitchell, rows)
+    assert scl.is_schedule_change(mitchell, 'event', rows)
+    assert scl.subject_lead(rows, TODAY) == 'Mitchell School closed'
+    assert _subject(_letter(packer, packer_bare, mitchell)) == (
+        'DailyNest: Mitchell School closed')
+
+
+def test_another_kids_school_does_not_plan_this_one():
+    jack_day = {'title': 'Packer: Indigenous Peoples\' Day - school closed',
+                'date': MONDAY, 'child': 'Jack', '_school_calendar': True,
+                '_school_calendar_children': ['Jack']}
+    maya = {'title': 'School closed', 'date': MONDAY, 'child': 'Maya'}
+    assert not scl.is_planned_day_off(maya, [maya, jack_day])
+    assert scl.is_schedule_change(maya, 'event', [maya, jack_day])
+
+
+def test_a_kid_does_not_match_when_the_two_organisations_disagree():
+    packer_day = {'title': 'Packer: Indigenous Peoples\' Day - school closed',
+                  'date': MONDAY, 'child': 'Maya', '_school_calendar': True}
+    assert not scl.is_planned_day_off(WILDWOOD_MAYA, [WILDWOOD_MAYA,
+                                                      packer_day])
+
+
+def test_family_or_blank_kid_proves_nothing():
+    for kid in ('Family', '', 'Unknown', 'Both'):
+        bare = dict(WILDWOOD, child=kid)
+        evidence = dict(HOLIDAY_ROW, child=kid)
+        assert not scl.is_planned_day_off(bare, [bare, evidence])
+
+
+def test_numbered_schools_conflict():
+    bare = {'title': 'PS 267 closed', 'date': MONDAY}
+    other = {'title': 'PS 321: Columbus Day - no school', 'date': MONDAY}
+    same = {'title': 'PS 267: Columbus Day - no school', 'date': MONDAY}
+    assert not scl.is_planned_day_off(bare, [bare, other])
+    assert scl.is_planned_day_off(bare, [bare, same])
 
 
 def test_bare_closure_without_rows_keeps_the_old_answer():

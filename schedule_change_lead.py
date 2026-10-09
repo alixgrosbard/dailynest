@@ -26,6 +26,7 @@ weeks graded off delivered HTML.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from datetime import date, datetime, timedelta
@@ -305,10 +306,143 @@ def _covers(row, day: date) -> bool:
     return start <= day <= max(start, end)
 
 
+_PLACE_GENERIC = frozenset({
+    'school', 'schools', 'closed', 'closure', 'closing', 'class', 'classes',
+    'camp', 'day', 'days', 'no', 'the', 'for', 'and', 'of', 'in', 'at', 'off',
+    'elementary', 'middle', 'high', 'academy', 'primary', 'junior', 'senior',
+    'public', 'private', 'district', 'program', 'programs', 'care', 'break',
+    'holiday', 'family', 'unknown', 'both'})
+_NO_KID = frozenset({'', 'family', 'unknown', 'both', 'all', 'everyone',
+                     'none', 'blank', 'kids'})
+_TOKEN_RE = re.compile(r'[a-z0-9]+')
+
+
+def _place_tokens(text) -> frozenset:
+    """The words of a name that can tell one school from another: no
+    filler, no generic school words, no one-letter or two-letter scraps.
+    A number counts only with two digits ("267", not "5")."""
+    out = set()
+    for tok in _TOKEN_RE.findall(_plain(text).lower()):
+        if tok in _PLACE_GENERIC or tok in _FILLER_WORDS:
+            continue
+        if any(ch.isdigit() for ch in tok):
+            if len(tok) >= 2:
+                out.add(tok)
+        elif len(tok) >= 3:
+            out.add(tok)
+    return frozenset(out)
+
+
+def _row_key(row) -> str:
+    return str(row.get('_school_calendar_key')
+               or row.get('school_calendar_key') or '').strip().lower()
+
+
+def _place_words(row) -> frozenset:
+    """The organisation a row names: the words before the colon, else the
+    place words left in the title once the closure / holiday phrase is
+    set aside ("Wildwood Schoolmates closed" -> wildwood, schoolmates),
+    plus its published-calendar school key."""
+    from row_hygiene import org_prefix
+    title = _plain(row.get('title'))
+    prefix = org_prefix(title)
+    if prefix:
+        words = set(_place_tokens(prefix))
+    else:
+        rest = _PLANNED_RE.sub(' ', _CLOSURE_RE.sub(' ', title))
+        words = set(_place_tokens(rest))
+    words |= _place_tokens(_row_key(row))
+    return frozenset(words)
+
+
+def _fold_words(text) -> tuple:
+    return tuple(_TOKEN_RE.findall(_plain(text).lower()))
+
+
+def _contains_words(hay: tuple, needle: tuple) -> bool:
+    if not needle or len(needle) > len(hay):
+        return False
+    return any(hay[i:i + len(needle)] == needle
+               for i in range(len(hay) - len(needle) + 1))
+
+
+def _row_kids(row, with_audience=False) -> frozenset:
+    names = set()
+    raw = str(row.get('child') or '')
+    for part in re.split(r',|&|\+|/|\band\b', raw, flags=re.I):
+        words = part.strip().lower().split()
+        if words and words[0] not in _NO_KID:
+            names.add(words[0])
+    if with_audience:
+        audience = row.get('_school_calendar_children')
+        if not isinstance(audience, list):
+            try:
+                audience = json.loads(row.get('school_calendar_audience')
+                                      or '[]')
+            except (TypeError, ValueError):
+                audience = []
+        for name in audience if isinstance(audience, list) else ():
+            words = str(name or '').strip().lower().split()
+            if words and words[0] not in _NO_KID:
+                names.add(words[0])
+    return frozenset(names)
+
+
+def _same_place(bare, other) -> bool:
+    """``other`` belongs to the same school or organisation as the bare
+    closure ``bare``. A holiday row that names no school, no location and
+    no shared kid proves nothing: another school in the same letter can
+    be off while this one is closed for a real reason. Provable three
+    ways: the same organisation name; the same location; the same kid's
+    school day."""
+    from row_hygiene import org_prefixes_conflict
+    title_a, title_b = _plain(bare.get('title')), _plain(other.get('title'))
+    words_a, words_b = _place_words(bare), _place_words(other)
+    key_a, key_b = _row_key(bare), _row_key(other)
+    keys_differ = bool(key_a and key_b and key_a != key_b
+                       and key_a not in key_b and key_b not in key_a)
+    nums_a = {w for w in words_a if any(c.isdigit() for c in w)}
+    nums_b = {w for w in words_b if any(c.isdigit() for c in w)}
+    names_conflict = (
+        keys_differ
+        or bool(nums_a and nums_b and nums_a != nums_b)
+        or org_prefixes_conflict(title_a, title_b))
+    # 1. The same organisation name.
+    if not names_conflict and words_a & words_b:
+        return True
+    # 2. The same location.
+    loc_a = _fold_words(bare.get('location'))
+    loc_b = _fold_words(other.get('location'))
+    if loc_a and loc_b and loc_a == loc_b:
+        return True
+    # One side's location is the other side's name ("Wildwood Schoolmates"
+    # on the calendar row, "Wildwood Schoolmates closed" with no colon and
+    # no location of its own). A name the two rows already disagree on
+    # cannot be rescued by a location.
+    if not names_conflict:
+        for loc, row in ((loc_a, other), (loc_b, bare)):
+            loc_tokens = _place_tokens(' '.join(loc))
+            if not loc_tokens:
+                continue
+            if loc_tokens <= _place_words(row):
+                return True
+            from row_hygiene import org_prefix
+            for name in (org_prefix(_plain(row.get('title'))), _row_key(row)):
+                if _contains_words(_fold_words(name), loc):
+                    return True
+    # 3. The same kid's registered school day, unless both rows name
+    # organisations and they disagree.
+    shared = _row_kids(bare) & _row_kids(other, with_audience=True)
+    if shared and not (words_a and words_b and not words_a & words_b):
+        return not keys_differ
+    return False
+
+
 def _letter_names_day_off(item, letter_rows) -> bool:
     """Another row of the same letter, on the same day, is itself a planned
-    day off that says so: a published calendar closure, or a row naming the
-    holiday as a day off (not an activity that happens on it)."""
+    day off that says so, AND it is the same school or organisation as
+    ``item`` (same name, same location, or the same kid's school day). A
+    holiday at a different school proves nothing."""
     day = _day(item)
     if day is None:
         return False
@@ -320,6 +454,8 @@ def _letter_names_day_off(item, letter_rows) -> bool:
         if not _covers(other, day):
             continue
         if not is_planned_day_off(other):
+            continue
+        if not _same_place(item, other):
             continue
         title = _plain(other.get('title'))
         if _published_calendar_row(other) and (
