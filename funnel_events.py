@@ -85,7 +85,7 @@ def queue_trial_started(session, user_id, start_trial: bool, *,
                         start_trial_event_id=None) -> None:
     """The finish line: CompleteRegistration, plus StartTrial when the trial
     really started now (not a no-card subject adding a card weeks later)."""
-    queue(session, COMPLETE_REGISTRATION, user_id)
+    queue(session, COMPLETE_REGISTRATION, user_id, once_per_account=True)
     if start_trial:
         queue(session, START_TRIAL, user_id,
               event_id_override=start_trial_event_id)

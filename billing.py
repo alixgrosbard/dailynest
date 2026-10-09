@@ -614,6 +614,18 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
     return session.url
 
 
+def _no_card_trial_already_started(db, user) -> bool:
+    """True for a no_card experiment subject whose trial already started."""
+    try:
+        import trial_experiment
+        if trial_experiment.stored_arm(user) != trial_experiment.ARM_NO_CARD:
+            return False
+        log = db.get_trial_experiment_log(user['id']) or {}
+        return bool(log.get('trial_started_at'))
+    except Exception:                                  # noqa: BLE001
+        return False
+
+
 _ATTRIBUTION_FIELDS = ('utm_source', 'utm_medium', 'utm_campaign',
                        'utm_content', 'utm_term', 'gclid', 'fbclid')
 
@@ -949,6 +961,12 @@ def _on_checkout_completed(session):
         # META_CAPI_ACCESS_TOKEN is set; never raises into the webhook.
         try:
             user = db.get_user(user_id)
+            if _no_card_trial_already_started(db, user):
+                # 2026-10-09: a no-card subject's trial started at the
+                # no-card finish, which already told Meta (browser
+                # StartTrial, funnel_events). Adding a card later is not a
+                # second trial start.
+                return
             meta_capi.send_event(
                 'StartTrial',
                 event_id=session.get('id'),

@@ -315,3 +315,50 @@ class TestStripeSeesTheTags:
             raise RuntimeError('db down')
         monkeypatch.setattr(database.Database, 'get_user', boom)
         assert billing._attribution_metadata('u1') == {}
+
+
+# ------------------------------------------------- review follow-ups
+
+class TestReviewFollowUps:
+    def test_adopted_email_door_account_is_not_a_second_lead(
+            self, client, google_returns, quiet):
+        """/start already counted her; signing in with Google later is the
+        same lead, not a new one."""
+        from database import Database
+        db = Database()
+        uid = db.create_user('adopt@example.com', 'pending:adopt@example.com',
+                             'Adopt')
+        google_returns(client, 'g-adopt-1', 'adopt@example.com')
+        assert Database().get_user(uid)['google_id'] == 'g-adopt-1'
+        assert 'Lead' not in _names(_queued(client))
+
+    def test_registration_is_once_per_account(self):
+        sess = {}
+        funnel_events.queue_trial_started(sess, 'u1', False)
+        sess['fb_events'] = []  # drained by a render
+        funnel_events.queue_trial_started(sess, 'u1', False)
+        assert sess['fb_events'] == []
+
+    def test_capi_start_trial_skipped_for_no_card_subject_adding_a_card(
+            self, monkeypatch):
+        import billing
+        import trial_experiment
+
+        class Db:
+            def get_trial_experiment_log(self, uid):
+                return {'trial_started_at': '2026-10-01 10:00:00'}
+        user = {'id': 'u1', 'trial_card_arm': trial_experiment.ARM_NO_CARD}
+        assert billing._no_card_trial_already_started(Db(), user) is True
+        assert billing._no_card_trial_already_started(
+            Db(), {'id': 'u2', 'trial_card_arm': 'card'}) is False
+
+        class Empty:
+            def get_trial_experiment_log(self, uid):
+                return {}
+        assert billing._no_card_trial_already_started(Empty(), user) is False
+
+    def test_click_ids_are_capped_for_the_cookie(self, client):
+        client.get('/onboard/kids?gclid=' + 'G' * 900,
+                   headers={'User-Agent': CHROME})
+        with client.session_transaction() as s:
+            assert len(s['gclid']) == 255

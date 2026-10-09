@@ -2349,13 +2349,13 @@ def _is_own_site_url(url: str) -> bool:
     try:
         from urllib.parse import urlparse
         host = (urlparse(url).hostname or '').lower()
+        if not host:
+            return False
+        own = {'dailynest.io', 'www.dailynest.io', 'join.dailynest.io',
+               (request.host or '').split(':')[0].lower()}
+        return host in own
     except Exception:
         return False
-    if not host:
-        return False
-    own = {'dailynest.io', 'www.dailynest.io', 'join.dailynest.io',
-           (request.host or '').split(':')[0].lower()}
-    return host in own
 
 
 def _capture_attribution(landing_path: str = None):
@@ -2389,7 +2389,7 @@ def _capture_attribution(landing_path: str = None):
     for key in ('fbclid', 'gclid'):
         v = (request.args.get(key) or '').strip()
         if v:
-            session[key] = v[:500]
+            session[key] = v[:255]
     ref = (request.referrer or '').strip()
     # Our own pages are not where she came from (2026-10-09): with capture
     # now also running on the kids page and the email door, an internal hop
@@ -4872,8 +4872,10 @@ def auth_callback():
                         _exp_db, _exp_user)
                     if _trial_now:
                         _queue_gads_event('purchase')
-                    funnel_events.queue_trial_started(
-                        session, _uid, start_trial=_trial_now)
+                        # Only the connect that STARTS the trial; a later
+                        # reconnect through the mailed link is not a signup.
+                        funnel_events.queue_trial_started(
+                            session, _uid, start_trial=True)
                     # Same confirmation the onboarding no-card end fires;
                     # the atomic send-once claim makes the pair safe.
                     _send_signup_confirmation_async(

@@ -776,7 +776,8 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     # back in fired Lead too, which inflated every ad set's lead count with
     # people who were already paying. funnel_events.queue de-dupes and gives
     # the event a stable id per account.
-    if not existing_user:
+    # An ADOPTED account was created at /start, which already counted it.
+    if not existing_user and not adopted_id:
         import funnel_events
         funnel_events.queue(session, funnel_events.LEAD, user_id)
 
