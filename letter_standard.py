@@ -1139,7 +1139,8 @@ def check_change_leads(letter, roster, subject='', local_hour=None) -> list:
                     'detail': "subject does not name the change '%s'"
                     % lead[:70], 'row': None})
     first = rows[0] if rows else None
-    if first is not None and not _scl.is_schedule_change(first, 'event'):
+    if first is not None and not _scl.is_schedule_change(first, 'event',
+                                                         rows):
         out.append(_f('change_leads', "'%s' is above the change '%s'"
                       % (first['title'][:60], lead[:60]), first['_row']))
     return out
