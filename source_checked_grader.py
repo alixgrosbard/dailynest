@@ -19,7 +19,7 @@ from collections import defaultdict
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-PROMPT_VERSION = "source-checked-letter-review-v11"
+PROMPT_VERSION = "source-checked-letter-review-v12"
 CATEGORIES = {"wrong_date", "wrong_kid", "change_not_first", "duplicate", "fake_task", "standalone_prep", "junk", "internal_wording", "omission"}
 TAXONOMY_NORMALIZATIONS = {"wrong_child": "wrong_kid", "lead_change": "change_not_first"}
 ASSESSMENT_CATEGORIES = CATEGORIES | set(TAXONOMY_NORMALIZATIONS)
@@ -42,12 +42,16 @@ IDENTITY_EVENT_WORDS = {
     "dismissal", "sale", "field", "fair", "bee", "show", "meet", "makeup",
     "order", "backup", "off", "moved", "booking", "released", "last",
 }
+KNOWN_PLACE_WORDS = {"bronx", "queens", "brooklyn", "manhattan", "staten", "harlem", "soho"}
+SAFE_LOCATION_WORDS = {"gym", "library", "school", "auditorium", "cafeteria", "field", "park",
+                       "theater", "theatre", "classroom", "clinic", "church", "museum",
+                       "stadium", "room", "home", "office", "playground", "arena"}
 ACTION_CONTEXT_WORDS = {"bring", "return", "send", "sign", "file", "submit", "read", "attend", "pay", "wear", "pick", "register", "complete", "remember", "pack", "check", "take", "make", "need", "come", "go", "do", "have"}
 IDENTITY_IGNORED_WORDS = (STOPWORDS - IDENTITY_EVENT_WORDS) | ACTION_CONTEXT_WORDS | {
     "a", "an", "the", "in", "at", "on", "by", "of", "and", "or", "to",
     "from", "with", "for", "is", "are", "was", "were", "be", "been",
     "being", "will", "would", "could", "should", "has", "have", "had",
-    "do", "does", "did", "not", "no", "opens", "open", "starts", "start",
+    "do", "does", "did", "not", "no", "opens", "open", "starts", "start", "starting", "change", "changes", "required", "online", "move", "moves", "effect", "begins", "begin",
 }
 GENERIC_CONTEXT_WORDS = {"permission", "form", "slip", "trip", "class", "event", "day", "lunch", "ticket", "tickets", "practice", "meeting", "activity", "program", "team", "lesson", "deadline", "signup"}
 OMISSION_FUNCTION_WORDS = {"a", "an", "the", "of", "by", "on", "in", "at", "to", "and", "for", "with", "from", "is", "are", "was", "were"}
@@ -472,7 +476,8 @@ def _source_quote_meaningful(value: str) -> bool:
     closure_anchor = bool(re.search(r"\bno\s+school\b", value, re.IGNORECASE)) and bool(words_all & (WEEKDAYS | {"today", "tomorrow"}))
     money_action = bool(re.search(r"\b(?:pay|bring)\s+\$\s*\d+(?:\.\d{1,2})?\b", value, re.IGNORECASE))
     action_anchor = bool(words_all & {"bring", "return", "send", "sign", "file", "submit", "read", "attend"}) and _text_len(value) >= 12
-    return _text_len(value) >= 3 and (bool(words) or action_anchor or money_action or closure_anchor or bool(_date_expressions(value)))
+    afterschool_program = bool(re.search(r"(?i)\bafter\s+school\s+program\b", value))
+    return _text_len(value) >= 3 and (bool(words) or action_anchor or money_action or closure_anchor or afterschool_program or bool(_date_expressions(value)))
 
 
 def validate_bundle(bundle: dict) -> None:
@@ -646,7 +651,7 @@ def _build_request(bundle: dict) -> tuple[dict, dict]:
             "The outline contains only generated row IDs, generic row types, projected row text, and optional note-parent relationships. Multiple plausible inbox previews are marked ambiguous and prevent a complete clean assessment. It has no HTML, links, URLs, CSS, attributes, comments, or scripts. The local parser removes known hidden markers and common inline hiding styles but does not emulate every CSS rule or email client. Quote only text actually supplied in sanitized source text, subject, letter_visible_text, inbox_preview_text, or the outline. "
             "Return JSON with model, model_version, bundle_sha256, prompt_sha256, assessed_categories, and findings. "
             f"Canonical categories are: {', '.join(sorted(CATEGORIES))}. Category aliases accepted: wrong_child=wrong_kid; lead_change=change_not_first. "
-            "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters. When registered child names are available, source and letter wording must have the same distinctive event words after plural folding and removal of dates, people, action verbs and common filler. An extra event word on either side blocks the relation unless it is a capitalized place name, a word after 'in' or 'at', 'club', or 'opens'/'starts'. Conflicting event/status words, including a leading 'no' or 'not', also block the relation. A conflicting grade, room, team, session, or level number blocks a relation. Number groups and ordinals are compared as sets, so Grade 3 differs from Grades 3 and 4. These checks include the full outline row containing a quoted phrase, so a short quote cannot hide an extra event word or conflicting marker elsewhere in that row. A frozen reviewer binding cannot override a word, marker, status, or number conflict. Without valid registered child names, automatic word overlap cannot establish a source-letter relation: only the narrow date-only rule or an existing private frozen exact reviewer binding can validate a proposal locally. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
+            "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters. Compare the bounded event phrase in the source sentence and letter row: remove only clear speaker/child framing, the exact terminal volunteer-welcome clause, and an explicit earlier-notice-was-wrong clause. Never cut text just because a date or semicolon appears; later event nouns remain part of the event. When registered child names are available, source and letter wording must have the same distinctive event words after plural folding and removal of dates, people, action verbs and common filler. An extra event word blocks the relation unless it is a one-sided capitalized known place, a one-sided location after 'in', 'at', or 'to', 'club', or an open/start word. Different named places or explicit locations block a relation. Conflicting event/status words block the relation. For change_not_first only, leading 'no' or 'not' can match a canceled/cancelled event; positive and negative forms still conflict. A conflicting grade, room, team, session, or level number blocks a relation. Number groups and ordinals are compared as sets, so Grade 3 differs from Grades 3 and 4. These checks include the full outline row containing a quoted phrase, so a short quote cannot hide an extra event word or conflicting marker elsewhere in that row. A frozen reviewer binding cannot override a word, marker, status, or number conflict when both sides already name an event. Without valid registered child names, automatic word overlap cannot establish a source-letter relation: only the narrow date-only rule or an existing private frozen exact reviewer binding can validate a proposal locally. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
             "For junk, internal_wording, fake_task, duplicate, and standalone_prep, letter-only evidence is allowed: give an exact meaningful quote of at least 12 non-whitespace characters and a reason. For duplicate, provide two exact letter_quotes and aligned row_ids for separate outline rows. Each pair of full rows and each pair of quotes must have the same distinctive event words after normalization; only the known-safe extras described above are ignored. Conflicting dates, weekdays, numbered grade/room/team/session labels, event words, or typed status markers block a duplicate. Without valid registered children, duplicate proposals remain ungraded because the private binding format cannot establish a two-row relation; the same event row or an attached note and its parent do not count as two rows. Similar action wording across source-supported distinct events is not automatically a duplicate. "
             "If source and letter wording has no distinctive word overlap, a model cannot assert its own relationship. Such a finding is usable only if the bundle already contains a frozen reviewer binding for the same category, fact_id, and exact letter_quote; the binding's nonempty reason documents that relation, and your reason need not copy it. "
             "An omission uses missing_fact_id, source_id, source_quote, and reason with no letter_quote. Do not call an obligation omitted if its meaningful words, date, and scoped negation already appear in one sentence or clause inside a letter row or the subject; only an explicit leading by/on deadline may be reordered. An explicit cancellation or changed negation does not prove the original action is present; keep any omission proposal visible for review. Small function-word and punctuation changes do not make it an omission. If the possible event/action set is unknown, do not assess omission. "
@@ -706,16 +711,36 @@ def _tokens(text: str) -> set[str]:
 
 
 def _context_tokens(text: str, excluded: set[str] | None = None) -> set[str]:
+    text = _normalized_event_text(text)
     words = _tokens(text) | {_fold_topic_word(word) for word in re.findall(r"[a-z]+", text.casefold()) if word in GENERIC_CONTEXT_WORDS or word.endswith(("s", "es")) and word[:-1] in GENERIC_CONTEXT_WORDS}
     months = {name.casefold() for name in (*calendar.month_name, *calendar.month_abbr) if name}
     return words - ACTION_CONTEXT_WORDS - WEEKDAYS - months - (excluded or set())
 
 
-def _same_topic_words(left: str, right: str, excluded: set[str] | None = None, *, minimum: int = 2) -> bool:
-    if _extra_topic_conflict(left, right, excluded):
+def _location_words(text: str, excluded: set[str] | None = None) -> set[str]:
+    raw_words = [m.group(0) for m in re.finditer(r"[A-Za-z]+", _event_phrase(text))]
+    words = [word.casefold() for word in raw_words]
+    found = set()
+    for index, word in enumerate(words):
+        if word not in {"in", "at", "to"} or index + 1 >= len(words):
+            continue
+        target = index + 1
+        if words[target] in {"the", "a", "an"}:
+            target += 1
+        if target < len(words) and words[target] not in (excluded or set()):
+            found.add(_fold_topic_word(words[target]))
+    found.update(word.casefold() for word in raw_words
+                 if word[:1].isupper() and word.casefold() in KNOWN_PLACE_WORDS)
+    return found
+
+
+def _same_topic_words(left: str, right: str, excluded: set[str] | None = None, *, minimum: int = 2,
+                      allow_negation_as_cancel: bool = False) -> bool:
+    if _extra_topic_conflict(left, right, excluded, allow_negation_as_cancel=allow_negation_as_cancel):
         return False
-    left_topics = _tokens(left) - (excluded or set())
-    right_topics = _tokens(right) - (excluded or set())
+    left_text, right_text = _normalized_event_text(left), _normalized_event_text(right)
+    left_topics = _tokens(left_text) - (excluded or set())
+    right_topics = _tokens(right_text) - (excluded or set())
     safe_left, safe_right = _safe_relation_extras(left, right, excluded)
     left_topics -= safe_left
     right_topics -= safe_right
@@ -729,9 +754,42 @@ def _same_topic_words(left: str, right: str, excluded: set[str] | None = None, *
             and len(shared_context) >= minimum and (left_context <= right_context or right_context <= left_context))
 
 
+def _event_phrase(text: str) -> str:
+    """Keep the main event and remove only clear speaker/incidental framing."""
+    text = re.sub(
+        r"(?i)^\s*[A-Z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+)?\s+(?:says|said|asks|asked|writes|wrote|notes|noted)\s*[:,]?\s*",
+        "", text, count=1)
+    text = re.sub(r"(?i)^\s*[A-Z][A-Za-z'-]+[’']s\s+(?:note|message|calendar|email)\s*[:,]?\s*", "", text, count=1)
+    text = re.sub(r"(?i)^\s*(?:(?:school|district|teacher|class)\s+(?:portal|notice|message|email|update|alert|note)|(?:school\s+)?(?:portal|notice|message|email|update|alert))(?:\s*\([^)]*\))?\s*:\s*", "", text, count=1)
+    text = re.sub(r"(?i)^\s*also\s+mentioned\s*:\s*", "", text, count=1)
+    text = re.sub(r"(?i)^\s*folder\s+reminder\s*,\s*then\s+", "", text, count=1)
+    text = re.sub(r"(?i)^\s*for\s+[A-Z][A-Za-z'-]+\s*:\s*", "", text, count=1)
+    text = re.sub(r"(?i)^\s*[A-Z][A-Za-z'-]+\s+(?:should|must|will|needs to)\s+", "", text, count=1)
+    text = re.sub(r"(?i)\bversus\b", "against", text)
+    text = re.sub(r"(?i)\bbus\s+pickup\b", "pickup", text)
+    text = re.sub(r"(?i)\bdue\s+to\b", "because of", text)
+    # These two complete clauses are clearly commentary, not event details.
+    text = re.sub(r"(?i)[;.!?]\s*(?:the\s+)?volunteers?\s+(?:are\s+)?welcome\s*[.!?]?\s*$", "", text, count=1)
+    text = re.sub(r"(?i)[;.!?]\s*(?:the\s+)?(?:earlier|previous|old)\s+(?:open\s+)?notice\b[^.!?]*?\b(?:was|is)\s+wrong\s*[.!?]?\s*$", "", text, count=1)
+    text = re.sub(r"(?i)[;.!?]\s*no\s+date\s+has\s+been\s+set\s*[.!?]?\s*$", "", text, count=1)
+    # Treat this common program name as one extra identity cue while retaining
+    # the event noun that follows it.
+    return re.sub(r"(?i)\bafter\s+school\b", "afterschool", text)
+
+
+def _normalized_event_text(text: str) -> str:
+    text = _event_phrase(text)
+    text = re.sub(r"(?i)\bcancell?ing\b|\bcancell?ations?\b|\bcancel(?:s|ed|led|ing|ling|ation|ations|lation|lations)?\b", "canceled", text)
+    if re.match(r"(?i)^\s*(?:no|not)\b", text):
+        text = re.sub(r"(?i)^\s*(?:no|not)\s+", "canceled ", text, count=1)
+    return text
+
+
 def _identity_words(text: str, excluded: set[str] | None = None) -> set[str]:
     """Words that can tell two school activities apart, including words the
     looser overlap matcher omits because they are common in other families."""
+    text = _normalized_event_text(text)
+    text = re.sub(r"(?i)\b\d{1,2}(?::\d{2})?\s*[ap]\.m\.?", " ", text)
     text = re.sub(
         r"(?i)\b(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|"
         r"july|jul|august|aug|september|sep|sept|october|oct|november|nov|"
@@ -750,6 +808,7 @@ def _identity_words(text: str, excluded: set[str] | None = None) -> set[str]:
 def _safe_identity_extras(text: str, words: set[str], excluded: set[str] | None = None) -> set[str]:
     """Return only the narrow extra words Claude accepted as harmless."""
     safe = set()
+    text = _event_phrase(text)
     all_words = [m.group(0) for m in re.finditer(r"[A-Za-z]+", text)]
     for index, raw in enumerate(all_words):
         word = _fold_topic_word(raw.casefold())
@@ -758,28 +817,59 @@ def _safe_identity_extras(text: str, words: set[str], excluded: set[str] | None 
         before = all_words[index - 1].casefold() if index else ""
         # Gym/library after "in" or "at". Also allow only evident multiword
         # capitalized place names (e.g. Bronx Zoo), never a lone event word.
-        capitalized_place = (raw[:1].isupper() and index + 1 < len(all_words)
-                             and all_words[index + 1][:1].isupper()
-                             and word not in IDENTITY_EVENT_WORDS)
+        capitalized_place = raw[:1].isupper() and word in KNOWN_PLACE_WORDS
         before_before = all_words[index - 2].casefold() if index > 1 else ""
-        if (before in {"in", "at"}
-                or before_before in {"in", "at"} and before == "the"
+        if ((before in {"in", "at", "to"} and word in SAFE_LOCATION_WORDS)
+                or before_before in {"in", "at"} and before == "the" and word in SAFE_LOCATION_WORDS
                 or capitalized_place or word == "club"):
             safe.add(word)
     return safe
 
 
-def _extra_topic_conflict(left: str, right: str, excluded: set[str] | None = None) -> bool:
+def _extra_topic_conflict(left: str, right: str, excluded: set[str] | None = None, *,
+                          allow_negation_as_cancel: bool = False) -> bool:
     """Unknown extra nouns make a relation unsafe; known place/context words
     and pure plural differences are allowed. Negation is always a conflict."""
+    left_phrase, right_phrase = _event_phrase(left), _event_phrase(right)
     def negative(text):
         # A leading status denial changes the event's identity. A "no" in an
         # unrelated later sentence ("bring no snacks") does not.
         return bool(re.search(r"(?i)(?:^|:\s*)\s*(?:no|not)\b", text.strip()))
-    if negative(left) != negative(right):
+    if negative(left_phrase) != negative(right_phrase):
+        left_cancel = bool(re.search(r"(?i)\bcancell?ing\b|\bcancell?ations?\b|\bcancel(?:s|ed|led|ing|ling|ation|ations|lation|lations)?\b", left_phrase))
+        right_cancel = bool(re.search(r"(?i)\bcancell?ing\b|\bcancell?ations?\b|\bcancel(?:s|ed|led|ing|ling|ation|ations|lation|lations)?\b", right_phrase))
+        if not (allow_negation_as_cancel and left_cancel != right_cancel):
+            return True
+    safe_left, safe_right = _safe_relation_extras(left, right, excluded)
+    left_words, right_words = _identity_words(left, excluded), _identity_words(right, excluded)
+    left_extra, right_extra = left_words - right_words, right_words - left_words
+    return bool((left_extra - safe_left) or (right_extra - safe_right))
+
+
+def _hard_extra_conflict(left: str, right: str, excluded: set[str] | None = None, *,
+                         allow_negation_as_cancel: bool = False) -> bool:
+    """Do not let a frozen relation binding erase a clear competing subevent."""
+    if _identity_conflict(left, right):
         return True
-    left_extra, right_extra = _safe_relation_extras(left, right, excluded)
-    return False if not left_extra and not right_extra else True
+    if not _identity_words(left, excluded) or not _identity_words(right, excluded):
+        return False
+    if _extra_topic_conflict(left, right, excluded,
+                             allow_negation_as_cancel=allow_negation_as_cancel):
+        safe_left, safe_right = _safe_relation_extras(left, right, excluded)
+        left_words = _identity_words(left, excluded) - safe_left
+        right_words = _identity_words(right, excluded) - safe_right
+        shared = left_words & right_words
+        left_only, right_only = left_words - right_words, right_words - left_words
+        # A single common event anchor plus competing names (Pizza Day/Taco Day)
+        # is enough; an unrelated paraphrase with no common anchor may use a
+        # frozen relation binding.
+        generic_anchors = {"day", "event"}
+        one_sided_extra = bool(left_only) != bool(right_only)
+        balanced_small_conflict = (len(left_only) == len(right_only) == 1
+                                   and bool(shared & generic_anchors))
+        return bool((len(shared) >= 2 and one_sided_extra)
+                    or balanced_small_conflict)
+    return False
 
 
 def _safe_relation_extras(left: str, right: str,
@@ -791,9 +881,15 @@ def _safe_relation_extras(left: str, right: str,
     right_extra -= _safe_identity_extras(right, right_extra, excluded)
     safe_left = _identity_words(left, excluded) - _identity_words(right, excluded) - left_extra
     safe_right = _identity_words(right, excluded) - _identity_words(left, excluded) - right_extra
+    left_places, right_places = _location_words(left, excluded), _location_words(right, excluded)
+    # A one-sided place can be incidental. Two different named places or
+    # explicit locations remain meaningful differences.
+    if left_places and right_places and left_places != right_places:
+        safe_left -= left_places
+        safe_right -= right_places
     # _tokens retains these common verbs although identity words omit them.
-    safe_left |= ((_tokens(left) - _tokens(right)) & {"open", "start"})
-    safe_right |= ((_tokens(right) - _tokens(left)) & {"open", "start"})
+    safe_left |= ((_tokens(_normalized_event_text(left)) - _tokens(_normalized_event_text(right))) & {"open", "start"})
+    safe_right |= ((_tokens(_normalized_event_text(right)) - _tokens(_normalized_event_text(left))) & {"open", "start"})
     return safe_left, safe_right
 
 
@@ -861,8 +957,12 @@ _TYPED_MARKER_PATTERNS = {
 
 
 def _typed_markers(text: str) -> set[str]:
-    return {name for name, pattern in _TYPED_MARKER_PATTERNS.items()
-            if re.search(pattern, text, flags=re.IGNORECASE)}
+    text = _event_phrase(text)
+    markers = {name for name, pattern in _TYPED_MARKER_PATTERNS.items()
+               if re.search(pattern, text, flags=re.IGNORECASE)}
+    if re.match(r"(?i)^\s*(?:no|not)\b", text):
+        markers.add("cancel")
+    return markers
 
 
 def _identity_conflict(left: str, right: str) -> bool:
@@ -964,8 +1064,9 @@ def _distinct_nonoverlap_quotes(quotes: list[str], row_ids: list[str], outline: 
     names = {name.casefold() for quote in quotes for name in re.findall(r"\b([A-Z][a-z]+)[’']s\b", quote)}
     excluded_words = names | (excluded or set())
     first_text, second_text = first["text"], second["text"]
-    first_topics, second_topics = _tokens(first_text) - excluded_words, _tokens(second_text) - excluded_words
-    quote_topics = [_tokens(quote) - excluded_words for quote in quotes]
+    first_topics, second_topics = (_tokens(_normalized_event_text(first_text)) - excluded_words,
+                                   _tokens(_normalized_event_text(second_text)) - excluded_words)
+    quote_topics = [_tokens(_normalized_event_text(quote)) - excluded_words for quote in quotes]
     first_context, second_context = _context_tokens(first_text, excluded_words), _context_tokens(second_text, excluded_words)
     quote_context = [_context_tokens(quote, excluded_words) for quote in quotes]
     safe_first, safe_second = _safe_relation_extras(first_text, second_text, excluded_words)
@@ -997,16 +1098,38 @@ def _distinct_nonoverlap_quotes(quotes: list[str], row_ids: list[str], outline: 
 
 def _letter_quote_conflicts_with_surfaces(source_quote: str, letter_quote: str, outline: list[dict],
                                           preview: str, subject: str | None,
-                                          excluded: set[str] | None = None) -> bool:
+                                          excluded: set[str] | None = None,
+                                          allow_negation_as_cancel: bool = False) -> bool:
     # A short quote cannot hide a conflicting suffix or grade marker in its row or preview.
     matching_rows = [row["text"] for row in outline if letter_quote in row.get("text", "")]
     if letter_quote and letter_quote in preview:
         matching_rows.append(preview)
     if subject and letter_quote and letter_quote in subject:
         matching_rows.append(subject)
+    source_has_identity = bool(_identity_words(source_quote, excluded))
+    quote_has_identity = bool(_identity_words(letter_quote, excluded))
     return any(_identity_conflict(source_quote, row_text)
-               or _extra_topic_conflict(source_quote, row_text, excluded)
+               or (source_has_identity and bool(_identity_words(row_text, excluded))
+                   and _hard_extra_conflict(source_quote, row_text, excluded,
+                                            allow_negation_as_cancel=allow_negation_as_cancel))
+               or (quote_has_identity and _extra_topic_conflict(
+                   letter_quote, row_text, excluded,
+                   allow_negation_as_cancel=allow_negation_as_cancel))
                for row_text in matching_rows)
+
+
+def _source_event_context(source_quote: str, source_text: str) -> str:
+    """Use only the source sentence containing this quote for identity context."""
+    start_at = source_text.find(source_quote)
+    if start_at < 0 or source_text.count(source_quote) != 1:
+        return source_quote
+    end_at = start_at + len(source_quote)
+    left = max(source_text.rfind(mark, 0, start_at) for mark in ".!?\n")
+    if source_quote.rstrip().endswith((".", "!", "?")):
+        return source_text[left + 1:end_at].strip()
+    right_positions = [pos for mark in ".!?\n" if (pos := source_text.find(mark, end_at)) >= 0]
+    right = min(right_positions) if right_positions else len(source_text)
+    return source_text[left + 1:right].strip()
 
 
 def _canonical_obligation(value: str) -> str:
@@ -1200,14 +1323,22 @@ def _validate_finding(bundle: dict, finding: dict, request: dict, local: dict) -
     if source_present:
         letter_quote = finding.get("letter_quote")
         if isinstance(letter_quote, str):
-            if cat in {"wrong_date", "wrong_kid", "change_not_first"} and _identity_conflict(sq, letter_quote):
+            relation_source = _source_event_context(sq, source["text"])
+            if cat in {"wrong_date", "wrong_kid", "change_not_first"} and _identity_conflict(relation_source, letter_quote):
                 errors.append("source and letter have conflicting numbered event labels or typed event markers")
+            elif cat in {"wrong_date", "wrong_kid", "change_not_first"} and _hard_extra_conflict(
+                    relation_source, letter_quote, _person_tokens(bundle),
+                    allow_negation_as_cancel=cat == "change_not_first"):
+                errors.append("source and letter contain competing event identity words")
             elif cat in {"wrong_date", "wrong_kid", "change_not_first"} and _letter_quote_conflicts_with_surfaces(
-                    sq, letter_quote, request["letter_outline"], request["inbox_preview_text"],
+                    relation_source, letter_quote, request["letter_outline"], request["inbox_preview_text"],
                     request.get("subject") if cat == "change_not_first" else None,
-                    _person_tokens(bundle)):
+                    _person_tokens(bundle), allow_negation_as_cancel=cat == "change_not_first"):
                 errors.append("letter quote omits conflicting event type or numbered labels in its row")
-            elif not ((_registered_person_tokens(bundle) and _same_topic_words(sq, letter_quote, _person_tokens(bundle), minimum=2)) or (cat == "wrong_date" and _date_overlap(sq, letter_quote))):
+            elif not ((_registered_person_tokens(bundle) and _same_topic_words(
+                    relation_source, letter_quote, _person_tokens(bundle), minimum=2,
+                    allow_negation_as_cancel=cat == "change_not_first"))
+                    or (cat == "wrong_date" and _date_overlap(sq, letter_quote))):
                 if not _binding_matches(bundle, cat, original_fact_id, letter_quote):
                     errors.append("source and letter have no distinctive word overlap and no reviewer relation binding")
     return errors
