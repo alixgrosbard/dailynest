@@ -19,7 +19,7 @@ from collections import defaultdict
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-PROMPT_VERSION = "source-checked-letter-review-v8"
+PROMPT_VERSION = "source-checked-letter-review-v9"
 CATEGORIES = {"wrong_date", "wrong_kid", "change_not_first", "duplicate", "fake_task", "standalone_prep", "junk", "internal_wording", "omission"}
 TAXONOMY_NORMALIZATIONS = {"wrong_child": "wrong_kid", "lead_change": "change_not_first"}
 ASSESSMENT_CATEGORIES = CATEGORIES | set(TAXONOMY_NORMALIZATIONS)
@@ -27,6 +27,9 @@ LETTER_ONLY_CATEGORIES = {"duplicate", "fake_task", "standalone_prep", "junk", "
 STOPWORDS = {"about", "after", "again", "all", "and", "are", "before", "by", "for", "from", "has", "have", "her", "his", "into", "its", "may", "more", "must", "not", "one", "our", "out", "over", "school", "than", "that", "the", "their", "them", "then", "there", "these", "this", "through", "to", "under", "was", "were", "will", "with", "you", "your", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december", "today", "tomorrow", "yesterday", "am", "pm", "class", "trip", "event", "form", "practice", "party", "meeting", "lesson", "activity", "program", "team", "thing", "night", "day"}
 STOPWORDS |= {"remember", "remembering", "pack", "packing", "complete", "turn", "register", "registration", "registrations", "pay", "payment", "wear", "pick", "pickup", "pickups", "tues", "thurs", "weds", "sept", "noon", "next", "until", "every", "do", "due", "bring", "return", "send", "sign", "signed", "file", "please", "need", "come", "go", "take", "make", "check", "read", "submit", "attend", "fri", "mon", "tue", "wed", "thu", "sat", "sun", "morning", "mornings", "afternoon", "afternoons", "evening", "evenings", "last", "weekdays", "weekday", "weekends", "weekend", "thursdays", "mondays", "tuesdays", "wednesdays", "fridays", "saturdays", "sundays", "permission", "permissions", "slip", "slips", "trip", "trips", "signup", "signups", "deadline", "deadlines", "lunch", "ticket", "tickets", "day", "bookfair", "oct", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "nov", "dec"}
 STOPWORDS |= {"as", "be", "he", "if", "me", "my", "no", "or", "so", "us", "we", "it", "his", "her", "him", "our", "their"}
+STOPWORDS |= {"notice"}
+ACTION_CONTEXT_WORDS = {"bring", "return", "send", "sign", "file", "submit", "read", "attend", "pay", "wear", "pick", "register", "complete", "remember", "pack", "check", "take", "make", "need", "come", "go", "do", "have"}
+GENERIC_CONTEXT_WORDS = {"permission", "form", "slip", "trip", "class", "event", "day", "lunch", "ticket", "tickets", "practice", "meeting", "activity", "program", "team", "lesson", "deadline", "signup"}
 OMISSION_FUNCTION_WORDS = {"a", "an", "the", "of", "by", "on", "in", "at", "to", "and", "for", "with", "from", "is", "are", "was", "were"}
 WEEKDAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -292,7 +295,7 @@ LINK_SPANS = [
     re.compile(r"(?is)(?<![\w])javascript:[^\r\n]*?\([^)]*\)"),
     re.compile(r"(?i)(?<![\w])(?:mailto:|(?<![a-z0-9])tel:)[^\s<>\"']+"),
     re.compile(r"(?i)(?<![a-z0-9._%+-])[a-z0-9.!#$%&'*+/=^_`{|}~-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}"),
-    re.compile(r"(?i)(?<![\w@])(?:[\w-]+(?:\.|\\{1,2}|．|。|｡))+[a-z]{2,}(?::\d+)?(?:/[^\s\"']+|\?[^\s\"']+|#[^\s\"']+)"),
+    re.compile(r"(?i)(?<![\w@])(?:[\w-]+(?:\.|\\{1,2}|．|。|｡))+(?:xn--[a-z0-9-]{2,}|[^\W\d_]{2,}|k12)(?::\d+)?(?:/[^\s\"']+|\?[^\s\"']+|#[^\s\"']+)"),
     re.compile(r"(?i)(?<![\w@])(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?/[^\s\"']+"),
     re.compile(r"(?i)(?<![\w:])/(?:pair|reset|connect|try/result|_replay|r)(?:/|[A-Z0-9_-]+)[^\s\"']*"),
     re.compile(r"(?i)(?<![\w])(?:[\w./%-]+)?[?&](?:token|t|sig|signature|key|auth|code|session|state|nonce|secret|access[_-]?token|api[_-]?key|reset)=[^\s<>\"']*"),
@@ -623,8 +626,8 @@ def _build_request(bundle: dict) -> tuple[dict, dict]:
             "The outline contains only generated row IDs, generic row types, projected row text, and optional note-parent relationships. Multiple plausible inbox previews are marked ambiguous and prevent a complete clean assessment. It has no HTML, links, URLs, CSS, attributes, comments, or scripts. The local parser removes known hidden markers and common inline hiding styles but does not emulate every CSS rule or email client. Quote only text actually supplied in sanitized source text, subject, letter_visible_text, inbox_preview_text, or the outline. "
             "Return JSON with model, model_version, bundle_sha256, prompt_sha256, assessed_categories, and findings. "
             f"Canonical categories are: {', '.join(sorted(CATEGORIES))}. Category aliases accepted: wrong_child=wrong_kid; lead_change=change_not_first. "
-            "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters. When registered child names are available, source and letter quotes must have the same set of at least two distinctive topic words; names, dates, generic terms and ordinary action words do not count. A few shared generic words do not establish that two events are the same. Without valid registered child names, automatic word overlap cannot establish a source-letter relation: only the narrow date-only rule or an existing private frozen exact reviewer binding can validate a proposal locally. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
-            "For junk, internal_wording, fake_task, duplicate, and standalone_prep, letter-only evidence is allowed: give an exact meaningful quote of at least 12 non-whitespace characters and a reason. For duplicate, provide two exact letter_quotes and aligned row_ids for separate outline rows with the same set of at least two distinctive topic words in both row contexts and quotes, plus registered_child_names_available true; registered names, dates and ordinary verbs do not count. Rows with conflicting dates do not establish a duplicate. Without valid registered children, duplicate proposals remain ungraded because the private binding format cannot establish a two-row relation; the same event row or an attached note and its parent do not count as two rows. Similar action wording across source-supported distinct events is not automatically a duplicate. "
+            "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters. When registered child names are available, source and letter quotes need at least two shared contextual words and one shared topic word after plural folding and removal of dates, people, action verbs and common filler. One set must be contained in the other; an extra qualifier is allowed, but different event topics are not. A few shared generic words do not establish that two events are the same. A grade, room, team, session or level number that conflicts blocks a source relation even when dates differ. Without valid registered child names, automatic word overlap cannot establish a source-letter relation: only the narrow date-only rule or an existing private frozen exact reviewer binding can validate a proposal locally. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
+            "For junk, internal_wording, fake_task, duplicate, and standalone_prep, letter-only evidence is allowed: give an exact meaningful quote of at least 12 non-whitespace characters and a reason. For duplicate, provide two exact letter_quotes and aligned row_ids for separate outline rows. Both the rows and quotes need at least two shared contextual words and one shared topic word, with compatible subsets after normalization; names, dates and ordinary verbs do not count. Conflicting dates, weekdays, or numbered grade/room/team/session labels block a duplicate. Without valid registered children, duplicate proposals remain ungraded because the private binding format cannot establish a two-row relation; the same event row or an attached note and its parent do not count as two rows. Similar action wording across source-supported distinct events is not automatically a duplicate. "
             "If source and letter wording has no distinctive word overlap, a model cannot assert its own relationship. Such a finding is usable only if the bundle already contains a frozen reviewer binding for the same category, fact_id, and exact letter_quote; the binding's nonempty reason documents that relation, and your reason need not copy it. "
             "An omission uses missing_fact_id, source_id, source_quote, and reason with no letter_quote. Do not call an obligation omitted if its meaningful words, date, and scoped negation already appear in one sentence or clause inside a letter row or the subject; only an explicit leading by/on deadline may be reordered. An explicit cancellation or changed negation does not prove the original action is present; keep any omission proposal visible for review. Small function-word and punctuation changes do not make it an omission. If the possible event/action set is unknown, do not assess omission. "
             "Assess only the nine listed error categories. Do not turn must_print, may_wait, or prep_relationship into errors. "
@@ -661,13 +664,65 @@ def _text_len(text: str) -> int:
 
 
 def _tokens(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z]+", text.casefold()) if len(w) >= 2 and w not in STOPWORDS and w not in OMISSION_FUNCTION_WORDS}
+    text = text.replace("’", "'")
+    text = re.sub(r"\b\d+(?:st|nd|rd|th)\b", " ", text.casefold())
+    text = re.sub(r"\b(?:don't|doesn't|didn't|can't|cannot|won't|isn't|aren't|wasn't|weren't|shouldn't|wouldn't|couldn't|hasn't|haven't|hadn't|i'll|you'll|we'll|they'll|he'll|she'll|it'll|i'm|you're|we're|they're|he's|she's|it's|there's|that's|what's|i've|you've|we've|they've|he's|she's|it'd|we'd|they'd|he'd|she'd)\b", " ", text)
+    words = set()
+    for word in re.findall(r"[a-z]+", text):
+        if len(word) < 2:
+            continue
+        if word.endswith("ies") and len(word) > 4:
+            word = word[:-3] + "y"
+        elif word.endswith(("ches", "shes", "sses", "xes", "zes")) and len(word) > 4:
+            word = word[:-2]
+        elif word.endswith("s") and len(word) > 3 and not word.endswith(("ss", "us", "is")):
+            word = word[:-1]
+        if word in STOPWORDS or word in OMISSION_FUNCTION_WORDS:
+            continue
+        if word in {"vs", "versus"}:
+            word = "against"
+        words.add(word)
+    return words
+
+
+def _context_tokens(text: str, excluded: set[str] | None = None) -> set[str]:
+    words = _tokens(text) | {_fold_topic_word(word) for word in re.findall(r"[a-z]+", text.casefold()) if word in GENERIC_CONTEXT_WORDS or word.endswith(("s", "es")) and word[:-1] in GENERIC_CONTEXT_WORDS}
+    months = {name.casefold() for name in (*calendar.month_name, *calendar.month_abbr) if name}
+    return words - ACTION_CONTEXT_WORDS - WEEKDAYS - months - (excluded or set())
 
 
 def _same_topic_words(left: str, right: str, excluded: set[str] | None = None, *, minimum: int = 2) -> bool:
     left_topics = _tokens(left) - (excluded or set())
     right_topics = _tokens(right) - (excluded or set())
-    return len(left_topics) >= minimum and left_topics == right_topics
+    shared_topics = left_topics & right_topics
+    left_context = _context_tokens(left, excluded)
+    right_context = _context_tokens(right, excluded)
+    shared_context = left_context & right_context
+    return (len(shared_topics) >= 1 and (left_topics <= right_topics or right_topics <= left_topics)
+            and len(shared_context) >= minimum and (left_context <= right_context or right_context <= left_context))
+
+
+def _fold_topic_word(word: str) -> str:
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith(("ches", "shes", "sses", "xes", "zes")) and len(word) > 4:
+        return word[:-2]
+    if word.endswith("s") and len(word) > 3 and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
+def _numbered_labels_compatible(left: str, right: str) -> bool:
+    labels = r"(?i)\b(grade|gr\.?|room|rm\.?|class|team|session|week|level)\s*#?\s*(\d+)\b"
+    def numbered_labels(text):
+        normalized = {"gr": "grade", "gr.": "grade", "rm": "room", "rm.": "room"}
+        found = {}
+        for label, number in re.findall(labels, text):
+            key = normalized.get(label.casefold(), label.casefold())
+            found.setdefault(key, set()).add(number)
+        return found
+    left_labels, right_labels = numbered_labels(left), numbered_labels(right)
+    return all(left_labels[key] == right_labels[key] for key in left_labels.keys() & right_labels.keys())
 
 
 def _dates_compatible(left: str, right: str) -> bool:
@@ -684,12 +739,7 @@ def _dates_compatible(left: str, right: str) -> bool:
     right_weekdays = {value.casefold()[:3] for value in re.findall(r"(?i)\b(?:Mon(?:day)?|Tues?(?:day)?|Weds?(?:nesday)?|Thurs?(?:day)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)\b", right)}
     if left_weekdays and right_weekdays and left_weekdays != right_weekdays:
         return False
-    labels = r"(?i)\b(grade|gr\.?|room|rm\.?|class|team|session|week|level)\s*#?\s*(\d+)\b"
-    def numbered_labels(text):
-        normalized = {"gr": "grade", "gr.": "grade", "rm": "room", "rm.": "room"}
-        return {(normalized.get(label.casefold(), label.casefold()), number) for label, number in re.findall(labels, text)}
-    left_labels, right_labels = numbered_labels(left), numbered_labels(right)
-    return not (left_labels and right_labels and left_labels != right_labels)
+    return _numbered_labels_compatible(left, right)
 
 
 def _registered_person_tokens(bundle: dict) -> set[str]:
@@ -712,12 +762,6 @@ def _person_tokens(bundle: dict) -> set[str]:
     texts.extend(source["text"] for source in bundle["sources"])
     names = {name.casefold() for text in texts for name in re.findall(r"\b([A-Z][a-z]+)[’']s\b", text)}
     names.update(_registered_person_tokens(bundle))
-    # Unregistered title-case full names are uncertain identity evidence.
-    # Conservatively exclude both words rather than letting the model invent
-    # a relation from a name; a frozen exact binding can restore the relation.
-    for text in texts:
-        for full_name in re.findall(r"\b[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+)+\b", text):
-            names.update(full_name.casefold().split())
     return names
 
 
@@ -772,13 +816,21 @@ def _distinct_nonoverlap_quotes(quotes: list[str], row_ids: list[str], outline: 
         return False
     names = {name.casefold() for quote in quotes for name in re.findall(r"\b([A-Z][a-z]+)[’']s\b", quote)}
     excluded_words = names | (excluded or set())
-    first_topics, second_topics = _tokens(first["text"]) - excluded_words, _tokens(second["text"]) - excluded_words
+    first_text, second_text = first["text"], second["text"]
+    first_topics, second_topics = _tokens(first_text) - excluded_words, _tokens(second_text) - excluded_words
     quote_topics = [_tokens(quote) - excluded_words for quote in quotes]
+    first_context, second_context = _context_tokens(first_text, excluded_words), _context_tokens(second_text, excluded_words)
+    quote_context = [_context_tokens(quote, excluded_words) for quote in quotes]
     left_context = first["text"] + " " + quotes[0]
     right_context = second["text"] + " " + quotes[1]
-    return (len(first_topics) >= minimum and first_topics == second_topics
-            and len(quote_topics[0]) >= minimum and quote_topics[0] == quote_topics[1]
-            and quote_topics[0] <= first_topics and quote_topics[1] <= second_topics
+    topic_shared = first_topics & second_topics
+    quote_shared = quote_topics[0] & quote_topics[1]
+    context_shared = first_context & second_context
+    quote_context_shared = quote_context[0] & quote_context[1]
+    return (len(topic_shared) >= 1 and (first_topics <= second_topics or second_topics <= first_topics)
+            and len(quote_shared) >= 1 and (quote_topics[0] <= quote_topics[1] or quote_topics[1] <= quote_topics[0])
+            and len(context_shared) >= minimum and (first_context <= second_context or second_context <= first_context)
+            and len(quote_context_shared) >= minimum and (quote_context[0] <= quote_context[1] or quote_context[1] <= quote_context[0])
             and _dates_compatible(left_context, right_context)
             and all(quote in row.get("text", "") for quote, row in zip(quotes, (first, second))))
 
@@ -973,9 +1025,12 @@ def _validate_finding(bundle: dict, finding: dict, request: dict, local: dict) -
         errors.append("source receipt time is not verified before send")
     if source_present:
         letter_quote = finding.get("letter_quote")
-        if isinstance(letter_quote, str) and not ((_registered_person_tokens(bundle) and _same_topic_words(sq, letter_quote, _person_tokens(bundle), minimum=2)) or (cat == "wrong_date" and _date_overlap(sq, letter_quote))):
-            if not _binding_matches(bundle, cat, original_fact_id, letter_quote):
-                errors.append("source and letter have no distinctive word overlap and no reviewer relation binding")
+        if isinstance(letter_quote, str):
+            if cat in {"wrong_date", "wrong_kid", "change_not_first"} and not _numbered_labels_compatible(sq, letter_quote):
+                errors.append("source and letter have conflicting numbered event labels")
+            elif not ((_registered_person_tokens(bundle) and _same_topic_words(sq, letter_quote, _person_tokens(bundle), minimum=2)) or (cat == "wrong_date" and _date_overlap(sq, letter_quote))):
+                if not _binding_matches(bundle, cat, original_fact_id, letter_quote):
+                    errors.append("source and letter have no distinctive word overlap and no reviewer relation binding")
     return errors
 
 

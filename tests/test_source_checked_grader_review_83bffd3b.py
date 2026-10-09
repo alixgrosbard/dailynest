@@ -44,6 +44,32 @@ def test_bare_host_filter_still_removes_real_domain_paths_and_fragments():
     assert _sanitize_text("See school.example/path#secret after lunch") == "See after lunch"
 
 
+@pytest.mark.parametrize("text", [
+    "школа.рф/pair/SECRET",
+    "xn--80ak6aa92e.xn--p1ai/pair/SECRET",
+    "schule.münchen/x?SECRET",
+    "lms.k12/SECRET",
+])
+def test_unicode_punycode_and_k12_host_paths_are_removed(text):
+    assert _sanitize_text(text) == ""
+
+
+def test_full_request_removes_unicode_and_punycode_urls_from_sources_facts_and_letter():
+    b = bundle()
+    source_text = "Meet after school. Details: школа.рф/pair/SECRET; xn--80ak6aa92e.xn--p1ai/pair/SECRET; lms.k12/SECRET."
+    b["sources"][0]["text"] = source_text
+    b["expected_facts"] = [{"id": "f1", "source_id": "s1", "source_quote": source_text}]
+    b["delivered_html"] = f"<p>{source_text}</p>"
+    b["delivery_provenance"]["html_sha256"] = hashlib.sha256(b["delivered_html"].encode()).hexdigest()
+    request = request_for(b)
+    encoded_request = str(request)
+    assert "Meet after school" in encoded_request
+    assert "школа.рф" not in encoded_request
+    assert "xn--80ak6aa92e" not in encoded_request
+    assert "lms.k12" not in encoded_request
+    assert "SECRET" not in encoded_request
+
+
 @pytest.mark.parametrize("markup, expected", [
     ("<p><b>RSVP!</b>jane@x.example by Friday</p>", "RSVP! by Friday"),
     ("<p><b>Done!</b>jane@x.example</p>", "Done!"),
@@ -186,6 +212,57 @@ def test_duplicate_rejects_different_dates_for_same_topic():
 def test_short_initialisms_are_distinct_topics_for_duplicate_linking():
     b, finding = _duplicate_case("AI science workshop Friday", "PE science workshop Friday")
     assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+def test_source_links_allow_plural_vs_and_extra_context_without_topic_conflict():
+    pairs = [
+        ("The project schedule is October 9", "The projects schedule and details are October 12"),
+        ("Bronx Zoo field trip on October 9", "Zoo field trip on October 12"),
+        ("Science museum event versus library event October 9", "Science museum event against library event October 12"),
+    ]
+    for source, letter in pairs:
+        b, finding = _source_letter_case(source, letter)
+        assert len(compare(b, response(b, [finding]))["evidence_validated_model_findings"]) == 1
+
+
+def test_numbered_grade_conflict_blocks_wrong_date_relation():
+    b, finding = _source_letter_case("Grade 3 science fair October 9", "Grade 4 science fair October 12")
+    report = compare(b, response(b, [finding]))
+    assert not report["evidence_validated_model_findings"]
+    assert any("numbered event labels" in error for error in report["per_category"]["wrong_date"]["validation_errors"])
+
+
+def test_same_grade_with_extra_room_label_allows_wrong_date_relation():
+    b, finding = _source_letter_case("Grade 3 science fair October 9", "Grade 3 science fair in Room 4 October 12")
+    assert len(compare(b, response(b, [finding]))["evidence_validated_model_findings"]) == 1
+
+
+def test_wrong_date_with_conflicting_grade_is_rejected_even_with_binding():
+    b, finding = _source_letter_case("Grade 3 science fair October 9", "Grade 4 science fair October 12")
+    b["reviewer_bindings"] = [{"category": "wrong_date", "fact_id": "f1", "letter_quote": finding["letter_quote"], "reason": "Frozen relation."}]
+    report = compare(b, response(b, [finding]))
+    assert not report["evidence_validated_model_findings"]
+    assert any("numbered event labels" in error for error in report["per_category"]["wrong_date"]["validation_errors"])
+
+
+@pytest.mark.parametrize("text", ["9th don't we'll", "9th don’t we’ll", "9th science museum"])
+def test_ordinals_and_contraction_fragments_do_not_become_topic_tokens(text):
+    from source_checked_grader import _tokens
+    topics = _tokens(text)
+    if "science" in text:
+        assert topics == {"science", "museum"}
+    else:
+        assert not topics
+
+
+def test_unregistered_place_names_are_not_removed_as_people():
+    assert _same_topic_words("Bronx Zoo field trip on October 9", "Zoo field trip on October 12", {"maya", "noah"})
+    assert not _same_topic_words("Noah Carter piano recital Friday", "Owen Smith soccer practice Friday", {"maya", "leo"})
+
+
+def test_possessive_event_nouns_and_plural_forms_remain_distinctive():
+    assert _same_topic_words("museum’s animal outing October 9", "museum's animal outings October 12", {"maya", "noah"})
+    assert not _same_topic_words("museum’s animal outing October 9", "zoo’s animal outings October 12", {"maya", "noah"})
 
 
 def test_duplicate_allows_same_topic_and_same_date():
