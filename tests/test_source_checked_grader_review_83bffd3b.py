@@ -166,6 +166,55 @@ def test_source_relation_accepts_same_topic_wrong_date():
     assert len(report["evidence_validated_model_findings"]) == 1
 
 
+QUALIFIER_CONFLICTS = [
+    ("Field trip", "Field trip payment due"),
+    ("Zoo field trip", "Zoo field trip permission slip due"),
+    ("Picture day", "Picture day makeup day"),
+    ("Picture day", "Picture day order forms due"),
+    ("Spelling bee", "Spelling bee practice"),
+    ("Book fair", "Book fair pickup"),
+    ("Science fair", "Science fair judging and awards"),
+    ("Robotics club", "Robotics club orientation and waitlist"),
+    ("Robotics club", "Robotics club fundraiser"),
+    ("Gala", "Gala auction and cleanup"),
+    ("Festival", "Festival auction and cleanup"),
+    ("Talent show", "Talent show auditions"),
+    ("Swim meet", "Swim meet warmup"),
+    ("Bake sale", "Bake sale drop-off"),
+    ("Field day", "Field day backup date"),
+    ("Soccer practice", "Soccer practice called off"),
+    ("Soccer game", "Soccer game moved"),
+    ("Soccer tryouts", "Soccer tryouts callbacks"),
+    ("Conference", "Conference booking opens"),
+    ("Conference", "Conference schedule released"),
+    ("Early dismissal", "Early dismissal pickup changes"),
+    ("Book fair", "Book fair last day"),
+]
+
+
+@pytest.mark.parametrize("base, qualified", QUALIFIER_CONFLICTS)
+def test_source_relation_rejects_unapproved_extra_activity_words(base, qualified):
+    b, finding = _source_letter_case(f"{base} October 9", f"{qualified} October 12")
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+@pytest.mark.parametrize("base, qualified", QUALIFIER_CONFLICTS)
+def test_duplicate_relation_rejects_unapproved_extra_activity_words(base, qualified):
+    b, finding = _duplicate_case(f"{base} October 9", f"{qualified} October 9")
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+def test_soccer_game_and_no_soccer_game_are_not_a_duplicate():
+    b, finding = _duplicate_case("Soccer game October 9", "No soccer game October 9")
+    assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
+
+
+def test_safe_place_and_club_extras_still_allow_source_relations():
+    assert _same_topic_words("Bronx Zoo field trip October 9", "Zoo field trip October 12")
+    assert _same_topic_words("Science museum event October 9", "Science museum event at the library October 12")
+    assert _same_topic_words("Robotics workshop October 9", "Robotics club workshop October 12")
+
+
 def test_short_initialisms_are_distinct_topics_for_wrong_date_linking():
     b, finding = _source_letter_case("AI science workshop on Oct 9", "PE science workshop on Oct 12")
     assert not compare(b, response(b, [finding]))["evidence_validated_model_findings"]
@@ -340,7 +389,7 @@ def test_short_initialisms_are_distinct_topics_for_duplicate_linking():
 
 def test_source_links_allow_plural_vs_and_extra_context_without_topic_conflict():
     pairs = [
-        ("The project schedule is October 9", "The projects schedule and details are October 12"),
+        ("The project schedule is October 9", "The projects schedule is October 12"),
         ("Bronx Zoo field trip on October 9", "Zoo field trip on October 12"),
         ("Science museum event versus library event October 9", "Science museum event against library event October 12"),
     ]
