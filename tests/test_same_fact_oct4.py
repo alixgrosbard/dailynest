@@ -771,3 +771,86 @@ class TestJudgePilot:
             parsed, BECKY, today_iso='2026-10-04',
             judge_ctx={'emails': [], 'user_id': 'u1'})
         assert client.prompts
+
+    def test_scope_and_the_gate_cannot_drift(self, monkeypatch):
+        """scope() is the only parser. Whatever it names, enabled() does
+        that for the pilot account and for a stranger."""
+        self._users(monkeypatch, {
+            'u1': {'email': 'alixgrosbard@gmail.com'},
+            'u2': {'email': 'someone@example.com'},
+        })
+        promise = {
+            'off': (False, False),
+            'fleet': (True, True),
+            'pilot': (True, False),
+        }
+        vocab = [None, '1', 'true', 'yes', 'on', 'ON', ' 1 ',
+                 '0', 'false', 'no', 'off', 'OFF',
+                 '', '  ', 'banana', '2']
+        for raw in vocab:
+            if raw is None:
+                monkeypatch.delenv('SAME_FACT_JUDGE_ENABLED', raising=False)
+            else:
+                monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', raw)
+            mode = sfj.scope()
+            assert mode in promise, raw
+            assert (sfj.enabled('u1'), sfj.enabled('u2')) == promise[mode], raw
+
+
+class TestJudgeCost:
+    """One call per letter, priced before the pilot ships. No model call.
+    Saved letters have no email body, so that replay is a floor. The fat
+    prompt is the ceiling (every pair filled to the evidence cap, and the
+    model using the whole output budget)."""
+
+    def test_saved_letters_stay_under_two_cents(self):
+        import letter_answer_key as lak
+        letters = lak.load_letters()
+        asked = []
+        prices = []
+        for letter in letters:
+            events, actions = lak.render_rows(letter['rows'])
+            rows = ([('event', e) for e in events]
+                    + [('action', a) for a in actions])
+            kids = [{'name': n} for n in (letter.get('kid_names') or [])]
+            pairs = sfj.candidates(rows, kids)
+            asked.append(len(pairs))
+            if not pairs:
+                prices.append(0.0)
+                continue
+            prompt, _hays = sfj.assemble_prompt(pairs, emails=[], roster=kids)
+            prices.append(sfj.estimate_list_price(prompt, len(pairs)))
+        assert max(asked) <= sfj.MAX_PAIRS
+        assert max(prices) < 0.02, (max(asked), max(prices))
+        # A letter with nothing close makes no call and costs nothing.
+        assert 0.0 in prices
+
+    def test_full_letter_ceiling_stays_under_five_cents(self):
+        rows = []
+        emails = []
+        for i in range(sfj.MAX_PAIRS):
+            a = {
+                'title': 'Program visit ' + str(i),
+                'date': '2026-10-16',
+                'time': '9:30 AM',
+                'child': 'Kid',
+                'location': 'Room ' * 16,
+                'description': 'Bring the form. ' * 12,
+                'source_subject': 'Weekly update ' * 8,
+                'gmail_id': 'ga%d' % i,
+            }
+            b = dict(a, title='Program appointment ' + str(i),
+                     gmail_id='gb%d' % i)
+            rows.append(('cross', a, b))
+            emails.append({'gmail_id': a['gmail_id'],
+                           'body': ('The visit is Friday at 9:30. ' * 80)})
+            emails.append({'gmail_id': b['gmail_id'],
+                           'body': ('Please confirm the appointment. ' * 80)})
+        prompt, hays = sfj.assemble_prompt(
+            rows, emails=emails, roster=[{'name': 'Kid'}])
+        likely = sfj.estimate_list_price(prompt, len(rows))
+        capped = sfj.estimate_list_price(prompt, len(rows), output_tokens=4096)
+        assert likely < 0.02, likely
+        assert capped < 0.05, (len(prompt), capped)
+        # The quote haystack actually received the email excerpt.
+        assert any(h for h in hays)

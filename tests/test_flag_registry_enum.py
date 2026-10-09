@@ -320,6 +320,39 @@ def test_provenance_scope_cannot_drift_from_the_gate(client, monkeypatch):
         + repr(broken))
 
 
+def test_same_fact_judge_is_an_enum_not_a_bool(client, monkeypatch):
+    """Unset means the pilot accounts, not off. A bool registration hid
+    that middle state: /admin/flags said off while the founder's letter
+    was on."""
+    import same_fact_judge as sfj
+    reg = {name: kind for name, kind, _c in web_server._KNOWN_FLAGS}
+    assert reg['SAME_FACT_JUDGE_ENABLED'] == 'enum'
+    monkeypatch.delenv('SAME_FACT_JUDGE_ENABLED', raising=False)
+    f = _flags(client, monkeypatch)['SAME_FACT_JUDGE_ENABLED']
+    assert f['value'] == 'pilot' and f['default'] == 'pilot'
+    assert f['allowed'] == ['off', 'pilot', 'fleet']
+    assert 'on' not in f
+    for raw, expect in (
+            ('0', 'off'), ('off', 'off'), ('false', 'off'),
+            ('1', 'fleet'), ('on', 'fleet'), ('yes', 'fleet'),
+            ('true', 'fleet'),
+            ('', 'pilot'), ('banana', 'pilot')):
+        monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', raw)
+        assert sfj.scope() == expect, raw
+        reported = _flags(client, monkeypatch)['SAME_FACT_JUDGE_ENABLED']
+        assert reported['value'] == expect, raw
+        assert 'on' not in reported
+
+
+def test_same_fact_unknown_value_is_never_echoed(client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', KEY)
+    monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', 'some-secret-looking-string')
+    resp = client.get(f'/admin/flags?key={KEY}')
+    assert 'some-secret-looking-string' not in resp.get_data(as_text=True)
+    f = resp.get_json()['flags']['SAME_FACT_JUDGE_ENABLED']
+    assert f['set'] is True and f['value'] == 'pilot'
+
+
 # ------------------------------------- newly registered content-hiding flags
 
 def test_newly_registered_flags_report_their_code_semantics(client, monkeypatch):
