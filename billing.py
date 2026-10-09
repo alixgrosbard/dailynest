@@ -551,7 +551,8 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
             _promo_coupon_id = None
 
     # Pin to the existing clock when there is one, else grant the cohort trial.
-    _sub_data = {'metadata': {'signup_cohort': cohort or ''}}
+    _sub_data = {'metadata': {'signup_cohort': cohort or '',
+                              **_attribution_metadata(user_id)}}
     _pinned = _trial_end_timestamp(existing_trial_ends_at)
     if _pinned is not None:
         # Stripe requires trial_end at least 48h out; below that, and for an
@@ -611,6 +612,31 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
 
     session = stripe.checkout.Session.create(**_checkout_kwargs)
     return session.url
+
+
+_ATTRIBUTION_FIELDS = ('utm_source', 'utm_medium', 'utm_campaign',
+                       'utm_content', 'utm_term', 'gclid', 'fbclid')
+
+
+def _attribution_metadata(user_id) -> dict:
+    """The ad tags this account arrived with, for the Stripe subscription
+    (2026-10-09). Lets a paid subscription be traced to the ad click from
+    Stripe alone. Empty fields are left out; any failure returns {} so
+    checkout never depends on it. Stripe caps a metadata value at 500
+    characters."""
+    try:
+        from database import Database
+        user = Database().get_user(user_id) or {}
+    except Exception as e:                             # noqa: BLE001
+        print(f"[billing] attribution metadata skipped for {user_id}: {e!r}")
+        return {}
+    out = {}
+    for key in _ATTRIBUTION_FIELDS:
+        val = (user.get(key) or '')
+        val = str(val).strip()
+        if val:
+            out[key] = val[:500]
+    return out
 
 
 def create_portal_session(customer_id: str, base_url: str) -> str:

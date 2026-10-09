@@ -1772,17 +1772,9 @@
 
 <script>
 (function() {
-    // Meta Pixel: fire InitiateCheckout when a visitor clicks a "Start your
-    // free trial" CTA (mirrors the fbq style in base.html). Fail-safe: guarded
-    // on fbq being defined so it never breaks the click if the pixel is blocked.
-    var trialCtas = document.querySelectorAll('a.lp-cta-btn, a#lp-card-cta');
-    for (var i = 0; i < trialCtas.length; i++) {
-        trialCtas[i].addEventListener('click', function() {
-            if (typeof fbq === 'function') {
-                fbq('track', 'InitiateCheckout');
-            }
-        });
-    }
+    // 2026-10-09: a "Start free trial" click is not a checkout, so it no
+    // longer fires Meta InitiateCheckout. That fires once, on the plan
+    // screen (funnel_events.py).
 
     var hamburger = document.getElementById('lp-hamburger');
     var menu = document.getElementById('lp-nav-menu');

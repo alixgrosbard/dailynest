@@ -275,7 +275,9 @@ class PostgresDatabase:
                      signup_cohort: str = None,
                      utm_source: str = None, utm_medium: str = None,
                      utm_campaign: str = None, utm_content: str = None,
-                     landing_path: str = None, referer_url: str = None) -> str:
+                     landing_path: str = None, referer_url: str = None,
+                     utm_term: str = None, fbclid: str = None,
+                     gclid: str = None) -> str:
         """Create a new user and return their ID. Also creates their
         1-person household, matching database.py's create_user side effect."""
         user_id = str(uuid.uuid4())
@@ -285,11 +287,12 @@ class PostgresDatabase:
                 """INSERT INTO users
                    (id, email, google_id, display_name, signup_cohort,
                     utm_source, utm_medium, utm_campaign, utm_content,
-                    landing_path, referer_url)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    landing_path, referer_url, utm_term, fbclid, gclid)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                           %s, %s, %s)""",
                 (user_id, email, google_id, display_name, signup_cohort,
                  utm_source, utm_medium, utm_campaign, utm_content,
-                 landing_path, referer_url)
+                 landing_path, referer_url, utm_term, fbclid, gclid)
             )
 
         try:
