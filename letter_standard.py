@@ -1975,6 +1975,15 @@ def one_fact_one_row(events, actions, kid_names=(), org_names=()):
             dropped += list(ev_twins) + list(ac_twins)
     except Exception as e:  # noqa: BLE001  the earlier passes still stand
         print(f'[one-brain] standard fold skipped (non-fatal): {e}')
+    # The same row on more than one date (founder 2026-10-09): a weekly
+    # class prints once, a to-do written on two dates prints once, and the
+    # kept row says the other dates. Exact titles only.
+    try:
+        events, weekly = rh.collapse_weekly_series(events, kid_names, org_names)
+        actions, todo_dates = rh.fold_same_todo_dates(actions, kid_names, org_names)
+        dropped += list(weekly) + list(todo_dates)
+    except Exception as e:  # noqa: BLE001  the earlier passes still stand
+        print(f'[one-brain] same-row-other-date fold skipped (non-fatal): {e}')
     # Measurement only (row_origin.py): every row a pass above dropped
     # leaves its origin on the row that replaced it. Idempotent, so a pass
     # that already recorded it (absorb_twin) changes nothing here.
