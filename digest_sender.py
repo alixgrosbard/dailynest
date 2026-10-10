@@ -7824,6 +7824,20 @@ class DigestSender:
                 grouped['To do'] = _todo_cap.most_urgent(grouped['To do'])
         except Exception as _cap_error:
             print(f'[one-brain] to-do cap skipped (non-fatal): {_cap_error}')
+        # Name what the cap left out (2026-10-10: Lucie's lunch-guest and
+        # Mystery Reader sign-ups vanished and nothing in the log said
+        # where). Once per letter; the projection runs several times.
+        try:
+            _kept_ids = {id(item) for _k, item in grouped.get('To do') or []}
+            _cut = [str(item.get('task') or item.get('title') or '')[:80]
+                    for _k, item in _pre_cap_todo if id(item) not in _kept_ids]
+            _cut_sig = tuple(_cut)
+            if _cut and getattr(self, '_todo_cap_logged', None) != _cut_sig:
+                self._todo_cap_logged = _cut_sig
+                print(f'[todo-cap] user={self._cached_user_email or self.user_id} '
+                      f'kept={len(_kept_ids)} cut={len(_cut)} titles={_cut!r}')
+        except Exception:
+            pass
 
         # An evening letter never says "Today" (founder 2026-09-02): what is
         # left of today at the send slot is tonight's.
