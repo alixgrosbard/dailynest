@@ -415,8 +415,8 @@ def record_links(db, user_id, parsed, act):
         except Exception as exc:  # noqa: BLE001
             print(f'[item-identity] link write failed (non-fatal): {exc}')
             continue
-        if reason == 'calendar_copy':
-            _drop_calendar_copy(parsed, alias)   # linked: print it once today
+        if reason == 'calendar_copy' and not _drop_calendar_copy(parsed, alias):
+            continue                     # the copy still prints: never hide it
         if not new:
             continue                     # already linked, or undone by a parent
         hidden = False
