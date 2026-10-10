@@ -19,7 +19,7 @@ from collections import defaultdict
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-PROMPT_VERSION = "source-checked-letter-review-v12"
+PROMPT_VERSION = "source-checked-letter-review-v13"
 CATEGORIES = {"wrong_date", "wrong_kid", "change_not_first", "duplicate", "fake_task", "standalone_prep", "junk", "internal_wording", "omission"}
 TAXONOMY_NORMALIZATIONS = {"wrong_child": "wrong_kid", "lead_change": "change_not_first"}
 ASSESSMENT_CATEGORIES = CATEGORIES | set(TAXONOMY_NORMALIZATIONS)
@@ -651,7 +651,7 @@ def _build_request(bundle: dict) -> tuple[dict, dict]:
             "The outline contains only generated row IDs, generic row types, projected row text, and optional note-parent relationships. Multiple plausible inbox previews are marked ambiguous and prevent a complete clean assessment. It has no HTML, links, URLs, CSS, attributes, comments, or scripts. The local parser removes known hidden markers and common inline hiding styles but does not emulate every CSS rule or email client. Quote only text actually supplied in sanitized source text, subject, letter_visible_text, inbox_preview_text, or the outline. "
             "Return JSON with model, model_version, bundle_sha256, prompt_sha256, assessed_categories, and findings. "
             f"Canonical categories are: {', '.join(sorted(CATEGORIES))}. Category aliases accepted: wrong_child=wrong_kid; lead_change=change_not_first. "
-            "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters. Compare the bounded event phrase in the source sentence and letter row: remove only clear speaker/child framing, the exact terminal volunteer-welcome clause, and an explicit earlier-notice-was-wrong clause. Never cut text just because a date or semicolon appears; later event nouns remain part of the event. When registered child names are available, source and letter wording must have the same distinctive event words after plural folding and removal of dates, people, action verbs and common filler. An extra event word blocks the relation unless it is a one-sided capitalized known place, a one-sided location after 'in', 'at', or 'to', 'club', or an open/start word. Different named places or explicit locations block a relation. Conflicting event/status words block the relation. For change_not_first only, leading 'no' or 'not' can match a canceled/cancelled event; positive and negative forms still conflict. A conflicting grade, room, team, session, or level number blocks a relation. Number groups and ordinals are compared as sets, so Grade 3 differs from Grades 3 and 4. These checks include the full outline row containing a quoted phrase, so a short quote cannot hide an extra event word or conflicting marker elsewhere in that row. A frozen reviewer binding cannot override a word, marker, status, or number conflict when both sides already name an event. Without valid registered child names, automatic word overlap cannot establish a source-letter relation: only the narrow date-only rule or an existing private frozen exact reviewer binding can validate a proposal locally. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
+            "For wrong_date, wrong_kid, change_not_first, and omission, use a listed fact_id and exact projected source quote. Non-omission source-backed findings also need an exact subject or visible letter_quote of at least 12 non-whitespace characters. Compare the bounded event phrase in the source sentence and letter row: remove only clear speaker/child framing, the exact terminal volunteer-welcome clause, and an explicit earlier-notice-was-wrong clause. Never cut text just because a date or semicolon appears; later event nouns remain part of the event. When registered child names are available, source and letter wording must have the same distinctive event words after plural folding and removal of dates, people, action verbs and common filler. An extra event word blocks the relation unless it is a one-sided capitalized known place, a one-sided location after 'in', 'at', or 'to', 'club', or an open/start word. Different named places or explicit locations block a relation. Conflicting event/status words block the relation. For status matching, a direct 'No [event]' can match an explicitly canceled event. Explicit 'not canceled'/'isn't canceled' is the opposite status and conflicts. 'No change to [event]' and 'Not required: [event]' are not cancellation statuses and conflict with a canceled event. The same status rules apply to duplicate checks. A conflicting grade, room, team, session, or level number blocks a relation. Number groups and ordinals are compared as sets, so Grade 3 differs from Grades 3 and 4. These checks include the full outline row containing a quoted phrase, so a short quote cannot hide an extra event word or conflicting marker elsewhere in that row. A frozen reviewer binding cannot override a word, marker, status, or number conflict when both sides already name an event. Without valid registered child names, automatic word overlap cannot establish a source-letter relation: only the narrow date-only rule or an existing private frozen exact reviewer binding can validate a proposal locally. Subject evidence is allowed for change_not_first and letter-only categories. For wrong_date only, a complete matching calendar date can link a source quote that contains date wording alone, with no topic, person, or event words; dates that differ do not. "
             "For junk, internal_wording, fake_task, duplicate, and standalone_prep, letter-only evidence is allowed: give an exact meaningful quote of at least 12 non-whitespace characters and a reason. For duplicate, provide two exact letter_quotes and aligned row_ids for separate outline rows. Each pair of full rows and each pair of quotes must have the same distinctive event words after normalization; only the known-safe extras described above are ignored. Conflicting dates, weekdays, numbered grade/room/team/session labels, event words, or typed status markers block a duplicate. Without valid registered children, duplicate proposals remain ungraded because the private binding format cannot establish a two-row relation; the same event row or an attached note and its parent do not count as two rows. Similar action wording across source-supported distinct events is not automatically a duplicate. "
             "If source and letter wording has no distinctive word overlap, a model cannot assert its own relationship. Such a finding is usable only if the bundle already contains a frozen reviewer binding for the same category, fact_id, and exact letter_quote; the binding's nonempty reason documents that relation, and your reason need not copy it. "
             "An omission uses missing_fact_id, source_id, source_quote, and reason with no letter_quote. Do not call an obligation omitted if its meaningful words, date, and scoped negation already appear in one sentence or clause inside a letter row or the subject; only an explicit leading by/on deadline may be reordered. An explicit cancellation or changed negation does not prove the original action is present; keep any omission proposal visible for review. Small function-word and punctuation changes do not make it an omission. If the possible event/action set is unknown, do not assess omission. "
@@ -765,7 +765,7 @@ def _event_phrase(text: str) -> str:
     text = re.sub(r"(?i)^\s*folder\s+reminder\s*,\s*then\s+", "", text, count=1)
     text = re.sub(r"(?i)^\s*for\s+[A-Z][A-Za-z'-]+\s*:\s*", "", text, count=1)
     text = re.sub(r"(?i)^\s*[A-Z][A-Za-z'-]+\s+(?:should|must|will|needs to)\s+", "", text, count=1)
-    text = re.sub(r"(?i)\bversus\b", "against", text)
+    text = re.sub(r"(?i)\b(?:versus|vs\.?)(?=\s|$)", "against", text)
     text = re.sub(r"(?i)\bbus\s+pickup\b", "pickup", text)
     text = re.sub(r"(?i)\bdue\s+to\b", "because of", text)
     # These two complete clauses are clearly commentary, not event details.
@@ -777,10 +777,39 @@ def _event_phrase(text: str) -> str:
     return re.sub(r"(?i)\bafter\s+school\b", "afterschool", text)
 
 
+def _cancellation_status(text: str) -> str | None:
+    """Classify only clear cancellation polarity, after removing speaker framing."""
+    text = _event_phrase(text).replace("’", "'").strip()
+    if not text:
+        return None
+    # These describe a requirement or a change to the plan, not event status.
+    if re.match(r"(?i)^(?:no\s+(?:changes?\s+(?:to|in)|need\s+to|requirement|longer\s+need)|"
+                r"not\s+(?:required|necessary|needed|changed|a\s+change))\b", text):
+        return None
+    cancellation = r"(?:cancel(?:s|ed|led|ing|ling|ation|ations|lation|lations)?|cancell?ing|cancell?ations?)"
+    # Explicitly negated cancellation is different from a cancellation.
+    if (re.search(rf"(?i)\bnot\s+(?:being\s+)?{cancellation}\b", text)
+            or re.search(rf"(?i)\b(?:is|are|was|were|will\s+be|has\s+been|have\s+been)\s+not\s+{cancellation}\b", text)
+            or re.search(rf"(?i)\b(?:isn't|aren't|wasn't|weren't|won't\s+be|hasn't\s+been|haven't\s+been)\s+{cancellation}\b", text)
+            or re.search(r"(?i)\bno\s+cancell?ations?\b", text)):
+        return "not_canceled"
+    if re.match(rf"(?i)^\s*(?:do|does|did|will|should|must|can)\s+not\s+(?:be\s+)?{cancellation}\b", text):
+        return "not_canceled"
+    if re.match(r"(?i)^\s*no\s+(?!changes?\b|need\b|requirement\b|longer\b)\w+", text):
+        return "canceled"
+    if re.match(r"(?i)^\s*not\s+(?!required\b|necessary\b|needed\b|changed\b|a\s+change\b)\w+", text):
+        return "canceled"
+    if re.search(rf"(?i)\b{cancellation}\b", text):
+        return "canceled"
+    return None
+
+
 def _normalized_event_text(text: str) -> str:
     text = _event_phrase(text)
-    text = re.sub(r"(?i)\bcancell?ing\b|\bcancell?ations?\b|\bcancel(?:s|ed|led|ing|ling|ation|ations|lation|lations)?\b", "canceled", text)
-    if re.match(r"(?i)^\s*(?:no|not)\b", text):
+    status = _cancellation_status(text)
+    cancellation = r"(?i)\bcancell?ing\b|\bcancell?ations?\b|\bcancel(?:s|ed|led|ing|ling|ation|ations|lation|lations)?\b"
+    text = re.sub(cancellation, "canceled", text)
+    if status == "canceled" and not re.search(cancellation, _event_phrase(text)):
         text = re.sub(r"(?i)^\s*(?:no|not)\s+", "canceled ", text, count=1)
     return text
 
@@ -830,16 +859,10 @@ def _extra_topic_conflict(left: str, right: str, excluded: set[str] | None = Non
                           allow_negation_as_cancel: bool = False) -> bool:
     """Unknown extra nouns make a relation unsafe; known place/context words
     and pure plural differences are allowed. Negation is always a conflict."""
-    left_phrase, right_phrase = _event_phrase(left), _event_phrase(right)
-    def negative(text):
-        # A leading status denial changes the event's identity. A "no" in an
-        # unrelated later sentence ("bring no snacks") does not.
-        return bool(re.search(r"(?i)(?:^|:\s*)\s*(?:no|not)\b", text.strip()))
-    if negative(left_phrase) != negative(right_phrase):
-        left_cancel = bool(re.search(r"(?i)\bcancell?ing\b|\bcancell?ations?\b|\bcancel(?:s|ed|led|ing|ling|ation|ations|lation|lations)?\b", left_phrase))
-        right_cancel = bool(re.search(r"(?i)\bcancell?ing\b|\bcancell?ations?\b|\bcancel(?:s|ed|led|ing|ling|ation|ations|lation|lations)?\b", right_phrase))
-        if not (allow_negation_as_cancel and left_cancel != right_cancel):
-            return True
+    left_status = _cancellation_status(left)
+    right_status = _cancellation_status(right)
+    if left_status != right_status and (left_status is not None or right_status is not None):
+        return True
     safe_left, safe_right = _safe_relation_extras(left, right, excluded)
     left_words, right_words = _identity_words(left, excluded), _identity_words(right, excluded)
     left_extra, right_extra = left_words - right_words, right_words - left_words
@@ -959,9 +982,12 @@ _TYPED_MARKER_PATTERNS = {
 def _typed_markers(text: str) -> set[str]:
     text = _event_phrase(text)
     markers = {name for name, pattern in _TYPED_MARKER_PATTERNS.items()
-               if re.search(pattern, text, flags=re.IGNORECASE)}
-    if re.match(r"(?i)^\s*(?:no|not)\b", text):
+               if name != "cancel" and re.search(pattern, text, flags=re.IGNORECASE)}
+    status = _cancellation_status(text)
+    if status == "canceled":
         markers.add("cancel")
+    elif status == "not_canceled":
+        markers.add("not_cancel")
     return markers
 
 
