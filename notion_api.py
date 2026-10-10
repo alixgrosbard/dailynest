@@ -176,6 +176,9 @@ class NotionClient:
             elif ptype == 'status':
                 s = prop.get('status')
                 flat[name] = s.get('name') if s else None
+            elif ptype == 'relation':
+                rel = prop.get('relation', []) or []
+                flat[name] = ', '.join(r.get('id', '') for r in rel) or None
             else:
                 flat[name] = None
         return {
@@ -218,6 +221,9 @@ class NotionClient:
             payload = {property_name: {'select': {'name': value} if value else None}}
         elif prop_type == 'status':
             payload = {property_name: {'status': {'name': value} if value else None}}
+        elif prop_type == 'multi_select':
+            names = [v for v in (value or []) if v]
+            payload = {property_name: {'multi_select': [{'name': v} for v in names]}}
         elif prop_type == 'date':
             payload = {property_name: {'date': {'start': value} if value else None}}
         elif prop_type == 'rich_text':

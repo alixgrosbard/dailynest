@@ -10,6 +10,7 @@ Verified against the live schemas on 2026-09-19. Fetch the data source before wr
 - Shared rules: **How agents work in this workspace** https://app.notion.com/p/3bc4f2f99ec581249e3bc3f16d2f9597
 - Main project page: **DailyNest** https://app.notion.com/p/34a4f2f99ec5818a8cffec7e8e8fc44b (brief current summary at the top, updated in place; history under "Earlier work updates from the main page")
 - One-page live overview: **What's happening now — start here** https://app.notion.com/p/3d64f2f99ec581a1b799c52836d7e65d
+  - Its top section, **Projects right now**, is a filtered Roadmap view: rows whose `Now` is set (Live rows drop off a week after `Live since`). Roadmap fields for it: `Now`, `Short name`, `What it is`, `Who's on it` (multi-select, same options as Cursor Tasks), `PRs`, `Next step`, `Live since`. Cursor Tasks field `Project` links a card to its Roadmap row (shows as `Cards` on the Roadmap). A hand-written table sits under it while Alix gets used to the view; keep both current.
 - Project pages live under the DailyNest page in "Project pages and reference material". Each Cursor Tasks card links its project page.
 
 ## Boards (three; never add a fourth)

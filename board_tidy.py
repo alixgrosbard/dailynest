@@ -39,13 +39,27 @@ Roadmap:
 
 Every changed card gets one appended line saying what changed and why.
 
+The project list (2026-10-10, "Projects right now" on the What's
+happening now page, which is a filtered Roadmap view):
+  * A Roadmap row is on the list when its `Now` field is set. Cards link
+    to their project through their `Project` field.
+  * An AI touched a card in the last 3 days and its project is not on the
+    list -> `Now` In progress (an active project never falls off).
+  * Every linked card with a PR is Done and none is still in flight ->
+    `Now` Merged, or Live (with `Live since` today) once all are Live.
+  * `Who's on it` follows the tools named on the project's open cards.
+  * On hold and Needs Alix are never changed: those are decisions.
+
 WHAT IT ONLY REPORTS
 
 Anything that is a judgement a person should make: a card waiting on the
 founder for a month, a tool that says it is on a card nobody has touched
 in three weeks, a card waiting on the founder whose PR already merged, a
 Roadmap row ticked Done that is not Shipped or Killed, a Roadmap project
-nobody has touched in a month. Those go in the email, not on the board.
+nobody has touched in a month, an AI working on a card that belongs to no
+project (so it is missing from her list), a project on her list with no
+main page, a project on her list as In progress that has not moved in two
+weeks. Those go in the email, not on the board.
 
 It never writes a Production Log row (production_log_audit.py already
 names live days with no row, and only a person can write the row's
@@ -96,6 +110,14 @@ ROADMAP_ACTIVE = frozenset({'This Week', 'In progress', 'Building',
                             'Testing in Cowork'})
 ROADMAP_STALE_DAYS = 30
 
+# The project list ("Projects right now"): Roadmap `Now` field.
+NOW_ACTIVE = 'In progress'
+NOW_MERGED = 'Merged'
+NOW_LIVE = 'Live'
+NOW_DECISIONS = frozenset({'On hold', 'Needs Alix'})
+RECENT_DAYS = 3             # an AI touched the card this recently = active
+PROJECT_QUIET_DAYS = 14     # on her list as In progress, nothing moved
+
 DEFAULT_MAX_WRITES = 40
 STATE_FILENAME = 'board_tidy_state.json'
 
@@ -137,6 +159,20 @@ def _day(text):
     except ValueError:
         return str(text or '')
     return f"{d.strftime('%b')} {d.day}"
+
+
+def _norm_id(page_id):
+    return str(page_id or '').replace('-', '').strip().lower()
+
+
+def _project_ids(props):
+    """The Roadmap row ids a card's `Project` field points at."""
+    raw = props.get('Project') or ''
+    return [_norm_id(x) for x in str(raw).split(',') if _norm_id(x)]
+
+
+def _names(raw):
+    return sorted({x.strip() for x in str(raw or '').split(',') if x.strip()})
 
 
 def _set(**fields):
@@ -255,6 +291,90 @@ def decide_roadmap(props, last_edited, now):
     return None, None
 
 
+def card_is_active(props, last_edited, now):
+    """An AI touched this card lately and it is still open."""
+    column = props.get('Column') or ''
+    who = props.get("Who's on it") or ''
+    if (props.get('Where it is') or '') == HOW_TO:
+        return False
+    if column in CLOSED_COLUMNS or who in NOBODY or who == 'Alix herself':
+        return False
+    age = days_since(last_edited, now)
+    return age is not None and age <= RECENT_DAYS
+
+
+def decide_project(props, cards, last_edited, now):
+    """(change, flag) for one Roadmap row's place on the project list. Pure.
+
+    `cards` is [(props, last_edited)] for the Cursor Tasks cards whose
+    `Project` points at this row. The change dict is {'set': {...},
+    'why': str, 'note': bool}; `note` is False for a quiet field refresh
+    so a project page is not filled with a line every night.
+    """
+    now_value = props.get('Now') or ''
+    if props.get('Done') is True:
+        return None, None
+    active = [c for c, edited in cards if card_is_active(c, edited, now)]
+    open_cards = [c for c, _ in cards
+                  if (c.get('Column') or '') not in CLOSED_COLUMNS
+                  and (c.get('Where it is') or '') != HOW_TO]
+    tools = sorted({c.get("Who's on it") for c in open_cards
+                    if (c.get("Who's on it") or '') not in NOBODY})
+
+    if not now_value:
+        if active:
+            fields = {'Now': ('select', NOW_ACTIVE)}
+            if tools:
+                fields["Who's on it"] = ('multi_select', tools)
+            return {'set': fields, 'note': True,
+                    'why': 'an AI is working on it, so it is back on '
+                           'your project list'}, None
+        return None, None
+
+    if now_value in NOW_DECISIONS or now_value == NOW_LIVE:
+        flag = None
+        if not props.get('Source page'):
+            flag = 'on your list but has no main page'
+        return None, flag
+
+    # In progress or Merged: follow the cards.
+    with_pr = [c for c, _ in cards if bs.pr_number_from_link(c.get('Link'))
+               is not None and (c.get('Column') or '') != 'Parked']
+    if with_pr and not open_cards and all(
+            (c.get('Column') or '') == 'Done' for c in with_pr):
+        wheres = {(c.get('Where it is') or '') for c in with_pr}
+        if wheres == {'Live'}:
+            return {'set': {'Now': ('select', NOW_LIVE),
+                            'Live since': ('date', now.date().isoformat())},
+                    'note': True,
+                    'why': 'every pull request for it is on the site'}, None
+        if wheres <= {'Live', 'Merged'} and now_value != NOW_MERGED:
+            return {'set': {'Now': ('select', NOW_MERGED)}, 'note': True,
+                    'why': 'every pull request for it has merged'}, None
+
+    if tools and tools != _names(props.get("Who's on it")):
+        return {'set': {"Who's on it": ('multi_select', tools)},
+                'note': False,
+                'why': "who's on it, from its open cards"}, None
+
+    if not props.get('Source page'):
+        return None, 'on your list but has no main page'
+    age = days_since(last_edited, now)
+    if (now_value == NOW_ACTIVE and not active and age is not None
+            and age >= PROJECT_QUIET_DAYS):
+        return None, (f'on your list as In progress, but nothing has '
+                      f'moved in {age} days')
+    return None, None
+
+
+def orphan_card_flag(props, last_edited, now):
+    """An AI is on this card and it belongs to no project."""
+    if card_is_active(props, last_edited, now) and not _project_ids(props):
+        return ("an AI is working on it, but it isn't linked to a project, "
+                "so it isn't on your list")
+    return None
+
+
 # -------------------------------------------------------------- the run ----
 
 def _pr_facts(link, deployed, repo_dir=None):
@@ -295,8 +415,11 @@ def _needs_pr(props):
 
 def _apply(client, row, change, today, write, writes, max_writes, bucket,
            name):
+    """Write one change. A change with `note` False leaves no line."""
     entry = {'name': name, 'url': row.get('url'), 'why': change['why'],
              'set': {k: v[1] for k, v in change['set'].items()}}
+    if change.get('note') is False:
+        entry['quiet'] = True
     if not write:
         bucket.append(entry)
         return writes, False
@@ -309,6 +432,8 @@ def _apply(client, row, change, today, write, writes, max_writes, bucket,
         bucket.append(entry)
         return writes, False
     bucket.append(entry)
+    if change.get('note') is False:
+        return writes + 1, False
     try:
         moved = ', '.join(f'{k} = {v}' for k, v in entry['set'].items())
         client.update_page_content(
@@ -334,6 +459,7 @@ def tidy(client, write=False, now=None, deployed=None, repo_dir=None,
         'ok': True, 'reason': None, 'write': bool(write), 'capped': False,
         'cards': {'checked': 0, 'changed': [], 'flags': []},
         'roadmap': {'checked': 0, 'changed': [], 'flags': []},
+        'projects': {'checked': 0, 'changed': [], 'flags': []},
         'github': 'unchecked',
     }
     problems = []
@@ -347,13 +473,22 @@ def tidy(client, write=False, now=None, deployed=None, repo_dir=None,
         result['github'] = 'unavailable'
 
     cards, why = bs._read_board(client, CURSOR_TASKS_DB)
+    cards_ok = cards is not None
     if cards is None:
         problems.append(f'could not read Cursor Tasks: {why}')
         cards = []
+    cards_by_project = {}
     for card in cards:
         props = card.get('properties') or {}
         name = card.get('title') or props.get('Name') or '(untitled)'
         result['cards']['checked'] += 1
+        for pid in _project_ids(props):
+            cards_by_project.setdefault(pid, []).append(
+                (props, card.get('last_edited_time')))
+        orphan = orphan_card_flag(props, card.get('last_edited_time'), now)
+        if orphan:
+            result['projects']['flags'].append(
+                {'name': name, 'url': card.get('url'), 'why': orphan})
         pr = (_pr_facts(props.get('Link'), deployed, repo_dir=repo_dir)
               if _needs_pr(props) else None)
         change, flag = decide_card(props, card.get('last_edited_time'), pr,
@@ -384,6 +519,22 @@ def tidy(client, write=False, now=None, deployed=None, repo_dir=None,
                                     writes, max_writes,
                                     result['roadmap']['changed'], name)
             result['capped'] = result['capped'] or capped
+        # The project list. A board we could not read (cards) means we
+        # cannot judge a project from its cards: report nothing for it.
+        if cards_ok:
+            result['projects']['checked'] += 1
+            label = props.get('Short name') or name
+            pchange, pflag = decide_project(
+                props, cards_by_project.get(_norm_id(row.get('id')), []),
+                row.get('last_edited_time'), now)
+            if pflag:
+                result['projects']['flags'].append(
+                    {'name': label, 'url': row.get('url'), 'why': pflag})
+            if pchange:
+                writes, capped = _apply(client, row, pchange, today, write,
+                                        writes, max_writes,
+                                        result['projects']['changed'], label)
+                result['capped'] = result['capped'] or capped
 
     result['writes'] = writes
     if problems:
@@ -397,8 +548,8 @@ def tidy(client, write=False, now=None, deployed=None, repo_dir=None,
 def flags_fingerprint(result):
     """Stable hash of what needs the founder, so a repeat stays quiet."""
     items = sorted(f"{f['name']}|{f['why']}"
-                   for part in ('cards', 'roadmap')
-                   for f in result[part]['flags'])
+                   for part in ('cards', 'roadmap', 'projects')
+                   for f in result.get(part, {}).get('flags', []))
     return hashlib.sha256('\n'.join(items).encode('utf-8')).hexdigest()
 
 
@@ -409,8 +560,12 @@ def build_email(result, last_fingerprint=None):
     the list of things that need her is different from the last email.
     The same list two nights running is not news.
     """
-    changed = result['cards']['changed'] + result['roadmap']['changed']
-    flags = result['cards']['flags'] + result['roadmap']['flags']
+    projects = result.get('projects') or {'changed': [], 'flags': []}
+    # A quiet refresh (who's on it) is bookkeeping, not news.
+    changed = (result['cards']['changed'] + result['roadmap']['changed']
+               + [c for c in projects['changed'] if not c.get('quiet')])
+    flags = (result['cards']['flags'] + result['roadmap']['flags']
+             + projects['flags'])
     fingerprint = flags_fingerprint(result)
     new_flags = bool(flags) and fingerprint != last_fingerprint
     if not changed and not new_flags and result.get('ok'):
@@ -424,7 +579,7 @@ def build_email(result, last_fingerprint=None):
                          'Connections, and add the DailyNest integration.')
         lines.append('')
     if changed:
-        lines.append('I fixed these cards:')
+        lines.append('I fixed these:')
         for c in changed:
             err = f" (couldn't save: {c['error']})" if c.get('error') else ''
             lines.append(f"- {c['name']}: {c['why']}{err}")
@@ -437,7 +592,7 @@ def build_email(result, last_fingerprint=None):
     if result.get('github') not in ('ok',):
         lines.append("I couldn't ask GitHub about pull requests tonight, so "
                      "no card was moved for a merge or a close.")
-    lines.append('Nothing was deleted. Every change has a note on its card.')
+    lines.append('Nothing was deleted. Every change has a note on its card or project.')
 
     n_fix = len([c for c in changed if not c.get('error')])
     subject = (f'[DailyNest] Board tidy: fixed {n_fix}, '
@@ -496,9 +651,10 @@ def run_scheduled(force=False, now=None):
         return {'ok': False, 'reason': f'Notion client unavailable: {e}'}
 
     result = tidy(client, write=True, now=now)
-    n_changed = (len(result['cards']['changed'])
-                 + len(result['roadmap']['changed']))
-    n_flags = len(result['cards']['flags']) + len(result['roadmap']['flags'])
+    n_changed = sum(len(result[k]['changed'])
+                    for k in ('cards', 'roadmap', 'projects'))
+    n_flags = sum(len(result[k]['flags'])
+                  for k in ('cards', 'roadmap', 'projects'))
     print(f"[board-tidy] {today}: changed {n_changed}, flagged {n_flags}, "
           f"github={result['github']}"
           + ('' if result['ok'] else f", INCOMPLETE: {result['reason']}"))
