@@ -34,10 +34,10 @@ def _event(db, uid, eid, title, day, **kw):
     with db._connection() as conn:
         conn.execute(
             "INSERT INTO pending_events (event_id, user_id, title, start_time, "
-            "child_name, source_email_id, source_subject, source_sender) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "child_name, source_email_id, source_subject, source_sender, "
+            "school_calendar_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (eid, uid, title, day, kw.get('child'), kw.get('source', ''),
-             kw.get('subject', ''), kw.get('sender', '')))
+             kw.get('subject', ''), kw.get('sender', ''), kw.get('cal_key')))
     return eid
 
 
@@ -413,3 +413,65 @@ def test_real_persist_without_pilot_changes_nothing(temp_db, monkeypatch):
     day2 = od.persist_one_brain_letter(temp_db, uid, _writer_austin(judged=False),
                                        'https://dailynest.io')
     assert len([r for r in day2['events'] if not r.get('_check_hidden')]) == 2
+
+
+def test_meg_fall_break_same_words_as_the_calendar_prints_once(db):
+    """Meg R., Oct 6: "Fall Break - no school" Oct 12-16 printed twice,
+    once from the published calendar and once as our own stored copy."""
+    uid = _user(db)
+    w = _event(db, uid, 'ev-fb', 'Fall Break - no school', '2026-10-12')
+    c = _event(db, uid, 'ev-fb-cal', 'Fall Break - no school', '2026-10-12',
+               cal_key='gms')
+    letter = {'events': [
+        {'title': 'Fall Break - no school', 'date': '2026-10-12',
+         'end_date': '2026-10-16', 'event_id': w},
+        {'title': 'Fall Break - no school', 'date': '2026-10-12',
+         'end_date': '2026-10-16', '_school_calendar': True, 'event_id': c}],
+        'action_items': []}
+    ii.after_persist(db, uid, letter)
+    assert len(letter['events']) == 1 and letter['events'][0]['event_id'] == c
+    assert db.get_pending_event(w)['hidden_reason'] == 'same_item'
+
+
+def test_a_different_span_is_not_a_copy(db):
+    """Same words, but one is the whole week and one is a single day: two
+    rows (a partial row beside its published span is a product call)."""
+    uid = _user(db)
+    w = _event(db, uid, 'ev-d1', 'Fall Break - no school', '2026-10-12')
+    c = _event(db, uid, 'ev-d2', 'Fall Break - no school', '2026-10-12',
+               cal_key='gms')
+    letter = {'events': [
+        {'title': 'Fall Break - no school', 'date': '2026-10-12', 'event_id': w},
+        {'title': 'Fall Break - no school', 'date': '2026-10-12',
+         'end_date': '2026-10-16', '_school_calendar': True, 'event_id': c}],
+        'action_items': []}
+    ii.after_persist(db, uid, letter)
+    assert len(letter['events']) == 2
+
+
+def test_another_kids_identical_day_off_is_not_a_copy(db):
+    uid = _user(db)
+    w = _event(db, uid, 'ev-k1', 'Holiday - schools closed', '2026-10-12')
+    c = _event(db, uid, 'ev-k2', 'Holiday - schools closed', '2026-10-12', cal_key='nw')
+    letter = {'events': [
+        {'title': 'Holiday - schools closed', 'date': '2026-10-12', 'child': 'Taylor',
+         'location': 'CORE Community School', 'event_id': w},
+        {'title': 'Holiday - schools closed', 'date': '2026-10-12', 'child': 'Logan',
+         'location': 'Northwestern Middle School', '_school_calendar': True,
+         'event_id': c}], 'action_items': []}
+    ii.after_persist(db, uid, letter)
+    assert len(letter['events']) == 2
+    assert db.get_item_identity_links(uid) == []
+
+
+def test_a_published_calendar_row_is_never_tucked_away(db):
+    uid = _user(db)
+    cal = _event(db, uid, 'ev-pc', 'Columbus Day - no school', '2026-10-12', cal_key='s')
+    keep = _event(db, uid, 'ev-em', 'Columbus Day (school closed)', '2026-10-12')
+    letter = {'events': [{'title': 'Columbus Day (school closed)', 'date': '2026-10-12',
+                          'event_id': keep, '_fold_key': 'k7'}], 'action_items': [],
+              '_folded_store_twins': [_fold_note('event', cal, 'exact',
+                                                 'Columbus Day - no school',
+                                                 survivor_key='k7')]}
+    ii.after_persist(db, uid, letter)
+    assert db.get_pending_event(cal)['hidden_at'] is None

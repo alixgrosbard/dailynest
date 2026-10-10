@@ -171,12 +171,34 @@ def _norm(text):
     return ' '.join(str(text or '').casefold().split())
 
 
+def _span(row):
+    start = str(row.get('date') or '')[:10]
+    end = str(row.get('end_date') or row.get('end_time') or '')[:10]
+    return start, (end if end > start else start)
+
+
+def _kids(row):
+    raw = str(row.get('child') or '')
+    names = {n.strip().casefold() for n in raw.replace('&', ',').split(',')}
+    return {n for n in names if n and n not in ('family', 'unknown', 'both', 'everyone')}
+
+
+def _kids_agree(a, b):
+    ka, kb = _kids(a), _kids(b)
+    return not (ka and kb and ka.isdisjoint(kb))
+
+
 def calendar_copy_pairs(parsed):
-    """(writer_row, calendar_row) pairs: an event the writer wrote whose
-    cited source subject IS a published school-calendar entry printed in
-    the same letter on the same day ("Holiday - schools closed
-    (Northwestern Middle School)"), the label the Remember block shows for
-    that calendar entry. An exact string, never word overlap."""
+    """(writer_row, calendar_row) pairs: an event printed in the same
+    letter as a published school-calendar entry, on the same days, that is
+    provably a copy of it. Proof is an exact string, never word overlap:
+      * the row's cited source subject IS the label the Remember block
+        shows for that calendar entry ("Holiday - schools closed
+        (Northwestern Middle School)");
+      * the row's title is the calendar entry's title, word for word
+        (Meg R.'s "Fall Break - no school" printed twice, Oct 6);
+      * the row cites the same published calendar link.
+    A curated row is never a copy."""
     events = [r for r in parsed.get('events') or [] if isinstance(r, dict)]
     calendar = []
     for row in events:
@@ -184,27 +206,44 @@ def calendar_copy_pairs(parsed):
             continue
         if (row.get('_school_calendar') or row.get('school_calendar_key')
                 or str(row.get('source') or '') == 'school_calendar'):
-            day = str(row.get('date') or '')[:10]
             title = _title(row, 'event')
             school = str(row.get('location') or row.get('school_name') or '').strip()
             labels = {_norm(title)}
             if school:
                 labels.add(_norm(f'{title} ({school})'))
-            if day and title:
-                calendar.append((day, labels, row))
+            if _span(row)[0] and title:
+                calendar.append((_span(row), labels, _norm(title),
+                                 str(row.get('source_url') or '').strip(), row))
     if not calendar:
         return []
     pairs = []
     for row in events:
         if (row.get('_check_hidden') or row.get('_school_calendar')
-                or row.get('school_calendar_key')):
+                or row.get('school_calendar_key')
+                or str(row.get('source') or '') == 'school_calendar'
+                or str(row.get('source_sender') or '').strip().lower()
+                == 'admin manual add'):
+            continue
+        span = _span(row)
+        if not span[0]:
             continue
         subject = _norm(row.get('source_subject'))
-        day = str(row.get('date') or '')[:10]
-        if not subject or not day:
-            continue
-        hits = [cal for d, labels, cal in calendar
-                if d == day and subject in labels and cal is not row]
+        title = _norm(_title(row, 'event'))
+        url = str(row.get('source_url') or '').strip()
+        hits = []
+        for cspan, labels, ctitle, curl, cal in calendar:
+            if cspan != span or cal is row:
+                continue
+            by_label = bool(subject and subject in labels)
+            if not (by_label or (title and title == ctitle)
+                    or (url and url == curl)):
+                continue
+            if not _kids_agree(row, cal):
+                continue                 # two kids' days off stay two
+            loc, cloc = _norm(row.get('location')), _norm(cal.get('location'))
+            if not by_label and loc and cloc and loc != cloc:
+                continue                 # two schools' days off stay two
+            hits.append(cal)
         if len(hits) == 1:
             pairs.append((row, hits[0]))
     return pairs
@@ -361,8 +400,8 @@ def record_links(db, user_id, parsed, act):
         if (str(stored_alias.get('user_id') or '') != str(user_id)
                 or str(stored_canon.get('user_id') or '') != str(user_id)):
             continue
-        if _is_curated_stored(stored_alias):
-            continue
+        if _is_curated_stored(stored_alias) or stored_alias.get('school_calendar_key'):
+            continue                     # hand-checked and published rows stay
         mapping = link_map(db, user_id)
         if canonical(mapping, kind, canon) == alias:
             continue                     # would close a loop
