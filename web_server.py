@@ -44054,6 +44054,14 @@ _ENUM_FLAGS = {
         'kill. Hides parent-life junk only when the row does not name a '
         'registered kid and does not look like school/camp/class/team/'
         'form/childcare'),
+    # Three states (2026-10-09). A bool here reported "off" while the
+    # founder's letter was already on the pilot. Unset = pilot only.
+    'SAME_FACT_JUDGE_ENABLED': (
+        'same_fact_judge', 'scope',
+        ('off', 'pilot', 'fleet'), 'pilot',
+        'which letters the AI repeat-spotter reads: off = nobody, '
+        'pilot = the pilot accounts only (founder first), fleet = every '
+        'family. One call per letter. Set 0 to turn it off, 1 for everyone'),
 }
 
 
@@ -46194,14 +46202,16 @@ _KNOWN_FLAGS = (
     #   dates in letters (letter_change_alarm.py). Set 0 to stop the email;
     #   the Business Report line stays. SUNSET: permanent kill switch.
     ('LETTER_CHANGE_ALARM', 'killsw', None),
-    #   SAME_FACT_JUDGE_ENABLED -- default OFF (2026-10-05). The AI second
-    #   reader (same_fact_judge.py) asked about near-miss row pairs the word
-    #   comparator refused; a verified "same" folds the twin to the Hidden
-    #   footer. Never run against a real model yet, so OFF until a trial on
-    #   delivered letters. OFF = no client built, no model call; the
-    #   word-proved folds still run. Set 1 to turn it on. SUNSET: delete the
-    #   switch after two clean founder weeks, or delete the judge.
-    ('SAME_FACT_JUDGE_ENABLED', 'bool', None),
+    #   SAME_FACT_JUDGE_ENABLED -- THREE states, not a bool (2026-10-09).
+    #   Unset = the pilot accounts only (founder first). 1 = every family.
+    #   0 = nobody. Reporting it as a bool hid the pilot: /admin/flags said
+    #   off while her letter was on. The AI second reader
+    #   (same_fact_judge.py) asks about near-miss pairs the word comparator
+    #   refused; a verified "same" folds the twin to the Hidden footer.
+    #   One call per letter. Word-proved folds still run when this is off.
+    #   SUNSET: delete the switch after two clean founder weeks graded off
+    #   delivered Resend HTML, or delete the judge if the trial says no.
+    ('SAME_FACT_JUDGE_ENABLED', 'enum', None),
     #   FOLD_HIDES_STORED_TWINS -- default OFF (2026-10-05). When a fold
     #   drops a row that was a STORED row (carry-forward brought it back),
     #   persist used to store that row hidden with no undo, so a wrong fold
