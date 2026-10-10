@@ -642,6 +642,9 @@ def handle_oauth_callback(callback_args: dict) -> dict:
             utm_content=utm_content,
             landing_path=landing_path,
             referer_url=referer_url,
+            utm_term=session.get('utm_term'),
+            fbclid=session.get('fbclid'),
+            gclid=session.get('gclid'),
         )
         print(
             f"[Auth] Created user {user_id} (cohort={cohort or 'none'}, "
@@ -768,10 +771,15 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     # the first checkpoint she can actually reach: Google consent granted.
     # Queued, not sent here — base.html pops session['fb_events'] on the next
     # render and fires it, so this costs nothing and cannot fail the callback.
-    _queued = list(session.get('fb_events') or [])
-    if 'Lead' not in _queued:
-        _queued.append('Lead')
-    session['fb_events'] = _queued
+    #
+    # 2026-10-09: only a NEW account is a lead. A returning customer signing
+    # back in fired Lead too, which inflated every ad set's lead count with
+    # people who were already paying. funnel_events.queue de-dupes and gives
+    # the event a stable id per account.
+    # An ADOPTED account was created at /start, which already counted it.
+    if not existing_user and not adopted_id:
+        import funnel_events
+        funnel_events.queue(session, funnel_events.LEAD, user_id)
 
     # Get updated user info
     user = db.get_user(user_id)

@@ -616,14 +616,9 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
             menu.classList.toggle('open');
         });
     }
-    var trialCtas = document.querySelectorAll('a.lp-cta-btn, .lp-closer a.cta');
-    for (var i = 0; i < trialCtas.length; i++) {
-        trialCtas[i].addEventListener('click', function() {
-            if (typeof fbq === 'function') {
-                fbq('track', 'InitiateCheckout');
-            }
-        });
-    }
+    // 2026-10-09: a "Start free trial" click is not a checkout, so it no
+    // longer fires Meta InitiateCheckout. That fires once, on the plan
+    // screen (funnel_events.py).
 })();
 </script>
 {% endblock %}
