@@ -44055,13 +44055,15 @@ _ENUM_FLAGS = {
         'registered kid and does not look like school/camp/class/team/'
         'form/childcare'),
     # Three states (2026-10-09). A bool here reported "off" while the
-    # founder's letter was already on the pilot. Unset = pilot only.
+    # founder's letter was already on the pilot. Unset = every family
+    # since 2026-10-10.
     'SAME_FACT_JUDGE_ENABLED': (
         'same_fact_judge', 'scope',
-        ('off', 'pilot', 'fleet'), 'pilot',
+        ('off', 'pilot', 'fleet'), 'fleet',
         'which letters the AI repeat-spotter reads: off = nobody, '
         'pilot = the pilot accounts only (founder first), fleet = every '
-        'family. One call per letter. Set 0 to turn it off, 1 for everyone'),
+        'family (the default). One call per letter. Set 0 to turn it off, '
+        'pilot for the founder only'),
 }
 
 
@@ -46211,14 +46213,14 @@ _KNOWN_FLAGS = (
     #   fleet weeks graded off delivered Resend HTML; keep the rule.
     ('WEEKLY_REPEAT_FOLD', 'killsw', None),
     #   SAME_FACT_JUDGE_ENABLED -- THREE states, not a bool (2026-10-09).
-    #   Unset = the pilot accounts only (founder first). 1 = every family.
-    #   0 = nobody. Reporting it as a bool hid the pilot: /admin/flags said
+    #   Unset = every family (2026-10-10; was the founder-only pilot).
+    #   'pilot' = the pilot accounts only. 0 = nobody. Reporting it as a bool hid the pilot: /admin/flags said
     #   off while her letter was on. The AI second reader
     #   (same_fact_judge.py) asks about near-miss pairs the word comparator
     #   refused; a verified "same" folds the twin to the Hidden footer.
     #   One call per letter. Word-proved folds still run when this is off.
-    #   SUNSET: delete the switch after two clean founder weeks graded off
-    #   delivered Resend HTML, or delete the judge if the trial says no.
+    #   SUNSET: delete the switch after two clean fleet weeks graded off
+    #   delivered Resend HTML, or delete the judge if the fleet says no.
     ('SAME_FACT_JUDGE_ENABLED', 'enum', None),
     #   FOLD_HIDES_STORED_TWINS -- default OFF (2026-10-05). When a fold
     #   drops a row that was a STORED row (carry-forward brought it back),

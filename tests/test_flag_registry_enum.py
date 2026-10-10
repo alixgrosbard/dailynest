@@ -329,14 +329,14 @@ def test_same_fact_judge_is_an_enum_not_a_bool(client, monkeypatch):
     assert reg['SAME_FACT_JUDGE_ENABLED'] == 'enum'
     monkeypatch.delenv('SAME_FACT_JUDGE_ENABLED', raising=False)
     f = _flags(client, monkeypatch)['SAME_FACT_JUDGE_ENABLED']
-    assert f['value'] == 'pilot' and f['default'] == 'pilot'
+    assert f['value'] == 'fleet' and f['default'] == 'fleet'
     assert f['allowed'] == ['off', 'pilot', 'fleet']
     assert 'on' not in f
     for raw, expect in (
             ('0', 'off'), ('off', 'off'), ('false', 'off'),
             ('1', 'fleet'), ('on', 'fleet'), ('yes', 'fleet'),
             ('true', 'fleet'),
-            ('', 'pilot'), ('banana', 'pilot')):
+            ('', 'fleet'), ('pilot', 'pilot'), ('banana', 'pilot')):
         monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', raw)
         assert sfj.scope() == expect, raw
         reported = _flags(client, monkeypatch)['SAME_FACT_JUDGE_ENABLED']
