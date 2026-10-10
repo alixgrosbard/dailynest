@@ -355,6 +355,12 @@ def _clean_letter_off_unless_asked(monkeypatch):
     # suite; their own test files turn them back on.
     monkeypatch.setenv('SINCE_YESTERDAY', '0')
     monkeypatch.setenv('TOMORROW_PREP', '0')
+    # Reminder memory (founder-only) and the nightly school calendar web
+    # search are on by default since 2026-10-10; off for the suite, and
+    # their own test files turn them back on.
+    monkeypatch.setenv('REMINDER_MEMORY_ENABLED', '0')
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH', '0')
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', '0')
 
 
 @pytest.fixture(autouse=True)

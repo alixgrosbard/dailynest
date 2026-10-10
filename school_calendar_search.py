@@ -20,9 +20,11 @@ practice run never searched. `SCHOOL_CALENDAR_SEARCH_VENDOR=anthropic`
 puts it back on Anthropic's web search. Only the finding step changed;
 every check on what gets saved is the same.
 
-Default OFF (`SCHOOL_CALENDAR_WEB_SEARCH`). A second switch
-(`SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE`) has to be on too before anything is
-stored -- with it off the whole run is a dry rehearsal: it searches,
+Unset = ON since 2026-10-10 (`SCHOOL_CALENDAR_WEB_SEARCH`, `0` stops it;
+Render's env list is full, so the default lives in code). A second switch
+(`SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE`, also unset = ON) lets the run write
+its search memory; a calendar is still only saved after Alix confirms it.
+With it set to 0 the whole run is a dry rehearsal: it searches,
 verifies, and reports what it WOULD save, and touches no table, no
 location overlay, and no search-memory cooldown, so the real run still
 happens once someone flips it.
@@ -130,16 +132,28 @@ def _env_int(name, default, lo, hi):
     return max(lo, min(v, hi))
 
 
+def _on_unless_off(name):
+    """Unset = ON; any non-truthy value (0, off, no) = OFF."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return True
+    return _truthy(raw)
+
+
 def web_search_enabled():
-    """The nightly tick runs at all. Default OFF."""
-    return _truthy(os.environ.get('SCHOOL_CALENDAR_WEB_SEARCH'))
+    """The nightly tick runs at all. Unset = ON since 2026-10-10 (Alix:
+    "turn it on"; Render's web service is at its 300 env-var cap, so the
+    default lives here). Set 0 to stop it."""
+    return _on_unless_off('SCHOOL_CALENDAR_WEB_SEARCH')
 
 
 def web_search_execute_enabled():
-    """The run may actually store a calendar. NOT chained to the flag
-    above on purpose -- the on-demand admin route honours this alone,
-    same idiom as COVERAGE_SWEEP_EXECUTE. Default OFF = dry run."""
-    return _truthy(os.environ.get('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE'))
+    """The run may write its 14-day search memory. It never saves a
+    calendar on its own: every found calendar waits for Alix's Right
+    school tap. NOT chained to the flag above on purpose -- the on-demand
+    admin route honours this alone, same idiom as COVERAGE_SWEEP_EXECUTE.
+    Unset = ON since 2026-10-10; 0 = dry run."""
+    return _on_unless_off('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE')
 
 
 def max_schools():
