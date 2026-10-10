@@ -1346,8 +1346,12 @@ class Database:
                 # be tracked without external analytics. utm_content was
                 # already in use via signup_cohort + session for the
                 # Mother's Day campaign; the rest are new 2026-05-06.
+                # utm_term, fbclid and gclid added 2026-10-09 (tracking
+                # card): the search keyword and the Meta / Google click ids,
+                # so a signup can be tied back to the exact ad click.
                 for _col in ('utm_source', 'utm_medium', 'utm_campaign',
-                             'utm_content', 'landing_path', 'referer_url'):
+                             'utm_content', 'landing_path', 'referer_url',
+                             'utm_term', 'fbclid', 'gclid'):
                     try:
                         cursor.execute(f"SELECT {_col} FROM users LIMIT 1")
                     except sqlite3.OperationalError:
@@ -5262,7 +5266,9 @@ class Database:
                     signup_cohort: str = None,
                     utm_source: str = None, utm_medium: str = None,
                     utm_campaign: str = None, utm_content: str = None,
-                    landing_path: str = None, referer_url: str = None) -> str:
+                    landing_path: str = None, referer_url: str = None,
+                    utm_term: str = None, fbclid: str = None,
+                    gclid: str = None) -> str:
         """Create a new user and return their ID.
 
         Acquisition attribution params (utm_*, landing_path, referer_url)
@@ -5277,11 +5283,11 @@ class Database:
                 """INSERT INTO users
                    (id, email, google_id, display_name, signup_cohort,
                     utm_source, utm_medium, utm_campaign, utm_content,
-                    landing_path, referer_url)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    landing_path, referer_url, utm_term, fbclid, gclid)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (user_id, email, google_id, display_name, signup_cohort,
                  utm_source, utm_medium, utm_campaign, utm_content,
-                 landing_path, referer_url)
+                 landing_path, referer_url, utm_term, fbclid, gclid)
             )
 
         # Auto-create a 1-person household so the post-deploy signup path

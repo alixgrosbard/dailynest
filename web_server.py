@@ -27,6 +27,7 @@ import referral_codes
 import partner_deals
 import inapp_browser
 import signup_link
+import funnel_events
 import kids_first
 import signup_v2
 import spend_report
@@ -2342,6 +2343,21 @@ def format_datetime_filter(value):
 
 
 # ============ AUTHENTICATION ROUTES =====
+def _is_own_site_url(url: str) -> bool:
+    """True when a referrer is one of our own pages (dailynest.io, join.,
+    or the host serving this request)."""
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(url).hostname or '').lower()
+        if not host:
+            return False
+        own = {'dailynest.io', 'www.dailynest.io', 'join.dailynest.io',
+               (request.host or '').split(':')[0].lower()}
+        return host in own
+    except Exception:
+        return False
+
+
 def _capture_attribution(landing_path: str = None):
     """Stash UTM params + referer + landing path into the session so
     create_user can persist them on signup. No-op if the user is
@@ -2363,12 +2379,22 @@ def _capture_attribution(landing_path: str = None):
     if 'user_id' in session:
         return  # already a user; don't overwrite original attribution
     partner_deals.restore_into_session(session, request)
-    for key in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content'):
+    for key in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content',
+                'utm_term'):
         v = (request.args.get(key) or '').strip()
         if v:
             session[key] = v[:120]  # cap to avoid pathological lengths
+    # Ad click ids (2026-10-09): the Meta and Google ids that tie this signup
+    # to the exact ad click. Saved onto the account at creation.
+    for key in ('fbclid', 'gclid'):
+        v = (request.args.get(key) or '').strip()
+        if v:
+            session[key] = v[:255]
     ref = (request.referrer or '').strip()
-    if ref:
+    # Our own pages are not where she came from (2026-10-09): with capture
+    # now also running on the kids page and the email door, an internal hop
+    # from the homepage must not overwrite the real outside referrer.
+    if ref and not _is_own_site_url(ref):
         session['referer_url'] = ref[:500]
     if landing_path:
         # Only set landing_path on the FIRST landing — preserve original
@@ -4842,9 +4868,14 @@ def auth_callback():
                 _exp_db = Database()
                 _exp_user = _exp_db.get_user(_uid)
                 if trial_experiment.user_skips_card(_exp_user):
-                    if trial_experiment.record_trial_started(
-                            _exp_db, _exp_user):
+                    _trial_now = trial_experiment.record_trial_started(
+                        _exp_db, _exp_user)
+                    if _trial_now:
                         _queue_gads_event('purchase')
+                        # Only the connect that STARTS the trial; a later
+                        # reconnect through the mailed link is not a signup.
+                        funnel_events.queue_trial_started(
+                            session, _uid, start_trial=True)
                     # Same confirmation the onboarding no-card end fires;
                     # the atomic send-once claim makes the pair safe.
                     _send_signup_confirmation_async(
@@ -5171,6 +5202,10 @@ def onboard_kids():
     one saved kid before /onboard/connect.
     """
     _capture_signup_plan_params()
+    # Ad links sometimes point straight here; until 2026-10-09 their tags
+    # were dropped because only the landing pages captured them.
+    if request.method == 'GET':
+        _capture_attribution(landing_path='/onboard/kids')
     inapp_cookies = []
     if (request.args.get(inapp_browser.MARKER) or '') == '1':
         inapp_cookies = []
@@ -6138,7 +6173,8 @@ def onboard_plan():
             # Meta Pixel: grandfathered users finish onboarding without
             # going through Stripe, so CompleteRegistration fires on the
             # dashboard render they're about to land on.
-            session['fb_events'] = ['CompleteRegistration']
+            funnel_events.queue(
+                session, funnel_events.COMPLETE_REGISTRATION, user_id)
             return redirect(url_for('dashboard'))
 
         # Non-grandfathered users: redirect to Stripe Checkout. Card is
@@ -6206,8 +6242,10 @@ def onboard_plan():
                 # not on any click, and once ever per subject via the
                 # atomic trial_started_at claim. Non-subjects (a fleet-wide
                 # CARD_FREE_TRIAL flip) keep the old no-conversion behavior.
-                if trial_experiment.record_trial_started(db, user):
+                _trial_now = trial_experiment.record_trial_started(db, user)
+                if _trial_now:
                     _queue_gads_event('purchase')
+                funnel_events.queue_trial_started(session, user_id, _trial_now)
                 flash('You\'re in. Your first digest is on its way.', 'success')
                 return redirect(_post_signup_landing())
 
@@ -6248,10 +6286,11 @@ def onboard_plan():
     # not tell a visitor who balked at the consent screen from one who got
     # all the way to the card and stopped. Queued for base.html to fire on
     # this render; deduped so a reload doesn't double-count.
-    _q = list(session.get('fb_events') or [])
-    if 'InitiateCheckout' not in _q:
-        _q.append('InitiateCheckout')
-    session['fb_events'] = _q
+    # 2026-10-09: once per account in this browser, with a stable id, so a
+    # refresh or a back-and-forth is not a second checkout. The homepage
+    # button no longer fires it (a click is not a checkout).
+    funnel_events.queue(session, funnel_events.INITIATE_CHECKOUT, user_id,
+                        once_per_account=True)
     # trial_card_required experiment: a no_card-arm user finishes signup on
     # this screen with no Stripe page after it, so the card-required copy
     # ("your card isn't charged until day 14") would promise a step that
@@ -9524,6 +9563,8 @@ def signup_start():
     proves she reads that mailbox.
     """
     _capture_signup_plan_params()
+    if request.method == 'GET':
+        _capture_attribution(landing_path='/start')
 
     # A real customer must never be routed into signup. Anyone with a live
     # session or a remember cookie is one; send them where they were going.
@@ -9610,6 +9651,9 @@ def signup_start():
             utm_content=session.get('utm_content'),
             landing_path=session.get('landing_path'),
             referer_url=session.get('referer_url'),
+            utm_term=session.get('utm_term'),
+            fbclid=session.get('fbclid'),
+            gclid=session.get('gclid'),
         )
     except Exception as e:
         print(f"[Signup] create_user failed for {email}: {e!r}")
@@ -9640,6 +9684,11 @@ def signup_start():
     # not on the submit click. Existing / claimed addresses above never
     # reach here.
     _queue_gads_event('lead')
+    # Meta Lead on the email door too (2026-10-09): until now only the Google
+    # door counted, so every Instagram signup was invisible to the ad set.
+    # Same stable id as the Google door, so an account that later connects
+    # Gmail is still one lead.
+    funnel_events.queue(session, funnel_events.LEAD, user_id)
     response = _signup_after_account(
         db, db.get_user(user_id) or {'id': user_id, 'email': email},
         ip, send_link_now)
@@ -10875,11 +10924,8 @@ def billing_success():
     # Meta deduplicates it against the server-side CAPI StartTrial (fired from
     # billing._on_checkout_completed with the same id). CompleteRegistration
     # has no server-side twin, so it stays a plain string entry.
-    start_trial_event = (
-        {'name': 'StartTrial', 'event_id': session_id}
-        if session_id else 'StartTrial'
-    )
-    session['fb_events'] = ['CompleteRegistration', start_trial_event]
+    # 2026-10-09: decided below, once we know whether the trial starts now.
+    # A no-card subject adding a card weeks later already sent both.
     # Google Ads purchase: Stripe just confirmed. This route redirects, so
     # the conversion fires on the dashboard page that actually loads — not
     # on the checkout button click, and not on refresh (session queue is
@@ -10900,6 +10946,9 @@ def billing_success():
         trial_experiment.record_event(db, _exp_user, 'card_collected_at')
         if trial_experiment.record_trial_started(db, _exp_user):
             _queue_gads_event('purchase')
+            funnel_events.queue_trial_started(
+                session, user_id, start_trial=True,
+                start_trial_event_id=session_id or None)
         # Spec: the arm must ride the Stripe customer as metadata. This is
         # the first moment a customer id reliably exists for this user.
         trial_experiment.stamp_stripe_customer(
@@ -10907,6 +10956,9 @@ def billing_success():
             trial_experiment.stored_arm(_exp_user))
     else:
         _queue_gads_event('purchase')
+        funnel_events.queue_trial_started(
+            session, user_id, start_trial=True,
+            start_trial_event_id=session_id or None)
     return redirect(_post_signup_landing())
 
 
@@ -27661,6 +27713,17 @@ def _acquisition_bucket(user: dict, billing_detail: dict) -> tuple:
     utm_campaign = (user.get('utm_campaign') or '').strip()
     sub = utm_campaign or '(no campaign)'
 
+    # 2026-10-09: Instagram and Facebook short tags. A paid medium is a
+    # Meta ad; anything else from those sources is a creator or organic post.
+    # Before this, utm_source=ig showed up as its own "Ig" bucket.
+    _paid = utm_medium in ('cpc', 'paid', 'paid_social', 'paidsocial', 'ppc',
+                           'cpm', 'ads', 'ad')
+    if utm_source in ('ig', 'instagram', 'fb') and _paid:
+        sub = f"{sub} · {utm_source}"
+        return ("Meta Ads", sub)
+    if utm_source in ('ig', 'fb'):
+        return ("Organic Social", f"{utm_source}{(' · ' + utm_campaign) if utm_campaign else ''}")
+
     if utm_source == 'meta' or utm_source == 'facebook':
         # Bucket as Meta Ads regardless of utm_medium — flag in
         # sub_source if the medium isn't 'cpc' (e.g., organic post
@@ -27682,6 +27745,10 @@ def _acquisition_bucket(user: dict, billing_detail: dict) -> tuple:
 
     if utm_source == 'referral':
         return ("Referral", utm_campaign or 'unspecified')
+
+    if not utm_source and (user.get('gclid') or '').strip():
+        # A Google click id with no tags is still a Google ad click.
+        return ("Google Ads", '(auto-tagged)')
 
     if utm_source:
         # Unrecognized utm_source — surface raw so we can spot new
@@ -43987,6 +44054,14 @@ _ENUM_FLAGS = {
         'kill. Hides parent-life junk only when the row does not name a '
         'registered kid and does not look like school/camp/class/team/'
         'form/childcare'),
+    # Three states (2026-10-09). A bool here reported "off" while the
+    # founder's letter was already on the pilot. Unset = pilot only.
+    'SAME_FACT_JUDGE_ENABLED': (
+        'same_fact_judge', 'scope',
+        ('off', 'pilot', 'fleet'), 'pilot',
+        'which letters the AI repeat-spotter reads: off = nobody, '
+        'pilot = the pilot accounts only (founder first), fleet = every '
+        'family. One call per letter. Set 0 to turn it off, 1 for everyone'),
 }
 
 
@@ -46127,14 +46202,24 @@ _KNOWN_FLAGS = (
     #   dates in letters (letter_change_alarm.py). Set 0 to stop the email;
     #   the Business Report line stays. SUNSET: permanent kill switch.
     ('LETTER_CHANGE_ALARM', 'killsw', None),
-    #   SAME_FACT_JUDGE_ENABLED -- default OFF (2026-10-05). The AI second
-    #   reader (same_fact_judge.py) asked about near-miss row pairs the word
-    #   comparator refused; a verified "same" folds the twin to the Hidden
-    #   footer. Never run against a real model yet, so OFF until a trial on
-    #   delivered letters. OFF = no client built, no model call; the
-    #   word-proved folds still run. Set 1 to turn it on. SUNSET: delete the
-    #   switch after two clean founder weeks, or delete the judge.
-    ('SAME_FACT_JUDGE_ENABLED', 'bool', None),
+    #   WEEKLY_REPEAT_FOLD -- unset = ON (2026-10-09). A weekly class
+    #   printed once a week, or one to-do written on two dates, prints once
+    #   on its soonest date with "Every Sunday through Nov 8." / "Also due
+    #   Oct 24."; the later weeks are held for carry_forward. Exact titles
+    #   only (row_hygiene.collapse_weekly_series / fold_same_todo_dates).
+    #   Set 0 for the old letter. SUNSET: retire the switch after two clean
+    #   fleet weeks graded off delivered Resend HTML; keep the rule.
+    ('WEEKLY_REPEAT_FOLD', 'killsw', None),
+    #   SAME_FACT_JUDGE_ENABLED -- THREE states, not a bool (2026-10-09).
+    #   Unset = the pilot accounts only (founder first). 1 = every family.
+    #   0 = nobody. Reporting it as a bool hid the pilot: /admin/flags said
+    #   off while her letter was on. The AI second reader
+    #   (same_fact_judge.py) asks about near-miss pairs the word comparator
+    #   refused; a verified "same" folds the twin to the Hidden footer.
+    #   One call per letter. Word-proved folds still run when this is off.
+    #   SUNSET: delete the switch after two clean founder weeks graded off
+    #   delivered Resend HTML, or delete the judge if the trial says no.
+    ('SAME_FACT_JUDGE_ENABLED', 'enum', None),
     #   FOLD_HIDES_STORED_TWINS -- default OFF (2026-10-05). When a fold
     #   drops a row that was a STORED row (carry-forward brought it back),
     #   persist used to store that row hidden with no undo, so a wrong fold
@@ -46407,7 +46492,7 @@ _KNOWN_FLAGS = (
     #     byte-identical. SUNSET: widen after two clean founder weeks
     #     graded off delivered HTML; delete when it is the default opener.
     ('TOMORROW_PREP', 'killsw', None),
-    #   REMINDER_MEMORY_ENABLED (2026-10-01, default OFF, founder-only,
+    #   REMINDER_MEMORY_ENABLED (2026-10-01; unset = ON since 2026-10-10, founder-only,
     #     reminder_memory.enabled_for) — a to-do a newer email asks about
     #     again is tagged "Asked again" and moved up; a to-do her mail
     #     proves she did (a confirmation naming it, or her own answer in
@@ -46416,7 +46501,7 @@ _KNOWN_FLAGS = (
     #     /admin/reminder-memory/replay?key=...&user=EMAIL[&days=4].
     #     OFF = byte-identical. SUNSET: widen after two clean founder
     #     weeks with no to-do wrongly closed; delete when it is default.
-    ('REMINDER_MEMORY_ENABLED', 'bool', None),
+    ('REMINDER_MEMORY_ENABLED', 'killsw', None),
     #   REMINDER_MEMORY_AUTO_CLOSE (2026-10-01, default OFF) — with the
     #     flag above on, a proven-done to-do is hidden and closed after
     #     delivery instead of carrying a "Looks done" line. SUNSET: decide
@@ -46455,7 +46540,9 @@ _KNOWN_FLAGS = (
     #     timeout. OFF = byte-identical. SUNSET: make unconditional once
     #     ON two clean weeks with no wrong-town complaint.
     ('WEATHER_CITY_DISPLAY', 'bool', None),
-    #   SCHOOL_CALENDAR_WEB_SEARCH (2026-09-27, default OFF,
+    #   SCHOOL_CALENDAR_WEB_SEARCH (2026-09-27; unset = ON since 2026-10-10,
+    #     the Render env list is full so the default lives in code; a found
+    #     calendar is still only saved after Alix confirms it;
     #     school_calendar_search.py) — a nightly, per-school web search
     #     for a THIN registered school (no useful near-term dates on
     #     file): finds the school's official site, verifies it is the
@@ -46470,9 +46557,10 @@ _KNOWN_FLAGS = (
     #     tick does nothing. SUNSET: retire both switches (make search
     #     unconditional) once ON two clean fleet weeks with no wrongly
     #     saved calendar found in the daily report; keep the report.
-    ('SCHOOL_CALENDAR_WEB_SEARCH', 'bool', None),
-    #   SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE — the run may actually STORE a
-    #     verified calendar (and remember a verified ZIP for weather).
+    ('SCHOOL_CALENDAR_WEB_SEARCH', 'killsw', None),
+    #   SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE (unset = ON since 2026-10-10) —
+    #     the run may write its 14-day search memory (and a verified ZIP);
+    #     since 2026-09-30 it never saves a calendar without Alix's tap.
     #     Deliberately NOT chained to SCHOOL_CALENDAR_WEB_SEARCH: the
     #     on-demand admin route honours this alone, same idiom as
     #     COVERAGE_SWEEP_EXECUTE. Default OFF = the night's report says
@@ -46480,7 +46568,7 @@ _KNOWN_FLAGS = (
     #     no location overlay, no search-memory cooldown — so the real
     #     run still happens once this is flipped. SUNSET: dies with
     #     SCHOOL_CALENDAR_WEB_SEARCH.
-    ('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'bool', None),
+    ('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'killsw', None),
     # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
     # hard-narrows to Alix, Becky, and Jordan and skips Sunday planning. SUNSET:
     # remove after two clean pilot weeks and an explicit rollout decision.
@@ -47375,7 +47463,7 @@ _ERROR_SAFE_SESSION_KEYS = (
     kids_first.PENDING_KIDS_KEY,
     kids_first.PENDING_KIDS_DONE_KEY,
     'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
-    'referer_url', 'landing_path', 'referrer_id', 'signup_cohort',
+    'fbclid', 'gclid', 'referer_url', 'landing_path', 'referrer_id', 'signup_cohort',
     'signup_plan', 'signup_cadence', signup_v2.PREVIEW_KEY,
 )
 

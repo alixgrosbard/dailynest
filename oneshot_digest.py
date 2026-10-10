@@ -13285,9 +13285,10 @@ def _one_brain_judge_same_fact(parsed, children, judge_ctx):
         return 0
     try:
         import same_fact_judge
-        # SAME_FACT_JUDGE_ENABLED (default OFF): no client, no model call,
-        # no fold from the judge. The word-proved folds above already ran.
-        if not same_fact_judge.enabled():
+        # SAME_FACT_JUDGE_ENABLED: unset = pilot accounts only, 1 = everyone,
+        # 0 = nobody. No client and no fold from the judge when this family
+        # is off. The word-proved folds above already ran.
+        if not same_fact_judge.enabled(judge_ctx.get('user_id')):
             return 0
         return same_fact_judge.apply(
             parsed, children, emails=judge_ctx.get('emails'),

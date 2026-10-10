@@ -60,17 +60,60 @@ _GENERIC_TOKENS = frozenset({
     'program', 'night', 'week', 'session', 'practice', 'game', 'lesson',
     'club', 'team', 'high', 'elementary', 'middle', 'public', 'center'})
 
-def enabled() -> bool:
-    """SAME_FACT_JUDGE_ENABLED, default OFF, read at call time. The judge
-    has never run against a real model (every test uses a fake client), so
-    it stays off until a real-model trial on delivered letters. Render's
-    env-var cap is full, so OFF lives here: unset = off, `1` = on. OFF means
-    no client is built and no model is called; the word-proved folds in
-    row_hygiene / the finalizer run either way. SUNSET: delete the switch
-    (judge always on) after two clean founder weeks graded off delivered
-    Resend HTML, or delete the judge if the trial says no."""
+_ON_VALUES = ('1', 'true', 'yes', 'on')
+_OFF_VALUES = ('0', 'false', 'no', 'off')
+
+
+def scope() -> str:
+    """READ-ONLY for /admin/flags. Names which families the judge runs for.
+
+    Three states, one parser (enabled() calls this, so the page and the
+    gate cannot drift):
+      * 'off' — explicit 0/false/no/off. Nobody, pilot included.
+      * 'fleet' — explicit 1/true/yes/on. Every family.
+      * 'pilot' — unset, blank, or anything else. PILOT_ACCOUNTS only.
+    An unknown raw value stays 'pilot' and is never echoed.
+    SUNSET: delete with the switch after two clean founder weeks graded
+    off delivered Resend HTML, or delete the judge if the trial says no.
+    """
     raw = (os.environ.get('SAME_FACT_JUDGE_ENABLED') or '').strip().lower()
-    return raw in ('1', 'true', 'yes', 'on')
+    if raw in _OFF_VALUES:
+        return 'off'
+    if raw in _ON_VALUES:
+        return 'fleet'
+    return 'pilot'
+
+
+def enabled(user_id=None) -> bool:
+    """Whether this family's letter may call the judge. Read at call time.
+
+    Unset = the pilot accounts only (founder first, 2026-10-09). Explicit
+    1 = everyone. Explicit 0 = nobody. The account lookup fails closed.
+    Render's env-var cap is full, so the pilot default lives here. OFF
+    means no client is built and no model is called; the word-proved folds
+    still run. SUNSET: same as scope().
+    """
+    mode = scope()
+    if mode == 'fleet':
+        return True
+    if mode == 'off':
+        return False
+    return _pilot_user(user_id)
+
+
+# Founder first; widen after her delivered letters are graded clean.
+PILOT_ACCOUNTS = frozenset({'alixgrosbard@gmail.com'})
+
+
+def _pilot_user(user_id) -> bool:
+    if not user_id or not PILOT_ACCOUNTS:
+        return False
+    try:
+        from database import Database
+        user = Database().get_user(user_id) or {}
+        return (user.get('email') or '').strip().lower() in PILOT_ACCOUNTS
+    except Exception:  # noqa: BLE001
+        return False
 
 
 _NUMBER_RE = re.compile(r'\d+')
@@ -393,14 +436,9 @@ def judge_model() -> str:
     return deep_review_model()
 
 
-def judge(pairs, emails, client, model, user_id=None, roster=None) -> List[dict]:
-    """ONE model call over ``pairs`` (from ``candidates``). Returns one dict
-    per pair, in order: ``{'verdict': 'same'|'prep'|'different'|'unsure',
-    'quote': str}``. A pair the model skipped, a SAME or PREP whose quote is
-    not found in what the judge was shown, or a PREP on anything but an
-    event-with-to-do pair, is ``unsure``. Raises on a failed
-    call or an unreadable answer; the caller treats that as "fold nothing"."""
-    import oneshot_digest as od
+def assemble_prompt(pairs, emails=None, roster=None):
+    """The exact prompt ``judge`` sends, plus the evidence each quote must
+    be found in. No model call. Used by the judge and by the cost check."""
     kid_names, org_names = _roster(roster)
     blocks, hays = [], []
     for n, (kind, a, b) in enumerate(pairs, 1):
@@ -414,6 +452,31 @@ def judge(pairs, emails, client, model, user_id=None, roster=None) -> List[dict]
         hays.append(ha + hb)
     kids = ', '.join(kid_names) or '(none on file)'
     prompt = _PROMPT.format(kids=kids, pairs='\n\n'.join(blocks))
+    return prompt, hays
+
+
+def estimate_list_price(prompt, n_pairs, model='gpt-5.6-luna',
+                        output_tokens=None):
+    """List-price dollars for one judge call. Input tokens are the prompt
+    length divided by 4 (there is no tokenizer here). Output defaults to a
+    short JSON line per pair, not the 4096 token cap. None when the model
+    has no list price — never a fake $0 for an unknown model."""
+    from llm_pricing import estimate_usd
+    n = max(0, int(n_pairs or 0))
+    in_tok = (len(prompt or '') // 4) if prompt else 0
+    out_tok = (40 * n) if output_tokens is None else int(output_tokens)
+    return estimate_usd(model, in_tok, out_tok)
+
+
+def judge(pairs, emails, client, model, user_id=None, roster=None) -> List[dict]:
+    """ONE model call over ``pairs`` (from ``candidates``). Returns one dict
+    per pair, in order: ``{'verdict': 'same'|'prep'|'different'|'unsure',
+    'quote': str}``. A pair the model skipped, a SAME or PREP whose quote is
+    not found in what the judge was shown, or a PREP on anything but an
+    event-with-to-do pair, is ``unsure``. Raises on a failed
+    call or an unreadable answer; the caller treats that as "fold nothing"."""
+    import oneshot_digest as od
+    prompt, hays = assemble_prompt(pairs, emails, roster)
     resp = od._messages_create(
         client, **od._oneshot_create_kwargs(model, prompt, max_tokens=4096))
     od._log_oneshot_call(resp, 'same_fact_judge', model, user_id)
@@ -635,7 +698,7 @@ def apply(parsed, children, emails=None, client=None, model=None,
         asked = 0
         if todo:
             ask = [pairs[i] for i in todo]
-            if client is None and not enabled():
+            if client is None and not enabled(user_id):
                 # Belt and braces: nothing in production builds a judge
                 # client while the switch is off, even if called directly.
                 return 0

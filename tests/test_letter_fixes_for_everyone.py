@@ -201,7 +201,9 @@ def test_identical_title_undated_beside_dated_folds():
 def test_an_undated_row_matching_two_different_days_is_left_alone():
     data = _data([
         _ev('Fieldston EC: Halloween Costume Swap', '2026-10-06', 'e1'),
-        _ev('Fieldston EC: Halloween Costume Swap', '2026-10-13', 'e3'),
+        # Not a whole week apart: a weekly repeat would print once
+        # (row_hygiene.collapse_weekly_series), which is not this test.
+        _ev('Fieldston EC: Halloween Costume Swap', '2026-10-08', 'e3'),
         _ev('EC Halloween Costume Swap', None, 'e2'),
     ])
     titles = _titles(_sections(_sender(), data))
