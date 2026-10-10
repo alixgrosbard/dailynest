@@ -42,8 +42,10 @@ this one. Removing the row from the letter takes the stored row's own id or
 the same words for the same kid, nothing looser: "Register Jack for fall
 soccer" never takes "Register for fall soccer travel team tryouts" with it.
 
-REMINDER_MEMORY_ENABLED (default OFF) + the founder allowlist below;
-REMINDER_MEMORY_ACCOUNTS may only narrow. OFF = byte-identical (the hook
+REMINDER_MEMORY_ENABLED (unset = ON since 2026-10-10, Alix: "yes"; Render's
+env list is full, so the default lives here; 0 = off) + the founder
+allowlist below; REMINDER_MEMORY_ACCOUNTS may only narrow. Close mode
+(REMINDER_MEMORY_AUTO_CLOSE) stays default OFF. OFF = byte-identical (the hook
 returns before anything here runs). Gmail is read only on live builds.
 This is the first code that reads her Sent folder: disclose it on the
 privacy page before widening beyond the founder.
@@ -225,8 +227,10 @@ def _truthy(value):
 
 
 def enabled_for(email):
-    """Flag on AND on the founder list; the env list can only narrow."""
-    if not _truthy(os.environ.get('REMINDER_MEMORY_ENABLED')):
+    """Flag on (unset = ON) AND on the founder list; the env list can only
+    narrow."""
+    switch = os.environ.get('REMINDER_MEMORY_ENABLED')
+    if switch is not None and str(switch).strip() and not _truthy(switch):
         return False
     addr = (email or '').strip().lower()
     if not addr or addr not in REMINDER_MEMORY_ALLOWLIST:

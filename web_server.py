@@ -46474,7 +46474,7 @@ _KNOWN_FLAGS = (
     #     byte-identical. SUNSET: widen after two clean founder weeks
     #     graded off delivered HTML; delete when it is the default opener.
     ('TOMORROW_PREP', 'killsw', None),
-    #   REMINDER_MEMORY_ENABLED (2026-10-01, default OFF, founder-only,
+    #   REMINDER_MEMORY_ENABLED (2026-10-01; unset = ON since 2026-10-10, founder-only,
     #     reminder_memory.enabled_for) — a to-do a newer email asks about
     #     again is tagged "Asked again" and moved up; a to-do her mail
     #     proves she did (a confirmation naming it, or her own answer in
@@ -46483,7 +46483,7 @@ _KNOWN_FLAGS = (
     #     /admin/reminder-memory/replay?key=...&user=EMAIL[&days=4].
     #     OFF = byte-identical. SUNSET: widen after two clean founder
     #     weeks with no to-do wrongly closed; delete when it is default.
-    ('REMINDER_MEMORY_ENABLED', 'bool', None),
+    ('REMINDER_MEMORY_ENABLED', 'killsw', None),
     #   REMINDER_MEMORY_AUTO_CLOSE (2026-10-01, default OFF) — with the
     #     flag above on, a proven-done to-do is hidden and closed after
     #     delivery instead of carrying a "Looks done" line. SUNSET: decide
@@ -46522,7 +46522,9 @@ _KNOWN_FLAGS = (
     #     timeout. OFF = byte-identical. SUNSET: make unconditional once
     #     ON two clean weeks with no wrong-town complaint.
     ('WEATHER_CITY_DISPLAY', 'bool', None),
-    #   SCHOOL_CALENDAR_WEB_SEARCH (2026-09-27, default OFF,
+    #   SCHOOL_CALENDAR_WEB_SEARCH (2026-09-27; unset = ON since 2026-10-10,
+    #     the Render env list is full so the default lives in code; a found
+    #     calendar is still only saved after Alix confirms it;
     #     school_calendar_search.py) — a nightly, per-school web search
     #     for a THIN registered school (no useful near-term dates on
     #     file): finds the school's official site, verifies it is the
@@ -46537,9 +46539,10 @@ _KNOWN_FLAGS = (
     #     tick does nothing. SUNSET: retire both switches (make search
     #     unconditional) once ON two clean fleet weeks with no wrongly
     #     saved calendar found in the daily report; keep the report.
-    ('SCHOOL_CALENDAR_WEB_SEARCH', 'bool', None),
-    #   SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE — the run may actually STORE a
-    #     verified calendar (and remember a verified ZIP for weather).
+    ('SCHOOL_CALENDAR_WEB_SEARCH', 'killsw', None),
+    #   SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE (unset = ON since 2026-10-10) —
+    #     the run may write its 14-day search memory (and a verified ZIP);
+    #     since 2026-09-30 it never saves a calendar without Alix's tap.
     #     Deliberately NOT chained to SCHOOL_CALENDAR_WEB_SEARCH: the
     #     on-demand admin route honours this alone, same idiom as
     #     COVERAGE_SWEEP_EXECUTE. Default OFF = the night's report says
@@ -46547,7 +46550,7 @@ _KNOWN_FLAGS = (
     #     no location overlay, no search-memory cooldown — so the real
     #     run still happens once this is flipped. SUNSET: dies with
     #     SCHOOL_CALENDAR_WEB_SEARCH.
-    ('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'bool', None),
+    ('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'killsw', None),
     # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
     # hard-narrows to Alix, Becky, and Jordan and skips Sunday planning. SUNSET:
     # remove after two clean pilot weeks and an explicit rollout decision.
