@@ -3645,3 +3645,189 @@ def apply(actions: List[dict], events: List[dict], today_iso: str,
     res.keep_kid_titles = titles_needing_kid(
         ((res.actions, 'action'), (res.events, 'event')))
     return res
+
+
+# ---------------------------------------------------------------------------
+# The same row on more than one date (founder 2026-10-09: "a letter must
+# never say the same thing twice"). Exact titles only: no word overlap, no
+# guessing. Kill switch WEEKLY_REPEAT_FOLD (unset = ON, 0 = off).
+# ---------------------------------------------------------------------------
+
+def weekly_repeat_fold_enabled() -> bool:
+    """WEEKLY_REPEAT_FOLD, unset = ON, read at call time. 0 = the old letter
+    (every weekly occurrence and every same-title to-do printed on its own
+    date). SUNSET: retire the switch after two clean fleet weeks graded off
+    delivered Resend HTML; keep the rule."""
+    raw = (os.environ.get('WEEKLY_REPEAT_FOLD') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+_WEEKDAY_NAMES = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
+                  'Saturday', 'Sunday')
+_MONTH_ABBR = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug',
+               'Sep', 'Oct', 'Nov', 'Dec')
+
+
+def _short_day(day) -> str:
+    return f'{_MONTH_ABBR[day.month - 1]} {day.day}'
+
+
+def _join_days(days) -> str:
+    labels = [_short_day(d) for d in days]
+    if len(labels) == 1:
+        return labels[0]
+    return ', '.join(labels[:-1]) + ' and ' + labels[-1]
+
+
+def _plain_text(value) -> str:
+    return ' '.join(re.findall(r'[a-z0-9]+', str(value or '').casefold()))
+
+
+def _says_status(row, kind: str) -> bool:
+    words = set(_WORD_RE.findall(
+        (row_title(row, kind) + ' ' + str(row.get('description') or '')).lower()))
+    return bool(words & STATUS_WORDS)
+
+
+def _series_key(row, kid_names):
+    """What must be identical for two dated events to be one weekly row:
+    the title (a/an/the and punctuation aside), the clock, the place, the
+    kids and the detail line. Anything else differing keeps both rows."""
+    return (same_fact_title(row_title(row, 'event')), row_clock(row),
+            _plain_text(row.get('location')),
+            effective_kid(row, 'event', kid_names),
+            _plain_text(row.get('description')))
+
+
+def collapse_weekly_series(events: List[dict], kid_names: Iterable[str] = (),
+                           org_names: Iterable[str] = ()):
+    """Return ``(kept, dropped_pairs)``. One class printed once per week
+    (Jen Himmel, Resend HTML 2026-10-09: "Soccer Superstars: Sunday soccer
+    · 10:30 AM" five times, Oct 11 to Nov 8; Lauren Freeman: "Kesher ·
+    9:15 AM" three Sundays) prints ONCE, on its soonest date, as a COPY
+    whose detail says the other dates: "Every Sunday through Nov 8." when
+    no week is missing, else "Also Oct 18 and Nov 1.".
+
+    Only rows that are word for word the same apart from the date: same
+    title, clock, place, kids and detail, dates a whole number of weeks
+    apart, single-day, no status word (a canceled week says something the
+    others do not and stays its own row), never curated, never a published
+    school calendar row, and never a later week the writer marked
+    must-know when the first is not. The rows left out are listed for
+    carry-forward by the renderer, so each comes back as its day nears."""
+    if not weekly_repeat_fold_enabled():
+        return list(events or []), []
+    rows = [r for r in (events or []) if isinstance(r, dict)]
+    eligible = []
+    for r in rows:
+        day = _parse_iso(row_date(r, 'event'))
+        if (not day or _span_end(r) or is_curated(r)
+                or is_published_calendar_row(r) or _says_status(r, 'event')
+                or not same_fact_title(row_title(r, 'event'))):
+            continue
+        eligible.append((day, r))
+    eligible.sort(key=lambda pair: pair[0])
+    groups = {}
+    for day, r in eligible:
+        groups.setdefault(_series_key(r, kid_names), []).append((day, r))
+    dropped_ids, dropped, replace = set(), [], {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        first_day, first = members[0]
+        chain, seen = [], {first_day}
+        for day, r in members[1:]:
+            if day in seen or (day - first_day).days % 7:
+                continue
+            if (r.get('_editorial_layer') == 'must_know'
+                    and first.get('_editorial_layer') != 'must_know'):
+                continue
+            seen.add(day)
+            chain.append((day, r))
+        if not chain:
+            continue
+        later = [d for d, _ in chain]
+        weeks = [(d - first_day).days // 7 for d in later]
+        if len(later) >= 2 and weeks == list(range(1, len(later) + 1)):
+            note = (f'Every {_WEEKDAY_NAMES[first_day.weekday()]} through '
+                    f'{_short_day(later[-1])}.')
+        else:
+            note = f'Also {_join_days(later)}.'
+        merged = dict(first)
+        detail = clean_detail(first.get('description'))
+        merged['description'] = (detail + ' ' + note).strip() if detail else note
+        merged['_weekly_series'] = [d.isoformat() for d in later]
+        replace[id(first)] = merged
+        for _day, r in chain:
+            dropped_ids.add(id(r))
+            dropped.append((r, merged))
+    out = []
+    for r in events or []:
+        if id(r) in dropped_ids:
+            continue
+        out.append(replace.get(id(r), r))
+    return out, dropped
+
+
+def fold_same_todo_dates(actions: List[dict], kid_names: Iterable[str] = (),
+                         org_names: Iterable[str] = ()):
+    """Return ``(kept, dropped_pairs)``. The same to-do written on two dates
+    (Danielle Aaron, Resend HTML 2026-10-09: "RSVP to Madeleine's 2nd
+    Birthday Party" due Oct 9 and again Oct 24, from the invitation and its
+    reminder) prints once, on its soonest date, as a COPY whose detail adds
+    "Also due Oct 24." so no date is lost.
+
+    Exact titles only (a/an/the, case and punctuation aside), the same kids
+    by the same test the weekly pass uses, at least one side dated. Never
+    a curated row, never a to-do the reminder pass marked as asked again or
+    as looking done (those lines say something the twin does not), and
+    never a to-do with a status word."""
+    if not weekly_repeat_fold_enabled():
+        return list(actions or []), []
+    rows = [r for r in (actions or []) if isinstance(r, dict)]
+    groups = {}
+    for r in rows:
+        key = same_fact_title(row_title(r, 'action'))
+        if (not key or is_curated(r) or _says_status(r, 'action')
+                or r.get('_asked_again') or r.get('_looks_done')):
+            continue
+        groups.setdefault((key, effective_kid(r, 'action', kid_names)), []).append(r)
+    dropped_ids, dropped, replace = set(), [], {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        dated = sorted((m for m in members if _parse_iso(row_date(m, 'action'))),
+                       key=lambda m: row_date(m, 'action'))
+        if not dated:
+            continue
+        first = dated[0]
+        first_day = row_date(first, 'action')
+        later_days, twins = [], []
+        for m in members:
+            if m is first:
+                continue
+            day = row_date(m, 'action')
+            if day and day != first_day:
+                parsed = _parse_iso(day)
+                if parsed and parsed not in later_days:
+                    later_days.append(parsed)
+            twins.append(m)
+        merged = dict(first)
+        if later_days:
+            later_days.sort()
+            note = f'Also due {_join_days(later_days)}.'
+            detail = clean_detail(first.get('description'))
+            merged['description'] = (detail + ' ' + note).strip() if detail else note
+        if (any(t.get('_editorial_layer') == 'must_know' for t in twins)
+                and first.get('_editorial_layer') != 'must_know'):
+            merged['_editorial_layer'] = 'must_know'
+        replace[id(first)] = merged
+        for t in twins:
+            dropped_ids.add(id(t))
+            dropped.append((t, merged))
+    out = []
+    for r in actions or []:
+        if id(r) in dropped_ids:
+            continue
+        out.append(replace.get(id(r), r))
+    return out, dropped

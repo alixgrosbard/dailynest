@@ -46202,6 +46202,14 @@ _KNOWN_FLAGS = (
     #   dates in letters (letter_change_alarm.py). Set 0 to stop the email;
     #   the Business Report line stays. SUNSET: permanent kill switch.
     ('LETTER_CHANGE_ALARM', 'killsw', None),
+    #   WEEKLY_REPEAT_FOLD -- unset = ON (2026-10-09). A weekly class
+    #   printed once a week, or one to-do written on two dates, prints once
+    #   on its soonest date with "Every Sunday through Nov 8." / "Also due
+    #   Oct 24."; the later weeks are held for carry_forward. Exact titles
+    #   only (row_hygiene.collapse_weekly_series / fold_same_todo_dates).
+    #   Set 0 for the old letter. SUNSET: retire the switch after two clean
+    #   fleet weeks graded off delivered Resend HTML; keep the rule.
+    ('WEEKLY_REPEAT_FOLD', 'killsw', None),
     #   SAME_FACT_JUDGE_ENABLED -- THREE states, not a bool (2026-10-09).
     #   Unset = the pilot accounts only (founder first). 1 = every family.
     #   0 = nobody. Reporting it as a bool hid the pilot: /admin/flags said

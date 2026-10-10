@@ -7539,9 +7539,15 @@ class DigestSender:
             # published break leave, a row whose time was replaced leaves,
             # and the standard's one_fact_one_row folds the rest.
             import letter_standard as _ls_render
+            self._weekly_held = []
             _events, _actions, _dropped = _ls_render.one_fact_one_row(
                 _events, _actions, _kid_names, _org_names)
             _gone_ids = {id(_g) for _g, _k in _dropped}
+            # A weekly class prints once; the later weeks are listed
+            # invisibly so carry_forward brings each back as its day nears.
+            self._weekly_held = [('event', _g, 'weekly_series')
+                                 for _g, _k in _dropped
+                                 if isinstance(_k, dict) and _k.get('_weekly_series')]
             if any(id(_a) in _gone_ids
                    for _a in (parsed_data.get('action_items') or [])):
                 parsed_data = dict(parsed_data, action_items=_actions)
@@ -27702,11 +27708,12 @@ class DigestSender:
         # (letter_fit.mailed_html strips it).
         held_comment = ''
         _clean_report = getattr(self, '_clean_letter_report', None)
-        if _clean_report and _clean_report.get('held'):
+        _held = list((_clean_report or {}).get('held') or [])
+        _held += list(getattr(self, '_weekly_held', None) or [])
+        if _held:
             try:
                 import clean_letter as _clean_letter
-                held_comment = _clean_letter.held_ids_comment(
-                    _clean_report.get('held'))
+                held_comment = _clean_letter.held_ids_comment(_held)
             except Exception:
                 held_comment = ''
         if (not any(title == _letter_fit.FURTHER_OUT_HEADING
