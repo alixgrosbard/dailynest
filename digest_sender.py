@@ -6712,6 +6712,8 @@ class DigestSender:
             except Exception as _change_error:
                 print(f'[schedule-change] subject skipped (non-fatal): {_change_error}')
             must = []
+            _letter_events = [item for item in (parsed_data.get('events') or [])
+                              if self._one_brain_row_is_visible(item)]
             for kind, key in (('event', 'events'),
                               ('action', 'action_items')):
                 for item in parsed_data.get(key) or []:
@@ -6724,9 +6726,12 @@ class DigestSender:
                     if title:
                         day = str(item.get(
                             'date' if kind == 'event' else 'deadline') or '9999')
-                        must.append((day, title))
+                        must.append((self._subject_planned_off(
+                            kind, item, _letter_events), day, title))
             if must:
-                lead = sorted(must, key=lambda row: row[0])[0][1]
+                # A planned day off (a holiday, a PD day) is never the
+                # subject while anything else could be (2026-10-09).
+                lead = sorted(must, key=lambda row: (row[0], row[1]))[0][2]
                 return 'DailyNest: ' + lead[:90]
             return 'DailyNest: Your daily briefing'
         if getattr(self, '_use_v2_layout', False):
@@ -7915,6 +7920,8 @@ class DigestSender:
                     if _title(kind, item):
                         return _title(kind, item)
             must = []
+            letter_events = [item for _heading, rows in sections
+                             for kind, item in rows if kind == 'event']
             for _heading, rows in sections:
                 for kind, item in rows:
                     if item.get('_editorial_layer') != 'must_know':
@@ -7922,13 +7929,32 @@ class DigestSender:
                     if _subject_demoted(item):
                         continue
                     if _title(kind, item):
-                        must.append((_day_of(kind, item) or '9999',
-                                     _title(kind, item)))
+                        must.append((self._subject_planned_off(
+                            kind, item, letter_events),
+                            _day_of(kind, item) or '9999',
+                            _title(kind, item)))
             if must:
-                return sorted(must, key=lambda row: row[0])[0][1]
+                # A planned day off leads only when nothing else can.
+                return sorted(must, key=lambda row: (row[0], row[1]))[0][2]
         except Exception as e:
             print(f'[clean-letter] subject lead skipped (non-fatal): {e}')
         return ''
+
+    @staticmethod
+    def _subject_planned_off(kind, item, letter_events) -> bool:
+        """True for a planned day off (holiday, break, PD or institute day)
+        that should not be the subject while any other row can be: six of
+        twelve letters on 2026-10-09 led with one. Same rule the schedule-
+        change lead uses (schedule_change_lead.is_planned_day_off), with the
+        letter's own rows as evidence. Fail-open: an error is 'not planned',
+        the old subject."""
+        if kind != 'event':
+            return False
+        try:
+            import schedule_change_lead as _scl
+            return bool(_scl.is_planned_day_off_subject(item, letter_events))
+        except Exception:
+            return False
 
     def _clean_letter_active(self) -> bool:
         """THE CLEAN LETTER for this account (clean_letter.py). Fail-closed:
