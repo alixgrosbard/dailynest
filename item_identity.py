@@ -59,6 +59,12 @@ PILOT_ACCOUNTS = frozenset({'alixgrosbard@gmail.com'})
 STRONG_REASONS = ('exact', 'same_source', 'retitled', 'judged_same',
                   'calendar_copy')
 HIDE_REASON = 'same_item'
+# The item itself still prints under the same words (an exact twin, our own
+# rewrite of the row, or the school's published day), so the old copy is
+# not listed under "Hidden by a safety check": it would read as hidden
+# content when it is the very row she is looking at, and an Undo there
+# would only bring the repeat back.
+QUIET_REASONS = ('exact', 'retitled', 'calendar_copy')
 MAX_CHAIN = 8
 
 
@@ -141,6 +147,10 @@ def canonical(mapping, kind, item_id):
 
 _ID_KEYS = {'event': ('event_id', '_carried_id'),
             'action': ('_action_id', '_carried_id')}
+# Every key the renderer may read a row's stored id from when it signs
+# Done / Hide / Dismiss links.
+_CONTROL_ID_KEYS = ('event_id', '_event_id', '_action_id', 'action_id',
+                    'item_id', '_state_item_id', 'id')
 _LISTS = (('event', 'events', 'title', 'date'),
           ('action', 'action_items', 'task', 'deadline'))
 
@@ -421,7 +431,7 @@ def record_links(db, user_id, parsed, act):
                 hidden = bool(fn and fn(user_id, alias, HIDE_REASON))
             except Exception as exc:  # noqa: BLE001
                 print(f'[item-identity] hide failed (non-fatal): {exc}')
-        if hidden:
+        if hidden and reason not in QUIET_REASONS:
             parsed.setdefault('_one_brain_hidden', []).append({
                 'kind': kind, 'title': at or _title(stored_alias, kind),
                 'reason': f'same as: {ct[:60]}', 'id': alias})
@@ -449,11 +459,23 @@ def one_id_one_row(parsed, mapping):
             groups.setdefault(canonical(mapping, kind, rid), []).append(row)
         drop = []
         for canon, members in groups.items():
-            if len(members) < 2:
-                continue
             survivor = next((r for r in members
                              if str(r.get(_ID_KEYS[kind][0])) == canon),
                             members[0])
+            # The printed row answers to the item's one id, so Done, Hide
+            # and Dismiss close the item, never only a tucked-away copy
+            # the store happened to reuse for today's wording.
+            key = _ID_KEYS[kind][0]
+            alias_id = str(survivor.get(key))
+            if alias_id != canon:
+                survivor['_identity_alias_id'] = alias_id
+                for k in _CONTROL_ID_KEYS:
+                    if str(survivor.get(k) or '') == alias_id:
+                        survivor[k] = canon
+                print(f'[item-identity] printing under the item id ({kind}): '
+                      f'{alias_id} -> {canon}')
+            if len(members) < 2:
+                continue
             for row in members:
                 if row is survivor:
                     continue

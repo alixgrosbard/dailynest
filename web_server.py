@@ -44061,8 +44061,6 @@ _ENUM_FLAGS = {
         'kill. Hides parent-life junk only when the row does not name a '
         'registered kid and does not look like school/camp/class/team/'
         'form/childcare'),
-    # Three states (2026-10-09). A bool here reported "off" while the
-    # founder's letter was already on the pilot. Unset = pilot only.
     # Three states (2026-10-10). Unset = pilot only (founder first).
     'ITEM_IDENTITY_ENABLED': (
         'item_identity', 'scope',
@@ -44072,6 +44070,8 @@ _ENUM_FLAGS = {
         'footer, one tap back) and rows print once by ID. off = nobody, '
         'pilot = the pilot accounts only (founder first), fleet = every '
         'family. Set 0 to turn it off, 1 for everyone'),
+    # Three states (2026-10-09). A bool here reported "off" while the
+    # founder's letter was already on the pilot. Unset = pilot only.
     'SAME_FACT_JUDGE_ENABLED': (
         'same_fact_judge', 'scope',
         ('off', 'pilot', 'fleet'), 'pilot',

@@ -148,8 +148,10 @@ def test_family_friday_exact_twin_is_tucked_away_with_undo(db):
     ii.after_persist(db, uid, letter)
     stored = db.get_pending_event(old)
     assert stored['hidden_reason'] == 'same_item'
-    entry = letter['_one_brain_hidden'][-1]
-    assert entry['id'] == old and entry['kind'] == 'event'   # Undo link target
+    # The same words still print, so the old copy is not listed as hidden
+    # content (reviewer, 2026-10-10: it read as noise and its Undo only
+    # brought the repeat back).
+    assert not letter.get('_one_brain_hidden')
 
     # Undo: the parent takes it back. The link is undone and never written
     # again, even when tomorrow's letter makes the same fold.
@@ -475,3 +477,42 @@ def test_a_published_calendar_row_is_never_tucked_away(db):
                                                  survivor_key='k7')]}
     ii.after_persist(db, uid, letter)
     assert db.get_pending_event(cal)['hidden_at'] is None
+
+
+def test_same_source_copy_is_listed_with_undo(db):
+    uid = _user(db)
+    twin = _event(db, uid, 'ev-t2', 'Pay HHS cafeteria balance', '2026-10-09', source='g1')
+    keep = _event(db, uid, 'ev-k2', "Pay Charlie's Harrison High cafeteria balance",
+                  '2026-10-09', source='g1')
+    letter = {'events': [{'title': "Pay Charlie's Harrison High cafeteria balance",
+                          'date': '2026-10-09', 'event_id': keep, '_fold_key': 'k2'}],
+              'action_items': [],
+              '_folded_store_twins': [_fold_note('event', twin, 'paraphrase',
+                                                 'Pay HHS cafeteria balance',
+                                                 same_source=True)]}
+    ii.after_persist(db, uid, letter)
+    entry = letter['_one_brain_hidden'][-1]
+    assert entry['id'] == twin and entry['kind'] == 'event'   # Undo link target
+
+
+def test_a_reused_copy_prints_under_the_item_id():
+    """Reviewer, 2026-10-10: the store can hand today's wording the tucked
+    away copy's id. Done / Hide on that row must close the item itself."""
+    mapping = {('action', 'act-old'): 'act-real'}
+    letter = {'events': [],
+              'action_items': [{'task': 'Sign the field trip form',
+                                '_action_id': 'act-old',
+                                '_state_item_id': 'act-old'}]}
+    assert ii.one_id_one_row(letter, mapping) == 0
+    row = letter['action_items'][0]
+    assert row['_action_id'] == 'act-real'
+    assert row['_state_item_id'] == 'act-real'
+    assert row['_identity_alias_id'] == 'act-old'
+
+
+def test_a_row_with_no_link_keeps_its_id():
+    letter = {'events': [{'title': 'Picture day', 'event_id': 'ev-1'}],
+              'action_items': []}
+    assert ii.one_id_one_row(letter, {}) == 0
+    assert letter['events'][0]['event_id'] == 'ev-1'
+    assert '_identity_alias_id' not in letter['events'][0]
