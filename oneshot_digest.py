@@ -13391,8 +13391,11 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
             # stay two rows.
             fact = _one_brain_same_fact_key(row, kind)
             if fact is not None and fact in facts:
+                # Same words, day, audience and clock, but no shared email
+                # and no place check: right for today's letter, too weak to
+                # tuck a saved row away for good (two schools' Picture Day).
                 _note_folded_store_twin(parsed, kind, row, facts[fact],
-                                        why='exact', identity_only=True)
+                                        why='exact_fact', identity_only=True)
                 _preserve_one_brain_highlight_snapshot(facts[fact], row, kind)
                 _merge_one_brain_provable_twins(facts[fact], row)
                 continue

@@ -148,10 +148,8 @@ def test_family_friday_exact_twin_is_tucked_away_with_undo(db):
     ii.after_persist(db, uid, letter)
     stored = db.get_pending_event(old)
     assert stored['hidden_reason'] == 'same_item'
-    # The same words still print, so the old copy is not listed as hidden
-    # content (reviewer, 2026-10-10: it read as noise and its Undo only
-    # brought the repeat back).
-    assert not letter.get('_one_brain_hidden')
+    entry = letter['_one_brain_hidden'][-1]
+    assert entry['id'] == old and entry['kind'] == 'event'   # Undo link target
 
     # Undo: the parent takes it back. The link is undone and never written
     # again, even when tomorrow's letter makes the same fold.
@@ -417,22 +415,83 @@ def test_real_persist_without_pilot_changes_nothing(temp_db, monkeypatch):
     assert len([r for r in day2['events'] if not r.get('_check_hidden')]) == 2
 
 
-def test_meg_fall_break_same_words_as_the_calendar_prints_once(db):
-    """Meg R., Oct 6: "Fall Break - no school" Oct 12-16 printed twice,
-    once from the published calendar and once as our own stored copy."""
+def test_same_words_as_a_calendar_day_off_is_not_proof(db):
+    """Review, 2026-10-10: Taylor's school (CORE) emails "Fall Break - no
+    school" for the same district week Northwestern publishes, with no
+    place on the email. Same words are not proof: two rows, nothing hidden."""
     uid = _user(db)
     w = _event(db, uid, 'ev-fb', 'Fall Break - no school', '2026-10-12')
     c = _event(db, uid, 'ev-fb-cal', 'Fall Break - no school', '2026-10-12',
+               cal_key='nw')
+    letter = {'events': [
+        {'title': 'Fall Break - no school', 'date': '2026-10-12',
+         'end_date': '2026-10-16', 'child': 'Taylor', 'event_id': w,
+         'source_subject': 'Fall Break - no school'},
+        {'title': 'Fall Break - no school', 'date': '2026-10-12',
+         'end_date': '2026-10-16', '_school_calendar': True,
+         'location': 'Northwestern Middle School', 'event_id': c}],
+        'action_items': []}
+    ii.after_persist(db, uid, letter)
+    assert len(letter['events']) == 2
+    assert db.get_pending_event(w)['hidden_at'] is None
+    assert db.get_item_identity_links(uid) == []
+
+
+def test_meg_fall_break_cited_from_the_calendar_prints_once(db):
+    """Meg R., Oct 6: the writer copied the published Fall Break entry
+    (it cites the calendar's own label, school included): one row."""
+    uid = _user(db)
+    w = _event(db, uid, 'ev-fb2', 'Fall Break - no school', '2026-10-12')
+    c = _event(db, uid, 'ev-fb2-cal', 'Fall Break - no school', '2026-10-12',
                cal_key='gms')
     letter = {'events': [
         {'title': 'Fall Break - no school', 'date': '2026-10-12',
-         'end_date': '2026-10-16', 'event_id': w},
+         'end_date': '2026-10-16', 'event_id': w,
+         'source_subject': 'Fall Break - no school (Grassland Middle School)'},
         {'title': 'Fall Break - no school', 'date': '2026-10-12',
-         'end_date': '2026-10-16', '_school_calendar': True, 'event_id': c}],
+         'end_date': '2026-10-16', '_school_calendar': True,
+         'location': 'Grassland Middle School', 'event_id': c}],
         'action_items': []}
     ii.after_persist(db, uid, letter)
     assert len(letter['events']) == 1 and letter['events'][0]['event_id'] == c
     assert db.get_pending_event(w)['hidden_reason'] == 'same_item'
+
+
+def test_undo_holds_whichever_way_round_the_pair_comes_back(db):
+    """Review, 2026-10-10: after Undo on X -> Y, tomorrow's fold may keep X
+    and drop Y. That is the same pair; it must not collapse again."""
+    uid = _user(db)
+    x = _event(db, uid, 'ev-x', 'Family Friday', '2026-10-09')
+    y = _event(db, uid, 'ev-y', 'Family Friday', '2026-10-09', child='Jack')
+    db.add_item_identity_link(uid, 'event', x, y, 'exact', 'test')
+    db.undo_item_identity_links(uid, 'event', x)
+    letter = {'events': [{'title': 'Family Friday', 'date': '2026-10-09',
+                          'event_id': x, '_fold_key': 'kx'}],
+              'action_items': [],
+              '_folded_store_twins': [dict(_fold_note(
+                  'event', y, 'exact', 'Family Friday', identity_only=True),
+                  survivor_key='kx')]}
+    ii.after_persist(db, uid, letter)
+    assert db.get_item_identity_links(uid) == []
+    assert db.get_pending_event(y)['hidden_at'] is None
+
+
+def test_same_words_same_day_from_two_emails_is_not_linked(db):
+    """Review, 2026-10-10: "Picture Day" at PS 198 and at Sacred Heart fold
+    in today's letter (same words, day, clock) but nothing ties them to
+    one email or one place, so no saved row is tucked away."""
+    uid = _user(db)
+    a = _event(db, uid, 'ev-pa', 'Picture Day', '2026-10-15', source='g1')
+    b = _event(db, uid, 'ev-pb', 'Picture Day', '2026-10-15', source='g2', child='Lucie')
+    letter = {'events': [{'title': 'Picture Day', 'date': '2026-10-15',
+                          'event_id': a, '_fold_key': 'ka'}],
+              'action_items': [],
+              '_folded_store_twins': [dict(_fold_note(
+                  'event', b, 'exact_fact', 'Picture Day', identity_only=True),
+                  survivor_key='ka')]}
+    ii.after_persist(db, uid, letter)
+    assert db.get_item_identity_links(uid) == []
+    assert db.get_pending_event(b)['hidden_at'] is None
 
 
 def test_a_different_span_is_not_a_copy(db):
@@ -493,21 +552,6 @@ def test_same_source_copy_is_listed_with_undo(db):
     ii.after_persist(db, uid, letter)
     entry = letter['_one_brain_hidden'][-1]
     assert entry['id'] == twin and entry['kind'] == 'event'   # Undo link target
-
-
-def test_a_reused_copy_prints_under_the_item_id():
-    """Reviewer, 2026-10-10: the store can hand today's wording the tucked
-    away copy's id. Done / Hide on that row must close the item itself."""
-    mapping = {('action', 'act-old'): 'act-real'}
-    letter = {'events': [],
-              'action_items': [{'task': 'Sign the field trip form',
-                                '_action_id': 'act-old',
-                                '_state_item_id': 'act-old'}]}
-    assert ii.one_id_one_row(letter, mapping) == 0
-    row = letter['action_items'][0]
-    assert row['_action_id'] == 'act-real'
-    assert row['_state_item_id'] == 'act-real'
-    assert row['_identity_alias_id'] == 'act-old'
 
 
 def test_a_row_with_no_link_keeps_its_id():

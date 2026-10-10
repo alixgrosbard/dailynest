@@ -59,12 +59,6 @@ PILOT_ACCOUNTS = frozenset({'alixgrosbard@gmail.com'})
 STRONG_REASONS = ('exact', 'same_source', 'retitled', 'judged_same',
                   'calendar_copy')
 HIDE_REASON = 'same_item'
-# The item itself still prints under the same words (an exact twin, our own
-# rewrite of the row, or the school's published day), so the old copy is
-# not listed under "Hidden by a safety check": it would read as hidden
-# content when it is the very row she is looking at, and an Undo there
-# would only bring the repeat back.
-QUIET_REASONS = ('exact', 'retitled', 'calendar_copy')
 MAX_CHAIN = 8
 
 
@@ -147,10 +141,6 @@ def canonical(mapping, kind, item_id):
 
 _ID_KEYS = {'event': ('event_id', '_carried_id'),
             'action': ('_action_id', '_carried_id')}
-# Every key the renderer may read a row's stored id from when it signs
-# Done / Hide / Dismiss links.
-_CONTROL_ID_KEYS = ('event_id', '_event_id', '_action_id', 'action_id',
-                    'item_id', '_state_item_id', 'id')
 _LISTS = (('event', 'events', 'title', 'date'),
           ('action', 'action_items', 'task', 'deadline'))
 
@@ -201,14 +191,16 @@ def _kids_agree(a, b):
 def calendar_copy_pairs(parsed):
     """(writer_row, calendar_row) pairs: an event printed in the same
     letter as a published school-calendar entry, on the same days, that is
-    provably a copy of it. Proof is an exact string, never word overlap:
+    provably a copy of it. Proof is that the writer cited the calendar
+    entry itself, never matching words:
       * the row's cited source subject IS the label the Remember block
-        shows for that calendar entry ("Holiday - schools closed
-        (Northwestern Middle School)");
-      * the row's title is the calendar entry's title, word for word
-        (Meg R.'s "Fall Break - no school" printed twice, Oct 6);
+        shows for that entry, school name included ("Holiday - schools
+        closed (Northwestern Middle School)");
       * the row cites the same published calendar link.
-    A curated row is never a copy."""
+    The same title alone is NOT proof: two schools close for the same
+    district break under the same words, and the school's own email
+    rarely carries a place (review, 2026-10-10). A curated row is never a
+    copy."""
     events = [r for r in parsed.get('events') or [] if isinstance(r, dict)]
     calendar = []
     for row in events:
@@ -218,9 +210,7 @@ def calendar_copy_pairs(parsed):
                 or str(row.get('source') or '') == 'school_calendar'):
             title = _title(row, 'event')
             school = str(row.get('location') or row.get('school_name') or '').strip()
-            labels = {_norm(title)}
-            if school:
-                labels.add(_norm(f'{title} ({school})'))
+            labels = {_norm(f'{title} ({school})')} if school else set()
             if _span(row)[0] and title:
                 calendar.append((_span(row), labels, _norm(title),
                                  str(row.get('source_url') or '').strip(), row))
@@ -238,21 +228,16 @@ def calendar_copy_pairs(parsed):
         if not span[0]:
             continue
         subject = _norm(row.get('source_subject'))
-        title = _norm(_title(row, 'event'))
         url = str(row.get('source_url') or '').strip()
         hits = []
         for cspan, labels, ctitle, curl, cal in calendar:
             if cspan != span or cal is row:
                 continue
-            by_label = bool(subject and subject in labels)
-            if not (by_label or (title and title == ctitle)
+            if not ((subject and subject in labels)
                     or (url and url == curl)):
                 continue
             if not _kids_agree(row, cal):
                 continue                 # two kids' days off stay two
-            loc, cloc = _norm(row.get('location')), _norm(cal.get('location'))
-            if not by_label and loc and cloc and loc != cloc:
-                continue                 # two schools' days off stay two
             hits.append(cal)
         if len(hits) == 1:
             pairs.append((row, hits[0]))
@@ -358,14 +343,22 @@ def _is_curated_stored(row):
     return str((row or {}).get('source_sender') or '').strip().lower() == 'admin manual add'
 
 
-def _printing_ids(parsed, kind):
+def _printing_ids(parsed, kind, skip_calendar_copy=False):
+    """The stored id each printing row answers to.
+    A writer's calendar copy about to fold into its calendar row does not
+    count as printing."""
+    copies = ({id(w) for w, _c in calendar_copy_pairs(parsed)}
+              if skip_calendar_copy else set())
     ids = set()
     for k, list_key, _t, _d in _LISTS:
         if k != kind:
             continue
         for row in parsed.get(list_key) or []:
-            if isinstance(row, dict) and not row.get('_check_hidden'):
-                rid = row.get(_ID_KEYS[kind][0])
+            if (isinstance(row, dict) and not row.get('_check_hidden')
+                    and id(row) not in copies):
+                # Its own stored id, or only the carried one when saving
+                # it again failed (the row still prints under that id).
+                rid = row.get(_ID_KEYS[kind][0]) or row.get('_carried_id')
                 if rid:
                     ids.add(str(rid))
     return ids
@@ -378,7 +371,10 @@ def record_links(db, user_id, parsed, act):
     undone = set()
     if act:
         try:
-            undone = {(r.get('kind'), str(r.get('alias_id')), str(r.get('canonical_id')))
+            # A parent's Undo means "these are two things", whichever way
+            # round tomorrow's fold happens to see the pair.
+            undone = {(r.get('kind'),
+                       frozenset((str(r.get('alias_id')), str(r.get('canonical_id')))))
                       for r in db.get_item_identity_links(user_id, include_undone=True) or []
                       if r.get('undone_at')}
         except Exception as exc:  # noqa: BLE001
@@ -395,11 +391,9 @@ def record_links(db, user_id, parsed, act):
                   f'{at[:60]!r} -> {ct[:60]!r}')
             written.append((kind, alias, canon, reason))
             continue
-        if (kind, alias, canon) in undone:
+        if (kind, frozenset((alias, canon))) in undone:
             continue                     # a parent took this copy back
-        if reason == 'calendar_copy' and not _drop_calendar_copy(parsed, alias):
-            continue
-        if alias in _printing_ids(parsed, kind):
+        if alias in _printing_ids(parsed, kind, skip_calendar_copy=(reason == 'calendar_copy')):
             # The store handed the alias's id to a row that still prints:
             # tucking it away would hide a printing row tomorrow.
             continue
@@ -421,6 +415,8 @@ def record_links(db, user_id, parsed, act):
         except Exception as exc:  # noqa: BLE001
             print(f'[item-identity] link write failed (non-fatal): {exc}')
             continue
+        if reason == 'calendar_copy':
+            _drop_calendar_copy(parsed, alias)   # linked: print it once today
         if not new:
             continue                     # already linked, or undone by a parent
         hidden = False
@@ -431,7 +427,7 @@ def record_links(db, user_id, parsed, act):
                 hidden = bool(fn and fn(user_id, alias, HIDE_REASON))
             except Exception as exc:  # noqa: BLE001
                 print(f'[item-identity] hide failed (non-fatal): {exc}')
-        if hidden and reason not in QUIET_REASONS:
+        if hidden:
             parsed.setdefault('_one_brain_hidden', []).append({
                 'kind': kind, 'title': at or _title(stored_alias, kind),
                 'reason': f'same as: {ct[:60]}', 'id': alias})
@@ -459,23 +455,11 @@ def one_id_one_row(parsed, mapping):
             groups.setdefault(canonical(mapping, kind, rid), []).append(row)
         drop = []
         for canon, members in groups.items():
+            if len(members) < 2:
+                continue
             survivor = next((r for r in members
                              if str(r.get(_ID_KEYS[kind][0])) == canon),
                             members[0])
-            # The printed row answers to the item's one id, so Done, Hide
-            # and Dismiss close the item, never only a tucked-away copy
-            # the store happened to reuse for today's wording.
-            key = _ID_KEYS[kind][0]
-            alias_id = str(survivor.get(key))
-            if alias_id != canon:
-                survivor['_identity_alias_id'] = alias_id
-                for k in _CONTROL_ID_KEYS:
-                    if str(survivor.get(k) or '') == alias_id:
-                        survivor[k] = canon
-                print(f'[item-identity] printing under the item id ({kind}): '
-                      f'{alias_id} -> {canon}')
-            if len(members) < 2:
-                continue
             for row in members:
                 if row is survivor:
                     continue
