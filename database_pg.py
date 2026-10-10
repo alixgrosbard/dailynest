@@ -7851,6 +7851,68 @@ class PostgresDatabase:
             print(f"[DB] unsuppress_email failed: {e}")
             return False
 
+
+    # ---- One permanent ID per item (item_identity.py, 2026-10-10) ----
+    # Mirrors the SQLite methods; table added in migration 0064.
+
+    def add_item_identity_link(self, user_id: str, kind: str, alias_id: str,
+                               canonical_id: str, reason: str,
+                               evidence: str = None) -> bool:
+        if (not user_id or kind not in ('event', 'action') or not alias_id
+                or not canonical_id or alias_id == canonical_id):
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO item_identity_links "
+                    "(user_id, kind, alias_id, canonical_id, reason, evidence) "
+                    "VALUES (%s, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT (user_id, kind, alias_id, canonical_id) "
+                    "DO NOTHING",
+                    (user_id, kind, str(alias_id), str(canonical_id),
+                     reason, (evidence or '')[:500]))
+                return (cursor.rowcount or 0) > 0
+        except Exception as e:
+            print(f"[DB] add_item_identity_link failed: {e}")
+            return False
+
+    def get_item_identity_links(self, user_id: str,
+                                include_undone: bool = False) -> List[Dict]:
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT kind, alias_id, canonical_id, reason, evidence, "
+                    "created_at, undone_at FROM item_identity_links "
+                    "WHERE user_id = %s"
+                    + ("" if include_undone else " AND undone_at IS NULL")
+                    + " ORDER BY id",
+                    (user_id,))
+                return [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_item_identity_links failed: {e}")
+            return []
+
+    def undo_item_identity_links(self, user_id: str, kind: str,
+                                 alias_id: str) -> int:
+        if not user_id or not alias_id:
+            return 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE item_identity_links SET undone_at = NOW() "
+                    "WHERE user_id = %s AND kind = %s AND alias_id = %s "
+                    "AND undone_at IS NULL",
+                    (user_id, kind, str(alias_id)))
+                return cursor.rowcount or 0
+        except Exception as e:
+            print(f"[DB] undo_item_identity_links failed: {e}")
+            return 0
+
     def count_user_reports_today(self, user_id: str) -> int:
         """Number of kind='user_reported' quality events this user logged
         today (UTC day) — the rate-limit counter. Fail-safe -> 0 (the

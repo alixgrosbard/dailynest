@@ -390,3 +390,19 @@ def test_newly_registered_flags_report_their_code_semantics(client, monkeypatch)
         is False
     assert f['CRITIC_SWEEP_ENABLED']['effective'] is False
     assert radar_critic_sweep.sweep_enabled(FOUNDER) is False
+
+
+def test_item_identity_is_an_enum_not_a_bool(client, monkeypatch):
+    """One permanent ID per item: unset means the pilot accounts, not off."""
+    import item_identity as ii
+    reg = {name: kind for name, kind, _c in web_server._KNOWN_FLAGS}
+    assert reg['ITEM_IDENTITY_ENABLED'] == 'enum'
+    monkeypatch.delenv('ITEM_IDENTITY_ENABLED', raising=False)
+    f = _flags(client, monkeypatch)['ITEM_IDENTITY_ENABLED']
+    assert f['value'] == 'pilot' and f['default'] == 'pilot'
+    assert f['allowed'] == ['off', 'pilot', 'fleet']
+    for raw, expect in (('0', 'off'), ('1', 'fleet'), ('', 'pilot'),
+                        ('banana', 'pilot')):
+        monkeypatch.setenv('ITEM_IDENTITY_ENABLED', raw)
+        assert ii.scope() == expect, raw
+        assert _flags(client, monkeypatch)['ITEM_IDENTITY_ENABLED']['value'] == expect

@@ -12604,7 +12604,8 @@ def _link_fold(survivor, twin):
     return key
 
 
-def _note_folded_store_twin(parsed, kind, twin, survivor, require_persisted=False):
+def _note_folded_store_twin(parsed, kind, twin, survivor, require_persisted=False,
+                            why='', identity_only=False):
     """Remember a folded twin that is a STORED row (carry-forward brought it
     back), so persist can mark that stored row hidden (`duplicate_fold`) and
     tomorrow's carry-forward and Remember block stop offering it. A twin
@@ -12614,9 +12615,22 @@ def _note_folded_store_twin(parsed, kind, twin, survivor, require_persisted=Fals
     stored (`_fold_survivor_stored`): hiding it when the survivor's save
     failed would leave neither copy tomorrow. ``require_persisted`` is for a
     survivor that IS the old stored row under a new title: its own old id
-    does not count, it must have been written under a fresh one."""
+    does not count, it must have been written under a fresh one.
+
+    ``why`` names the fold (exact / paraphrase / retitled / judged_same)
+    for item_identity.py, which links only folds made on proof.
+    ``identity_only`` notes are for item_identity alone: the
+    FOLD_HIDES_STORED_TWINS sweep ignores them, so that switch keeps
+    exactly the behaviour it had."""
     try:
         same_row = survivor is twin
+        if identity_only:
+            # Exact folds call this for every twin; only a twin that is a
+            # stored row needs a note, and only then are fold keys set.
+            probe = _row_store_ids(twin) - (
+                _row_store_ids(survivor) if isinstance(survivor, dict) else set())
+            if not probe:
+                return
         if same_row:
             key = _link_fold(survivor, None)
             ids = _row_store_ids(twin)
@@ -12626,9 +12640,16 @@ def _note_folded_store_twin(parsed, kind, twin, survivor, require_persisted=Fals
         if not ids:
             return
         notes = parsed.setdefault('_folded_store_twins', [])
+        import row_hygiene as _rh
+        same_source = bool(
+            not same_row and isinstance(survivor, dict)
+            and _rh.source_id(twin) and _rh.source_id(twin) == _rh.source_id(survivor))
         for item_id in sorted(ids):
             notes.append({'kind': kind, 'id': item_id, 'survivor_key': key,
                           'require_persisted': bool(require_persisted),
+                          'why': str(why or ''),
+                          'same_source': same_source,
+                          'identity_only': bool(identity_only),
                           'title': str(twin.get('title') or twin.get('task') or '')})
     except Exception as exc:  # noqa: BLE001
         print(f'[one-brain] folded-twin note skipped (non-fatal): {exc}')
@@ -12664,7 +12685,7 @@ def _merge_carried_rewrite(parsed, carried, fresh, kind, kid_names, org_names):
         key = 'title' if kind == 'event' else 'task'
         if fresh.get(key):
             _note_folded_store_twin(parsed, kind, carried, carried,
-                                    require_persisted=True)
+                                    require_persisted=True, why='retitled')
             carried['_carried_title_was'] = carried.get(key)
             carried[key] = fresh[key]
     _merge(carried, fresh, kind)
@@ -12881,7 +12902,8 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                         survivor_note['_opening_snapshot'] = snapshot
                         survivor['day_highlight'] = survivor_note
                 safe_folds.append((twin, survivor))
-                _note_folded_store_twin(parsed, kind, twin, survivor)
+                _note_folded_store_twin(parsed, kind, twin, survivor,
+                                        why='paraphrase')
                 _one_brain_merge_twin(survivor, twin)
                 print(f"[one-brain] same fact, two wordings ({kind}): "
                       f"folded {str(twin.get('title') or twin.get('task') or '')[:80]!r}"
@@ -12907,7 +12929,8 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             ev_kept.extend(survivors)
             cross.extend(twins)
         for ev, act in cross:
-            _note_folded_store_twin(parsed, 'event', ev, act)
+            _note_folded_store_twin(parsed, 'event', ev, act,
+                                    why='event_todo')
             _row_origin.merge_origin(act, ev)
             for field in ('time', 'location', 'gmail_id', 'source_subject',
                           'source_sender'):
@@ -13353,6 +13376,8 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
                 continue
             identity = _one_brain_provable_twin_identity(row, kind)
             if identity in seen:
+                _note_folded_store_twin(parsed, kind, row, seen[identity],
+                                        why='exact', identity_only=True)
                 _preserve_one_brain_highlight_snapshot(seen[identity], row, kind)
                 _merge_one_brain_provable_twins(seen[identity], row)
                 continue
@@ -13366,6 +13391,8 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
             # stay two rows.
             fact = _one_brain_same_fact_key(row, kind)
             if fact is not None and fact in facts:
+                _note_folded_store_twin(parsed, kind, row, facts[fact],
+                                        why='exact', identity_only=True)
                 _preserve_one_brain_highlight_snapshot(facts[fact], row, kind)
                 _merge_one_brain_provable_twins(facts[fact], row)
                 continue
@@ -13378,6 +13405,8 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
                         twin = prev
                         break
                 if twin is not None:
+                    _note_folded_store_twin(parsed, kind, row, twin,
+                                            why='exact', identity_only=True)
                     _preserve_one_brain_highlight_snapshot(twin, row, kind)
                     _merge_one_brain_provable_twins(twin, row)
                     continue
@@ -14105,6 +14134,15 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
         _persist_one_brain_hidden(db, user_id, parsed)
     except Exception as exc:
         print(f'[one-brain] hidden-row persist skipped (non-fatal): {exc}')
+    # ONE PERMANENT ID PER ITEM (item_identity.py): a pair this letter
+    # proved is one item is linked for good and the extra stored row is
+    # tucked away (Hidden footer, one tap back); rows that resolve to the
+    # same id print once. Pilot only; everyone else gets a shadow log.
+    try:
+        import item_identity as _item_identity
+        _item_identity.after_persist(db, user_id, parsed)
+    except Exception as exc:
+        print(f'[item-identity] skipped (non-fatal): {exc}')
     # Measurement only: tag any row no producer claimed. The origin counts
     # are logged at send time from the rows that actually printed.
     _row_origin.stamp_unset(parsed)
@@ -14150,7 +14188,8 @@ def _hide_folded_store_twins(db, user_id, parsed):
     twin onto its survivor). Fail-open per row. Behind
     FOLD_HIDES_STORED_TWINS (default OFF): by default no fold hides a
     stored row."""
-    notes = parsed.get('_folded_store_twins') or []
+    notes = [n for n in parsed.get('_folded_store_twins') or []
+             if isinstance(n, dict) and not n.get('identity_only')]
     if not notes:
         return
     if not fold_hides_stored_twins_enabled():
