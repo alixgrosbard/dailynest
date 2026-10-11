@@ -560,3 +560,25 @@ def test_a_row_with_no_link_keeps_its_id():
     assert ii.one_id_one_row(letter, {}) == 0
     assert letter['events'][0]['event_id'] == 'ev-1'
     assert '_identity_alias_id' not in letter['events'][0]
+
+
+def test_same_calendar_link_is_not_proof(db):
+    """Codex review, 2026-10-10: one published calendar page can list
+    several schools' days. Sharing its link and the dates is not proof the
+    writer's row is a copy of this school's entry: two rows, nothing hidden."""
+    uid = _user(db)
+    link = 'https://district.example.org/calendar'
+    w = _event(db, uid, 'ev-ln', 'Staff development - no school', '2026-10-16')
+    c = _event(db, uid, 'ev-ln-cal', 'Staff development - no school', '2026-10-16',
+               cal_key='nw')
+    letter = {'events': [
+        {'title': 'Staff development - no school', 'date': '2026-10-16',
+         'child': 'Taylor', 'event_id': w, 'source_url': link},
+        {'title': 'Staff development - no school', 'date': '2026-10-16',
+         '_school_calendar': True, 'location': 'Northwestern Middle School',
+         'event_id': c, 'source_url': link}],
+        'action_items': []}
+    ii.after_persist(db, uid, letter)
+    assert len(letter['events']) == 2
+    assert db.get_pending_event(w)['hidden_at'] is None
+    assert db.get_item_identity_links(uid) == []

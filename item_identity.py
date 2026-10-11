@@ -195,9 +195,9 @@ def calendar_copy_pairs(parsed):
     entry itself, never matching words:
       * the row's cited source subject IS the label the Remember block
         shows for that entry, school name included ("Holiday - schools
-        closed (Northwestern Middle School)");
-      * the row cites the same published calendar link.
-    The same title alone is NOT proof: two schools close for the same
+        closed (Northwestern Middle School)").
+    The same calendar link is NOT proof: one published page can list
+    several schools' days (Codex review, 2026-10-10). The same title alone is NOT proof: two schools close for the same
     district break under the same words, and the school's own email
     rarely carries a place (review, 2026-10-10). A curated row is never a
     copy."""
@@ -212,8 +212,7 @@ def calendar_copy_pairs(parsed):
             school = str(row.get('location') or row.get('school_name') or '').strip()
             labels = {_norm(f'{title} ({school})')} if school else set()
             if _span(row)[0] and title:
-                calendar.append((_span(row), labels, _norm(title),
-                                 str(row.get('source_url') or '').strip(), row))
+                calendar.append((_span(row), labels, row))
     if not calendar:
         return []
     pairs = []
@@ -228,13 +227,11 @@ def calendar_copy_pairs(parsed):
         if not span[0]:
             continue
         subject = _norm(row.get('source_subject'))
-        url = str(row.get('source_url') or '').strip()
         hits = []
-        for cspan, labels, ctitle, curl, cal in calendar:
+        for cspan, labels, cal in calendar:
             if cspan != span or cal is row:
                 continue
-            if not ((subject and subject in labels)
-                    or (url and url == curl)):
+            if not (subject and subject in labels):
                 continue
             if not _kids_agree(row, cal):
                 continue                 # two kids' days off stay two
