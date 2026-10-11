@@ -582,3 +582,39 @@ def test_same_calendar_link_is_not_proof(db):
     assert len(letter['events']) == 2
     assert db.get_pending_event(w)['hidden_at'] is None
     assert db.get_item_identity_links(uid) == []
+
+
+def test_citing_the_calendar_label_is_not_enough_if_the_event_differs(db):
+    """Codex re-review, 2026-10-11: a row whose cited subject is the
+    calendar entry's own label, on the same day, but which is a different
+    item (a medication form) must not be tucked away as a calendar copy."""
+    uid = _user(db)
+    w = _event(db, uid, 'ev-med', 'Return medication form', '2026-10-12')
+    c = _event(db, uid, 'ev-med-cal', 'Holiday - schools closed', '2026-10-12',
+               cal_key='nw')
+    letter = {'events': [
+        {'title': 'Return medication form', 'date': '2026-10-12',
+         'event_id': w,
+         'source_subject': 'Holiday - schools closed (Northwestern Middle School)'},
+        {'title': 'Holiday - schools closed', 'date': '2026-10-12',
+         '_school_calendar': True, 'location': 'Northwestern Middle School',
+         'event_id': c}],
+        'action_items': []}
+    ii.after_persist(db, uid, letter)
+    assert len(letter['events']) == 2
+    assert db.get_pending_event(w)['hidden_at'] is None
+    assert db.get_item_identity_links(uid) == []
+
+
+def test_same_school_other_event_on_a_holiday_is_not_a_copy():
+    """A school's own row that adds a word the calendar entry never says
+    ("concert") is another event, even citing the label on that day."""
+    assert not ii._same_calendar_title(
+        'Northwestern Middle School: Holiday concert',
+        'Holiday - schools closed', 'Northwestern Middle School')
+    assert ii._same_calendar_title(
+        'Northwestern Middle School: Holiday',
+        'Holiday - schools closed', 'Northwestern Middle School')
+    assert not ii._same_calendar_title(
+        'Return medication form', 'Holiday - schools closed',
+        'Northwestern Middle School')

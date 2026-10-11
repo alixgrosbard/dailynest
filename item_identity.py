@@ -48,6 +48,7 @@ a safety net only.
 """
 
 import os
+import re
 
 _ON_VALUES = ('1', 'true', 'yes', 'on')
 _OFF_VALUES = ('0', 'false', 'no', 'off')
@@ -171,6 +172,32 @@ def _norm(text):
     return ' '.join(str(text or '').casefold().split())
 
 
+_TITLE_STOP = frozenset({'the', 'and', 'for', 'day', 'school', 'schools', 'no'})
+
+
+def _title_words(text):
+    return {w for w in re.findall(r"[a-z0-9]+", _norm(text))
+            if len(w) >= 3 and w not in _TITLE_STOP}
+
+
+def _same_calendar_title(title, ctitle, school):
+    """The writer's own title says the calendar entry's title: equal, or,
+    with this school's name taken off the front, every word of it is in
+    the entry's title ("Northwestern Middle School: Holiday" for
+    "Holiday - schools closed"). A different thing ("Return medication
+    form") never is."""
+    if not title or not ctitle:
+        return False
+    if _norm(title) == _norm(ctitle):
+        return True
+    t = _norm(title)
+    sch = _norm(school)
+    if sch and t.startswith(sch):
+        t = t[len(sch):].lstrip(' :-\u2013\u2014')
+    words = _title_words(t)
+    return bool(words) and words <= _title_words(ctitle)
+
+
 def _span(row):
     start = str(row.get('date') or '')[:10]
     end = str(row.get('end_date') or row.get('end_time') or '')[:10]
@@ -195,7 +222,11 @@ def calendar_copy_pairs(parsed):
     entry itself, never matching words:
       * the row's cited source subject IS the label the Remember block
         shows for that entry, school name included ("Holiday - schools
-        closed (Northwestern Middle School)").
+        closed (Northwestern Middle School)"), AND the row's own title says
+        that entry's title (equal, or its words all inside it once this
+        school's name is taken off the front). A citation alone is not proof: a medication
+        form whose cited subject happens to be a closure label on the same
+        day is a different item (Codex re-review, 2026-10-11).
     The same calendar link is NOT proof: one published page can list
     several schools' days (Codex review, 2026-10-10). The same title alone is NOT proof: two schools close for the same
     district break under the same words, and the school's own email
@@ -212,7 +243,7 @@ def calendar_copy_pairs(parsed):
             school = str(row.get('location') or row.get('school_name') or '').strip()
             labels = {_norm(f'{title} ({school})')} if school else set()
             if _span(row)[0] and title:
-                calendar.append((_span(row), labels, row))
+                calendar.append((_span(row), labels, title, school, row))
     if not calendar:
         return []
     pairs = []
@@ -228,11 +259,14 @@ def calendar_copy_pairs(parsed):
             continue
         subject = _norm(row.get('source_subject'))
         hits = []
-        for cspan, labels, cal in calendar:
+        title = _title(row, 'event')
+        for cspan, labels, ctitle, school, cal in calendar:
             if cspan != span or cal is row:
                 continue
             if not (subject and subject in labels):
                 continue
+            if not _same_calendar_title(title, ctitle, school):
+                continue                 # cites the entry but is another item
             if not _kids_agree(row, cal):
                 continue                 # two kids' days off stay two
             hits.append(cal)
