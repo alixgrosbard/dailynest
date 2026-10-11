@@ -69,17 +69,19 @@ def scope() -> str:
 
     Three states, one parser (enabled() calls this, so the page and the
     gate cannot drift):
-      * 'off' — explicit 0/false/no/off. Nobody, pilot included.
-      * 'fleet' — explicit 1/true/yes/on. Every family.
-      * 'pilot' — unset, blank, or anything else. PILOT_ACCOUNTS only.
-    An unknown raw value stays 'pilot' and is never echoed.
-    SUNSET: delete with the switch after two clean founder weeks graded
-    off delivered Resend HTML, or delete the judge if the trial says no.
+      * 'off' — explicit 0/false/no/off. Nobody.
+      * 'fleet' — unset, blank, or explicit 1/true/yes/on. Every family
+        (founder 2026-10-10, after her letters graded clean: "Turn on
+        repeat fix for everyone").
+      * 'pilot' — the word 'pilot', or any other value. PILOT_ACCOUNTS only.
+    An unknown raw value is 'pilot' (the narrower state) and is never echoed.
+    SUNSET: delete the switch after two clean fleet weeks graded off
+    delivered Resend HTML, or delete the judge if the fleet says no.
     """
     raw = (os.environ.get('SAME_FACT_JUDGE_ENABLED') or '').strip().lower()
     if raw in _OFF_VALUES:
         return 'off'
-    if raw in _ON_VALUES:
+    if not raw or raw in _ON_VALUES:
         return 'fleet'
     return 'pilot'
 
@@ -87,9 +89,10 @@ def scope() -> str:
 def enabled(user_id=None) -> bool:
     """Whether this family's letter may call the judge. Read at call time.
 
-    Unset = the pilot accounts only (founder first, 2026-10-09). Explicit
-    1 = everyone. Explicit 0 = nobody. The account lookup fails closed.
-    Render's env-var cap is full, so the pilot default lives here. OFF
+    Unset = every family (2026-10-10; the founder-only pilot ran Oct 9-10).
+    Explicit 0 = nobody. 'pilot' = the pilot accounts only, and that account
+    lookup fails closed. Render's env-var cap is full, so the default lives
+    here. OFF
     means no client is built and no model is called; the word-proved folds
     still run. SUNSET: same as scope().
     """

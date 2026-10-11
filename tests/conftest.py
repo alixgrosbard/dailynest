@@ -361,6 +361,10 @@ def _clean_letter_off_unless_asked(monkeypatch):
     monkeypatch.setenv('REMINDER_MEMORY_ENABLED', '0')
     monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH', '0')
     monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', '0')
+    # The AI repeat-spotter (same_fact_judge.py) is on for every family
+    # since 2026-10-10; off for the suite so no letter test reaches a real
+    # model. Its own tests set or clear it themselves.
+    monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', '0')
 
 
 @pytest.fixture(autouse=True)
