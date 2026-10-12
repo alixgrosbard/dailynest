@@ -155,30 +155,38 @@ def prep_needs_own_row(action, event, today):
     return event_day is None or due < event_day
 
 
+_RSVP_RE = re.compile(r'\b(?:rsvp|r\.s\.v\.p\.?)', re.I)
+
+
 def moot_after_its_day(item, today):
-    """A to-do whose day has passed and that is no longer owed: an RSVP, a
-    reply, a confirm (Alix's letter 2026-10-10: "RSVP for the All School
-    Town Hall", last day was Friday, took one of the five slots on
-    Saturday while Lucie's two sign-ups from Friday's Pre-K newsletter
-    were cut). A form, a payment or a signature is still owed after its
-    day and is not moot. Same rule tomorrow's memory uses
-    (carry_forward.still_owed_after_day, imported by name)."""
+    """An event RSVP whose RSVP day has passed (Alix's letter 2026-10-10:
+    "RSVP for the All School Town Hall", last day was Friday, took one of
+    the five slots on Saturday while Lucie's two sign-ups from Friday's
+    Pre-K newsletter were cut). RSVPs only: a reply, a response or a
+    confirm can still be owed after its date (Astra's review of PR 631:
+    "Respond to White Hawks... investigation questions" keeps its place),
+    and so can a form, a payment or a signature (an RSVP that also asks
+    for one of those is still owed, carry_forward.still_owed_after_day,
+    imported by name)."""
     today = today if isinstance(today, date) else date.today()
     due = _day((item or {}).get('deadline'))
     if due is None or due >= today:
+        return False
+    task = str((item or {}).get('task') or '')
+    if not _RSVP_RE.search(task):
         return False
     try:
         from carry_forward import still_owed_after_day
     except Exception:
         return False
-    return not still_owed_after_day((item or {}).get('task'))
+    return not still_owed_after_day(task)
 
 
 def most_urgent_v2(rows, today, count=None):
     """Soonest due first, then undated by urgency. Five at most, but a
-    to-do due today or tomorrow (or overdue) is never cut. A to-do that is
-    moot after its day (moot_after_its_day) goes after every live one,
-    asked again or not, and prints only if a slot is left."""
+    to-do due today or tomorrow (or overdue) is never cut. An RSVP whose
+    day has passed (moot_after_its_day) goes after every live one, asked
+    again or not, and prints only if a slot is left."""
     rows = list(rows or [])
     count = cap_count() if count is None else count
     today = today if isinstance(today, date) else date.today()

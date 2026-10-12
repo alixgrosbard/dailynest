@@ -5,8 +5,11 @@ was "RSVP for the All School Town Hall" (due Oct 9, "Last day to RSVP was
 Friday", asked again), three dated RSVPs and the carnival tickets. Lucie's
 two sign-ups from Friday's Pre-K newsletter (lunch guest, Mystery Reader)
 were not in the letter, and the build log shows the cap also cut other open
-asks that night. The past-due RSVP is moot the day after, the same rule
-tomorrow's memory already uses (carry_forward.still_owed_after_day).
+asks that night. A past-due event RSVP is moot the day after. Only an
+RSVP: Astra's review of PR 631 kept an overdue reply or response owed
+("Respond to White Hawks... investigation questions", Emily Schiller's Oct 9
+letter), and an RSVP that also asks for a payment or form is still owed
+(carry_forward.still_owed_after_day).
 """
 
 from datetime import date, datetime
@@ -132,3 +135,26 @@ def test_letter_logs_what_the_cap_left_out(monkeypatch, capsys):
     # Once per letter, however many times the projection runs.
     sender._one_brain_chronological_sections(_parsed())
     assert '[todo-cap]' not in capsys.readouterr().out
+
+
+WHITE_HAWKS = {'task': 'Respond to White Hawks 2nd/3rd grade football '
+                       'investigation questions',
+               'deadline': '2026-10-08'}
+
+
+def test_overdue_response_is_still_owed_not_moot():
+    for task in (WHITE_HAWKS['task'], 'Reply to Coach Ague about the party',
+                 'Confirm the pickup plan with Ms. Lee',
+                 'RSVP and pay the $20 deposit for the class trip'):
+        assert not todo_cap.moot_after_its_day(
+            {'task': task, 'deadline': '2026-10-08'}, date(2026, 10, 9)), task
+
+
+def test_overdue_response_keeps_its_place_ahead_of_the_cap():
+    # Emily Schiller's Oct 9 letter, plus enough live asks to fill the cap.
+    live = [{'task': f'Pay fee {n}', 'deadline': f'2026-10-{12 + n}'}
+            for n in range(6)]
+    rows = _rows(*(live + [WHITE_HAWKS]))
+    kept = _tasks(todo_cap.most_urgent_v2(rows, date(2026, 10, 9)))
+    assert kept[0] == WHITE_HAWKS['task']
+    assert len(kept) == 5
