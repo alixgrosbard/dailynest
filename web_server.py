@@ -13670,6 +13670,13 @@ def unhide_item_route(item_kind, item_id):
         ok = db.unhide_event(user_id, item_id)
     else:
         ok = db.unhide_action(user_id, item_id)
+    # A copy tucked away as "the same item" (item_identity.py) comes back
+    # for good: the link is undone and never written again.
+    try:
+        import item_identity
+        item_identity.undo(db, user_id, item_kind, item_id)
+    except Exception as e:
+        print(f"[item-identity] undo on unhide skipped (non-fatal): {e}")
 
     # Always render a confirmation, even if the row was already unhidden
     # (idempotency — repeated clicks shouldn't 404). Uses the dedicated
@@ -44054,14 +44061,25 @@ _ENUM_FLAGS = {
         'kill. Hides parent-life junk only when the row does not name a '
         'registered kid and does not look like school/camp/class/team/'
         'form/childcare'),
+    # Three states (2026-10-10). Unset = pilot only (founder first).
+    'ITEM_IDENTITY_ENABLED': (
+        'item_identity', 'scope',
+        ('off', 'pilot', 'fleet'), 'pilot',
+        'one permanent ID per item: when a letter proves two saved copies '
+        'are one thing, the extra copy is linked and tucked away (Hidden '
+        'footer, one tap back) and rows print once by ID. off = nobody, '
+        'pilot = the pilot accounts only (founder first), fleet = every '
+        'family. Set 0 to turn it off, 1 for everyone'),
     # Three states (2026-10-09). A bool here reported "off" while the
-    # founder's letter was already on the pilot. Unset = pilot only.
+    # founder's letter was already on the pilot. Unset = every family
+    # since 2026-10-10.
     'SAME_FACT_JUDGE_ENABLED': (
         'same_fact_judge', 'scope',
-        ('off', 'pilot', 'fleet'), 'pilot',
+        ('off', 'pilot', 'fleet'), 'fleet',
         'which letters the AI repeat-spotter reads: off = nobody, '
         'pilot = the pilot accounts only (founder first), fleet = every '
-        'family. One call per letter. Set 0 to turn it off, 1 for everyone'),
+        'family (the default). One call per letter. Set 0 to turn it off, '
+        'pilot for the founder only'),
 }
 
 
@@ -46211,15 +46229,27 @@ _KNOWN_FLAGS = (
     #   fleet weeks graded off delivered Resend HTML; keep the rule.
     ('WEEKLY_REPEAT_FOLD', 'killsw', None),
     #   SAME_FACT_JUDGE_ENABLED -- THREE states, not a bool (2026-10-09).
-    #   Unset = the pilot accounts only (founder first). 1 = every family.
-    #   0 = nobody. Reporting it as a bool hid the pilot: /admin/flags said
+    #   Unset = every family (2026-10-10; was the founder-only pilot).
+    #   'pilot' = the pilot accounts only. 0 = nobody. Reporting it as a bool hid the pilot: /admin/flags said
     #   off while her letter was on. The AI second reader
     #   (same_fact_judge.py) asks about near-miss pairs the word comparator
     #   refused; a verified "same" folds the twin to the Hidden footer.
     #   One call per letter. Word-proved folds still run when this is off.
-    #   SUNSET: delete the switch after two clean founder weeks graded off
-    #   delivered Resend HTML, or delete the judge if the trial says no.
+    #   SUNSET: delete the switch after two clean fleet weeks graded off
+    #   delivered Resend HTML, or delete the judge if the fleet says no.
     ('SAME_FACT_JUDGE_ENABLED', 'enum', None),
+    #   ITEM_IDENTITY_ENABLED -- THREE states (2026-10-10). Unset = the
+    #   pilot accounts only (founder first). 1 = every family. 0 = nobody.
+    #   When a letter PROVES two stored rows are one item (exact twin, one
+    #   source email, our own rewrite, the AI repeat-spotter's verified
+    #   verdict, a copy of the published school calendar), the extra row is
+    #   linked to the one that stays and stored hidden (`same_item`, Hidden
+    #   footer, one tap back); rows resolving to one id print once. A fold
+    #   on similar words alone is never linked. Families off the switch get
+    #   a shadow log line only (item_identity.py). SUNSET: retire after two
+    #   clean founder weeks graded off delivered Resend HTML, widen to the
+    #   fleet, then delete once the word folds are only a safety net.
+    ('ITEM_IDENTITY_ENABLED', 'enum', None),
     #   FOLD_HIDES_STORED_TWINS -- default OFF (2026-10-05). When a fold
     #   drops a row that was a STORED row (carry-forward brought it back),
     #   persist used to store that row hidden with no undo, so a wrong fold

@@ -69,17 +69,19 @@ def scope() -> str:
 
     Three states, one parser (enabled() calls this, so the page and the
     gate cannot drift):
-      * 'off' — explicit 0/false/no/off. Nobody, pilot included.
-      * 'fleet' — explicit 1/true/yes/on. Every family.
-      * 'pilot' — unset, blank, or anything else. PILOT_ACCOUNTS only.
-    An unknown raw value stays 'pilot' and is never echoed.
-    SUNSET: delete with the switch after two clean founder weeks graded
-    off delivered Resend HTML, or delete the judge if the trial says no.
+      * 'off' — explicit 0/false/no/off. Nobody.
+      * 'fleet' — unset, blank, or explicit 1/true/yes/on. Every family
+        (founder 2026-10-10, after her letters graded clean: "Turn on
+        repeat fix for everyone").
+      * 'pilot' — the word 'pilot', or any other value. PILOT_ACCOUNTS only.
+    An unknown raw value is 'pilot' (the narrower state) and is never echoed.
+    SUNSET: delete the switch after two clean fleet weeks graded off
+    delivered Resend HTML, or delete the judge if the fleet says no.
     """
     raw = (os.environ.get('SAME_FACT_JUDGE_ENABLED') or '').strip().lower()
     if raw in _OFF_VALUES:
         return 'off'
-    if raw in _ON_VALUES:
+    if not raw or raw in _ON_VALUES:
         return 'fleet'
     return 'pilot'
 
@@ -87,9 +89,10 @@ def scope() -> str:
 def enabled(user_id=None) -> bool:
     """Whether this family's letter may call the judge. Read at call time.
 
-    Unset = the pilot accounts only (founder first, 2026-10-09). Explicit
-    1 = everyone. Explicit 0 = nobody. The account lookup fails closed.
-    Render's env-var cap is full, so the pilot default lives here. OFF
+    Unset = every family (2026-10-10; the founder-only pilot ran Oct 9-10).
+    Explicit 0 = nobody. 'pilot' = the pilot accounts only, and that account
+    lookup fails closed. Render's env-var cap is full, so the default lives
+    here. OFF
     means no client is built and no model is called; the word-proved folds
     still run. SUNSET: same as scope().
     """
@@ -410,16 +413,17 @@ def _clock_supersession(texts, ca, cb) -> bool:
     return False
 
 
-def _signature(kind, a, b, scope='') -> tuple:
-    def one(row):
-        return tuple(' '.join(str(row.get(k) or '').casefold().split())
-                     for k in ('title', 'task', 'date', 'deadline', 'time',
-                               'child', 'location')) + (
-            ' '.join(str(row.get('description') or '').casefold().split())[:80],
-            str(row.get('gmail_id') or row.get('source_email_id') or ''))
-    # The scope (user) is part of the key: the same two rows under another
-    # family come with that family's evidence and must be asked again.
-    return (str(scope or ''), kind) + tuple(sorted((one(a), one(b))))
+def _signature(kind, block, hay, scope='') -> tuple:
+    """The cache key: the user plus a hash of EVERYTHING the judge is shown
+    for the pair (its prompt block and the evidence a quote must come from).
+    A changed detail, subject or source excerpt is a new question, never a
+    remembered answer (Astra, PR 633 review). The scope (user) is part of
+    the key: the same two rows under another family are asked again."""
+    import hashlib
+    digest = hashlib.sha256(
+        '\x1f'.join([block] + [str(h) for h in hay]).encode('utf-8')
+    ).hexdigest()
+    return (str(scope or ''), kind, digest)
 
 
 def judge_model() -> str:
@@ -441,18 +445,26 @@ def assemble_prompt(pairs, emails=None, roster=None):
     be found in. No model call. Used by the judge and by the cost check."""
     kid_names, org_names = _roster(roster)
     blocks, hays = [], []
-    for n, (kind, a, b) in enumerate(pairs, 1):
-        ka = 'action' if kind == 'action' else 'event'
-        kb = 'event' if kind == 'event' else 'action'
-        ta, ha = _row_text('A', a, ka, _evidence(a, ka, emails, kid_names, org_names))
-        tb, hb = _row_text('B', b, kb, _evidence(b, kb, emails, kid_names, org_names))
-        label = {'event': 'two events', 'action': 'two to-dos',
-                 'cross': 'event A with to-do B'}[kind]
-        blocks.append(f'PAIR {n} ({label})\n{ta}\n{tb}')
-        hays.append(ha + hb)
+    for n, pair in enumerate(pairs, 1):
+        block, hay = _pair_block(pair, emails, kid_names, org_names)
+        blocks.append(f'PAIR {n} {block}')
+        hays.append(hay)
     kids = ', '.join(kid_names) or '(none on file)'
     prompt = _PROMPT.format(kids=kids, pairs='\n\n'.join(blocks))
     return prompt, hays
+
+
+def _pair_block(pair, emails, kid_names, org_names):
+    """One pair's prompt block (without its number) and the evidence a quote
+    must be found in."""
+    kind, a, b = pair
+    ka = 'action' if kind == 'action' else 'event'
+    kb = 'event' if kind == 'event' else 'action'
+    ta, ha = _row_text('A', a, ka, _evidence(a, ka, emails, kid_names, org_names))
+    tb, hb = _row_text('B', b, kb, _evidence(b, kb, emails, kid_names, org_names))
+    label = {'event': 'two events', 'action': 'two to-dos',
+             'cross': 'event A with to-do B'}[kind]
+    return f'({label})\n{ta}\n{tb}', ha + hb
 
 
 def estimate_list_price(prompt, n_pairs, model='gpt-5.6-luna',
@@ -497,28 +509,36 @@ def judge(pairs, emails, client, model, user_id=None, roster=None) -> List[dict]
         verdict = str(item.get('verdict') or '').strip().lower()
         if verdict not in ('same', 'prep', 'different', 'unsure'):
             continue
-        if verdict == 'prep' and pairs[n - 1][0] != 'cross':
-            verdict = 'unsure'           # only an event with a to-do has a prep
         quote = str(item.get('quote') or '').strip()
-        if verdict in ('same', 'prep') and not od._quote_verified(
-                quote, hays[n - 1]):
-            verdict = 'unsure'
-        if verdict == 'same':
-            # Two clocks are two sessions unless a row's own detail, its
-            # sender's subject or its source email says one replaced the
-            # other. A quote proves the judge read something, not that two
-            # clocks are one session.
-            _k, row_a, row_b = pairs[n - 1]
-            import row_hygiene as rh
-            ca, cb = rh.row_clock(row_a), rh.row_clock(row_b)
-            if ca and cb and ca != cb and not _clock_supersession(
-                    hays[n - 1], ca, cb):
-                print('[same-fact] two clocks, no change wording: kept both '
-                      f'({_title(row_a, "action" if _k == "action" else "event")[:60]!r})')
-                verdict = 'unsure'
+        verdict = _checked(pairs[n - 1], verdict, quote, hays[n - 1])
         out[n - 1] = {'verdict': verdict,
                       'quote': quote if verdict in ('same', 'prep') else ''}
     return out
+
+
+def _checked(pair, verdict, quote, hay) -> str:
+    """The code's checks on one verdict, run on a fresh answer AND on a
+    remembered one: a PREP is only for an event with a to-do; a SAME or PREP
+    needs a quote found in the evidence; a SAME on two clocks needs wording
+    that one replaced the other. Anything that fails is ``unsure``."""
+    import oneshot_digest as od
+    import row_hygiene as rh
+    kind, row_a, row_b = pair
+    if verdict == 'prep' and kind != 'cross':
+        return 'unsure'                  # only an event with a to-do has a prep
+    if verdict in ('same', 'prep') and not od._quote_verified(quote, hay):
+        return 'unsure'
+    if verdict == 'same':
+        # Two clocks are two sessions unless a row's own detail, its
+        # sender's subject or its source email says one replaced the
+        # other. A quote proves the judge read something, not that two
+        # clocks are one session.
+        ca, cb = rh.row_clock(row_a), rh.row_clock(row_b)
+        if ca and cb and ca != cb and not _clock_supersession(hay, ca, cb):
+            print('[same-fact] two clocks, no change wording: kept both '
+                  f'({_title(row_a, "action" if kind == "action" else "event")[:60]!r})')
+            return 'unsure'
+    return verdict
 
 
 # ---------------------------------------------------------------------------
@@ -590,7 +610,7 @@ def _hide_twin(parsed, kind, survivor, twin, quote, merge_kind=None,
     if idx is None:
         return False
     _merge(survivor, twin, merge_kind or kind, org_names)
-    od._note_folded_store_twin(parsed, kind, twin, survivor)
+    od._note_folded_store_twin(parsed, kind, twin, survivor, why='judged_same')
     od._one_brain_apply_hide_findings(
         parsed,
         [{'kind': kind, 'idx': idx, 'title': _title(twin, kind),
@@ -642,6 +662,14 @@ def _apply_cross(parsed, event, todo, verdict, kid_names, org_names) -> int:
     if verdict[0] == 'same' and due and due == event_day:
         if rh.is_curated(event):
             return 0
+        if todo.get('_asked_again') or _is_real_ask(todo):
+            # "Pay the $50 zoo trip fee" due the trip day is its own
+            # obligation, not the trip said again: hiding the trip behind it
+            # would lose the event. Both rows stay (Astra, PR 633 review).
+            print(f'[same-fact] kept {_title(event, "event")[:80]!r}: '
+                  f'{_title(todo, "action")[:60]!r} is a real ask, never the '
+                  'event said again')
+            return 0
         if _hide_twin(parsed, 'event', todo, event, verdict[1],
                       merge_kind='action', org_names=org_names):
             return 1
@@ -687,12 +715,20 @@ def apply(parsed, children, emails=None, client=None, model=None,
         pairs = candidates(rows, children)
         if not pairs:
             return 0
+        kid_names, org_names = _roster(children)
+        shown = [_pair_block(pair, emails or [], kid_names, org_names)
+                 for pair in pairs]
+        sigs = [_signature(pair[0], block, hay, user_id)
+                for pair, (block, hay) in zip(pairs, shown)]
         verdicts = [None] * len(pairs)
         todo = []
-        for i, (kind, a, b) in enumerate(pairs):
-            cached = _CACHE.get(_signature(kind, a, b, user_id))
+        for i, pair in enumerate(pairs):
+            cached = _CACHE.get(sigs[i])
             if cached is not None:
-                verdicts[i] = cached
+                # A remembered answer still passes the same checks a fresh
+                # one does, against the evidence on hand now.
+                verdicts[i] = (_checked(pair, cached[0], cached[1],
+                                        shown[i][1]), cached[1])
             else:
                 todo.append(i)
         asked = 0
@@ -726,13 +762,12 @@ def apply(parsed, children, emails=None, client=None, model=None,
             asked = len(ask)
             for i, verdict in zip(todo, result):
                 verdicts[i] = (verdict['verdict'], verdict['quote'])
-                _remember(_signature(*pairs[i], user_id), verdicts[i])
+                _remember(sigs[i], verdicts[i])
         same = sum(1 for v in verdicts if v and v[0] == 'same')
         prep = sum(1 for v in verdicts if v and v[0] == 'prep')
         unsure = sum(1 for v in verdicts if v and v[0] == 'unsure')
         print(f'[same-fact] pairs={len(pairs)} asked={asked} same={same} '
               f'prep={prep} unsure={unsure}')
-        kid_names, org_names = _roster(children)
         folded = 0
         for (kind, a, b), verdict in zip(pairs, verdicts):
             if not verdict or verdict[0] not in ('same', 'prep'):

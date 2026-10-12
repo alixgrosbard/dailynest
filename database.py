@@ -1857,6 +1857,33 @@ class Database:
                 )
             """)
 
+            # ONE PERMANENT ID PER ITEM (2026-10-10, item_identity.py). When a
+            # letter proves two stored rows are the same real-world item
+            # (an exact twin, the same source email, our own rewrite of a
+            # saved row, the AI repeat-spotter's verified verdict, or a copy
+            # of the published school calendar), the extra row is linked to
+            # the one that stays: alias_id -> canonical_id. The alias row is
+            # stored hidden (reason `same_item`, Hidden footer, one tap back);
+            # undone_at records an Undo, and an undone pair is never linked
+            # again. Mirrored in migrations/sql/0064_item_identity_links.sql.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS item_identity_links (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    alias_id TEXT NOT NULL,
+                    canonical_id TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    evidence TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    undone_at TIMESTAMP,
+                    UNIQUE(user_id, kind, alias_id, canonical_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_item_identity_links_user "
+                "ON item_identity_links(user_id, kind)")
+
             # PREVIEW MODE (2026-07-25, founder-ordered). A family in preview
             # mode has their digest built exactly as normal, but DELIVERED to
             # the review address instead of to them — so we find errors in
@@ -5621,6 +5648,7 @@ class Database:
 
     USER_ID_CLEANUP_TABLES = [
         'watched_senders',
+        'item_identity_links',
         'digest_recipients',
         'children',
         'digest_jobs',
@@ -19109,6 +19137,75 @@ class Database:
             return False
 
     # -------- REPORT A MISTAKE (/report-mistake) -------------------------- #
+
+
+    # ---- One permanent ID per item (item_identity.py, 2026-10-10) ----
+
+    def add_item_identity_link(self, user_id: str, kind: str, alias_id: str,
+                               canonical_id: str, reason: str,
+                               evidence: str = None) -> bool:
+        """Record that stored row `alias_id` is the same item as
+        `canonical_id`. True only for a NEW link. A pair that exists
+        already (active or undone) is left exactly as it is, so a parent's
+        Undo is never overwritten by the next letter."""
+        if (not user_id or kind not in ('event', 'action') or not alias_id
+                or not canonical_id or alias_id == canonical_id):
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT OR IGNORE INTO item_identity_links "
+                    "(user_id, kind, alias_id, canonical_id, reason, evidence) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (user_id, kind, str(alias_id), str(canonical_id),
+                     reason, (evidence or '')[:500]))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] add_item_identity_link failed: {e}")
+            return False
+
+    def get_item_identity_links(self, user_id: str,
+                                include_undone: bool = False) -> List[Dict]:
+        """Every identity link for one family, oldest first."""
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT kind, alias_id, canonical_id, reason, evidence, "
+                    "created_at, undone_at FROM item_identity_links "
+                    "WHERE user_id = ?"
+                    + ("" if include_undone else " AND undone_at IS NULL")
+                    + " ORDER BY id",
+                    (user_id,))
+                return [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_item_identity_links failed: {e}")
+            return []
+
+    def undo_item_identity_links(self, user_id: str, kind: str,
+                                 alias_id: str) -> int:
+        """A parent took the extra copy back: every active link that hid
+        `alias_id` is undone, and stays undone."""
+        if not user_id or not alias_id:
+            return 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE item_identity_links SET undone_at = ? "
+                    "WHERE user_id = ? AND kind = ? AND alias_id = ? "
+                    "AND undone_at IS NULL",
+                    (datetime.now(), user_id, kind, str(alias_id)))
+                conn.commit()
+                return cursor.rowcount or 0
+        except Exception as e:
+            print(f"[DB] undo_item_identity_links failed: {e}")
+            return 0
 
     def count_user_reports_today(self, user_id: str) -> int:
         """Number of kind='user_reported' quality events this user logged

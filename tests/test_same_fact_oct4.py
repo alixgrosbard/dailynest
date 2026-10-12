@@ -659,13 +659,13 @@ class TestJudgeModelChoice:
 
 
 class TestJudgeSwitchOff:
-    """SAME_FACT_JUDGE_ENABLED is OFF by default: the live path never builds
-    a judge client and never calls a model, and the word-proved folds still
-    run."""
+    """SAME_FACT_JUDGE_ENABLED=0: the live path never builds a judge client
+    and never calls a model, and the word-proved folds still run. (Unset
+    means every family since 2026-10-10; see TestJudgePilot.)"""
 
     @pytest.fixture(autouse=True)
     def _judge_off(self, monkeypatch):
-        monkeypatch.delenv('SAME_FACT_JUDGE_ENABLED', raising=False)
+        monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', '0')
         sfj._CACHE.clear()
 
         def _no_client(*a, **k):
@@ -673,10 +673,10 @@ class TestJudgeSwitchOff:
         import llm_client
         monkeypatch.setattr(llm_client, 'make_check_client', _no_client)
 
-    def test_off_by_default(self):
+    def test_explicit_zero_is_off(self):
         assert sfj.enabled() is False
 
-    @pytest.mark.parametrize('val', ['0', 'false', 'off', ''])
+    @pytest.mark.parametrize('val', ['0', 'false', 'off', 'OFF'])
     def test_off_values(self, monkeypatch, val):
         monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', val)
         assert sfj.enabled() is False
@@ -717,8 +717,9 @@ class TestJudgeSwitchOff:
 
 
 class TestJudgePilot:
-    """Real-model trial (2026-10-09): the founder's account first. Unset env
-    = pilot only; explicit 0 = nobody; 1 = everybody. Fails closed."""
+    """Founder-only trial Oct 9-10, then every family (2026-10-10). Unset
+    env = everybody; 'pilot' = the pilot accounts only (fails closed);
+    explicit 0 = nobody."""
 
     @pytest.fixture(autouse=True)
     def _clean(self, monkeypatch):
@@ -736,12 +737,17 @@ class TestJudgePilot:
                             lambda self, *a, **k: None)
         monkeypatch.setattr(database.Database, 'get_user', _get_user)
 
-    def test_pilot_account_on_when_unset(self, monkeypatch):
-        self._users(monkeypatch, {'u1': {'email': 'AlixGrosbard@gmail.com'}})
-        assert sfj.enabled('u1') is True
-
-    def test_other_family_off_when_unset(self, monkeypatch):
+    def test_every_family_on_when_unset(self, monkeypatch):
         self._users(monkeypatch, {'u2': {'email': 'someone@example.com'}})
+        assert sfj.scope() == 'fleet'
+        assert sfj.enabled('u2') is True
+        assert sfj.enabled() is True
+
+    def test_pilot_value_is_the_founder_only(self, monkeypatch):
+        self._users(monkeypatch, {'u1': {'email': 'AlixGrosbard@gmail.com'},
+                                  'u2': {'email': 'someone@example.com'}})
+        monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', 'pilot')
+        assert sfj.enabled('u1') is True
         assert sfj.enabled('u2') is False
         assert sfj.enabled() is False
 
@@ -755,8 +761,9 @@ class TestJudgePilot:
         monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', '1')
         assert sfj.enabled('u2') is True
 
-    def test_unreadable_user_fails_closed(self, monkeypatch):
+    def test_unreadable_user_fails_closed_on_the_pilot(self, monkeypatch):
         self._users(monkeypatch, 'boom')
+        monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', 'pilot')
         assert sfj.enabled('u1') is False
 
     def test_pilot_letter_reaches_the_judge(self, monkeypatch):
@@ -786,7 +793,7 @@ class TestJudgePilot:
         }
         vocab = [None, '1', 'true', 'yes', 'on', 'ON', ' 1 ',
                  '0', 'false', 'no', 'off', 'OFF',
-                 '', '  ', 'banana', '2']
+                 '', '  ', 'pilot', 'banana', '2']
         for raw in vocab:
             if raw is None:
                 monkeypatch.delenv('SAME_FACT_JUDGE_ENABLED', raising=False)
