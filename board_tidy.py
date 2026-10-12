@@ -32,6 +32,9 @@ Cursor Tasks:
     Merged afterwards would otherwise wait a whole deploy).
   * In progress / Build / Test / Review, nobody on it, untouched for 14
     days -> Parked, On hold.
+  * A project card (2026-10-12: one card per project, every PR listed in
+    its `PRs` field) is never moved because one PR merged or closed: a
+    project has many PRs. Only the 14-day rule above applies to it.
 
 Roadmap:
   * Status Shipped but `Done` unticked -> tick Done. That is the one
@@ -44,8 +47,9 @@ WHAT IT ONLY REPORTS
 Anything that is a judgement a person should make: a card waiting on the
 founder for a month, a tool that says it is on a card nobody has touched
 in three weeks, a card waiting on the founder whose PR already merged, a
-Roadmap row ticked Done that is not Shipped or Killed, a Roadmap project
-nobody has touched in a month. Those go in the email, not on the board.
+Roadmap row ticked Done that is not Shipped or Killed. Those go in the
+email, not on the board. (Since 2026-10-12 the Roadmap is only the list of
+projects for later, so a quiet Roadmap row is normal and is not reported.)
 
 It never writes a Production Log row (production_log_audit.py already
 names live days with no row, and only a person can write the row's
@@ -92,9 +96,6 @@ STALE_DAYS = 14
 TOOL_STALE_DAYS = 21
 WAITING_DAYS = 30
 
-ROADMAP_ACTIVE = frozenset({'This Week', 'In progress', 'Building',
-                            'Testing in Cowork'})
-ROADMAP_STALE_DAYS = 30
 
 DEFAULT_MAX_WRITES = 40
 STATE_FILENAME = 'board_tidy_state.json'
@@ -152,6 +153,11 @@ def _set(**fields):
 
 # ------------------------------------------------------------ decisions ----
 
+def is_project_card(props):
+    """A card for a whole project lists its PRs in the `PRs` field."""
+    return bool(str(props.get('PRs') or '').strip())
+
+
 def decide_card(props, last_edited, pr, now):
     """What to do with one Cursor Tasks card.
 
@@ -166,6 +172,8 @@ def decide_card(props, last_edited, pr, now):
     where = props.get('Where it is') or ''
     who = props.get("Who's on it") or ''
     age = days_since(last_edited, now)
+    if is_project_card(props):
+        pr = None   # one PR's fate never moves a whole project
     state = (pr or {}).get('state')
     number = (pr or {}).get('number')
     when = _day((pr or {}).get('date'))
@@ -240,7 +248,11 @@ def decide_card(props, last_edited, pr, now):
 
 
 def decide_roadmap(props, last_edited, now):
-    """(change, flag) for one Roadmap row. Pure."""
+    """(change, flag) for one Roadmap row. Pure.
+
+    The Roadmap is the list of projects for later (2026-10-12), so a row
+    nobody has touched in a month is normal and is not reported.
+    """
     status = props.get('Status') or ''
     done = props.get('Done') is True
     if status == 'Shipped' and not done:
@@ -248,10 +260,6 @@ def decide_roadmap(props, last_edited, now):
                 'why': 'it is marked Shipped'}, None
     if done and status not in ('Shipped', 'Killed'):
         return None, f'ticked Done but its status says {status or "nothing"}'
-    age = days_since(last_edited, now)
-    if status in ROADMAP_ACTIVE and not done and age is not None \
-            and age >= ROADMAP_STALE_DAYS:
-        return None, f'marked {status} but untouched for {age} days'
     return None, None
 
 
@@ -284,7 +292,7 @@ def _needs_pr(props):
     """Only cards whose answer could change something cost a GitHub call."""
     column = props.get('Column') or ''
     where = props.get('Where it is') or ''
-    if where == HOW_TO:
+    if where == HOW_TO or is_project_card(props):
         return False
     if column == 'Parked':
         return where == 'Merged'
