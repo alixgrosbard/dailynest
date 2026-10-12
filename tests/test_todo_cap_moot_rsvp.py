@@ -158,3 +158,80 @@ def test_overdue_response_keeps_its_place_ahead_of_the_cap():
     kept = _tasks(todo_cap.most_urgent_v2(rows, date(2026, 10, 9)))
     assert kept[0] == WHITE_HAWKS['task']
     assert len(kept) == 5
+
+
+# Alix 2026-10-11: "Teacher updates with specific dates are critically
+# important... actual items that a parent has to do." An ask from mail that
+# arrived since the last letter is never cut by the five-limit.
+from datetime import timezone
+
+LAST_LETTER = datetime(2026, 10, 9, 11, 1, tzinfo=timezone.utc)
+# Veronica's Pre-K newsletter, Oct 9 3:15pm ET.
+PREK_RECEIVED = '2026-10-09T19:15:00+00:00'
+NEW_LUNCH = dict(LUNCH, _source_received_at=PREK_RECEIVED)
+NEW_MYSTERY = dict(MYSTERY, _source_received_at=PREK_RECEIVED)
+OLD_ASKS = [dict(SHABBAT), dict(NORA), dict(HOMECOMING),
+            {'task': "RSVP for Tate's party", 'deadline': '2026-10-21'},
+            {'task': 'Sign up for Specials Night childcare',
+             'deadline': '2026-10-20'}]
+
+
+def _is_new(item):
+    import since_yesterday
+    return since_yesterday.is_fresh(item, LAST_LETTER)
+
+
+def test_new_teacher_asks_are_never_cut(monkeypatch):
+    monkeypatch.delenv('NEW_ASKS_ALWAYS_SHOW', raising=False)
+    rows = _rows(*(OLD_ASKS + [CARNIVAL, NEW_LUNCH, NEW_MYSTERY]))
+    kept = _tasks(todo_cap.most_urgent_v2(rows, SAT, is_new=_is_new))
+    assert NEW_LUNCH['task'] in kept and NEW_MYSTERY['task'] in kept
+    assert len(kept) == 7  # the five plus the two new asks
+
+
+def test_without_the_rule_the_new_asks_are_cut(monkeypatch):
+    monkeypatch.setenv('NEW_ASKS_ALWAYS_SHOW', '0')
+    rows = _rows(*(OLD_ASKS + [CARNIVAL, NEW_LUNCH, NEW_MYSTERY]))
+    kept = _tasks(todo_cap.most_urgent_v2(rows, SAT, is_new=_is_new))
+    assert NEW_LUNCH['task'] not in kept and NEW_MYSTERY['task'] not in kept
+
+
+def test_an_old_ask_or_one_with_no_clock_is_not_new(monkeypatch):
+    monkeypatch.delenv('NEW_ASKS_ALWAYS_SHOW', raising=False)
+    old = dict(LUNCH, _source_received_at='2026-10-08T12:00:00+00:00')
+    rows = _rows(*(OLD_ASKS + [old, dict(MYSTERY)]))
+    kept = _tasks(todo_cap.most_urgent_v2(rows, SAT, is_new=_is_new))
+    assert len(kept) == 5
+    assert old['task'] not in kept and MYSTERY['task'] not in kept
+
+
+def test_a_moot_rsvp_is_never_kept_for_being_new(monkeypatch):
+    monkeypatch.delenv('NEW_ASKS_ALWAYS_SHOW', raising=False)
+    town_hall = dict(TOWN_HALL, _source_received_at=PREK_RECEIVED)
+    rows = _rows(*(OLD_ASKS + [town_hall]))
+    kept = _tasks(todo_cap.most_urgent_v2(rows, SAT, is_new=_is_new))
+    assert town_hall['task'] not in kept
+
+
+def test_letter_keeps_new_teacher_asks(monkeypatch):
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    monkeypatch.delenv('TODO_LAYOUT_V2', raising=False)
+    monkeypatch.delenv('NEW_ASKS_ALWAYS_SHOW', raising=False)
+    sender = _sender()
+    sender._since_yesterday_note = None
+    sender._since_yesterday_since = LAST_LETTER
+    parsed = {'_one_brain_two_layer': True, 'events': [],
+              'action_items': [dict(a) for a in (
+                  OLD_ASKS + [CARNIVAL, NEW_LUNCH, NEW_MYSTERY])]}
+    shown = _tasks(sender._one_brain_chronological_sections(parsed)[-1][1])
+    assert NEW_LUNCH['task'] in shown and NEW_MYSTERY['task'] in shown
+    # A carried copy of the same ask is not new.
+    sender2 = _sender()
+    sender2._since_yesterday_note = None
+    sender2._since_yesterday_since = LAST_LETTER
+    carried = dict(NEW_LUNCH, _carried=True)
+    parsed2 = {'_one_brain_two_layer': True, 'events': [],
+               'action_items': [dict(a) for a in (
+                   OLD_ASKS + [CARNIVAL, carried])]}
+    shown2 = _tasks(sender2._one_brain_chronological_sections(parsed2)[-1][1])
+    assert carried['task'] not in shown2

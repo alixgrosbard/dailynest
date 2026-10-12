@@ -7824,7 +7824,8 @@ class DigestSender:
                         grouped['To do'], today)
                 else:
                     grouped['To do'] = _todo_cap.most_urgent_v2(
-                        grouped['To do'], today)
+                        grouped['To do'], today,
+                        is_new=self._one_brain_new_ask_predicate())
             elif _todo_cap.enabled() and grouped.get('To do'):
                 grouped['To do'] = _todo_cap.most_urgent(grouped['To do'])
         except Exception as _cap_error:
@@ -8250,6 +8251,23 @@ class DigestSender:
         self._since_yesterday_note = note
         self._since_yesterday_since = since
         return note
+
+    def _one_brain_new_ask_predicate(self):
+        """True for a to-do whose source email provably arrived after the
+        last delivered letter (the since-yesterday clock rule: no clock on
+        either side is never new). None when there is no last letter."""
+        try:
+            self._one_brain_since_yesterday_baseline()
+            since = getattr(self, '_since_yesterday_since', None)
+            if since is None:
+                return None
+            import since_yesterday
+            return lambda item: (since_yesterday.is_fresh(item, since)
+                                 and not item.get('_from_store')
+                                 and not item.get('_carried'))
+        except Exception as exc:
+            print(f'[todo-cap] new-ask clock skipped (non-fatal): {exc}')
+            return None
 
     def _one_brain_since_yesterday_lines(self, rows) -> list:
         if not self._one_brain_since_yesterday_active():

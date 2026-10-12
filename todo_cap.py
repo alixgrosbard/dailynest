@@ -182,13 +182,36 @@ def moot_after_its_day(item, today):
     return not still_owed_after_day(task)
 
 
-def most_urgent_v2(rows, today, count=None):
+def new_asks_always_show_enabled():
+    """Kill switch NEW_ASKS_ALWAYS_SHOW, unset = ON, `0` = the plain five.
+    Alix 2026-10-11, off her Oct 10 letter: Lucie's lunch-guest and
+    Mystery Reader sign-ups from Friday's Pre-K newsletter never printed
+    while five older asks did. "Teacher updates with specific dates are
+    critically important... actual items that a parent has to do. That is
+    literally what DailyNest is made for." SUNSET: retire the switch after
+    two clean fleet weeks graded off delivered Resend HTML; keep the rule."""
+    raw = (os.environ.get('NEW_ASKS_ALWAYS_SHOW') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def most_urgent_v2(rows, today, count=None, is_new=None):
     """Soonest due first, then undated by urgency. Five at most, but a
-    to-do due today or tomorrow (or overdue) is never cut. An RSVP whose
-    day has passed (moot_after_its_day) goes after every live one, asked
+    to-do due today or tomorrow (or overdue) is never cut, and neither is
+    one from mail that arrived since the last letter (`is_new`, a
+    predicate the renderer supplies; it has never been shown, so the
+    five-limit must not hide it on its first morning). An RSVP whose day
+    has passed (moot_after_its_day) goes after every live one, asked
     again or not, and prints only if a slot is left."""
     rows = list(rows or [])
     count = cap_count() if count is None else count
+    new = set()
+    if is_new is not None and new_asks_always_show_enabled():
+        for i in range(len(rows)):
+            try:
+                if is_new(rows[i][1]):
+                    new.add(i)
+            except Exception:
+                pass
     today = today if isinstance(today, date) else date.today()
     tomorrow = today + timedelta(days=1)
     moot = {i for i in range(len(rows))
@@ -210,6 +233,7 @@ def most_urgent_v2(rows, today, count=None):
     for rank, i in enumerate(ranked):
         due = _day(rows[i][1].get('deadline'))
         if rank < count or (i not in moot
-                            and due is not None and due <= tomorrow):
+                            and ((due is not None and due <= tomorrow)
+                                 or i in new)):
             keep.append(rows[i])
     return keep
