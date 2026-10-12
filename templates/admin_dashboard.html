@@ -1191,6 +1191,8 @@
                        Real trial vs grace is decided by user.stripe_customer_id. #}
                     {% if user.grandfathered %}
                         <span class="badge badge-green">Free (Early Supporter)</span>
+                    {% elif billing.status == 'active' and billing.paid_extension %}
+                        <span class="badge badge-green">Subscribed (free months to {{ billing.renews_on }})</span>
                     {% elif billing.status == 'active' %}
                         <span class="badge badge-green">Subscribed</span>
                     {% elif billing.status == 'trialing' and user.stripe_customer_id %}
@@ -1365,6 +1367,9 @@
                             {% elif user.grandfathered %}
                                 <strong>Free (Early Supporter)</strong><br>
                                 <span style="color:#8E8E93; font-size:11px;">Grandfathered, no Stripe sub</span>
+                            {% elif billing.paid_extension %}
+                                <strong>Paid, free months added</strong><br>
+                                {% if billing.renews_on %}Next charge: {{ billing.renews_on }}{% endif %}
                             {% elif billing.status == 'trialing' and user.stripe_customer_id %}
                                 <strong>Trial</strong><br>
                                 {% if billing.trial_end %}Trial ends: {{ billing.trial_end[:10] }}{% endif %}
