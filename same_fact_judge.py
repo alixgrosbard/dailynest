@@ -610,7 +610,7 @@ def _hide_twin(parsed, kind, survivor, twin, quote, merge_kind=None,
     if idx is None:
         return False
     _merge(survivor, twin, merge_kind or kind, org_names)
-    od._note_folded_store_twin(parsed, kind, twin, survivor)
+    od._note_folded_store_twin(parsed, kind, twin, survivor, why='judged_same')
     od._one_brain_apply_hide_findings(
         parsed,
         [{'kind': kind, 'idx': idx, 'title': _title(twin, kind),
