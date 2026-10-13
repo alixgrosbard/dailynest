@@ -93,6 +93,27 @@ ECFS_SHORT_CALENDAR_2026_27 = (
      'kind': 'first_last_day'},
 )
 
+# Montessori Day School of Brooklyn, 2026-27 Quick Reference Calendar.
+# The school posts it as a picture on https://www.montessoridayschool.org/calendar
+# (Alix sent the link 2026-10-13 for Dani Lever's son; the nightly search
+# had refused the site). The published list stops at Nov 20, 2026; the
+# summer program and school events on it are not school days off.
+MDS_BROOKLYN_2026_27 = (
+    {'date': '2026-09-01', 'end_date': '2026-09-08',
+     'title': 'Staff development - school closed', 'kind': 'pd_day'},
+    {'date': '2026-09-07', 'title': 'Labor Day - school closed',
+     'kind': 'no_school'},
+    {'date': '2026-09-10', 'title': 'First day of school',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-21', 'title': 'Yom Kippur - school closed',
+     'kind': 'no_school'},
+    {'date': '2026-10-12', 'title': "Indigenous Peoples' Day - school closed",
+     'kind': 'no_school'},
+    {'date': '2026-11-11',
+     'title': 'Parent-teacher conferences - school closed',
+     'kind': 'no_school'},
+)
+
 # Avenues New York Family Calendar 2026-27. Grace Ormond emailed the
 # screenshot 2026-08-31; dates in red (Eid, May conferences) are stored
 # as published and still subject to the school's own change note.
@@ -399,6 +420,14 @@ PRESETS = {
         'timezone': 'America/New_York',
         'source_url': 'https://www.ecfs.org/ecfs-short-calendar/',
         'dates': ECFS_SHORT_CALENDAR_2026_27,
+    },
+    'mds-brooklyn-2026-27': {
+        'school_key': 'montessori-day-school-of-brooklyn',
+        'school_name': 'Montessori Day School of Brooklyn',
+        'domains': ('montessoridayschool.org',),
+        'timezone': 'America/New_York',
+        'source_url': 'https://www.montessoridayschool.org/calendar',
+        'dates': MDS_BROOKLYN_2026_27,
     },
     'avenues-ny-2026-27': {
         'school_key': 'avenues-the-world',
@@ -2896,9 +2925,124 @@ def _empty_follow(url, outcome=''):
     }
 
 
+# A calendar page that posts its dates as a PICTURE (2026-10-13, Montessori
+# Day School of Brooklyn: a Wix page whose only content is a PNG of a
+# "Quick Reference Calendar" table). The page text has no dates, so the
+# reader saw nothing. Only the nightly web search reads these (every
+# result there waits for Alix's Right school tap); the automatic lookup
+# and the email-link follow never do. At most two pictures per page.
+_CALENDAR_IMAGE_HOSTS = (
+    'static.wixstatic.com', 'images.squarespace-cdn.com',
+    'static1.squarespace.com',
+)
+_CALENDAR_IMAGE_SKIP_RE = re.compile(
+    r'logo|icon|favicon|sprite|avatar|badge|banner|header|footer|social|'
+    r'facebook|instagram|twitter|vimeo|youtube|linkedin', re.I)
+MAX_CALENDAR_IMAGES = 2
+
+
+def _calendar_image_original(url):
+    """A Wix media URL without its resize suffix, so the full-size PNG is
+    read instead of a 773px AVIF the picture reader cannot open."""
+    m = re.match(r'(https://static\.wixstatic\.com/media/[^/]+)/v1/', url or '')
+    return m.group(1) if m else url
+
+
+def find_calendar_images(html, page_url, domain=''):
+    """Content pictures on a calendar page: on the school's own site or a
+    site builder's image host, never a logo, icon or social badge, never
+    an SVG or GIF. Order kept; duplicates dropped."""
+    if not html:
+        return []
+    page_host = (urlparse(page_url or '').hostname or '').lower()
+    out, seen = [], set()
+    for tag in re.findall(r'<img\b[^>]*>', html, re.I):
+        alt = ' '.join(re.findall(r'\balt=["\']([^"\']*)["\']', tag, re.I))
+        cands = re.findall(r'\b(?:src|data-src)=["\']([^"\']+)["\']', tag, re.I)
+        srcset = re.findall(r'\bsrcset=["\']([^"\']+)["\']', tag, re.I)
+        for ss in srcset:
+            # Entries are split on a comma FOLLOWED BY SPACE: Wix resize
+            # URLs carry bare commas ("w_773,h_958,al_c").
+            cands.extend(p.strip().split(' ')[0]
+                         for p in re.split(r',\s+', ss) if p.strip())
+        for raw in cands:
+            u = urljoin(page_url or '', raw.strip())
+            if not u.lower().startswith('https://'):
+                continue
+            u = _calendar_image_original(u)
+            host = (urlparse(u).hostname or '').lower()
+            path = (urlparse(u).path or '').lower()
+            if path.endswith(('.svg', '.gif')):
+                continue
+            if _CALENDAR_IMAGE_SKIP_RE.search(path) or _CALENDAR_IMAGE_SKIP_RE.search(alt):
+                continue
+            on_site = bool(page_host) and (
+                host == page_host
+                or (domain and _domain_hit([host], [domain])))
+            if not on_site and host not in _CALENDAR_IMAGE_HOSTS:
+                continue
+            if u in seen:
+                continue
+            seen.add(u)
+            out.append(u)
+    return out
+
+
+def _read_image_text(url, http_get=None):
+    """The words in one picture, read by the same vision reader texted
+    photos use. '' on anything wrong; never raises."""
+    if not _url_is_fetchable(url):
+        return ''
+    try:
+        from link_fetcher import fetch_content, _urllib_http_get
+        ct, data, outcome = fetch_content(url, http_get=http_get or _urllib_http_get)
+    except Exception as e:
+        print('[school-calendar] image fetch failed: %s' % type(e).__name__)
+        return ''
+    if outcome != 'fetched' or not data:
+        return ''
+    ct = (ct or '').split(';')[0].strip().lower()
+    if not ct.startswith('image/'):
+        return ''
+    try:
+        import sms_media
+        return sms_media.ocr_image(data, ct, caller='school_calendar_image') or ''
+    except Exception as e:
+        print('[school-calendar] image read failed: %s' % type(e).__name__)
+        return ''
+
+
+def _dates_from_page_images(url, html, domain, school_name, as_of,
+                            claude_call, pdf_http_get, budget):
+    for img in find_calendar_images(html, url, domain)[:MAX_CALENDAR_IMAGES]:
+        if budget.get('left', 0) <= 0:
+            break
+        budget['left'] = budget.get('left', 0) - 1
+        text = _read_image_text(img, http_get=pdf_http_get)
+        if not text.strip():
+            continue
+        dates = extract_dates_from_text(
+            text, school_name=school_name, as_of=as_of,
+            claude_call=claude_call)
+        n = _n_structure(dates)
+        if n:
+            print('[school-calendar] read %d day(s) off from a calendar '
+                  'picture on %s' % (n, url))
+            return {
+                'url': url,
+                'kind': 'html_dates',
+                'dates': dates,
+                'n_structure': n,
+                'outcome': 'image',
+                'image_url': img,
+                'followed': [],
+            }
+    return None
+
+
 def follow_calendar_url(url, http_get=None, pdf_http_get=None, claude_call=None,
                         school_name='', as_of=None, depth=0, max_depth=1,
-                        domain='', _seen=None, _budget=None):
+                        domain='', _seen=None, _budget=None, read_images=False):
     """ICS or explicit provider events, then one linked page.
 
     A provider calendar whose markup explicitly states event dates, titles,
@@ -3015,6 +3159,14 @@ def follow_calendar_url(url, http_get=None, pdf_http_get=None, claude_call=None,
         best['via'] = url
         best['followed'] = nested_hits
         return best
+
+    if read_images and depth == 0:
+        pictured = _dates_from_page_images(
+            url, ics.body or '', domain, school_name, as_of,
+            claude_call, pdf_http_get, budget)
+        if pictured:
+            pictured['followed'] = nested_hits
+            return pictured
 
     empty['outcome'] = 'html_no_dates'
     empty['followed'] = nested_hits
@@ -3368,11 +3520,12 @@ def _page_text_via_link_fetcher(url, http_get=None):
     return text, outcome
 
 
-def _follow_kwargs(http_get, pdf_http_get, claude_call, school, as_of, domain):
+def _follow_kwargs(http_get, pdf_http_get, claude_call, school, as_of, domain,
+                   read_images=False):
     return dict(
         http_get=http_get, pdf_http_get=pdf_http_get,
         claude_call=claude_call, school_name=school, as_of=as_of,
-        domain=domain, max_depth=1,
+        domain=domain, max_depth=1, read_images=read_images,
     )
 
 
@@ -3858,7 +4011,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                     execute=False, http_get=None, claude_call=None,
                     scan_pdfs=True, as_of=None, pdf_http_get=None,
                     apply_pages=False, email_blobs=None, include_candidate=False,
-                    extra_pages=None):
+                    extra_pages=None, read_images=False):
     """Email ICS/webcal + HTML follow, then site-probe, then PDFs.
 
     execute=True stores an ICS that has structure kinds as active
@@ -3873,6 +4026,10 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     result) and wants followed FIRST, ahead of the guessed
     SCHOOL_CALENDAR_PAGES / calendar_page_urls(domain) fallback. Default
     None is an empty list, so every existing caller is byte-identical.
+
+    `read_images` (2026-10-13): a calendar page whose dates are a picture
+    is read with the vision reader. Only the nightly web search passes
+    True, because every result there waits for Alix's confirmation.
     """
     school = (school or '').strip()
     domain = (domain or guess_domain(school) or '').strip()
@@ -3883,12 +4040,13 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     key = school_key(school or domain)
     follow_kw = _follow_kwargs(
         http_get, pdf_http_get, claude_call, school, as_of, domain)
+    site_kw = dict(follow_kw, read_images=bool(read_images))
     follow_seen = set()
     follow_budget = {'left': 14}
     hits = []
     seen_urls = set()
 
-    def _take(url, origin, source_label=''):
+    def _take(url, origin, source_label='', kw=None):
         abs_url = _absolutize(url, domain=domain)
         if not abs_url:
             return None
@@ -3897,7 +4055,8 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
             return None
         seen_urls.add(low)
         hit = follow_calendar_url(
-            abs_url, _seen=follow_seen, _budget=follow_budget, **follow_kw)
+            abs_url, _seen=follow_seen, _budget=follow_budget,
+            **(kw or follow_kw))
         hit['origin'] = origin
         hit['from'] = source_label
         hits.append(hit)
@@ -3937,7 +4096,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         pages.extend(SCHOOL_CALENDAR_PAGES.get(domain, ()))
         pages.extend(calendar_page_urls(domain)[:5])
         for page_url in pages:
-            hit = _take(page_url, 'site', page_url)
+            hit = _take(page_url, 'site', page_url, kw=site_kw)
             if (hit and hit.get('kind') in ('feed', 'html_feed')
                     and hit.get('dates')):
                 break
