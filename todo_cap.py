@@ -65,7 +65,18 @@ _WHOLE_SCHOOL_RE = re.compile(
     r"town\s+hall)\b", re.I)
 
 
-def kid_rank(item):
+def _names_in(task, names):
+    for name in names:
+        name = str(name or '').strip()
+        if (len(name) > 1 and name.lower() not in
+                ('family', 'unknown', 'both', 'all')
+                and re.search(r'\b' + re.escape(name) + r"(?:'s)?\b",
+                              task, re.I)):
+            return True
+    return False
+
+
+def kid_rank(item, kid_names=()):
     """1 for a whole-school to-do, 0 for everything else.
 
     Founder 2026-10-13: "weight items that aren't school-wide." Only
@@ -73,23 +84,22 @@ def kid_rank(item):
     town hall, every grade). A blank kid tag is NOT school-wide: the
     kid-tag rule leaves a tag blank whenever it is unsure, and those rows
     include tuition, forms and homework that are the family's own. A to-do
-    that names one of the family's kids is never school-wide."""
+    whose words name one of the family's kids is never school-wide,
+    whatever its tag says (blank, Family, Unknown): `kid_names` is the
+    registered roster, checked on its own, and the row's tag is checked
+    too."""
     item = item if isinstance(item, dict) else {}
     task = str(item.get('task') or item.get('title') or '')
     if not _WHOLE_SCHOOL_RE.search(task):
         return 0
     label = str(item.get('child') or item.get('child_name') or '')
-    for name in re.split(r'[,&/+]|\band\b', label, flags=re.I):
-        name = name.strip()
-        if (len(name) > 1 and name.lower() not in
-                ('family', 'unknown', 'both', 'all')
-                and re.search(r'\b' + re.escape(name) + r"(?:'s)?\b",
-                              task, re.I)):
-            return 0
+    tagged = re.split(r'[,&/+]|\band\b', label, flags=re.I)
+    if _names_in(task, list(kid_names or ())) or _names_in(task, tagged):
+        return 0
     return 1
 
 
-def urgency_key(item, position):
+def urgency_key(item, position, kid_names=()):
     item = item if isinstance(item, dict) else {}
     urgency = _URGENCY_RANK.get(
         str(item.get('urgency') or '').strip().lower(), 1)
@@ -100,11 +110,11 @@ def urgency_key(item, position):
     # asking twice outranks the writer's own urgency guess.
     asked_again = (0 if item.get('_asked_again')
                    else 2 if item.get('_looks_done') else 1)
-    return (asked_again, kid_rank(item), urgency, must_know, real_ask,
+    return (asked_again, kid_rank(item, kid_names), urgency, must_know, real_ask,
             position)
 
 
-def most_urgent(rows, count=None):
+def most_urgent(rows, count=None, kid_names=()):
     """Keep the `count` most urgent rows, shown in urgency order.
 
     `rows` is the renderer's list of (kind, item) pairs. Off = unchanged.
@@ -114,7 +124,7 @@ def most_urgent(rows, count=None):
         return rows
     count = cap_count() if count is None else count
     ranked = sorted(range(len(rows)),
-                    key=lambda i: urgency_key(rows[i][1], i))
+                    key=lambda i: urgency_key(rows[i][1], i, kid_names))
     return [rows[i] for i in ranked[:count]]
 
 
@@ -193,7 +203,7 @@ def prep_needs_own_row(action, event, today):
     return event_day is None or due < event_day
 
 
-def most_urgent_v2(rows, today, count=None):
+def most_urgent_v2(rows, today, count=None, kid_names=()):
     """Soonest due first, then undated by urgency. Five at most, but a
     to-do due today or tomorrow (or overdue) is never cut."""
     rows = list(rows or [])
@@ -210,9 +220,10 @@ def most_urgent_v2(rows, today, count=None):
                        else 2 if item.get('_looks_done') else 1)
         # A to-do about the family's own kid comes ahead of a school-wide
         # one; inside each, soonest due first.
-        kid = kid_rank(item)
+        kid = kid_rank(item, kid_names)
         return ((asked_again, kid, 0, due) if due
-                else (asked_again, kid, 1, date.max),) + urgency_key(item, i)
+                else (asked_again, kid, 1, date.max),) + urgency_key(
+                    item, i, kid_names)
 
     ranked = sorted(range(len(rows)), key=key)
     keep = []

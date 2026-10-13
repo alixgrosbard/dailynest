@@ -121,3 +121,54 @@ def test_rendered_letter_puts_a_true_school_wide_ask_after_the_kids(monkeypatch)
         + kid, monkeypatch)
     assert 'RSVP for the All School Town Hall' not in shown
     assert len(shown) == 5
+
+
+# Astra's second review of PR 637: the registered kids are checked on their
+# own, so a to-do naming Maya stays the family's even when its tag is
+# blank, Family or Unknown.
+class _Roster:
+    def get_user_children(self, user_id):
+        return [{'name': 'Maya'}]
+
+
+def _render_with_roster(actions, monkeypatch):
+    monkeypatch.delenv('TODO_LAYOUT_V2', raising=False)
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    monkeypatch.delenv('TODO_CAP_COUNT', raising=False)
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=_Roster(), user_id='u1')
+    sender._v2_local_now_cache = datetime(2026, 10, 13, 7, 0)
+    sender._evening_letter_active_cache = False
+    parsed = {'_one_brain_two_layer': True, 'events': [],
+              'action_items': [dict(a) for a in actions]}
+    sections = sender._one_brain_chronological_sections(parsed)
+    assert sections[-1][0] == 'To do'
+    return [i['task'] for _k, i in sections[-1][1]]
+
+
+@pytest.mark.parametrize('label', ['', 'Family', 'Unknown', 'Maya'])
+def test_rendered_letter_keeps_a_named_kids_pta_task_whatever_its_tag(
+        label, monkeypatch):
+    later = [{'task': f'Pay fee {n}', 'deadline': f'2026-10-{20 + n}'}
+             for n in range(5)]
+    shown = _render_with_roster(
+        [{'task': "Pay Maya's PTA fee", 'child': label,
+          'deadline': '2026-10-17'}] + later, monkeypatch)
+    assert shown[0] == "Pay Maya's PTA fee"
+
+
+def test_rendered_letter_still_lowers_a_pta_task_naming_no_kid(monkeypatch):
+    kid = [{'task': f"Sign Maya's form {n}", 'child': 'Maya',
+            'deadline': f'2026-10-{20 + n}'} for n in range(5)]
+    shown = _render_with_roster(
+        [{'task': 'Pay PTA dues', 'child': 'Family',
+          'deadline': '2026-10-17'}] + kid, monkeypatch)
+    assert 'Pay PTA dues' not in shown
+
+
+def test_kid_rank_reads_the_roster_on_its_own():
+    item = {'task': "Pay Maya's PTA fee", 'child': ''}
+    assert todo_cap.kid_rank(item) == 1
+    assert todo_cap.kid_rank(item, ['Maya']) == 0
+    assert todo_cap.kid_rank({'task': "Pay Maya's PTA fee", 'child': 'Family'},
+                             ['Jack', 'Maya']) == 0

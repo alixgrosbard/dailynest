@@ -7821,12 +7821,13 @@ class DigestSender:
                     # cut follows the five instead of vanishing.
                     import clean_letter as _clean_letter
                     grouped['To do'] = _clean_letter.cap_keeping_must_know(
-                        grouped['To do'], today)
+                        grouped['To do'], today, kid_names=_kid_names)
                 else:
                     grouped['To do'] = _todo_cap.most_urgent_v2(
-                        grouped['To do'], today)
+                        grouped['To do'], today, kid_names=_kid_names)
             elif _todo_cap.enabled() and grouped.get('To do'):
-                grouped['To do'] = _todo_cap.most_urgent(grouped['To do'])
+                grouped['To do'] = _todo_cap.most_urgent(
+                    grouped['To do'], kid_names=_kid_names)
         except Exception as _cap_error:
             print(f'[one-brain] to-do cap skipped (non-fatal): {_cap_error}')
 
