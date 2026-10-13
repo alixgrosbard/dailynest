@@ -45525,6 +45525,11 @@ _KNOWN_FLAGS = (
     #     SUNSET: keep the rule, retire the switch after two clean weeks.
     ('TODO_CAP', 'killsw', None),
     ('TODO_CAP_COUNT', 'int', None),
+    #   NEW_ASKS_ALWAYS_SHOW — a to-do from mail that arrived since the
+    #     last letter is never cut by the five-limit (Alix 2026-10-11,
+    #     Lucie's Pre-K sign-ups). Unset = ON, 0 = the plain five.
+    #     SUNSET: retire the switch after two clean fleet weeks; keep it.
+    ('NEW_ASKS_ALWAYS_SHOW', 'killsw', None),
     #   TODO_LAYOUT_V2 — to-dos only in the list at the bottom, after
     #     every event; a to-do that only prepares for an event becomes a
     #     gray line under it (founder 2026-09-29, picked off a preview).

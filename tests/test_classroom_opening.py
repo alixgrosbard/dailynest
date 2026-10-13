@@ -803,3 +803,53 @@ def test_filtering_happens_before_choosing_newest_per_kid(monkeypatch):
     # No marker exists for the filtered-out row -- it was never a
     # candidate, so there is nothing to replay tomorrow either.
     assert co.receipt_keys(frozen['html']) == {shown_key}
+
+
+# Alix 2026-10-10, off her Oct 10 letter: Jack's 2S update got its box but
+# Veronica's Pre-K newsletter for Lucie (sign-ups, cubbies, library, the
+# home-school independence slide, the weekly photo album) got none. "For
+# classroom updates, we usually do a blurb at the top with a link out to
+# photos."
+PREK_BODY = (
+    'Good Afternoon Families, Thank you to all those who were able to join '
+    'last night. Below is our Pre-K newsletter. Please use the link below to '
+    'sign up to be a lunch guest. Please use the link below to sign up for '
+    'Mystery Reader. Please check your child\'s cubbies. We have Library '
+    'every E day. Home -> School Connection: Find ways for students to be '
+    'independent at home. Pack their backpacks. Fill their water bottles. '
+    'Zip up jacket. Jobs/chores- over the next few weeks students will be '
+    'generating the jobs they believe are needed in our community. '
+    'Weekly Photo Album https://photos.app.goo.gl/ZsR86hL5rfSa1ZnAA')
+
+
+def test_classroom_prompt_gives_every_teacher_update_its_blurb(monkeypatch):
+    prompt = _classroom_prompt(monkeypatch)
+    assert ("A teacher's own class newsletter or weekly update for a "
+            "registered child always gets that child's opening") in prompt
+    assert 'even when most of it is reminders and sign-ups' in prompt
+    assert 'copy its photo album link' in prompt
+    assert 'Its asks and reminders still get their own rows' in prompt
+
+
+def test_prek_newsletter_blurb_survives_with_its_photo_link(monkeypatch):
+    monkeypatch.setenv('CLASSROOM_OPENINGS_ENABLED', '1')
+    candidate = {
+        'paragraph': ('Pre-K is working on independence at home: packing '
+                      'backpacks, filling water bottles and zipping jackets. '
+                      'Over the next few weeks the children will come up '
+                      'with the classroom jobs they think our community '
+                      'needs.'),
+        'child': 'Lucie',
+        'source_subject': 'Pre-K Newsletter',
+        'source_email_num': 1,
+        'source_quote': 'students will be generating the jobs they believe '
+                        'are needed in our community',
+        'photo_urls': ['https://photos.app.goo.gl/ZsR86hL5rfSa1ZnAA'],
+    }
+    emails = [_email('1a12218a604308f9', 'Pre-K Newsletter', PREK_BODY,
+                     sender='vvazquez@ecfs.org')]
+    got = co.resolve_candidates([candidate], emails, ['Jack', 'Lucie'])
+    assert len(got) == 1
+    assert got[0]['child'] == 'Lucie'
+    assert got[0]['photo_urls'] == [
+        'https://photos.app.goo.gl/ZsR86hL5rfSa1ZnAA']
