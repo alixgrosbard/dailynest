@@ -11,6 +11,8 @@ comes back the morning it outranks the others. No "N more" line, no pointer
 to the dashboard.
 
 Most urgent first:
+  0. a to-do about the family's own kid before a school-wide one
+     (founder 2026-10-13),
   1. the writer's urgency (high, medium, low),
   2. a must-know row before a worth-knowing one,
   3. a real ask (RSVP, pay, sign, form, reply, book, confirm) before a
@@ -52,6 +54,24 @@ def cap_count():
         return DEFAULT_COUNT
 
 
+def kid_rank(item):
+    """1 for a school-wide to-do, 0 for everything else.
+
+    Founder 2026-10-13: "weight items that aren't school-wide." School-wide
+    means the to-do's own words say it is for the whole school ("All
+    School", "PTA", "school-wide", every grade); the same shared test the
+    kid-tag rule uses. A blank kid tag is NOT school-wide: the kid-tag rule
+    leaves a tag blank whenever it is unsure, and those rows include
+    tuition, forms and homework that are very much the family's own."""
+    item = item if isinstance(item, dict) else {}
+    try:
+        import attribution_rules
+        return 1 if attribution_rules.is_all_school_title(
+            str(item.get('task') or item.get('title') or '')) else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def urgency_key(item, position):
     item = item if isinstance(item, dict) else {}
     urgency = _URGENCY_RANK.get(
@@ -63,7 +83,8 @@ def urgency_key(item, position):
     # asking twice outranks the writer's own urgency guess.
     asked_again = (0 if item.get('_asked_again')
                    else 2 if item.get('_looks_done') else 1)
-    return (asked_again, urgency, must_know, real_ask, position)
+    return (asked_again, kid_rank(item), urgency, must_know, real_ask,
+            position)
 
 
 def most_urgent(rows, count=None):
@@ -170,8 +191,11 @@ def most_urgent_v2(rows, today, count=None):
         # A to-do that looks done goes last.
         asked_again = (0 if item.get('_asked_again')
                        else 2 if item.get('_looks_done') else 1)
-        return ((asked_again, 0, due) if due
-                else (asked_again, 1, date.max),) + urgency_key(item, i)
+        # A to-do about the family's own kid comes ahead of a school-wide
+        # one; inside each, soonest due first.
+        kid = kid_rank(item)
+        return ((asked_again, kid, 0, due) if due
+                else (asked_again, kid, 1, date.max),) + urgency_key(item, i)
 
     ranked = sorted(range(len(rows)), key=key)
     keep = []
