@@ -54,22 +54,39 @@ def cap_count():
         return DEFAULT_COUNT
 
 
-def kid_rank(item):
-    """1 for a school-wide to-do, 0 for everything else.
+# Wording that only a notice for the whole school uses. Deliberately much
+# narrower than attribution_rules.is_all_school_title (which also catches
+# library books, conferences and registration, all of which are often a
+# child's own task; Astra's review of PR 637).
+_WHOLE_SCHOOL_RE = re.compile(
+    r"\b(?:all[- ]school|school[- ]?wide|whole[- ]school|all[- ]grades?|"
+    r"every\s+grade|pta|pto|"
+    r"parent[- ]teacher\s+(?:association|organi[sz]ation)|"
+    r"town\s+hall)\b", re.I)
 
-    Founder 2026-10-13: "weight items that aren't school-wide." School-wide
-    means the to-do's own words say it is for the whole school ("All
-    School", "PTA", "school-wide", every grade); the same shared test the
-    kid-tag rule uses. A blank kid tag is NOT school-wide: the kid-tag rule
-    leaves a tag blank whenever it is unsure, and those rows include
-    tuition, forms and homework that are very much the family's own."""
+
+def kid_rank(item):
+    """1 for a whole-school to-do, 0 for everything else.
+
+    Founder 2026-10-13: "weight items that aren't school-wide." Only
+    wording a notice for the whole school uses counts (All School, PTA,
+    town hall, every grade). A blank kid tag is NOT school-wide: the
+    kid-tag rule leaves a tag blank whenever it is unsure, and those rows
+    include tuition, forms and homework that are the family's own. A to-do
+    that names one of the family's kids is never school-wide."""
     item = item if isinstance(item, dict) else {}
-    try:
-        import attribution_rules
-        return 1 if attribution_rules.is_all_school_title(
-            str(item.get('task') or item.get('title') or '')) else 0
-    except Exception:  # noqa: BLE001
+    task = str(item.get('task') or item.get('title') or '')
+    if not _WHOLE_SCHOOL_RE.search(task):
         return 0
+    label = str(item.get('child') or item.get('child_name') or '')
+    for name in re.split(r'[,&/+]|\band\b', label, flags=re.I):
+        name = name.strip()
+        if (len(name) > 1 and name.lower() not in
+                ('family', 'unknown', 'both', 'all')
+                and re.search(r'\b' + re.escape(name) + r"(?:'s)?\b",
+                              task, re.I)):
+            return 0
+    return 1
 
 
 def urgency_key(item, position):

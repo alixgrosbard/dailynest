@@ -3,9 +3,12 @@
 Founder 2026-10-13: "weight items that aren't school-wide." The list still
 shows five, and anything due today or tomorrow still always shows.
 """
-from datetime import date
+from datetime import date, datetime
+
+import pytest
 
 import todo_cap
+from digest_sender import DigestSender
 
 TODAY = date(2026, 10, 13)
 
@@ -61,3 +64,60 @@ def test_within_one_kind_soonest_first():
     rows = [_row('Jack later', 'Jack', '2026-10-25'),
             _row('Jack sooner', 'Jack', '2026-10-18')]
     assert _tasks(todo_cap.most_urgent_v2(rows, TODAY)) == ['Jack sooner', 'Jack later']
+
+
+# Astra's review of PR 637: library books, conferences and enrollment are
+# often a child's own task, so they keep their place in the five.
+PERSONAL = [
+    'Return library books',
+    'Sign up for Laura Delay ARC parent-teacher conference',
+    'Book a parent-teacher conference slot',
+    'Complete kindergarten enrollment',
+    'Register for fall soccer',
+    'Turn in the school registration packet',
+]
+
+
+@pytest.mark.parametrize('task', PERSONAL)
+def test_personal_tasks_are_never_school_wide(task):
+    assert todo_cap.kid_rank({'task': task, 'child': ''}) == 0
+
+
+def test_naming_the_kid_is_never_school_wide():
+    assert todo_cap.kid_rank({'task': "Pay Lucie's PTA fee", 'child': 'Lucie'}) == 0
+
+
+def _render_todo(actions, monkeypatch):
+    monkeypatch.delenv('TODO_LAYOUT_V2', raising=False)
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    monkeypatch.delenv('TODO_CAP_COUNT', raising=False)
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=None, user_id='u1')
+    sender._v2_local_now_cache = datetime(2026, 10, 13, 7, 0)
+    sender._evening_letter_active_cache = False
+    parsed = {'_one_brain_two_layer': True, 'events': [],
+              'action_items': [dict(a) for a in actions]}
+    sections = sender._one_brain_chronological_sections(parsed)
+    assert sections[-1][0] == 'To do'
+    return [i['task'] for _k, i in sections[-1][1]]
+
+
+@pytest.mark.parametrize('task', PERSONAL)
+def test_rendered_letter_keeps_an_earlier_personal_task(task, monkeypatch):
+    # The personal task is due first; five later asks compete for the
+    # slots. Before the fix a wrong "school-wide" read pushed it out.
+    later = [{'task': f'Pay fee {n}', 'deadline': f'2026-10-{20 + n}'}
+             for n in range(5)]
+    shown = _render_todo([{'task': task, 'deadline': '2026-10-17'}] + later,
+                         monkeypatch)
+    assert shown[0] == task
+
+
+def test_rendered_letter_puts_a_true_school_wide_ask_after_the_kids(monkeypatch):
+    kid = [{'task': f"Sign Jack's form {n}", 'child': 'Jack',
+            'deadline': f'2026-10-{20 + n}'} for n in range(5)]
+    shown = _render_todo(
+        [{'task': 'RSVP for the All School Town Hall', 'deadline': '2026-10-16'}]
+        + kid, monkeypatch)
+    assert 'RSVP for the All School Town Hall' not in shown
+    assert len(shown) == 5
