@@ -203,20 +203,75 @@ def prep_needs_own_row(action, event, today):
     return event_day is None or due < event_day
 
 
-def most_urgent_v2(rows, today, count=None, kid_names=()):
+_RSVP_RE = re.compile(r'\b(?:rsvp|r\.s\.v\.p\.?)', re.I)
+
+
+def moot_after_its_day(item, today):
+    """An event RSVP whose RSVP day has passed (Alix's letter 2026-10-10:
+    "RSVP for the All School Town Hall", last day was Friday, took one of
+    the five slots on Saturday while Lucie's two sign-ups from Friday's
+    Pre-K newsletter were cut). RSVPs only: a reply, a response or a
+    confirm can still be owed after its date (Astra's review of PR 631:
+    "Respond to White Hawks... investigation questions" keeps its place),
+    and so can a form, a payment or a signature (an RSVP that also asks
+    for one of those is still owed, carry_forward.still_owed_after_day,
+    imported by name)."""
+    today = today if isinstance(today, date) else date.today()
+    due = _day((item or {}).get('deadline'))
+    if due is None or due >= today:
+        return False
+    task = str((item or {}).get('task') or '')
+    if not _RSVP_RE.search(task):
+        return False
+    try:
+        from carry_forward import still_owed_after_day
+    except Exception:
+        return False
+    return not still_owed_after_day(task)
+
+
+def new_asks_always_show_enabled():
+    """Kill switch NEW_ASKS_ALWAYS_SHOW, unset = ON, `0` = the plain five.
+    Alix 2026-10-11, off her Oct 10 letter: Lucie's lunch-guest and
+    Mystery Reader sign-ups from Friday's Pre-K newsletter never printed
+    while five older asks did. "Teacher updates with specific dates are
+    critically important... actual items that a parent has to do. That is
+    literally what DailyNest is made for." SUNSET: retire the switch after
+    two clean fleet weeks graded off delivered Resend HTML; keep the rule."""
+    raw = (os.environ.get('NEW_ASKS_ALWAYS_SHOW') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def most_urgent_v2(rows, today, count=None, is_new=None, kid_names=()):
     """Soonest due first, then undated by urgency. Five at most, but a
-    to-do due today or tomorrow (or overdue) is never cut."""
+    to-do due today or tomorrow (or overdue) is never cut, and neither is
+    one from mail that arrived since the last letter (`is_new`, a
+    predicate the renderer supplies; it has never been shown, so the
+    five-limit must not hide it on its first morning). An RSVP whose day
+    has passed (moot_after_its_day) goes after every live one, asked
+    again or not, and prints only if a slot is left."""
     rows = list(rows or [])
     count = cap_count() if count is None else count
+    new = set()
+    if is_new is not None and new_asks_always_show_enabled():
+        for i in range(len(rows)):
+            try:
+                if is_new(rows[i][1]):
+                    new.add(i)
+            except Exception:
+                pass
     today = today if isinstance(today, date) else date.today()
     tomorrow = today + timedelta(days=1)
+    moot = {i for i in range(len(rows))
+            if moot_after_its_day(rows[i][1], today)}
 
     def key(i):
         item = rows[i][1]
         due = _day(item.get('deadline'))
         # Asked about again leads the list, ahead of the due-date order.
-        # A to-do that looks done goes last.
-        asked_again = (0 if item.get('_asked_again')
+        # A to-do that looks done goes last, and a moot one after that.
+        asked_again = (3 if i in moot
+                       else 0 if item.get('_asked_again')
                        else 2 if item.get('_looks_done') else 1)
         # A to-do about the family's own kid comes ahead of a school-wide
         # one; inside each, soonest due first.
@@ -229,6 +284,8 @@ def most_urgent_v2(rows, today, count=None, kid_names=()):
     keep = []
     for rank, i in enumerate(ranked):
         due = _day(rows[i][1].get('deadline'))
-        if rank < count or (due is not None and due <= tomorrow):
+        if rank < count or (i not in moot
+                            and ((due is not None and due <= tomorrow)
+                                 or i in new)):
             keep.append(rows[i])
     return keep

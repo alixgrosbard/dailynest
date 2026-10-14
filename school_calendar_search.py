@@ -881,6 +881,40 @@ def _refused_host(url, domain, school):
     return False
 
 
+_LOCATION_TAIL_RE = re.compile(r'\s+(?:of|at|in)\s+.+$', re.I)
+MIN_SPELLED_NAME = 10
+_CONNECTOR_WORDS = frozenset({'of', 'at', 'in', 'and', 'for', 'on'})
+
+
+def _host_spells_school_name(domain, school):
+    """The website's own name is the school's name written as one word:
+    montessoridayschool.org for "Montessori Day School of Brooklyn"
+    (2026-10-13; the stricter test needs "brooklyn" in the host and threw
+    the real site out). The name may drop a trailing "of / at / in
+    <place>", but what is left must be ten letters or more and carry a
+    word that is not school boilerplate, so "Country Day School" or
+    "Day School" never spell a site. Search-only: every result here waits
+    for Alix's Right school tap, and the caller also needs the search
+    itself to have shown a page on this host."""
+    d = (domain or '').lower().strip('.')
+    if d.startswith('www.'):
+        d = d[4:]
+    parts = d.split('.')
+    if len(parts) < 2:
+        return False
+    host = re.sub(r'[^a-z0-9]', '', '.'.join(parts[:-1]))
+    name = (school or '').strip()
+    for variant in (name, _LOCATION_TAIL_RE.sub('', name)):
+        words = re.findall(r'[a-z0-9]+', variant.lower())
+        if not any(w not in school_calendar._GENERIC_SCHOOL_WORDS
+                   and w not in _CONNECTOR_WORDS for w in words):
+            continue
+        compact = ''.join(words)
+        if len(compact) >= MIN_SPELLED_NAME and compact in host:
+            return True
+    return False
+
+
 def _identity_ok(website_url, school, hints, seen_hosts=()):
     """school_calendar.inbox_school_domain([domain], school) recognizes
     it (a curated preset / guessed domain, or the school's own
@@ -893,6 +927,9 @@ def _identity_ok(website_url, school, hints, seen_hosts=()):
     if not domain or _refused_host(website_url, domain, school):
         return False
     if school_calendar.inbox_school_domain([domain], school):
+        return True
+    if (_host_spells_school_name(domain, school)
+            and any(_domain_match(h, domain) for h in (seen_hosts or ()))):
         return True
     sender_domains = hints.get('sender_domains') or ()
     if school_calendar._domain_hit(sender_domains, [domain]):
@@ -1123,6 +1160,27 @@ def _feed_trustworthy(dates, as_of):
     return n >= MIN_FEED_STRUCTURE
 
 
+def _this_school_year(dates, as_of):
+    """Only the rows inside the school year in progress (Aug 1 - Jul 31).
+    A published calendar often opens with the summer program (Montessori
+    Day School of Brooklyn's starts "Monday, July 6"), and the page trust
+    floor fails the WHOLE page over one such row. Dropping it first keeps
+    the floor's real job: a page with fewer than three days off THIS year,
+    or last year's page, still fails."""
+    start = school_calendar.academic_year_start(
+        _as_date(as_of) if as_of else datetime.utcnow().date())
+    lo = start.strftime('%Y-%m-%d')
+    hi = date_cls(start.year + 1, 7, 31).strftime('%Y-%m-%d')
+    out = []
+    for d in dates or []:
+        if not isinstance(d, dict):
+            continue
+        day = str(d.get('date') or '')[:10]
+        if lo <= day <= hi:
+            out.append(d)
+    return out
+
+
 def _days_off(dates, as_of):
     """The days off Alix sees on the review page: this school year's
     closures, half days and conferences, in date order."""
@@ -1176,7 +1234,8 @@ def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
     result = school_calendar.discover_school(
         db, school, domain=domain or None, execute=False,
         include_candidate=True, http_get=http_get, pdf_http_get=pdf_http_get,
-        claude_call=claude_call, as_of=as_of, extra_pages=extra_pages)
+        claude_call=claude_call, as_of=as_of, extra_pages=extra_pages,
+        read_images=True)
     outcome = result.get('outcome')
     winner = result.get('_candidate')
 
@@ -1213,7 +1272,10 @@ def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
                 'days_off': _days_off(dates, as_of), 'discovery': result}
 
     if outcome in ('found_pdf', 'found_html') and winner:
-        cleaned = school_calendar.clean_page_dates(winner.get('dates'))
+        cleaned = _this_school_year(
+            school_calendar.clean_page_dates(winner.get('dates')), as_of)
+        winner['dates'] = cleaned
+        winner['n_structure'] = school_calendar._n_structure(cleaned)
         if not school_calendar.page_dates_trustworthy(cleaned, as_of):
             return {'outcome': 'failed_check', 'stored': False,
                     'reason': 'page_year_or_count',

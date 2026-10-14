@@ -7824,12 +7824,28 @@ class DigestSender:
                         grouped['To do'], today, kid_names=_kid_names)
                 else:
                     grouped['To do'] = _todo_cap.most_urgent_v2(
-                        grouped['To do'], today, kid_names=_kid_names)
+                        grouped['To do'], today,
+                        is_new=self._one_brain_new_ask_predicate(),
+                        kid_names=_kid_names)
             elif _todo_cap.enabled() and grouped.get('To do'):
                 grouped['To do'] = _todo_cap.most_urgent(
                     grouped['To do'], kid_names=_kid_names)
         except Exception as _cap_error:
             print(f'[one-brain] to-do cap skipped (non-fatal): {_cap_error}')
+        # Name what the cap left out (2026-10-10: Lucie's lunch-guest and
+        # Mystery Reader sign-ups vanished and nothing in the log said
+        # where). Once per letter; the projection runs several times.
+        try:
+            _kept_ids = {id(item) for _k, item in grouped.get('To do') or []}
+            _cut = [str(item.get('task') or item.get('title') or '')[:80]
+                    for _k, item in _pre_cap_todo if id(item) not in _kept_ids]
+            _cut_sig = tuple(_cut)
+            if _cut and getattr(self, '_todo_cap_logged', None) != _cut_sig:
+                self._todo_cap_logged = _cut_sig
+                print(f'[todo-cap] user={self._cached_user_email or self.user_id} '
+                      f'kept={len(_kept_ids)} cut={len(_cut)} titles={_cut!r}')
+        except Exception:
+            pass
 
         # An evening letter never says "Today" (founder 2026-09-02): what is
         # left of today at the send slot is tonight's.
@@ -8237,6 +8253,23 @@ class DigestSender:
         self._since_yesterday_note = note
         self._since_yesterday_since = since
         return note
+
+    def _one_brain_new_ask_predicate(self):
+        """True for a to-do whose source email provably arrived after the
+        last delivered letter (the since-yesterday clock rule: no clock on
+        either side is never new). None when there is no last letter."""
+        try:
+            self._one_brain_since_yesterday_baseline()
+            since = getattr(self, '_since_yesterday_since', None)
+            if since is None:
+                return None
+            import since_yesterday
+            return lambda item: (since_yesterday.is_fresh(item, since)
+                                 and not item.get('_from_store')
+                                 and not item.get('_carried'))
+        except Exception as exc:
+            print(f'[todo-cap] new-ask clock skipped (non-fatal): {exc}')
+            return None
 
     def _one_brain_since_yesterday_lines(self, rows) -> list:
         if not self._one_brain_since_yesterday_active():

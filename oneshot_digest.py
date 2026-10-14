@@ -2325,7 +2325,14 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    or newsletter-posted notice, class-parent introduction, or link-only ping.
    A photo or gallery link may accompany a substantive classroom narrative
    but cannot create an opening by itself. A gallery link belongs only on a
-   real recap, never as the recap itself. Never write meta-commentary such as
+   real recap, never as the recap itself. A teacher's own class newsletter
+   or weekly update for a registered child always gets that child's opening
+   (Alix 2026-10-10: "For classroom updates, we usually do a blurb at the
+   top with a link out to photos"), even when most of it is reminders and
+   sign-ups: write 1-3 sentences on what the class is doing or working on
+   (what they learned, the home-school focus, what the children will do
+   next) from that email's own words, and copy its photo album link. Its
+   asks and reminders still get their own rows. Never write meta-commentary such as
    "no learning recap," "logistics-only," or "email does not contain."
    Keep important logistics as normal event or action rows with every
    condition, date, and source fact intact; they do not require an opening.
