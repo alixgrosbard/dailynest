@@ -359,20 +359,21 @@ def todo_prints(item, today: date) -> bool:
     return todo_in_window(item, today)
 
 
-def cap_keeping_must_know(rows, today: date):
+def cap_keeping_must_know(rows, today: date, kid_names=()):
     """The existing to-do cap (todo_cap.most_urgent_v2, unchanged: five,
     soonest first, today and tomorrow never cut), plus every must-know to-do
     the cap would have cut: a row the writer marked must-know is never lost
     to the cap, it just follows the five."""
     import todo_cap
     rows = list(rows or [])
-    kept = todo_cap.most_urgent_v2(rows, today)
+    kept = todo_cap.most_urgent_v2(rows, today, kid_names=kid_names)
     kept_ids = {id(item) for _k, item in kept}
     extra = {id(item) for _k, item in rows
              if is_must_know(item) and id(item) not in kept_ids}
     if not extra:
         return kept
-    ordered = todo_cap.most_urgent_v2(rows, today, count=len(rows))
+    ordered = todo_cap.most_urgent_v2(rows, today, count=len(rows),
+                                      kid_names=kid_names)
     return [row for row in ordered
             if id(row[1]) in kept_ids or id(row[1]) in extra]
 
