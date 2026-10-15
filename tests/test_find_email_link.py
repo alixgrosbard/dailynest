@@ -260,3 +260,22 @@ def test_provider_reports_a_truncated_page():
         spd.build_gmail_service = original
     assert [m['id'] for m in found] == ['x1']
     assert more is True
+
+
+def _legacy_item():
+    return {'emoji': '', 'text': 'Lunch menu', 'source_subject_full': 'Lunch menu'}
+
+
+def test_legacy_row_without_a_family_keeps_a_plain_search():
+    sender = DigestSender(None, 'https://dailynest.io', None)
+    sender.user_id = None
+    html = sender._render_item(_legacy_item(), '#000', '400', False)
+    assert 'https://mail.google.com/mail/u/0/#search/' in html
+    assert 'See email' in html
+
+
+def test_legacy_row_with_a_family_uses_the_finder():
+    sender = DigestSender(None, 'https://dailynest.io', None, user_id='parent-1')
+    html = sender._render_item(_legacy_item(), '#000', '400', False)
+    assert '/find-email?' in html
+    assert 'mail.google.com' not in html
