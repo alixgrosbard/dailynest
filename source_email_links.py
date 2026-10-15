@@ -204,9 +204,9 @@ MAX_FIND_QUERY_CHARS = 500
 
 
 def _find_token(user_id, mailbox_id, query):
-    secret = os.environ.get('SECRET_KEY', '').encode()
-    if not secret:
-        return ''
+    # Same secret rule as digest_sender.signed_email_url, so a row never
+    # loses its See email control where a message link would still render.
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode()
     payload = json.dumps(['email-find-v1', user_id, mailbox_id, query],
                          separators=(',', ':'), ensure_ascii=True).encode()
     return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]

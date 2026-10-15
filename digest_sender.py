@@ -11249,17 +11249,25 @@ class DigestSender:
             return ''
         from source_email_links import email_find_query, signed_email_find_url
         query = email_find_query(item)
-        if not query or not self.user_id:
+        owner = getattr(self, 'user_id', None)
+        base_url = getattr(self, 'base_url', '') or 'https://dailynest.io'
+        if not query:
             return ''
-        mailbox = str(item.get('source_mailbox_user_id') or '').strip() or self.user_id
-        if mailbox != self.user_id:
+        if not owner:
+            # A preview with no family has no mailbox for the server to
+            # search; keep the plain Gmail search there. Real letters always
+            # carry a user and never reach this.
+            return 'https://mail.google.com/mail/u/0/#search/' + url_quote(query, safe='')
+        mailbox = str(item.get('source_mailbox_user_id') or '').strip() or owner
+        if mailbox != owner:
             try:
                 from source_email_links import authorized_mailbox
-                if not self.db or not authorized_mailbox(self.db, self.user_id, mailbox):
-                    mailbox = self.user_id
+                db = getattr(self, 'db', None)
+                if not db or not authorized_mailbox(db, owner, mailbox):
+                    mailbox = owner
             except Exception:
-                mailbox = self.user_id
-        return signed_email_find_url(self.base_url, self.user_id, mailbox, query)
+                mailbox = owner
+        return signed_email_find_url(base_url, owner, mailbox, query)
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
