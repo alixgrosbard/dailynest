@@ -363,8 +363,39 @@ def _clauses(text):
     return out
 
 
+# ", and bake sale orders due October 30": a second thing joined to the
+# first by a comma. The date in it belongs to the second thing (Astra, PR
+# 647 round 3). A bare "and" stays ("sign the slip and return it by").
+_COORD_RE = re.compile(r',\s*(?:and|but|while|then|also|plus|or|whereas)\b')
+
+
+def _units(text):
+    """Clauses, each split again at a comma-joined second clause."""
+    out = []
+    for c in _clauses(text):
+        out.extend(u.strip() for u in _COORD_RE.split(c) if u.strip())
+    return out
+
+
 def _bound_clauses(quote, row, kind, email_text):
-    return [c for c in _clauses(quote) if _binds_row(c, row, kind, email_text)]
+    return [u for u in _units(quote) if _binds_row(u, row, kind, email_text)]
+
+
+_CUE_NOISE = frozenset({'due', 'deadline', 'before', 'until', 'later',
+                        'than', 'must', 'should', 'need', 'needs', 'submitted',
+                        'returned', 'received'})
+
+
+def _mostly_about(segment, row, kind):
+    """Is this stretch of text about the row and little else? At least
+    half of its own words must be the row's. "Camp Mikell permission slip
+    available, and bake sale orders are due" is not about the slip."""
+    seg = _words(segment) - _CUE_NOISE
+    if not seg:
+        return False
+    inst = _instance_tokens(row, kind)
+    hit = sum(1 for w in seg if _covered(w, inst) or any(_covered(i, {w}) for i in inst))
+    return hit * 2 >= len(seg)
 
 
 def _number_tokens(text):
@@ -405,7 +436,13 @@ def _quote_context(quote, email_text, reach=90):
     if m and not _ABBREV_BEFORE_PERIOD_RE.search(tail[:m.start() + 1]):
         tail = tail[:m.start()]
     head = nt[max(0, i - reach):i]
-    cut = max(head.rfind(';'), head.rfind('!'), head.rfind('?'), head.rfind('. '))
+    cut = max(head.rfind(';'), head.rfind('!'), head.rfind('?'))
+    j = head.rfind('. ')
+    while j > cut:
+        if not _ABBREV_BEFORE_PERIOD_RE.search(head[:j + 1]):
+            cut = j
+            break
+        j = head.rfind('. ', 0, j)
     if cut >= 0:
         head = head[cut + 1:]
     return head + nq + tail
@@ -437,7 +474,9 @@ def _cued_days_for(clause, row, kind, email_text, anchor):
     out = set()
     prev = 0
     for day, start, end, cue in _abs_hits(clause, anchor):
-        if cue and _binds_row(clause[prev:start], row, kind, email_text):
+        seg = clause[prev:start]
+        if (cue and _binds_row(seg, row, kind, email_text)
+                and _mostly_about(seg, row, kind)):
             out.add(day)
         prev = end
     return out
@@ -470,7 +509,7 @@ def _competing_days(email_text, row, kind, want, rng, anchor):
     practice beside the boys'), or for a to-do another deadline cued on
     its words. One such day and the proposed one is not proven."""
     other = set()
-    for c in _clauses(email_text):
+    for c in _units(email_text):
         if not _binds_row(c, row, kind, email_text):
             continue
         cdays, crng = _quote_days(c, anchor)
@@ -591,8 +630,12 @@ def _shared_meridiem_ranges(quote):
             continue
         if not (1 <= ah <= 12 and 1 <= bh <= 12):
             continue
+        # Twelve-hour order, 12 first: "11 to 12 PM" is 11 AM to noon,
+        # "12 to 2 PM" is noon to 2 (Astra, PR 647 round 3).
+        a_ord = (ah % 12) * 60 + (int(a.split(':')[1]) if ':' in a else 0)
+        b_ord = (bh % 12) * 60 + (int(b.split(':')[1]) if ':' in b else 0)
         a_mer = mer
-        if ah != 12 and (ah > bh or (ah == bh and a > b)):
+        if a_ord > b_ord:
             a_mer = 'a' if mer == 'p' else 'p'
         start = _clock_of(f'{a} {a_mer}m')
         end = _clock_of(f'{b} {mer}m')
@@ -787,6 +830,11 @@ def _verify(item, kind, row, email, letter_day):
         if _timezone_near(quote, email_text):
             return 'unsure', None, 'the email names a timezone'
         starts, ends = _bound_clocks(bound)
+        # The clock as it sits in the EMAIL: a quote cut to "9 PM for the
+        # tailgate" hides the "6 to" in front of it (Astra, PR 647 round 3).
+        _cstarts, cends = _quote_clocks(_quote_context(quote, email_text))
+        ends = ends + [c for c in cends if c not in ends]
+        starts = [c for c in starts if c not in cends]
         if want in ends and want not in starts:
             return 'unsure', None, 'that clock is when it ends'
         if want not in starts:

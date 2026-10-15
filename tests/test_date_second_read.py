@@ -836,6 +836,58 @@ def test_shared_am_pm_ranges_read_the_bare_first_number_as_the_start():
     assert dsr._quote_clocks('practice 4-5:30 pm, pickup 5:45 pm') == (['16:00'], ['17:30', '17:45'])
 
 
+# ------------------------------------------ Astra's re-review (PR 647, round 3)
+
+def test_a_deadline_in_a_comma_joined_clause_is_not_this_to_dos():
+    # "Camp Mikell permission slip available, and bake sale orders due
+    # October 30": one sentence, two things. The deadline is the second
+    # thing's.
+    em = dict(PACE, body=PACE['body'] +
+              '\nCamp Mikell permission slip available, and bake sale orders due October 30.\n')
+    row = {'task': 'Sign the Camp Mikell permission slip', 'deadline': '2026-10-23',
+           'gmail_id': 'pace1'}
+    parsed = {'events': [], 'action_items': [row]}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
+         'quote': 'Camp Mikell permission slip available, and bake sale orders due October 30'}))
+    assert row['deadline'] == '2026-10-23'
+
+
+def test_a_bare_and_in_one_ask_still_binds_its_deadline():
+    em = dict(PACE, body=PACE['body'] +
+              '\nPlease sign the Camp Mikell permission slip and return it by Friday, Oct. 30.\n')
+    row = {'task': 'Sign the Camp Mikell permission slip', 'deadline': '2026-10-23',
+           'gmail_id': 'pace1'}
+    parsed = {'events': [], 'action_items': [row]}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
+         'quote': 'Please sign the Camp Mikell permission slip and return it by Friday, Oct. 30'}))
+    assert row['deadline'] == '2026-10-30'
+
+
+def test_a_quote_cut_after_a_ranges_end_still_reads_it_as_the_end():
+    # The quote starts at "9 PM"; the email says "from 6 to 9 PM". The
+    # clock is classified where it sits in the email, not in the quote.
+    em = {'gmail_id': 'tail3', 'date': 'Mon, 12 Oct 2026 09:00:00 -0400',
+          'subject': 'Shelton advisory', 'sender': 'Shelton <advisory@shelton.org>',
+          'body': 'Join us from 6 to 9 PM for the football tailgate on October 16. Bring chairs.'}
+    row = {'title': 'Shelton: Football tailgate', 'date': '2026-10-16 17:00',
+           'time': '5:00 PM', 'gmail_id': 'tail3'}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:00 PM',
+         'quote': '9 PM for the football tailgate on October 16'}))
+    assert row['time'] == '5:00 PM'
+    assert out['verdicts'][0]['reason'] == 'that clock is when it ends'
+
+
+def test_a_range_ending_at_noon_starts_in_the_morning():
+    assert dsr._quote_clocks('11 to 12 PM') == (['11:00'], ['12:00'])
+    assert dsr._quote_clocks('11:30 to 12:15 PM') == (['11:30'], ['12:15'])
+    assert dsr._quote_clocks('10 to 12 AM') == (['22:00'], ['00:00'])
+    assert dsr._quote_clocks('9 to 11 AM') == (['09:00'], ['11:00'])
+
+
 def test_the_complete_live_build_reads_the_writers_rows_and_the_rows_added_later(
         tmp_path, monkeypatch):
     """Not the helper called twice by hand: the real one-brain build, with
