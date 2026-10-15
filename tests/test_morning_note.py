@@ -52,9 +52,15 @@ class FakeDB:
         return list(self.qa)
 
 
+# Real letters wrap See email in /track with the address URL-encoded in
+# `next` (digest_sender.signed_track_url).
+TRACKED_SEE_EMAIL = ("https://dailynest.io/track?u=u1&k=event&i=7&a=see_email&t=x&next="
+                     "https%3A%2F%2Fdailynest.io%2Femail%2Fitem%2Fevent%2F7%3Fu%3Du1%26s%3Dg1%26t%3Da")
 LETTER = (
     '<html><body><img src="https://dailynest.io/track/open?x=1">'
-    '<div>Coterie auto-renew: 150 diapers <a href="https://dailynest.io/email/item/event/7?u=u1&s=g1&t=a">See email</a></div>'
+    '<div>Coterie auto-renew: 150 diapers <a href="' + TRACKED_SEE_EMAIL.replace("&", "&amp;")
+    + '">See email</a></div>'
+    "<a href='https://dailynest.io/reminder-memory/undo/3?t=z'>Not done? Undo</a>"
     '<div>Soccer <a href="https://mail.google.com/mail/u/0/#search/soccer">See email</a></div>'
     '<div>Recital <span aria-disabled="true" title="Original email unavailable">See email</span></div>'
     '<a href="https://dailynest.io/track?kind=event&id=7&a=done">Done</a>'
@@ -128,6 +134,27 @@ def test_fact_mistakes_group_by_kind_and_point_at_the_letter_and_email():
     assert p["families"] == 1 and p["week_avg"] == 12.0
     ex = p["examples"][0]
     assert (ex["digest_history_id"], ex["source_id"], ex["mailbox"]) == (hid, "g1", "u1")
+
+
+def test_a_small_wrong_count_is_refused_too():
+    reply = json.dumps({"opening": "Fine.", "problems": [
+        {"id": "wrong_date", "text": "Wrong dates hit 5 families."}]})
+    note = _compose(lambda prompt: reply)
+    assert note["problems"][0]["text"].startswith("Wrong date: 1 family yesterday")
+
+
+def test_the_evening_check_is_found_under_either_date_label(monkeypatch):
+    import app_state
+    store = {"qa:never_received:2026-10-15": ["sarah@x.com"]}
+    monkeypatch.setattr(app_state, "get_json", lambda key, default=None: store.get(key, default))
+    db = FakeDB()
+    db.get_qa_findings = lambda run: [{"bucket": "novel", "message": "x"}] if run == "2026-10-15" else []
+    flags, never = mn._spot_check(db, "2026-10-14")
+    assert never == ["sarah@x.com"] and flags
+    store.clear()
+    store["qa:never_received:2026-10-14"] = ["betty@x.com"]
+    db.get_qa_findings = lambda run: []
+    assert mn._spot_check(db, "2026-10-14")[1] == ["betty@x.com"]
 
 
 def test_a_number_the_facts_do_not_hold_is_refused():
@@ -206,7 +233,10 @@ def test_the_shown_letter_is_inert():
     h = mn.safe_letter_html(LETTER)
     assert "<img" not in h                                     # no open pixel
     assert "track?kind=event" not in h                         # Done does nothing
-    assert 'href="https://dailynest.io/email/item/event/7' in h  # See email still opens
+    assert "/track?" not in h                                  # no click counted as theirs
+    assert "reminder-memory/undo" not in h                     # single quotes too
+    # See email still opens, at its real address, unwrapped
+    assert 'href="https://dailynest.io/email/item/event/7?u=u1&amp;s=g1&amp;t=a"' in h
 
 
 def test_a_failed_note_sends_the_old_report(monkeypatch):

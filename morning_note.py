@@ -136,7 +136,39 @@ def letters_for_day(db, day: date) -> List[Dict[str, Any]]:
 
 
 _ANCHOR_RE = re.compile(r"<a\b[^>]*>(.*?)</a>", re.S | re.I)
-_HREF_RE = re.compile(r'href\s*=\s*"([^"]*)"', re.I)
+_HREF_RE = re.compile(r"""href\s*=\s*(["'])(.*?)\1""", re.I | re.S)
+
+
+def _href(tag: str) -> str:
+    m = _HREF_RE.search(tag or "")
+    return _html.unescape(m.group(2)) if m else ""
+
+
+def destination(href: str) -> str:
+    """Where a letter link really goes. See email is wrapped in /track (a
+    signed click logger) with the real address in `next`, URL-encoded."""
+    from urllib.parse import parse_qs, urlsplit
+    try:
+        parts = urlsplit(href or "")
+    except ValueError:
+        return href or ""
+    if parts.path.rstrip("/").endswith("/track"):
+        nxt = (parse_qs(parts.query).get("next") or [""])[0]
+        return nxt
+    return href or ""
+
+
+def _is_email_page(url: str) -> bool:
+    """A See email destination on our own site: opens the email, changes
+    nothing."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    return (host in ("dailynest.io", "www.dailynest.io", "join.dailynest.io")
+            and parts.path.startswith("/email/"))
 
 
 def link_health(letters: List[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -156,10 +188,10 @@ def link_health(letters: List[Mapping[str, Any]]) -> Dict[str, Any]:
             label = re.sub(r"<[^>]+>", "", m.group(1)).strip().lower()
             if label != "see email":
                 continue
-            href = (_HREF_RE.search(m.group(0)) or [None, ""])[1]
-            if "#search/" in href:
+            dest = destination(_href(m.group(0)))
+            if "#search/" in dest:
                 search += 1
-            elif "/email/" in href:
+            elif _is_email_page(dest):
                 exact += 1
         n_off = len(re.findall(r'aria-disabled="true"[^>]*>\s*See email\s*<', h))
         off += n_off
@@ -442,13 +474,8 @@ def _numbers_in(value: Any) -> set:
 
 
 def numbers_ok(text: str, allowed: set) -> bool:
-    """Every number in the prose is a number in the facts (or a small
-    counting word turned into a digit by the model, 1-6)."""
-    for n in _NUM_RE.findall(text or ""):
-        if n in allowed or n in {"1", "2", "3", "4", "5", "6"}:
-            continue
-        return False
-    return True
+    """Every number in the prose is a number in the facts it describes."""
+    return all(n in allowed for n in _NUM_RE.findall(text or ""))
 
 
 def _clean(text: Any) -> str:
@@ -492,13 +519,30 @@ def fallback_opening(f: Mapping[str, Any]) -> str:
 # Build
 # ---------------------------------------------------------------------------
 
-def _never_received(report_date: str) -> List[str]:
-    try:
-        import app_state
-        value = app_state.get_json("qa:never_received:%s" % report_date) or []
-        return [str(x) for x in value][:10]
-    except Exception:  # noqa: BLE001
-        return []
+def spot_check_run_dates(report_date: str) -> List[str]:
+    """The evening spot-check of the report day is labelled with its UTC
+    date: the report day while it runs before 8pm ET, the day after once it
+    moves into the 02:00-08:00 UTC quiet window. Both ran before the 9:30am
+    note; the later label wins when it has data."""
+    d = date.fromisoformat(report_date)
+    return [(d + timedelta(days=1)).isoformat(), d.isoformat()]
+
+
+def _spot_check(db, report_date: str):
+    """(flags, families who never got a letter) from the run for this day."""
+    import app_state
+    for run in spot_check_run_dates(report_date):
+        try:
+            flags = db.get_qa_findings(run) or []
+        except Exception:  # noqa: BLE001
+            flags = []
+        try:
+            never = app_state.get_json("qa:never_received:%s" % run)
+        except Exception:  # noqa: BLE001
+            never = None
+        if flags or never is not None:
+            return flags, [str(x) for x in (never or [])][:10]
+    return [], []
 
 
 def compose(ev: Mapping[str, Any], db, report_date: str, writer=None) -> Dict[str, Any]:
@@ -506,15 +550,12 @@ def compose(ev: Mapping[str, Any], db, report_date: str, writer=None) -> Dict[st
     past a code-written note."""
     day = date.fromisoformat(report_date)
     letters = letters_for_day(db, day)
-    try:
-        qa = db.get_qa_findings(report_date) or []
-    except Exception:  # noqa: BLE001
-        qa = []
+    qa, never = _spot_check(db, report_date)
     ev = dict(ev)
     ev["_db"] = db
     problems = build_problems(ev, qa, letters, day)
     links = link_health(letters)
-    f = facts(ev, problems, links, _never_received(report_date), report_date)
+    f = facts(ev, problems, links, never, report_date)
     allowed = _numbers_in(f)
     reply = (writer or _default_writer)(writer_prompt(f))
     parsed = _parse(reply)
@@ -523,7 +564,9 @@ def compose(ev: Mapping[str, Any], db, report_date: str, writer=None) -> Dict[st
             "problems": [], "facts": f}
     if parsed:
         opening = _clean(parsed.get("opening"))
-        note["opening"] = opening if opening and numbers_ok(opening, allowed) else fallback_opening(f)
+        day_numbers = _numbers_in([f["letters"], f["see_email_buttons"]])
+        note["opening"] = (opening if opening and numbers_ok(opening, day_numbers)
+                           else fallback_opening(f))
         chosen = []
         for item in parsed.get("problems") or []:
             if not isinstance(item, Mapping):
@@ -532,7 +575,8 @@ def compose(ev: Mapping[str, Any], db, report_date: str, writer=None) -> Dict[st
             if not p or p["id"] in [c["id"] for c in chosen]:
                 continue
             text = _clean(item.get("text"))
-            if not text or not numbers_ok(text, allowed):
+            own = next((x for x in f["problems"] if x["id"] == p["id"]), {})
+            if not text or not numbers_ok(text, _numbers_in(own)):
                 text = fallback_problem_text(p)
             chosen.append({**p, "text": text})
             if len(chosen) >= 6:
@@ -615,7 +659,16 @@ def build_morning_note(db, notion_client=None, now=None, writer=None, **evidence
         note = compose(ev, db, report_date, writer=writer)
         try:
             import app_state
-            app_state.set_json(NOTE_KEY % report_date, note)
+            # Two overlapping builds: the first saved note wins, so the one
+            # the ledger sends and the one its links read are the same.
+            if not app_state.claim(NOTE_KEY % report_date + ":owner", "1"):
+                saved = app_state.get_json(NOTE_KEY % report_date)
+                if isinstance(saved, dict):
+                    note = saved
+                else:
+                    app_state.set_json(NOTE_KEY % report_date, note)
+            else:
+                app_state.set_json(NOTE_KEY % report_date, note)
         except Exception as exc:  # noqa: BLE001
             # Links in an unsaved note would lead nowhere: say so in the log;
             # the note still goes out.
@@ -698,10 +751,13 @@ def safe_letter_html(stored_html: str) -> str:
 
     def fix_anchor(m):
         tag = m.group(0)
-        href = (_HREF_RE.search(tag) or [None, ""])[1]
-        if "/email/" in href:
-            return tag
-        return _HREF_RE.sub('', tag)
+        dest = destination(_href(tag))
+        bare = _HREF_RE.sub("", tag)
+        if _is_email_page(dest):
+            # The bare address, never the /track wrapper: a click here
+            # must not count as the family's click.
+            return bare[:-1].rstrip() + f' href="{_html.escape(dest, quote=True)}">'
+        return bare
     return re.sub(r"<a\b[^>]*>", fix_anchor, h, flags=re.I)
 
 
