@@ -466,6 +466,71 @@ def _cued_days(quote, anchor):
     return out
 
 
+# A bare "and" can join two asks in one sentence ("permission slip
+# available and bake sale orders due October 30"), so the date's OWN chunk
+# must name the row, or be a continuation of the row's own ask ("sign the
+# slip and return it by Oct 30": nothing new is named after the "and").
+# Astra, PR 647 round 4.
+_BARE_COORD_RE = re.compile(r'\s+(?:and|&|or|plus|then)\s+')
+_CONTINUATION_WORDS = frozenset({
+    'return', 'returns', 'returned', 'submit', 'submits', 'submitted', 'send',
+    'sends', 'sent', 'sign', 'signs', 'signed', 'hand', 'turn', 'bring',
+    'brings', 'complete', 'completed', 'fill', 'filled', 'pay', 'paid',
+    'drop', 'upload', 'email', 'reply', 'respond', 'register', 'rsvp',
+    'confirm', 'order', 'back', 'runs', 'held', 'takes', 'place', 'starts',
+    'begins', 'ends', 'from', 'until', 'through', 'scheduled', 'set', 'will',
+    'are', 'meets', 'meet', 'happens', 'occurs', 'happening', 'again',
+    'also', 'online', 'office', 'front'})
+
+
+def _chunk_ok(chunk, row, kind, email_text):
+    """The chunk names the row itself, or names nothing new at all (a
+    verb and a pronoun, a clock, a date: the tail of the row's own ask)."""
+    if _binds_row(chunk, row, kind, email_text):
+        return True
+    rest = _words(chunk) - _CUE_NOISE - _CONTINUATION_WORDS
+    rest = {w for w in rest if not any(ch.isdigit() for ch in w)}
+    return not rest
+
+
+def _chunks(text):
+    """[(start, end, chunk)] for the bare-"and" chunks of one unit."""
+    out = []
+    pos = 0
+    for m in _BARE_COORD_RE.finditer(text or ''):
+        out.append((pos, m.start(), text[pos:m.start()]))
+        pos = m.end()
+    out.append((pos, len(text or ''), (text or '')[pos:]))
+    return out
+
+
+def _chunk_at(text, idx):
+    for a, b, chunk in _chunks(text):
+        if a <= idx < b:
+            return chunk
+    return text
+
+
+def _unit_days_for_row(unit, row, kind, email_text, anchor):
+    """The days a unit states IN A CHUNK that is about this row, plus the
+    unit's range when its first day is in such a chunk."""
+    days = []
+    for h in find_dates(unit, anchor=anchor):
+        d = _day_of(h.get('date'))
+        if d is None or d in days:
+            continue
+        if _chunk_ok(_chunk_at(unit, h.get('start', 0)), row, kind, email_text):
+            days.append(d)
+    udays, rng = _quote_days(unit, anchor)
+    if rng is not None and rng[0] not in days:
+        rng = None
+    for d in udays:
+        # A range's second day ("Nov. 5-6") is read by _quote_days alone.
+        if d not in days and rng and rng[0] <= d <= rng[1]:
+            days.append(d)
+    return days, rng
+
+
 def _cued_days_for(clause, row, kind, email_text, anchor):
     """The deadlines in this clause that belong to THIS to-do: the words
     between the previous date and the cue must name the row ("return the
@@ -475,17 +540,22 @@ def _cued_days_for(clause, row, kind, email_text, anchor):
     prev = 0
     for day, start, end, cue in _abs_hits(clause, anchor):
         seg = clause[prev:start]
+        last = _chunks(seg)[-1][2]
         if (cue and _binds_row(seg, row, kind, email_text)
-                and _mostly_about(seg, row, kind)):
+                and _mostly_about(seg, row, kind)
+                and _chunk_ok(last, row, kind, email_text)):
             out.add(day)
         prev = end
     return out
 
 
-def _bound_days(clauses, anchor):
+def _bound_days(clauses, anchor, row=None, kind=None, email_text=None):
     days, rng = [], None
     for c in clauses:
-        cdays, crng = _quote_days(c, anchor)
+        if row is not None:
+            cdays, crng = _unit_days_for_row(c, row, kind, email_text, anchor)
+        else:
+            cdays, crng = _quote_days(c, anchor)
         for d in cdays:
             if d not in days:
                 days.append(d)
@@ -512,7 +582,7 @@ def _competing_days(email_text, row, kind, want, rng, anchor):
     for c in _units(email_text):
         if not _binds_row(c, row, kind, email_text):
             continue
-        cdays, crng = _quote_days(c, anchor)
+        cdays, crng = _unit_days_for_row(c, row, kind, email_text, anchor)
         cued = _cued_days(c, anchor)
         if kind == 'action':
             cdays = sorted(_cued_days_for(c, row, kind, email_text, anchor))
@@ -819,7 +889,7 @@ def _verify(item, kind, row, email, letter_day):
     bound = _bound_clauses(quote, row, kind, email_text)
     if not bound:
         return 'unsure', None, 'quote does not name this row'
-    days, rng = _bound_days(bound, anchor)
+    days, rng = _bound_days(bound, anchor, row, kind, email_text)
 
     if verdict == 'wrong_time':
         want = _clock_of(item.get('time'))

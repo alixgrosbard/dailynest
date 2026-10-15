@@ -888,6 +888,69 @@ def test_a_range_ending_at_noon_starts_in_the_morning():
     assert dsr._quote_clocks('9 to 11 AM') == (['09:00'], ['11:00'])
 
 
+# ------------------------------------------ Astra's re-review (PR 647, round 4)
+
+def test_a_bare_and_joining_two_asks_keeps_the_other_asks_deadline_off_this_one():
+    # No comma this time, and the slip's long name outweighs the bake
+    # sale's words: the deadline's own chunk ("bake sale orders due
+    # October 30") names something new, so it is not the slip's.
+    em = dict(PACE, body=PACE['body'] +
+              '\nCamp Mikell Blue Ridge outdoor education permission slip available '
+              'and bake sale orders due October 30.\n')
+    row = {'task': 'Camp Mikell Blue Ridge outdoor education permission slip',
+           'deadline': '2026-10-23', 'gmail_id': 'pace1'}
+    parsed = {'events': [], 'action_items': [row]}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
+         'quote': 'Camp Mikell Blue Ridge outdoor education permission slip available '
+                  'and bake sale orders due October 30'}))
+    assert row['deadline'] == '2026-10-23'
+    assert out['verdicts'][0]['reason'] == 'date not in the quote'
+
+
+def test_a_bare_and_continuing_the_same_ask_still_binds_its_deadline():
+    # "sign the slip and return it by Oct 30": nothing new is named after
+    # the "and", so the deadline is the slip's.
+    em = dict(PACE, body=PACE['body'] +
+              '\nPlease sign the Camp Mikell Blue Ridge permission slip and return it '
+              'to the front office by Friday, Oct. 30.\n')
+    row = {'task': 'Sign the Camp Mikell Blue Ridge permission slip',
+           'deadline': '2026-10-23', 'gmail_id': 'pace1'}
+    parsed = {'events': [], 'action_items': [row]}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
+         'quote': 'Please sign the Camp Mikell Blue Ridge permission slip and return it '
+                  'to the front office by Friday, Oct. 30'}))
+    assert row['deadline'] == '2026-10-30'
+
+
+def test_a_bare_and_joining_two_events_keeps_the_other_events_date_off_this_one():
+    em = dict(PACE, body=PACE['body'] +
+              '\nThe Camp Mikell Overnight Trip is coming up and the Halloween parties '
+              'are Friday, Oct. 30.\n')
+    row = {'title': 'Pace Academy: Camp Mikell Field Trip', 'date': '2026-11-05',
+           'gmail_id': 'pace1'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
+         'quote': 'The Camp Mikell Overnight Trip is coming up and the Halloween parties '
+                  'are Friday, Oct. 30'}))
+    assert row['date'] == '2026-11-05'
+
+
+def test_a_bare_and_continuing_the_same_event_still_gives_its_date():
+    em = dict(PACE, body=PACE['body'] +
+              '\nThe Camp Mikell Overnight Trip is confirmed and runs Thursday-Friday, Nov. 5-6.\n')
+    row = {'title': 'Pace Academy: Camp Mikell Overnight Trip', 'date': '',
+           'gmail_id': 'pace1'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+         'quote': 'The Camp Mikell Overnight Trip is confirmed and runs Thursday-Friday, Nov. 5-6'}))
+    assert row['date'] == '2026-11-05'
+    assert row['end_date'] == '2026-11-06'
+
+
 def test_the_complete_live_build_reads_the_writers_rows_and_the_rows_added_later(
         tmp_path, monkeypatch):
     """Not the helper called twice by hand: the real one-brain build, with
