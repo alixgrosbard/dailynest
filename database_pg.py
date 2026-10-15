@@ -1237,6 +1237,94 @@ class PostgresDatabase:
                 (opened_at, user_id, expiry_date))
             return cursor.rowcount == 1
 
+    def get_gmail_renewal_outreach(self, user_id: str, expiry_date: str) -> Optional[Dict]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM gmail_renewal_outreach WHERE user_id = %s AND expiry_date = %s",
+                (user_id, expiry_date))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def list_open_gmail_renewal_outreach(self, user_id: str) -> List[Dict]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM gmail_renewal_outreach "
+                "WHERE user_id = %s AND consent_completed_at IS NULL",
+                (user_id,))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def has_continuing_service_for_outreach(self, user_id: str) -> bool:
+        from entitlement import entitled_sql
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""SELECT CASE WHEN ({entitled_sql('u', 'postgres')}
+                     OR EXISTS (SELECT 1 FROM households h
+                                WHERE h.id = u.household_id
+                                  AND h.stripe_subscription_id IS NOT NULL)
+                     OR EXISTS (SELECT 1 FROM users m
+                                WHERE m.household_id = u.household_id
+                                  AND m.is_active = 1
+                                  AND {entitled_sql('m', 'postgres')}))
+                     THEN 1 ELSE 0 END
+                     FROM users u WHERE u.id = %s AND u.is_active = 1""",
+                (user_id,))
+            row = cursor.fetchone()
+        if row is None:
+            return False
+        if bool(row[0]):
+            return True
+        user = self.get_user(user_id)
+        return bool(user and complimentary.is_complimentary(user.get('email')))
+
+    def gmail_renewal_engagement(self, user_id: str, expiry_date: str) -> Dict:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT EXISTS (
+                    SELECT 1 FROM lifecycle_sends s JOIN email_events e
+                      ON e.resend_message_id = s.provider_message_id
+                    WHERE s.user_id = %s AND s.campaign = 'gmail_renewal'
+                      AND s.episode_id = %s AND e.event_type = 'email.opened'
+                )
+            """, (user_id, expiry_date))
+            row = cursor.fetchone()
+        outreach = self.get_gmail_renewal_outreach(user_id, expiry_date)
+        notice = self.get_gmail_renewal_cycle(user_id, expiry_date)
+        return {'opened': bool(row[0]),
+                'clicked': bool((outreach or {}).get('link_opened_at') or
+                                (notice or {}).get('link_opened_at'))}
+
+    def create_gmail_renewal_outreach(self, user_id: str, expiry_date: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO gmail_renewal_outreach (user_id, expiry_date) "
+                "VALUES (%s, %s) ON CONFLICT DO NOTHING", (user_id, expiry_date))
+        return bool(self.get_gmail_renewal_outreach(user_id, expiry_date))
+
+    def mark_gmail_renewal_outreach_link_opened(self, user_id: str,
+                                                expiry_date: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE gmail_renewal_outreach SET link_opened_at = "
+                "COALESCE(link_opened_at, %s) WHERE user_id = %s AND expiry_date = %s",
+                (datetime.utcnow().isoformat(), user_id, expiry_date))
+            return cursor.rowcount == 1
+
+    def mark_gmail_renewal_outreach_completed(self, user_id: str,
+                                               expiry_date: str) -> bool:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE gmail_renewal_outreach SET consent_completed_at = "
+                "COALESCE(consent_completed_at, %s) WHERE user_id = %s AND expiry_date = %s",
+                (datetime.utcnow().isoformat(), user_id, expiry_date))
+            return cursor.rowcount == 1
+
     def upsert_user_tokens(self, user_id: str, access_token: str, refresh_token: str,
                             token_expiry: datetime = None, scopes: str = None):
         """Store or update OAuth tokens for a user."""

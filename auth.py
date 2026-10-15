@@ -699,6 +699,7 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     if renewal_user_id:
         if renewal_expiry_date:
             db.mark_gmail_renewal_completed(user_id, renewal_expiry_date)
+            db.mark_gmail_renewal_outreach_completed(user_id, renewal_expiry_date)
         session['gmail_renewal_complete'] = True
 
     # trial_card_required experiment: Google auth just succeeded, which is

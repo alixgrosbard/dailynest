@@ -69,3 +69,16 @@ def test_rejects_invalid_deadline(tmp_path):
     assert db.upsert_gmail_renewal_notice(
         'user', '2026-02-30', 'm1', '2026-01-01') is False
     assert db.list_gmail_renewal_cycles() == []
+
+
+def test_projected_outreach_consent_is_separate_from_verified_notice(tmp_path):
+    db = Database(db_path=str(tmp_path / 'renewal.db'))
+    user_id = db.create_user('parent@example.com', 'google-parent')
+    other_id = db.create_user('other@example.com', 'google-other')
+    assert db.create_gmail_renewal_outreach(user_id, '2026-11-10')
+    assert db.get_gmail_renewal_cycle(user_id, '2026-11-10') is None
+    assert not db.mark_gmail_renewal_outreach_completed(other_id, '2026-11-10')
+    assert db.mark_gmail_renewal_outreach_link_opened(user_id, '2026-11-10')
+    assert db.get_gmail_renewal_outreach(user_id, '2026-11-10')['consent_completed_at'] is None
+    assert db.mark_gmail_renewal_outreach_completed(user_id, '2026-11-10')
+    assert db.get_gmail_renewal_outreach(user_id, '2026-11-10')['consent_completed_at']

@@ -33,6 +33,46 @@ def test_renewal_link_rejects_tampering(client):
     assert response.status_code == 400
 
 
+def test_projected_outreach_link_records_button_visit_not_consent(client, temp_db, monkeypatch):
+    import web_server
+
+    user_id = temp_db.create_user('parent@example.com', 'google-parent')
+    assert temp_db.create_gmail_renewal_outreach(user_id, '2026-11-10')
+    token = URLSafeTimedSerializer(
+        web_server.app.secret_key, salt='gmail-renewal-v1').dumps(
+            {'user_id': user_id, 'expiry_date': '2026-11-10'})
+    monkeypatch.setattr(web_server, 'get_authorization_url',
+                        lambda force_consent: ('https://accounts.google.com/consent', 'state'))
+
+    response = client.get(f'/renew-gmail/{token}')
+
+    assert response.status_code == 302
+    row = temp_db.get_gmail_renewal_outreach(user_id, '2026-11-10')
+    assert row['link_opened_at']
+    assert row['consent_completed_at'] is None
+
+
+def test_prior_account_link_binds_only_one_open_reconciled_cycle(client, temp_db, monkeypatch):
+    from datetime import date, timedelta
+    import web_server
+
+    user_id = temp_db.create_user('parent@example.com', 'google-parent')
+    expiry = (date.today() + timedelta(days=20)).isoformat()
+    assert temp_db.create_gmail_renewal_outreach(user_id, expiry)
+    token = URLSafeTimedSerializer(
+        web_server.app.secret_key, salt='gmail-renewal-v1').dumps(user_id)
+    seen = {}
+    def fake_google_url(force_consent):
+        from flask import session
+        seen['expiry'] = session.get('gmail_renewal_expiry_date')
+        return 'https://accounts.google.com/consent', 'state'
+    monkeypatch.setattr(web_server, 'get_authorization_url',
+                        fake_google_url)
+
+    assert client.get(f'/renew-gmail/{token}').status_code == 302
+    assert seen['expiry'] == expiry
+
+
 def test_renewal_message_is_short_and_account_specific(monkeypatch):
     import email_service
 
