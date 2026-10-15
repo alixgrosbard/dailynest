@@ -56,7 +56,7 @@ def test_a_pilot_build_writes_every_input_and_kept_row(tmp_path, monkeypatch):
     assert rec['letter_day'] == TODAY and rec['user_id'] == 7
     assert rec['emails'][0]['id'] == 'g1'
     assert rec['emails'][0]['writer_text'].endswith('[PDF] form')
-    assert rec['emails'][0]['raw_body'] == 'Picture day is Friday.'
+    assert rec['emails'][0]['writer_text_cut'] is False
     assert [g['id'] for g in rec['gathered']] == ['g1', 'g2']
     assert rec['remember_block'] == 'REMEMBER: soccer Tuesday'
     assert rec['open_actions'][0]['task'] == 'Pay lunch'
@@ -193,3 +193,37 @@ def test_the_admin_page_needs_the_key_and_reads_one_family(tmp_path,
         bad = c.get('/admin/grader-captures?key=test-admin-key'
                     f'&user={PILOT}&file=..%2Fsecret.json')
         assert bad.status_code == 404
+
+
+def test_saved_text_is_cut_the_way_the_writer_cuts_it(tmp_path, monkeypatch):
+    root = _point_disk_at(tmp_path, monkeypatch)
+    long_body = 'Soccer. ' * 10000
+    parsed = {'_writer_plan': {'shortened': 2, 'left_out': 1}}
+    name = gc.capture(7, PILOT, TODAY, emails=[_email('g1', 'x', long_body)],
+                      parsed=parsed, caller='oneshot_digest')
+    rec = json.loads((root / '7' / name).read_text())
+    assert rec['emails'][0]['writer_text_cut'] is True
+    assert len(rec['emails'][0]['writer_text']) <= od.MAX_BODY_CHARS + 200
+    assert rec['emails'][0]['body_chars'] == len(long_body)
+    assert rec['writer_plan'] == {'shortened': 2, 'left_out': 1}
+    assert rec['caller'] == 'oneshot_digest'
+
+
+def test_the_oldest_captures_go_when_the_folder_is_too_big(tmp_path,
+                                                           monkeypatch):
+    root = _point_disk_at(tmp_path, monkeypatch)
+    first = gc.capture(7, PILOT, TODAY, emails=[])
+    past = time.time() - 60
+    os.utime(root / '7' / first, (past, past))
+    monkeypatch.setattr(gc, 'MAX_TOTAL_BYTES', 1)
+    other = gc.capture(8, 'beckykatzdavis@gmail.com', TODAY, emails=[])
+    assert not (root / '7' / first).exists()
+    assert (root / '8' / other).exists()   # the newest is never removed
+
+
+def test_a_half_written_file_is_never_left_behind(tmp_path, monkeypatch):
+    root = _point_disk_at(tmp_path, monkeypatch)
+    monkeypatch.setattr(gc.json, 'dump',
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError('x')))
+    assert gc.capture(7, PILOT, TODAY, emails=[]) is None
+    assert list((root / '7').iterdir()) == []

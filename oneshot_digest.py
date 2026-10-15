@@ -14580,7 +14580,8 @@ def _stub_render_urls(parsed):
 
 
 def _capture_for_grader(user_id, user_email, today_iso, emails, gathered,
-                        remember, open_actions, open_events, parsed, path):
+                        remember, open_actions, open_events, parsed, path,
+                        caller=''):
     """Save this build's inputs for the offline grader (pilot families
     only). Never raises and never changes the letter."""
     try:
@@ -14588,7 +14589,8 @@ def _capture_for_grader(user_id, user_email, today_iso, emails, gathered,
         grader_capture.capture(
             user_id, user_email, today_iso, emails=emails, gathered=gathered,
             remember=remember, open_actions=open_actions,
-            open_events=open_events, parsed=parsed, path=path)
+            open_events=open_events, parsed=parsed, path=path,
+            caller=caller)
     except Exception as e:
         print(f'[grader-capture] skipped (non-fatal): {e}')
 
@@ -14739,7 +14741,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         _capture_for_grader(
                             user_id, user_email, today_iso, emails, None,
                             '', open_actions, open_events, parsed,
-                            'pregraded')
+                            'pregraded', caller=caller_prefix)
                     if parsed.get('_may1_first'):
                         _claim_may1_after_persist(
                             db, user_id, user_email, one_brain=True)
@@ -15306,7 +15308,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         user_id, user_email, today_iso, emails,
                         gathered_inventory, remember, open_actions,
                         open_events, parsed,
-                        'may1-first' if gathered_via_may1 else 'one-brain')
+                        'may1-first' if gathered_via_may1 else 'one-brain',
+                        caller=caller_prefix)
                 if gathered_via_may1 and not claimed_this_run:
                     _claim_may1_after_persist(
                         db, user_id, user_email, one_brain=True)

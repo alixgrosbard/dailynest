@@ -9,8 +9,11 @@ start saving it from tonight for four families, then grade those letters.
 A live one-brain build for a family on ``CAPTURE_ACCOUNTS`` writes one JSON
 file per build to the persistent disk:
 
-- every email the writer read, with the exact text it was shown (attachment
-  text included, since the reader appends it to the body), plus the raw body;
+- every email the writer read, with its text cut the way the writer cuts it
+  at full size (attachment text included, since the reader appends it to the
+  body). On a heavy day the writer plan may shorten some emails further or
+  leave the least kid-relevant out; ``writer_plan`` records how many, and a
+  letter with any shortened or left-out email cannot be fully checked;
 - the gathered list before generated mail and round-ups were removed, so a
   dropped source is visible too;
 - the Remember block and the open saved rows the build could carry;
@@ -22,7 +25,9 @@ writes a second file; the newest one before the send is the one that
 shipped).
 
 Disk only: never R2, Notion or Git, because these are customer emails.
-Files older than ``KEEP_DAYS`` are deleted on the next write. Fail-open:
+Files older than ``KEEP_DAYS`` are deleted on the next write, and the
+oldest files go first whenever the whole folder passes ``MAX_TOTAL_BYTES``
+(the disk is shared with the database). Fail-open:
 an error here is logged and the letter carries on untouched. No env var,
 because the Render web service is at its 300-variable cap; the list below
 is the switch, and emptying it stops all capture.
@@ -45,7 +50,8 @@ CAPTURE_ACCOUNTS = frozenset({
     'rachel.senio@gmail.com',
 })
 
-KEEP_DAYS = 30
+KEEP_DAYS = 21
+MAX_TOTAL_BYTES = 150 * 1024 * 1024
 FORMAT_VERSION = 1
 
 _NAME_RE = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{6}Z_[0-9a-f]{6}\.json$')
@@ -74,10 +80,16 @@ def _email_record(email):
     if not isinstance(email, dict):
         return {'unreadable': True}
     rec = {k: email.get(k) for k in _EMAIL_KEYS if k in email}
-    rec['writer_text'] = email.get('body') or ''
-    raw = email.get('_source_archive_body')
-    if raw and raw != rec['writer_text']:
-        rec['raw_body'] = raw
+    body = email.get('body') or ''
+    try:
+        import oneshot_digest as od
+        text = od.trim_body(body, od._writer_body_cap(email),
+                            od._writer_attach_cap(email))
+    except Exception:
+        text = body
+    rec['writer_text'] = text
+    rec['body_chars'] = len(body)
+    rec['writer_text_cut'] = len(text) < len(body)
     return rec
 
 
@@ -96,20 +108,43 @@ def _letter_rows(parsed):
     return rows
 
 
-def _prune(folder, now):
+def _prune(now, keep=None):
+    """Delete captures past KEEP_DAYS, leftover .tmp files, then the oldest
+    captures until the whole folder is under MAX_TOTAL_BYTES. The file just
+    written (``keep``) is never the one removed."""
     cutoff = now - KEEP_DAYS * 86400
+    files = []
     try:
-        for name in os.listdir(folder):
-            path = os.path.join(folder, name)
-            if _NAME_RE.fullmatch(name) and os.path.getmtime(path) < cutoff:
-                os.remove(path)
+        root = capture_root()
+        for uid in os.listdir(root):
+            folder = os.path.join(root, uid)
+            if not os.path.isdir(folder):
+                continue
+            for name in os.listdir(folder):
+                path = os.path.join(folder, name)
+                st = os.stat(path)
+                stale_tmp = (name.endswith('.json.tmp')
+                             and st.st_mtime < now - 3600)
+                if stale_tmp or (_NAME_RE.fullmatch(name)
+                                 and st.st_mtime < cutoff):
+                    os.remove(path)
+                elif _NAME_RE.fullmatch(name):
+                    files.append((st.st_mtime, st.st_size, path))
+        total = sum(size for _, size, _ in files)
+        for _, size, path in sorted(files):
+            if total <= MAX_TOTAL_BYTES:
+                break
+            if path == keep:
+                continue
+            os.remove(path)
+            total -= size
     except OSError as e:
         print(f'[grader-capture] prune skipped: {e}')
 
 
 def capture(user_id, user_email, today_iso, *, emails, gathered=None,
             remember='', open_actions=None, open_events=None, parsed=None,
-            path=''):
+            path='', caller=''):
     """Write one build's inputs and kept rows. Returns the file name, or
     None when the family is not on the list or anything fails."""
     try:
@@ -126,6 +161,8 @@ def capture(user_id, user_email, today_iso, *, emails, gathered=None,
             'built_at': stamp.isoformat(),
             'code': os.environ.get('RENDER_GIT_COMMIT', ''),
             'path': path,
+            'caller': caller,
+            'writer_plan': (parsed or {}).get('_writer_plan'),
             'emails': [_email_record(e) for e in (emails or [])],
             'gathered': (None if gathered is None
                          else [_gathered_record(e) for e in gathered]),
@@ -139,10 +176,14 @@ def capture(user_id, user_email, today_iso, *, emails, gathered=None,
         os.makedirs(folder, exist_ok=True)
         final = os.path.join(folder, name)
         tmp = final + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump(record, fh, default=str, ensure_ascii=False)
-        os.replace(tmp, final)
-        _prune(folder, now)
+        try:
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                json.dump(record, fh, default=str, ensure_ascii=False)
+            os.replace(tmp, final)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        _prune(now, keep=final)
         n_rows = sum(len(v) for v in record['letter_rows'].values())
         print(f'[grader-capture] user={user_id} day={today_iso} '
               f'emails={len(record["emails"])} rows={n_rows} file={name}')
