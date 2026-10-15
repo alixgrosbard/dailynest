@@ -193,3 +193,58 @@ def rendered_item_identity(item):
     if action_id and not event_id:
         return 'action', str(action_id)
     return None
+
+
+# "See email" when no exact Gmail id survived. A raw mail.google.com search
+# link opens the inbox on a phone (the #search fragment is dropped), so the
+# letter links here instead and the server runs the search in the family's
+# own Gmail, then opens the email it found. The HMAC binds the owner, the
+# mailbox and the exact query, so a link can never search anything else.
+MAX_FIND_QUERY_CHARS = 500
+
+
+def _find_token(user_id, mailbox_id, query):
+    secret = os.environ.get('SECRET_KEY', '').encode()
+    if not secret:
+        return ''
+    payload = json.dumps(['email-find-v1', user_id, mailbox_id, query],
+                         separators=(',', ':'), ensure_ascii=True).encode()
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+
+
+def signed_email_find_url(base_url, user_id, mailbox_id, query):
+    query = str(query or '').strip()
+    if (not user_id or not mailbox_id or not query
+            or len(query) > MAX_FIND_QUERY_CHARS
+            or any(ord(char) < 32 for char in query)):
+        return ''
+    token = _find_token(user_id, mailbox_id, query)
+    if not token:
+        return ''
+    params = {'u': user_id, 'q': query, 't': token}
+    if mailbox_id != user_id:
+        params['m'] = mailbox_id
+    return f'{base_url.rstrip("/")}/find-email?{urlencode(params)}'
+
+
+def verify_email_find_token(user_id, mailbox_id, query, token):
+    expected = _find_token(user_id, mailbox_id, query)
+    return bool(all((user_id, mailbox_id, query, token, expected))
+                and isinstance(token, str) and re.fullmatch(r'[0-9a-f]{32}', token)
+                and len(query) <= MAX_FIND_QUERY_CHARS
+                and hmac.compare_digest(expected, token))
+
+
+def email_find_query(item):
+    """The Gmail query for a row: its email's subject, else its own title."""
+    if not isinstance(item, dict):
+        return ''
+    subject = re.sub(r'\s+', ' ', str(item.get('source_subject') or '')).strip()
+    if subject:
+        # Gmail's subject: operator is word-based; quotes and parentheses in
+        # a subject would break the operator, so drop them.
+        clean = re.sub(r'[()"]', ' ', subject)
+        clean = re.sub(r'\s+', ' ', clean).strip()
+        return f'subject:({clean})' if clean else ''
+    title = re.sub(r'\s+', ' ', str(item.get('title') or item.get('task') or '')).strip()
+    return re.sub(r'["]', ' ', title).strip()

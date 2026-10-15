@@ -7411,12 +7411,16 @@ class DigestSender:
             # on mobile devices.
             source_url = signed_email_url(self.base_url, self.user_id, gmail_id)
             source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">See email</a>'
-        elif source_subject:
-            # Fallback: Gmail search by subject (when no gmail_id was captured)
-            from urllib.parse import quote
-            search_query = quote(f'subject:({source_subject})')
-            gmail_search = f'https://mail.google.com/mail/u/0/#search/{search_query}'
-            source_link = f'<a href="{gmail_search}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">Search in Gmail</a>'
+        elif source_subject and self.user_id:
+            # No gmail_id was captured: our server searches her Gmail for the
+            # subject and opens the match (a Gmail #search link opens the
+            # inbox on a phone).
+            from source_email_links import email_find_query, signed_email_find_url
+            find_url = signed_email_find_url(
+                self.base_url, self.user_id, self.user_id,
+                email_find_query({'source_subject': source_subject}))
+            source_link = (f'<a href="{_esc(find_url)}" style="color: #AEAEB2; font-size: 11px; '
+                           f'text-decoration: underline;">See email</a>') if find_url else ''
         else:
             source_link = ''
 
@@ -11229,9 +11233,13 @@ class DigestSender:
             return 'See source'
         return 'See email'
 
-    @staticmethod
-    def _v2_gmail_search_url(item) -> str:
-        """Give email-derived rows a useful fallback when no exact ID survived."""
+    def _v2_gmail_search_url(self, item) -> str:
+        """Give email-derived rows a useful fallback when no exact ID survived.
+
+        A raw mail.google.com #search link opens the inbox on a phone, so the
+        row links to our own signed /find-email route, which searches the
+        family's Gmail on the server and opens the email it finds.
+        """
         if not isinstance(item, dict):
             return ''
         source_id = str(
@@ -11239,18 +11247,19 @@ class DigestSender:
         source_kind = str(item.get('source_kind') or '').strip().casefold()
         if source_id.startswith('sms-') or source_kind == 'text':
             return ''
-        subject = str(item.get('source_subject') or '').strip()
-        visible_title = str(
-            item.get('title') or item.get('task') or '').strip()
-        if subject:
-            query = f'subject:({subject})'
-            encoded_query = url_quote(query, safe='')
-        elif visible_title:
-            encoded_query = url_quote_plus(visible_title, safe='')
-        else:
+        from source_email_links import email_find_query, signed_email_find_url
+        query = email_find_query(item)
+        if not query or not self.user_id:
             return ''
-        return ('https://mail.google.com/mail/u/0/#search/'
-                + encoded_query)
+        mailbox = str(item.get('source_mailbox_user_id') or '').strip() or self.user_id
+        if mailbox != self.user_id:
+            try:
+                from source_email_links import authorized_mailbox
+                if not self.db or not authorized_mailbox(self.db, self.user_id, mailbox):
+                    mailbox = self.user_id
+            except Exception:
+                mailbox = self.user_id
+        return signed_email_find_url(self.base_url, self.user_id, mailbox, query)
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:

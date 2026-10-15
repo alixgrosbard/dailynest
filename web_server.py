@@ -14952,6 +14952,94 @@ def _render_mime_part(part, body_loader=None):
     return '', 'empty'
 
 
+def _find_email_subject_key(value):
+    import re as _re
+    text = str(value or '').strip().lower()
+    while True:
+        stripped = _re.sub(r'^(re|fw|fwd)\s*:\s*', '', text)
+        if stripped == text:
+            break
+        text = stripped
+    return _re.sub(r'[^a-z0-9]+', ' ', text).strip()
+
+
+@app.route('/find-email')
+def find_source_email():
+    """See email for a row whose exact Gmail id did not survive.
+
+    The letter used to link a mail.google.com #search page, which on a phone
+    opens the inbox instead of the email. This signed route runs that same
+    search in the family's own Gmail on our server and opens the email it
+    finds; several matches get a short pick list, none gets an honest page.
+    """
+    from source_email_links import (authorized_mailbox,
+                                    verify_email_find_token)
+    from digest_sender import signed_email_url
+    from source_provider_deadline import (
+        ProviderBusy, ProviderCredentialsMissing, ProviderTimedOut,
+        find_messages, run_provider_phase,
+    )
+    user_id = (request.args.get('u') or '').strip()
+    query = (request.args.get('q') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    mailbox = (request.args.get('m') or '').strip() or user_id
+    if not verify_email_find_token(user_id, mailbox, query, token):
+        return _email_unavailable('This email link could not be verified.', 401, sign_in=True)
+    try:
+        if not authorized_mailbox(Database(), user_id, mailbox):
+            return _email_unavailable('The original email for this item is unavailable.', 404)
+    except Exception:
+        return _email_unavailable('The original email is temporarily unavailable.')
+    try:
+        found = run_provider_phase(lambda: find_messages(
+            lambda mailbox_id: get_user_credentials(
+                mailbox_id, refresh_timeout_seconds=3),
+            mailbox, query))
+    except ProviderCredentialsMissing:
+        return _email_unavailable(
+            'DailyNest has lost access to this Gmail. Reconnect Gmail from your dashboard.',
+            503, sign_in=True)
+    except (ProviderBusy, ProviderTimedOut):
+        return _email_unavailable('Gmail is slow right now. Try the link again in a minute.')
+    except Exception as exc:
+        print(f"[find-email] search failed user={user_id}: {type(exc).__name__}")
+        return _email_unavailable('The original email is temporarily unavailable.')
+    base = request.host_url.rstrip('/')
+    if not found:
+        return _email_unavailable(
+            "We couldn't find this email in your Gmail. It may have been deleted or archived.",
+            404)
+    if len(found) == 1:
+        return redirect(signed_email_url(base, mailbox, found[0]['id']), code=302)
+    target = ''
+    if query.startswith('subject:(') and query.endswith(')'):
+        target = _find_email_subject_key(query[len('subject:('):-1])
+    exact = [m for m in found if target and _find_email_subject_key(m.get('subject')) == target]
+    if len(exact) == 1:
+        return redirect(signed_email_url(base, mailbox, exact[0]['id']), code=302)
+    choices = exact or found
+    for match in choices:
+        match['url'] = signed_email_url(base, mailbox, match['id'])
+    return render_template_string("""
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Which email? - DailyNest</title></head>
+<body style="font-family:Arial,sans-serif;background:#FDF8F3;color:#2A2A33;">
+<main style="max-width:560px;margin:40px auto;padding:24px;">
+<h1 style="font-size:22px;">Which email?</h1>
+<p>A few emails in your Gmail match this item. Tap the one you want.</p>
+{% for m in choices %}
+<a href="{{ m.url }}" style="display:block;background:#fff;border:1px solid #E4DCD0;border-radius:12px;padding:14px 16px;margin:10px 0;color:#2A2A33;text-decoration:none;">
+<div style="font-weight:700;">{{ m.subject or 'No subject' }}</div>
+<div style="font-size:13px;color:#6b6b75;margin-top:4px;">{{ m.sender }}</div>
+<div style="font-size:12px;color:#8a8a94;margin-top:2px;">{{ m.date }}</div>
+</a>
+{% endfor %}
+<a href="/dashboard">Open DailyNest</a>
+</main></body></html>""", choices=choices)
+
+
 @app.route('/email/<message_id>')
 def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
                _archive_kind=None, _archive_item_id=None,
