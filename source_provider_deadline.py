@@ -199,7 +199,11 @@ def fetch_message_with_inline_attachments(
 
 
 def find_messages(credential_loader, mailbox_id, query, max_results=5):
-    """Search one mailbox and return [{id, subject, sender, date}] newest first."""
+    """Search one mailbox; return ([{id, subject, sender, date}], more).
+
+    `more` is True when Gmail says results exist past this page, so a caller
+    never treats the first page as the whole answer.
+    """
     credentials = credential_loader(mailbox_id)
     if not credentials:
         raise ProviderCredentialsMissing('mailbox credentials unavailable')
@@ -221,4 +225,6 @@ def find_messages(credential_loader, mailbox_id, query, max_results=5):
                       'subject': headers.get('subject', ''),
                       'sender': headers.get('from', ''),
                       'date': headers.get('date', '')})
-    return found
+    more = bool(listing.get('nextPageToken')) or len(
+        listing.get('messages') or []) > max_results
+    return found, more

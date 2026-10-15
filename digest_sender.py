@@ -11253,11 +11253,12 @@ class DigestSender:
         base_url = getattr(self, 'base_url', '') or 'https://dailynest.io'
         if not query:
             return ''
+        plain_search = 'https://mail.google.com/mail/u/0/#search/' + url_quote(query, safe='')
         if not owner:
             # A preview with no family has no mailbox for the server to
             # search; keep the plain Gmail search there. Real letters always
             # carry a user and never reach this.
-            return 'https://mail.google.com/mail/u/0/#search/' + url_quote(query, safe='')
+            return plain_search
         mailbox = str(item.get('source_mailbox_user_id') or '').strip() or owner
         if mailbox != owner:
             try:
@@ -11267,7 +11268,9 @@ class DigestSender:
                     mailbox = owner
             except Exception:
                 mailbox = owner
-        return signed_email_find_url(base_url, owner, mailbox, query)
+        # No signing secret means no search capability (it fails closed);
+        # the row keeps the plain Gmail search rather than losing its link.
+        return signed_email_find_url(base_url, owner, mailbox, query) or plain_search
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:

@@ -204,9 +204,11 @@ MAX_FIND_QUERY_CHARS = 500
 
 
 def _find_token(user_id, mailbox_id, query):
-    # Same secret rule as digest_sender.signed_email_url, so a row never
-    # loses its See email control where a message link would still render.
-    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode()
+    # Fail closed like the item tokens: with no configured secret the key
+    # would be public, and this capability runs a search in a mailbox.
+    secret = os.environ.get('SECRET_KEY', '').encode()
+    if not secret:
+        return ''
     payload = json.dumps(['email-find-v1', user_id, mailbox_id, query],
                          separators=(',', ':'), ensure_ascii=True).encode()
     return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
@@ -233,6 +235,23 @@ def verify_email_find_token(user_id, mailbox_id, query, token):
                 and isinstance(token, str) and re.fullmatch(r'[0-9a-f]{32}', token)
                 and len(query) <= MAX_FIND_QUERY_CHARS
                 and hmac.compare_digest(expected, token))
+
+
+def find_subject_key(value):
+    """Compare a found subject to the searched one, keeping every character.
+
+    Only what the search itself dropped is set aside: a leading Re:/Fw:/Fwd:,
+    the ( ) " characters removed when the query was built, letter case and
+    runs of spaces. "Pickup 3:30" and "Pickup 3 30" stay different.
+    """
+    text = re.sub(r'\s+', ' ', str(value or '')).strip()
+    while True:
+        stripped = re.sub(r'^(?:re|fw|fwd)\s*:\s*', '', text, flags=re.I)
+        if stripped == text:
+            break
+        text = stripped
+    text = re.sub(r'[()"]', ' ', text)
+    return re.sub(r'\s+', ' ', text).strip().casefold()
 
 
 def email_find_query(item):

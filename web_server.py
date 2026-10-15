@@ -14952,27 +14952,19 @@ def _render_mime_part(part, body_loader=None):
     return '', 'empty'
 
 
-def _find_email_subject_key(value):
-    import re as _re
-    text = str(value or '').strip().lower()
-    while True:
-        stripped = _re.sub(r'^(re|fw|fwd)\s*:\s*', '', text)
-        if stripped == text:
-            break
-        text = stripped
-    return _re.sub(r'[^a-z0-9]+', ' ', text).strip()
-
-
 @app.route('/find-email')
 def find_source_email():
     """See email for a row whose exact Gmail id did not survive.
 
     The letter used to link a mail.google.com #search page, which on a phone
     opens the inbox instead of the email. This signed route runs that same
-    search in the family's own Gmail on our server and opens the email it
-    finds; several matches get a short pick list, none gets an honest page.
+    search in the family's own Gmail on our server. A search hit is not proof
+    of the source, so it opens an email on its own only when the result page
+    is complete and exactly one email carries the searched subject exactly;
+    anything else is a short list for the parent to pick from, and nothing
+    found is an honest page, never the inbox.
     """
-    from source_email_links import (authorized_mailbox,
+    from source_email_links import (authorized_mailbox, find_subject_key,
                                     verify_email_find_token)
     from digest_sender import signed_email_url
     from source_provider_deadline import (
@@ -14991,7 +14983,7 @@ def find_source_email():
     except Exception:
         return _email_unavailable('The original email is temporarily unavailable.')
     try:
-        found = run_provider_phase(lambda: find_messages(
+        found, more = run_provider_phase(lambda: find_messages(
             lambda mailbox_id: get_user_credentials(
                 mailbox_id, refresh_timeout_seconds=3),
             mailbox, query))
@@ -15009,17 +15001,18 @@ def find_source_email():
         return _email_unavailable(
             "We couldn't find this email in your Gmail. It may have been deleted or archived.",
             404)
-    if len(found) == 1:
-        return redirect(signed_email_url(base, mailbox, found[0]['id']), code=302)
     target = ''
     if query.startswith('subject:(') and query.endswith(')'):
-        target = _find_email_subject_key(query[len('subject:('):-1])
-    exact = [m for m in found if target and _find_email_subject_key(m.get('subject')) == target]
-    if len(exact) == 1:
+        target = find_subject_key(query[len('subject:('):-1])
+    exact = [m for m in found
+             if target and find_subject_key(m.get('subject')) == target]
+    if not more and len(exact) == 1:
         return redirect(signed_email_url(base, mailbox, exact[0]['id']), code=302)
-    choices = exact or found
+    # Every candidate Gmail returned, exact-subject ones first.
+    choices = exact + [m for m in found if m not in exact]
     for match in choices:
         match['url'] = signed_email_url(base, mailbox, match['id'])
+    single = len(choices) == 1 and not more
     return render_template_string("""
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -15027,8 +15020,13 @@ def find_source_email():
 <title>Which email? - DailyNest</title></head>
 <body style="font-family:Arial,sans-serif;background:#FDF8F3;color:#2A2A33;">
 <main style="max-width:560px;margin:40px auto;padding:24px;">
+{% if single %}
+<h1 style="font-size:22px;">Is this the email?</h1>
+<p>This is the closest match in your Gmail, but its subject isn't an exact match. Tap it if it's the right one.</p>
+{% else %}
 <h1 style="font-size:22px;">Which email?</h1>
-<p>A few emails in your Gmail match this item. Tap the one you want.</p>
+<p>{% if more %}Your Gmail has more matches than this. Here are the newest {{ choices|length }}.{% else %}These emails in your Gmail match this item.{% endif %} Tap the one you want.</p>
+{% endif %}
 {% for m in choices %}
 <a href="{{ m.url }}" style="display:block;background:#fff;border:1px solid #E4DCD0;border-radius:12px;padding:14px 16px;margin:10px 0;color:#2A2A33;text-decoration:none;">
 <div style="font-weight:700;">{{ m.subject or 'No subject' }}</div>
@@ -15037,7 +15035,7 @@ def find_source_email():
 </a>
 {% endfor %}
 <a href="/dashboard">Open DailyNest</a>
-</main></body></html>""", choices=choices)
+</main></body></html>""", choices=choices, more=more, single=single)
 
 
 @app.route('/email/<message_id>')

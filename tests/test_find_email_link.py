@@ -31,12 +31,12 @@ def finder(client, monkeypatch):
     db = web_server.Database()
     uid = db.create_user('finder-parent@example.com', 'google-finder', 'Parent')
     other = db.create_user('finder-other@example.com', 'google-finder-2', 'Other')
-    results = {'value': []}
+    results = {'value': [], 'more': False}
     seen = []
 
     def fake_find(credential_loader, mailbox_id, query, max_results=5):
         seen.append((mailbox_id, query))
-        return list(results['value'])
+        return list(results['value']), results['more']
 
     monkeypatch.setattr(source_provider_deadline, 'find_messages', fake_find)
     return {'uid': uid, 'other': other, 'results': results, 'seen': seen}
@@ -71,8 +71,8 @@ def test_one_match_opens_that_email(client, finder):
 
 def test_one_exact_subject_among_several_opens_it(client, finder):
     finder['results']['value'] = [
-        {'id': 'm1', 'subject': 'Re: School picnic information', 'sender': '', 'date': ''},
         {'id': 'm2', 'subject': 'School picnic information and more', 'sender': '', 'date': ''},
+        {'id': 'm1', 'subject': 'Re: School picnic information', 'sender': '', 'date': ''},
     ]
     url = signed_email_find_url('http://localhost', finder['uid'], finder['uid'],
                                 'subject:(School picnic information)')
@@ -146,3 +146,117 @@ def test_legacy_renderer_fallback_uses_the_finder(monkeypatch):
     url = sender._v2_gmail_search_url({'source_subject': 'Lunch menu'})
     assert urlsplit(url).path == '/find-email'
     assert 'mail.google.com' not in url
+
+
+# Astra's review of PR 641 at d392df33.
+
+def test_no_secret_means_no_search_capability(monkeypatch):
+    monkeypatch.delenv('SECRET_KEY', raising=False)
+    assert signed_email_find_url('https://dailynest.io', 'u1', 'u1', 'subject:(A)') == ''
+    assert not verify_email_find_token('u1', 'u1', 'subject:(A)', '0' * 32)
+    monkeypatch.setenv('SECRET_KEY', '')
+    assert signed_email_find_url('https://dailynest.io', 'u1', 'u1', 'subject:(A)') == ''
+
+
+def test_forged_link_without_a_secret_never_searches(client, finder, monkeypatch):
+    import hashlib, hmac, json
+    monkeypatch.delenv('SECRET_KEY', raising=False)
+    query = 'subject:(bank statement)'
+    for key in (b'', b'dev-secret-key-change-in-prod'):
+        payload = json.dumps(['email-find-v1', finder['uid'], finder['uid'], query],
+                             separators=(',', ':'), ensure_ascii=True).encode()
+        forged = hmac.new(key, payload, hashlib.sha256).hexdigest()[:32]
+        resp = client.get('/find-email', query_string={
+            'u': finder['uid'], 'q': query, 't': forged})
+        assert resp.status_code == 401
+    assert finder['seen'] == []
+
+
+def test_row_without_a_secret_keeps_a_plain_search(monkeypatch):
+    monkeypatch.delenv('SECRET_KEY', raising=False)
+    sender = DigestSender(None, 'https://dailynest.io', None, user_id='parent-1')
+    url = sender._v2_gmail_search_url({'source_subject': 'Lunch menu'})
+    assert url.startswith('https://mail.google.com/mail/u/0/#search/')
+    assert 'find-email' not in url
+
+
+def test_a_lone_similar_hit_asks_instead_of_opening(client, finder):
+    finder['results']['value'] = [
+        {'id': 'c1', 'subject': 'School picnic CANCELLED', 'sender': 'School', 'date': ''}]
+    url = signed_email_find_url('http://localhost', finder['uid'], finder['uid'],
+                                'subject:(School picnic)')
+    resp = client.get(_path(url))
+    body = resp.get_data(as_text=True)
+    assert resp.status_code == 200
+    assert 'Is this the email?' in body
+    assert '/email/c1?' in body
+
+
+def test_a_title_search_never_opens_on_its_own(client, finder):
+    finder['results']['value'] = [
+        {'id': 't1', 'subject': 'School picnic', 'sender': '', 'date': ''}]
+    url = signed_email_find_url('http://localhost', finder['uid'], finder['uid'],
+                                'School picnic')
+    resp = client.get(_path(url))
+    assert resp.status_code == 200
+    assert '/email/t1?' in resp.get_data(as_text=True)
+
+
+def test_more_results_beyond_the_page_never_auto_open(client, finder):
+    finder['results']['value'] = [
+        {'id': 'w1', 'subject': 'Weekly update', 'sender': '', 'date': ''},
+        {'id': 'w2', 'subject': 'Weekly update reminder', 'sender': '', 'date': ''}]
+    finder['results']['more'] = True
+    url = signed_email_find_url('http://localhost', finder['uid'], finder['uid'],
+                                'subject:(Weekly update)')
+    resp = client.get(_path(url))
+    body = resp.get_data(as_text=True)
+    assert resp.status_code == 200
+    assert 'more matches than this' in body
+    assert '/email/w1?' in body and '/email/w2?' in body
+
+
+def test_exact_subject_keeps_punctuation_and_accents():
+    from source_email_links import find_subject_key
+    assert find_subject_key('Pickup 3:30') != find_subject_key('Pickup 3 30')
+    assert find_subject_key('Café night') != find_subject_key('Cafe night')
+    assert find_subject_key('RE: Fwd:  Picnic (Sept)') == find_subject_key('picnic Sept')
+
+
+def test_pick_list_keeps_every_returned_candidate(client, finder):
+    finder['results']['value'] = [
+        {'id': 'a1', 'subject': 'Weekly update', 'sender': '', 'date': ''},
+        {'id': 'a2', 'subject': 'Weekly update', 'sender': '', 'date': ''},
+        {'id': 'a3', 'subject': 'Weekly update and photos', 'sender': '', 'date': ''}]
+    url = signed_email_find_url('http://localhost', finder['uid'], finder['uid'],
+                                'subject:(Weekly update)')
+    body = client.get(_path(url)).get_data(as_text=True)
+    assert all(f'/email/{m}?' in body for m in ('a1', 'a2', 'a3'))
+
+
+def test_fresh_letter_row_never_links_gmail_search():
+    sender = DigestSender(None, 'https://dailynest.io', None, user_id='parent-1')
+    rendered = sender._v2_one_brain_row(
+        {'title': 'School picnic', 'date': '2026-09-10',
+         'source_subject': 'School picnic information'}, 'event')
+    assert '/find-email?' in rendered
+    assert 'mail.google.com' not in rendered
+
+
+def test_provider_reports_a_truncated_page():
+    from unittest.mock import MagicMock
+    import source_provider_deadline as spd
+    service = MagicMock()
+    msgs = service.users.return_value.messages.return_value
+    msgs.list.return_value.execute.return_value = {
+        'messages': [{'id': 'x1'}], 'nextPageToken': 'next'}
+    msgs.get.return_value.execute.return_value = {'payload': {'headers': [
+        {'name': 'Subject', 'value': 'Weekly update'}]}}
+    original = spd.build_gmail_service
+    spd.build_gmail_service = lambda creds: service
+    try:
+        found, more = spd.find_messages(lambda m: object(), 'u1', 'subject:(Weekly update)')
+    finally:
+        spd.build_gmail_service = original
+    assert [m['id'] for m in found] == ['x1']
+    assert more is True
