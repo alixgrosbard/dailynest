@@ -73,6 +73,7 @@ import os
 import re
 from datetime import date, timedelta
 
+from date_proof import _abs_hits
 from date_reader import find_dates, parse_range
 from missing_dates import _email_day, _parse_day, _source_text
 from roundup_source import distinctive_tokens, is_roundup
@@ -103,6 +104,27 @@ _RELATIVE_RE = re.compile(
     r'next\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|'
     r"this\s+week's|next\s+week's)\b")
 _SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?;])\s+')
+# A clock written in a named zone or with an offset is not this family's
+# clock until somebody converts it (Bode's 1:00 PM PST read as 1:00 PM ET).
+# The code refuses it; the prompt only asks.
+_TZ_NAME_RE = re.compile(
+    r'(?i)\b(?:pacific|eastern|central|mountain|alaska|hawaii|atlantic)\s+'
+    r'(?:standard\s+|daylight\s+)?time\b|'
+    r'\b(?:pacific|eastern|central|mountain|alaska|hawaii)\s+time\b|'
+    r'\b(?:PST|PDT|MST|MDT|CST|CDT|EST|EDT|AKST|AKDT|HST|UTC|GMT)\b|'
+    r'\b(?:America|Pacific|Europe|Asia)/[A-Z][A-Za-z_]+\b')
+_TZ_NEAR_CLOCK_RE = re.compile(
+    r'(?i)(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?|\d{1,2}:\d{2}|noon|midnight)'
+    r'\s*\(?\s*(?:[PMCE]T|[PMCE][SD]T|UTC|GMT|[+-]\d{2}:?\d{2}|'
+    r'(?:pacific|eastern|central|mountain))\b')
+_CLOCK_RE = re.compile(
+    r'(?i)\b(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|noon|midnight|\d{1,2}:\d{2})\b')
+# The right side of "6:00 PM to 9:00 PM", and a clock after "until",
+# "ends", "pickup", "dismissal": an END, never a start.
+_RANGE_JOIN_RE = re.compile(r'^\s*(?:-|–|—|to|until|till|through|thru)\s*$')
+_END_CUE_RE = re.compile(
+    r'(?i)(?:until|till|ends?|ending|through|thru|pick[\s-]?up|dismissal|'
+    r'wraps?\s+up|closes?|finish(?:es)?)\s*(?:at|by|is)?\s*$')
 # ", 10", " or 20", " and 17": a bare day number riding on a dated one.
 _DAY_TAIL_RE = re.compile(r'\s*(?:,|or|and|&|/)\s*(?:(?:,|or|and|&)\s*)?(\d{1,2})(?:st|nd|rd|th)?\b')
 
@@ -174,7 +196,7 @@ def _stored_ids(row):
 def _skip(row, parent_fixed_ids):
     if not isinstance(row, dict) or row.get('_check_hidden'):
         return True
-    if row.get('_second_read'):
+    if row.get('_second_read') or row.get('_second_read_seen'):
         return True
     if row.get('_source_backed_amendment_proof') is not None:
         return True
@@ -200,14 +222,62 @@ def _row_words(row, kind):
     return distinctive_tokens(text) | distinctive_tokens(_title(row, kind))
 
 
-def _shares_word(quote, row, kind):
-    """The quote is about THIS row: at least one of the row's distinctive
-    words is in it. The date binds the quote to a day; this binds it to the
-    row, so a generic line of the email cannot date anything."""
-    words = _row_words(row, kind)
-    if not words:
+def _instance_tokens(row, kind):
+    """The words that say WHICH thing this row is, the organisation before
+    the colon set aside ("Tsunami Cobb: 13U-14U Elite bootcamp" -> 13u, 14u,
+    elite, bootcamp). The whole title when nothing follows a colon."""
+    title = _title(row, kind)
+    inst = distinctive_tokens(title.split(':', 1)[1]) if ':' in title else set()
+    if len(inst) < 2:
+        inst = distinctive_tokens(title)
+    return inst
+
+
+def _binds_row(quote, row, kind):
+    """The quote is about THIS row and no sibling of it (Astra, PR 647:
+    one shared word let the 11U-12U bootcamp's date move the 13U-14U row,
+    and a trip's date move its permission slip). At least two of the row's
+    own words, at least half of them, and EVERY word carrying a number
+    (13U, Grade 5, Room 301) must be in the quote."""
+    inst = _instance_tokens(row, kind)
+    if not inst:
         return False
-    return bool(distinctive_tokens(quote) & words)
+    got = distinctive_tokens(quote)
+    shared = inst & got
+    if len(inst) == 1:
+        return bool(shared)
+    if len(shared) < 2 or len(shared) * 2 < len(inst):
+        return False
+    # distinctive_tokens drops numbers, and numbers are what tell siblings
+    # apart (13U-14U / 11U-12U, Grades 2-5, Room 301): read them directly.
+    title = _title(row, kind)
+    inst_text = title.split(':', 1)[1] if ':' in title else title
+    return _number_tokens(inst_text) <= _number_tokens(quote)
+
+
+def _number_tokens(text):
+    return {t for t in re.split(r'[^a-z0-9]+', str(text or '').lower())
+            if t and any(ch.isdigit() for ch in t)}
+
+
+def _shares_word(quote, row, kind):
+    """Kept for the detail-line path: at least one of the row's words."""
+    words = _row_words(row, kind)
+    return bool(words) and bool(distinctive_tokens(quote) & words)
+
+
+def _has_timezone(quote):
+    return bool(_TZ_NAME_RE.search(quote or '') or _TZ_NEAR_CLOCK_RE.search(quote or ''))
+
+
+def _cued_days(quote, anchor):
+    """Days the quote states as a DEADLINE ("due Oct 8", "by Friday, Sep
+    30"), the only kind of day a to-do may take."""
+    out = set()
+    for day, _, _, clause in _abs_hits(quote, anchor):
+        if clause:
+            out.add(day)
+    return out
 
 
 def _quote_days(quote, anchor):
@@ -291,15 +361,27 @@ def _clock_of(text):
 
 
 def _quote_clocks(quote):
-    """Every clock the quote states, as HH:MM."""
-    out = []
-    for m in re.finditer(
-            r'(?i)\b(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|noon|midnight|'
-            r'\d{1,2}:\d{2})\b', quote or ''):
+    """(starts, ends): every clock the quote states, as HH:MM, split into
+    the ones that can be a start and the ones that are plainly an end (the
+    right side of "6:00 PM to 9:00 PM", a clock after "until" / "ends" /
+    "pickup"). An end is never offered as a start (Astra, PR 647)."""
+    starts, ends = [], []
+    prev_end = None
+    for m in _CLOCK_RE.finditer(quote or ''):
         hh = _clock_of(m.group(1))
-        if hh and hh not in out:
-            out.append(hh)
-    return out
+        if not hh:
+            continue
+        before = (quote or '')[:m.start()]
+        is_end = False
+        if prev_end is not None and _RANGE_JOIN_RE.match((quote or '')[prev_end:m.start()]):
+            is_end = True
+        elif _END_CUE_RE.search(before[-24:]):
+            is_end = True
+        prev_end = m.end()
+        bucket = ends if is_end else starts
+        if hh not in bucket:
+            bucket.append(hh)
+    return starts, ends
 
 
 def _row_clock(row):
@@ -438,21 +520,25 @@ def _verify(item, kind, row, email, letter_day):
     quote = str(item.get('quote') or '').strip()
     if not quote or not _quote_in(quote, email_text):
         return 'unsure', None, 'quote not in the source'
-    if not _shares_word(quote, row, kind):
-        return 'unsure', None, 'quote does not name the row'
+    if not _binds_row(quote, row, kind):
+        return 'unsure', None, 'quote does not name this row'
     days, rng = _quote_days(quote, anchor)
 
     if verdict == 'wrong_time':
         want = _clock_of(item.get('time'))
         if not want:
             return 'unsure', None, 'no readable time'
-        clocks = _quote_clocks(quote)
-        if want not in clocks:
+        if _has_timezone(quote):
+            return 'unsure', None, 'the quote names a timezone'
+        starts, ends = _quote_clocks(quote)
+        if want in ends and want not in starts:
+            return 'unsure', None, 'that clock is when it ends'
+        if want not in starts:
             return 'unsure', None, 'time not in the quote'
         have = _row_clock(row)
         if have == want:
             return 'ok', None, ''
-        if have and have in clocks:
+        if have and (have in starts or have in ends):
             return 'unsure', None, 'the quote also states the current time'
         if kind != 'event':
             return 'unsure', None, 'a to-do keeps its own time'
@@ -466,6 +552,10 @@ def _verify(item, kind, row, email, letter_day):
             return 'unsure', None, 'no readable date'
         if want not in days:
             return 'unsure', None, 'date not in the quote'
+        if kind == 'action' and want not in _cued_days(quote, anchor):
+            # A to-do takes only a day the email writes as its deadline
+            # ("due Oct 8"); a plain date on its words is the EVENT's day.
+            return 'unsure', None, 'the quote gives no deadline for the to-do'
         if verdict == 'wrong_date':
             if row_day is None:
                 return 'unsure', None, 'row has no date to be wrong'
@@ -473,6 +563,12 @@ def _verify(item, kind, row, email, letter_day):
                 return 'ok', None, ''
             if row_day in days or (rng and rng[0] <= row_day <= rng[1]):
                 return 'unsure', None, 'the quote also states the current day'
+            if kind == 'event' and _states_day(email_text, row_day, anchor):
+                # The email writes the row's own day somewhere (a 2pm show
+                # on Thursday beside the 7pm on Friday): two occurrences,
+                # or a day we cannot tell apart. Never collapse them. A
+                # to-do is held to its cued deadline instead (above).
+                return 'unsure', None, 'the email also states the current day'
         elif row_day is not None:
             return 'unsure', None, 'row already has a date'
         if rng and want != rng[0]:
@@ -645,6 +741,12 @@ def read_letter(parsed, emails, *, letter_day=None, originals=None,
     if not rows:
         return summary
     summary['asked'] = len(rows)
+    # Every row the reader is shown is marked, so a second pass over the
+    # finished letter (rows added after the finalizer) asks only about the
+    # new ones and never re-reads these.
+    for i, (kind, row, gid, em) in enumerate(work, start=1):
+        if gid in sources:
+            row['_second_read_seen'] = True
     prompt = assemble_prompt(rows, sources, letter_day.isoformat())
 
     try:
