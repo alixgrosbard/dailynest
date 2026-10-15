@@ -1,0 +1,195 @@
+"""Save what each pilot family's letter was built from (Oct 15).
+
+Astra could fully check 0 of 20 old letters because no build kept the list
+of emails the writer was handed. From now on a live one-brain build for the
+four pilot families writes that list, with the text the writer saw, to the
+persistent disk, and the offline grader reads it back.
+"""
+import json
+import os
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import grader_capture as gc
+import oneshot_digest as od
+
+PILOT = 'alixgrosbard@gmail.com'
+TODAY = '2026-10-15'
+
+
+def _point_disk_at(tmp_path, monkeypatch):
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    return tmp_path / 'grader_captures'
+
+
+def _email(gid, subject, body, **extra):
+    row = {'id': gid, 'threadId': 't' + gid, 'received_at': '1760500000000',
+           'date': 'Wed, 15 Oct 2026 07:00:00 -0400',
+           'sender': 'Teacher <t@school.org>', 'subject': subject,
+           'body': body, '_source_archive_body': body}
+    row.update(extra)
+    return row
+
+
+def test_a_pilot_build_writes_every_input_and_kept_row(tmp_path, monkeypatch):
+    root = _point_disk_at(tmp_path, monkeypatch)
+    emails = [_email('g1', 'Picture day', 'Picture day is Friday.\n[PDF] form',
+                     _source_archive_body='Picture day is Friday.',
+                     has_pdf=True)]
+    gathered = emails + [_email('g2', 'Your DailyNest briefing', 'ours')]
+    parsed = {'summary': 's',
+              'events': [{'title': 'Picture day', 'date': '2026-10-17',
+                          'gmail_id': 'g1', '_check_hidden': False}],
+              'action_items': [{'task': 'Sign form', 'gmail_id': 'g1'}]}
+
+    name = gc.capture(7, PILOT, TODAY, emails=emails, gathered=gathered,
+                      remember='REMEMBER: soccer Tuesday',
+                      open_actions=[{'id': 3, 'task': 'Pay lunch'}],
+                      open_events=[{'id': 9, 'title': 'Soccer'}],
+                      parsed=parsed, path='one-brain')
+
+    rec = json.loads((root / '7' / name).read_text())
+    assert rec['letter_day'] == TODAY and rec['user_id'] == 7
+    assert rec['emails'][0]['id'] == 'g1'
+    assert rec['emails'][0]['writer_text'].endswith('[PDF] form')
+    assert rec['emails'][0]['raw_body'] == 'Picture day is Friday.'
+    assert [g['id'] for g in rec['gathered']] == ['g1', 'g2']
+    assert rec['remember_block'] == 'REMEMBER: soccer Tuesday'
+    assert rec['open_actions'][0]['task'] == 'Pay lunch'
+    assert rec['letter_rows']['events'][0]['gmail_id'] == 'g1'
+    assert rec['letter_rows']['action_items'][0]['task'] == 'Sign form'
+    assert rec['path'] == 'one-brain'
+
+
+def test_other_families_are_never_captured(tmp_path, monkeypatch):
+    root = _point_disk_at(tmp_path, monkeypatch)
+    assert gc.capture(8, 'someone@example.com', TODAY, emails=[]) is None
+    assert not root.exists()
+
+
+def test_a_capture_failure_never_raises(tmp_path, monkeypatch):
+    _point_disk_at(tmp_path, monkeypatch)
+    monkeypatch.setattr(gc.os, 'makedirs',
+                        lambda *a, **k: (_ for _ in ()).throw(OSError('full')))
+    assert gc.capture(7, PILOT, TODAY, emails=[]) is None
+
+
+def test_old_captures_are_deleted_on_the_next_write(tmp_path, monkeypatch):
+    root = _point_disk_at(tmp_path, monkeypatch)
+    first = gc.capture(7, PILOT, TODAY, emails=[])
+    old = root / '7' / first
+    past = time.time() - (gc.KEEP_DAYS + 1) * 86400
+    os.utime(old, (past, past))
+    gc.capture(7, PILOT, TODAY, emails=[])
+    assert not old.exists()
+    assert len(list((root / '7').iterdir())) == 1
+
+
+def test_reading_refuses_any_name_we_did_not_write(tmp_path, monkeypatch):
+    _point_disk_at(tmp_path, monkeypatch)
+    name = gc.capture(7, PILOT, TODAY, emails=[])
+    assert gc.read_capture(7, name)
+    assert gc.read_capture(7, '../8/' + name) is not None  # basename only
+    assert gc.read_capture(8, name) is None                # other family
+    assert gc.read_capture(7, '../../dailynest.db') is None
+    listed = gc.list_captures(7)
+    assert listed[0]['file'] == name and listed[0]['emails'] == 0
+
+
+def _db():
+    db = MagicMock()
+    db.get_user.return_value = {'id': 7, 'email': PILOT,
+                                'display_name': 'Alix'}
+    db.get_user_children.return_value = [{'name': 'Lucie'}]
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = []
+    return db
+
+
+def _writer(rows):
+    def respond(_client, **kwargs):
+        return SimpleNamespace(content=[SimpleNamespace(
+            type='text', text=json.dumps(rows))], usage=None)
+    return respond
+
+
+def test_the_live_one_brain_build_captures_after_it_saves(tmp_path,
+                                                          monkeypatch):
+    root = _point_disk_at(tmp_path, monkeypatch)
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    monkeypatch.setattr(od, '_messages_create', _writer({
+        'events': [{'title': 'Picture day', 'date': '2026-10-17',
+                    'child': 'Lucie', 'source_email_num': 1}],
+        'action_items': []}))
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
+    saved = []
+    monkeypatch.setattr(od, 'persist_one_brain_letter',
+                        lambda db, uid, parsed, base: saved.append(1) or parsed)
+    monkeypatch.setattr(od, 'record_writer_plan', lambda *a, **k: None)
+    monkeypatch.setattr(od, '_store_one_brain_date_corrections',
+                        lambda *a, **k: None)
+    monkeypatch.setattr(od, 'apply_writer_state_updates',
+                        lambda db, uid, parsed, emails, **k: parsed)
+    monkeypatch.setattr(od, 'build_remember_block',
+                        lambda *a, **k: 'REMEMBER BLOCK')
+
+    emails = [_email('g1', 'Picture day Friday',
+                     'Picture day is Friday Oct 17 for Lucie.')]
+    out = od.run_oneshot_digest(_db(), 7, emails=emails, persist=True,
+                                as_of=TODAY, check=False,
+                                school_retry_emails=[],
+                                school_retry_may1_emails=[])
+
+    assert 'error' not in out, out.get('error')
+    assert saved == [1]
+    files = list((root / '7').iterdir())
+    assert len(files) == 1
+    rec = json.loads(files[0].read_text())
+    assert [e['id'] for e in rec['emails']] == ['g1']
+    assert [g['id'] for g in rec['gathered']] == ['g1']
+    assert rec['remember_block'] == 'REMEMBER BLOCK'
+    assert any(r.get('title') for r in rec['letter_rows']['events'])
+
+
+def test_a_shadow_build_captures_nothing(tmp_path, monkeypatch):
+    root = _point_disk_at(tmp_path, monkeypatch)
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    monkeypatch.setattr(od, '_messages_create', _writer({
+        'events': [{'title': 'Picture day', 'date': '2026-10-17',
+                    'child': 'Lucie'}], 'action_items': []}))
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
+    monkeypatch.setattr(od, 'build_remember_block', lambda *a, **k: '')
+    od.run_oneshot_digest(_db(), 7, emails=[_email('g1', 'x', 'Picture day')],
+                          persist=False, as_of=TODAY, check=False,
+                          school_retry_emails=[], school_retry_may1_emails=[])
+    assert not root.exists()
+
+
+def test_the_admin_page_needs_the_key_and_reads_one_family(tmp_path,
+                                                           monkeypatch):
+    _point_disk_at(tmp_path, monkeypatch)
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key')
+    import web_server
+    users = {PILOT: {'id': 7, 'email': PILOT}}
+    monkeypatch.setattr(web_server.Database, 'get_user_by_email_ci',
+                        lambda self, e: users.get((e or '').lower()))
+    name = gc.capture(7, PILOT, TODAY, emails=[_email('g1', 'x', 'y')])
+    with web_server.app.test_client() as c:
+        assert c.get(f'/admin/grader-captures?user={PILOT}').status_code == 404
+        listing = c.get('/admin/grader-captures?key=test-admin-key'
+                        f'&user={PILOT}').get_json()
+        assert listing['capturing'] is True
+        assert listing['captures'][0]['file'] == name
+        one = c.get('/admin/grader-captures?key=test-admin-key'
+                    f'&user={PILOT}&file={name}')
+        assert one.status_code == 200
+        assert json.loads(one.data)['emails'][0]['id'] == 'g1'
+        bad = c.get('/admin/grader-captures?key=test-admin-key'
+                    f'&user={PILOT}&file=..%2Fsecret.json')
+        assert bad.status_code == 404
