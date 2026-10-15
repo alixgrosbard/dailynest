@@ -13248,7 +13248,48 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
                 out['changed'], live=bool(live_fetch))
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] skipped (fail-open): {exc}')
+        out = None
+    # THE SECOND READ (founder 2026-10-15, 11 families with a wrong date on
+    # Oct 14): a model reads every dated row beside the email it cites and
+    # code verifies each change against an exact quote. Live builds only,
+    # once per letter, fail-open. See date_second_read.py.
+    if live_fetch and not parsed.get('_second_read_done'):
+        parsed['_second_read_done'] = True
+        try:
+            import date_second_read
+            if date_second_read.enabled():
+                summary = date_second_read.read_letter(
+                    parsed, emails or [],
+                    letter_day=_second_read_letter_day(db, user_id),
+                    originals=(out or {}).get('originals') or {},
+                    parent_fixed_ids=fixed if out is not None else set(),
+                    user_id=user_id)
+                if summary.get('changes'):
+                    import letter_change_alarm
+                    email = ''
+                    try:
+                        email = (db.get_user(user_id) or {}).get('email') or ''
+                    except Exception:  # noqa: BLE001
+                        pass
+                    letter_change_alarm.record(
+                        db, user_id, email, date_second_read.CHANGER,
+                        summary.get('mode'), summary['changes'], live=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[date-second-read] skipped (fail-open): {exc}')
     return parsed
+
+
+def _second_read_letter_day(db, user_id):
+    """Today in the family's own timezone; the build's own clock as a
+    fallback. Only used to resolve "this week" / "tomorrow"."""
+    try:
+        from zoneinfo import ZoneInfo
+        tz = (db.get_user(user_id) or {}).get('timezone') or ''
+        if tz:
+            return datetime.now(ZoneInfo(tz)).date()
+    except Exception:  # noqa: BLE001
+        pass
+    return datetime.now().date()
 
 
 def _store_one_brain_date_corrections(db, user_id, parsed):
@@ -13258,6 +13299,12 @@ def _store_one_brain_date_corrections(db, user_id, parsed):
             date_proof.store_corrections(db, user_id, parsed)
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] store correction skipped: {exc}')
+    try:
+        import date_second_read
+        if date_second_read.scope() == 'act':
+            date_second_read.store_corrections(db, user_id, parsed)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[date-second-read] store correction skipped: {exc}')
 
 
 _INTERNAL_TITLE_LABEL_RE = re.compile(

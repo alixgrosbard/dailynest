@@ -365,6 +365,11 @@ def _clean_letter_off_unless_asked(monkeypatch):
     # since 2026-10-10; off for the suite so no letter test reaches a real
     # model. Its own tests set or clear it themselves.
     monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', '0')
+    # The second read of dates and times before a send (date_second_read.py)
+    # is on for every family since 2026-10-15 and makes one model call per
+    # live letter; off for the suite. tests/test_date_second_read.py turns
+    # it back on for itself.
+    monkeypatch.setenv('DATE_SECOND_READ', '0')
     # The founder's morning note (morning_note.py) replaces the sectioned
     # business report by default and asks a model to write it; off for the
     # suite so the report tests keep pinning the old renderer and no test
