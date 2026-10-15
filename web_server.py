@@ -25006,6 +25006,40 @@ def admin_letter_ledger_run():
             'read_it_at': '/admin/letter-ledger'}
 
 
+@app.route('/admin/grader-captures')
+def admin_grader_captures():
+    """What each pilot family's letter was built from, for the offline
+    grader. Read-only: no Gmail, no model, no writes.
+
+    Usage: /admin/grader-captures?key=$ADMIN_KEY&user=EMAIL
+               lists that family's captures, newest first
+           /admin/grader-captures?key=...&user=EMAIL&file=NAME.json
+               returns one capture (customer emails; keep it private)
+    """
+    if not _admin_key_ok():
+        return {'error': 'not found'}, 404
+    import grader_capture
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'error': 'user= is required',
+                'families': sorted(grader_capture.CAPTURE_ACCOUNTS)}, 400
+    db = Database()
+    user = db.get_user_by_email_ci(email)
+    if not user:
+        return {'error': 'no such user'}, 404
+    name = request.args.get('file')
+    if name:
+        body = grader_capture.read_capture(user['id'], name)
+        if body is None:
+            return {'error': 'no such capture'}, 404
+        return Response(body, mimetype='application/json',
+                        headers={'Cache-Control': 'no-store'})
+    return {'user': email,
+            'capturing': grader_capture.enabled_for(email),
+            'keep_days': grader_capture.KEEP_DAYS,
+            'captures': grader_capture.list_captures(user['id'])}
+
+
 @app.route('/admin/oneshot-shadows')
 def admin_oneshot_shadows():
     """Digest 2.0 shadow copies: list saved copies + fire a founder-only

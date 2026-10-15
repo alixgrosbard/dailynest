@@ -60,6 +60,9 @@ ALLOWLIST = {
         'school_calendar_search_last.json / run-now and day dot-files once to '
         'migrate them into app_state; delete after the deploy that moved '
         'them has run',
+    'grader_capture.py':
+        'grader_captures/ beside the database: pilot letters\' source emails '
+        'for the offline grader, kept off R2 on purpose (inventory: reports)',
     'web_server.py':
         '/tmp/dailynest_scheduler.lock (inventory: scheduler lock)',
     'letter_ledger_engine.py':

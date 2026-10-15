@@ -14579,6 +14579,22 @@ def _stub_render_urls(parsed):
     return parsed
 
 
+def _capture_for_grader(user_id, user_email, today_iso, emails, gathered,
+                        remember, open_actions, open_events, parsed, path,
+                        caller=''):
+    """Save this build's inputs for the offline grader (pilot families
+    only). Never raises and never changes the letter."""
+    try:
+        import grader_capture
+        grader_capture.capture(
+            user_id, user_email, today_iso, emails=emails, gathered=gathered,
+            remember=remember, open_actions=open_actions,
+            open_events=open_events, parsed=parsed, path=path,
+            caller=caller)
+    except Exception as e:
+        print(f'[grader-capture] skipped (non-fatal): {e}')
+
+
 def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        emails=None, persist=False, base_url='https://dailynest.io',
                        caller_prefix='oneshot_digest', check=True, as_of=None,
@@ -14721,6 +14737,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     _store_one_brain_date_corrections(db, user_id, parsed)
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=False)
+                    if not strict_shadow:
+                        _capture_for_grader(
+                            user_id, user_email, today_iso, emails, None,
+                            '', open_actions, open_events, parsed,
+                            'pregraded', caller=caller_prefix)
                     if parsed.get('_may1_first'):
                         _claim_may1_after_persist(
                             db, user_id, user_email, one_brain=True)
@@ -14834,6 +14855,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 emails, children=children, one_brain=one_brain)
         elif may1_first:
             gathered_via_may1 = True
+        # The grader needs the gathered list too, before generated mail and
+        # round-ups are removed, so a dropped source is visible.
+        gathered_inventory = list(emails or [])
         emails = _writer_source_emails(emails, user_email, one_brain)
         emails = _stamp_calendar_facts(emails, today_iso, children)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
@@ -15279,6 +15303,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed = apply_writer_state_updates(
                     db, user_id, parsed, emails or [], apply_updates=False)
                 persisted_ok = True
+                if not strict_shadow:
+                    _capture_for_grader(
+                        user_id, user_email, today_iso, emails,
+                        gathered_inventory, remember, open_actions,
+                        open_events, parsed,
+                        'may1-first' if gathered_via_may1 else 'one-brain',
+                        caller=caller_prefix)
                 if gathered_via_may1 and not claimed_this_run:
                     _claim_may1_after_persist(
                         db, user_id, user_email, one_brain=True)
