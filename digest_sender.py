@@ -7411,14 +7411,12 @@ class DigestSender:
             # on mobile devices.
             source_url = signed_email_url(self.base_url, self.user_id, gmail_id)
             source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">See email</a>'
-        elif source_subject and self.user_id:
+        elif source_subject:
             # No gmail_id was captured: our server searches her Gmail for the
             # subject and opens the match (a Gmail #search link opens the
-            # inbox on a phone).
-            from source_email_links import email_find_query, signed_email_find_url
-            find_url = signed_email_find_url(
-                self.base_url, self.user_id, self.user_id,
-                email_find_query({'source_subject': source_subject}))
+            # inbox on a phone). A preview with no family, or no signing
+            # secret, keeps the plain Gmail search.
+            find_url = self._v2_gmail_search_url({'source_subject': source_subject})
             source_link = (f'<a href="{_esc(find_url)}" style="color: #AEAEB2; font-size: 11px; '
                            f'text-decoration: underline;">See email</a>') if find_url else ''
         else:
