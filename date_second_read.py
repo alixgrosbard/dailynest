@@ -76,7 +76,7 @@ from datetime import date, timedelta
 from date_proof import _abs_hits
 from date_reader import find_dates, parse_range
 from missing_dates import _email_day, _parse_day, _source_text
-from roundup_source import distinctive_tokens, is_roundup
+from roundup_source import _GENERIC_ROW_TOKENS, distinctive_tokens, is_roundup
 
 CHANGER = 'second_read'
 CALLER = 'date_second_read'
@@ -222,37 +222,149 @@ def _row_words(row, kind):
     return distinctive_tokens(text) | distinctive_tokens(_title(row, kind))
 
 
-def _instance_tokens(row, kind):
-    """The words that say WHICH thing this row is, the organisation before
-    the colon set aside ("Tsunami Cobb: 13U-14U Elite bootcamp" -> 13u, 14u,
-    elite, bootcamp). The whole title when nothing follows a colon."""
+_STOP_TOKENS = frozenset({
+    'the', 'a', 'an', 'to', 'for', 'of', 'and', 'or', 'in', 'on', 'at',
+    'ecfs', 'please', 'dear', 'this', 'that', 'with', 'from', 'is', 'are',
+    'will', 'be', 'your', 'our', 'its', 'all', 'any', 'via', 'per'})
+_MONTH_RE = (r'(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)'
+             r'(?:uary|ruary|ch|il|e|y|ust|tember|ober|ember)?\.?')
+# A date or a clock written INTO a title is the row's date, not a word
+# that says which thing the row is.
+_TITLE_DATE_RE = re.compile(
+    r'(?i)\b' + _MONTH_RE + r'\s*\d{1,2}(?:st|nd|rd|th)?(?:\s*(?:-|–|to)\s*\d{1,2})?\b'
+    r'|\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b')
+_WEEKDAY_WORDS = frozenset({
+    'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday',
+    'sunday', 'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri',
+    'sat', 'sun', 'mondays', 'tuesdays', 'wednesdays', 'thursdays',
+    'fridays', 'saturdays', 'sundays'})
+_MONTH_WORDS = frozenset({
+    'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'sept',
+    'oct', 'nov', 'dec', 'january', 'february', 'march', 'april', 'june',
+    'july', 'august', 'september', 'october', 'november', 'december'})
+# The words a school uses to tell two otherwise identical things apart:
+# the boys' team from the girls', varsity from JV, upper school from
+# lower. A clause carrying one the row does not (or missing one the row
+# has) is about a SIBLING, however many other words they share (Astra,
+# PR 647 re-review: "Girls varsity soccer practice" matched "Boys varsity
+# soccer practice" on half its words).
+_SIBLING_WORDS = {
+    'boys': 'boys', 'boy': 'boys', 'girls': 'girls', 'girl': 'girls',
+    'mens': 'boys', 'men': 'boys', 'womens': 'girls', 'women': 'girls',
+    'coed': 'coed', 'varsity': 'varsity', 'jv': 'jv', 'freshman': 'freshman',
+    'freshmen': 'freshman', 'sophomore': 'sophomore', 'sophomores': 'sophomore',
+    'junior': 'junior', 'juniors': 'junior', 'senior': 'senior',
+    'seniors': 'senior', 'upper': 'upper', 'lower': 'lower', 'middle': 'middle',
+    'elementary': 'elementary', 'kindergarten': 'kindergarten', 'prek': 'prek',
+    'preschool': 'preschool', 'nursery': 'nursery', 'toddler': 'toddler',
+    'toddlers': 'toddler', 'beginner': 'beginner', 'beginners': 'beginner',
+    'intermediate': 'intermediate', 'advanced': 'advanced', 'novice': 'novice',
+    'home': 'home', 'away': 'away'}
+_ABBREV_BEFORE_PERIOD_RE = re.compile(
+    r'(?i)\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|[ap]\.?m|'
+    r'mr|mrs|ms|dr|st|vs|no|etc|[A-Za-z])\.$')
+
+
+def _words(text):
+    """Every word of a text that can say WHICH thing it is about: three
+    letters or a number, calendar furniture and generic row words out."""
+    text = _TITLE_DATE_RE.sub(' ', str(text or '').lower())
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", text):
+        if (len(w) < 3 and not any(ch.isdigit() for ch in w)):
+            continue
+        if w in _STOP_TOKENS or w in _GENERIC_ROW_TOKENS:
+            continue
+        if w.endswith('s') and w[:-1] in _GENERIC_ROW_TOKENS:
+            continue
+        if w in _WEEKDAY_WORDS or w in _MONTH_WORDS:
+            continue
+        out.add(w)
+    return out
+
+
+def _instance_text(row, kind):
+    """The part of the title that says WHICH thing this row is, the
+    organisation before the colon set aside ("Tsunami Cobb: 13U-14U Elite
+    bootcamp" -> "13U-14U Elite bootcamp"). The whole title when nothing
+    worth reading follows a colon."""
     title = _title(row, kind)
-    inst = distinctive_tokens(title.split(':', 1)[1]) if ':' in title else set()
-    if len(inst) < 2:
-        inst = distinctive_tokens(title)
+    inst = title.split(':', 1)[1] if ':' in title else title
+    if len(_words(inst)) < 1:
+        inst = title
     return inst
 
 
-def _binds_row(quote, row, kind):
-    """The quote is about THIS row and no sibling of it (Astra, PR 647:
-    one shared word let the 11U-12U bootcamp's date move the 13U-14U row,
-    and a trip's date move its permission slip). At least two of the row's
-    own words, at least half of them, and EVERY word carrying a number
-    (13U, Grade 5, Room 301) must be in the quote."""
+def _instance_tokens(row, kind):
+    return _words(_instance_text(row, kind))
+
+
+def _covered(word, got):
+    if word in got:
+        return True
+    if word + 's' in got or word + 'es' in got:
+        return True
+    if word.endswith('s') and len(word) > 3 and word[:-1] in got:
+        return True
+    return False
+
+
+def _siblings(text):
+    return {_SIBLING_WORDS[w] for w in re.findall(r"[a-z]+", str(text or '').lower())
+            if w in _SIBLING_WORDS}
+
+
+def _binds_row(clause, row, kind, email_text=None):
+    """This CLAUSE is about this row and no sibling of it (Astra, PR 647,
+    twice). Every word of the row's own instance must be in the clause,
+    except a word the whole email never uses (the writer's own wording:
+    "Field Trip" for the email's "Overnight Trip"); at least one must be
+    in the clause itself; every numbered word (13U, Grade 5, Room 301)
+    must be; and the words that tell siblings apart (boys / girls,
+    varsity / JV, upper / lower) must be the same on both sides."""
     inst = _instance_tokens(row, kind)
     if not inst:
         return False
-    got = distinctive_tokens(quote)
-    shared = inst & got
-    if len(inst) == 1:
-        return bool(shared)
-    if len(shared) < 2 or len(shared) * 2 < len(inst):
+    got = _words(clause)
+    email_words = _words(email_text) if email_text else None
+    shared = 0
+    for w in inst:
+        if _covered(w, got):
+            shared += 1
+            continue
+        if any(ch.isdigit() for ch in w):
+            return False
+        if email_words is not None and not _covered(w, email_words):
+            continue
         return False
-    # distinctive_tokens drops numbers, and numbers are what tell siblings
-    # apart (13U-14U / 11U-12U, Grades 2-5, Room 301): read them directly.
-    title = _title(row, kind)
-    inst_text = title.split(':', 1)[1] if ':' in title else title
-    return _number_tokens(inst_text) <= _number_tokens(quote)
+    if not shared:
+        return False
+    if _siblings(_instance_text(row, kind)) != _siblings(clause):
+        return False
+    return True
+
+
+def _clauses(text):
+    """The sentences of a text, one per line at most: a newline, a
+    semicolon, or a sentence end followed by a space, except after an
+    abbreviation ("Oct. 26", "p.m.", "Mr.")."""
+    out = []
+    for line in re.split(r'[\r\n]+|;', str(text or '')):
+        buf = ''
+        for piece in re.split(r'(?<=[.!?])\s+', line):
+            if buf and _ABBREV_BEFORE_PERIOD_RE.search(buf):
+                buf = buf + ' ' + piece
+                continue
+            if buf.strip():
+                out.append(buf.strip())
+            buf = piece
+        if buf.strip():
+            out.append(buf.strip())
+    return out
+
+
+def _bound_clauses(quote, row, kind, email_text):
+    return [c for c in _clauses(quote) if _binds_row(c, row, kind, email_text)]
 
 
 def _number_tokens(text):
@@ -266,8 +378,45 @@ def _shares_word(quote, row, kind):
     return bool(words) and bool(distinctive_tokens(quote) & words)
 
 
+# "All times Pacific", "times are in PST": one line that puts every clock
+# in the email in another zone.
+_GLOBAL_TZ_RE = re.compile(
+    r'(?i)\b(?:all\s+)?times?\s+(?:are\s+|is\s+|listed\s+|shown\s+|given\s+)?'
+    r'(?:in\s+)?(?:pacific|eastern|central|mountain|alaska|hawaii|'
+    r'PST|PDT|MST|MDT|CST|CDT|EST|EDT|AKST|AKDT|HST|UTC|GMT|[PMCE]T)\b')
+
+
 def _has_timezone(quote):
     return bool(_TZ_NAME_RE.search(quote or '') or _TZ_NEAR_CLOCK_RE.search(quote or ''))
+
+
+def _quote_context(quote, email_text, reach=90):
+    """The quote as it sits in the email: the text around it to the
+    nearest clause break, so a zone written just past the end of the
+    quote ("... at 1:00 PM PST") is still read (Astra, PR 647 re-review:
+    a quote cut right before "PST" passed the check)."""
+    nq, nt = _norm(quote), _norm(email_text)
+    i = nt.find(nq) if nq else -1
+    if i < 0:
+        return nq
+    end = i + len(nq)
+    tail = nt[end:end + reach]
+    m = re.search(r'[;!?\n]|\.\s+(?=[a-z])', tail)
+    if m and not _ABBREV_BEFORE_PERIOD_RE.search(tail[:m.start() + 1]):
+        tail = tail[:m.start()]
+    head = nt[max(0, i - reach):i]
+    cut = max(head.rfind(';'), head.rfind('!'), head.rfind('?'), head.rfind('. '))
+    if cut >= 0:
+        head = head[cut + 1:]
+    return head + nq + tail
+
+
+def _timezone_near(quote, email_text):
+    if _has_timezone(quote):
+        return True
+    if _has_timezone(_quote_context(quote, email_text)):
+        return True
+    return bool(_GLOBAL_TZ_RE.search(str(email_text or '')))
 
 
 def _cued_days(quote, anchor):
@@ -278,6 +427,67 @@ def _cued_days(quote, anchor):
         if clause:
             out.add(day)
     return out
+
+
+def _cued_days_for(clause, row, kind, email_text, anchor):
+    """The deadlines in this clause that belong to THIS to-do: the words
+    between the previous date and the cue must name the row ("return the
+    Camp Mikell permission slip by Oct 23, and bake sale orders are due
+    October 30" cues Oct 30 for the bake sale, not the slip)."""
+    out = set()
+    prev = 0
+    for day, start, end, cue in _abs_hits(clause, anchor):
+        if cue and _binds_row(clause[prev:start], row, kind, email_text):
+            out.add(day)
+        prev = end
+    return out
+
+
+def _bound_days(clauses, anchor):
+    days, rng = [], None
+    for c in clauses:
+        cdays, crng = _quote_days(c, anchor)
+        for d in cdays:
+            if d not in days:
+                days.append(d)
+        if rng is None:
+            rng = crng
+    return days, rng
+
+
+def _bound_clocks(clauses):
+    starts, ends = [], []
+    for c in clauses:
+        cs, ce = _quote_clocks(c)
+        starts.extend(x for x in cs if x not in starts)
+        ends.extend(x for x in ce if x not in ends)
+    return starts, ends
+
+
+def _competing_days(email_text, row, kind, want, rng, anchor):
+    """Days the EMAIL ties to this row's own words other than the one
+    proposed: another clause naming the row with its own date (the girls'
+    practice beside the boys'), or for a to-do another deadline cued on
+    its words. One such day and the proposed one is not proven."""
+    other = set()
+    for c in _clauses(email_text):
+        if not _binds_row(c, row, kind, email_text):
+            continue
+        cdays, crng = _quote_days(c, anchor)
+        cued = _cued_days(c, anchor)
+        if kind == 'action':
+            cdays = sorted(_cued_days_for(c, row, kind, email_text, anchor))
+        for d in cdays:
+            if d == want:
+                continue
+            if rng and rng[0] <= d <= rng[1]:
+                continue
+            if crng and crng[0] <= want <= crng[1] and crng[0] <= d <= crng[1]:
+                continue
+            if kind == 'event' and d in cued:
+                continue
+            other.add(d)
+    return other
 
 
 def _quote_days(quote, anchor):
@@ -360,14 +570,55 @@ def _clock_of(text):
         return ''
 
 
+# "6 to 9 PM", "10-2pm", "5:30-7 pm": one AM/PM for both ends. The bare
+# first number is the start and takes the shared marker (the other one
+# when it reads as later than the end: "11 to 1 PM" is 11 AM). Read before
+# the plain clocks, or the end is the only clock found (Astra, PR 647).
+_SHARED_MERIDIEM_RANGE_RE = re.compile(
+    r'(?i)\b(\d{1,2}(?::\d{2})?)\s*(?:-|–|—|to|until|till|through|thru)\s*'
+    r'(\d{1,2}(?::\d{2})?)\s*([ap])\.?m\.?\b')
+
+
+def _shared_meridiem_ranges(quote):
+    """[(span, start_hhmm, end_hhmm)] for every "6 to 9 PM" in the quote."""
+    out = []
+    for m in _SHARED_MERIDIEM_RANGE_RE.finditer(quote or ''):
+        a, b, mer = m.group(1), m.group(2), m.group(3).lower()
+        try:
+            ah = int(a.split(':')[0])
+            bh = int(b.split(':')[0])
+        except ValueError:
+            continue
+        if not (1 <= ah <= 12 and 1 <= bh <= 12):
+            continue
+        a_mer = mer
+        if ah != 12 and (ah > bh or (ah == bh and a > b)):
+            a_mer = 'a' if mer == 'p' else 'p'
+        start = _clock_of(f'{a} {a_mer}m')
+        end = _clock_of(f'{b} {mer}m')
+        if start and end:
+            out.append(((m.start(), m.end()), start, end))
+    return out
+
+
 def _quote_clocks(quote):
     """(starts, ends): every clock the quote states, as HH:MM, split into
     the ones that can be a start and the ones that are plainly an end (the
-    right side of "6:00 PM to 9:00 PM", a clock after "until" / "ends" /
-    "pickup"). An end is never offered as a start (Astra, PR 647)."""
+    right side of "6:00 PM to 9:00 PM" or "6 to 9 PM", a clock after
+    "until" / "ends" / "pickup"). An end is never offered as a start
+    (Astra, PR 647)."""
     starts, ends = [], []
+    ranges = _shared_meridiem_ranges(quote)
+    for _, start, end in ranges:
+        if start not in starts:
+            starts.append(start)
+        if end not in ends:
+            ends.append(end)
+    covered = [span for span, _, _ in ranges]
     prev_end = None
     for m in _CLOCK_RE.finditer(quote or ''):
+        if any(a <= m.start() < b for a, b in covered):
+            continue
         hh = _clock_of(m.group(1))
         if not hh:
             continue
@@ -520,9 +771,12 @@ def _verify(item, kind, row, email, letter_day):
     quote = str(item.get('quote') or '').strip()
     if not quote or not _quote_in(quote, email_text):
         return 'unsure', None, 'quote not in the source'
-    if not _binds_row(quote, row, kind):
+    # Only the clauses of the quote that name THIS row count: a date, a
+    # deadline or a clock in a clause about something else proves nothing.
+    bound = _bound_clauses(quote, row, kind, email_text)
+    if not bound:
         return 'unsure', None, 'quote does not name this row'
-    days, rng = _quote_days(quote, anchor)
+    days, rng = _bound_days(bound, anchor)
 
     if verdict == 'wrong_time':
         want = _clock_of(item.get('time'))
@@ -530,7 +784,9 @@ def _verify(item, kind, row, email, letter_day):
             return 'unsure', None, 'no readable time'
         if _has_timezone(quote):
             return 'unsure', None, 'the quote names a timezone'
-        starts, ends = _quote_clocks(quote)
+        if _timezone_near(quote, email_text):
+            return 'unsure', None, 'the email names a timezone'
+        starts, ends = _bound_clocks(bound)
         if want in ends and want not in starts:
             return 'unsure', None, 'that clock is when it ends'
         if want not in starts:
@@ -552,9 +808,15 @@ def _verify(item, kind, row, email, letter_day):
             return 'unsure', None, 'no readable date'
         if want not in days:
             return 'unsure', None, 'date not in the quote'
-        if kind == 'action' and want not in _cued_days(quote, anchor):
-            # A to-do takes only a day the email writes as its deadline
-            # ("due Oct 8"); a plain date on its words is the EVENT's day.
+        cued = set()
+        if kind == 'action':
+            for c in bound:
+                cued |= _cued_days_for(c, row, kind, email_text, anchor)
+        if kind == 'action' and want not in cued:
+            # A to-do takes only a day the email writes as ITS deadline
+            # ("return the slip by Oct 30"); a plain date on its words is
+            # the EVENT's day, and a deadline cued on other words is
+            # another task's.
             return 'unsure', None, 'the quote gives no deadline for the to-do'
         if verdict == 'wrong_date':
             if row_day is None:
@@ -571,9 +833,11 @@ def _verify(item, kind, row, email, letter_day):
                 return 'unsure', None, 'the email also states the current day'
         elif row_day is not None:
             return 'unsure', None, 'row already has a date'
+        if _competing_days(email_text, row, kind, want, rng, anchor):
+            return 'unsure', None, 'the email ties these words to another day too'
         if rng and want != rng[0]:
             return 'unsure', None, 'the quote is a span starting elsewhere'
-        if not rng and len(days) > 1:
+        if not rng and len(cued if kind == 'action' else days) > 1:
             return 'unsure', None, 'the quote names several days'
         if anchor and want < anchor:
             return 'unsure', None, 'before the email was sent'

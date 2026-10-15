@@ -652,3 +652,251 @@ def test_the_pregraded_first_letter_path_does_not_read_twice(monkeypatch):
     parsed = {'events': [row], 'action_items': []}
     od._prove_one_brain_dates(_DB(), 'u1', parsed, [TSUNAMI], live_fetch=False, second_read=False)
     assert calls == []
+
+
+# ------------------------------------------ Astra's re-review (PR 647, round 2)
+
+def test_a_sibling_teams_clause_cannot_move_this_rows_date():
+    # Half the title's words used to be enough: "Boys varsity soccer
+    # practice" moved the girls' row. The words that tell siblings apart
+    # must match on both sides.
+    em = {'gmail_id': 'soc1', 'date': 'Mon, 12 Oct 2026 09:00:00 -0400',
+          'subject': 'Varsity soccer this week', 'sender': 'AD <ad@school.org>',
+          'body': ('Boys varsity soccer practice is Tuesday, Oct 20 at 4pm.\n'
+                   'Girls varsity soccer practice is Wednesday, Oct 21 at 4pm.')}
+    row = {'title': 'Girls varsity soccer practice', 'date': '2026-10-19',
+           'gmail_id': 'soc1'}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-20',
+         'quote': 'Boys varsity soccer practice is Tuesday, Oct 20 at 4pm'}))
+    assert row['date'] == '2026-10-19'
+    assert out['verdicts'][0]['reason'] == 'quote does not name this row'
+
+
+def test_a_sibling_clause_is_refused_even_when_it_is_the_only_one():
+    em = {'gmail_id': 'soc2', 'date': 'Mon, 12 Oct 2026 09:00:00 -0400',
+          'subject': 'Boys soccer', 'sender': 'AD <ad@school.org>',
+          'body': 'Boys varsity soccer practice is Tuesday, Oct 20 at 4pm.'}
+    row = {'title': 'Girls varsity soccer practice', 'date': '2026-10-19',
+           'gmail_id': 'soc2'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-20',
+         'quote': 'Boys varsity soccer practice is Tuesday, Oct 20 at 4pm'}))
+    assert row['date'] == '2026-10-19'
+
+
+def test_the_girls_own_clause_still_moves_the_girls_row():
+    em = {'gmail_id': 'soc1', 'date': 'Mon, 12 Oct 2026 09:00:00 -0400',
+          'subject': 'Varsity soccer this week', 'sender': 'AD <ad@school.org>',
+          'body': ('Boys varsity soccer practice is Tuesday, Oct 20 at 4pm.\n'
+                   'Girls varsity soccer practice is Wednesday, Oct 21 at 4pm.')}
+    row = {'title': 'Girls varsity soccer practice', 'date': '2026-10-19',
+           'gmail_id': 'soc1'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-21',
+         'quote': 'Girls varsity soccer practice is Wednesday, Oct 21 at 4pm'}))
+    assert row['date'] == '2026-10-21'
+
+
+def test_another_tasks_deadline_in_the_same_quote_is_not_this_to_dos():
+    # "Camp Mikell permission slip available. Bake sale orders due October
+    # 30": the quote names the slip and carries a deadline, and the
+    # deadline is the bake sale's.
+    em = dict(PACE, body=PACE['body'] +
+              '\nCamp Mikell permission slip available. Bake sale orders due October 30.\n')
+    row = {'task': 'Sign the Camp Mikell permission slip', 'deadline': '2026-10-23',
+           'gmail_id': 'pace1'}
+    parsed = {'events': [], 'action_items': [row]}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
+         'quote': 'Camp Mikell permission slip available. Bake sale orders due October 30'}))
+    assert row['deadline'] == '2026-10-23'
+    # The bake sale clause does not name the slip, so its date is not in
+    # any clause that counts.
+    assert out['verdicts'][0]['reason'] == 'date not in the quote'
+
+
+def test_a_deadline_cued_on_other_words_in_one_sentence_is_not_this_to_dos():
+    em = dict(PACE, body=PACE['body'] +
+              '\nReturn the Camp Mikell permission slip by Oct 23, and bake sale '
+              'orders are due October 30.\n')
+    row = {'task': 'Sign the Camp Mikell permission slip', 'deadline': '2026-10-20',
+           'gmail_id': 'pace1'}
+    parsed = {'events': [], 'action_items': [row]}
+    quote = ('Return the Camp Mikell permission slip by Oct 23, and bake sale '
+             'orders are due October 30')
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30', 'quote': quote}))
+    assert row['deadline'] == '2026-10-20'
+    row['_second_read_seen'] = False
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-23', 'quote': quote}))
+    assert row['deadline'] == '2026-10-23'
+
+
+def test_a_second_clause_tying_the_row_to_another_day_refuses_the_move():
+    em = {'gmail_id': 'rob1', 'date': 'Mon, 12 Oct 2026 09:00:00 -0400',
+          'subject': 'Robotics', 'sender': 'Coach <coach@school.org>',
+          'body': ('Robotics club meets Tuesday, Oct 20 in Room 5.\n'
+                   'Robotics club also meets Tuesday, Oct 27 in the gym.')}
+    row = {'title': 'Robotics club', 'date': '2026-10-19', 'gmail_id': 'rob1'}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-20',
+         'quote': 'Robotics club meets Tuesday, Oct 20 in Room 5'}))
+    assert row['date'] == '2026-10-19'
+    assert out['verdicts'][0]['reason'] == 'the email ties these words to another day too'
+
+
+def test_a_date_in_a_clause_about_something_else_is_not_in_the_quote():
+    em = dict(PACE, body=PACE['body'] +
+              '\nERB Testing for Grades 2-5 is coming up. Halloween parties are Friday, Oct. 30.\n')
+    row = {'title': 'Pace Academy: ERB Testing for Grades 2-5', 'date': '2026-10-26',
+           'gmail_id': 'pace1'}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
+         'quote': 'ERB Testing for Grades 2-5 is coming up. Halloween parties are Friday, Oct. 30'}))
+    assert row['date'] == '2026-10-26'
+    assert out['verdicts'][0]['reason'] == 'date not in the quote'
+
+
+def test_a_timezone_written_just_past_the_quote_is_still_read():
+    # The quote stops at "1:00 PM"; the email goes on "PST". The text
+    # around the quote is read, not only the quote.
+    em = {'gmail_id': 'bday1', 'date': 'Mon, 26 Oct 2026 09:00:00 -0700',
+          'subject': "Bode's birthday", 'sender': 'Mom <mom@example.com>',
+          'body': "Bode's birthday party is Sunday, November 1 at 1:00 PM PST at the park."}
+    row = {'title': "Bode's birthday party", 'date': '2026-11-01', 'time': '',
+           'gmail_id': 'bday1'}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '1:00 PM',
+         'quote': "Bode's birthday party is Sunday, November 1 at 1:00 PM"}))
+    assert row.get('time', '') == ''
+    assert out['verdicts'][0]['reason'] == 'the email names a timezone'
+
+
+def test_an_all_times_pacific_line_anywhere_in_the_email_refuses_the_clock():
+    em = {'gmail_id': 'bday2', 'date': 'Mon, 26 Oct 2026 09:00:00 -0700',
+          'subject': "Bode's birthday", 'sender': 'Mom <mom@example.com>',
+          'body': ("All times are Pacific.\n\n"
+                   "Bode's birthday party is Sunday, November 1 at 1:00 PM at the park.")}
+    row = {'title': "Bode's birthday party", 'date': '2026-11-01', 'time': '',
+           'gmail_id': 'bday2'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '1:00 PM',
+         'quote': "Bode's birthday party is Sunday, November 1 at 1:00 PM"}))
+    assert row.get('time', '') == ''
+
+
+def test_a_zone_in_the_next_sentence_does_not_refuse_a_plain_clock():
+    em = {'gmail_id': 'bday3', 'date': 'Mon, 26 Oct 2026 09:00:00 -0400',
+          'subject': "Bode's birthday", 'sender': 'Mom <mom@example.com>',
+          'body': ("Bode's birthday party is Sunday, November 1 at 1:00 PM at the park. "
+                   "Grandma will call in from Seattle at 10 AM PST.")}
+    row = {'title': "Bode's birthday party", 'date': '2026-11-01', 'time': '',
+           'gmail_id': 'bday3'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '1:00 PM',
+         'quote': "Bode's birthday party is Sunday, November 1 at 1:00 PM"}))
+    assert row['time'] == '1:00 PM'
+
+
+def test_an_abbreviated_range_never_turns_the_end_into_the_start():
+    em = {'gmail_id': 'tail2', 'date': 'Mon, 12 Oct 2026 09:00:00 -0400',
+          'subject': 'Shelton advisory', 'sender': 'Shelton <advisory@shelton.org>',
+          'body': 'The football tailgate runs 6 to 9 PM on Friday, Oct. 16 in the lot.'}
+    row = {'title': 'Shelton: Football tailgate', 'date': '2026-10-16 17:00',
+           'time': '5:00 PM', 'gmail_id': 'tail2'}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:00 PM',
+         'quote': 'The football tailgate runs 6 to 9 PM on Friday, Oct. 16'}))
+    assert row['time'] == '5:00 PM'
+    assert out['verdicts'][0]['reason'] == 'that clock is when it ends'
+    row['_second_read_seen'] = False
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '6:00 PM',
+         'quote': 'The football tailgate runs 6 to 9 PM on Friday, Oct. 16'}))
+    assert row['time'] == '6:00 PM'
+
+
+def test_shared_am_pm_ranges_read_the_bare_first_number_as_the_start():
+    assert dsr._quote_clocks('runs 6 to 9 PM') == (['18:00'], ['21:00'])
+    assert dsr._quote_clocks('open 10-2pm') == (['10:00'], ['14:00'])
+    assert dsr._quote_clocks('class 5:30-7 pm') == (['17:30'], ['19:00'])
+    assert dsr._quote_clocks('brunch 11 to 1 PM') == (['11:00'], ['13:00'])
+    assert dsr._quote_clocks('lunch 12 to 2 PM') == (['12:00'], ['14:00'])
+    assert dsr._quote_clocks('practice 4-5:30 pm, pickup 5:45 pm') == (['16:00'], ['17:30', '17:45'])
+
+
+def test_the_complete_live_build_reads_the_writers_rows_and_the_rows_added_later(
+        tmp_path, monkeypatch):
+    """Not the helper called twice by hand: the real one-brain build, with
+    a live source loader (no injected emails, so the live-fetch switches
+    are on), reaches the reader once for the writer's rows and once more,
+    after the finalizer, for a row added later."""
+    from types import SimpleNamespace as _NS
+    from unittest.mock import MagicMock
+    import oneshot_digest as od
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    calls = _trace_read(monkeypatch)
+
+    def writer(_client, **kwargs):
+        return _NS(content=[_NS(type='text', text=json.dumps({
+            'events': [{'title': 'Picture day', 'date': '2026-10-17',
+                        'child': 'Lucie', 'source_email_num': 1}],
+            'action_items': []}))], usage=None)
+    monkeypatch.setattr(od, '_messages_create', writer)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
+    monkeypatch.setattr(od, 'persist_one_brain_letter',
+                        lambda db, uid, parsed, base: parsed)
+    monkeypatch.setattr(od, 'record_writer_plan', lambda *a, **k: None)
+    monkeypatch.setattr(od, '_store_one_brain_date_corrections', lambda *a, **k: None)
+    monkeypatch.setattr(od, 'apply_writer_state_updates',
+                        lambda db, uid, parsed, emails, **k: parsed)
+    monkeypatch.setattr(od, 'build_remember_block', lambda *a, **k: 'REMEMBER BLOCK')
+    import date_proof
+    monkeypatch.setattr(date_proof, 'prove_letter_dates',
+                        lambda *a, **k: {'changed': [], 'originals': {}})
+    real_finalize = od.finalize_one_brain_letter
+
+    def finalize_then_add(parsed, children, **kw):
+        out = real_finalize(parsed, children, **kw)
+        out.setdefault('events', []).append(
+            {'title': 'Added after the finalizer', 'date': '2026-10-20',
+             'gmail_id': 'g1', 'child': 'Lucie'})
+        return out
+    monkeypatch.setattr(od, 'finalize_one_brain_letter', finalize_then_add)
+
+    db = MagicMock()
+    db.get_user.return_value = {'id': 7, 'email': 'alixgrosbard@gmail.com',
+                                'display_name': 'Alix', 'timezone': 'America/New_York'}
+    db.get_user_children.return_value = [{'name': 'Lucie'}]
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = []
+    db.get_parent_decisions_for_facts.return_value = []
+    email = {'id': 'g1', 'gmail_id': 'g1', 'threadId': 'tg1',
+             'received_at': '1760500000000',
+             'date': 'Wed, 15 Oct 2026 07:00:00 -0400',
+             'sender': 'Teacher <t@school.org>', 'subject': 'Picture day Friday',
+             'body': 'Picture day is Friday Oct 17 for Lucie.',
+             '_source_archive_body': 'Picture day is Friday Oct 17 for Lucie.'}
+    monkeypatch.setattr(od, '_lookback_already_claimed', lambda *a, **k: True)
+    out = od.run_oneshot_digest(
+        db, 7, persist=True, as_of='2026-10-15', check=False,
+        school_retry_emails=[], school_retry_may1_emails=[],
+        live_source_loader=lambda mode, as_of: [dict(email)])
+    assert 'error' not in out, out.get('error')
+    asked = [c['asked'] for c in calls if c['asked']]
+    assert asked == [['Picture day'], ['Added after the finalizer']]
+    titles = [r['title'] for r in out['events']]
+    assert 'Picture day' in titles and 'Added after the finalizer' in titles
