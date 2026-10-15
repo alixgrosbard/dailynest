@@ -7411,12 +7411,16 @@ class DigestSender:
             # on mobile devices.
             source_url = signed_email_url(self.base_url, self.user_id, gmail_id)
             source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">See email</a>'
-        elif source_subject:
-            # Fallback: Gmail search by subject (when no gmail_id was captured)
-            from urllib.parse import quote
-            search_query = quote(f'subject:({source_subject})')
-            gmail_search = f'https://mail.google.com/mail/u/0/#search/{search_query}'
-            source_link = f'<a href="{gmail_search}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">Search in Gmail</a>'
+        elif source_subject and self.user_id:
+            # No gmail_id was captured: our server searches her Gmail for the
+            # subject and opens the match (a Gmail #search link opens the
+            # inbox on a phone).
+            from source_email_links import email_find_query, signed_email_find_url
+            find_url = signed_email_find_url(
+                self.base_url, self.user_id, self.user_id,
+                email_find_query({'source_subject': source_subject}))
+            source_link = (f'<a href="{_esc(find_url)}" style="color: #AEAEB2; font-size: 11px; '
+                           f'text-decoration: underline;">See email</a>') if find_url else ''
         else:
             source_link = ''
 
@@ -11229,9 +11233,13 @@ class DigestSender:
             return 'See source'
         return 'See email'
 
-    @staticmethod
-    def _v2_gmail_search_url(item) -> str:
-        """Give email-derived rows a useful fallback when no exact ID survived."""
+    def _v2_gmail_search_url(self, item) -> str:
+        """Give email-derived rows a useful fallback when no exact ID survived.
+
+        A raw mail.google.com #search link opens the inbox on a phone, so the
+        row links to our own signed /find-email route, which searches the
+        family's Gmail on the server and opens the email it finds.
+        """
         if not isinstance(item, dict):
             return ''
         source_id = str(
@@ -11239,18 +11247,30 @@ class DigestSender:
         source_kind = str(item.get('source_kind') or '').strip().casefold()
         if source_id.startswith('sms-') or source_kind == 'text':
             return ''
-        subject = str(item.get('source_subject') or '').strip()
-        visible_title = str(
-            item.get('title') or item.get('task') or '').strip()
-        if subject:
-            query = f'subject:({subject})'
-            encoded_query = url_quote(query, safe='')
-        elif visible_title:
-            encoded_query = url_quote_plus(visible_title, safe='')
-        else:
+        from source_email_links import email_find_query, signed_email_find_url
+        query = email_find_query(item)
+        owner = getattr(self, 'user_id', None)
+        base_url = getattr(self, 'base_url', '') or 'https://dailynest.io'
+        if not query:
             return ''
-        return ('https://mail.google.com/mail/u/0/#search/'
-                + encoded_query)
+        plain_search = 'https://mail.google.com/mail/u/0/#search/' + url_quote(query, safe='')
+        if not owner:
+            # A preview with no family has no mailbox for the server to
+            # search; keep the plain Gmail search there. Real letters always
+            # carry a user and never reach this.
+            return plain_search
+        mailbox = str(item.get('source_mailbox_user_id') or '').strip() or owner
+        if mailbox != owner:
+            try:
+                from source_email_links import authorized_mailbox
+                db = getattr(self, 'db', None)
+                if not db or not authorized_mailbox(db, owner, mailbox):
+                    mailbox = owner
+            except Exception:
+                mailbox = owner
+        # No signing secret means no search capability (it fails closed);
+        # the row keeps the plain Gmail search rather than losing its link.
+        return signed_email_find_url(base_url, owner, mailbox, query) or plain_search
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:

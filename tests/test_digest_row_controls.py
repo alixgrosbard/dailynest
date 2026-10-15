@@ -11,6 +11,7 @@ from digest_sender import DigestSender
 @pytest.fixture
 def sender(monkeypatch):
     monkeypatch.setenv('BRIEFING_UPGRADES_ENABLED', '0')
+    monkeypatch.setenv('SECRET_KEY', 'row-controls-test-secret')
     return DigestSender(None, 'https://dailynest.io', None, user_id='parent-1')
 
 
@@ -69,11 +70,14 @@ def test_preview_does_not_offer_dashboard_as_working_hide(sender):
     assert 'Hide' not in links
 
 
-def test_missing_source_falls_back_to_a_gmail_search(sender):
+def test_missing_source_falls_back_to_our_email_finder(sender):
     rendered = sender._v2_one_brain_row(
         _row(gmail_id='', source_email_id='', source_subject=''), 'event')
     assert 'Original email unavailable' not in rendered
-    assert urlparse(dict(_links(rendered))['See email']).netloc == 'mail.google.com'
+    source = urlparse(dict(_links(rendered))['See email'])
+    assert source.netloc == 'dailynest.io'
+    assert source.path == '/find-email'
+    assert 'mail.google.com' not in rendered
 
 
 def test_email_row_without_exact_source_uses_subject_search(sender):
@@ -83,10 +87,11 @@ def test_email_row_without_exact_source_uses_subject_search(sender):
     links = dict(_links(rendered))
     source = urlparse(links['See email'])
     assert source.scheme == 'https'
-    assert source.netloc == 'mail.google.com'
-    assert source.path == '/mail/u/0/'
-    assert source.fragment.startswith('search/')
-    assert 'School%20picnic%20information' in source.fragment
+    assert source.netloc == 'dailynest.io'
+    assert source.path == '/find-email'
+    params = parse_qs(source.query)
+    assert params['q'] == ['subject:(School picnic information)']
+    assert params['u'] == ['parent-1']
     assert 'aria-disabled="true"[^>]*>See email' not in rendered
 
 
@@ -94,8 +99,8 @@ def test_email_row_without_source_metadata_searches_visible_title(sender):
     rendered = sender._v2_one_brain_row(
         _row(gmail_id='', source_email_id='', source_subject=''), 'event')
     source = urlparse(dict(_links(rendered))['See email'])
-    assert source.netloc == 'mail.google.com'
-    assert 'School+picnic' in source.fragment
+    assert source.path == '/find-email'
+    assert parse_qs(source.query)['q'] == ['School picnic']
 
 
 def test_text_row_never_invents_an_email_search(sender):
@@ -123,7 +128,7 @@ def test_missing_source_preserves_a_working_email_control(sender):
         _row(gmail_id='', source_email_id='', source_subject=''), 'event')
     assert not re.search(r'<span[^>]*aria-disabled="true"[^>]*>See email</span>', rendered)
     assert dict(_links(rendered))['See email'].startswith(
-        'https://mail.google.com/mail/u/0/#search/')
+        'https://dailynest.io/find-email?')
 
 
 def test_missing_storage_preserves_disabled_hide_control(sender):
