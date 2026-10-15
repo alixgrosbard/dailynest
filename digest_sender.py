@@ -7825,7 +7825,8 @@ class DigestSender:
                 else:
                     grouped['To do'] = _todo_cap.most_urgent_v2(
                         grouped['To do'], today,
-                        is_new=self._one_brain_new_ask_predicate(),
+                        is_new=self._one_brain_new_ask_predicate(
+                            grouped['To do']),
                         kid_names=_kid_names)
             elif _todo_cap.enabled() and grouped.get('To do'):
                 grouped['To do'] = _todo_cap.most_urgent(
@@ -8254,22 +8255,81 @@ class DigestSender:
         self._since_yesterday_since = since
         return note
 
-    def _one_brain_new_ask_predicate(self):
-        """True for a to-do whose source email provably arrived after the
-        last delivered letter (the since-yesterday clock rule: no clock on
-        either side is never new). None when there is no last letter."""
+    def _one_brain_new_ask_predicate(self, rows=()):
+        """True for a to-do that is new to this family: its source email
+        provably arrived after the last delivered letter (the
+        since-yesterday clock rule), or DailyNest first saw it, or first
+        saw its source email, less than a week before this letter's day
+        (todo_cap.NEW_ASK_DAYS). The earliest clock wins, so a reworded
+        copy of an old ask is not new. No clock is never new."""
         try:
+            import since_yesterday
+            import todo_cap as _tc
             self._one_brain_since_yesterday_baseline()
             since = getattr(self, '_since_yesterday_since', None)
-            if since is None:
-                return None
-            import since_yesterday
-            return lambda item: (since_yesterday.is_fresh(item, since)
-                                 and not item.get('_from_store')
-                                 and not item.get('_carried'))
+            try:
+                letter_day = self._one_brain_letter_day()
+            except Exception:
+                letter_day = None
+            first_seen = self._one_brain_first_seen_map(rows)
+
+            def _new(item):
+                if (since is not None and since_yesterday.is_fresh(item, since)
+                        and not item.get('_from_store')
+                        and not item.get('_carried')):
+                    return True
+                seen = []
+                got = since_yesterday.received_at(item)
+                if got is not None:
+                    seen.append(got)
+                for key in ('_action_id', '_state_item_id', '_carried_id'):
+                    stamp = first_seen['items'].get(str(item.get(key) or ''))
+                    if stamp:
+                        seen.append(since_yesterday.parse_sent_at(stamp))
+                src = str(item.get('gmail_id') or
+                          item.get('source_email_id') or '')
+                if src and src in first_seen['sources']:
+                    seen.append(since_yesterday.parse_sent_at(
+                        first_seen['sources'][src]))
+                seen = [s for s in seen if s is not None]
+                return bool(seen) and _tc.first_seen_recently(
+                    min(seen), letter_day)
+            return _new
         except Exception as exc:
             print(f'[todo-cap] new-ask clock skipped (non-fatal): {exc}')
             return None
+
+    def _one_brain_first_seen_map(self, rows=()):
+        """When the store first saved each of these to-dos, and each of
+        their source emails. Read once per set of rows (the projection
+        runs several times per letter); empty on any error."""
+        items = [r[1] if isinstance(r, tuple) else r for r in rows or ()]
+        items = [i for i in items if isinstance(i, dict)]
+        cache = getattr(self, '_first_seen_cache', None)
+        if cache is None:
+            cache = self._first_seen_cache = {}
+        key = tuple(sorted(
+            str(i.get('_action_id') or i.get('_state_item_id') or
+                i.get('_carried_id') or i.get('gmail_id') or
+                i.get('task') or '') for i in items))
+        if key in cache:
+            return cache[key]
+        out = {'items': {}, 'sources': {}}
+        try:
+            ids = {str(i.get(k) or '') for i in items
+                   for k in ('_action_id', '_state_item_id', '_carried_id')}
+            srcs = {str(i.get('gmail_id') or i.get('source_email_id') or '')
+                    for i in items}
+            ids.discard('')
+            srcs.discard('')
+            if self.db and self.user_id and (ids or srcs) and hasattr(
+                    self.db, 'get_action_first_seen'):
+                out = self.db.get_action_first_seen(
+                    self.user_id, sorted(ids), sorted(srcs)) or out
+        except Exception as exc:
+            print(f'[todo-cap] first-seen skipped (non-fatal): {exc}')
+        cache[key] = out
+        return out
 
     def _one_brain_since_yesterday_lines(self, rows) -> list:
         if not self._one_brain_since_yesterday_active():

@@ -242,6 +242,27 @@ def new_asks_always_show_enabled():
     return raw not in ('0', 'false', 'no', 'off')
 
 
+# Alix 2026-10-14, off her Oct 13 letter: the lunch-guest and Mystery
+# Reader sign-ups were written again and cut again, because "new" lasted
+# one morning and they had arrived four days earlier. A new ask is kept
+# past the five-limit for a week, then it competes like any other.
+NEW_ASK_DAYS = 7
+
+
+def first_seen_recently(first_seen, letter_day, days=NEW_ASK_DAYS):
+    """True when a to-do was first seen less than `days` days before the
+    letter's day. `first_seen` is a date or datetime; None is never
+    recent."""
+    if first_seen is None or letter_day is None:
+        return False
+    seen = first_seen.date() if hasattr(first_seen, 'date') else first_seen
+    try:
+        age = (letter_day - seen).days
+    except TypeError:
+        return False
+    return 0 <= age < days
+
+
 def most_urgent_v2(rows, today, count=None, is_new=None, kid_names=()):
     """Soonest due first, then undated by urgency. Five at most, but a
     to-do due today or tomorrow (or overdue) is never cut, and neither is
