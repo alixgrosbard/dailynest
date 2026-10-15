@@ -927,6 +927,45 @@ def test_an_uppercase_and_splits_the_same_way():
     assert dsr._quote_clocks('Practice 4:00 PM TO 5:30 PM') == (['16:00'], ['17:30'])
 
 
+def test_an_and_inside_the_rows_own_name_does_not_split_it():
+    # "Pops and PJs": the "and" is the event's name, not a second ask
+    # (Astra, round 5). The date beside it still counts.
+    row = {'title': 'Pace Academy: Pops and PJs', 'date': '2026-10-20',
+           'gmail_id': 'pace1'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [PACE], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-21',
+         'quote': 'Wednesday, Oct. 21 - Pops and PJs'}))
+    assert row['date'] == '2026-10-21'
+    em = dict(PACE, body=PACE['body'] +
+              '\nSign and return the Camp Mikell permission slip by Friday, Oct. 30.\n')
+    todo = {'task': 'Sign and return the Camp Mikell permission slip',
+            'deadline': '2026-10-23', 'gmail_id': 'pace1'}
+    parsed = {'events': [], 'action_items': [todo]}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
+         'quote': 'Sign and return the Camp Mikell permission slip by Friday, Oct. 30'}))
+    assert todo['deadline'] == '2026-10-30'
+
+
+def test_a_bare_weekday_elsewhere_in_a_newsletter_does_not_block_a_move():
+    # The Pace newsletter says "Tuesday" (Oct 13); that is not a statement
+    # of Tuesday Oct 20, so the Pops and PJs move above is not refused as
+    # a second occurrence. A show written only as "Thursday at 2pm" next
+    # to its Friday date is still two shows.
+    em = {'gmail_id': 'show2', 'date': 'Mon, 05 Oct 2026 09:00:00 -0400',
+          'subject': 'Rules of Comedy', 'sender': 'Drama <drama@pace.org>',
+          'body': ('The Rules of Comedy plays this Thursday at 2pm.\n'
+                   'The Rules of Comedy plays again Friday, Oct 9 at 7pm.')}
+    row = {'title': 'Pace Academy: The Rules of Comedy', 'date': '2026-10-08 14:00',
+           'gmail_id': 'show2'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-09',
+         'quote': 'The Rules of Comedy plays again Friday, Oct 9 at 7pm'}))
+    assert row['date'] == '2026-10-08 14:00'
+
+
 def test_a_bare_and_continuing_the_same_ask_still_binds_its_deadline():
     # "sign the slip and return it by Oct 30": nothing new is named after
     # the "and", so the deadline is the slip's.

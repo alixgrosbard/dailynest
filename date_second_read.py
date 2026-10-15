@@ -493,19 +493,33 @@ def _chunk_ok(chunk, row, kind, email_text):
     return not rest
 
 
-def _chunks(text):
-    """[(start, end, chunk)] for the bare-"and" chunks of one unit."""
+def _inside_name(text, m, inst):
+    """Is this "and" part of the row's own name ("Pops and PJs", "Sign and
+    return the slip")? Yes when the word right before it and the word
+    right after it are both the row's (Astra, PR 647 round 5)."""
+    before = re.findall(r'[a-z0-9]+', text[:m.start()].lower())
+    after = re.findall(r'[a-z0-9]+', text[m.end():].lower())
+    return bool(before and after and _covered(before[-1], inst)
+                and _covered(after[0], inst))
+
+
+def _chunks(text, row=None, kind=None):
+    """[(start, end, chunk)] for the bare-"and" chunks of one unit. An
+    "and" inside the row's own name never splits."""
+    inst = _instance_tokens(row, kind) if row is not None else set()
     out = []
     pos = 0
     for m in _BARE_COORD_RE.finditer(text or ''):
+        if inst and _inside_name(text, m, inst):
+            continue
         out.append((pos, m.start(), text[pos:m.start()]))
         pos = m.end()
     out.append((pos, len(text or ''), (text or '')[pos:]))
     return out
 
 
-def _chunk_at(text, idx):
-    for a, b, chunk in _chunks(text):
+def _chunk_at(text, idx, row=None, kind=None):
+    for a, b, chunk in _chunks(text, row, kind):
         if a <= idx < b:
             return chunk
     return text
@@ -519,7 +533,7 @@ def _unit_days_for_row(unit, row, kind, email_text, anchor):
         d = _day_of(h.get('date'))
         if d is None or d in days:
             continue
-        if _chunk_ok(_chunk_at(unit, h.get('start', 0)), row, kind, email_text):
+        if _chunk_ok(_chunk_at(unit, h.get('start', 0), row, kind), row, kind, email_text):
             days.append(d)
     udays, rng = _quote_days(unit, anchor)
     if rng is not None and rng[0] not in days:
@@ -540,7 +554,7 @@ def _cued_days_for(clause, row, kind, email_text, anchor):
     prev = 0
     for day, start, end, cue in _abs_hits(clause, anchor):
         seg = clause[prev:start]
-        last = _chunks(seg)[-1][2]
+        last = _chunks(seg, row, kind)[-1][2]
         if (cue and _binds_row(seg, row, kind, email_text)
                 and _mostly_about(seg, row, kind)
                 and _chunk_ok(last, row, kind, email_text)):
@@ -777,13 +791,22 @@ def _email_text(email):
     return text
 
 
-def _states_day(email_text, day, anchor):
+def _states_day(email_text, day, anchor, written=False):
     """Does the email write this day in any readable way? Generous on
-    purpose: this only ever STOPS a detail line from being dropped."""
+    purpose: this only ever STOPS a detail line from being dropped, or a
+    date from moving. `written=True` leaves out the bare-weekday guess
+    (a newsletter that says "Tuesday" somewhere does not state every
+    Tuesday of the month), for the two-shows check on a date move."""
     try:
         from date_proof import _Reading
-        return _Reading({'subject': '', 'body': email_text,
-                         'date': anchor.isoformat() if anchor else ''}).states(day)
+        reading = _Reading({'subject': '', 'body': email_text,
+                            'date': anchor.isoformat() if anchor else ''})
+        if not written:
+            return reading.states(day)
+        if day in reading.all_days or (day.month, day.day) in reading.loose_md:
+            return True
+        return bool(day.day in reading.ordinals and reading.anchor
+                    and abs((day - reading.anchor).days) <= 60)
     except Exception:  # noqa: BLE001
         return any(_day_of(h.get('date')) == day
                    for h in find_dates(email_text, anchor=anchor))
@@ -943,7 +966,7 @@ def _verify(item, kind, row, email, letter_day):
                 return 'ok', None, ''
             if row_day in days or (rng and rng[0] <= row_day <= rng[1]):
                 return 'unsure', None, 'the quote also states the current day'
-            if kind == 'event' and _states_day(email_text, row_day, anchor):
+            if kind == 'event' and _states_day(email_text, row_day, anchor, written=True):
                 # The email writes the row's own day somewhere (a 2pm show
                 # on Thursday beside the 7pm on Friday): two occurrences,
                 # or a day we cannot tell apart. Never collapse them. A
