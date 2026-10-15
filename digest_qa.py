@@ -1865,6 +1865,21 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     priority_kinds = {'catastrophic', 'never_onboarded'}
     should_send = any(item.get('kind') in priority_kinds
                       for item in founder_items)
+    # The morning note (founder 2026-10-15: one email, not two) carries the
+    # families who never got a letter and last night's flags, so the nightly
+    # email only goes out for a catastrophic finding.
+    try:
+        import morning_note
+        if morning_note.enabled():
+            import app_state
+            app_state.set_json(
+                'qa:never_received:%s' % today_iso,
+                [s.get('user') for s in (stale_users or [])
+                 if not s.get('last_sent') and not s.get('quiet_start')])
+            should_send = any(item.get('kind') == 'catastrophic'
+                              for item in founder_items)
+    except Exception as e:                               # noqa: BLE001
+        print(f"[digest_qa] morning-note handoff skipped (fail-open): {e}")
     sent = False
     if should_send:
         try:

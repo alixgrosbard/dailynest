@@ -40187,6 +40187,48 @@ def _discard_freeze_hold(db, hold_id, via=''):
             'note': 'discarded — the next tick rebuilds this letter'}, 200
 
 
+# ============ MORNING NOTE: Show me (founder 2026-10-15) ============
+# Every problem in the founder's morning note carries a signed Show me link.
+# No admin key rides in the email: each link is an HMAC over (report day,
+# problem, page, example) and only works for morning_note.LINK_DAYS days.
+# All three pages are read-only: the letter is made inert, and the original
+# email is one light Gmail read through the family's own token.
+
+def _morning_note_guard(report_date, pid, action, n=0):
+    import morning_note as _mn
+    token = (request.args.get('t') or '').strip()
+    return _mn if _mn.verify(report_date, pid, action, n, token) else None
+
+
+@app.route('/note/<report_date>/<pid>')
+def morning_note_show(report_date, pid):
+    mn = _morning_note_guard(report_date, pid, 'show')
+    body = mn.show_page(report_date, pid) if mn else None
+    if body is None:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    return Response(body, mimetype='text/html', headers={'Cache-Control': 'no-store'})
+
+
+@app.route('/note/<report_date>/<pid>/letter/<int:n>')
+def morning_note_letter(report_date, pid, n):
+    mn = _morning_note_guard(report_date, pid, 'letter', n)
+    body = mn.letter_page(Database(), report_date, pid, n) if mn else None
+    if body is None:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    return Response(body, mimetype='text/html', headers={'Cache-Control': 'no-store'})
+
+
+@app.route('/note/<report_date>/<pid>/email/<int:n>')
+def morning_note_email(report_date, pid, n):
+    mn = _morning_note_guard(report_date, pid, 'email', n)
+    ex = mn.email_example(report_date, pid, n) if mn else None
+    if ex is None:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    payload, _status = _inspect_email_light(Database(), ex['mailbox'], '', ex['source_id'])
+    return Response(mn.email_page(payload, ex), mimetype='text/html',
+                    headers={'Cache-Control': 'no-store'})
+
+
 @app.route('/freeze/discard/<hold_id>', methods=['GET', 'POST'])
 def freeze_discard_signed(hold_id):
     """One-click discard of a parked first letter from the parked-letter
@@ -46211,6 +46253,14 @@ _KNOWN_FLAGS = (
     #   report then says it could not check). SUNSET: permanent kill switch;
     #   retire the switch after two clean weeks.
     ('FIX_CHECK_ENABLED', 'killsw', None),
+    #   MORNING_NOTE -- KILL SWITCH, unset = ON (2026-10-15). Founder: "i dont
+    #   read any of my DailyNest business report emails"; she wants a head of
+    #   product telling her about yesterday's letters. One AI-written note
+    #   (morning_note.py) replaces the sectioned business report and the
+    #   nightly digest check email; every problem has a signed Show me link.
+    #   Set 0 for the old report. SUNSET: delete the old renderer and the
+    #   switch after two weeks of notes.
+    ('MORNING_NOTE', 'killsw', None),
     #   LETTER_DATE_PROOF -- unset = SHADOW since 2026-10-05 (was a kill
     #   switch, unset = ON, from 2026-09-30; acting erased real dates). Founder:
     #   "DAILY NEST MUST NEVER GET A DATE WRONG." Every dated one-brain row

@@ -536,10 +536,13 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
     return subject, "".join(html_parts), text
 
 
-def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
-                          trends=None, work=None, fix_check=None, letter_changes=None,
-                          editor=None, standard=None, coverage=None):
-    """Build a founder report from injected or read-only evidence."""
+def gather_report_evidence(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
+                           trends=None, work=None, fix_check=None, letter_changes=None,
+                           editor=None, standard=None, coverage=None):
+    """Every fact the founder's morning email is built from, read-only.
+
+    Shared by the old sectioned report and the morning note, so both read
+    the same evidence the same way."""
     data = data if data is not None else collect_business_data(db, now=now)
     if quality is None:
         try:
@@ -611,9 +614,36 @@ def build_business_report(db, notion_client=None, now=None, data=None, quality=N
             editor = read_or_build(db, _text(data.get("report_date"))[:10], shipped=shipped)
         except Exception as exc:  # noqa: BLE001
             editor = {"status": "unavailable", "notes": [str(exc)]}
-    return _render(data, quality, decisions, repair, db=db, trends=trends, work=work,
-                   fix_check=fix_check, letter_changes=letter_changes, editor=editor,
-                   standard=standard, coverage=coverage)
+    return {"data": data, "quality": quality, "decisions": decisions, "repair": repair,
+            "trends": trends, "work": work, "fix_check": fix_check,
+            "letter_changes": letter_changes, "editor": editor, "standard": standard,
+            "coverage": coverage}
+
+
+def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
+                          trends=None, work=None, fix_check=None, letter_changes=None,
+                          editor=None, standard=None, coverage=None):
+    """Build a founder report from injected or read-only evidence."""
+    ev = gather_report_evidence(
+        db, notion_client=notion_client, now=now, data=data, quality=quality,
+        decisions=decisions, trends=trends, work=work, fix_check=fix_check,
+        letter_changes=letter_changes, editor=editor, standard=standard, coverage=coverage)
+    return _render(ev["data"], ev["quality"], ev["decisions"], ev["repair"], db=db,
+                   trends=ev["trends"], work=ev["work"], fix_check=ev["fix_check"],
+                   letter_changes=ev["letter_changes"], editor=ev["editor"],
+                   standard=ev["standard"], coverage=ev["coverage"])
+
+
+def _build_founder_email(db, **kwargs):
+    """The morning note when it is on; the sectioned report otherwise, or
+    when the note could not be built (a failed note never means no email)."""
+    try:
+        import morning_note
+        if morning_note.enabled():
+            return morning_note.build_morning_note(db, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[morning-note] build failed, sending the old report: {type(exc).__name__}: {exc}")
+    return build_business_report(db, **kwargs)
 
 
 def fixed_titles(work):
@@ -699,7 +729,7 @@ def send_business_report(db, notion_client=None, now=None, data=None, quality=No
 
     frozen = parse_frozen(prior)
     if frozen is None:
-        subject, html_body, text_body = build_business_report(
+        subject, html_body, text_body = _build_founder_email(
             db, notion_client=notion_client, now=observed, data=data,
             quality=quality, decisions=decisions, trends=trends, work=work,
             fix_check=fix_check)
@@ -793,4 +823,4 @@ def send_business_report(db, notion_client=None, now=None, data=None, quality=No
         return {"status": "failed", "subject": subject, "report_date": report_date}
 
 
-__all__ = ["build_business_report", "send_business_report"]
+__all__ = ["build_business_report", "gather_report_evidence", "send_business_report"]

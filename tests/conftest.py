@@ -365,6 +365,11 @@ def _clean_letter_off_unless_asked(monkeypatch):
     # since 2026-10-10; off for the suite so no letter test reaches a real
     # model. Its own tests set or clear it themselves.
     monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', '0')
+    # The founder's morning note (morning_note.py) replaces the sectioned
+    # business report by default and asks a model to write it; off for the
+    # suite so the report tests keep pinning the old renderer and no test
+    # reaches a real model. tests/test_morning_note.py turns it back on.
+    monkeypatch.setenv('MORNING_NOTE', '0')
 
 
 @pytest.fixture(autouse=True)
