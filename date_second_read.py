@@ -121,12 +121,12 @@ _CLOCK_RE = re.compile(
     r'(?i)\b(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|noon|midnight|\d{1,2}:\d{2})\b')
 # The right side of "6:00 PM to 9:00 PM", and a clock after "until",
 # "ends", "pickup", "dismissal": an END, never a start.
-_RANGE_JOIN_RE = re.compile(r'^\s*(?:-|–|—|to|until|till|through|thru)\s*$')
+_RANGE_JOIN_RE = re.compile(r'(?i)^\s*(?:-|–|—|to|until|till|through|thru)\s*$')
 _END_CUE_RE = re.compile(
     r'(?i)(?:until|till|ends?|ending|through|thru|pick[\s-]?up|dismissal|'
     r'wraps?\s+up|closes?|finish(?:es)?)\s*(?:at|by|is)?\s*$')
 # ", 10", " or 20", " and 17": a bare day number riding on a dated one.
-_DAY_TAIL_RE = re.compile(r'\s*(?:,|or|and|&|/)\s*(?:(?:,|or|and|&)\s*)?(\d{1,2})(?:st|nd|rd|th)?\b')
+_DAY_TAIL_RE = re.compile(r'(?i)\s*(?:,|or|and|&|/)\s*(?:(?:,|or|and|&)\s*)?(\d{1,2})(?:st|nd|rd|th)?\b')
 
 
 # ------------------------------------------------------------------ switch
@@ -366,7 +366,7 @@ def _clauses(text):
 # ", and bake sale orders due October 30": a second thing joined to the
 # first by a comma. The date in it belongs to the second thing (Astra, PR
 # 647 round 3). A bare "and" stays ("sign the slip and return it by").
-_COORD_RE = re.compile(r',\s*(?:and|but|while|then|also|plus|or|whereas)\b')
+_COORD_RE = re.compile(r'(?i),\s*(?:and|but|while|then|also|plus|or|whereas)\b')
 
 
 def _units(text):
@@ -471,7 +471,7 @@ def _cued_days(quote, anchor):
 # must name the row, or be a continuation of the row's own ask ("sign the
 # slip and return it by Oct 30": nothing new is named after the "and").
 # Astra, PR 647 round 4.
-_BARE_COORD_RE = re.compile(r'\s+(?:and|&|or|plus|then)\s+')
+_BARE_COORD_RE = re.compile(r'(?i)\s+(?:and|&|or|plus|then)\s+')
 _CONTINUATION_WORDS = frozenset({
     'return', 'returns', 'returned', 'submit', 'submits', 'submitted', 'send',
     'sends', 'sent', 'sign', 'signs', 'signed', 'hand', 'turn', 'bring',

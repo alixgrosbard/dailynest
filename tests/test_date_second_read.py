@@ -908,6 +908,25 @@ def test_a_bare_and_joining_two_asks_keeps_the_other_asks_deadline_off_this_one(
     assert out['verdicts'][0]['reason'] == 'date not in the quote'
 
 
+def test_an_uppercase_and_splits_the_same_way():
+    # The split was case-sensitive; "AND" kept both asks in one chunk
+    # (Astra, round 5).
+    em = dict(PACE, body=PACE['body'] +
+              '\nCamp Mikell Blue Ridge outdoor education permission slip available '
+              'AND bake sale orders due October 30.\n')
+    row = {'task': 'Camp Mikell Blue Ridge outdoor education permission slip',
+           'deadline': '2026-10-23', 'gmail_id': 'pace1'}
+    parsed = {'events': [], 'action_items': [row]}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
+         'quote': 'Camp Mikell Blue Ridge outdoor education permission slip available '
+                  'AND bake sale orders due October 30'}))
+    assert row['deadline'] == '2026-10-23'
+    assert dsr._units('Slip available, AND bake sale orders due Oct 30') == [
+        'Slip available', 'bake sale orders due Oct 30']
+    assert dsr._quote_clocks('Practice 4:00 PM TO 5:30 PM') == (['16:00'], ['17:30'])
+
+
 def test_a_bare_and_continuing_the_same_ask_still_binds_its_deadline():
     # "sign the slip and return it by Oct 30": nothing new is named after
     # the "and", so the deadline is the slip's.
