@@ -3252,8 +3252,9 @@ class PostgresDatabase:
         """When each to-do, and each source email, was first saved
         (action_items.created_at, UTC text). Read-only, scoped to the user,
         any status. {'items': {item_id: created_at}, 'sources':
-        {source_email_id: earliest created_at}}; empty on any error."""
-        out = {'items': {}, 'sources': {}}
+        {source_email_id: earliest created_at}, 'ok': True}; 'ok' is False
+        when the read failed, so a caller can tell failure from none."""
+        out = {'items': {}, 'sources': {}, 'ok': True}
         item_ids = [str(i) for i in item_ids or () if i][:500]
         source_ids = [str(i) for i in source_ids or () if i][:500]
         if not user_id or not (item_ids or source_ids):
@@ -3281,7 +3282,7 @@ class PostgresDatabase:
                                       for r in cursor.fetchall()}
         except Exception as e:
             print(f'[todo-cap] first-seen read failed (non-fatal): {e}')
-            return {'items': {}, 'sources': {}}
+            return {'items': {}, 'sources': {}, 'ok': False}
         return out
 
     def get_action_item(self, item_id: str) -> Optional[Dict]:

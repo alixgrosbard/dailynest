@@ -116,13 +116,66 @@ def test_switch_off_is_the_plain_five(monkeypatch):
 
 
 def test_store_read_failure_keeps_the_plain_five(monkeypatch):
+    # Astra, PR 639: the asks carry their own Oct 9 receipt clocks, so a
+    # failed read must turn the week off, not fall back to those clocks.
     monkeypatch.delenv('NEW_ASKS_ALWAYS_SHOW', raising=False)
+    clocked = [dict(a, _source_received_at='2026-10-09T19:15:00+00:00')
+               for a in (LUNCH, MYSTERY)]
 
     class _Broken(_DB):
         def get_action_first_seen(self, *a, **k):
             raise RuntimeError('db down')
-    shown = _shown(_Broken({}), OLD + [LUNCH, MYSTERY], monkeypatch)
-    assert len(shown) == 5
+
+    class _Failed(_DB):
+        def get_action_first_seen(self, *a, **k):
+            return {'items': {}, 'sources': {}, 'ok': False}
+
+    for db in (_Broken({}), _Failed({})):
+        shown = _shown(db, OLD + clocked, monkeypatch)
+        assert len(shown) == 5
+        assert LUNCH['task'] not in shown
+
+
+def _shown_at(db, todos, monkeypatch, local_now):
+    monkeypatch.delenv('TODO_CAP', raising=False)
+    monkeypatch.delenv('TODO_LAYOUT_V2', raising=False)
+    monkeypatch.delenv('NEW_ASKS_ALWAYS_SHOW', raising=False)
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=db, user_id='u1')
+    sender._v2_local_now_cache = local_now
+    sender._evening_letter_active_cache = False
+    sender._since_yesterday_note = None
+    sender._since_yesterday_since = None
+    parsed = {'_one_brain_two_layer': True, 'events': [],
+              'action_items': [dict(a) for a in todos]}
+    rows = sender._one_brain_chronological_sections(parsed)[-1][1]
+    return [item['task'] for _k, item in rows]
+
+
+def test_an_evening_ask_counts_on_the_familys_own_day(monkeypatch):
+    # Astra, PR 639: received Oct 13 at 9pm ET is Oct 14 in UTC. In the
+    # Oct 13 10pm ET letter it is a new ask, not mail from the future.
+    stamp = '2026-10-14 01:00:00'
+    asks = [dict(a, _source_received_at='2026-10-14T01:00:00+00:00')
+            for a in (LUNCH, MYSTERY)]
+    shown = _shown_at(_DB(_first_seen(stamp)), OLD + asks, monkeypatch,
+                      datetime(2026, 10, 13, 22, 0))
+    assert LUNCH['task'] in shown and MYSTERY['task'] in shown
+
+
+def test_the_seventh_local_day_is_no_longer_new(monkeypatch):
+    # Received Oct 6 at 9pm ET (Oct 7 in UTC): seven family days before
+    # the Oct 13 letter, so the week is over.
+    stamp = '2026-10-07 01:00:00'
+    asks = [dict(a, _source_received_at='2026-10-07T01:00:00+00:00')
+            for a in (LUNCH, MYSTERY)]
+    shown = _shown_at(_DB(_first_seen(stamp)), OLD + asks, monkeypatch,
+                      datetime(2026, 10, 13, 7, 0))
+    assert LUNCH['task'] not in shown and len(shown) == 5
+    # The day before, it was still the week.
+    shown = _shown_at(_DB(_first_seen(stamp)), OLD + asks, monkeypatch,
+                      datetime(2026, 10, 12, 7, 0))
+    assert LUNCH['task'] in shown
 
 
 def test_store_reads_first_seen_for_one_family(tmp_path):
@@ -142,5 +195,5 @@ def test_store_reads_first_seen_for_one_family(tmp_path):
     assert got['items'] == {'a2': '2026-10-13 06:00:00'}
     # Earliest for this family only; another family's row never counts.
     assert got['sources'] == {'prek': '2026-10-09 19:20:00'}
-    assert db.get_action_first_seen('u1', [], []) == {'items': {},
-                                                      'sources': {}}
+    assert got['ok'] is True
+    assert db.get_action_first_seen('u1', [], [])['items'] == {}

@@ -8272,12 +8272,21 @@ class DigestSender:
             except Exception:
                 letter_day = None
             first_seen = self._one_brain_first_seen_map(rows)
+            # The week is counted in the family's own days (Astra, PR 639:
+            # a 9pm ET ask has a next-day UTC date). A failed store read
+            # turns the week off, so the letter keeps the plain five.
+            week_on = bool(first_seen.get('ok')) and letter_day is not None
+            tz = self._one_brain_family_tz() if week_on else None
+            if week_on and tz is None:
+                week_on = False
 
             def _new(item):
                 if (since is not None and since_yesterday.is_fresh(item, since)
                         and not item.get('_from_store')
                         and not item.get('_carried')):
                     return True
+                if not week_on:
+                    return False
                 seen = []
                 got = since_yesterday.received_at(item)
                 if got is not None:
@@ -8293,7 +8302,7 @@ class DigestSender:
                         first_seen['sources'][src]))
                 seen = [s for s in seen if s is not None]
                 return bool(seen) and _tc.first_seen_recently(
-                    min(seen), letter_day)
+                    min(seen).astimezone(tz).date(), letter_day)
             return _new
         except Exception as exc:
             print(f'[todo-cap] new-ask clock skipped (non-fatal): {exc}')
@@ -8314,7 +8323,7 @@ class DigestSender:
                 i.get('task') or '') for i in items))
         if key in cache:
             return cache[key]
-        out = {'items': {}, 'sources': {}}
+        out = {'items': {}, 'sources': {}, 'ok': False}
         try:
             ids = {str(i.get(k) or '') for i in items
                    for k in ('_action_id', '_state_item_id', '_carried_id')}
@@ -8322,14 +8331,35 @@ class DigestSender:
                     for i in items}
             ids.discard('')
             srcs.discard('')
-            if self.db and self.user_id and (ids or srcs) and hasattr(
+            if self.db and self.user_id and hasattr(
                     self.db, 'get_action_first_seen'):
-                out = self.db.get_action_first_seen(
-                    self.user_id, sorted(ids), sorted(srcs)) or out
+                if not (ids or srcs):
+                    out = {'items': {}, 'sources': {}, 'ok': True}
+                else:
+                    got = self.db.get_action_first_seen(
+                        self.user_id, sorted(ids), sorted(srcs))
+                    if isinstance(got, dict):
+                        out = {'items': dict(got.get('items') or {}),
+                               'sources': dict(got.get('sources') or {}),
+                               'ok': got.get('ok', True) is not False}
         except Exception as exc:
             print(f'[todo-cap] first-seen skipped (non-fatal): {exc}')
         cache[key] = out
         return out
+
+    def _one_brain_family_tz(self):
+        """The family's timezone, the one their letter's day is counted in.
+        None when it cannot be read."""
+        try:
+            import pytz
+            name = 'America/New_York'
+            if self.db and self.user_id:
+                user = self.db.get_user(self.user_id) or {}
+                name = (user.get('timezone') or name).strip() or name
+            return pytz.timezone(name)
+        except Exception as exc:
+            print(f'[todo-cap] family timezone unreadable (non-fatal): {exc}')
+            return None
 
     def _one_brain_since_yesterday_lines(self, rows) -> list:
         if not self._one_brain_since_yesterday_active():
