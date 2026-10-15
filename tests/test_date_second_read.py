@@ -966,6 +966,24 @@ def test_a_bare_weekday_elsewhere_in_a_newsletter_does_not_block_a_move():
     assert row['date'] == '2026-10-08 14:00'
 
 
+def test_a_bare_weekday_tied_to_the_row_itself_still_blocks_a_move():
+    # "Thursday at 2pm" with no "this": not a written date, but it sits in
+    # the sentence that names the show, so the 2pm Thursday show is a
+    # second occurrence and never moves onto Friday (Astra, round 6).
+    em = {'gmail_id': 'show3', 'date': 'Mon, 05 Oct 2026 09:00:00 -0400',
+          'subject': 'Rules of Comedy', 'sender': 'Drama <drama@pace.org>',
+          'body': ('The Rules of Comedy plays Thursday at 2pm.\n'
+                   'The Rules of Comedy plays again Friday, Oct 9 at 7pm.')}
+    row = {'title': 'Pace Academy: The Rules of Comedy', 'date': '2026-10-08 14:00',
+           'gmail_id': 'show3'}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-09',
+         'quote': 'The Rules of Comedy plays again Friday, Oct 9 at 7pm'}))
+    assert row['date'] == '2026-10-08 14:00'
+    assert out['verdicts'][0]['reason'] == 'the email also states the current day'
+
+
 def test_a_bare_and_continuing_the_same_ask_still_binds_its_deadline():
     # "sign the slip and return it by Oct 30": nothing new is named after
     # the "and", so the deadline is the slip's.

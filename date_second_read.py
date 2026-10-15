@@ -812,6 +812,26 @@ def _states_day(email_text, day, anchor, written=False):
                    for h in find_dates(email_text, anchor=anchor))
 
 
+_WEEKDAY_NAMES = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+                  'saturday', 'sunday')
+
+
+def _row_states_day(email_text, row, kind, day, anchor):
+    """Does the email state THIS row's current day: as a written date
+    anywhere, or as a bare weekday in a unit that names the row ("The
+    Rules of Comedy plays Thursday at 2pm" beside its Friday show)? A
+    bare weekday in a unit about something else is not it (Astra, PR
+    647 round 6: a newsletter's "Tuesday" is not every Tuesday)."""
+    if _states_day(email_text, day, anchor, written=True):
+        return True
+    wd = _WEEKDAY_NAMES[day.weekday()]
+    pat = re.compile(r'\b%ss?\b' % wd)
+    for unit in _units(email_text):
+        if pat.search(unit.lower()) and _binds_row(unit, row, kind, email_text):
+            return True
+    return False
+
+
 # ------------------------------------------------------------- the prompt
 
 def _row_record(idx, kind, row):
@@ -966,7 +986,7 @@ def _verify(item, kind, row, email, letter_day):
                 return 'ok', None, ''
             if row_day in days or (rng and rng[0] <= row_day <= rng[1]):
                 return 'unsure', None, 'the quote also states the current day'
-            if kind == 'event' and _states_day(email_text, row_day, anchor, written=True):
+            if kind == 'event' and _row_states_day(email_text, row, kind, row_day, anchor):
                 # The email writes the row's own day somewhere (a 2pm show
                 # on Thursday beside the 7pm on Friday): two occurrences,
                 # or a day we cannot tell apart. Never collapse them. A
