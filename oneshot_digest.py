@@ -13211,19 +13211,37 @@ def _one_brain_group_game_occurrences(parsed):
     return parsed
 
 
-def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
+def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
+                           second_read=None):
     """EVERY DATE IN A LETTER IS WRITTEN IN ITS EMAIL (founder 2026-09-30:
     "DAILY NEST MUST NEVER GET A DATE WRONG"). A date the row's own email
     does not state for it is corrected to the date the email does state,
     or dropped to "date to confirm". Store-carried rows are re-checked
     against their original email on a live build. See date_proof.py.
-    Fail-open: any error leaves the letter as the writer wrote it."""
+    Fail-open: any error leaves the letter as the writer wrote it.
+
+    `second_read` (default: `live_fetch`): also run the model second read
+    (date_second_read.py) over every eligible row not yet read. The live
+    path calls this twice, before the finalizer (with the fetched originals)
+    and again over the finished letter, so rows added in between (the
+    opening letters' second read, the school and amendment passes) are read
+    too; a row is read once."""
+    # A parent-set date is protected whatever else fails: this read stands
+    # on its own, and an unreadable answer protects every row (Astra, PR 647).
+    fixed = None
+    try:
+        import date_proof
+        fixed = date_proof.parent_fixed_rows(db, user_id, parsed)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[date-proof] parent protection unreadable: {exc}')
+    out = None
     try:
         import date_proof
         fetch = None
         if live_fetch and (os.environ.get('DATE_PROOF_FETCH') or '1').strip() != '0':
             from amendment_source_context import fetch_original_source as fetch
-        fixed = date_proof.parent_fixed_rows(db, user_id, parsed)
+        if fixed is None:
+            raise RuntimeError('parent protection unreadable')
 
         def _forward(source_id):
             getter = getattr(db, 'get_submitted_source', None)
@@ -13248,7 +13266,61 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
                 out['changed'], live=bool(live_fetch))
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] skipped (fail-open): {exc}')
+        out = None
+    # THE SECOND READ (founder 2026-10-15, 11 families with a wrong date on
+    # Oct 14): a model reads every dated row beside the email it cites and
+    # code verifies each change against an exact quote. Live builds only,
+    # each row once, fail-open. See date_second_read.py. The originals the
+    # date check fetched ride on `parsed` to the second pass over the
+    # finished letter, and leave it there.
+    if second_read is None:
+        second_read = bool(live_fetch)
+    originals = {}
+    if isinstance(parsed, dict):
+        originals = dict(parsed.pop('_second_read_originals', None) or {})
+        originals.update((out or {}).get('originals') or {})
+    if second_read and fixed is None:
+        print('[date-second-read] skipped: parent protection unreadable')
+    elif second_read:
+        try:
+            import date_second_read
+            if date_second_read.enabled():
+                if live_fetch and originals and isinstance(parsed, dict):
+                    # The first pass keeps them for the second; the second
+                    # pass pops them above, so they never reach persist.
+                    parsed['_second_read_originals'] = originals
+                summary = date_second_read.read_letter(
+                    parsed, emails or [],
+                    letter_day=_second_read_letter_day(db, user_id),
+                    originals=originals,
+                    parent_fixed_ids=fixed,
+                    user_id=user_id)
+                if summary.get('changes'):
+                    import letter_change_alarm
+                    email = ''
+                    try:
+                        email = (db.get_user(user_id) or {}).get('email') or ''
+                    except Exception:  # noqa: BLE001
+                        pass
+                    letter_change_alarm.record(
+                        db, user_id, email, date_second_read.CHANGER,
+                        summary.get('mode'), summary['changes'], live=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[date-second-read] skipped (fail-open): {exc}')
     return parsed
+
+
+def _second_read_letter_day(db, user_id):
+    """Today in the family's own timezone; the build's own clock as a
+    fallback. Only used to resolve "this week" / "tomorrow"."""
+    try:
+        from zoneinfo import ZoneInfo
+        tz = (db.get_user(user_id) or {}).get('timezone') or ''
+        if tz:
+            return datetime.now(ZoneInfo(tz)).date()
+    except Exception:  # noqa: BLE001
+        pass
+    return datetime.now().date()
 
 
 def _store_one_brain_date_corrections(db, user_id, parsed):
@@ -13258,6 +13330,12 @@ def _store_one_brain_date_corrections(db, user_id, parsed):
             date_proof.store_corrections(db, user_id, parsed)
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] store correction skipped: {exc}')
+    try:
+        import date_second_read
+        if date_second_read.scope() == 'act':
+            date_second_read.store_corrections(db, user_id, parsed)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[date-second-read] store correction skipped: {exc}')
 
 
 _INTERNAL_TITLE_LABEL_RE = re.compile(
@@ -14722,7 +14800,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         print('[briefing-state] pregraded amendment read '
                               f'skipped: {pregraded_amendment_error}')
                 parsed = _prove_one_brain_dates(
-                    db, user_id, parsed, emails or [], live_fetch=False)
+                    db, user_id, parsed, emails or [], live_fetch=False,
+                    second_read=False)
                 parsed = finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso,
                     judge_ctx=(None if strict_shadow else
@@ -15271,7 +15350,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # amendment passes) get the same date check; rows already
             # judged are skipped, so this is one pass per row.
             parsed = _prove_one_brain_dates(
-                db, user_id, parsed, emails or [], live_fetch=False)
+                db, user_id, parsed, emails or [], live_fetch=False,
+                second_read=persist and not strict_shadow and not emails_injected)
             parsed = refold_letter_rows(
                 parsed, children,
                 judge_ctx=(None if strict_shadow else

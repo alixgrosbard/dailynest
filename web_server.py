@@ -44235,6 +44235,12 @@ _ENUM_FLAGS = {
     # Three states (2026-10-09). A bool here reported "off" while the
     # founder's letter was already on the pilot. Unset = every family
     # since 2026-10-10.
+    'DATE_SECOND_READ': (
+        'date_second_read', 'scope',
+        ('off', 'shadow', 'act'), 'act',
+        'the second read of dates and times before a letter sends: act = '
+        'proven corrections are applied (the default), shadow = read and '
+        'log only, off = no model call'),
     'SAME_FACT_JUDGE_ENABLED': (
         'same_fact_judge', 'scope',
         ('off', 'pilot', 'fleet'), 'fleet',
@@ -46390,6 +46396,16 @@ _KNOWN_FLAGS = (
     #   confirm". Never invents. Set 0 for shadow (logs only). SUNSET:
     #   permanent rule; retire the switch after two clean fleet weeks.
     ('LETTER_DATE_PROOF', 'bool', None),
+    #   DATE_SECOND_READ -- THREE states (2026-10-15). Unset = act for every
+    #   family; 'shadow' = read, verify and log, change nothing; 0 = off (no
+    #   model call). Before a live letter sends, a model reads every dated
+    #   row beside the email it cites and code verifies each change against
+    #   an exact quote (date_second_read.py): a wrong day, a missing last
+    #   day of a span, a wrong or missing time, a detail line naming a day
+    #   the email never gave. Never erases a date or hides a row. Every
+    #   change rides letter_change_alarm. SUNSET: delete the switch after
+    #   two clean fleet weeks with no wrong date in the morning note.
+    ('DATE_SECOND_READ', 'enum', None),
     #   LETTER_CHANGE_ALARM -- KILL SWITCH, unset = ON (2026-10-05). Emails
     #   the founder the same hour when an automatic step moves or erases many
     #   dates in letters (letter_change_alarm.py). Set 0 to stop the email;
