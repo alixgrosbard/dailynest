@@ -260,9 +260,17 @@ _SIBLING_WORDS = {
     'toddlers': 'toddler', 'beginner': 'beginner', 'beginners': 'beginner',
     'intermediate': 'intermediate', 'advanced': 'advanced', 'novice': 'novice',
     'home': 'home', 'away': 'away'}
+# A weekday abbreviation before its period ("Thu. at 2pm: The Rules of
+# Comedy") is not a sentence end either (Astra, PR 647 round 8): the
+# splitter was parting the weekday from the show it names. Capitalised or
+# all-caps only, so "we sat." and "in the sun." still end their sentences.
+_WEEKDAY_ABBREVS = sorted(
+    (n for n in _READER_WEEKDAYS if len(n) <= 5), key=len, reverse=True)
 _ABBREV_BEFORE_PERIOD_RE = re.compile(
-    r'(?i)\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|[ap]\.?m|'
-    r'mr|mrs|ms|dr|st|vs|no|etc|[A-Za-z])\.$')
+    r'(?:(?i:\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|[ap]\.?m|'
+    r'mr|mrs|ms|dr|st|vs|no|etc|[A-Za-z]))'
+    r'|\b(?:%s))\.$' % '|'.join(
+        n.capitalize() + '|' + n.upper() for n in _WEEKDAY_ABBREVS))
 
 
 def _words(text):

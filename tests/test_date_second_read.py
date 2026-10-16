@@ -1004,6 +1004,37 @@ def test_an_abbreviated_weekday_tied_to_the_row_still_blocks_a_move():
         assert out['verdicts'][0]['reason'] == 'the email also states the current day', spelling
 
 
+def test_an_abbreviated_weekday_before_the_event_name_still_blocks_a_move():
+    # Astra, round 8: "Thu. at 2pm: The Rules of Comedy." The period
+    # after the abbreviation is not a sentence end, so the weekday stays
+    # in the sentence that names the show and the 2pm show never moves
+    # onto Friday.
+    for spelling in ('Thu.', 'Thur.', 'Thurs.', 'THU.'):
+        em = {'gmail_id': 'show5', 'date': 'Mon, 05 Oct 2026 09:00:00 -0400',
+              'subject': 'Rules of Comedy', 'sender': 'Drama <drama@pace.org>',
+              'body': (f'{spelling} at 2pm: The Rules of Comedy.\n'
+                       'The Rules of Comedy plays again Friday, Oct 9 at 7pm.')}
+        row = {'title': 'Pace Academy: The Rules of Comedy',
+               'date': '2026-10-08 14:00', 'gmail_id': 'show5'}
+        parsed = {'events': [row], 'action_items': []}
+        out, _ = _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-09',
+             'quote': 'The Rules of Comedy plays again Friday, Oct 9 at 7pm'}))
+        assert row['date'] == '2026-10-08 14:00', spelling
+        assert out['verdicts'][0]['reason'] == 'the email also states the current day', spelling
+
+
+def test_a_lowercase_sat_or_sun_still_ends_its_sentence():
+    # The weekday guard on the splitter is capitalised-only, so prose
+    # that happens to end in "sat" or "sun" is still two sentences.
+    from date_second_read import _clauses
+    assert _clauses('Everyone sat. The show starts at 2pm.') == [
+        'Everyone sat.', 'The show starts at 2pm.']
+    assert _clauses('We played in the sun. Pickup is at 3.') == [
+        'We played in the sun.', 'Pickup is at 3.']
+    assert _clauses('Thu. at 2pm: the show.') == ['Thu. at 2pm: the show.']
+
+
 def test_an_abbreviated_weekday_about_something_else_does_not_block_a_move():
     # The abbreviation widening must not revive the round-6 false block: a
     # "Tue." in a line that does not name the row is not the row's day.
