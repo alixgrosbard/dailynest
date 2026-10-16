@@ -278,13 +278,24 @@ def _abbrev_glues(buf, piece):
     """Does the period that ends ``buf`` belong to an abbreviation, so the
     next piece is the same sentence? A month, "Mr." or "p.m." always. A
     weekday abbreviation only when the sentence plainly goes on, with a
-    lowercase word, a digit or a clock ("Thu. at 2pm", "Sat. 10/31"):
-    a capital after it is a new sentence ("Robotics practice is on Sat.
-    Bake sale is October 30"), so each sentence keeps its own date
-    (Astra, PR 647 round 9)."""
+    lowercase word, a digit or a clock ("Thu. at 2pm", "Sat. 10/31"), or
+    when the weekday stands alone as a label: a capital after a weekday
+    that closes a complete sentence is a new sentence ("Robotics practice
+    is on Sat. Bake sale is October 30"), so each sentence keeps its own
+    date (Astra, PR 647 rounds 9 and 10)."""
     if not buf or not _ABBREV_BEFORE_PERIOD_RE.search(buf):
         return False
-    if _WEEKDAY_ABBREV_PERIOD_RE.search(buf):
+    m = _WEEKDAY_ABBREV_PERIOD_RE.search(buf)
+    if m:
+        before = buf[:m.start()].strip()
+        # A standalone weekday label ("Thu. The Rules of Comedy at 2pm",
+        # "When: Thu. Pizza day") belongs to what follows it, whatever
+        # its capitalisation (Astra, PR 647 round 10); a weekday that
+        # closes a complete sentence does not.
+        label = (not re.search(r'[A-Za-z0-9]', before)
+                 or before.endswith((':', '-', '\u2013', '\u2014')))
+        if label:
+            return True
         return bool(re.match(r'[a-z0-9(]', piece or ''))
     return True
 

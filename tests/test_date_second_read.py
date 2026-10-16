@@ -1043,6 +1043,31 @@ def test_a_weekday_abbreviation_ending_a_sentence_keeps_the_next_date_apart():
     assert not row.get('date')
 
 
+def test_a_standalone_weekday_label_stays_with_the_event_that_follows_it():
+    # Astra, round 10: "Thu. The Rules of Comedy at 2pm." The weekday is a
+    # label with nothing before it, so it belongs to the show named
+    # after it even though "The" is capitalised, and the 2pm show never
+    # moves onto Friday. The robotics / bake sale split above still holds.
+    from date_second_read import _clauses
+    assert _clauses('Thu. The Rules of Comedy at 2pm.') == [
+        'Thu. The Rules of Comedy at 2pm.']
+    assert _clauses('When: Thu. The Rules of Comedy at 2pm.') == [
+        'When: Thu. The Rules of Comedy at 2pm.']
+    for spelling in ('Thu.', 'Thur.', 'Thurs.', 'THU.'):
+        em = {'gmail_id': 'show6', 'date': 'Mon, 05 Oct 2026 09:00:00 -0400',
+              'subject': 'Rules of Comedy', 'sender': 'Drama <drama@pace.org>',
+              'body': (f'{spelling} The Rules of Comedy at 2pm.\n'
+                       'The Rules of Comedy plays again Friday, Oct 9 at 7pm.')}
+        row = {'title': 'Pace Academy: The Rules of Comedy',
+               'date': '2026-10-08 14:00', 'gmail_id': 'show6'}
+        parsed = {'events': [row], 'action_items': []}
+        out, _ = _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-09',
+             'quote': 'The Rules of Comedy plays again Friday, Oct 9 at 7pm'}))
+        assert row['date'] == '2026-10-08 14:00', spelling
+        assert out['verdicts'][0]['reason'] == 'the email also states the current day', spelling
+
+
 def test_a_lowercase_sat_or_sun_still_ends_its_sentence():
     # The weekday guard on the splitter is capitalised-only, so prose
     # that happens to end in "sat" or "sun" is still two sentences.
