@@ -74,7 +74,7 @@ import re
 from datetime import date, timedelta
 
 from date_proof import _abs_hits
-from date_reader import find_dates, parse_range
+from date_reader import _WEEKDAYS as _READER_WEEKDAYS, find_dates, parse_range
 from missing_dates import _email_day, _parse_day, _source_text
 from roundup_source import _GENERIC_ROW_TOKENS, distinctive_tokens, is_roundup
 
@@ -812,22 +812,30 @@ def _states_day(email_text, day, anchor, written=False):
                    for h in find_dates(email_text, anchor=anchor))
 
 
-_WEEKDAY_NAMES = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
-                  'saturday', 'sunday')
+# Every spelling the date reader accepts for a weekday, longest first
+# ("thursday", "thurs", "thur", "thu"), with an optional trailing period:
+# "plays Thu. at 2pm" names Thursday as surely as "plays Thursday at 2pm"
+# (Astra, PR 647 round 7). The reader's own table, imported by name at the
+# top of this module, so the two cannot drift.
+
+def _weekday_pattern(weekday):
+    names = sorted((n for n, i in _READER_WEEKDAYS.items() if i == weekday),
+                   key=len, reverse=True)
+    return re.compile(r'\b(?:%s)s?\b\.?' % '|'.join(names), re.I)
 
 
 def _row_states_day(email_text, row, kind, day, anchor):
     """Does the email state THIS row's current day: as a written date
     anywhere, or as a bare weekday in a unit that names the row ("The
-    Rules of Comedy plays Thursday at 2pm" beside its Friday show)? A
+    Rules of Comedy plays Thursday at 2pm" beside its Friday show), in
+    any spelling the date reader knows ("Thu", "Thur.", "Thurs")? A
     bare weekday in a unit about something else is not it (Astra, PR
     647 round 6: a newsletter's "Tuesday" is not every Tuesday)."""
     if _states_day(email_text, day, anchor, written=True):
         return True
-    wd = _WEEKDAY_NAMES[day.weekday()]
-    pat = re.compile(r'\b%ss?\b' % wd)
+    pat = _weekday_pattern(day.weekday())
     for unit in _units(email_text):
-        if pat.search(unit.lower()) and _binds_row(unit, row, kind, email_text):
+        if pat.search(unit) and _binds_row(unit, row, kind, email_text):
             return True
     return False
 

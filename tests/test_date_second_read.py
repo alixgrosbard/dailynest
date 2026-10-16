@@ -984,6 +984,39 @@ def test_a_bare_weekday_tied_to_the_row_itself_still_blocks_a_move():
     assert out['verdicts'][0]['reason'] == 'the email also states the current day'
 
 
+def test_an_abbreviated_weekday_tied_to_the_row_still_blocks_a_move():
+    # Astra, round 7: "plays Thu at 2pm" names Thursday as surely as
+    # "plays Thursday at 2pm", so the 2pm show still never moves onto
+    # Friday. Every spelling the date reader knows, with or without a
+    # period, is the same evidence.
+    for spelling in ('Thu', 'Thur', 'Thurs', 'Thu.', 'Thurs.'):
+        em = {'gmail_id': 'show4', 'date': 'Mon, 05 Oct 2026 09:00:00 -0400',
+              'subject': 'Rules of Comedy', 'sender': 'Drama <drama@pace.org>',
+              'body': (f'The Rules of Comedy plays {spelling} at 2pm.\n'
+                       'The Rules of Comedy plays again Friday, Oct 9 at 7pm.')}
+        row = {'title': 'Pace Academy: The Rules of Comedy',
+               'date': '2026-10-08 14:00', 'gmail_id': 'show4'}
+        parsed = {'events': [row], 'action_items': []}
+        out, _ = _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-09',
+             'quote': 'The Rules of Comedy plays again Friday, Oct 9 at 7pm'}))
+        assert row['date'] == '2026-10-08 14:00', spelling
+        assert out['verdicts'][0]['reason'] == 'the email also states the current day', spelling
+
+
+def test_an_abbreviated_weekday_about_something_else_does_not_block_a_move():
+    # The abbreviation widening must not revive the round-6 false block: a
+    # "Tue." in a line that does not name the row is not the row's day.
+    em = dict(PACE, body=PACE['body'] + '\nLunch menu posted every Tue. morning.\n')
+    row = {'title': 'Pace Academy: Pops and PJs', 'date': '2026-10-20',
+           'gmail_id': 'pace1'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-21',
+         'quote': 'Wednesday, Oct. 21 - Pops and PJs'}))
+    assert row['date'] == '2026-10-21'
+
+
 def test_a_bare_and_continuing_the_same_ask_still_binds_its_deadline():
     # "sign the slip and return it by Oct 30": nothing new is named after
     # the "and", so the deadline is the slip's.
