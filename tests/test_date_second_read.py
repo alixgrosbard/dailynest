@@ -1068,6 +1068,28 @@ def test_a_standalone_weekday_label_stays_with_the_event_that_follows_it():
         assert out['verdicts'][0]['reason'] == 'the email also states the current day', spelling
 
 
+def test_a_weekday_completing_an_events_own_schedule_ends_its_sentence():
+    # Astra, round 11: "Robotics practice: Sat." and "Robotics practice -
+    # Sat." are the event's own schedule, not a label for the next
+    # event, so the bake sale's date stays off robotics. "When: Thu."
+    # is still a label.
+    from date_second_read import _clauses
+    for body in ('Robotics practice: Sat. Bake sale is October 30.',
+                 'Robotics practice - Sat. Bake sale is October 30.'):
+        assert len(_clauses(body)) == 2, body
+        em = {'gmail_id': 'robo2', 'date': 'Mon, 05 Oct 2026 09:00:00 -0400',
+              'subject': 'Club news', 'sender': 'Clubs <clubs@pace.org>',
+              'body': body + '\n'}
+        row = {'title': 'Robotics practice', 'date': None, 'gmail_id': 'robo2'}
+        parsed = {'events': [row], 'action_items': []}
+        _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'missing_date', 'date': '2026-10-30',
+             'quote': body.rstrip('.')}))
+        assert not row.get('date'), body
+    assert _clauses('When: Thu. The Rules of Comedy at 2pm.') == [
+        'When: Thu. The Rules of Comedy at 2pm.']
+
+
 def test_a_lowercase_sat_or_sun_still_ends_its_sentence():
     # The weekday guard on the splitter is capitalised-only, so prose
     # that happens to end in "sat" or "sun" is still two sentences.

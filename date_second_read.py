@@ -274,6 +274,12 @@ _ABBREV_BEFORE_PERIOD_RE = re.compile(
     r'|' + _WEEKDAY_ABBREV_PERIOD_RE.pattern[:-3] + r')\.$')
 
 
+# "When: Thu." is a label on the next line; "Robotics practice: Sat." is
+# the event's own schedule.
+_SCHEDULE_FIELD_WORDS = frozenset((
+    'when', 'day', 'days', 'date', 'dates', 'time', 'times', 'schedule'))
+
+
 def _abbrev_glues(buf, piece):
     """Does the period that ends ``buf`` belong to an abbreviation, so the
     next piece is the same sentence? A month, "Mr." or "p.m." always. A
@@ -291,9 +297,13 @@ def _abbrev_glues(buf, piece):
         # A standalone weekday label ("Thu. The Rules of Comedy at 2pm",
         # "When: Thu. Pizza day") belongs to what follows it, whatever
         # its capitalisation (Astra, PR 647 round 10); a weekday that
-        # closes a complete sentence does not.
+        # completes an event's own schedule ("Robotics practice: Sat.",
+        # "Robotics practice - Sat.") closes that sentence, so the next
+        # sentence's date stays its own (round 11).
+        field = re.sub(r'[\s:]+$', '', before).lower().split()
         label = (not re.search(r'[A-Za-z0-9]', before)
-                 or before.endswith((':', '-', '\u2013', '\u2014')))
+                 or (before.endswith(':') and len(field) == 1
+                     and field[0] in _SCHEDULE_FIELD_WORDS))
         if label:
             return True
         return bool(re.match(r'[a-z0-9(]', piece or ''))
