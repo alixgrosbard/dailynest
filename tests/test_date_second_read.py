@@ -1024,6 +1024,25 @@ def test_an_abbreviated_weekday_before_the_event_name_still_blocks_a_move():
         assert out['verdicts'][0]['reason'] == 'the email also states the current day', spelling
 
 
+def test_a_weekday_abbreviation_ending_a_sentence_keeps_the_next_date_apart():
+    # Astra, round 9: "Robotics practice is on Sat. Bake sale is October
+    # 30." is two sentences. The weekday glue applies only when the
+    # sentence plainly goes on (a lowercase word or a digit after the
+    # period), so robotics never takes the bake sale's date.
+    from date_second_read import _clauses
+    assert _clauses('Robotics practice is on Sat. Bake sale is October 30.') == [
+        'Robotics practice is on Sat.', 'Bake sale is October 30.']
+    em = {'gmail_id': 'robo1', 'date': 'Mon, 05 Oct 2026 09:00:00 -0400',
+          'subject': 'Club news', 'sender': 'Clubs <clubs@pace.org>',
+          'body': 'Robotics practice is on Sat. Bake sale is October 30.\n'}
+    row = {'title': 'Robotics practice', 'date': None, 'gmail_id': 'robo1'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-10-30',
+         'quote': 'Robotics practice is on Sat. Bake sale is October 30'}))
+    assert not row.get('date')
+
+
 def test_a_lowercase_sat_or_sun_still_ends_its_sentence():
     # The weekday guard on the splitter is capitalised-only, so prose
     # that happens to end in "sat" or "sun" is still two sentences.

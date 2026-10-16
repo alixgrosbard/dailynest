@@ -266,11 +266,27 @@ _SIBLING_WORDS = {
 # all-caps only, so "we sat." and "in the sun." still end their sentences.
 _WEEKDAY_ABBREVS = sorted(
     (n for n in _READER_WEEKDAYS if len(n) <= 5), key=len, reverse=True)
+_WEEKDAY_ABBREV_PERIOD_RE = re.compile(r'\b(?:%s)\.$' % '|'.join(
+    n.capitalize() + '|' + n.upper() for n in _WEEKDAY_ABBREVS))
 _ABBREV_BEFORE_PERIOD_RE = re.compile(
     r'(?:(?i:\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|[ap]\.?m|'
     r'mr|mrs|ms|dr|st|vs|no|etc|[A-Za-z]))'
-    r'|\b(?:%s))\.$' % '|'.join(
-        n.capitalize() + '|' + n.upper() for n in _WEEKDAY_ABBREVS))
+    r'|' + _WEEKDAY_ABBREV_PERIOD_RE.pattern[:-3] + r')\.$')
+
+
+def _abbrev_glues(buf, piece):
+    """Does the period that ends ``buf`` belong to an abbreviation, so the
+    next piece is the same sentence? A month, "Mr." or "p.m." always. A
+    weekday abbreviation only when the sentence plainly goes on, with a
+    lowercase word, a digit or a clock ("Thu. at 2pm", "Sat. 10/31"):
+    a capital after it is a new sentence ("Robotics practice is on Sat.
+    Bake sale is October 30"), so each sentence keeps its own date
+    (Astra, PR 647 round 9)."""
+    if not buf or not _ABBREV_BEFORE_PERIOD_RE.search(buf):
+        return False
+    if _WEEKDAY_ABBREV_PERIOD_RE.search(buf):
+        return bool(re.match(r'[a-z0-9(]', piece or ''))
+    return True
 
 
 def _words(text):
@@ -360,7 +376,7 @@ def _clauses(text):
     for line in re.split(r'[\r\n]+|;', str(text or '')):
         buf = ''
         for piece in re.split(r'(?<=[.!?])\s+', line):
-            if buf and _ABBREV_BEFORE_PERIOD_RE.search(buf):
+            if _abbrev_glues(buf, piece):
                 buf = buf + ' ' + piece
                 continue
             if buf.strip():
