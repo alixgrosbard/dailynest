@@ -16869,12 +16869,16 @@ def _letter_has_item(what, quote, rows, children=None):
         title = r.get('title') or ''
         detail = r.get('detail') or ''
         row_todo = r.get('role') == 'todo' or r.get('kind') == 'action'
-        # An event covers a to-do only through its own detail line; its
-        # title alone never does.
-        text = (f'{title} {detail}' if (row_todo or not todo) else detail)
-        mine = _content_words(text, children)
-        if task and not task & mine:
-            continue
+        # An event covers a to-do only when its own detail line asks for
+        # the task (the form, the payment, the action); its title alone
+        # never does. Once the detail asks, the title still counts toward
+        # which item it is ("Zoo field trip" + "return the permission
+        # form" covers the zoo trip permission form).
+        mine = _content_words(f'{title} {detail}', children)
+        if task:
+            asks = mine if row_todo else _content_words(detail, children)
+            if not task & asks:
+                continue
         if (not todo or row_todo) and _bakeoff_same(what, title):
             return True
         if core and (core <= mine or (

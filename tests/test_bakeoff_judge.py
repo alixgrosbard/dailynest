@@ -1693,3 +1693,21 @@ def test_what_counts_as_a_thing_to_do():
     assert od._item_is_todo('Robotics club',
                             'Please sign the robotics club permission form')
     assert not od._item_is_todo('Robotics club', 'Robotics club meets Friday')
+
+
+def test_an_event_whose_detail_asks_for_the_form_covers_it():
+    quote = ('Return the zoo permission form by October 6 for the zoo field '
+             'trip on October 10')
+    raw = {'missing': [{'email': 1, 'what': 'Zoo field trip permission form',
+                        'quote': quote}]}
+    told = [_row('Zoo field trip', date='2026-10-10',
+                 detail='Return the permission form by Oct 6')]
+    g = od.grade_judged_letter(raw, told, _entries([ZOO_FORM]), TODAY, 0,
+                               KIDS)
+    assert g['missing'] == []
+    # A detail line about something else still does not.
+    other = [_row('Zoo field trip', date='2026-10-10',
+                  detail='Bring a packed lunch and water')]
+    g = od.grade_judged_letter(raw, other, _entries([ZOO_FORM]), TODAY, 0,
+                               KIDS)
+    assert len(g['missing']) == 1
