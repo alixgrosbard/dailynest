@@ -3321,17 +3321,13 @@ def _confirmation_view(text, kid_names=(), org_names=()):
     tokens = significant_tokens(text or '', kid_names, org_names)
     if 'ticket' not in tokens and not ({'guest', 'list'} <= tokens):
         return None
-    counts, audience, count_tokens = set(), set(), set()
+    pairs = _purchase_pairs(text or '')
+    count_tokens = set()
     for match in _COUNT_RE.finditer(text or ''):
-        raw, noun = match.group(1).lower(), match.group(2).lower()
-        counts.add(_COUNT_WORD.get(raw, raw.lstrip('0') or '0'))
+        raw = match.group(1).lower()
         count_tokens.add(raw)
         if raw.isdigit():
             count_tokens.add(raw.lstrip('0') or '0')
-        if noun in _CHILD_AUDIENCE:
-            audience.add('child')
-        elif noun in _ADULT_AUDIENCE:
-            audience.add('adult')
     places = list(_PLACE_TAIL_RE.finditer(text or ''))
     place = (significant_tokens(places[-1].group(1), kid_names, org_names)
              if places else frozenset())
@@ -3339,20 +3335,20 @@ def _confirmation_view(text, kid_names=(), org_names=()):
     if len(core) < 3:
         return None
     negated = bool(_NEGATION_RE.search(text or ''))
-    return core, frozenset(counts), frozenset(audience), place, negated
+    return core, pairs, place, negated
 
 
 def _views_match(left, right) -> bool:
     if not left or not right:
         return False
-    core_a, counts_a, aud_a, place_a, neg_a = left
-    core_b, counts_b, aud_b, place_b, neg_b = right
+    core_a, pairs_a, place_a, neg_a = left
+    core_b, pairs_b, place_b, neg_b = right
     if neg_a != neg_b or core_a != core_b:
         return False
-    if counts_a and counts_b and counts_a != counts_b:
-        return False
-    if (aud_a and aud_b and len(aud_a) == 1 and len(aud_b) == 1
-            and aud_a != aud_b):
+    # The count stays tied to who it is for. Two child plus one adult is
+    # not one child plus two adult, and child versus adult disagrees
+    # even when neither line gives a number.
+    if pairs_a and pairs_b and pairs_a != pairs_b:
         return False
     if place_a and place_b and not (place_a <= place_b or place_b <= place_a):
         return False
@@ -3515,18 +3511,68 @@ def _closure_same_fact(ra, rb, kind, kid_names, org_names) -> bool:
     return False
 
 
+_NUM_WORD = r'(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)'
+_AUD_WORD = r"(?:children|child|kids|kid|adults|adult)(?:['’]s)?"
+_TICKET_NOUN = r'(?:tickets?|guests?|admissions?)'
+# Count stays next to its audience. A later "guest list" sentence must
+# not split "two child" from "one adult" into two loose piles.
+_PURCHASE_PAIR_RE = re.compile(
+    rf'\b(?P<count>{_NUM_WORD})\s+(?P<aud>{_AUD_WORD})'
+    rf'(?:\s+(?P<noun>{_TICKET_NOUN}))?'
+    rf'|\b(?P<aud2>{_AUD_WORD})\s+(?P<noun2>{_TICKET_NOUN})'
+    rf'|\b(?P<count2>{_NUM_WORD})\s+(?P<noun3>{_TICKET_NOUN})'
+    rf'|\b(?P<noun4>{_TICKET_NOUN})\s+for\s+(?P<aud3>{_AUD_WORD})',
+    re.I)
+
+
+def _norm_count(raw):
+    raw = (raw or '').lower()
+    if not raw:
+        return None
+    if raw.isdigit():
+        return raw.lstrip('0') or '0'
+    return _COUNT_WORD.get(raw, raw)
+
+
+def _norm_audience(raw):
+    word = re.sub(r"['’]s$", '', (raw or '').lower())
+    if word in _CHILD_AUDIENCE:
+        return 'child'
+    if word in _ADULT_AUDIENCE:
+        return 'adult'
+    return None
+
+
+def _purchase_pairs(text):
+    """(count, audience) pairs actually written. Either side may be missing:
+    "two tickets" is ('2', None), "child tickets" is (None, 'child')."""
+    pairs = set()
+    for match in _PURCHASE_PAIR_RE.finditer(text or ''):
+        if match.group('aud'):
+            aud = _norm_audience(match.group('aud'))
+            if aud:
+                pairs.add((_norm_count(match.group('count')), aud))
+        elif match.group('aud2'):
+            aud = _norm_audience(match.group('aud2'))
+            if aud:
+                pairs.add((None, aud))
+        elif match.group('count2'):
+            pairs.add((_norm_count(match.group('count2')), None))
+        elif match.group('aud3'):
+            aud = _norm_audience(match.group('aud3'))
+            if aud:
+                pairs.add((None, aud))
+    return frozenset(pairs)
+
+
 def _count_and_audience(text):
-    """Counts and child/adult audience read off a whole row, not one line.
-    A shared guest-list sentence must not hide a different purchase."""
-    counts, audience = set(), set()
-    for match in _COUNT_RE.finditer(text or ''):
-        raw, noun = match.group(1).lower(), match.group(2).lower()
-        counts.add(_COUNT_WORD.get(raw, raw.lstrip('0') or '0'))
-        if noun in _CHILD_AUDIENCE:
-            audience.add('child')
-        elif noun in _ADULT_AUDIENCE:
-            audience.add('adult')
-    return frozenset(counts), frozenset(audience)
+    """Purchase pairs read off a whole row, not one line.
+
+    "Two child tickets and one adult ticket" is not "one child ticket and
+    two adult tickets": the numbers stay tied to who they are for. Child
+    versus adult still disagrees when neither line gives a number. A
+    shared guest-list sentence does not erase that."""
+    return _purchase_pairs(text)
 
 
 def _row_plain_text(row, kind) -> str:
@@ -3573,25 +3619,71 @@ def _confirmation_facts_conflict(ra, rb, kind, kid_names, org_names) -> bool:
     """The whole rows disagree, so no single shared sentence may fold them."""
     text_a = _row_plain_text(ra, kind)
     text_b = _row_plain_text(rb, kind)
-    counts_a, audience_a = _count_and_audience(text_a)
-    counts_b, audience_b = _count_and_audience(text_b)
-    if counts_a and counts_b and counts_a != counts_b:
-        return True
-    if (audience_a and audience_b and len(audience_a) == 1
-            and len(audience_b) == 1 and audience_a != audience_b):
+    pairs_a = _count_and_audience(text_a)
+    pairs_b = _count_and_audience(text_b)
+    if pairs_a and pairs_b and pairs_a != pairs_b:
         return True
     return _places_conflict(
         _row_places(ra, kid_names, org_names),
         _row_places(rb, kid_names, org_names))
 
 
+def _event_name_drop():
+    words = (set(_CONFIRM_ELABORATION) | set(_COUNT_WORD)
+             | set(_CHILD_AUDIENCE) | set(_ADULT_AUDIENCE)
+             | {'ticket', 'tickets', 'guest', 'guests', 'list', 'lists',
+                'name', 'will', 'admission', 'admissions', 'general'})
+    out = set()
+    for word in words:
+        out.add(word)
+        out.add(_stem(word))
+    return frozenset(out)
+
+
+_EVENT_NAME_DROP = _event_name_drop()
+
+
+def _event_name_tokens(text, kid_names, org_names):
+    """Words that name the event, with the confirmation and the place
+    set aside. Empty when the line is only the purchase."""
+    raw = text or ''
+    tails = list(_PLACE_TAIL_RE.finditer(raw))
+    if tails:
+        raw = raw[:tails[-1].start()]
+    return significant_tokens(raw, kid_names, org_names) - _EVENT_NAME_DROP
+
+
+def _events_are_linked(ra, rb, kind, kid_names, org_names) -> bool:
+    """The rows name one event. The same title, or one row actually
+    mentioning the other's event. A shared guest-list line and the same
+    building are not that link. When neither title names an event, the
+    lines are two wordings of the purchase itself."""
+    name_a = _event_name_tokens(row_title(ra, kind), kid_names, org_names)
+    name_b = _event_name_tokens(row_title(rb, kind), kid_names, org_names)
+    if not name_a and not name_b:
+        return True
+    text_a = significant_tokens(
+        _row_plain_text(ra, kind), kid_names, org_names)
+    text_b = significant_tokens(
+        _row_plain_text(rb, kind), kid_names, org_names)
+    if name_a and name_b and (name_a <= name_b or name_b <= name_a):
+        return True
+    if name_a and name_a <= text_b:
+        return True
+    if name_b and name_b <= text_a:
+        return True
+    return False
+
+
 def _rows_share_confirmation(ra, rb, kind, kid_names, org_names) -> bool:
-    """A title and its detail are read apart, so a short title ("Castle
-    day") does not dilute the confirmation written under it. Counts,
-    audience, and place are read off the whole row first: a shared
-    guest-list line is not the same purchase, and the same wording at two
-    places is not the same event."""
+    """A title and its detail are read apart, so a short title does not
+    dilute the confirmation written under it. Counts stay tied to who
+    they are for, and a shared guest-list line is not proof the events
+    are the same one. Same title, or one row naming the other's event,
+    is that proof. When in doubt the rows stay two."""
     if _confirmation_facts_conflict(ra, rb, kind, kid_names, org_names):
+        return False
+    if not _events_are_linked(ra, rb, kind, kid_names, org_names):
         return False
 
     def views(row):

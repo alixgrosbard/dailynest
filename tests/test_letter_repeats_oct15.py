@@ -44,20 +44,33 @@ class TestTicketConfirmationFolds:
         assert 'general admission' in shown
         assert 'Hempstead' in shown
 
-    def test_the_same_facts_under_different_short_titles_fold(self):
+    def test_the_same_event_said_two_ways_folds(self):
         rows = [
             _event('Castle day', PURCHASED),
-            _event('Princess day', ADMISSION),
+            _event('Castle day', ADMISSION),
         ]
         kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
         assert len(kept) == 1
         assert 'general admission' in _shown(kept)
         assert 'Hempstead' in _shown(kept)
 
+    def test_a_row_that_names_the_event_folds_into_it(self):
+        # The second row does not use the event's title. It names the
+        # event in its own detail, and the ticket wording is the same
+        # purchase.
+        rows = [
+            _event('School play', PURCHASED),
+            _event(ADMISSION, 'For the school play.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 1
+        assert 'general admission' in _shown(kept)
+        assert 'school play' in _shown(kept).lower()
+
     def test_a_short_emailed_title_keeps_the_venue_wording(self):
         rows = [
             _event('Castle day', PURCHASED, gmail_id='m-1'),
-            _event('Princess day', ADMISSION),
+            _event('Castle day', ADMISSION),
         ]
         kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
         assert len(kept) == 1
@@ -153,6 +166,72 @@ class TestTicketConfirmationStaysTwo:
         assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
         titles = {r['title'] for r in kept}
         assert titles == {'Castle day', 'Princess day'}
+
+    def test_swapped_child_and_adult_counts_stay_two(self):
+        # The numbers and the audiences are the same pile. Who each
+        # number is for is not.
+        rows = [
+            _event('Two child tickets and one adult ticket purchased',
+                   'Name will be on the guest list.'),
+            _event('One child ticket and two adult tickets purchased',
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+        blob = ' '.join(r['title'] for r in kept).lower()
+        assert 'one adult' in blob
+        assert 'two adult' in blob
+
+    def test_swapped_counts_inside_one_detail_both_stay(self):
+        detail = (
+            'Two child tickets and one adult ticket purchased. '
+            'Name will be on the guest list. '
+            'One child ticket and two adult tickets purchased. '
+            'Name will be on the guest list.'
+        )
+        collapsed = rh.collapse_repeated_facts(detail)
+        assert 'one adult' in collapsed.lower()
+        assert 'two adult' in collapsed.lower()
+
+    def test_child_and_adult_without_numbers_stay_two(self):
+        rows = [
+            _event('Child tickets purchased',
+                   'Name will be on the guest list.'),
+            _event('Adult tickets purchased',
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+
+    def test_two_events_at_the_same_place_stay_two(self):
+        # The ticket note matches and the building matches. The events
+        # do not. Neither title mentions the other.
+        play = _event(
+            'School play',
+            'Two child tickets purchased. Name will be on the guest list.',
+            date='2026-11-03')
+        play['location'] = 'Community Center'
+        show = _event(
+            'Magic show',
+            'Two child tickets purchased. Name will be on the guest list.',
+            date='2026-11-03')
+        show['location'] = 'Community Center'
+        rows = [play, show]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+        assert {r['title'] for r in kept} == {'School play', 'Magic show'}
+
+    def test_different_event_names_stay_two(self):
+        rows = [
+            _event('Castle day', PURCHASED),
+            _event('Princess day', ADMISSION),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
 
 
 class TestSchoolDayOffFoldsOnce:
