@@ -48,7 +48,7 @@ def _repair(row, emails, tz='America/New_York'):
 def test_one_email_with_a_clock_is_copied_verbatim():
     row = _row('Walkathon', source_subject='Walkathon this Saturday')
     email = _email(
-        'Join us Saturday, October 17, 2026, 10:00 a.m. '
+        'Join us for the Walkathon Saturday, October 17, 2026, 10:00 a.m. '
         'The walk kicks off at 10:00 sharp.',
         'Walkathon this Saturday',
         'Thu, 01 Oct 2026 09:00:00 -0400')
@@ -94,6 +94,17 @@ def test_two_clocks_and_no_newer_email_stays_to_confirm():
         'Thu, 01 Oct 2026 09:00:00 -0400')
     got = _repair(row, [email])
     assert got['time'] == 'time to confirm'
+
+
+def test_a_different_event_in_the_same_email_does_not_lend_its_time():
+    row = _row('Walkathon', source_subject='October dates')
+    email = _email(
+        'Walkathon Saturday.\nDance at 6 PM.',
+        'October dates',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == 'time to confirm'
+    assert '6' not in got['time']
 
 
 def test_parade_keeps_its_own_clock_inside_a_newsletter():
@@ -180,6 +191,18 @@ def test_zone_conversion_across_the_clock_change(day, body, expect, clock):
     assert got['time'] == expect
     # The calendar keeps the family's clock, not the unlabeled foreign one.
     assert got['date'] == f'{day} {clock}'
+
+
+def test_a_late_pacific_night_is_the_next_eastern_morning():
+    row = _row('Recital', time='11:00 PM', date='2026-10-17',
+               source_subject='Recital invite')
+    email = _email(
+        'The recital is at 11:00 PM Pacific on October 17.',
+        'Recital invite',
+        'Wed, 14 Oct 2026 10:00:00 -0700')
+    got = _repair(row, [email], tz='America/New_York')
+    assert got['time'] == '11:00 PM Pacific (2:00 AM ET)'
+    assert got['date'] == '2026-10-18 02:00'
 
 
 def test_an_empty_time_is_not_filled():

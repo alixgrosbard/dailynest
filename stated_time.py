@@ -129,8 +129,8 @@ def repair_stated_times(parsed, emails, family_timezone=None):
             continue
         event_day = _event_day(row)
         if phrase:
-            shown, date_hhmm = _display(chosen, event_day, family_tz)
-            _write(row, shown, date_hhmm)
+            shown, local_day, date_hhmm = _display(chosen, event_day, family_tz)
+            _write(row, shown, local_day, date_hhmm)
             restored += 1
             continue
         if chosen['hhmm'] != have or not chosen.get('zone'):
@@ -140,10 +140,10 @@ def repair_stated_times(parsed, emails, family_timezone=None):
         local = _as_family(chosen['hhmm'], chosen.get('spec'), event_day, family_tz)
         if local and local['same']:
             continue
-        shown, date_hhmm = _display(chosen, event_day, family_tz)
+        shown, local_day, date_hhmm = _display(chosen, event_day, family_tz)
         if shown.strip() == str(row.get('time') or '').strip():
             continue
-        _write(row, shown, date_hhmm)
+        _write(row, shown, local_day, date_hhmm)
         labeled += 1
     if restored or labeled:
         print(f'[stated-time] restored={restored} labeled={labeled}')
@@ -160,25 +160,26 @@ def _readings(row, emails):
         if not _about(email, row, text):
             continue
         when = _received(email)
-        bound = [u for u in dsr._units(text)
-                 if dsr._binds_row(u, row, 'event', text)]
-        kind, stmt = _collect(bound, text, when)
+        # A clock counts only in text about this event. "Walkathon
+        # Saturday" plus "Dance at 6 PM" must not give the walkathon
+        # the dance's time.
+        tied = [u for u in dsr._units(text) if _tied_to_row(u, row, text)]
+        kind, stmt = _collect(tied, text, when)
         if kind == 'tie':
             out.append(('tie', when, None))
-            continue
-        if kind == 'one':
+        elif kind == 'one':
             out.append(('one', when, stmt))
-            continue
-        if not _owns(email, row):
-            continue
-        kind, stmt = _collect(dsr._units(text), text, when)
-        if kind == 'one':
-            out.append(('one', when, stmt))
-        elif kind == 'tie':
-            # This email is the row's own, and it states two clocks with
-            # nothing to say which one is the start.
-            out.append(('tie', when, None))
     return out
+
+
+def _tied_to_row(unit, row, email_text):
+    """This stretch of the email is about this event, not the one beside it."""
+    if dsr._binds_row(unit, row, 'event', email_text):
+        return True
+    # "Class party" is stripped as generic before binding, so the title
+    # itself has to be written in the same stretch as the clock.
+    title = dsr._norm(row.get('title') or '')
+    return len(title) >= 3 and title in dsr._norm(unit)
 
 
 def _collect(units, email_text, when):
@@ -322,19 +323,21 @@ def _best(statements):
 
 
 def _display(statement, event_day, family_tz):
+    """(words, local day, local HH:MM). A zone change can cross midnight."""
     verbatim = statement['verbatim']
     spec = statement.get('spec')
     if not spec:
         hhmm = None if statement.get('zone') else statement['hhmm']
-        return verbatim, hhmm
+        return verbatim, event_day, hhmm
     local = _as_family(statement['hhmm'], spec, event_day, family_tz)
     if not local:
-        return verbatim, None
+        return verbatim, event_day, None
     if local['same'] or not local.get('label'):
-        return verbatim, statement['hhmm'] if local['same'] else None
+        hhmm = statement['hhmm'] if local['same'] else None
+        return verbatim, event_day, hhmm
     extra = f"({local['pretty']} {local['label']})"
     shown = verbatim if extra.lower() in verbatim.lower() else f'{verbatim} {extra}'
-    return shown, local['hhmm']
+    return shown, local['day'], local['hhmm']
 
 
 def _as_family(hhmm, spec, event_day, family_tz):
@@ -362,24 +365,28 @@ def _as_family(hhmm, spec, event_day, family_tz):
     return {
         'same': start.utcoffset() == there.utcoffset(),
         'hhmm': there.strftime('%H:%M'),
+        'day': there.date(),
         'label': label,
         'pretty': pretty,
     }
 
 
-def _write(row, shown, date_hhmm):
+def _write(row, shown, day, date_hhmm):
     row['time'] = shown
     raw = str(row.get('date') or '')
     match = _DAY.match(raw)
     if not match:
         return
-    day = match.group(1)
+    if hasattr(day, 'isoformat'):
+        day_s = day.isoformat()
+    else:
+        day_s = match.group(1)
     if date_hhmm:
-        row['date'] = f'{day} {date_hhmm}'
-    elif len(raw) > 10:
+        row['date'] = f'{day_s} {date_hhmm}'
+    elif day_s != match.group(1) or len(raw) > 10:
         # A zone we could not convert must not stay on the date as if it
-        # were already the family's clock.
-        row['date'] = day
+        # were already the family's clock. A converted day still moves.
+        row['date'] = day_s
 
 
 def _zone_spec(phrase):
