@@ -641,12 +641,32 @@ class TestRunNightly:
         assert review.verify_token(
             proposal['id'], review.review_url(proposal['id']).split('t=')[1])
 
-        # Right school saves exactly those dates, no new crawl.
-        monkeypatch.setattr(sc, 'fetch_document_text',
-                            lambda *a, **k: (_ for _ in ()).throw(
-                                AssertionError('no crawl on approve')))
+        # Right school fetches the public link again for this family.
+        # The dates already on the review page are not what gets saved.
+        fetches = []
+
+        def _no_ics(url, http_get=None):
+            fetches.append(url)
+            return sc.FetchResult(False, error='not_ics', body='',
+                                   content_type='text/html')
+
+        fresh = [
+            {'date': '2026-12-01', 'title': 'Fetched closure - school closed',
+             'kind': 'no_school'},
+        ]
+        monkeypatch.setattr(sc, 'fetch_ics', _no_ics)
+        monkeypatch.setattr(
+            sc, 'fetch_document_text',
+            lambda url, http_get=None: (GOOD_PAGE_TEXT, 'ok'))
+        monkeypatch.setattr(
+            sc, 'extract_dates_from_text', lambda *a, **k: list(fresh))
         ok, msg = review.approve(db, proposal['id'], as_of=date(2026, 9, 27))
         assert ok, msg
+        assert fetches
+        stored_titles = {
+            row['title'] for row in db.get_school_calendar_events_for_user(uid)}
+        assert 'Fetched closure - school closed' in stored_titles
+        assert 'Yom Kippur - school closed' not in stored_titles
         cal = db.get_school_calendar_by_key('riverside', uid)
         assert cal is not None and cal['status'] == 'active'
         assert review.load(proposal['id'])['status'] == 'approved'

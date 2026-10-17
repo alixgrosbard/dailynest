@@ -9,8 +9,8 @@ proposal:
 
 - a CALENDAR proposal: which family typed which school, the school the
   search found (name, address, website), the calendar link, and every day
-  off it read. "Right school" saves exactly those dates (no new crawl, no
-  model call, so what she saw is what lands in the letters). "Wrong
+  off it read. "Right school" fetches that public link again for each
+  named family and saves only what that fetch returns. "Wrong
   school" means that school is not suggested again this school year.
 - a PICK proposal, when the search found more than one plausible school:
   she taps the right one (or "None of these"). The next night's search
@@ -244,10 +244,29 @@ def _accounts_for_proposal(db, proposal):
     return owners
 
 
-def approve(db, pid: str, as_of=None):
-    """Right school: save exactly the dates on the review page,
-    once for each named family. Returns (ok, plain-English message)."""
-    import copy
+def _official_public_url(proposal):
+    """The public link on the review page. A link from a family's mail is not it."""
+    discovery = (proposal or {}).get('discovery') or {}
+    winner = discovery.get('_candidate') or {}
+    origin = str(winner.get('origin') or '').strip().lower()
+    if origin == 'email':
+        return ''
+    for raw in ((proposal or {}).get('source_url'), winner.get('url')):
+        url = str(raw or '').strip()
+        if url.lower().startswith('webcal://'):
+            url = 'https://' + url[9:]
+        if url.startswith('https://') or url.startswith('http://'):
+            return url
+    return ''
+
+
+def approve(db, pid: str, as_of=None, http_get=None, claude_call=None):
+    """Right school: fetch the public link again for each named family.
+
+    The dates saved are whatever that family's own fetch returns. The
+    dates on the review page are not copied across accounts. Returns
+    (ok, plain-English message).
+    """
     import school_calendar
     import school_calendar_search as scs
     p = load(pid)
@@ -259,9 +278,9 @@ def approve(db, pid: str, as_of=None):
     owners = _accounts_for_proposal(db, p)
     if not owners:
         return False, 'Name the family before saving these dates.'
-    base = p.get('discovery') or {}
-    if not (base.get('_candidate') or {}).get('dates'):
-        return False, 'No dates were kept with this one, so nothing was saved.'
+    url = _official_public_url(p)
+    if not url:
+        return False, 'No public calendar link was kept, so nothing was saved.'
     saved = 0
     already = 0
     for uid in owners:
@@ -273,12 +292,21 @@ def approve(db, pid: str, as_of=None):
         if not scs.school_needs_search(db, cal, today):
             already += 1
             continue
-        result = copy.deepcopy(base)
-        result['user_id'] = uid
-        school_calendar._apply_discovery_candidate(
-            db, result, apply_pages=True, as_of=today)
-        if result.get('stored'):
-            saved += 1
+        try:
+            followed = school_calendar.follow_calendar_url(
+                url, http_get=http_get, pdf_http_get=http_get,
+                claude_call=claude_call, school_name=p.get('school') or '',
+                as_of=today)
+        except Exception as exc:
+            print('[school-calendar-review] fetch failed for %s: %s' % (uid, exc))
+            continue
+        dates = list((followed or {}).get('dates') or [])
+        if not dates:
+            continue
+        school_calendar.apply_dates(
+            db, p.get('school') or '', p.get('school') or '',
+            dates, source='web', feed_url=url, merge=False, user_id=uid)
+        saved += 1
     if saved == 0 and already == len(owners):
         p['status'] = NOT_NEEDED
         p['answered_at'] = _now()

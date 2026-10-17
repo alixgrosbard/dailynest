@@ -7153,6 +7153,7 @@ def _build_on_deck_items(db, user_id):
             cur.execute(
                 """SELECT pe.event_id, pe.title, pe.description, pe.start_time, pe.end_time,
                           pe.all_day, pe.child_name, pe.source_email_id,
+                          pe.user_id AS row_user_id,
                           a.parent_id, p.display_name, p.kind
                    FROM pending_events pe
                    LEFT JOIN item_assignments a
@@ -7213,6 +7214,8 @@ def _build_on_deck_items(db, user_id):
                     'edit_all_day': bool(row['all_day']),
                     'item_kind': 'event',
                     'item_id': row['event_id'],
+                    'account_id': row['row_user_id'],
+                    'user_id': row['row_user_id'],
                 })
 
             # Open action items with future deadlines in the next 7 days.
@@ -7224,7 +7227,7 @@ def _build_on_deck_items(db, user_id):
             # all-day so the calendar entry lands on the right day regardless of timestamp).
             cur.execute(
                 """SELECT ai.item_id, ai.task, ai.deadline, ai.urgency, ai.child_name,
-                          ai.source_email_id,
+                          ai.source_email_id, ai.user_id AS row_user_id,
                           a.parent_id, p.display_name, p.kind
                    FROM action_items ai
                    LEFT JOIN item_assignments a
@@ -7285,13 +7288,22 @@ def _build_on_deck_items(db, user_id):
                     'edit_deadline_date': (row['deadline'] or '')[:10],
                     'item_kind': 'action',
                     'item_id': row['item_id'],
+                    'account_id': row['row_user_id'],
+                    'user_id': row['row_user_id'],
                 })
     except Exception as e:
         print(f"[ComingUp] Failed to build items: {e}")
         return []
 
-    # Sort merged list by sort_key, cap at 12 rows.
+    # Sort merged list by sort_key, cap at 12 rows. The owner on each
+    # row is the account stored with it. A row for someone else, or a
+    # row that names nobody, is not shown.
     items.sort(key=lambda i: i.get('sort_key') or '')
+    try:
+        from account_boundary import ForeignAccountItem, screen_items
+        items = screen_items(user_id, items, surface='dashboard')
+    except ForeignAccountItem:
+        return []
     return items[:12]
 
 
@@ -30336,7 +30348,9 @@ def admin_reattribute_all_users():
             'error': 'must pass ?dry=1 to preview or ?execute=1 to apply'
         }, 400
 
-    from attribution_rules import is_all_school_title, is_marketing_sender
+    from attribution_rules import (
+        is_all_school_title, is_marketing_sender,
+        refresh_learned_marketing_domains)
     from datetime import datetime as _dt, timedelta as _td
 
     cutoff_iso = (_dt.now() - _td(days=days)).strftime('%Y-%m-%d %H:%M:%S')
@@ -30369,6 +30383,7 @@ def admin_reattribute_all_users():
         u_actions_rerouted = 0
         u_marketing_events = 0
         u_marketing_actions = 0
+        refresh_learned_marketing_domains(db, user_id=uid)
         try:
             with db._connection() as conn:
                 conn.row_factory = _sqlite3.Row
@@ -30389,7 +30404,7 @@ def admin_reattribute_all_users():
                     title = row['title'] or ''
                     kid = (row['child_name'] or '').strip()
                     sender = row['source_sender'] or ''
-                    if is_marketing_sender(sender):
+                    if is_marketing_sender(sender, user_id=uid):
                         hide_event_ids.append(row['event_id'])
                     elif (kid and kid.lower() not in ('family', 'both', 'unknown')
                           and is_all_school_title(title)):
@@ -30834,10 +30849,13 @@ def admin_reattribute_existing():
     if not user_id:
         return {'error': f'user not found: {user_arg!r}'}, 404
 
-    from attribution_rules import is_all_school_title, is_marketing_sender
+    from attribution_rules import (
+        is_all_school_title, is_marketing_sender,
+        refresh_learned_marketing_domains)
     from datetime import datetime as _dt, timedelta as _td
 
     cutoff_iso = (_dt.now() - _td(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    refresh_learned_marketing_domains(db, user_id=user_id)
 
     all_school_rerouted = []
     marketing_hidden = []
@@ -30868,7 +30886,7 @@ def admin_reattribute_existing():
                 'source_sender': sender,
                 'start_time': row['start_time'],
             }
-            if is_marketing_sender(sender):
+            if is_marketing_sender(sender, user_id=user_id):
                 marketing_hidden.append({**sample, 'action': 'hide'})
             elif (kid and kid.lower() not in ('family', 'both', 'unknown')
                   and is_all_school_title(title)):
@@ -34644,7 +34662,6 @@ def admin_marketing_learn_run():
     def _compute(app_ctx):
         with app_ctx:
             try:
-                import json as _json
                 from marketing_learner import (aggregate_sender_stats,
                                                compute_marketing_candidates,
                                                ai_confirm_marketing, route_status)
@@ -34652,39 +34669,49 @@ def admin_marketing_learn_run():
                 _db = Database()
                 stats = aggregate_sender_stats(_db)
                 listed = {d.lower() for d in _MARKETING_DOMAINS}
-                cleared = _db.get_cleared_marketing_domains()
-                current_active = _db.get_active_marketing_domains()
-                current_active_l = {d.lower() for d in current_active}
-                cands = compute_marketing_candidates(
-                    stats, already_listed=listed, cleared=cleared)
-                # Phase 2 routing: human-corroborated (or already-active) drops
-                # ENFORCE ('active'); new structure-only drops go to 'shadow'
-                # (visible + reviewable, but never consumed — only 'active'
-                # suppresses) so the predictive net widens without a silent drop.
+                by_user = {}
+                for stat in stats:
+                    by_user.setdefault(stat.get('user_id'), []).append(stat)
+                # One account at a time. A human signal from this account
+                # can suppress for this account only, so one skip is enough.
                 newly_active, shadowed, kept = [], [], []
-                for c in cands:
-                    verdict, reason = ai_confirm_marketing(c, display_name=c['domain'])
-                    status = route_status(c, verdict, current_active=current_active)
-                    rec = {'domain': c['domain'], 'reason': reason,
-                           'family_events': c['family_events'],
-                           'user_count': c['user_count'],
-                           'corroborator': c.get('corroborator'),
-                           'max_events_per_email': c.get('max_events_per_email'),
-                           'samples': c['sample_subjects'][:5]}
-                    if execute:
-                        _db.upsert_learned_marketing_sender(
-                            c['domain'], status=status, score=c['score'],
-                            reason=reason,
-                            sample_subjects=_json.dumps(c['sample_subjects']),
-                            user_count=c['user_count'],
-                            family_events=c['family_events'])
-                    if status == 'active':
-                        if c['domain'].lower() not in current_active_l:
-                            newly_active.append(rec)  # genuinely new enforcement
-                    elif status == 'shadow':
-                        shadowed.append(rec)
-                    else:
-                        kept.append(rec)
+                n_cands = 0
+                for uid, user_stats in by_user.items():
+                    if not uid:
+                        continue
+                    cleared = _db.get_cleared_marketing_domains(uid)
+                    current_active = _db.get_active_marketing_domains(uid)
+                    current_active_l = {d.lower() for d in current_active}
+                    cands = compute_marketing_candidates(
+                        user_stats, already_listed=listed, cleared=cleared,
+                        min_skip_users=1)
+                    n_cands += len(cands)
+                    for c in cands:
+                        verdict, reason = ai_confirm_marketing(
+                            c, display_name=c['domain'])
+                        status = route_status(
+                            c, verdict, current_active=current_active)
+                        rec = {'domain': c['domain'], 'reason': reason,
+                               'user_id': uid,
+                               'family_events': c['family_events'],
+                               'user_count': c['user_count'],
+                               'corroborator': c.get('corroborator'),
+                               'max_events_per_email': c.get('max_events_per_email'),
+                               'samples': []}
+                        if execute:
+                            _db.upsert_learned_marketing_sender(
+                                c['domain'], user_id=uid, status=status,
+                                score=c['score'], reason=reason,
+                                sample_subjects='',
+                                user_count=c['user_count'],
+                                family_events=c['family_events'])
+                        if status == 'active':
+                            if c['domain'].lower() not in current_active_l:
+                                newly_active.append(rec)
+                        elif status == 'shadow':
+                            shadowed.append(rec)
+                        else:
+                            kept.append(rec)
                 if execute and (newly_active or shadowed):
                     try:
                         _notify_founder_marketing(newly_active, shadowed)
@@ -34692,7 +34719,7 @@ def admin_marketing_learn_run():
                         print(f"[marketing-learn] founder notify failed: {_ne}")
                 store['last'] = {
                     'status': 'done', 'mode': 'execute' if execute else 'dry-run',
-                    'candidates': len(cands),
+                    'candidates': n_cands,
                     'newly_active': newly_active, 'shadowed': shadowed, 'kept': kept,
                 }
             except Exception as e:
@@ -34749,8 +34776,16 @@ def admin_marketing_learn_clear():
     domain = (request.args.get('domain') or '').strip().lower()
     if not domain:
         return {'error': 'missing ?domain='}, 400
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'name the account with &user='}, 400
     db = Database()
-    n = db.clear_marketing_sender(domain, reason=request.args.get('reason', 'manual'))
+    user = db.get_user_by_email(user_arg) or db.get_user(user_arg)
+    uid = str((user or {}).get('id') or '').strip()
+    if not uid:
+        return {'error': 'account not found'}, 404
+    n = db.clear_marketing_sender(
+        domain, reason=request.args.get('reason', 'manual'), user_id=uid)
     return {'cleared': domain, 'rows': n}
 
 
@@ -34766,9 +34801,16 @@ def admin_marketing_learn_activate():
     domain = (request.args.get('domain') or '').strip().lower()
     if not domain:
         return {'error': 'missing ?domain='}, 400
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'name the account with &user='}, 400
     db = Database()
+    user = db.get_user_by_email(user_arg) or db.get_user(user_arg)
+    uid = str((user or {}).get('id') or '').strip()
+    if not uid:
+        return {'error': 'account not found'}, 404
     n = db.activate_marketing_sender(
-        domain, reason=request.args.get('reason', 'from shadow'))
+        domain, reason=request.args.get('reason', 'from shadow'), user_id=uid)
     if not n:
         return {'error': f'{domain} not found in learned_marketing_senders '
                          '(must be surfaced as shadow first)'}, 404

@@ -1,12 +1,13 @@
 """Two accounts at the same school never see each other's calendar days.
 
-Also: a letter that already contains another account's item is refused,
-an old shared calendar is copied onto each family that could see it,
-and a grading answer or a marketing subject line cannot cross accounts.
+Also: a letter or dashboard that contains another account's item is
+refused, an old shared calendar is quarantined and each account fetches
+its own copy, and a marketing subject line cannot cross accounts.
 """
 import os
 import sqlite3
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -21,7 +22,7 @@ THANKSGIVING = {
     'kind': 'no_school',
 }
 RIVER_DAY = {
-    'date': '2026-10-09',
+    'date': '2026-11-20',
     'title': 'Riverside only for account A',
     'kind': 'no_school',
 }
@@ -29,6 +30,23 @@ RIVER_DAY = {
 
 def _db(tmp, name='iso.db'):
     return Database(db_path=os.path.join(str(tmp), name))
+
+
+def _letter(db, user_id, children, today='2026-10-17'):
+    """The same HTML builder a morning letter uses, with this account's days."""
+    from datetime import datetime
+    import oneshot_digest
+    parsed = sc.merge_stored_school_days(
+        db, user_id, {'events': []}, children, today)
+    html, _text, _subject = oneshot_digest.render_oneshot_html(
+        db, user_id, parsed, now=datetime(2026, 10, 17, 7, 0))
+    return html
+
+
+def _dashboard(db, user_id):
+    from web_server import _build_on_deck_items
+    items = _build_on_deck_items(db, user_id)
+    return ' '.join((item.get('item_text') or '') for item in items)
 
 
 def test_two_accounts_at_riverside_do_not_share_days(tmp_path):
@@ -62,13 +80,23 @@ def test_two_accounts_at_riverside_do_not_share_days(tmp_path):
     assert 'Thanksgiving - school closed' in bea_titles
     assert 'Thanksgiving - school closed' not in ada_titles
 
-    parsed = sc.merge_stored_school_days(
-        db, bea, {'events': []},
-        [{'name': 'Bo', 'school': 'Riverside Elementary School'}],
-        '2026-10-01')
-    titles = [ev.get('title') for ev in parsed.get('events') or []]
-    assert 'Riverside only for account A' not in titles
-    assert all(ev.get('account_id') == bea for ev in parsed.get('events') or [])
+    db.add_pending_event(
+        'ada-picnic', 'Riverside only for account A',
+        '2026-10-20T15:00:00', user_id=ada, child_name='Ari')
+    db.add_pending_event(
+        'bea-snack', 'Bea snack duty',
+        '2026-10-20T15:00:00', user_id=bea, child_name='Bo')
+    ada_kids = [{'name': 'Ari', 'school': 'Riverside Elementary'}]
+    bea_kids = [{'name': 'Bo', 'school': 'Riverside Elementary School'}]
+    ada_letter = _letter(db, ada, ada_kids)
+    bea_letter = _letter(db, bea, bea_kids)
+    dashboard = _dashboard(db, bea)
+    assert 'Riverside only for account A' in ada_letter
+    assert 'Thanksgiving - school closed' in bea_letter
+    assert 'Riverside only for account A' not in bea_letter
+    assert 'Thanksgiving - school closed' not in ada_letter
+    assert 'Riverside only for account A' not in dashboard
+    assert 'Bea snack duty' in dashboard
 
 
 def test_preset_and_discovery_stay_on_the_account(tmp_path):
@@ -84,16 +112,47 @@ def test_preset_and_discovery_stay_on_the_account(tmp_path):
     assert ada_ids.isdisjoint(bea_ids)
     assert sc.seed_all_presets(Database(db_path=os.path.join(str(tmp_path), 'empty.db'))) == 0
 
+    sc.apply_dates(
+        db, 'Avenues The World School', 'Avenues The World School',
+        [{'date': '2026-11-20', 'title': 'Ada only preset extra',
+          'kind': 'no_school'}],
+        source='web', user_id=ada)
+    db.add_pending_event(
+        'ada-extra', 'Ada only preset extra',
+        '2026-10-20T15:00:00', user_id=ada, child_name='Ari')
+    ics = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:20261201
+SUMMARY:Ada only discovered closure - school closed
+UID:ada-discovered
+END:VEVENT
+END:VCALENDAR
+"""
+
+    def fake_ics(url):
+        if 'ada-only.example' in (url or ''):
+            return ics, 'text/calendar', ''
+        return '<html></html>', 'text/html', ''
+
     result = sc.discover_school(
-        db, 'Riverside Elementary', domain='riverside.example',
-        execute=True, http_get=lambda url: ('not a calendar', 'text/plain', ''))
-    assert result.get('stored') is False
-    assert db.list_school_calendars(ada)
-    assert 'Riverside only for account A' not in {
-        row['title'] for row in db.get_school_calendar_events_for_user(bea)}
+        db, 'Avenues The World School', domain='ada-only.example', user_id=ada,
+        execute=True, http_get=fake_ics, scan_pdfs=False)
+    assert result.get('stored') is True
+    ada_kids = [{'name': 'Ari', 'school': 'Avenues The World School'}]
+    bea_kids = [{'name': 'Bo', 'school': 'Avenues The World School'}]
+    ada_letter = _letter(db, ada, ada_kids)
+    bea_letter = _letter(db, bea, bea_kids)
+    dashboard = _dashboard(db, bea)
+    assert 'Ada only preset extra' in ada_letter
+    assert 'Ada only discovered closure - school closed' in ada_letter
+    assert 'Ada only preset extra' not in bea_letter
+    assert 'Ada only discovered closure' not in bea_letter
+    assert 'Ada only preset extra' not in dashboard
+    assert 'Ada only discovered closure' not in dashboard
 
 
-def test_old_shared_calendar_is_copied_onto_each_family(tmp_path):
+def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
     path = os.path.join(str(tmp_path), 'old.db')
     first = Database(db_path=path)
     ada = first.create_user('ada-old@example.com', 'g-ada-old', 'Ada')
@@ -138,34 +197,123 @@ def test_old_shared_calendar_is_copied_onto_each_family(tmp_path):
         )
     """)
     conn.execute(
-        "INSERT INTO school_calendars (id, school_key, school_name, source, status) "
-        "VALUES (7, 'riverside', 'Riverside Elementary', 'web', 'active')")
+        "INSERT INTO school_calendars "
+        "(id, school_key, school_name, feed_url, source, status) "
+        "VALUES (7, 'riverside', 'Riverside Elementary', "
+        "'https://calendars.example/riverside.ics', 'web', 'active')")
     conn.execute(
         "INSERT INTO school_calendar_events (id, calendar_id, date, title, kind) "
-        "VALUES (1, 7, '2026-10-09', 'Shared day before the split', 'no_school')")
+        "VALUES (1, 7, '2026-11-20', 'Leaked picnic from the shared calendar', "
+        "'no_school')")
+    conn.execute(
+        "INSERT INTO school_calendar_changes "
+        "(id, calendar_id, date, title, change, reported_at) "
+        "VALUES (1, 7, '2026-11-20', 'Leaked picnic from the shared calendar', "
+        "'added', NULL)")
+    conn.execute(
+        """INSERT INTO pending_events
+               (event_id, user_id, title, start_time, source_subject,
+                school_calendar_key, source_email_id)
+           VALUES ('leak-a', ?, 'Leaked picnic from the shared calendar',
+                   '2026-10-20T15:00:00', 'published school calendar',
+                   'riverside', '')""",
+        (ada,))
+    conn.execute(
+        """INSERT INTO pending_events
+               (event_id, user_id, title, start_time, source_subject,
+                source_email_id)
+           VALUES ('bea-mail', ?, 'Bea email reminder',
+                   '2026-10-20T16:00:00', 'class note', 'msg-1')""",
+        (bea,))
     conn.commit()
     conn.close()
     Database._initialized_dbs.discard(str(Path(path).resolve()))
 
+    calls = []
+
+    def fake_fetch(url, http_get=None):
+        calls.append(url)
+        return sc.FetchResult(True, events=[{
+            'date': '2026-11-20',
+            'end_date': None,
+            'title': 'Fetched for this family',
+            'kind': 'no_school',
+            'raw_uid': 'fresh',
+        }])
+
+    monkeypatch.setattr(sc, 'fetch_ics', fake_fetch)
     db = Database(db_path=path)
-    ada_rows = db.get_school_calendar_events_for_user(ada)
-    bea_rows = db.get_school_calendar_events_for_user(bea)
-    assert [row['title'] for row in ada_rows] == ['Shared day before the split']
-    assert [row['title'] for row in bea_rows] == ['Shared day before the split']
-    assert ada_rows[0]['calendar_id'] != bea_rows[0]['calendar_id']
-    assert db.get_school_calendar_by_key('riverside', ada)['user_id'] == ada
-    assert db.get_school_calendar_by_key('riverside', bea)['user_id'] == bea
+    ada_titles = {
+        row['title'] for row in db.get_school_calendar_events_for_user(ada)}
+    bea_titles = {
+        row['title'] for row in db.get_school_calendar_events_for_user(bea)}
+    assert 'Leaked picnic from the shared calendar' not in ada_titles
+    assert 'Leaked picnic from the shared calendar' not in bea_titles
+    assert 'Fetched for this family' in ada_titles
+    assert 'Fetched for this family' in bea_titles
+    assert len(calls) == 2
+    with db._connection() as conn:
+        quarantined = conn.execute(
+            "SELECT title FROM school_calendar_events WHERE user_id = ?",
+            ('__quarantine__',)).fetchall()
+        pending = {
+            row[0] for row in conn.execute(
+                "SELECT title FROM pending_events").fetchall()}
+    assert [row[0] for row in quarantined] == [
+        'Leaked picnic from the shared calendar']
+    assert 'Leaked picnic from the shared calendar' not in pending
+    assert 'Bea email reminder' in pending
+    ada_kids = [{'name': 'Ari', 'school': 'Riverside Elementary'}]
+    bea_kids = [{'name': 'Bo', 'school': 'Riverside Elementary School'}]
+    ada_letter = _letter(db, ada, ada_kids)
+    bea_letter = _letter(db, bea, bea_kids)
+    dashboard = _dashboard(db, bea)
+    assert 'Fetched for this family' in ada_letter
+    assert 'Fetched for this family' in bea_letter
+    assert 'Leaked picnic from the shared calendar' not in ada_letter
+    assert 'Leaked picnic from the shared calendar' not in bea_letter
+    assert 'Leaked picnic from the shared calendar' not in dashboard
+    assert 'Bea email reminder' in dashboard
 
 
-def test_send_guard_leaves_an_untagged_row_alone():
-    """A row built for this letter names no account. Screening it must
-    not write an account onto the row, or the next letter that reuses
-    the same row looks like it belongs to someone else."""
+def test_send_guard_refuses_a_row_with_no_owner(capsys):
     row = {'title': 'Bring a water bottle', 'child': 'Jack'}
-    first = screen_items('ada', [row])
-    assert first == [row]
+    with pytest.raises(ForeignAccountItem):
+        screen_items('ada', [row], surface='letter')
     assert 'account_id' not in row
-    assert screen_items('bea', [row]) == [row]
+    assert '[account-boundary]' in capsys.readouterr().out
+
+
+def test_send_guard_refuses_mixed_and_conflicting_owners(capsys):
+    with pytest.raises(ForeignAccountItem):
+        screen_items('bea', [{'title': 'ok', 'account_id': 'bea'}, 'nope'])
+    with pytest.raises(ForeignAccountItem):
+        screen_items(
+            'bea',
+            [{'title': 'split', 'account_id': 'bea', 'user_id': 'ada'}],
+            surface='letter')
+    assert '[account-boundary]' in capsys.readouterr().out
+
+
+def test_letter_builder_records_an_untagged_row_on_a_private_copy(tmp_path):
+    db = _db(tmp_path, 'claim.db')
+    ada = db.create_user('ada-claim@example.com', 'g-ada-c', 'Ada')
+    from account_boundary import claim_parsed_for_account, screen_parsed
+    from digest_sender import DigestSender
+    sender = DigestSender(MagicMock(), 'https://dailynest.io', db, user_id=ada)
+    original = {'title': 'Bring a water bottle', 'child': 'Ari', 'date': '2026-11-20'}
+    parsed = {'events': [original]}
+    with pytest.raises(ForeignAccountItem):
+        sender.generate_and_send(
+            ['ada-claim@example.com'],
+            {'events': [{'title': 'Ada picnic', 'user_id': 'someone-else'}]},
+            1, dry_run=True)
+    claimed = screen_parsed(ada, claim_parsed_for_account(ada, parsed))
+    assert original.get('account_id') is None
+    assert claimed['events'][0]['account_id'] == ada
+    assert claimed['events'][0]['user_id'] == ada
+    assert sender._screen_account_boundary(parsed) is parsed
+    assert original.get('account_id') is None
 
 
 def test_send_guard_refuses_another_accounts_item():
@@ -189,11 +337,132 @@ def test_send_guard_refuses_another_accounts_item():
 
 def test_marketing_samples_are_not_stored(tmp_path):
     db = _db(tmp_path, 'mkt.db')
+    ada = db.create_user('ada-mkt@example.com', 'g-ada-m', 'Ada')
+    bea = db.create_user('bea-mkt@example.com', 'g-bea-m', 'Bea')
     db.upsert_learned_marketing_sender(
         'museum.example', status='active', reason='blast',
-        sample_subjects='Family A subject line')
+        sample_subjects='Family A subject line', user_id=ada)
+    assert db.get_active_marketing_domains(ada) == {'museum.example'}
+    assert db.get_active_marketing_domains(bea) == set()
+    assert db.get_active_marketing_domains() == set()
     with db._connection() as conn:
         stored = conn.execute(
             "SELECT sample_subjects FROM learned_marketing_senders "
-            "WHERE domain = 'museum.example'").fetchone()[0]
+            "WHERE domain = 'museum.example' AND user_id = ?",
+            (ada,)).fetchone()[0]
     assert stored == ''
+
+
+def test_copy_ids_are_assigned_above_the_originals(tmp_path):
+    from school_calendar_ownership import _assign_fresh_ids, _swap_sqlite
+    rows = [{'id': 1}, {'id': None}, {'id': 2}]
+    _assign_fresh_ids(rows)
+    assert [row['id'] for row in rows] == [1, 3, 2]
+
+    db = _db(tmp_path, 'ids.db')
+    planned = {
+        'calendars': [{
+            'id': 1, 'user_id': '__quarantine__', 'school_key': 'riverside',
+            'school_name': 'Riverside', 'feed_url': '', 'source_url': '',
+            'source': 'web', 'status': 'active', 'last_fetched_at': None,
+            'last_error': None, 'created_at': None,
+        }],
+        'events': [
+            {'id': 1, 'user_id': '__quarantine__', 'calendar_id': 1,
+             'date': '2026-11-01', 'end_date': None, 'title': 'First',
+             'kind': 'no_school', 'raw_uid': ''},
+            {'id': None, 'user_id': '__quarantine__', 'calendar_id': 1,
+             'date': '2026-11-02', 'end_date': None, 'title': 'Copy',
+             'kind': 'no_school', 'raw_uid': ''},
+            {'id': 2, 'user_id': '__quarantine__', 'calendar_id': 1,
+             'date': '2026-11-03', 'end_date': None, 'title': 'Second',
+             'kind': 'no_school', 'raw_uid': ''},
+        ],
+        'changes': [
+            {'id': 1, 'user_id': '__quarantine__', 'calendar_id': 1,
+             'date': '2026-11-01', 'old_date': None, 'title': 'First',
+             'change': 'added', 'detected_at': None, 'reported_at': None},
+            {'id': None, 'user_id': '__quarantine__', 'calendar_id': 1,
+             'date': '2026-11-02', 'old_date': None, 'title': 'Copy',
+             'change': 'added', 'detected_at': None, 'reported_at': None},
+            {'id': 2, 'user_id': '__quarantine__', 'calendar_id': 1,
+             'date': '2026-11-03', 'old_date': None, 'title': 'Second',
+             'change': 'added', 'detected_at': None, 'reported_at': None},
+        ],
+        'announcements': [],
+    }
+    with db._connection() as conn:
+        _swap_sqlite(conn, planned)
+        event_ids = [row[0] for row in conn.execute(
+            'SELECT id FROM school_calendar_events ORDER BY date')]
+        change_ids = [row[0] for row in conn.execute(
+            'SELECT id FROM school_calendar_changes ORDER BY date')]
+    assert event_ids == [1, 3, 2]
+    assert change_ids == [1, 3, 2]
+
+
+def test_approve_fetches_each_family_separately(tmp_path, monkeypatch):
+    import school_calendar_review as review
+    db = _db(tmp_path, 'approve.db')
+    ada = db.create_user('ada-ap@example.com', 'g-ada-ap', 'Ada')
+    bea = db.create_user('bea-ap@example.com', 'g-bea-ap', 'Bea')
+    proposal = {
+        'id': 'p-approve',
+        'kind': 'calendar',
+        'status': 'pending',
+        'school': 'Riverside Elementary',
+        'school_key': 'riverside',
+        'families': ['ada-ap@example.com', 'bea-ap@example.com'],
+        'source_url': 'https://riverside.example/calendar.ics',
+        'n_structure': 1,
+        'days_off': [],
+        'zip_ok': False,
+        'discovery': {'_candidate': {
+            'url': 'https://riverside.example/calendar.ics',
+            'origin': 'web',
+            'dates': [{
+                'date': '2026-11-01',
+                'title': 'Proposal copy must not be saved',
+                'kind': 'no_school',
+            }],
+        }},
+    }
+    db.add_child(ada, 'Ari', school='Riverside Elementary')
+    db.add_child(bea, 'Bo', school='Riverside Elementary')
+    monkeypatch.setattr(review, 'load', lambda pid: dict(proposal))
+    monkeypatch.setattr(review, 'save', lambda saved: None)
+    calls = []
+
+    def follow(url, **kwargs):
+        calls.append(url)
+        return {'dates': [{
+            'date': '2026-11-20',
+            'title': 'Own fetch %s' % len(calls),
+            'kind': 'no_school',
+        }]}
+
+    monkeypatch.setattr(sc, 'follow_calendar_url', follow)
+    ok, msg = review.approve(db, 'p-approve', as_of=__import__('datetime').date(2026, 10, 17))
+    assert ok, msg
+    assert calls == [
+        'https://riverside.example/calendar.ics',
+        'https://riverside.example/calendar.ics',
+    ]
+    ada_titles = {
+        row['title'] for row in db.get_school_calendar_events_for_user(ada)}
+    bea_titles = {
+        row['title'] for row in db.get_school_calendar_events_for_user(bea)}
+    assert ada_titles == {'Own fetch 1'}
+    assert bea_titles == {'Own fetch 2'}
+    assert 'Proposal copy must not be saved' not in ada_titles
+    assert 'Proposal copy must not be saved' not in bea_titles
+    ada_letter = _letter(
+        db, ada, [{'name': 'Ari', 'school': 'Riverside Elementary'}])
+    bea_letter = _letter(
+        db, bea, [{'name': 'Bo', 'school': 'Riverside Elementary'}])
+    assert 'Own fetch 1' in ada_letter
+    assert 'Own fetch 2' in bea_letter
+    assert 'Own fetch 1' not in bea_letter
+    assert 'Own fetch 2' not in ada_letter
+    assert 'Proposal copy must not be saved' not in ada_letter
+    assert 'Proposal copy must not be saved' not in bea_letter

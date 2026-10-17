@@ -1,19 +1,24 @@
 """Give every stored school calendar to one account.
 
 Old rows were one calendar per school name, read by every family whose
-typed school folded to that name. This copies each of those rows onto
-every family that could already see it, then later reads are by account
-only. Nobody loses the days they already had. A calendar nobody's
-roster points at is kept under an unassigned owner and is not readable
-by a family.
+typed school folded to that name. Those shared days have no owner, so
+they are quarantined: a family read never returns them. Each matching
+account gets an empty calendar of its own. An official public link is
+copied onto that empty calendar and fetched again for that account
+alone. A link that came from a family's mail is not copied.
 
 The public-source registry is a later change. This module does not
-store URLs or events for sharing.
+store one account's events for another account to read.
 """
 
 import re
 
 UNASSIGNED_OWNER = '__unassigned__'
+QUARANTINE_OWNER = '__quarantine__'
+
+_PRIVATE_SOURCES = frozenset({
+    'email_link', 'email', 'upload', 'user_upload', 'pdf',
+})
 
 _CALENDAR_COPY_FIELDS = (
     'school_key', 'school_name', 'feed_url', 'source_url', 'source',
@@ -44,7 +49,7 @@ def accounts_for_calendar(calendar, children, announcement_user_ids,
 
     def _add(user_id):
         uid = str(user_id or '').strip()
-        if not uid or uid in seen or uid == UNASSIGNED_OWNER:
+        if not uid or uid in seen or uid in (UNASSIGNED_OWNER, QUARANTINE_OWNER):
             return
         seen.add(uid)
         owners.append(uid)
@@ -65,12 +70,74 @@ def accounts_for_calendar(calendar, children, announcement_user_ids,
     return owners
 
 
+def _http_url(url):
+    text = str(url or '').strip()
+    if text.lower().startswith('webcal://'):
+        text = 'https://' + text[9:]
+    if text.startswith('https://') or text.startswith('http://'):
+        return text
+    return ''
+
+
+def _public_urls(calendar):
+    """Official http(s) links only. A link from a family's mail stays put."""
+    source = str((calendar or {}).get('source') or '').strip().lower()
+    if source in _PRIVATE_SOURCES:
+        return '', ''
+    feed = _http_url((calendar or {}).get('feed_url'))
+    source_url = _http_url((calendar or {}).get('source_url'))
+    if not feed and source_url:
+        feed = source_url
+    return feed, source_url
+
+
+def _assign_fresh_ids(rows):
+    """Give every missing id a value above the ids already in the list.
+
+    A rebuilt table inserts original ids and new ids together. Letting
+    the database pick the new ones can hand a new row an id that a later
+    original row still needs.
+    """
+    used = set()
+    high = 0
+    pending = []
+    for row in rows or []:
+        raw = row.get('id')
+        if raw is None or raw == '':
+            pending.append(row)
+            continue
+        try:
+            number = int(raw)
+        except (TypeError, ValueError):
+            row['id'] = None
+            pending.append(row)
+            continue
+        if number <= 0 or number in used:
+            row['id'] = None
+            pending.append(row)
+            continue
+        used.add(number)
+        if number > high:
+            high = number
+    for row in pending:
+        high += 1
+        while high in used:
+            high += 1
+        row['id'] = high
+        used.add(high)
+    return rows
+
+
 def plan_owned_copies(calendars, events, changes, announcements, children,
                       pending_by_key):
-    """Return owned calendar, event, change, and announcement rows.
+    """Quarantine shared days and give each matching account an empty shell.
 
-    The first account keeps the original calendar id. Every other
-    account gets a new id and a full copy of the days and change notes.
+    The old days and change notes stay on the original calendar id under
+    the quarantine owner, so a family read does not return them. Each
+    account that could see the shared calendar gets a new empty calendar.
+    An official public link is kept on that shell so a later fetch can
+    fill it from the public source. Announcements are not pointed at a
+    family's new calendar.
     """
     announcements = list(announcements or [])
     by_cal_ann = {}
@@ -94,8 +161,6 @@ def plan_owned_copies(calendars, events, changes, announcements, children,
     out_cals = []
     out_events = []
     out_changes = []
-    # announcements rewritten to the account's own calendar id
-    ann_by_pair = {}
 
     for cal in calendars or []:
         cid = cal.get('id')
@@ -108,59 +173,40 @@ def plan_owned_copies(calendars, events, changes, announcements, children,
             pending_ids.extend(pending_by_key.get(name_key) or [])
         owners = accounts_for_calendar(
             cal, children, by_cal_ann.get(cid) or [], pending_ids)
-        if not owners:
-            owners = [UNASSIGNED_OWNER]
-        primary = owners[0]
-        owned = dict(cal)
-        owned['user_id'] = primary
-        out_cals.append(owned)
+        held = dict(cal)
+        held['user_id'] = QUARANTINE_OWNER
+        out_cals.append(held)
         for ev in events_by_cal.get(cid) or []:
             row = dict(ev)
-            row['user_id'] = primary
+            row['user_id'] = QUARANTINE_OWNER
             out_events.append(row)
         for ch in changes_by_cal.get(cid) or []:
             row = dict(ch)
-            row['user_id'] = primary
+            row['user_id'] = QUARANTINE_OWNER
             out_changes.append(row)
-        id_for = {primary: cid}
-        for extra in owners[1:]:
+        feed, source_url = _public_urls(cal)
+        for owner in owners:
             new_id = next_id
             next_id += 1
-            id_for[extra] = new_id
-            copy = {field: cal.get(field) for field in _CALENDAR_COPY_FIELDS}
-            copy['id'] = new_id
-            copy['user_id'] = extra
-            out_cals.append(copy)
-            for ev in events_by_cal.get(cid) or []:
-                row = dict(ev)
-                row['id'] = None
-                row['calendar_id'] = new_id
-                row['user_id'] = extra
-                out_events.append(row)
-            for ch in changes_by_cal.get(cid) or []:
-                row = dict(ch)
-                row['id'] = None
-                row['calendar_id'] = new_id
-                row['user_id'] = extra
-                out_changes.append(row)
-        for ann in announcements:
-            if ann.get('calendar_id') != cid:
-                continue
-            uid = str(ann.get('user_id') or '').strip()
-            target = id_for.get(uid)
-            if target is None:
-                continue
-            ann_by_pair[(uid, target)] = {
-                'user_id': uid,
-                'calendar_id': target,
-                'announced_at': ann.get('announced_at'),
-            }
+            shell = {field: cal.get(field) for field in _CALENDAR_COPY_FIELDS}
+            shell['id'] = new_id
+            shell['user_id'] = owner
+            shell['feed_url'] = feed
+            shell['source_url'] = source_url
+            shell['last_fetched_at'] = None
+            shell['last_error'] = None
+            if feed:
+                shell['source'] = 'web'
+                shell['status'] = 'active'
+            out_cals.append(shell)
 
+    _assign_fresh_ids(out_events)
+    _assign_fresh_ids(out_changes)
     return {
         'calendars': out_cals,
         'events': out_events,
         'changes': out_changes,
-        'announcements': list(ann_by_pair.values()),
+        'announcements': [],
     }
 
 
@@ -229,8 +275,19 @@ def migrate_sqlite(conn):
     planned = plan_owned_copies(
         calendars, events, changes, announcements, children, pending_by_key)
     _swap_sqlite(conn, planned)
-    copied = max(0, len(planned['calendars']) - len(calendars))
-    return {'calendars': len(planned['calendars']), 'copied': copied}
+    removed = _delete_leaked_pending_sqlite(conn)
+    fetched = _store_replacements_sqlite(conn, planned['calendars'])
+    shells = sum(
+        1 for cal in planned['calendars']
+        if cal.get('user_id') not in (QUARANTINE_OWNER, UNASSIGNED_OWNER))
+    return {
+        'calendars': len(planned['calendars']),
+        'copied': 0,
+        'shells': shells,
+        'quarantined': len(calendars),
+        'pending_removed': removed,
+        'fetched': fetched,
+    }
 
 
 def _table_exists(conn, name):
@@ -308,42 +365,25 @@ def _swap_sqlite(conn, planned):
              cal.get('school_name'), cal.get('feed_url'), cal.get('source_url'),
              cal.get('source'), cal.get('status'), cal.get('last_fetched_at'),
              cal.get('last_error'), cal.get('created_at')))
+    _assign_fresh_ids(planned['events'])
+    _assign_fresh_ids(planned['changes'])
     for ev in planned['events']:
-        if ev.get('id'):
-            conn.execute(
-                """INSERT INTO school_calendar_events_owned
-                       (id, user_id, calendar_id, date, end_date, title, kind, raw_uid)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (ev.get('id'), ev.get('user_id'), ev.get('calendar_id'),
-                 ev.get('date'), ev.get('end_date'), ev.get('title'),
-                 ev.get('kind'), ev.get('raw_uid')))
-        else:
-            conn.execute(
-                """INSERT INTO school_calendar_events_owned
-                       (user_id, calendar_id, date, end_date, title, kind, raw_uid)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (ev.get('user_id'), ev.get('calendar_id'), ev.get('date'),
-                 ev.get('end_date'), ev.get('title'), ev.get('kind'),
-                 ev.get('raw_uid')))
+        conn.execute(
+            """INSERT INTO school_calendar_events_owned
+                   (id, user_id, calendar_id, date, end_date, title, kind, raw_uid)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (ev.get('id'), ev.get('user_id'), ev.get('calendar_id'),
+             ev.get('date'), ev.get('end_date'), ev.get('title'),
+             ev.get('kind'), ev.get('raw_uid')))
     for ch in planned['changes']:
-        if ch.get('id'):
-            conn.execute(
-                """INSERT INTO school_calendar_changes_owned
-                       (id, user_id, calendar_id, date, old_date, title, change,
-                        detected_at, reported_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (ch.get('id'), ch.get('user_id'), ch.get('calendar_id'),
-                 ch.get('date'), ch.get('old_date'), ch.get('title'),
-                 ch.get('change'), ch.get('detected_at'), ch.get('reported_at')))
-        else:
-            conn.execute(
-                """INSERT INTO school_calendar_changes_owned
-                       (user_id, calendar_id, date, old_date, title, change,
-                        detected_at, reported_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (ch.get('user_id'), ch.get('calendar_id'), ch.get('date'),
-                 ch.get('old_date'), ch.get('title'), ch.get('change'),
-                 ch.get('detected_at'), ch.get('reported_at')))
+        conn.execute(
+            """INSERT INTO school_calendar_changes_owned
+                   (id, user_id, calendar_id, date, old_date, title, change,
+                    detected_at, reported_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (ch.get('id'), ch.get('user_id'), ch.get('calendar_id'),
+             ch.get('date'), ch.get('old_date'), ch.get('title'),
+             ch.get('change'), ch.get('detected_at'), ch.get('reported_at')))
     for ann in planned['announcements']:
         conn.execute(
             """INSERT INTO school_calendar_announcements_owned
@@ -376,6 +416,76 @@ def _swap_sqlite(conn, planned):
         'CREATE INDEX IF NOT EXISTS idx_school_calendars_user '
         'ON school_calendars(user_id, school_key)')
     sqlite_set_foreign_keys(conn, True)
+
+
+def _delete_leaked_pending_sqlite(conn):
+    """Remove published-calendar copies. A row from a real email stays."""
+    if not _table_exists(conn, 'pending_events'):
+        return 0
+    cols = _columns(conn, 'pending_events')
+    if 'source_subject' not in cols and 'school_calendar_key' not in cols:
+        return 0
+    clauses = []
+    if 'source_subject' in cols:
+        clauses.append(
+            "LOWER(TRIM(COALESCE(source_subject, ''))) = 'published school calendar'")
+    if 'school_calendar_key' in cols:
+        clauses.append("TRIM(COALESCE(school_calendar_key, '')) != ''")
+    email_guard = ''
+    if 'source_email_id' in cols:
+        email_guard = " AND TRIM(COALESCE(source_email_id, '')) = ''"
+    cur = conn.execute(
+        "DELETE FROM pending_events WHERE (%s)%s" % (
+            ' OR '.join(clauses), email_guard))
+    return cur.rowcount or 0
+
+
+def _replacement_events(calendars):
+    """Fetch each shell's public link. A failed fetch leaves the shell empty."""
+    import school_calendar as sc
+    found = []
+    for cal in calendars or []:
+        uid = str(cal.get('user_id') or '')
+        if uid in (QUARANTINE_OWNER, UNASSIGNED_OWNER, ''):
+            continue
+        url = str(cal.get('feed_url') or '').strip()
+        if not url:
+            continue
+        try:
+            result = sc.fetch_ics(url)
+        except Exception as exc:
+            print('[school-calendar] own-copy fetch failed: %s' % exc)
+            continue
+        if not getattr(result, 'ok', False):
+            continue
+        events = [
+            ev for ev in (result.events or [])
+            if (ev.get('date') or '') and (ev.get('title') or '')]
+        if events:
+            found.append((cal, events))
+    return found
+
+
+def _store_replacements_sqlite(conn, calendars):
+    stored = 0
+    for cal, events in _replacement_events(calendars):
+        cid = cal.get('id')
+        uid = cal.get('user_id')
+        for ev in events:
+            conn.execute(
+                """INSERT INTO school_calendar_events
+                       (user_id, calendar_id, date, end_date, title, kind, raw_uid)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(calendar_id, date, title) DO NOTHING""",
+                (uid, cid, ev.get('date'), ev.get('end_date'), ev.get('title'),
+                 ev.get('kind'), ev.get('raw_uid')))
+        conn.execute(
+            """UPDATE school_calendars
+                  SET last_fetched_at = CURRENT_TIMESTAMP, last_error = ''
+                WHERE id = ?""",
+            (cid,))
+        stored += 1
+    return stored
 
 
 def migrate_postgres(conn):
@@ -520,9 +630,73 @@ def migrate_postgres(conn):
                 'calendar_id': real_cid,
                 'announced_at': ann.get('announced_at'),
             })
+    removed = _delete_leaked_pending_postgres(conn)
+    fetched = _store_replacements_postgres(conn, planned['calendars'])
     _postgres_finish(conn)
-    copied = max(0, len(planned['calendars']) - len(calendars))
-    return {'calendars': len(planned['calendars']), 'copied': copied}
+    shells = sum(
+        1 for cal in planned['calendars']
+        if cal.get('user_id') not in (QUARANTINE_OWNER, UNASSIGNED_OWNER))
+    return {
+        'calendars': len(planned['calendars']),
+        'copied': 0,
+        'shells': shells,
+        'quarantined': len(calendars),
+        'pending_removed': removed,
+        'fetched': fetched,
+    }
+
+
+def _delete_leaked_pending_postgres(conn):
+    from sqlalchemy import text
+    cols = {row['column_name'] for row in conn.execute(text(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_name = 'pending_events'")).mappings().all()}
+    if not cols:
+        return 0
+    clauses = []
+    if 'source_subject' in cols:
+        clauses.append(
+            "LOWER(TRIM(COALESCE(source_subject, ''))) = 'published school calendar'")
+    if 'school_calendar_key' in cols:
+        clauses.append("TRIM(COALESCE(school_calendar_key, '')) <> ''")
+    if not clauses:
+        return 0
+    email_guard = ''
+    if 'source_email_id' in cols:
+        email_guard = " AND TRIM(COALESCE(source_email_id, '')) = ''"
+    result = conn.execute(text(
+        "DELETE FROM pending_events WHERE (%s)%s" % (
+            ' OR '.join(clauses), email_guard)))
+    return result.rowcount or 0
+
+
+def _store_replacements_postgres(conn, calendars):
+    from sqlalchemy import text
+    stored = 0
+    for cal, events in _replacement_events(calendars):
+        cid = cal.get('_inserted_id') or cal.get('id')
+        uid = cal.get('user_id')
+        for ev in events:
+            conn.execute(text(
+                """INSERT INTO school_calendar_events
+                       (user_id, calendar_id, date, end_date, title, kind, raw_uid)
+                   VALUES (:user_id, :calendar_id, :date, :end_date, :title,
+                           :kind, :raw_uid)
+                """), {
+                    'user_id': uid,
+                    'calendar_id': cid,
+                    'date': ev.get('date'),
+                    'end_date': ev.get('end_date'),
+                    'title': ev.get('title'),
+                    'kind': ev.get('kind'),
+                    'raw_uid': ev.get('raw_uid'),
+                })
+        conn.execute(text(
+            """UPDATE school_calendars
+                  SET last_fetched_at = CURRENT_TIMESTAMP, last_error = ''
+                WHERE id = :id"""), {'id': cid})
+        stored += 1
+    return stored
 
 
 def _postgres_finish(conn):

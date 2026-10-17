@@ -1,16 +1,22 @@
 """Stop one account's item from riding another account's letter.
 
 A letter or dashboard may only contain rows that belong to the account
-it is being built for. A row that names a different account is removed,
-logged, and the build is refused. A later public calendar registry is
-not involved here: this only checks ownership of items already in hand.
+it is being built for. Every row has to name that account, and every
+owner field on the row has to agree. A row with no owner, a row that
+names someone else, or a row that names two accounts is logged and the
+build is refused.
+
+The letter builder records the account on a private copy of a row that
+names nobody, then this check runs. The check itself does not fill in
+a missing owner, and it does not change the caller's rows.
 """
 
+import copy
 from typing import Callable, Iterable, List, Optional
 
 
 class ForeignAccountItem(RuntimeError):
-    """The build included an item from a different account."""
+    """The build included an item that is not this account's."""
 
     def __init__(self, recipient_user_id, surface, count):
         self.recipient_user_id = str(recipient_user_id or '')
@@ -32,36 +38,45 @@ ITEM_BINS = (
 )
 
 
-def item_owner(item) -> Optional[str]:
-    """The account a row says it belongs to, if it says."""
+def item_owners(item) -> Optional[List[str]]:
+    """Every account a row names. None when the row is not a dict."""
     if not isinstance(item, dict):
         return None
+    found = []
     for key in _OWNER_KEYS:
         raw = item.get(key)
         if raw is None:
             continue
         text = str(raw).strip()
-        if text:
-            return text
-    return None
+        if text and text not in found:
+            found.append(text)
+    return found
+
+
+def item_owner(item) -> Optional[str]:
+    """The account a row says it belongs to, when it names exactly one."""
+    owners = item_owners(item)
+    if not owners or len(owners) != 1:
+        return None
+    return owners[0]
 
 
 def screen_items(recipient_user_id, items: Iterable, *, surface: str = 'letter',
                  alert: Optional[Callable] = None) -> List:
     """Keep rows for this account. Refuse the build if any row is not.
 
-    A row with no owner was assembled inside this account's build, so it
-    stays. It is not tagged: a tag would stick to a row the next letter
-    reuses and look like another account. A row that names someone else
-    is dropped, the alert fires, and ForeignAccountItem is raised so the
-    letter is not sent.
+    A row must name this account, and every owner field it carries must
+    be that same account. A missing owner, a foreign owner, two different
+    owners, or a value that is not a row is logged and ForeignAccountItem
+    is raised so the letter is not sent and the dashboard does not show it.
     """
     recipient = str(recipient_user_id or '').strip()
     kept = []
     blocked = 0
     for item in list(items or []):
-        owner = item_owner(item)
-        if owner and recipient and owner != recipient:
+        owners = item_owners(item)
+        if (not recipient or not owners
+                or any(owner != recipient for owner in owners)):
             blocked += 1
             continue
         kept.append(item)
@@ -77,19 +92,67 @@ def screen_items(recipient_user_id, items: Iterable, *, surface: str = 'letter',
     return kept
 
 
-def screen_parsed(recipient_user_id, parsed, *, surface: str = 'letter',
-                  alert: Optional[Callable] = None):
-    """Screen every letter bin on a parsed briefing. Raises on a mismatch."""
+def claim_parsed_for_account(recipient_user_id, parsed):
+    """Copy letter bins and record this account on rows that name nobody.
+
+    Rows that already name an account are copied unchanged so the check
+    can accept or refuse them. The caller's dicts are not changed.
+    """
     if not isinstance(parsed, dict):
         return parsed
     recipient = str(recipient_user_id or '').strip()
+    out = dict(parsed)
+    for key in ITEM_BINS:
+        rows = out.get(key)
+        if not isinstance(rows, list):
+            continue
+        copied = []
+        for row in rows:
+            if not isinstance(row, dict):
+                copied.append(row)
+                continue
+            row = copy.deepcopy(row)
+            owners = item_owners(row) or []
+            if recipient and not owners:
+                for owner_key in _OWNER_KEYS:
+                    row[owner_key] = recipient
+            copied.append(row)
+        out[key] = copied
+    return out
+
+
+def screen_parsed(recipient_user_id, parsed, *, surface: str = 'letter',
+                  alert: Optional[Callable] = None):
+    """Screen every letter bin on a parsed briefing. Raises on a mismatch.
+
+    A bin that mixes rows and other values is refused. The other values
+    used to make the whole bin skip the check.
+    """
+    if not isinstance(parsed, dict):
+        return parsed
+    recipient = str(recipient_user_id or '').strip()
+    # A render that names no account is not a letter to anyone. The send
+    # path always has an account; the checker still refuses a row that
+    # names nobody once that account is known.
     if not recipient:
         return parsed
     out = dict(parsed)
     for key in ITEM_BINS:
         rows = out.get(key)
-        if isinstance(rows, list) and rows and all(
-                isinstance(row, dict) for row in rows):
-            out[key] = screen_items(
-                recipient, rows, surface=surface, alert=alert)
+        if not isinstance(rows, list) or not rows:
+            continue
+        dicts = [row for row in rows if isinstance(row, dict)]
+        if not dicts:
+            continue
+        if len(dicts) != len(rows):
+            print('[account-boundary] blocked mixed bin surface=%s recipient=%s key=%s'
+                  % (surface, recipient, key))
+            if alert is not None:
+                try:
+                    alert(recipient, surface, len(rows))
+                except Exception as exc:  # noqa: BLE001
+                    print('[account-boundary] alert failed: %s' % exc)
+            raise ForeignAccountItem(recipient, surface, len(rows))
+        out[key] = screen_items(
+            recipient, rows, surface=surface, alert=alert)
     return out

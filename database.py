@@ -2390,16 +2390,14 @@ class Database:
                 "ON learned_senders(user_id, domain)"
             )
 
-            # Learned marketing senders — base-wide, auto-discovered replacement
-            # for the hand-edited attribution_rules._MARKETING_DOMAINS list. The
-            # nightly learner aggregates per-sender stats across all users, applies
-            # the enrolled-program interlock, an AI double-check, and writes the
-            # confirmed senders here. is_marketing_sender() unions ACTIVE rows.
+            # Learned marketing senders — one row per account. Another
+            # family's mail must not decide what this family suppresses.
             # status: 'active' (suppressed) | 'cleared' (exonerated; sticky, never
-            # re-flagged). See the 2026-06-05 spec.
+            # re-flagged) | 'shadow'. See the 2026-06-05 spec.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS learned_marketing_senders (
-                    domain TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    domain TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'active',
                     score INTEGER DEFAULT 0,
                     reason TEXT,
@@ -2407,15 +2405,47 @@ class Database:
                     user_count INTEGER DEFAULT 0,
                     family_events INTEGER DEFAULT 0,
                     first_flagged_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    last_evaluated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    last_evaluated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, domain)
                 )
             """)
+            marketing_cols = {
+                row[1] for row in cursor.execute(
+                    "PRAGMA table_info(learned_marketing_senders)").fetchall()
+            }
+            if 'user_id' not in marketing_cols:
+                cursor.execute("""
+                    CREATE TABLE learned_marketing_senders_owned (
+                        user_id TEXT NOT NULL,
+                        domain TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        score INTEGER DEFAULT 0,
+                        reason TEXT,
+                        sample_subjects TEXT,
+                        user_count INTEGER DEFAULT 0,
+                        family_events INTEGER DEFAULT 0,
+                        first_flagged_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        last_evaluated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (user_id, domain)
+                    )
+                """)
+                cursor.execute("""
+                    INSERT INTO learned_marketing_senders_owned
+                        (user_id, domain, status, score, reason, sample_subjects,
+                         user_count, family_events, first_flagged_at, last_evaluated_at)
+                    SELECT '__quarantine__', domain, status, score, reason, '',
+                           user_count, family_events, first_flagged_at, last_evaluated_at
+                      FROM learned_marketing_senders
+                """)
+                cursor.execute("DROP TABLE learned_marketing_senders")
+                cursor.execute(
+                    "ALTER TABLE learned_marketing_senders_owned "
+                    "RENAME TO learned_marketing_senders")
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_learned_marketing_status "
-                "ON learned_marketing_senders(status)"
+                "ON learned_marketing_senders(user_id, status)"
             )
-            # Subject lines from a family's mail must not sit in this
-            # shared table. The domain verdict stays; the samples go.
+            # Subject lines from a family's mail are not stored.
             try:
                 cursor.execute(
                     "UPDATE learned_marketing_senders SET sample_subjects = '' "
@@ -5303,7 +5333,7 @@ class Database:
                 "ON school_calendar_changes(calendar_id, reported_at)"
             )
             # Existing databases still have the shared calendar shape.
-            # Copy each row onto every family that could already see it.
+            # Shared days are quarantined; each account fetches its own.
             try:
                 import school_calendar_ownership as _own
                 _own.migrate_sqlite(conn)
@@ -5765,6 +5795,7 @@ class Database:
         'school_calendar_changes',
         'school_calendars',
         'judge_verdict_cache',
+        'learned_marketing_senders',
         'scan_dispositions',
         # --- added 2026-08-07 B1 phase 2a. census_bodies stores the parser-
         # ready BODY of captured mail, which is the most sensitive thing this
@@ -8465,22 +8496,35 @@ class Database:
             conn.commit()
             return count
 
-    # -------- Learned marketing senders (base-wide auto-suppression) --------
+    # -------- Learned marketing senders (per account) --------
 
-    def get_active_marketing_domains(self) -> set:
-        """Set of domains the learner has confirmed as marketing (suppressed).
-        Unioned with the hardcoded list by is_marketing_sender()."""
+    def get_active_marketing_domains(self, user_id: str = None) -> set:
+        """Domains this account's learner has confirmed as marketing.
+
+        No account means no learned domains. A quarantined row from the
+        old shared table is not returned for any family.
+        """
+        uid = str(user_id or '').strip()
+        if not uid or uid == '__quarantine__':
+            return set()
         with self._connection() as conn:
             rows = conn.execute(
-                "SELECT domain FROM learned_marketing_senders WHERE status = 'active'"
+                "SELECT domain FROM learned_marketing_senders "
+                "WHERE status = 'active' AND user_id = ?",
+                (uid,),
             ).fetchall()
             return {r[0] for r in rows}
 
-    def get_cleared_marketing_domains(self) -> set:
-        """Domains manually/AI exonerated — sticky, never re-flag."""
+    def get_cleared_marketing_domains(self, user_id: str = None) -> set:
+        """Domains this account has exonerated — sticky, never re-flag."""
+        uid = str(user_id or '').strip()
+        if not uid or uid == '__quarantine__':
+            return set()
         with self._connection() as conn:
             rows = conn.execute(
-                "SELECT domain FROM learned_marketing_senders WHERE status = 'cleared'"
+                "SELECT domain FROM learned_marketing_senders "
+                "WHERE status = 'cleared' AND user_id = ?",
+                (uid,),
             ).fetchall()
             return {r[0] for r in rows}
 
@@ -8488,20 +8532,25 @@ class Database:
                                         score: int = 0, reason: str = '',
                                         sample_subjects: str = '',
                                         user_count: int = 0,
-                                        family_events: int = 0) -> None:
-        """Insert/update a learned marketing sender. A 'cleared' row is sticky —
-        never downgrade it back to 'active' here (the caller filters cleared out
-        before the AI step, so this only writes new verdicts)."""
+                                        family_events: int = 0,
+                                        user_id: str = None) -> None:
+        """Insert/update one account's learned marketing sender.
+
+        A 'cleared' row is sticky — never downgrade it back to 'active'
+        here (the caller filters cleared out before the AI step). Subject
+        lines are not stored. No account means nothing is written.
+        """
         domain = (domain or '').strip().lower()
-        if not domain:
+        uid = str(user_id or '').strip()
+        if not domain or not uid or uid == '__quarantine__':
             return
         with self._connection() as conn:
             conn.execute(
                 """INSERT INTO learned_marketing_senders
-                       (domain, status, score, reason, sample_subjects,
+                       (user_id, domain, status, score, reason, sample_subjects,
                         user_count, family_events, first_flagged_at, last_evaluated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                   ON CONFLICT(domain) DO UPDATE SET
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                   ON CONFLICT(user_id, domain) DO UPDATE SET
                        status = excluded.status,
                        score = excluded.score,
                        reason = excluded.reason,
@@ -8509,39 +8558,43 @@ class Database:
                        user_count = excluded.user_count,
                        family_events = excluded.family_events,
                        last_evaluated_at = CURRENT_TIMESTAMP""",
-                (domain, status, score, reason, '',
+                (uid, domain, status, score, reason, '',
                  user_count, family_events),
             )
             conn.commit()
 
-    def clear_marketing_sender(self, domain: str, reason: str = 'manual') -> int:
-        """Exonerate a domain (set status='cleared', sticky). Returns rows touched."""
+    def clear_marketing_sender(self, domain: str, reason: str = 'manual',
+                               user_id: str = None) -> int:
+        """Exonerate a domain for this account. Returns rows touched."""
         domain = (domain or '').strip().lower()
-        if not domain:
+        uid = str(user_id or '').strip()
+        if not domain or not uid or uid == '__quarantine__':
             return 0
         with self._connection() as conn:
             cur = conn.cursor()
             cur.execute(
-                """INSERT INTO learned_marketing_senders (domain, status, reason)
-                   VALUES (?, 'cleared', ?)
-                   ON CONFLICT(domain) DO UPDATE SET
+                """INSERT INTO learned_marketing_senders
+                       (user_id, domain, status, reason)
+                   VALUES (?, ?, 'cleared', ?)
+                   ON CONFLICT(user_id, domain) DO UPDATE SET
                        status = 'cleared', reason = excluded.reason,
                        last_evaluated_at = CURRENT_TIMESTAMP""",
-                (domain, f'cleared: {reason}'[:80]),
+                (uid, domain, f'cleared: {reason}'[:80]),
             )
             n = cur.rowcount
             conn.commit()
             return n
 
-    def activate_marketing_sender(self, domain: str, reason: str = 'manual') -> int:
-        """Promote a reviewed SHADOW suspect to enforced status='active' WITHOUT
-        clobbering its accrued stats (score/samples/counts). Returns rows touched.
-        Only updates an existing NON-cleared row — a domain must have been surfaced
-        (shadow) first; never invents an active row from nothing, and NEVER
-        resurrects a 'cleared' (exonerated, sticky) sender — a stray activate link
-        or typo must not un-clear a deliberately-kept school/foundation sender."""
+    def activate_marketing_sender(self, domain: str, reason: str = 'manual',
+                                  user_id: str = None) -> int:
+        """Promote this account's reviewed SHADOW suspect to 'active'.
+
+        Does not clobber accrued stats. Never invents a row, and never
+        resurrects a cleared sender.
+        """
         domain = (domain or '').strip().lower()
-        if not domain:
+        uid = str(user_id or '').strip()
+        if not domain or not uid or uid == '__quarantine__':
             return 0
         with self._connection() as conn:
             cur = conn.cursor()
@@ -8549,21 +8602,29 @@ class Database:
                 """UPDATE learned_marketing_senders
                        SET status = 'active', reason = ?,
                            last_evaluated_at = CURRENT_TIMESTAMP
-                   WHERE domain = ? AND status != 'cleared'""",
-                (f'activated: {reason}'[:80], domain),
+                   WHERE user_id = ? AND domain = ? AND status != 'cleared'""",
+                (f'activated: {reason}'[:80], uid, domain),
             )
             n = cur.rowcount
             conn.commit()
             return n
 
-    def list_learned_marketing_senders(self) -> List[Dict]:
-        """All rows for the audit endpoint."""
+    def list_learned_marketing_senders(self, user_id: str = None) -> List[Dict]:
+        """Rows for the audit endpoint. One account when an id is given."""
+        uid = str(user_id or '').strip()
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                "SELECT * FROM learned_marketing_senders "
-                "ORDER BY status, score DESC"
-            ).fetchall()
+            if uid:
+                rows = conn.execute(
+                    "SELECT * FROM learned_marketing_senders WHERE user_id = ? "
+                    "ORDER BY status, score DESC",
+                    (uid,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM learned_marketing_senders "
+                    "ORDER BY status, score DESC"
+                ).fetchall()
             return [dict(r) for r in rows]
 
     def purge_old_discovery_telemetry(self, days: int = 90) -> int:

@@ -11234,23 +11234,35 @@ class PostgresDatabase:
 
     # ============ LEARNED_MARKETING_SENDERS ============
 
-    def get_active_marketing_domains(self) -> set:
-        """Set of domains the learner has confirmed as marketing
-        (suppressed)."""
+    def get_active_marketing_domains(self, user_id: str = None) -> set:
+        """Domains this account's learner has confirmed as marketing.
+
+        No account means no learned domains.
+        """
+        uid = str(user_id or '').strip()
+        if not uid or uid == '__quarantine__':
+            return set()
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT domain FROM learned_marketing_senders WHERE status = 'active'"
+                "SELECT domain FROM learned_marketing_senders "
+                "WHERE status = 'active' AND user_id = %s",
+                (uid,),
             )
             rows = cursor.fetchall()
             return {r[0] for r in rows}
 
-    def get_cleared_marketing_domains(self) -> set:
-        """Domains manually/AI exonerated — sticky, never re-flag."""
+    def get_cleared_marketing_domains(self, user_id: str = None) -> set:
+        """Domains this account has exonerated — sticky, never re-flag."""
+        uid = str(user_id or '').strip()
+        if not uid or uid == '__quarantine__':
+            return set()
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT domain FROM learned_marketing_senders WHERE status = 'cleared'"
+                "SELECT domain FROM learned_marketing_senders "
+                "WHERE status = 'cleared' AND user_id = %s",
+                (uid,),
             )
             rows = cursor.fetchall()
             return {r[0] for r in rows}
@@ -11259,23 +11271,21 @@ class PostgresDatabase:
                                         score: int = 0, reason: str = '',
                                         sample_subjects: str = '',
                                         user_count: int = 0,
-                                        family_events: int = 0) -> None:
-        """Insert/update a learned marketing sender. §2.3's easy case:
-        SQLite's modern `ON CONFLICT(domain) DO UPDATE ... excluded.col`
-        is already Postgres-compatible almost verbatim (unquoted
-        identifiers are case-insensitive in both, so `excluded.col` works
-        unchanged)."""
+                                        family_events: int = 0,
+                                        user_id: str = None) -> None:
+        """Insert/update one account's learned marketing sender."""
         domain = (domain or '').strip().lower()
-        if not domain:
+        uid = str(user_id or '').strip()
+        if not domain or not uid or uid == '__quarantine__':
             return
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO learned_marketing_senders
-                       (domain, status, score, reason, sample_subjects,
+                       (user_id, domain, status, score, reason, sample_subjects,
                         user_count, family_events, first_flagged_at, last_evaluated_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                   ON CONFLICT(domain) DO UPDATE SET
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                   ON CONFLICT(user_id, domain) DO UPDATE SET
                        status = excluded.status,
                        score = excluded.score,
                        reason = excluded.reason,
@@ -11283,34 +11293,37 @@ class PostgresDatabase:
                        user_count = excluded.user_count,
                        family_events = excluded.family_events,
                        last_evaluated_at = CURRENT_TIMESTAMP""",
-                (domain, status, score, reason, '',
+                (uid, domain, status, score, reason, '',
                  user_count, family_events),
             )
 
-    def clear_marketing_sender(self, domain: str, reason: str = 'manual') -> int:
-        """Exonerate a domain (status='cleared', sticky). Returns rows
-        touched."""
+    def clear_marketing_sender(self, domain: str, reason: str = 'manual',
+                               user_id: str = None) -> int:
+        """Exonerate a domain for this account. Returns rows touched."""
         domain = (domain or '').strip().lower()
-        if not domain:
+        uid = str(user_id or '').strip()
+        if not domain or not uid or uid == '__quarantine__':
             return 0
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO learned_marketing_senders (domain, status, reason)
-                   VALUES (%s, 'cleared', %s)
-                   ON CONFLICT(domain) DO UPDATE SET
+                """INSERT INTO learned_marketing_senders
+                       (user_id, domain, status, reason)
+                   VALUES (%s, %s, 'cleared', %s)
+                   ON CONFLICT(user_id, domain) DO UPDATE SET
                        status = 'cleared', reason = excluded.reason,
                        last_evaluated_at = CURRENT_TIMESTAMP""",
-                (domain, f'cleared: {reason}'[:80]),
+                (uid, domain, f'cleared: {reason}'[:80]),
             )
             return cursor.rowcount
 
-    def activate_marketing_sender(self, domain: str, reason: str = 'manual') -> int:
-        """Promote a reviewed SHADOW suspect to enforced status='active'
-        without clobbering its accrued stats. Never resurrects a
-        'cleared' sender."""
+    def activate_marketing_sender(self, domain: str, reason: str = 'manual',
+                                  user_id: str = None) -> int:
+        """Promote this account's reviewed shadow row. Never resurrects
+        a cleared sender."""
         domain = (domain or '').strip().lower()
-        if not domain:
+        uid = str(user_id or '').strip()
+        if not domain or not uid or uid == '__quarantine__':
             return 0
         with self._connection() as conn:
             cursor = conn.cursor()
@@ -11318,19 +11331,27 @@ class PostgresDatabase:
                 """UPDATE learned_marketing_senders
                        SET status = 'active', reason = %s,
                            last_evaluated_at = CURRENT_TIMESTAMP
-                   WHERE domain = %s AND status != 'cleared'""",
-                (f'activated: {reason}'[:80], domain),
+                   WHERE user_id = %s AND domain = %s AND status != 'cleared'""",
+                (f'activated: {reason}'[:80], uid, domain),
             )
             return cursor.rowcount
 
-    def list_learned_marketing_senders(self) -> List[Dict]:
-        """All rows for the audit endpoint."""
+    def list_learned_marketing_senders(self, user_id: str = None) -> List[Dict]:
+        """Rows for the audit endpoint. One account when an id is given."""
+        uid = str(user_id or '').strip()
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
-            cursor.execute(
-                "SELECT * FROM learned_marketing_senders "
-                "ORDER BY status, score DESC"
-            )
+            if uid:
+                cursor.execute(
+                    "SELECT * FROM learned_marketing_senders WHERE user_id = %s "
+                    "ORDER BY status, score DESC",
+                    (uid,),
+                )
+            else:
+                cursor.execute(
+                    "SELECT * FROM learned_marketing_senders "
+                    "ORDER BY status, score DESC"
+                )
             return [dict(r) for r in cursor.fetchall()]
 
 

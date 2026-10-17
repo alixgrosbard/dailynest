@@ -2,8 +2,8 @@
 for the hand-edited attribution_rules._MARKETING_DOMAINS list.
 
 Pipeline (run nightly by /admin/marketing-learn/run):
-  aggregate per-sender stats across ALL users
-    -> INTERLOCK   (never a sender any user has a kid/school/camp tie to)
+  aggregate per-sender stats for EACH account on its own
+    -> INTERLOCK   (never a sender THIS account has a kid/school/camp tie to)
     -> candidate pre-filter (Family-only + a cheap noise corroborator)   [approach A]
     -> AI double-check (per candidate; "clearly marketing? bias to KEEP")
     -> write confirmed -> learned_marketing_senders (status='active')
@@ -149,13 +149,11 @@ def compute_marketing_candidates(
 
 
 def aggregate_sender_stats(db, window_days: int = 60) -> List[Dict]:
-    """Build per-sender-domain stats across ALL users for the candidate filter.
-    DB-backed (raw SQL). Marketing leaks as EVENTS, so domains come from
-    pending_events.source_sender. Enriched with the interlock signals:
-      - named_kid_events  (a kid tie -> never a candidate)
-      - has_school_binding (learned_senders 'school:%' -> a school)
-      - has_enrolled_tie   (a kid's camp/activity token matches the domain)
-      - skip_user_count / dismiss_count / max_events_per_email (corroborators)
+    """Build per-account, per-sender-domain stats for the candidate filter.
+
+    One family's mail, skips, dismissals, and enrolled programs never
+    land in another family's stats. Marketing leaks as EVENTS, so domains
+    come from pending_events.source_sender. Each stat dict carries user_id.
     """
     import re
     from collections import defaultdict
@@ -169,9 +167,9 @@ def aggregate_sender_stats(db, window_days: int = 60) -> List[Dict]:
 
     stats = {}
 
-    def _slot(dom):
-        return stats.setdefault(dom, {
-            'family_events': 0, 'named_kid_events': 0, 'users': set(),
+    def _slot(uid, dom):
+        return stats.setdefault((uid, dom), {
+            'family_events': 0, 'named_kid_events': 0,
             'has_school_binding': False, 'has_enrolled_tie': False,
             'skip_user_count': 0, 'dismiss_count': 0,
             'emails': defaultdict(int), 'subjects': [],
@@ -180,71 +178,77 @@ def aggregate_sender_stats(db, window_days: int = 60) -> List[Dict]:
     import sqlite3 as _sq
     with db._connection() as conn:
         conn.row_factory = _sq.Row
-        # 1. Events -> per-domain Family/named split + samples + per-email counts.
+        # 1. This account's events only.
         for r in conn.execute(
             """SELECT source_sender, child_name, source_email_id, title, source_subject, user_id
                FROM pending_events
                WHERE dismissed_at IS NULL AND created_at >= ?""", (cutoff,)):
+            uid = str(r['user_id'] or '').strip()
             dom = _domain_of(r['source_sender'])
-            if not dom:
+            if not uid or not dom:
                 continue
-            s = _slot(dom)
+            s = _slot(uid, dom)
             kid = (r['child_name'] or '').strip().lower()
             if kid in ('', 'family', 'both', 'unknown'):
                 s['family_events'] += 1
             else:
                 s['named_kid_events'] += 1
-            if r['user_id']:
-                s['users'].add(r['user_id'])
             if r['source_email_id']:
                 s['emails'][r['source_email_id']] += 1
             t = (r['title'] or r['source_subject'] or '').strip()
             if t and len(s['subjects']) < 12 and t not in s['subjects']:
                 s['subjects'].append(t[:60])
 
-        # 2. learned_senders -> school binding + 'skip' corroborator.
-        for r in conn.execute("SELECT domain, classification FROM learned_senders"):
+        # 2. This account's learned_senders -> school binding + skip.
+        for r in conn.execute(
+                "SELECT user_id, domain, classification FROM learned_senders"):
+            uid = str(r['user_id'] or '').strip()
             dom = (r['domain'] or '').lower()
-            if dom not in stats:
+            key = (uid, dom)
+            if key not in stats:
                 continue
             cls = (r['classification'] or '')
             if cls.startswith('school:'):
-                stats[dom]['has_school_binding'] = True
+                stats[key]['has_school_binding'] = True
             elif cls == 'skip':
-                stats[dom]['skip_user_count'] += 1
+                stats[key]['skip_user_count'] = 1
 
-        # 3. dismiss_signals -> dismiss corroborator. Count DISTINCT USERS, not
-        #    rows: one parent dismissing the same sender 5x is one corroborating
-        #    user, not five — otherwise a lone dismisser fakes multi-user consensus
-        #    and a structure-only suspect auto-enforces base-wide.
+        # 3. This account's dismissals. Two dismissals by the same parent
+        #    are one signal for that parent, not a second family's vote.
         for r in conn.execute(
-            "SELECT sender_domain, COUNT(DISTINCT user_id) c "
-            "FROM dismiss_signals GROUP BY sender_domain"):
+            "SELECT user_id, sender_domain FROM dismiss_signals "
+            "GROUP BY user_id, sender_domain"):
+            uid = str(r['user_id'] or '').strip()
             dom = (r['sender_domain'] or '').lower()
-            if dom in stats:
-                stats[dom]['dismiss_count'] = r['c']
+            key = (uid, dom)
+            if key in stats:
+                stats[key]['dismiss_count'] = 1
 
-        # 4. enrolled tie via camp/activity tokens (safe direction: over-marking a
-        #    tie just keeps a sender out of suppression). A registered token that
-        #    is a substring of the compressed domain => the family is enrolled there.
-        tokens = set()
-        for r in conn.execute("SELECT camp FROM children WHERE camp IS NOT NULL AND camp != ''"):
+        # 4. This account's enrolled camp/activity tokens only.
+        tokens_by_user = {}
+        for r in conn.execute(
+                "SELECT user_id, camp FROM children "
+                "WHERE camp IS NOT NULL AND camp != ''"):
+            uid = str(r['user_id'] or '').strip()
             c = _compress(r['camp'])
-            if len(c) >= 5:
-                tokens.add(c)
-        if tokens:
-            for dom, s in stats.items():
-                cdom = _compress(dom)
-                if any(tok in cdom for tok in tokens):
-                    s['has_enrolled_tie'] = True
+            if uid and len(c) >= 5:
+                tokens_by_user.setdefault(uid, set()).add(c)
+        for (uid, dom), s in stats.items():
+            tokens = tokens_by_user.get(uid) or set()
+            if not tokens:
+                continue
+            cdom = _compress(dom)
+            if any(tok in cdom for tok in tokens):
+                s['has_enrolled_tie'] = True
 
     out = []
-    for dom, s in stats.items():
+    for (uid, dom), s in stats.items():
         out.append({
+            'user_id': uid,
             'domain': dom,
             'family_events': s['family_events'],
             'named_kid_events': s['named_kid_events'],
-            'user_count': len(s['users']),
+            'user_count': 1,
             'has_school_binding': s['has_school_binding'],
             'has_enrolled_tie': s['has_enrolled_tie'],
             'skip_user_count': s['skip_user_count'],

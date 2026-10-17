@@ -5156,6 +5156,7 @@ class DigestSender:
 
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
+        parsed_data = self._screen_account_boundary(parsed_data)
         if isinstance(to_emails, str):
             to_emails = [to_emails]
         if not dry_run:
@@ -6843,10 +6844,22 @@ class DigestSender:
         self._v2_rendered_op_row_count = 0
 
     def _screen_account_boundary(self, parsed_data):
-        """Refuse a letter that contains another account's item."""
-        from account_boundary import screen_parsed
-        return screen_parsed(
-            getattr(self, 'user_id', None), parsed_data or {}, surface='letter')
+        """Refuse a letter that contains another account's item.
+
+        A row that names nobody is recorded as this account on a private
+        copy, then checked. A row that names someone else, or names two
+        accounts, is refused before anything is sent. The caller's rows
+        are not changed.
+        """
+        from account_boundary import claim_parsed_for_account, screen_parsed
+        recipient = getattr(self, 'user_id', None)
+        # Check a private copy. Recording this account on a row that names
+        # nobody must not stick to the caller's dicts: the same briefing
+        # can be rendered for more than one look, and a later edit has to
+        # land on the row the caller still holds.
+        claimed = claim_parsed_for_account(recipient, parsed_data or {})
+        screen_parsed(recipient, claimed, surface='letter')
+        return parsed_data
 
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
         parsed_data = self._screen_account_boundary(parsed_data)
