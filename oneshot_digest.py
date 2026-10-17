@@ -16644,9 +16644,21 @@ _BOOKING_CUE = _ROLE_CUES[1][1]
 _DEADLINE_CUE = re.compile(
     r'\b(?:due|deadline|submit(?:ted)?|return(?:ed)?|by|no later than)\b',
     re.I)
-_OLD_DAY_CUE = re.compile(
-    r'\b(?:from|originally|previously|was|instead of|formerly|old)\s*$',
-    re.I)
+# Which side of a change a date sits on: the LAST of these cues in the
+# words a date owns decides. "moved from the original date of October 3"
+# makes October 3 the old day; "to October 10" or "now October 10" the new.
+# "was rescheduled to October 14" ends on "to", so October 14 is new.
+_OLD_OR_NEW_CUE = re.compile(
+    r'\b(?P<old>from|original(?:ly)?|previously|formerly|instead of|old|'
+    r'was)\b|\b(?P<new>to|now|new|until|postponed to|pushed to)\b', re.I)
+
+
+def _date_side(before):
+    """'old', 'new' or None for the words a date owns ahead of it."""
+    side = None
+    for m in _OLD_OR_NEW_CUE.finditer(before or ''):
+        side = 'old' if m.group('old') else 'new'
+    return side
 
 
 def _date_segments(quote, anchor):
@@ -16701,14 +16713,15 @@ def _date_role_holds(role, quote, letter_date, email_date, entry, anchor):
     booking_or_sent_day: the row shows the day something was booked or
     sent, so email_date (the real day) must NOT be a booking date in the
     quote, and letter_date must be one (or the day the email was sent).
-    changed_day: email_date is the new day, never the one introduced by
-    "from" / "originally". deadline: email_date carries a due / by cue.
+    changed_day: the quote holds both dates, letter_date marked as the old
+    day ("from", "originally") and email_date as the new one ("to", "now").
+    deadline: email_date carries a due / by cue.
     event_day: email_date is not a booking day or an old day."""
     seg = _date_segments(quote, anchor)
     real = [b for d, b, _a in seg if d == email_date]
     if not real:
         return False
-    old_real = all(_OLD_DAY_CUE.search(b) for b in real)
+    old_real = all(_date_side(b) == 'old' for b in real)
     booking_real = _date_means(seg, email_date, _BOOKING_CUE)
     if role == 'booking_or_sent_day':
         if booking_real:
@@ -16717,10 +16730,14 @@ def _date_role_holds(role, quote, letter_date, email_date, entry, anchor):
             return True
         return bool(_date_means(seg, letter_date, _BOOKING_CUE))
     if role == 'changed_day':
-        if old_real:
-            return False
+        # Positive evidence of BOTH sides, in this one quote: the row's
+        # date marked as the old day, the email's date as the new one.
+        # A quote that stops before the new day proves nothing.
         shown = [b for d, b, _a in seg if d == letter_date]
-        return not shown or any(_OLD_DAY_CUE.search(b) for b in shown)
+        return (bool(shown)
+                and any(_date_side(b) == 'old' for b in shown)
+                and any(_date_side(b) == 'new' for b in real)
+                and not old_real)
     if role == 'deadline':
         return bool(_date_means(seg, email_date, _DEADLINE_CUE)) and (
             not booking_real)
@@ -16789,21 +16806,45 @@ def _quote_states(what, quote, children=None):
     return len(want & have) * 2 >= len(want)
 
 
+# A missing item that starts with one of these is a to-do; only a to-do
+# (or an event whose own detail line asks for it) covers it.
+_JUDGE_TODO_VERBS = frozenset((
+    'return sign submit pay rsvp complete fill bring register send order '
+    'buy reply book confirm upload email call schedule renew enroll pack '
+    'drop pick wear turn').split())
+
+
+def _item_is_todo(what):
+    words = re.findall(r'[a-z]+', (what or '').lower())
+    return bool(words) and words[0] in _JUDGE_TODO_VERBS
+
+
 def _letter_has_item(what, quote, rows, children=None):
-    """Some row already says it: the same thing by name, or a row whose
-    own subject words (two or more) the item and its quote carry."""
-    told = _content_words(what, children) | _content_words(quote, children)
+    """Some row already says THIS item, judged on the item's own words and
+    role, never on the words around it in the quote: a "Zoo field trip"
+    event does not cover a missing "Return zoo permission form" to-do just
+    because the quote names the trip. `quote` is accepted for symmetry and
+    deliberately unused."""
     want = _content_words(what, children)
+    core = {w for w in want if w not in _JUDGE_TODO_VERBS}
+    todo = _item_is_todo(what)
+    verbs = {w for w in want if w in _JUDGE_TODO_VERBS}
     for r in rows:
         title = r.get('title') or ''
+        detail = r.get('detail') or ''
+        row_todo = r.get('role') == 'todo' or r.get('kind') == 'action'
+        if todo and not row_todo:
+            # An event covers a to-do only when its own detail line asks
+            # for the same thing, verb and all.
+            told = _content_words(detail, children)
+            if not (verbs & told and core and (
+                    len(core & told) * 5 >= len(core) * 3)):
+                continue
         if _bakeoff_same(what, title):
             return True
-        mine = _content_words(f"{title} {r.get('detail') or ''}", children)
-        head = _content_words(title, children)
-        if len(head) >= 2 and head & want and (
-                len(head & told) * 5 >= len(head) * 3):
-            return True
-        if mine and want and want <= mine:
+        mine = _content_words(f'{title} {detail}', children)
+        if core and (core <= mine or (
+                len(core) >= 2 and len(core & mine) * 5 >= len(core) * 3)):
             return True
     return False
 

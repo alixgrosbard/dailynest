@@ -1051,15 +1051,24 @@ def test_a_role_that_contradicts_the_quotes_wording_is_dropped():
     assert len(_wd(zoo, [claim], email=plain)['wrong_date']) == 1
     assert _wd(zoo, [dict(claim, role='deadline')], email=plain)[
         'wrong_date'] == []
-    # Changed-day wording supports changed_day, not event_day.
-    moved = _email(1, body='Picture day is moved to Saturday, October 10.',
+    # Changed-day wording supports changed_day, not event_day, and only
+    # when the quote itself shows both the old day and the new one.
+    moved = _email(1, body=('Picture day is moved from October 4 to '
+                            'Saturday, October 10.'),
                    sent='Fri, 25 Sep 2026 09:00:00 -0400')
     pic = [_row('Picture day', date='2026-10-04')]
-    claim = _date_claim(1, 'Picture day is moved to Saturday, October 10',
-                        '2026-10-04', '2026-10-10', 'changed_day')
+    claim = _date_claim(
+        1, 'Picture day is moved from October 4 to Saturday, October 10',
+        '2026-10-04', '2026-10-10', 'changed_day')
     assert len(_wd(pic, [claim], email=moved)['wrong_date']) == 1
     assert _wd(pic, [dict(claim, role='event_day')], email=moved)[
         'wrong_date'] == []
+    # Only the new day in the quote: the old day is not proven, refused.
+    new_only = _email(1, body='Picture day is moved to Saturday, October 10.',
+                      sent='Fri, 25 Sep 2026 09:00:00 -0400')
+    half = dict(claim, quote='Picture day is moved to Saturday, October 10')
+    g = _wd(pic, [half], email=new_only)
+    assert g['wrong_date'] == [] and g['unverified']['wrong_date'] == 1
 
 
 # --- the reading cap is a real cap ----------------------------------------
@@ -1575,3 +1584,73 @@ def test_each_date_owns_only_the_words_next_to_it():
                                '2026-10-02', entry, anchor) is False
     assert od._date_role_holds('event_day', q, '2027-01-10', '2026-10-02',
                                entry, anchor) is False
+
+
+# --- round 2 (Astra, 2026-10-17) -------------------------------------------
+
+ORIGINAL = _email(1, subject='Practice change', body=(
+    'Soccer practice moved from the original date of October 3 to '
+    'October 10.'), sent='Thu, 01 Oct 2026 09:00:00 -0400')
+
+
+def test_a_quote_that_stops_at_the_old_day_cannot_convict_the_new_day():
+    right = [_row('Soccer practice', date='2026-10-10')]
+    cut = {'row': 1, 'email': 1, 'role': 'changed_day',
+           'quote': 'Soccer practice moved from the original date of '
+                    'October 3',
+           'letter_date': '2026-10-10', 'email_date': '2026-10-03'}
+    for role in od._JUDGE_ROLES:
+        assert _grade({'wrong_date': [dict(cut, role=role)]}, right,
+                      [ORIGINAL])['wrong_date'] == [], role
+    # The whole sentence still convicts a row left on the old day.
+    wrong = [_row('Soccer practice', date='2026-10-03')]
+    full = dict(cut, quote=('Soccer practice moved from the original date '
+                            'of October 3 to October 10'),
+                letter_date='2026-10-03', email_date='2026-10-10')
+    assert len(_grade({'wrong_date': [full]}, wrong, [ORIGINAL])[
+        'wrong_date']) == 1
+    # And with the full sentence the dates cannot be swapped.
+    swapped = dict(full, letter_date='2026-10-10', email_date='2026-10-03')
+    assert _grade({'wrong_date': [swapped]}, right, [ORIGINAL])[
+        'wrong_date'] == []
+
+
+def test_which_side_of_a_change_a_date_is_on():
+    assert od._date_side('moved from the original date of ') == 'old'
+    assert od._date_side(' to ') == 'new'
+    assert od._date_side('Picture day was rescheduled to ') == 'new'
+    assert od._date_side('originally scheduled for ') == 'old'
+    assert od._date_side('Lessons begin ') is None
+
+
+ZOO_FORM = _email(1, subject='Zoo trip', body=(
+    'Return the zoo permission form by October 6 for the zoo field trip '
+    'on October 10.'), sent='Thu, 01 Oct 2026 09:00:00 -0400')
+
+
+def test_the_trip_event_does_not_cover_the_missing_permission_form():
+    raw = {'missing': [{
+        'email': 1, 'what': 'Return zoo permission form',
+        'quote': ('Return the zoo permission form by October 6 for the zoo '
+                  'field trip on October 10')}]}
+    trip = [_row('Zoo field trip', date='2026-10-10')]
+    g = od.grade_judged_letter(raw, trip, _entries([ZOO_FORM]), TODAY, 0,
+                               KIDS)
+    assert len(g['missing']) == 1                 # the to-do really is missing
+    # A to-do for the form covers it, whatever its exact words.
+    for title in ('Return zoo permission form', 'Zoo permission slip'):
+        todo = trip + [_row(title, date='2026-10-06', kind='action')]
+        g = od.grade_judged_letter(raw, todo, _entries([ZOO_FORM]), TODAY,
+                                   0, KIDS)
+        assert g['missing'] == [], title
+    # So does the trip row when its own detail line asks for the form.
+    told = [_row('Zoo field trip', date='2026-10-10',
+                 detail='Return the zoo permission form by Oct 6')]
+    g = od.grade_judged_letter(raw, told, _entries([ZOO_FORM]), TODAY, 0,
+                               KIDS)
+    assert g['missing'] == []
+    # A missing EVENT is covered by the event row.
+    raw_event = {'missing': [dict(raw['missing'][0], what='Zoo field trip')]}
+    g = od.grade_judged_letter(raw_event, trip, _entries([ZOO_FORM]), TODAY,
+                               0, KIDS)
+    assert g['missing'] == []
