@@ -266,6 +266,46 @@ class TestTicketConfirmationStaysTwo:
         assert len(kept) == 2
         assert rh.detail_same_fact(rows[0], rows[1], 'event', KIDS, ORGS) is False
 
+    def test_a_count_after_for_stays_two(self):
+        rows = [
+            _event('Tickets for two children.',
+                   'Name will be on the guest list.'),
+            _event('Tickets for one child.',
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+        assert rh.detail_same_fact(rows[0], rows[1], 'event', KIDS, ORGS) is False
+        assert rh._purchase_pairs(rows[0]['title']) == frozenset({('2', 'child')})
+        assert rh._purchase_pairs(rows[1]['title']) == frozenset({('1', 'child')})
+
+    def test_a_colon_count_stays_two(self):
+        rows = [
+            _event('Castle day',
+                   'Tickets: 2 adults. Name will be on the guest list.'),
+            _event('Castle day',
+                   'Tickets: 1 adult. Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+        assert rh._purchase_pairs(rows[0]['description']) == frozenset({('2', 'adult')})
+        assert rh._purchase_pairs(rows[1]['description']) == frozenset({('1', 'adult')})
+
+    def test_an_x_count_stays_two(self):
+        rows = [
+            _event('Castle day',
+                   'Adult tickets x2. Name will be on the guest list.'),
+            _event('Castle day',
+                   'Adult tickets x1. Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+        assert rh._purchase_pairs('Adult tickets x2') == frozenset({('2', 'adult')})
+        assert rh._purchase_pairs('Adult tickets x1') == frozenset({('1', 'adult')})
+
     def test_the_same_vip_purchase_still_folds(self):
         rows = [
             _event('Two VIP tickets purchased. '

@@ -3594,13 +3594,41 @@ def _purchase_noun_indexes(words):
     return [i for i, _word in enumerate(words) if _is_guest_noun(words, i)]
 
 
+def _count_value(word):
+    """A number, or the same number written "x2" / "2x"."""
+    base = _word_base(word)
+    match = (re.fullmatch(r'[x×](\d+)', base)
+             or re.fullmatch(r'(\d+)[x×]', base))
+    if match:
+        return _norm_count(match.group(1))
+    if _is_count_word(word):
+        return _norm_count(base)
+    return None
+
+
+def _collect_purchase_facts(words):
+    """Counts and child/adult words in one side of a ticket word.
+    "for", "x", and other words in between are not part of the pair."""
+    counts, audiences = [], []
+    for word in words:
+        if _word_base(word) in ('for', 'x', '×'):
+            continue
+        count = _count_value(word)
+        if count:
+            counts.append(count)
+        elif _is_audience_word(word):
+            audiences.append(_norm_audience(word))
+    return counts, audiences
+
+
 def _parse_purchases(text):
     """(pairs, uncertain). Each pair is (count or None, audience or None).
 
-    The count and the child/adult word may sit anywhere before the ticket
-    word. Anything else in between is a modifier and is ignored. Two
-    counts, or both child and adult, in front of one ticket word is
-    uncertain: the rows stay two rather than guessing."""
+    The count and the child/adult word may sit on either side of the
+    ticket word: "two VIP tickets", "tickets for two children",
+    "tickets: 2 adults", "adult tickets x2". Anything else in between is
+    a modifier. Two different counts, or both child and adult, on one
+    ticket word is uncertain: the rows stay two rather than guessing."""
     pairs = []
     uncertain = False
     any_noun = False
@@ -3620,16 +3648,12 @@ def _parse_purchases(text):
         for nth, index in enumerate(nouns):
             window = words[previous + 1:index]
             previous = index
-            counts, audiences = [], []
-            for word in window:
-                if _is_count_word(word):
-                    counts.append(_norm_count(_word_base(word)))
-                elif _is_audience_word(word):
-                    audiences.append(_norm_audience(word))
-            later = words[index + 1:nouns[nth + 1]] if nth + 1 < len(nouns) else words[index + 1:]
-            if (len(later) >= 2 and _word_base(later[0]) == 'for'
-                    and _is_audience_word(later[1])):
-                audiences.append(_norm_audience(later[1]))
+            later = (words[index + 1:nouns[nth + 1]]
+                     if nth + 1 < len(nouns) else words[index + 1:])
+            before_counts, before_audiences = _collect_purchase_facts(window)
+            after_counts, after_audiences = _collect_purchase_facts(later)
+            counts = before_counts + after_counts
+            audiences = before_audiences + after_audiences
             if len(set(counts)) > 1 or len(set(audiences)) > 1:
                 uncertain = True
                 continue
@@ -3704,15 +3728,16 @@ def _places_conflict(left, right) -> bool:
 def _confirmation_facts_conflict(ra, rb, kind, kid_names, org_names) -> bool:
     """The whole rows disagree, so no single shared sentence may fold them.
 
-    A count or a child/adult word the other row contradicts keeps both
-    rows. So does a purchase we cannot read cleanly."""
+    A count or a child/adult word one row has and the other lacks, or a
+    different number, keeps both rows. So does a purchase we cannot read
+    cleanly."""
     text_a = _row_plain_text(ra, kind)
     text_b = _row_plain_text(rb, kind)
     pairs_a, uncertain_a = _parse_purchases(text_a)
     pairs_b, uncertain_b = _parse_purchases(text_b)
     if uncertain_a or uncertain_b:
         return True
-    if pairs_a and pairs_b and pairs_a != pairs_b:
+    if pairs_a != pairs_b:
         return True
     return _places_conflict(
         _row_places(ra, kid_names, org_names),
