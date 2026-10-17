@@ -424,3 +424,60 @@ class TestSchoolDayOffFoldsOnce:
         span['end_date'] = '2026-11-04'
         kept, _actions, _dropped = one_fact_one_row([day, span], [], KIDS, ORGS)
         assert len(kept) == 2
+
+
+def _visible(html):
+    import re
+    text = re.sub(r'<style[\s\S]*?</style>', ' ', html or '', flags=re.I)
+    text = re.sub(r'<[^>]+>', ' ', text)
+    return re.sub(r'\s+', ' ', text)
+
+
+def _built_letter(events):
+    """The one-brain letter, drawn the same way a send draws it."""
+    from datetime import datetime
+    from digest_sender import DigestSender
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=None, user_id='u1')
+    sender._v2_local_now_cache = datetime(2026, 10, 15, 7, 0)
+    sender._evening_letter_active_cache = False
+    data = {'_one_brain_two_layer': True, 'action_items': [],
+            'events': events}
+    html = sender._generate_html_v2_one_brain(data, 2)
+    return html, _visible(html)
+
+
+class TestTheLetterBuilderPrintsItOnce:
+    def test_two_ticket_rows_become_one_row_in_the_letter(self):
+        html, visible = _built_letter([
+            {'title': 'Castle day', 'date': '2026-11-01',
+             'description': PURCHASED},
+            {'title': 'Castle day', 'date': '2026-11-01',
+             'description': ADMISSION},
+        ])
+        assert html.count('data-dn-one-brain-row="1"') == 1
+        lowered = visible.lower()
+        assert 'general admission' in lowered
+        assert 'hempstead' in lowered
+        assert lowered.count('guest list') == 1
+
+    def test_one_detail_that_says_the_purchase_twice_prints_it_once(self):
+        detail = (
+            'Hempstead House, Sands Point Preserve Conservancy, '
+            '127 Middle Neck Road. '
+            + PURCHASED + '. ' + ADMISSION
+            + ' Print the confirmation and bring it.'
+        )
+        html, visible = _built_letter([{
+            'title': 'Princess and Villains Day at the Castle',
+            'date': '2026-11-01',
+            'description': detail,
+        }])
+        assert html.count('data-dn-one-brain-row="1"') == 1
+        lowered = visible.lower()
+        assert 'two child' in lowered
+        assert 'general admission' in lowered
+        assert 'hempstead' in lowered
+        assert 'print the confirmation' in lowered
+        assert lowered.count('guest list') == 1
+        assert 'purchased' not in lowered

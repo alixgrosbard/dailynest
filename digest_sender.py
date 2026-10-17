@@ -339,6 +339,21 @@ def _soften_dashes_in_text_nodes(html_out: str) -> str:
     return ''.join(out)
 
 
+def _collapse_detail_repeats(text):
+    """One confirmation written two ways inside a detail prints once.
+
+    The one-brain letter draws its own rows, so this has to run here and
+    not only in the older description drawer. Fail-open: the original text.
+    """
+    if not text:
+        return text
+    try:
+        from row_hygiene import collapse_repeated_facts
+        return collapse_repeated_facts(text)
+    except Exception:
+        return text
+
+
 def _esc(value) -> str:
     """HTML-escape a value for safe interpolation into digest HTML.
 
@@ -8622,15 +8637,16 @@ class DigestSender:
                     # prep line (the HTML compact row's detail), so its
                     # text twin carries both.
                     if self._clean_letter_active():
-                        _compact_description = str(
-                            item.get('description') or '').strip()
+                        _compact_description = _collapse_detail_repeats(str(
+                            item.get('description') or '').strip())
                         if _compact_description:
                             lines.append('  ' + _compact_description)
                         if kind == 'event' and item.get('_context_line'):
                             lines.append('  ' + str(item.get('_context_line')))
                     lines.append('')
                     continue
-                description = str(item.get('description') or '').strip()
+                description = _collapse_detail_repeats(str(
+                    item.get('description') or '').strip())
                 if self._briefing_upgrades_enabled():
                     state_status = str(
                         item.get('_state_status') or '').strip().lower()
@@ -27323,6 +27339,7 @@ class DigestSender:
         child = str(item.get('child') or '').strip()
         location = str(item.get('location') or '').strip()
         description = str(item.get('description') or '').strip()
+        description = _collapse_detail_repeats(description)
         state_status = str(item.get('_state_status') or '').strip().lower()
         if state_status == 'cancelled':
             state_status = 'canceled'
