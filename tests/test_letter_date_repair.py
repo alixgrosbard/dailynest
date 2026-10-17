@@ -240,6 +240,15 @@ def test_a_grade_list_with_an_oxford_comma_is_kept_whole():
     assert counted['description'] == 'Practice Oct 18, 2, 3, and 4 water bottles.'
 
 
+def test_any_words_after_a_date_are_kept():
+    # "siblings" is not a special case. A word after the numbers means
+    # the list is not a date, so none of it is deleted.
+    text = 'Practice Oct 18, 1st, 2nd, and 3rd siblings only.'
+    row = _practice(description=text)
+    _run({'events': [row]}, [PRACTICE])
+    assert row['description'] == text
+
+
 def test_an_oxford_comma_day_list_is_still_removed():
     row = _practice(description='Also Oct 3, 10, and 17.')
     _run({'events': [row]}, [PRACTICE])

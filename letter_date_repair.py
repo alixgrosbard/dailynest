@@ -47,23 +47,11 @@ _WINDOW_CUE_RE = re.compile(
     r'(?i)\b(?:turn[\s-]?ins?|submit(?:ted)?|due|deadline|return(?:ed)?|'
     r'drop[\s-]?offs?|hand[\s-]?ins?|bring|closes?|closing|rsvp|'
     r'by|before|until|no\s+later\s+than)\b')
-# After a day-list number: the end of the phrase, or another day. A word
-# ("2 water bottles") means the number is a quantity.
-_DATE_TAIL_FOLLOW_RE = re.compile(
-    r'(?i)^(?:\s*$|\s*[.,;:)]|\s*(?:,|or|and|&|/)\s*\d{1,2}\b)')
-# A grade, a count, or an instruction after the number means it is not a
-# day. The whole list is read first, including an Oxford comma
-# ("1st, 2nd, and 3rd grade", "2, 3, and 4 water bottles").
-_LIST_JOIN = r'(?:,\s*(?:and\s+|or\s+|&\s+)?|(?:and|or|&|/)\s+)'
-_NOT_A_DATE_WORD_RE = re.compile(
-    r'(?i)^(?:\s*' + _LIST_JOIN + r'\d{1,2}(?:st|nd|rd|th)?\b)*'
-    r'\s*-?\s*(?:grades?|graders?|'
-    r'bottles?|cups?|box(?:es)?|bags?|packs?|'
-    r'water|snacks?|kids?|child(?:ren)?|students?|'
-    r'only|please|bring|required|needed|each|per|'
-    r'place|prizes?|priority|come|steps?|rounds?|'
-    r'items?|pairs?|shirts?|forms?|copies|dollars?|'
-    r'half|servings?)\b')
+# A run of day numbers joined the way a date list is joined
+# ("or 20", "10, and 17", "1st, 2nd, and 3rd").
+_DAY_LIST_TOKEN_RE = re.compile(
+    r'(?i)\s*(?:,\s*(?:(?:and|or)\b\s+|&\s+)?|(?:\b(?:and|or)\b|&|/)\s+)'
+    r'\d{1,2}(?:st|nd|rd|th)?\b')
 
 
 # ------------------------------------------------------------ small helpers
@@ -276,27 +264,36 @@ def _tidy(text):
 
 
 def _tail_is_another_day(match, after):
-    """True when the number continues a date ("or 20", "10 and 17").
+    """True only when this number is clearly another date.
 
-    A grade, a quantity, or an instruction after it is not a day
-    ("1st grade only", "2 water bottles"), ordinal or not. A list of
-    them is one phrase ("1st, 2nd, and 3rd grade"): if the words at the
-    end say grade or a count, none of the numbers is a day. An ordinal
-    is another day only when nothing follows it but the end of the
-    phrase, or another day ("10th and 17", "10, and 17")."""
-    after = after or ''
-    if _NOT_A_DATE_WORD_RE.match(after):
+    The words after a date are another date when they are nothing but
+    day numbers ("or 20", "10, and 17"). Any other word means keep the
+    whole list, whatever the word is ("2 water bottles", "1st grade
+    only", "1st, 2nd, and 3rd grade only")."""
+    phrase = (match.group(0) or '') + (after or '')
+    pos = 0
+    found = 0
+    while True:
+        token = _DAY_LIST_TOKEN_RE.match(phrase, pos)
+        if not token:
+            break
+        found += 1
+        pos = token.end()
+    if not found:
         return False
-    raw = match.group(0)
-    if re.search(r'(?i)\bor\b|/', raw):
+    rest = phrase[pos:].lstrip()
+    if not rest:
         return True
-    return bool(_DATE_TAIL_FOLLOW_RE.match(after))
+    if rest[0] in '.,;:!?':
+        rest = re.sub(r'^[.,;:!?)\]]+\s*', '', rest)
+        if not rest or rest[0].isupper():
+            return True
+    return False
 
 
 def _strip_unstated_tails(text, stated_md, anchor):
-    """Delete a day tail ("or 20", ", 17") whose day the email never writes.
-    The primary date token, any tail the email does state, and a quantity
-    after a date ("2 water bottles") stay."""
+    """Delete a day tail the email never wrote, and only when the wording
+    is clearly another date ("or 20", ", 17"). Anything else stays."""
     text = str(text or '')
     if not text:
         return text
