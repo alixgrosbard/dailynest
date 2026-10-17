@@ -33,20 +33,49 @@ def _db(tmp, name='iso.db'):
 
 
 def _letter(db, user_id, children, today='2026-10-17'):
-    """The same HTML builder a morning letter uses, with this account's days."""
+    """Body, plain text, and subject of the morning letter, together.
+
+    The subject is part of what she sees in the inbox, so a leaked title
+    has to be absent from all three.
+    """
     from datetime import datetime
     import oneshot_digest
     parsed = sc.merge_stored_school_days(
         db, user_id, {'events': []}, children, today)
-    html, _text, _subject = oneshot_digest.render_oneshot_html(
+    html, text, subject = oneshot_digest.render_oneshot_html(
         db, user_id, parsed, now=datetime(2026, 10, 17, 7, 0))
-    return html
+    return '\n'.join([html or '', text or '', subject or ''])
 
 
 def _dashboard(db, user_id):
     from web_server import _build_on_deck_items
     items = _build_on_deck_items(db, user_id)
     return ' '.join((item.get('item_text') or '') for item in items)
+
+
+def _dashboard_page(db, user_id, monkeypatch):
+    """The real dashboard page, v3 and the home layout, as HTML."""
+    import web_server as ws
+    from database import Database
+    from flask import session
+    db.update_user(
+        user_id, onboarding_complete=1, grandfathered=1, is_active=1)
+    path = str(db.db_path)
+    orig = Database.__init__
+
+    def patched(self, db_path=None):
+        orig(self, db_path=path)
+
+    monkeypatch.setattr(Database, '__init__', patched)
+    pages = []
+    for query in ('/dashboard', '/dashboard?home_v4=1'):
+        with ws.app.test_request_context(query):
+            session['user_id'] = user_id
+            page = ws.dashboard()
+        if hasattr(page, 'get_data'):
+            page = page.get_data(as_text=True)
+        pages.append(page or '')
+    return '\n'.join(pages)
 
 
 def test_two_accounts_at_riverside_do_not_share_days(tmp_path):
@@ -221,6 +250,14 @@ def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
     conn.execute(
         """INSERT INTO pending_events
                (event_id, user_id, title, start_time, source_subject,
+                school_calendar_key, source_email_id)
+           VALUES ('leak-b', ?, 'Leaked picnic from the shared calendar',
+                   '2026-10-20T15:00:00', 'published school calendar',
+                   'riverside', '')""",
+        (bea,))
+    conn.execute(
+        """INSERT INTO pending_events
+               (event_id, user_id, title, start_time, source_subject,
                 source_email_id)
            VALUES ('bea-mail', ?, 'Bea email reminder',
                    '2026-10-20T16:00:00', 'class note', 'msg-1')""",
@@ -268,12 +305,24 @@ def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
     ada_letter = _letter(db, ada, ada_kids)
     bea_letter = _letter(db, bea, bea_kids)
     dashboard = _dashboard(db, bea)
+    page = _dashboard_page(db, bea, monkeypatch)
     assert 'Fetched for this family' in ada_letter
     assert 'Fetched for this family' in bea_letter
     assert 'Leaked picnic from the shared calendar' not in ada_letter
     assert 'Leaked picnic from the shared calendar' not in bea_letter
     assert 'Leaked picnic from the shared calendar' not in dashboard
+    assert 'Leaked picnic from the shared calendar' not in page
     assert 'Bea email reminder' in dashboard
+    assert 'Bea email reminder' in page
+    with db._connection() as conn:
+        ada_ids = {row[0] for row in conn.execute(
+            "SELECT id FROM school_calendar_events WHERE user_id = ?",
+            (ada,))}
+        bea_ids = {row[0] for row in conn.execute(
+            "SELECT id FROM school_calendar_events WHERE user_id = ?",
+            (bea,))}
+    assert ada_ids and bea_ids
+    assert ada_ids.isdisjoint(bea_ids)
 
 
 def test_send_guard_refuses_a_row_with_no_owner(capsys):
@@ -295,25 +344,57 @@ def test_send_guard_refuses_mixed_and_conflicting_owners(capsys):
     assert '[account-boundary]' in capsys.readouterr().out
 
 
-def test_letter_builder_records_an_untagged_row_on_a_private_copy(tmp_path):
-    db = _db(tmp_path, 'claim.db')
-    ada = db.create_user('ada-claim@example.com', 'g-ada-c', 'Ada')
-    from account_boundary import claim_parsed_for_account, screen_parsed
+def test_live_send_blocks_when_a_row_has_no_owner(tmp_path, monkeypatch, capsys):
+    db = _db(tmp_path, 'send.db')
+    ada = db.create_user('ada-send@example.com', 'g-ada-s', 'Ada')
+    db.log_digest(1, 1, 'prior digest', user_id=ada)
+    sent = []
+
+    def _fake_send(*args, **kwargs):
+        sent.append(kwargs or args)
+        return {'id': 'should-not-send'}
+
+    import email_service
+    monkeypatch.setattr(email_service, 'send_email', _fake_send)
     from digest_sender import DigestSender
     sender = DigestSender(MagicMock(), 'https://dailynest.io', db, user_id=ada)
-    original = {'title': 'Bring a water bottle', 'child': 'Ari', 'date': '2026-11-20'}
-    parsed = {'events': [original]}
+    row = {'title': 'Bring a water bottle', 'child': 'Ari', 'date': '2026-10-18'}
     with pytest.raises(ForeignAccountItem):
         sender.generate_and_send(
-            ['ada-claim@example.com'],
-            {'events': [{'title': 'Ada picnic', 'user_id': 'someone-else'}]},
-            1, dry_run=True)
-    claimed = screen_parsed(ada, claim_parsed_for_account(ada, parsed))
-    assert original.get('account_id') is None
-    assert claimed['events'][0]['account_id'] == ada
-    assert claimed['events'][0]['user_id'] == ada
-    assert sender._screen_account_boundary(parsed) is parsed
-    assert original.get('account_id') is None
+            ['ada-send@example.com'],
+            {'events': [row], '_ownership_unproven': True},
+            1)
+    assert sent == []
+    assert 'account_id' not in row
+    assert 'user_id' not in row
+    assert '[account-boundary]' in capsys.readouterr().out
+
+
+def test_live_send_blocks_another_accounts_row(tmp_path, monkeypatch, capsys):
+    db = _db(tmp_path, 'send-foreign.db')
+    ada = db.create_user('ada-foreign@example.com', 'g-ada-f', 'Ada')
+    db.log_digest(1, 1, 'prior digest', user_id=ada)
+    sent = []
+
+    def _fake_send(*args, **kwargs):
+        sent.append(kwargs or args)
+        return {'id': 'should-not-send'}
+
+    import email_service
+    monkeypatch.setattr(email_service, 'send_email', _fake_send)
+    from digest_sender import DigestSender
+    sender = DigestSender(MagicMock(), 'https://dailynest.io', db, user_id=ada)
+    with pytest.raises(ForeignAccountItem):
+        sender.generate_and_send(
+            ['ada-foreign@example.com'],
+            {'events': [{
+                'title': 'Ada picnic',
+                'user_id': 'someone-else',
+                'date': '2026-10-18',
+            }], '_ownership_unproven': True},
+            1)
+    assert sent == []
+    assert '[account-boundary]' in capsys.readouterr().out
 
 
 def test_send_guard_refuses_another_accounts_item():

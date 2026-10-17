@@ -5156,7 +5156,6 @@ class DigestSender:
 
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
-        parsed_data = self._screen_account_boundary(parsed_data)
         if isinstance(to_emails, str):
             to_emails = [to_emails]
         if not dry_run:
@@ -5795,6 +5794,10 @@ class DigestSender:
                       f'(notice suppressed): {_bc_claim_err}')
         _briefing_frozen_html = base_html
         _briefing_frozen_text = base_text
+        # Ownership is the last check before the mail provider. The letter
+        # is already rendered, so this sees the rows that would actually
+        # go out. A missing owner is a block, not a guess.
+        self._refuse_foreign_letter(parsed_data)
         # This is the final normal-send boundary. It intentionally sits after
         # editor, contract, and change-notice mutations, immediately before
         # the provider send loop. The older digest safety gate is advisory and
@@ -6843,26 +6846,30 @@ class DigestSender:
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
 
-    def _screen_account_boundary(self, parsed_data):
-        """Refuse a letter that contains another account's item.
+    def _refuse_foreign_letter(self, parsed_data):
+        """Stop the send unless every final row names this account.
 
-        A row that names nobody is recorded as this account on a private
-        copy, then checked. A row that names someone else, or names two
-        accounts, is refused before anything is sent. The caller's rows
-        are not changed.
+        Called once the letter has been rendered, immediately before the
+        mail provider. A row with no owner, the wrong owner, or two
+        owners is logged and ForeignAccountItem is raised. Nothing here
+        writes an owner onto a row.
         """
-        from account_boundary import claim_parsed_for_account, screen_parsed
-        recipient = getattr(self, 'user_id', None)
-        # Check a private copy. Recording this account on a row that names
-        # nobody must not stick to the caller's dicts: the same briefing
-        # can be rendered for more than one look, and a later edit has to
-        # land on the row the caller still holds.
-        claimed = claim_parsed_for_account(recipient, parsed_data or {})
-        screen_parsed(recipient, claimed, surface='letter')
+        from account_boundary import screen_items, screen_parsed
+        recipient = str(getattr(self, 'user_id', None) or '').strip()
+        if not recipient:
+            return parsed_data
+        screen_parsed(recipient, parsed_data or {}, surface='letter')
+        rendered = []
+        for pair in getattr(self, '_v2_rendered_op_items', None) or []:
+            item = (pair[1] if isinstance(pair, (list, tuple)) and len(pair) >= 2
+                    else pair)
+            if isinstance(item, dict):
+                rendered.append(item)
+        if rendered:
+            screen_items(recipient, rendered, surface='letter')
         return parsed_data
 
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
-        parsed_data = self._screen_account_boundary(parsed_data)
         if getattr(self, '_use_v2_layout', False):
             try:
                 rendered_html = self._generate_html_v2(parsed_data, email_count)
@@ -28003,7 +28010,6 @@ class DigestSender:
         return self._briefing_changes_finalize(one_brain_html)[0]
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
-        parsed_data = self._screen_account_boundary(parsed_data)
         # 2.0 format lock: the 7am letter, even if this caller forgot the
         # force flags or left `_render_variant` at its default `prod`.
         if self._is_oneshot_render():

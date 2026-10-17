@@ -2467,7 +2467,7 @@ def stamp_stored_school_days(db, user_id, parsed, today_iso):
     stamped = 0
     for row in rows:
         row_owner = str(row.get('user_id') or '').strip()
-        if row_owner and row_owner != str(user_id):
+        if row_owner != str(user_id):
             continue
         date = (row.get('date') or '')[:10]
         title = (row.get('title') or '').strip()
@@ -4027,7 +4027,7 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
     added = stamped = 0
     for row in rows:
         row_owner = str(row.get('user_id') or '').strip()
-        if row_owner and row_owner != str(user_id):
+        if row_owner != str(user_id):
             continue
         date = (row.get('date') or '')[:10]
         title = (row.get('title') or '').strip()
@@ -4046,6 +4046,8 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
             [c.get('name') for c in children or [] if c.get('name')])
         for existing in existing_rows:
             _stamp_published_school_day(existing, kind)
+            from account_boundary import note_source_owner
+            note_source_owner(existing, row_owner)
             existing['_school_calendar_key'] = (
                 existing.get('_school_calendar_key')
                 or existing.get('school_calendar_key') or key)
@@ -4075,7 +4077,9 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
             'source_email_num': None,
             'gmail_id': '',
             'source': 'school_calendar',
-            'account_id': str(user_id),
+            'account_id': row_owner,
+            'user_id': row_owner,
+            'owner_id': row_owner,
             '_school_calendar': True,
             '_origin': 'published_calendar',
             '_school_calendar_kind': kind,

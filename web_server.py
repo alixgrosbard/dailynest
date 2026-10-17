@@ -6490,7 +6490,15 @@ def dashboard():
                 key=lambda h: (h.get('item_date') or h.get('created_at') or ''),
                 reverse=True,
             )
-            latest_line = (durable_sorted[0].get('title') or '').strip()
+            top = durable_sorted[0]
+            owner = str(top.get('user_id') or '').strip()
+            if _keep_account_rows(state_owner_uid, [{
+                    'title': top.get('title') or '',
+                    'account_id': owner,
+                    'user_id': owner,
+                    'owner_id': owner,
+            }]):
+                latest_line = (top.get('title') or '').strip()
         meta_parts = []
         if profile and profile.get('current_school'):
             meta_parts.append(profile['current_school'])
@@ -6706,7 +6714,7 @@ def dashboard():
             with db._connection() as conn:
                 sc = conn.cursor()
                 sc.execute(
-                    "SELECT title, start_time, child_name, all_day "
+                    "SELECT title, start_time, child_name, all_day, user_id "
                     "FROM pending_events "
                     "WHERE user_id = ? AND start_time >= ? "
                     "  AND hidden_at IS NULL AND dismissed_at IS NULL "
@@ -6714,8 +6722,12 @@ def dashboard():
                     (state_owner_uid, _now_iso),
                 )
                 _next_events = [dict(zip(
-                    ('title', 'start_time', 'child_name', 'all_day'), r
+                    ('title', 'start_time', 'child_name', 'all_day', 'user_id'), r
                 )) for r in sc.fetchall()]
+                for _ev in _next_events:
+                    _ev['account_id'] = _ev.get('user_id')
+                    _ev['owner_id'] = _ev.get('user_id')
+                _next_events = _keep_account_rows(state_owner_uid, _next_events)
 
             _digest_time = format_time_filter(user.get('digest_time'))
             if _next_events:
@@ -6806,13 +6818,24 @@ def dashboard():
             with db._connection() as conn:
                 mc = conn.cursor()
                 mc.execute(
-                    "SELECT title, start_time, child_name FROM pending_events "
+                    "SELECT title, start_time, child_name, user_id FROM pending_events "
                     "WHERE user_id = ? AND start_time >= ? "
                     "  AND hidden_at IS NULL AND dismissed_at IS NULL "
                     "ORDER BY start_time ASC",
                     (state_owner_uid, _today.isoformat()),
                 )
-                for _t, _st, _cn in mc.fetchall():
+                _milestone_rows = []
+                for _t, _st, _cn, _uid in mc.fetchall():
+                    _milestone_rows.append({
+                        'title': _t, 'start_time': _st, 'child_name': _cn,
+                        'account_id': _uid, 'user_id': _uid, 'owner_id': _uid,
+                    })
+                _milestone_rows = _keep_account_rows(
+                    state_owner_uid, _milestone_rows)
+                for _row in _milestone_rows:
+                    _t = _row.get('title')
+                    _st = _row.get('start_time')
+                    _cn = _row.get('child_name')
                     if not _t or not _milestone_re.search(_t):
                         continue
                     _kn = (_cn or '').strip().split()[0].lower() if (_cn or '').strip() else ''
@@ -7099,6 +7122,15 @@ def dashboard():
                           roster_reconfirm_due=roster_reconfirm_due)
 
 
+def _keep_account_rows(user_id, rows, surface='dashboard'):
+    """Rows that name this account. A missing or foreign owner clears the list."""
+    try:
+        from account_boundary import ForeignAccountItem, screen_items
+        return screen_items(user_id, rows, surface=surface)
+    except ForeignAccountItem:
+        return []
+
+
 def _build_on_deck_items(db, user_id):
     """Build the "Coming up this week" list for the v3 dashboard.
     Returns upcoming pending events + open action items in the next
@@ -7299,12 +7331,7 @@ def _build_on_deck_items(db, user_id):
     # row is the account stored with it. A row for someone else, or a
     # row that names nobody, is not shown.
     items.sort(key=lambda i: i.get('sort_key') or '')
-    try:
-        from account_boundary import ForeignAccountItem, screen_items
-        items = screen_items(user_id, items, surface='dashboard')
-    except ForeignAccountItem:
-        return []
-    return items[:12]
+    return _keep_account_rows(user_id, items)[:12]
 
 
 def _format_when(iso_string, all_day):

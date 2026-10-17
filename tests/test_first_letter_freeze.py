@@ -1098,7 +1098,8 @@ class TestReviewSurface:
         assert not hasattr(flf, 'notify_founder_frozen')
         import inspect
         import digest_sender
-        src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
+        src = inspect.getsource(inspect.unwrap(
+            digest_sender.DigestSender.generate_and_send))
         assert 'notify_founder_frozen' not in src
         assert 'log_review_manifest' in src
 
@@ -1285,7 +1286,8 @@ class TestParkIsNotASentLetter:
         the caller silently records a delivery that never happened."""
         import inspect
         import digest_sender
-        src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
+        src = inspect.getsource(inspect.unwrap(
+            digest_sender.DigestSender.generate_and_send))
         assert '_freeze_parked = True' in src
 PREBUILD = 'DIGEST_PREBUILD_ENABLED'
 

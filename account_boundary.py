@@ -6,12 +6,11 @@ owner field on the row has to agree. A row with no owner, a row that
 names someone else, or a row that names two accounts is logged and the
 build is refused.
 
-The letter builder records the account on a private copy of a row that
-names nobody, then this check runs. The check itself does not fill in
-a missing owner, and it does not change the caller's rows.
+The check never fills in a missing owner. The account is recorded
+earlier, when the row is built from that account's own mail, upload,
+or calendar fetch.
 """
 
-import copy
 from typing import Callable, Iterable, List, Optional
 
 
@@ -92,33 +91,38 @@ def screen_items(recipient_user_id, items: Iterable, *, surface: str = 'letter',
     return kept
 
 
-def claim_parsed_for_account(recipient_user_id, parsed):
-    """Copy letter bins and record this account on rows that name nobody.
+def note_source_owner(row, source_user_id):
+    """Record the account that produced this row, when the row names nobody.
 
-    Rows that already name an account are copied unchanged so the check
-    can accept or refuse them. The caller's dicts are not changed.
+    A row that already names an account is left exactly as it is, so a
+    leaked row cannot be reassigned by filling in the recipient.
+    """
+    if not isinstance(row, dict):
+        return row
+    source = str(source_user_id or '').strip()
+    if not source or item_owners(row):
+        return row
+    for key in _OWNER_KEYS:
+        row[key] = source
+    return row
+
+
+def carry_source_owner(source_user_id, parsed):
+    """Record one account on the rows of a briefing built from its own sources.
+
+    Called by the letter pipeline after that account's mail and store
+    have been turned into rows. Rows that already name someone are not
+    touched. The send check does not call this.
     """
     if not isinstance(parsed, dict):
         return parsed
-    recipient = str(recipient_user_id or '').strip()
-    out = dict(parsed)
     for key in ITEM_BINS:
-        rows = out.get(key)
+        rows = parsed.get(key)
         if not isinstance(rows, list):
             continue
-        copied = []
         for row in rows:
-            if not isinstance(row, dict):
-                copied.append(row)
-                continue
-            row = copy.deepcopy(row)
-            owners = item_owners(row) or []
-            if recipient and not owners:
-                for owner_key in _OWNER_KEYS:
-                    row[owner_key] = recipient
-            copied.append(row)
-        out[key] = copied
-    return out
+            note_source_owner(row, source_user_id)
+    return parsed
 
 
 def screen_parsed(recipient_user_id, parsed, *, surface: str = 'letter',
