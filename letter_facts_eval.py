@@ -168,23 +168,9 @@ def _email_dict(i: int, em: dict) -> dict:
     }
 
 
-def _connect(db):
-    try:
-        from tests.neutral_db import connect
-        return connect(db)
-    except Exception:  # noqa: BLE001
-        import sqlite3
-        return sqlite3.connect(str(db.db_path))
-
-
 def _make_family(db, email: str, name: str, kids: List[dict], timezone: str) -> str:
     uid = db.create_user(email, f'google-{email}', display_name=name)
-    conn = _connect(db)
-    conn.execute(
-        "UPDATE users SET timezone = ?, is_active = 1, digest_time = '07:00' "
-        "WHERE id = ?", (timezone, uid))
-    conn.commit()
-    conn.close()
+    db.update_user(uid, timezone=timezone, is_active=1, digest_time='07:00')
     for k in kids:
         db.add_child(uid, k['name'], school=k.get('school'), grade=k.get('grade'))
     return uid
