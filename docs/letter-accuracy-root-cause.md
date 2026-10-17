@@ -8,51 +8,93 @@ This doc uses counts, mistake types, and short made-up examples. It does not nam
 
 We do not read an email and copy the facts. A model writes a new sentence. Later steps rewrite, merge, carry, or fill that sentence. Almost none of them keep the exact words and the exact spot in that family's own email.
 
-Two different graders then disagree. On the days below, about 50 to 54 of 56 letters passed the rule check (repeats, titles, "a change goes first"). On those same days, 35 to 46 of 56 families still had a fact a parent would notice was wrong. The fixes we ship are measured against the rule check, and against a frozen fold test that does not look at dates, places, or to-dos. The number in the morning note is the other grader. It runs after the letter has already been sent. So a fix can "pass" and the morning number does not move.
+Two different graders then disagree. Across the letter days below, the rule check climbed from 36 of 57 letters to every letter. On those same days the fact-check stayed at 34 to 46 families with a mistake a parent would notice. The fixes we ship are measured against the rule check, and against a frozen fold test that does not look at dates, places, or to-dos. The number in the morning note is the other grader. It runs after the letter has already been sent. So a fix can "pass" and the morning number does not move.
 
 A cross-account leak is a separate hole with the same shape: a fact is allowed into the letter without proof it belongs to this account. See #648.
 
 ## What was read
 
-Delivered founder reports, not a local preview.
+Delivered founder reports for letter days Oct 3 through Oct 16, plus the nightly digest checks in that same two weeks. Not a local preview.
 
 | Letter day | Report | Families with a mistake | Letters that met every hard rule |
 | --- | --- | --- | --- |
+| Sat Oct 3 | daily report, Oct 4 | 36 of 57 | not in that report |
+| Sun Oct 4 | daily report, Oct 5 | 34 of 57 | 36 of 57 |
+| Mon Oct 5 | daily report, Oct 6 | 41 of 57 | 48 of 57 |
 | Tue Oct 6 | daily report, Oct 7 | 46 of 57 | 50 of 57 |
+| Wed Oct 7 | daily report, Oct 8 | 37 of 56 | 52 of 56 |
+| Thu Oct 8 | daily report, Oct 9 | 41 of 55 | 52 of 55 |
 | Fri Oct 9 | daily report, Oct 10 | 41 of 56 | 54 of 56 |
+| Sat Oct 10 | daily report, Oct 11 | 40 of 56 | 57 of 57 |
+| Sun Oct 11 | daily report, Oct 12 | 37 of 56 | 56 of 56 |
 | Mon Oct 12 | daily report, Oct 13 | 43 of 56 | 53 of 56 |
+| Tue Oct 13 | none found | — | — |
 | Wed Oct 14 | morning note, Oct 15 | 42 of 56 | 51 of 56 |
 | Thu Oct 15 | morning note, Oct 16 | 35 of 56 | 51 of 56 |
 | Fri Oct 16 | morning note, Oct 17, HTML | 40 of 56 | not stated in that short note |
 
-The Oct 16 note was read as the HTML Resend sent. The Oct 14 and Oct 15 notes were read as the delivered text of the same send. The three older rows were read as the delivered daily-report text. Those reports say some letters were not fact-checked at all ("checked letters may still have unchecked parts"), so 35 to 46 is a floor, not a ceiling.
+No daily report and no morning note were found for Tue Oct 13. That day is a gap, not a zero. The Oct 16 note was read as the HTML that was sent. The Oct 14 and Oct 15 notes were read as the delivered text of the same send. The older rows were read as the delivered daily-report text. Those reports say some letters were not fact-checked at all ("checked letters may still have unchecked parts"), so 34 to 46 is a floor, not a ceiling.
 
-Fact counts on those days (families, not rows):
+Fact counts on those days (families, not rows). A blank cell means that type was not in the top of that note. It is not a zero.
 
 | Letter day | Wrong date | Wrong time | Wrong place | Wrong to-do | Made-up ask | Date missing | Repeat, a shipped fix that came back |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| Oct 3 | 15 | 5 | 8 | 13 | 7 | — | 22 families on one repeat fix, 16 on another |
+| Oct 4 | 10 | 4 | 6 | 10 | — | 9 | 38 on the main repeat fix |
+| Oct 5 | 14 | 7 | 8 | 16 | 5 | 11 | 32 |
 | Oct 6 | 15 | 6 | 8 | 14 | 11 | 15 | 25 families on one repeat fix, 31 on another |
+| Oct 7 | 11 | 8 | 10 | 14 | 6 | 5 | 32 |
+| Oct 8 | 7 | 9 | 7 | 10 | 7 | 7 | 36 |
 | Oct 9 | 15 | 13 | 8 | 12 | 5 | 11 | 33 and 37 |
+| Oct 10 | 15 | 14 | 6 | 12 | 8 | 8 | 31 |
+| Oct 11 | 10 | 9 | 6 | 14 | 8 | 8 | 31 |
 | Oct 12 | 13 | 10 | 10 | 15 | 8 | 5 | several repeat fixes, 5 to 7 families each in the lines that were printed |
-| Oct 14 | 11 | 12 | not in the top of that note | 12 | 12 | 6 | 14 |
-| Oct 15 | 11 | 8 | 9 | 13 | not in the top of that note | not in the top | 18 |
-| Oct 16 | 10 | 7 | 7 | 14 | 9 | not in the top | 16 |
+| Oct 14 | 11 | 12 | — | 12 | 12 | 6 | 14 |
+| Oct 15 | 11 | 8 | 9 | 13 | — | — | 18 |
+| Oct 16 | 10 | 7 | 7 | 14 | 9 | — | 16 |
 
-Week-over-week lines in those notes say wrong dates stayed near 12 a day, wrong to-dos near 13, wrong times near 11 then down to 7, wrong places near 7 to 8. Nothing in this window broke the pattern.
+Wrong dates stayed between 7 and 15. Wrong to-dos stayed between 10 and 16. Wrong times ran from 4 up to 14, then 7 on Oct 16. Wrong places stayed between 6 and 10. Nothing in this window broke the pattern.
 
-The Oct 12 report also said the repair queue was 788 new mistake groups, 0 being fixed, 0 fixed and proven. The Oct 6 and Oct 9 reports said the same thing with smaller totals (605 and 692 new, 0 proven). Fixes are not closed against the next morning's letters.
+The repair queue, on every report that printed it, was all new and none proven: 481 new on Oct 3, then 525, 561, 605, 632, 655, 692, 725, 753, and 788 new on Oct 12. Each of those said 0 being fixed and 0 fixed and proven. Fixes are not closed against the next morning's letters.
 
-A second check, the nightly digest spot-check, graded 8 letters a night in this window and flagged 7 or 8 of them. Its own text says those flags are possible problems, not confirmed errors. It is not the 56-family number, and it does not fail a pull request.
+Emails shortened before the writer, on the days the report printed a count. None of these days left an email out of the window.
 
-Other counts from the same reports, used below: on Oct 6 the writer was handed 5,221 emails and 242 were shortened inside 8 letters; on Oct 9, 294 emails shortened inside 10 letters; on Oct 12, 125 shortened inside 5 letters. No email was left out of the window. The date check, still watch-only, would have erased 10 to 12 dates on each of those three mornings and moved none. The Oct 17 note says a second date check is waiting on the next release.
+| Letter day | Emails handed to the writer | Shortened | Letters that had a shortened email |
+| --- | --- | --- | --- |
+| Oct 5 | 2,123 across 22 letters | 197 | 6 |
+| Oct 6 | 5,221 | 242 | 8 |
+| Oct 7 | 5,497 across 55 letters | 248 | 8 |
+| Oct 8 | 5,398 across 55 letters | 223 | 7 |
+| Oct 9 | — | 294 | 10 |
+| Oct 10 | 5,501 across 56 letters | 176 | 6 |
+| Oct 11 | 5,749 across 56 letters | 474 | 16 |
+| Oct 12 | — | 125 | 5 |
 
-Reports for Oct 7, 8, 10, 11, and 13 were not opened for this doc. The six days above are enough to see the level and the stall.
+The date check stayed watch-only. It moved 0 dates on every day that printed the line. Dates it would have erased: none on Oct 4; 9 on Oct 5; 10 to 12 on each of Oct 6, Oct 9, and Oct 12; 15 on Oct 7; 11 on Oct 8; 3 on Oct 10; 6 on Oct 11. The Oct 17 note says a second date check is waiting on the next release.
+
+Nightly digest checks in the same stretch. Each one graded 8 letters. The email's own text says the flags are possible problems, not confirmed errors. This is not the 56-family number, and it does not fail a pull request.
+
+| Night | Samples flagged |
+| --- | --- |
+| Oct 1 | 7 of 8 |
+| Oct 2 | 8 of 8 |
+| Oct 4 | 8 of 8 |
+| Oct 5 | 7 of 8 |
+| Oct 6 | 8 of 8 |
+| Oct 7 | 7 of 8 |
+| Oct 9 | 7 of 8 |
+| Oct 11 | 8 of 8 |
+| Oct 12 | 7 of 8 |
+| Oct 13 | 7 of 8 |
+| Oct 14 | 7 of 8 |
+
+No digest-check email was found for Oct 3, Oct 8, Oct 10, Oct 15, or Oct 16. Those nights are gaps, not clean nights.
 
 ## Where a fact is born and rewritten
 
 The live letter is Digest 2.0, one brain, in `oneshot_digest.run_oneshot_digest`. Order on that path:
 
-1. **Gather this account's mail.** `oneshot_digest` fetches the window. Some bodies are shortened before the model sees them (the counts above). Input: this account's Gmail. Output: email dicts, some truncated. Deterministic. Keeps a message id. Does not keep a character span. Can drop a time or a deadline that sat in the cut-off tail (wrong time, missing date, missed to-do).
+1. **Gather this account's mail.** `oneshot_digest` fetches the window. Some bodies are shortened before the model sees them (the counts above: 125 to 474 emails on the days that printed a count). Input: this account's Gmail. Output: email dicts, some truncated. Deterministic. Keeps a message id. Does not keep a character span. Can drop a time or a deadline that sat in the cut-off tail (wrong time, missing date, missed to-do). The design below indexes spans into the stored full body, so a cut tail cannot become a fact and cannot be skipped in silence.
 
 2. **The writer.** `oneshot_digest.build_oneshot_prompt` plus one model call. Input: the shortened emails, the kid list, stored memory. Output: events and to-dos as new sentences, plus a `source_quote` of 5 to 12 words. AI. The quote is a short proof snippet. The date, time, place, price, and condition are separate fields the model writes. Rule 5 tells it to write a short header and a bullet that does not restate the date or time. Rule 12 says "put a place in location" and does not say the place must be copied from the body. Rule 12a says if two times disagree, use the newer email, and if the model cannot tell, write the words "time to confirm". This step introduces every fact mistake type, including a missed item when the model skips a span (#649).
 
@@ -74,11 +116,13 @@ The live letter is Digest 2.0, one brain, in `oneshot_digest.run_oneshot_digest`
 
 11. **Opening-letter second read, then the date read again, then the fold again.** `first_letter_read.second_read`, first letters only. A model adds items it thinks the emails stated, after a quote check. `_prove_one_brain_dates` runs again over rows added after the finalizer (this pass does not re-fetch mail), then `refold_letter_rows` uses the same title overlap. The same blind spot remains. #649 is the miss this pass did not fill: a whole festival email, a photo-order deadline, a practice that is two weekdays stored as one date.
 
-12. **Persist.** `persist_one_brain_letter`. Writes the paraphrased row. Identity for "this is the same item" is exact title and date (`digest_control_rows`), so a reworded mention becomes a second stored row. `item_identity` links exact, same-source, and judged twins. A fold that is only word overlap is not linked, so tomorrow's memory offers both rows again. Its code default is the founder's account only, not the fleet.
+12. **Persist, including pending events.** `persist_one_brain_letter` writes the paraphrased row into `pending_events` and `action_items`, so dismiss, the hidden list, and the calendar still work. Its own note says stored policy must not edit the letter just built. A database dedup or a failed write must not remove a row. This step does not change a fact in today's letter. The store is tomorrow's memory. Carry-forward reads it, which is how a reworded row comes back the next day. Identity for "this is the same item" is exact title and date (`digest_control_rows`), so a reworded mention becomes a second stored row. `item_identity` links exact, same-source, and judged twins. A fold that is only word overlap is not linked, so tomorrow's memory offers both rows again. Its code default is the founder's account only, not the fleet.
 
 13. **Render.** `digest_sender`, after both date reads. Deterministic. `_one_brain_resolve_undated` can still give an undated closure a date from the stored calendar. `row_hygiene.is_stale_todo` drops a to-do only after `STALE_TODO_GRACE_DAYS` (3), so a deadline that closed yesterday or the day before still ships. `todo_cap.prep_needs_own_row` (and the clean-letter twin `due_before_event`) then lifts a to-do that is due today, tomorrow, or overdue inside that same three-day grace out of its event and into the dated To do list. That is the path issue #655 points at: a window of Oct 14-15 showed up as due on the letter's day, Oct 16. This doc did not find a line that assigns the deadline to today. The parent-visible result is still a wrong day, and the grace plus the layout is what lets a closed window print. None of these copy a span. `todo_hygiene`, `todo_promotion`, and `digest_autofix.apply_autofixes` are on the old letter path. The one-brain renderer returns before them, and `_post_render_autofix` returns the HTML unchanged. They do not fold or rewrite a fact on today's letter.
 
-14. **After send.** `business_report_quality` asks a model to compare the delivered letter to the source mail. That is the morning note's fact-check. `letter_standard` scores the hard rules. `morning_note` turns both into the note. Neither one blocks the send.
+14. **Safety and policy gates.** `digest_safety_gate.evaluate_and_act` runs after render and before send. On a regular letter it records findings and sends. It does not rewrite a date, a time, a place, or a to-do. A crash fails open and the letter still sends. A first letter can also run a separate review that may hide a row or blank a kid tag. That drops a row or changes a tag. It does not write a new fact. The rule check can drop a second copy of the same row and blank a pill. A parent-life hide drops a whole row. None of these change the words of a fact they keep.
+
+15. **After send.** `business_report_quality` asks a model to compare the delivered letter to the source mail. That is the morning note's fact-check. `letter_standard` scores the hard rules. `morning_note` turns both into the note. Neither one blocks the send. The morning note prints up to one example per mistake type. It does not say how many of that day's families came from each step.
 
 **Not on the letter path.** `todo_reasoner.reason_about_todos` runs only on `/admin/todo-reasoning/<email>`, read-only, and its comment says it must be judged before it touches a real digest. It groups and demotes. It never closes a to-do.
 
@@ -86,31 +130,58 @@ There is an older harness in `eval/schema.py` that already says a dated item wit
 
 ## Where each mistake type comes from
 
-**Wrong to-do (12 to 15 families a day).** The writer turns a sentence into a task and is allowed to reword it. Nothing then checks the condition words against the source. Amendments do not close a task or replace a price. Reminder memory does not run for those families. Carry-forward puts the old task back. Neutral shapes from this window: "registration is confirmed" became "register for the session"; "call only if you want to discuss" became "call the school"; a newer price lost to the older price; "a pink top" became "any top". Issue #651.
+The family totals above are not split by step. The reports do not contain that split. This section names the step. The next section counts the printed examples.
+
+**Wrong to-do (10 to 16 families a day).** The writer turns a sentence into a task and is allowed to reword it. Nothing then checks the condition words against the source. Amendments do not close a task or replace a price. Reminder memory does not run for those families. Carry-forward puts the old task back. Neutral shapes from this window: "registration is confirmed" became "register for the session"; "call only if you want to discuss" became "call the school"; a newer price lost to the older price; "a pink top" became "any top". Issue #651.
 
 **Made-up ask (5 to 12 families).** Same step. The model writes an instruction the email did not give ("drop the child off" when the email only asked whether that was allowed). The post-send fact-check sees it. Nothing before send requires the instruction's words to be a span of the source.
 
-**Wrong date (10 to 15 families).** The writer paraphrases a range into one day, or adds a day the email did not name ("Oct 18-19" became "Oct 19 or 20"; a list of class dates was cut short). The prompt also tells it that an RSVP with no due date uses the event's date. A relative phrase ("this week") is copied from an email that is already old. Separately, a deadline that already closed still prints: the stale-to-do grace is three days, and the to-do layout promotes a just-overdue prep item into the dated To do list (issue #655). Date proof would erase dates and is correctly not allowed to act. The second read, once live, can fix a span it notices and can prove, and it runs before the finalizer and again after late rows are added. Render still runs after that and can date an undated closure from the stored calendar. The second read skips calendar rows and rows with no source email, and it gives up if too many rows look wrong. The Oct 14 shapes are named in `date_second_read.py`.
+**Wrong date (7 to 15 families).** The writer paraphrases a range into one day, or adds a day the email did not name ("Oct 18-19" became "Oct 19 or 20"; a list of class dates was cut short). The prompt also tells it that an RSVP with no due date uses the event's date. A relative phrase ("this week") is resolved against the letter day instead of the email's sent week. Separately, a deadline that already closed still prints: the stale-to-do grace is three days, and the to-do layout promotes a just-overdue prep item into the dated To do list (issue #655). Date proof would erase dates and is correctly not allowed to act. The second read, once live, can fix a span it notices and can prove, and it runs before the finalizer and again after late rows are added. Render still runs after that and can date an undated closure from the stored calendar. The second read skips calendar rows and rows with no source email, and it gives up if too many rows look wrong. The Oct 14 shapes are named in `date_second_read.py`.
 
-**Wrong time (6 to 13 families).** Rule 12a lets the model write "time to confirm" when it is unsure. A later email that simply has no clock is treated as a disagreement, so a stated "10:00 a.m." becomes "time to confirm" while the blurb still says 10:00. A clock in another time zone is shown as the family's own zone. The second read refuses a zone-named clock instead of keeping the zone. Issue #656.
+**Wrong time (4 to 14 families).** Rule 12a lets the model write "time to confirm" when it is unsure. A later email that simply has no clock is treated as a disagreement, so a stated "10:00 a.m." becomes "time to confirm" while the blurb still says 10:00. A clock in another time zone is shown as the family's own zone. The second read refuses a zone-named clock instead of keeping the zone. A newer email that moves the event can be missed, so the old clock stays. Issue #656.
 
-**Wrong place (7 to 10 families).** One `location` field. The prompt does not forbid a footer, a signature, or the school name. So the hall named in the body loses to the street in the footer (and the event prints twice), a sidewalk named in the email becomes the school name, a stated field becomes a route sentence, and a drop-off place and a pick-up place collapse into the later one. No check requires the location text to appear in the body outside the footer. Issue #657.
+**Wrong place (6 to 10 families).** One `location` field. The prompt does not forbid a footer, a signature, or the school name. So the hall named in the body loses to the street in the footer (and the event prints twice), a sidewalk named in the email becomes the school name, a stated field becomes a route sentence, and a drop-off place and a pick-up place collapse into the later one. No check requires the location text to appear in the body outside the footer. Issue #657.
 
-**Repeats (14 to 18 families on Oct 14-16, and the "came back" lines of 25 to 37 earlier).** Two stored rows, two wordings, one fact. The one-brain fold uses title overlap. The rule grader also requires a stricter HTML twin test, so a reworded pair can print and the letter still "meets every rule". A word-only fold is not saved as one item, so carry-forward brings yesterday's wording back beside the writer's new wording. `item_identity` is not on for the fleet. A foreign calendar row beside the family's own closure is counted here too; folding it would hide the leak (#652, #648).
+**Repeats (14 to 18 families on Oct 14-16, and the "came back" lines of 16 to 38 earlier).** Two stored rows, two wordings, one fact. The one-brain fold uses title overlap. The rule grader also requires a stricter HTML twin test, so a reworded pair can print and the letter still "meets every rule". A word-only fold is not saved as one item, so carry-forward brings yesterday's wording back beside the writer's new wording. `item_identity` is not on for the fleet. A foreign calendar row beside the family's own closure is counted here too; folding it would hide the leak (#652, #648).
 
 **Cross-account leak.** Step 3. One stored calendar, looked up by a folded school name, with no account id. #648. The required rule is below, and it is stricter than "match the city or the domain".
 
 **Missed items (#649, one planted inbox, not the 56-family rate).** The writer skipped a festival email entirely (no event, no to-do, nothing stored). A photo-order deadline and a retake date never became a to-do. A practice that is two weekdays was stored as one date. A conference signup stayed a note. Recall and precision are different gates. A design that only drops unproven rows will not, by itself, find the festival.
 
+## Which step the printed examples point at
+
+The morning note prints one example per type. It does not say how the rest of that day's families split. This is a hand tally of those printed lines for Oct 14, Oct 15, and Oct 16. It is not a split of the 10 wrong dates on Oct 16, or of any other family total.
+
+| Day | Type | What the printed line showed | Step that introduces it |
+| --- | --- | --- | --- |
+| Oct 14 | Wrong date | A game from an earlier week, called "this week" | Writer. The relative phrase was read against the letter day, not the email's sent week. |
+| Oct 14 | Wrong time | A window shown as one earlier hour | Writer |
+| Oct 14 | Made-up ask | A question turned into a required drop-off | Writer |
+| Oct 14 | Wrong to-do | The reply path rewritten as a different task | Writer |
+| Oct 14 | Date missing | A stated deadline left off | Writer. The note does not say the body was cut. |
+| Oct 14 | Repeat | The same bring-list printed twice | Fold. Title overlap did not make them one row. |
+| Oct 15 | Wrong date | A two-day window became a later day | Writer paraphrase |
+| Oct 15 | Wrong time | An old morning clock stayed after a move to the afternoon | Amendments. The newer clock was missed. |
+| Oct 15 | Wrong place | A camp name replaced the named center | Writer, the location field |
+| Oct 15 | Wrong to-do | Confirmed registration still a register task | Writer, and no later step closes it. Amendments do not close a task. Reminder memory does not run for the fleet. |
+| Oct 15 | Repeat | The same ticket line twice | Fold |
+| Oct 16 | Wrong date | A closed window printed as due on the letter's day | Render. The three-day grace plus the to-do layout. Not a line that sets the deadline to today. |
+| Oct 16 | Wrong time | A stated clock became "time to confirm", or a zone-named clock lost its zone | Writer |
+| Oct 16 | Wrong place | A footer street, or the school name, replaced the place named in the body | Writer. No check rejects a footer or a signature. |
+| Oct 16 | Wrong to-do | "Only if" became a required call, a newer price lost, or a color word was dropped | Writer. Amendments do not change a price. |
+| Oct 16 | Repeat | The same ticket line twice | Fold |
+
+Of these 16 printed lines, 11 point at the writer, 3 at the fold, 1 at amendments missing a newer clock, and 1 at the render grace. None of them was described as a shortened body. The shortened-email counts above are a separate column. They are not "this mistake came from the cut." Date proof and the date second read do not appear here: one is watch-only, and the other had not shipped on these letters. Pending events and the safety gate do not appear here either: neither one rewrites a fact in the letter just built.
+
 ## Why the earlier fixes did not hold
 
-**Repeats, PR 584, notes in #601.** PR 584 is the same-fact judge. It is on the letter path, and the code default is every family. It folds a near pair only when the model says "same" and the code finds a quote. The answer key never calls it, and neither do offline renders. The one-brain fold uses title overlap. The rule grader also requires a stricter HTML twin test, so a reworded pair can print and the rule score stays high (51 to 54 of 56). #601 added school-initial and audience-word cases. It did not make "two child tickets purchased" the same fact as "two child general admission tickets" when the titles do not overlap. There is no fixed eval of paraphrase pairs that fails the pull request. The answer key (`letter_answer_key.py`, workflow `answer-key.yml`) reruns the renderer's own fold on frozen letters and fails if a row that used to print now hides. Its own header says it does not check dates, kid tags, the to-do layout, or what the writer chose to write. Anyone can approve a new snapshot. A new wording that is not in the fixture never goes red. A fold that is only words is not stored as one item, so carry-forward brings both rows back the next morning, and `item_identity` does not run for the fleet. The morning "came back" count is a third test, which is why the note can say the repeat fix did not hold on the same day the rule check passed.
+**Repeats, PR 584, notes in #601.** PR 584 is the same-fact judge. It is on the letter path, and the code default is every family. It folds a near pair only when the model says "same" and the code finds a quote. The answer key never calls it, and neither do offline renders. The one-brain fold uses title overlap. The rule grader also requires a stricter HTML twin test, so a reworded pair can print and the rule score stays high (and on Oct 10 and Oct 11 it was every letter). #601 added school-initial and audience-word cases. It did not make "two child tickets purchased" the same fact as "two child general admission tickets" when the titles do not overlap. There is no fixed eval of paraphrase pairs that fails the pull request. The answer key (`letter_answer_key.py`, workflow `answer-key.yml`) reruns the renderer's own fold on frozen letters and fails if a row that used to print now hides. Its own header says it does not check dates, kid tags, the to-do layout, or what the writer chose to write. Anyone can approve a new snapshot. A new wording that is not in the fixture never goes red. A fold that is only words is not stored as one item, so carry-forward brings both rows back the next morning, and `item_identity` does not run for the fleet. The morning "came back" count is a third test, which is why the note can say the repeat fix did not hold on the same day the rule check passed.
 
-**Dates, #599 and PR 647 (`420d7f56`).** #599 made the acting date check safer after it had already damaged letters, and left it watch-only. The reports confirm it still only watches, and the actions it would take are erases. PR 647 puts a model on the letter path, before the finalizer and again after late rows are added, but that commit is not what sent the Oct 16 letters. It does not run on a shadow or on injected mail, and a parked letter turns it off. It was not measured on a frozen set of source-versus-letter dates that fails a pull request. After both reads, render can still date an undated closure from the stored calendar, and the three-day stale grace plus the to-do layout still put a just-overdue item in the dated To do list. The second read also bails out (more than three rows and more than a third of the letter, fail open, skip calendar rows and rows with no source email, stop at 80 rows and 8,000 characters), so a bad morning can ship untouched. The grader that found the 11 wrong dates runs after send.
+**Dates, #599 and PR 647 (`420d7f56`).** #599 made the acting date check safer after it had already damaged letters, and left it watch-only. The reports confirm it still only watches, and the actions it would take are erases. PR 647 puts a model on the letter path, before the finalizer and again after late rows are added, but that commit is not what sent the Oct 16 letters. It does not run on a shadow or on injected mail, and a parked letter turns it off. It was not measured on a frozen set of source-versus-letter dates that fails a pull request. After both reads, render can still date an undated closure from the stored calendar, and the three-day stale grace plus the to-do layout still put a just-overdue item in the dated To do list. The second read also bails out (more than three rows and more than a third of the letter, fail open, skip calendar rows and rows with no source email, stop at 80 rows and 8,000 characters), so a bad morning can ship untouched. The grader that found the wrong dates runs after send.
 
-**To-dos and folding, #525 and #526.** #525 keeps both detail lines when two rows already fold. Pairs the comparator does not fold never reach that merge, so the extra detail is not kept because the rows never become one. #526 stopped cutting emails out of the window. The reports show emails are still shortened (125 to 294 a day). Even a full email is then paraphrased: the prompt tells the model not to restate the date and time, and to write "time to confirm" when unsure. No step closes a to-do because a newer email says "confirmed" or states a new price. `todo_reasoner` is not on this path.
+**To-dos and folding, #525 and #526.** #525 keeps both detail lines when two rows already fold. Pairs the comparator does not fold never reach that merge, so the extra detail is not kept because the rows never become one. #526 stopped cutting emails out of the window. The reports show emails are still shortened (125 to 474 on the days that printed a count). Even a full email is then paraphrased: the prompt tells the model not to restate the date and time, and to write "time to confirm" when unsure. No step closes a to-do because a newer email says "confirmed" or states a new price. `todo_reasoner` is not on this path.
 
-**Places.** No shipped check requires the location to be a copy of the body. The prompt's place rule is one line. Footer text and the school name are in the model's context, so they become the place.
+**Places.** No shipped check requires the location to be a copy of the body, or to sit above the footer. The prompt's place rule is one line. Footer text, a signature, and the school name are in the model's context, so they become the place.
 
 **The pattern.** Each fix patches one step, or only the grader that shares that step's blind spot. A later step is still allowed to write a new fact. Nothing fails the pull request when the morning fact-check gets worse, because that check is not in CI.
 
@@ -120,33 +191,64 @@ Keep one job for the model: decide which things in this account's mail matter th
 
 **A fact is a span.** Every letter item stores `account_id`, the message id, and a character start and end in that account's own copy of that email, or in that account's own copy of a calendar it fetched. Date, time, place, amount, and condition are slices of that span, copied word for word. The framing around them can be written. The framing is not allowed to contain a date, a clock, a place, a price, or a condition that is not one of those slices. "Time to confirm" is allowed only when no span in the item's emails contains a clock. A missing clock in a later email is not a conflict.
 
+**The span is the full stored body.** The start and end index the account's stored copy from before the shortening in step 1. The picker that chooses the span sees that full copy. A shortened copy may be used only to frame. A deadline, a clock, or a place that exists only past the cut cannot be invented, and it cannot be filled in later from a guess. If the picker never saw a required item, the recall floor fails. The pre-send check drops any fact that is not a slice of the stored full body. Shortening stops being a way to choose facts.
+
+**A relative date is computed, then checked.** "Next Wednesday" and "this week" are not copied into the date field as words. Code computes the calendar day from the email's sent date (the Date header) and the weekday, in the account's timezone. "This week" is the week of that sent date, not the letter's day. A range stays a range. The item stores the span of those words and the resolved date. Before send, the check recomputes the date from the sent date and the span. If the two do not match, the date is dropped and the row stays undated. The row is not sent with a guessed day.
+
 **One source of truth.** An item is one record. A newer email replaces it only by an explicit supersede: the new message id, the old item id, and the new spans. Confirmations, reschedules, and new prices are supersedes. Steps do not change a fact on the way past. Carry-forward copies the record. It does not ask the writer to say it again in new words. Two wordings of one span are one item, and the detail that is not in the other span is kept (the #525 rule, applied because identity is the span, not the title).
+
+**One compare rule, so cleanup cannot break a fact.** The substring check, and any dash or entity cleanup, use the same compare rules and no others:
+
+- ignore letter case
+- collapse whitespace
+- treat a hyphen, an en dash, and an em dash as the same mark
+- decode HTML entities before comparing
+- treat "a.m." and "am" as the same, and "p.m." and "pm" as the same
+- treat "Oct." and "Oct" as the same
+
+"October" does not match "Oct." The characters mailed for a fact are the source slice. Cleanup may change only characters outside a fact span. Inside a span, the mailed characters equal the slice. So cleanup cannot break a fact the check already passed, and the check does not drop a correct "Oct. 14-15" or "10:00 a.m." over a dash or a dotted "a.m." `digest_autofix` is not on today's letter. If it is ever wired back, it uses this compare rule and it does not edit inside a span.
+
+**Where a footer starts.** A place has to come from the event's own text. The footer cut is the earliest of these, in that account's stored body:
+
+- the quoted-reply marker already used when a reply tail is stripped ("On … wrote:")
+- a line that is only "--"
+- a line that says "unsubscribe", "manage preferences", "view this email", or "sent from my"
+- a sign-off line ("Thanks", "Best", "Regards", "Sincerely") when the lines after it are only a name and address-like lines
+
+If the only place words are after that cut, the item has no location. A location span that starts at the cut, or after it, fails the check below.
 
 **A deterministic check before send.** For every item about to send or about to show on the dashboard:
 
 - the account id is the recipient's account
-- every fact string is an exact substring of its span
-- the span sits inside that account's email or that account's calendar copy
+- the span indexes that account's stored full body, or that account's own calendar copy, not the shortened copy
+- every fact string matches its span under the compare rule above, and the mailed characters of the fact equal the slice
+- a resolved relative date matches the date recomputed from the email's sent date and the span; if it does not, the date is dropped and the row stays undated
+- a location span ends before the footer cut. A location span that starts at or after the cut is dropped. The place is not taken from a signature or an unsubscribe block
 - an open to-do has no newer email in the supersede list that says it is confirmed, paid, closed, or replaced
 - a second item does not carry the same span unless the spans state different facts (two tickets versus one ticket stays two)
 
-If any check fails, that item is dropped. If the account id does not match, the send fails closed: drop, raise, alert, do not send. This is the same check the morning note runs after the fact, so the PR gate and the morning number are one number.
+If any check fails, that item is dropped, except the relative-date mismatch, which drops the date and keeps the row undated. If the account id does not match, the send fails closed: drop, raise, alert, do not send.
 
-**Recall stays a separate gate.** The check drops what it cannot prove. It does not find what the writer skipped. The planted inbox from #649 is the recall floor: the festival and its signup deadline, the photo-order deadline, the second weekday of a practice, and the pickup ask must still appear. A change that cuts wrong to-dos by hiding real ones fails that floor.
+This check is a deterministic substring test. The morning fact-check is still a model that compares the sent letter to the mail. They are not the same number. How the two stay tied is in Target and eval.
+
+**Recall stays a separate gate.** The check drops what it cannot prove. It does not find what the writer skipped. The planted inbox from #649 is the recall floor: the festival and its signup deadline, the photo-order deadline, the second weekday of a practice, and the pickup ask must still appear. A change that cuts wrong to-dos by hiding real ones fails that floor. So does a change that leaves a required item's only span past the old character cut, if the picker never saw the full body.
 
 ### What is removed or merged
 
 | Today | Becomes |
 | --- | --- |
 | Writer fields for date, time, place, amount, condition | Spans copied by code. The writer picks the span and writes framing only. |
-| `source_quote` of 5 to 12 words | The span (message id + start + end). The quote is the slice, not a sample. |
+| `source_quote` of 5 to 12 words | The span (message id + start + end) into the full stored body. The quote is the slice, not a sample. |
+| Shortening a body before facts are chosen | Removed for fact selection. A shortened copy may frame. It may not be the text a span indexes. |
 | Date proof that moves or erases, and the model second read that rewrites dates | Deleted once the span check is the only date writer. Until then, date proof stays watch-only. Do not turn it back on. |
 | Paraphrase fold, `are_duplicates`, the same-fact judge, `item_identity` | One identity: same span, or an explicit supersede. Title overlap is no longer how we decide. |
 | Carry-forward of yesterday's sentence | Carry-forward of the item record. |
 | `todo_cap` and the three-day stale grace (on today's letter) | They may order and cap. They may not change a date, a condition, or a price. A closed window is dropped or labeled with its real past day. It is never shown as the letter's day. |
-| `todo_promotion`, `todo_hygiene`, `todo_reasoner`, `digest_autofix` | Not on today's letter. Leave them off it. If any is wired back, it may not edit a fact. |
+| `todo_promotion`, `todo_hygiene`, `todo_reasoner`, `digest_autofix` | Not on today's letter. Leave them off it. If any is wired back, it may not edit a fact, and autofix uses the compare rule above. |
 | Shared `school_calendars` row, `school_key` lookup across accounts, `find_calendar`, `merge_stored_school_days` reading another account | Removed as cross-account reads. See the privacy rule. |
-| Post-send fact-check as the only place we compare a letter to its source | The same comparison, before send, deterministic, and again in the morning note so we see misses. |
+| Pending-event write of a paraphrased sentence | The item record, including its spans. The write still must not edit the letter just built. |
+| Safety gate and the rule check | They may hold, drop a row, or blank a pill. They may not write a new fact. |
+| Post-send model fact-check as the only comparison | Stays, as a model, after send. The pre-send check is the substring test. The two numbers are tied by the growth rule below, not by being the same test. |
 
 `letter_standard` can stay as a layout check (length, a change leads, titles are whole phrases). It is not the accuracy number. The answer-key workflow stays as a fold regression test until the span identity replaces the fold. It is not this eval.
 
@@ -170,14 +272,26 @@ The send-time account check is the backstop for all three.
 
 **Target.** Under 3 of 56 families with any fact mistake on a weekday, and zero items whose account is not the recipient. Fact mistakes are wrong date, wrong time, wrong place, wrong to-do, made-up ask, and a missing date when the source stated one. Repeats of one span count. A foreign calendar row counts as both a leak and a mistake.
 
-Today, on the days read: 35 to 46 of 56, and at least one cross-account calendar reach (#648).
+Today, on the days a report was found: 34 to 46 families, and at least one cross-account calendar reach (#648). Tue Oct 13 has no report.
 
-**Milestones.** These are measurement gates, not a build estimate.
+**Morning baseline, already measured.** The Oct 16 note is the latest letter day. A later weekday is worse if its family count for a type is above this line. The line only moves down, after five weekdays under it, in a reviewed change.
 
-1. **First gate.** The eval below runs on every pull request and is red on today's code for each mistake type it covers. The cross-account case is red. No production change yet.
-2. **Second gate.** Per-account calendars and the send-time account check are live. The morning note shows zero cross-account items. Fact mistakes may still be high.
-3. **Third gate.** New letters copy facts from spans. The pre-send check drops anything it cannot match. Wrong dates and wrong times are under 3 families a day for five weekdays.
-4. **Fourth gate.** All fact types together are under 3 of 56 families for five weekdays, the #649 recall floor is still green, and zero cross-account items.
+| Type | Starting line (families) |
+| --- | --- |
+| Wrong date | 10 |
+| Wrong time | 7 |
+| Wrong place | 7 |
+| Wrong to-do | 14 |
+| Made-up ask | 9 |
+| Repeat | 16 |
+| Date missing | 6, from Oct 14, the last day that note printed it |
+
+**Milestones.** Target weeks. A week slips if the gate before it is not green.
+
+1. **Week of Oct 20, 2026.** The eval below runs on every pull request and is red on today's code for each mistake type it covers. The cross-account case is red. The fixture baseline below is recorded from that red run. No production change yet.
+2. **Week of Oct 27, 2026.** Per-account calendars and the send-time account check are live. The morning note shows zero cross-account items. Fact mistakes may still be high.
+3. **Week of Nov 3, 2026.** New letters copy facts from spans, including a relative date computed from the email's sent date, and a place that cannot come from a footer. The pre-send check drops anything it cannot match. Wrong dates and wrong times are under 3 families a day for five weekdays.
+4. **Week of Nov 10, 2026.** All fact types together are under 3 of 56 families for five weekdays, the #649 recall floor is still green, and zero cross-account items.
 
 **Eval set.** Checked-in cases. Each case is a short source text we wrote, the letter day, and the item that must appear or must not appear. No real inbox, no name, no address. Patterns taken from the reports and from #651, #652, #655, #656, #657:
 
@@ -188,9 +302,13 @@ Today, on the days read: 35 to 46 of 56, and at least one cross-account calendar
 - "Turn-in Oct 14-15." Letter day Oct 16: the to-do is absent, or it shows the real past days. It is never dated Oct 16.
 - "October 18-19." The item says Oct 18-19 and does not say Oct 20.
 - A list of class dates through mid-December. The end date is the last date in the list.
+- An email sent Thursday, October 8 says "next Wednesday." The date is Wednesday, October 14. It is not the Wednesday after the letter day.
+- An email sent the week before the letter says "this week." The date stays in that sent week.
+- The only copy of a deadline sits past the old character cap. The item is present, and its span is in the full stored body. A fact that is not in that body is dropped.
+- The source says "Oct. 14-15" with an en dash, and "10:00 a.m." The letter keeps both. Dash cleanup does not change the characters inside the span. "October" in the letter does not pass when the source says "Oct."
 - "Saturday, October 17, 10:00 a.m." The item says 10:00 a.m. and does not say "time to confirm". A later reminder with no clock does not remove 10:00 a.m. A newer email that says 11:00 a.m. wins.
 - "1:00 PM Pacific" for an Eastern family. The item keeps Pacific, or shows both. It does not show 1:00 PM as Eastern.
-- Body names a hall. The footer has a street. One item, location is the hall, the street is absent.
+- Body names a hall. The footer has a street, after a sign-off or an unsubscribe line. One item, location is the hall, the street is absent. A location span that starts at or after that cut is dropped.
 - The email names a sidewalk. The location is that sidewalk, not the school name.
 - Drop-off at one place and pick-up at another. Both stay, drop-off first.
 - "Two child tickets purchased; the name will be on the guest list." and "Two child general admission tickets. The name will be on the guest list at the venue." One item, and both "general admission" and the venue stay. "Two child tickets" and "one adult ticket" stay two items.
@@ -202,8 +320,10 @@ Today, on the days read: 35 to 46 of 56, and at least one cross-account calendar
 
 **#648 isolation** is the two-account case above. Matching on a folded name, a domain, a city, or a district is not a passing case. Sharing is not a passing case.
 
-**On every pull request.** A job next to `answer-key.yml` runs this set. It fails the pull request if any mistake type has more failures than the frozen baseline in the repo, if any recall item disappears, or if the cross-account case passes a shared row through. The baseline starts at the first green run of the new check. Raising a baseline is a reviewed change, the same way `letter_answer_key.py approve` is a reviewed change. The full pytest suite does not count as this gate. The nightly fact-check keeps running so we see drift the fixture does not cover, and a weekday over 3 of 56 fails the morning note even when CI is green.
+**On every pull request.** A job next to `answer-key.yml` runs this set. Each case is tagged with one mistake type. The first run against today's code is red. That run's failure count per type is written down as the fixture baseline. A later pull request fails if any type has more fixture failures than that baseline, if any recall item disappears, or if the cross-account case passes a shared row through. The fixture baseline only moves down, in a reviewed change. It does not wait for the first green run. The full pytest suite does not count as this gate.
+
+**How the fixture score and the 56-family number stay tied.** They are different numbers. The fixture score is the substring cases above. The morning number is a model, after send, over the real letters. A weekday whose morning count for a type is above the morning baseline, or whose printed example is a shape no fixture covers, gets an anonymized case within a week. The note says which existing case already covers it when one does. The set is not allowed to freeze the way the answer key did, where a new wording never goes red unless someone approves a snapshot. Until that week's case is in, the morning number can move while CI stays green. The one-week rule is the deadline for closing that gap.
 
 ## What this doc does not do
 
-It does not change code, flip a flag, or deploy. It does not claim `/admin/flags` was read. Code defaults and the delivered reports are the evidence for what is on. The urgent isolation fix is #648, and it should land before this design is built. This doc is the map and the gate for that work, and for the fact mistakes the patches have not moved.
+It does not change code, flip a flag, or deploy. It does not claim `/admin/flags` was read. Code defaults and the delivered reports are the evidence for what is on. It does not split a day's family total across steps, because the reports do not. The example tally is labeled as examples. The urgent isolation fix is #648, and it should land before this design is built. This doc is the map and the gate for that work, and for the fact mistakes the patches have not moved.
