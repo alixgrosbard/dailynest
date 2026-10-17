@@ -3314,20 +3314,28 @@ _SCHOOL_GENERIC = frozenset({
 def _confirmation_view(text, kid_names=(), org_names=()):
     """The confirmation inside ``text``, or None when it is not one.
 
-    Spine is the word "ticket", or both "guest" and "list". Counts are
-    number words sitting directly in front of child/adult/ticket/guest, so
-    a street number is not a count. The core is what is left after the
-    wording, the count, and the place are set aside."""
+    Spine is the word "ticket", or both "guest" and "list". A count or a
+    child/adult word counts even with other words before "ticket" ("two
+    general admission tickets", "child VIP tickets"). A street number is
+    not a count. The core is what is left after the wording, the count,
+    and the place are set aside."""
     tokens = significant_tokens(text or '', kid_names, org_names)
     if 'ticket' not in tokens and not ({'guest', 'list'} <= tokens):
         return None
-    pairs = _purchase_pairs(text or '')
+    pairs, uncertain = _parse_purchases(text or '')
     count_tokens = set()
     for match in _COUNT_RE.finditer(text or ''):
         raw = match.group(1).lower()
         count_tokens.add(raw)
         if raw.isdigit():
             count_tokens.add(raw.lstrip('0') or '0')
+    # A count with words between it and "ticket" still leaves the core.
+    for pair in pairs:
+        if pair[0]:
+            count_tokens.add(pair[0])
+            for word, number in _COUNT_WORD.items():
+                if number == pair[0]:
+                    count_tokens.add(word)
     places = list(_PLACE_TAIL_RE.finditer(text or ''))
     place = (significant_tokens(places[-1].group(1), kid_names, org_names)
              if places else frozenset())
@@ -3335,14 +3343,16 @@ def _confirmation_view(text, kid_names=(), org_names=()):
     if len(core) < 3:
         return None
     negated = bool(_NEGATION_RE.search(text or ''))
-    return core, pairs, place, negated
+    return core, pairs, place, negated, uncertain
 
 
 def _views_match(left, right) -> bool:
     if not left or not right:
         return False
-    core_a, pairs_a, place_a, neg_a = left
-    core_b, pairs_b, place_b, neg_b = right
+    core_a, pairs_a, place_a, neg_a, uncertain_a = left
+    core_b, pairs_b, place_b, neg_b, uncertain_b = right
+    if uncertain_a or uncertain_b:
+        return False
     if neg_a != neg_b or core_a != core_b:
         return False
     # The count stays tied to who it is for. Two child plus one adult is
@@ -3511,18 +3521,13 @@ def _closure_same_fact(ra, rb, kind, kid_names, org_names) -> bool:
     return False
 
 
-_NUM_WORD = r'(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)'
-_AUD_WORD = r"(?:children|child|kids|kid|adults|adult)(?:['’]s)?"
-_TICKET_NOUN = r'(?:tickets?|guests?|admissions?)'
-# Count stays next to its audience. A later "guest list" sentence must
-# not split "two child" from "one adult" into two loose piles.
-_PURCHASE_PAIR_RE = re.compile(
-    rf'\b(?P<count>{_NUM_WORD})\s+(?P<aud>{_AUD_WORD})'
-    rf'(?:\s+(?P<noun>{_TICKET_NOUN}))?'
-    rf'|\b(?P<aud2>{_AUD_WORD})\s+(?P<noun2>{_TICKET_NOUN})'
-    rf'|\b(?P<count2>{_NUM_WORD})\s+(?P<noun3>{_TICKET_NOUN})'
-    rf'|\b(?P<noun4>{_TICKET_NOUN})\s+for\s+(?P<aud3>{_AUD_WORD})',
-    re.I)
+# A purchase clause ends at punctuation or at "and" / "or", so "two child
+# tickets and one adult ticket" stays two pairs. Words between the count
+# and "ticket" ("general admission", "VIP", "reserved", "lawn") are just
+# modifiers. "guest list" is not a ticket noun.
+_PURCHASE_SPLIT_RE = re.compile(r'\b(?:and|or)\b|[.;!?]+', re.I)
+_PURCHASE_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’]s)?")
+_YEAR_WORD_RE = re.compile(r'(?:19|20)\d\d')
 
 
 def _norm_count(raw):
@@ -3543,26 +3548,106 @@ def _norm_audience(raw):
     return None
 
 
+def _word_base(word):
+    return re.sub(r"['’]s$", '', (word or '').lower())
+
+
+def _is_count_word(word):
+    base = _word_base(word)
+    if not base or _YEAR_WORD_RE.fullmatch(base):
+        return False
+    return base in _COUNT_WORD or base.isdigit()
+
+
+def _is_audience_word(word):
+    base = _word_base(word)
+    return base in _CHILD_AUDIENCE or base in _ADULT_AUDIENCE
+
+
+def _is_ticket_word(word):
+    return _word_base(word) in ('ticket', 'tickets')
+
+
+def _is_admission_word(word):
+    return _word_base(word) in ('admission', 'admissions')
+
+
+def _is_guest_noun(words, index):
+    if _word_base(words[index]) not in ('guest', 'guests'):
+        return False
+    if index + 1 < len(words) and _word_base(words[index + 1]) in (
+            'list', 'lists'):
+        return False
+    return True
+
+
+def _purchase_noun_indexes(words):
+    """Where the tickets are named. "ticket" wins over "admission", and
+    "guest list" is not a purchase."""
+    tickets = [i for i, word in enumerate(words) if _is_ticket_word(word)]
+    if tickets:
+        return tickets
+    admissions = [i for i, word in enumerate(words)
+                  if _is_admission_word(word)]
+    if admissions:
+        return admissions
+    return [i for i, _word in enumerate(words) if _is_guest_noun(words, i)]
+
+
+def _parse_purchases(text):
+    """(pairs, uncertain). Each pair is (count or None, audience or None).
+
+    The count and the child/adult word may sit anywhere before the ticket
+    word. Anything else in between is a modifier and is ignored. Two
+    counts, or both child and adult, in front of one ticket word is
+    uncertain: the rows stay two rather than guessing."""
+    pairs = []
+    uncertain = False
+    any_noun = False
+    dangling = False
+    for segment in _PURCHASE_SPLIT_RE.split(text or ''):
+        words = _PURCHASE_WORD_RE.findall(segment)
+        if not words:
+            continue
+        nouns = _purchase_noun_indexes(words)
+        if not nouns:
+            if any((_is_count_word(word) and _word_base(word) in _COUNT_WORD)
+                   or _is_audience_word(word) for word in words):
+                dangling = True
+            continue
+        any_noun = True
+        previous = -1
+        for nth, index in enumerate(nouns):
+            window = words[previous + 1:index]
+            previous = index
+            counts, audiences = [], []
+            for word in window:
+                if _is_count_word(word):
+                    counts.append(_norm_count(_word_base(word)))
+                elif _is_audience_word(word):
+                    audiences.append(_norm_audience(word))
+            later = words[index + 1:nouns[nth + 1]] if nth + 1 < len(nouns) else words[index + 1:]
+            if (len(later) >= 2 and _word_base(later[0]) == 'for'
+                    and _is_audience_word(later[1])):
+                audiences.append(_norm_audience(later[1]))
+            if len(set(counts)) > 1 or len(set(audiences)) > 1:
+                uncertain = True
+                continue
+            count = counts[0] if counts else None
+            audience = audiences[0] if audiences else None
+            if count or audience:
+                pairs.append((count, audience))
+    if dangling and any_noun:
+        uncertain = True
+    return frozenset(pairs), uncertain
+
+
 def _purchase_pairs(text):
     """(count, audience) pairs actually written. Either side may be missing:
-    "two tickets" is ('2', None), "child tickets" is (None, 'child')."""
-    pairs = set()
-    for match in _PURCHASE_PAIR_RE.finditer(text or ''):
-        if match.group('aud'):
-            aud = _norm_audience(match.group('aud'))
-            if aud:
-                pairs.add((_norm_count(match.group('count')), aud))
-        elif match.group('aud2'):
-            aud = _norm_audience(match.group('aud2'))
-            if aud:
-                pairs.add((None, aud))
-        elif match.group('count2'):
-            pairs.add((_norm_count(match.group('count2')), None))
-        elif match.group('aud3'):
-            aud = _norm_audience(match.group('aud3'))
-            if aud:
-                pairs.add((None, aud))
-    return frozenset(pairs)
+    "two tickets" is ('2', None), "two general admission tickets" is the
+    same shape, "child tickets" is (None, 'child')."""
+    pairs, _uncertain = _parse_purchases(text)
+    return pairs
 
 
 def _count_and_audience(text):
@@ -3570,8 +3655,9 @@ def _count_and_audience(text):
 
     "Two child tickets and one adult ticket" is not "one child ticket and
     two adult tickets": the numbers stay tied to who they are for. Child
-    versus adult still disagrees when neither line gives a number. A
-    shared guest-list sentence does not erase that."""
+    versus adult still disagrees when neither line gives a number. Words
+    in front of "ticket" do not hide the number. A shared guest-list
+    sentence does not erase that."""
     return _purchase_pairs(text)
 
 
@@ -3616,11 +3702,16 @@ def _places_conflict(left, right) -> bool:
 
 
 def _confirmation_facts_conflict(ra, rb, kind, kid_names, org_names) -> bool:
-    """The whole rows disagree, so no single shared sentence may fold them."""
+    """The whole rows disagree, so no single shared sentence may fold them.
+
+    A count or a child/adult word the other row contradicts keeps both
+    rows. So does a purchase we cannot read cleanly."""
     text_a = _row_plain_text(ra, kind)
     text_b = _row_plain_text(rb, kind)
-    pairs_a = _count_and_audience(text_a)
-    pairs_b = _count_and_audience(text_b)
+    pairs_a, uncertain_a = _parse_purchases(text_a)
+    pairs_b, uncertain_b = _parse_purchases(text_b)
+    if uncertain_a or uncertain_b:
+        return True
     if pairs_a and pairs_b and pairs_a != pairs_b:
         return True
     return _places_conflict(

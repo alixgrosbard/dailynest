@@ -194,6 +194,89 @@ class TestTicketConfirmationStaysTwo:
         assert 'one adult' in collapsed.lower()
         assert 'two adult' in collapsed.lower()
 
+    def test_general_admission_counts_stay_two(self):
+        # Words between the number and "ticket" do not hide the number.
+        rows = [
+            _event('Two general admission tickets purchased',
+                   'Name will be on the guest list.'),
+            _event('One general admission ticket purchased',
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+        assert rh.detail_same_fact(rows[0], rows[1], 'event', KIDS, ORGS) is False
+
+    def test_general_admission_audiences_stay_two(self):
+        rows = [
+            _event('Child general admission tickets',
+                   'Name will be on the guest list.'),
+            _event('Adult general admission tickets',
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+        assert rh.detail_same_fact(rows[0], rows[1], 'event', KIDS, ORGS) is False
+
+    def test_vip_counts_stay_two(self):
+        rows = [
+            _event('Two VIP tickets purchased',
+                   'Name will be on the guest list.'),
+            _event('One VIP ticket purchased',
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+
+    def test_reserved_lawn_counts_stay_two(self):
+        rows = [
+            _event('Two reserved lawn tickets purchased',
+                   'Name will be on the guest list.'),
+            _event('One reserved lawn ticket purchased',
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+
+    def test_lawn_audiences_stay_two(self):
+        rows = [
+            _event('Child lawn tickets purchased',
+                   'Name will be on the guest list.'),
+            _event('Adult lawn tickets purchased',
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+
+    def test_an_unclear_mix_in_front_of_one_ticket_word_stays_two(self):
+        # "Two child and one adult" in front of a single "tickets" does
+        # not say which number goes with which, so it cannot swallow a
+        # clearer row.
+        rows = [
+            _event('Two child and one adult general admission tickets',
+                   'Name will be on the guest list.'),
+            _event('One lawn ticket purchased',
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert rh.detail_same_fact(rows[0], rows[1], 'event', KIDS, ORGS) is False
+
+    def test_the_same_vip_purchase_still_folds(self):
+        rows = [
+            _event('Two VIP tickets purchased. '
+                   'Name will be on the guest list.'),
+            _event('Two VIP general admission tickets. '
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 1
+        assert 'general admission' in _shown(kept)
+
     def test_child_and_adult_without_numbers_stay_two(self):
         rows = [
             _event('Child tickets purchased',
