@@ -3343,17 +3343,33 @@ def _confirmation_view(text, kid_names=(), org_names=()):
     if len(core) < 3:
         return None
     negated = bool(_NEGATION_RE.search(text or ''))
-    return core, pairs, place, negated, uncertain
+    # Notes in parentheses are part of the fact. "lunch (vegetarian)" and
+    # "lunch (drinks sold separately)" are not the same sentence.
+    return core, pairs, place, negated, uncertain, _parentheticals(text)
+
+
+def _parentheticals(text) -> frozenset:
+    """The notes inside parentheses, lowered. Empty when a line has none."""
+    found = []
+    for match in re.finditer(r'\(([^)]*)\)', text or ''):
+        note = ' '.join(match.group(1).lower().split())
+        if note:
+            found.append(note)
+    return frozenset(found)
 
 
 def _views_match(left, right) -> bool:
     if not left or not right:
         return False
-    core_a, pairs_a, place_a, neg_a, uncertain_a = left
-    core_b, pairs_b, place_b, neg_b, uncertain_b = right
+    core_a, pairs_a, place_a, neg_a, uncertain_a, parens_a = left
+    core_b, pairs_b, place_b, neg_b, uncertain_b, parens_b = right
     if uncertain_a or uncertain_b:
         return False
     if neg_a != neg_b or core_a != core_b:
+        return False
+    # Both lines have no parenthetical, or they name the same one.
+    # One line having a note the other lacks is a different fact.
+    if parens_a != parens_b:
         return False
     # The count stays tied to who it is for. A line that states "two" and
     # a line that states no number are not the same purchase, just as two

@@ -109,6 +109,24 @@ class TestTicketConfirmationFolds:
         assert 'hempstead' in lowered
         assert 'guest list' in lowered
 
+    def test_different_notes_in_parentheses_stay(self):
+        detail = (
+            'Tickets include lunch (vegetarian option available). '
+            'Tickets include lunch (drinks sold separately).'
+        )
+        collapsed = rh.collapse_repeated_facts(detail)
+        lowered = collapsed.lower()
+        assert 'vegetarian option available' in lowered
+        assert 'drinks sold separately' in lowered
+        rows = [
+            _event('Castle day',
+                   'Tickets include lunch (vegetarian option available).'),
+            _event('Castle day',
+                   'Tickets include lunch (drinks sold separately).'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+
     def test_an_unchanged_detail_is_the_same_text(self):
         detail = 'Bring a water bottle. Wear sneakers.'
         assert rh.collapse_repeated_facts(detail) == detail
