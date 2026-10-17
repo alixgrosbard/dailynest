@@ -29,7 +29,7 @@ def _alembic_config(url=None):
 
 # The newest revision.  Bump this when a migration is added; the chain test
 # below then proves it hangs off the repaired 0051 in a straight line.
-HEAD = "0064"
+HEAD = "0065"
 
 
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
@@ -72,6 +72,8 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     assert script.get_revision("0063").down_revision == "0062"
     # One permanent ID per letter item (ITEM_IDENTITY_ENABLED).
     assert script.get_revision("0064").down_revision == "0063"
+    # Keep renewal outreach and callback receipts in the same migration chain.
+    assert script.get_revision("0065").down_revision == "0064"
 
 
 def test_rehearsal_reset_paste_expects_the_real_head():

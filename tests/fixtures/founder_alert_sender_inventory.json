@@ -460,6 +460,14 @@
       "policy": "Shared founder queue provider adapter; called only after durable founder envelope claim."
     },
     {
+      "module": "gmail_renewal_outreach.py",
+      "qualname": "send_due_renewals",
+      "callee": "send_customer_email",
+      "count": 1,
+      "classification": "customer",
+      "policy": "Automatic customer renewal notice only within the account's local 10 a.m. window. Recheck service, Gmail connection, opt-out, prior consent, stage approval and duplicate receipt before using the account-specific link; hold uncertain provider outcomes for review. Never send to the founder as an alert."
+    },
+    {
       "module": "letter_change_alarm.py",
       "qualname": "run_alarm_tick",
       "callee": "send_alert_email",
