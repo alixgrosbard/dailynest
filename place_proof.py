@@ -12,10 +12,13 @@ Fri Oct 16: 7 of 56 families got a wrong place. Three ways it happened:
 This module asks, row by row, in code, using only the emails already
 gathered for THIS letter:
 
-  1. Cut a trailing signature or unsubscribe block off the email.
-     A street, a city, and a ZIP are an address, not proof of a footer.
-     The cut needs a sign-off, a sender line, or an unsubscribe line.
-     A place has to appear above that cut.
+  1. Cut the sender's own signature or mailing block, and only that.
+     It has to sit after the event's own passage, and it has to be the
+     sender's sign-off or the school's own mailing lines. A sign-off
+     that comes after a venue does not make that venue a footer. A
+     school name earlier in the note does not either. A preview line
+     is not the note when the body is there. A place has to be written
+     in the event's own passage.
   2. When the event's own lines name a spot, the location has to be
      that spot. A route ("via Tibbett") does not beat a named venue.
   3. A location that is only a registered school name is kept when the
@@ -208,12 +211,28 @@ def _short_org_line(line):
     return len(line.split()) <= 6
 
 
+def _note_text(email):
+    """The subject and the body. The preview is not part of that.
+
+    A preview pasted on after the body sits under the footer and was
+    keeping the school's street in the event's passage. The preview is
+    the note only when the body itself is missing.
+    """
+    if not isinstance(email, dict):
+        return ''
+    subject = str(email.get('subject') or '').strip()
+    body = str(email.get('body') or '').strip()
+    if not body:
+        body = str(email.get('snippet') or '').strip()
+    return '\n'.join(part for part in (subject, body) if part)
+
+
 def split_body(text):
     """Return (body, footer). Header 'view in browser' stays in the body.
 
-    The footer starts at a signature, a sender line, or an unsubscribe
-    line. A street, a city, and a ZIP are an address. They never prove a
-    footer by themselves. A line that is about the event is never footer.
+    The footer is the sender's signature or mailing block after the
+    event. A sign-off ends that block: the venue above the sign-off
+    stays. A street, a city, and a ZIP never prove a footer alone.
     """
     text = _plain(text)
     lines = text.splitlines()
@@ -273,13 +292,12 @@ def _trailing_name_line(line):
 
 
 def _trailing_start(lines):
-    """Index of a trailing signature or unsubscribe block, or None.
+    """Index of the sender's trailing signature or mailing block, or None.
 
-    Walks up from the bottom over address lines and a few short names.
-    The block is removed only when a separate sender, signature, or
-    unsubscribe line is in it. A name, a street, and a city are kept,
-    whatever order they sit in. The school name higher up in the note
-    does not keep the mailing address.
+    Walks up from the bottom. A sign-off is the top of that block: the
+    venue written above the sign-off is the event, so the walk stops
+    there. A name, a street, and a city are not evidence. The school's
+    name has to be on this block, not earlier in the note.
     """
     i = len(lines) - 1
     start = None
@@ -290,14 +308,20 @@ def _trailing_start(lines):
         if not raw:
             i -= 1
             continue
+        # The sign-off is the sender's own signature. Anything above it
+        # is the event's passage, even when it looks like an address.
+        if _SIGN_OFF_RE.match(raw):
+            saw_sender = True
+            start = i
+            break
         if _footerish(raw):
             if _sender_signature(raw):
                 saw_sender = True
             start = i
             i -= 1
             continue
-        # A real signature puts the person's name above the street.
-        # The name is not evidence. A venue line stops the walk.
+        # A signature name sits on the block, under the sign-off or
+        # with the street. The name is not evidence by itself.
         if names < 4 and _trailing_name_line(raw):
             names += 1
             start = i
@@ -668,7 +692,7 @@ def _apply_row(row, kind, email, schools):
         return 'skipped'
     if email is None:
         return 'skipped'
-    raw = '\n'.join(str(email.get(k) or '') for k in ('subject', 'body', 'snippet'))
+    raw = _note_text(email)
     body, footer = split_body(raw)
     title = _title(row, kind)
     location = str(row.get('location') or '').strip()

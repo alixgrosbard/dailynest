@@ -14,8 +14,11 @@ CHILDREN = [
 ]
 
 
-def _email(gid, body, subject='Weekly note'):
-    return {'gmail_id': gid, 'subject': subject, 'body': body}
+def _email(gid, body, subject='Weekly note', snippet=''):
+    email = {'gmail_id': gid, 'subject': subject, 'body': body}
+    if snippet:
+        email['snippet'] = snippet
+    return email
 
 
 def _event(title, location, gid='g1', **extra):
@@ -341,6 +344,58 @@ def test_address_shape_variants_stay_without_a_signature():
     assert '10024' in row['location']
 
 
+def test_a_sign_off_after_the_venue_does_not_remove_the_address():
+    # The signature follows the party address. The address is the event.
+    text = (
+        "Birthday party\nSaturday at 2 PM\nThe Playroom\n"
+        "12 Elm Street\nNew York, NY 10024\n\n"
+        "Thanks,\nJane Smith")
+    body, footer = split_body(text)
+    assert 'The Playroom' in body
+    assert '12 Elm Street' in body
+    assert '10024' in body
+    assert 'Thanks' in footer
+    assert 'Elm' not in footer
+    email = _email('g23', text)
+    street = _event('Birthday party', '12 Elm Street', gid='g23', time='2:00 PM')
+    prove_letter_places(
+        {'events': [street], 'action_items': []}, [email], CHILDREN)
+    assert street['location'] == '12 Elm Street'
+    named = _event('Birthday party', 'The Playroom', gid='g23', time='2:00 PM')
+    prove_letter_places(
+        {'events': [named], 'action_items': []}, [email], CHILDREN)
+    assert named['location'] == 'The Playroom'
+
+
+def test_a_sign_off_after_the_venue_stays_in_other_shapes():
+    tight = (
+        "Birthday party\nSaturday at 2 PM\nThe Playroom\n"
+        "12 Elm Street\nNew York, NY 10024\nThanks,\nJane Smith")
+    body, footer = split_body(tight)
+    assert '12 Elm Street' in body
+    assert 'Elm' not in footer
+    best = (
+        "Birthday party\nThe Playroom\n12 Elm Street\n\n"
+        "Best,\nThe Office")
+    body, footer = split_body(best)
+    assert 'The Playroom' in body
+    assert '12 Elm Street' in body
+    assert 'Best' in footer
+    sincerely = (
+        "Birthday party\n12 Elm Street, New York, NY 10024\n\n"
+        "Sincerely,\nJane Smith")
+    body, footer = split_body(sincerely)
+    assert '12 Elm Street, New York, NY 10024' in body
+    assert 'Sincerely' in footer
+    email = _email('g24', sincerely)
+    row = _event(
+        'Birthday party', '12 Elm Street, New York, NY 10024',
+        gid='g24', time='2:00 PM')
+    prove_letter_places({'events': [row], 'action_items': []}, [email], CHILDREN)
+    assert 'Elm' in row['location']
+    assert '10024' in row['location']
+
+
 def test_a_sign_off_still_removes_the_mailing_address():
     text = (
         "Fall Mitzvah Havdalah at WSCAH.\n\n"
@@ -377,6 +432,55 @@ def test_a_phone_or_email_still_marks_the_trailing_address():
     body, footer = split_body(mailed)
     assert 'WSCAH' in body
     assert '79th' in footer
+
+
+def test_a_preview_line_does_not_keep_the_school_mailing_street():
+    text = (
+        "Riverside School weekly newsletter\n\n"
+        "Picture day is Friday. Wear uniforms and send the form back.\n\n"
+        "Riverside School\n"
+        "100 West 80th Street\n"
+        "New York, NY 10024\n"
+        "Unsubscribe\n")
+    preview = "Picture day is Friday. Wear uniforms and send the form back."
+    email = _email(
+        'g25', text, subject='Riverside School weekly newsletter',
+        snippet=preview)
+    street = _event('Picture day', '100 West 80th Street', gid='g25')
+    prove_letter_places(
+        {'events': [street], 'action_items': []}, [email], CHILDREN)
+    assert street['location'] == ''
+    school = _event('Picture day', 'Riverside School', gid='g25')
+    prove_letter_places(
+        {'events': [school], 'action_items': []}, [email], CHILDREN)
+    assert school['location'] == ''
+
+
+def test_a_preview_is_the_note_only_when_the_body_is_missing():
+    text = (
+        "Picture day is Friday. Wear uniforms.\n\n"
+        "Riverside School\n"
+        "100 West 80th Street\n"
+        "New York, NY 10024\n"
+        "Unsubscribe\n")
+    only_preview = _email('g26', '', subject='', snippet=text)
+    row = _event('Picture day', '100 West 80th Street', gid='g26')
+    prove_letter_places(
+        {'events': [row], 'action_items': []}, [only_preview], CHILDREN)
+    assert row['location'] == ''
+    # A preview that names a different spot cannot replace the body.
+    body = (
+        "Picture day is Friday. Wear uniforms and send the form back.\n\n"
+        "Riverside School\n100 West 80th Street\nNew York, NY 10024\n"
+        "Unsubscribe\n")
+    email = _email(
+        'g27', body, subject='Riverside School weekly newsletter',
+        snippet='Picture day at the gym.')
+    row = _event('Picture day', 'the gym', gid='g27')
+    prove_letter_places(
+        {'events': [row], 'action_items': []}, [email], CHILDREN)
+    assert row['location'] == ''
+    assert 'gym' not in row['location']
 
 
 def test_a_school_name_in_the_header_does_not_keep_the_mailing_street():
