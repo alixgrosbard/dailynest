@@ -245,6 +245,52 @@ def test_drop_off_for_one_event_does_not_land_on_another():
     assert haircut['location'].lower().startswith('drop-off at')
 
 
+def test_a_venue_name_and_its_street_at_the_end_stay():
+    # The place is the last two lines. A short name above a street is
+    # the venue, not a signature.
+    text = "Birthday party\nSaturday at 2 PM\nThe Playroom\n12 Elm Street"
+    body, footer = split_body(text)
+    assert 'The Playroom' in body
+    assert '12 Elm Street' in body
+    assert 'Playroom' not in footer
+    assert 'Elm' not in footer
+    email = _email('g14', text)
+    row = _event('Birthday party', '12 Elm Street', gid='g14', time='2:00 PM')
+    prove_letter_places({'events': [row], 'action_items': []}, [email], CHILDREN)
+    assert row['location'] == '12 Elm Street'
+    named = _event('Birthday party', 'The Playroom', gid='g14', time='2:00 PM')
+    prove_letter_places(
+        {'events': [named], 'action_items': []}, [email], CHILDREN)
+    assert named['location'] == 'The Playroom'
+
+
+def test_a_venue_the_email_already_named_is_not_cut_as_a_footer():
+    text = (
+        "Birthday party at The Playroom.\nSaturday at 2 PM.\n\n"
+        "The Playroom\n12 Elm Street\nNew York, NY 10024\nUnsubscribe\n")
+    body, footer = split_body(text)
+    assert 'The Playroom' in body
+    assert '12 Elm Street' in body
+    assert 'Elm' not in footer
+
+
+def test_a_school_footer_is_still_not_the_place():
+    text = (
+        "Picture day is Friday. Wear uniforms.\n\n"
+        "Riverside School\n100 West 80th Street\nNew York, NY 10024\n"
+        "Unsubscribe\n")
+    body, footer = split_body(text)
+    assert 'Picture day' in body
+    assert '80th' not in body
+    assert 'Riverside School' not in body
+    assert 'Unsubscribe' in footer
+    email = _email('g15', text, subject='Picture day')
+    row = _event('Picture day', '100 West 80th Street', gid='g15')
+    prove_letter_places({'events': [row], 'action_items': []}, [email], CHILDREN)
+    assert row['location'] == ''
+    assert '80th' not in row['location']
+
+
 def test_a_trailing_event_address_is_not_a_footer():
     # The party address is the last line. It is not a signature, so the
     # letter keeps it.

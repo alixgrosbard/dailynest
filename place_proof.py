@@ -210,10 +210,10 @@ def split_body(text):
     """Return (body, footer). Header 'view in browser' stays in the body.
 
     The footer starts at the first unsubscribe-style line that is not in
-    the opening of the email, or at a trailing signature or mailing
-    block, whichever comes first. A street address on its own at the end
-    of the note is the event's place, not a footer. A line that is about
-    the event is never footer.
+    the opening of the email, or at a trailing signature or boilerplate
+    block, whichever comes first. A venue name and its street at the end
+    of the note stay. They are the place. A line that is about the event
+    is never footer.
     """
     text = _plain(text)
     lines = text.splitlines()
@@ -241,10 +241,12 @@ def split_body(text):
 
 
 def _signature_or_mailing(line):
-    """A sign-off, a city and ZIP, a phone, or an unsubscribe line.
+    """Clear sender boilerplate: a sign-off, a phone, or an unsubscribe line.
 
-    A street address by itself is not enough. The event's own address
-    often sits on the last line.
+    A street or a short name above the street is not enough. Those are
+    how a venue is written at the end of a note. A city and ZIP counts
+    only together with the rest of this check: if the note above already
+    names that venue, the block is kept.
     """
     if _SIGN_OFF_RE.match(line or ''):
         return True
@@ -263,20 +265,34 @@ def _signature_or_mailing(line):
     return False
 
 
-def _trailing_start(lines):
-    """Index of a trailing signature or mailing block, or None.
+def _above_names_place(above, names, streets):
+    """The event text above already names this venue or this street."""
+    blob = above.lower()
+    for raw in streets:
+        match = _STREET_RE.search(raw)
+        if match and match.group(0).lower() in blob:
+            return True
+    for name in names:
+        toks = distinctive_tokens(name)
+        if toks and all(_word_in(tok, blob) for tok in toks):
+            return True
+    return False
 
-    Walks up from the bottom over contact lines. A street address is
-    removed only when the block also has a signature or mailing line
-    (a sign-off, a city and ZIP, a phone, or the organisation name
-    above the street). The address has to be absent from the lines
-    above the block, so a venue repeated in the footer stays in the body.
+
+def _trailing_start(lines):
+    """Index of a trailing signature or boilerplate block, or None.
+
+    A block counts only when a sign-off, a phone, a city and ZIP, or an
+    unsubscribe line is in it. A venue name above its street is not
+    that proof. If the note above already names that venue or that
+    street, the block stays, boilerplate and all.
     """
     i = len(lines) - 1
     start = None
     saw_street = False
-    saw_mailing = False
+    saw_boilerplate = False
     streets = []
+    names = []
     org_used = False
     while i >= 0:
         raw = lines[i].strip()
@@ -288,27 +304,25 @@ def _trailing_start(lines):
                 saw_street = True
                 streets.append(raw)
             if _signature_or_mailing(raw):
-                saw_mailing = True
+                saw_boilerplate = True
             start = i
             i -= 1
             continue
-        # One organisation line directly above the address ("Congregation
-        # Beth Shalom"), not every short line above that. A venue on its
-        # own line ("Alumni Field") stays in the body.
+        # The line above the address is included so a real footer can
+        # take the school name with it. It is not evidence by itself.
+        # "The Playroom" above "12 Elm Street" is the venue.
         if saw_street and not org_used and _short_org_line(raw):
             org_used = True
-            saw_mailing = True
+            names.append(raw)
             start = i
             i -= 1
             continue
         break
-    if not saw_street or not saw_mailing or start is None:
+    if not saw_street or not saw_boilerplate or start is None:
         return None
     above = '\n'.join(lines[:start])
-    for raw in streets:
-        match = _STREET_RE.search(raw)
-        if match and match.group(0).lower() in above.lower():
-            return None
+    if _above_names_place(above, names, streets):
+        return None
     return start
 
 
