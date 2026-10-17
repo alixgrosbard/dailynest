@@ -102,6 +102,7 @@ _GENERIC_CHILD = frozenset({'', 'family', 'unknown', 'both', 'all'})
 _STOP = frozenset('''
 a an the and or of to for in on at by from with your you we our
 please kindly dear hello hi thanks thank this that these those it its
+been being have has had will just also still only into over than then
 email emails school class session program kids kid child children
 family families parents parent today tomorrow tonight week monday
 tuesday wednesday thursday friday saturday sunday january february
@@ -533,7 +534,8 @@ _CATEGORY_RE = re.compile(
     r'\b(adults?|students?|kids?|children|child)\b', re.IGNORECASE)
 # A price belongs to the words in its own clause. The next clause's
 # label must not steal it ("Adults: $12; students: $5").
-_CLAUSE_BOUNDARY_RE = re.compile(r';|\n+|\band\b', re.IGNORECASE)
+_CLAUSE_BOUNDARY_RE = re.compile(r'[,;]|\n+|\band\b', re.IGNORECASE)
+_PASSAGE_RE = re.compile(r'(?<=[.!?;])\s+|\n+')
 _STEP_CONNECTOR_RE = re.compile(
     r'(?:[\s,;]*)(?:\b(?:and|then)\b[\s,;]*)+$', re.IGNORECASE)
 
@@ -566,15 +568,15 @@ def _stale_prices(row, emails):
 
 
 def _price_changes(row, emails):
-    """Newest price for each named group, from emails about this same event.
+    """Newest price for each named group, from this activity's own passage.
 
     A price with no named group is left alone. Position in the sentence
     is not a match: adults stay adults even when the later email lists
-    students first.
+    students first. A price sitting next to a mention of this activity,
+    in a passage about something else, is not this activity's price.
     """
     dated = []
-    for email in _related_emails(row, emails):
-        cats = _prices_by_category(_email_text(email))
+    for email, cats in _related_emails(row, emails):
         if cats:
             dated.append((email, cats))
     if len(dated) < 2:
@@ -679,37 +681,110 @@ def _replace_categorized_prices(text, changes):
 
 
 def _related_emails(row, emails):
-    """Emails about this same activity. A shared subject is not enough."""
-    source = _source_email(row, emails)
-    related = []
-    seen = set()
+    """(email, prices) from passages about this activity.
 
-    def add(email):
-        if email is None:
-            return
+    Mentioning the activity in one sentence does not import prices from
+    the next sentence. A shared subject is not enough.
+    """
+    found = []
+    seen = set()
+    for email in emails or []:
+        if not isinstance(email, dict):
+            continue
         key = id(email)
         if key in seen:
-            return
-        seen.add(key)
-        related.append(email)
-
-    add(source)
-    for email in emails or []:
-        if email is source:
             continue
-        if _same_thing(row, source, email, ''):
-            add(email)
-    return related
+        cats = _activity_prices(row, email)
+        if not cats:
+            continue
+        seen.add(key)
+        found.append((email, cats))
+    return found
+
+
+def _activity_prices(row, email):
+    """Prices in passages about this activity, not the rest of the email."""
+    activity = _activity_tokens(row)
+    if not activity or not isinstance(email, dict):
+        return {}
+    subject = str(email.get('subject') or '')
+    subject_names = _about_activity(subject, activity)
+    found = {}
+    for passage in _body_passages(email):
+        named = _about_activity(passage, activity)
+        borrowed = subject_names and not named and not _other_topic(
+            passage, activity)
+        if not named and not borrowed:
+            continue
+        cats = _prices_from_passage(passage, activity, borrowed)
+        for cat, price in cats.items():
+            if cat not in found:
+                found[cat] = price
+    return found
+
+
+def _prices_from_passage(passage, activity, borrowed):
+    """Prices whose own clause is about this activity.
+
+    "tickets are $15 for adults and $7 for students" keeps both amounts.
+    "rehearsal is Thursday and the field trip is $20" keeps neither of
+    the field-trip amounts.
+    """
+    if borrowed:
+        return _prices_by_category(passage)
+    kept = []
+    carrying = False
+    for clause in _price_clauses(passage):
+        if _about_activity(clause, activity):
+            carrying = True
+            kept.append(clause)
+            continue
+        if carrying and not _other_topic(clause, activity):
+            kept.append(clause)
+            continue
+        carrying = False
+    if not kept:
+        return {}
+    return _prices_by_category('\n'.join(kept))
+
+
+def _price_clauses(text):
+    parts = _CLAUSE_BOUNDARY_RE.split(text or '')
+    return [part for part in (_clean(part) for part in parts) if part]
+
+
+def _body_passages(email):
+    """Sentences and semicolon-separated parts of the body."""
+    body = ''
+    if isinstance(email, dict):
+        body = email.get('body') or email.get('snippet') or ''
+    parts = _PASSAGE_RE.split(body or '')
+    return [part for part in (_clean(part) for part in parts) if part]
+
+
+def _about_activity(text, activity):
+    """The passage names this activity. A shared subject does not."""
+    if not activity or not text:
+        return False
+    return len(activity & _tokens(text)) >= min(2, len(activity))
+
+
+def _other_topic(text, activity):
+    """The passage names something this activity does not."""
+    if not activity:
+        return bool(_tokens(text))
+    return bool(_tokens(text) - set(activity))
 
 
 def _closed_by_later_mail(row, rows, emails, children):
-    """True only when every ask in the to-do is confirmed.
+    """True only when every required step is confirmed.
 
-    One finished step does not finish the others. A shared subject, or
-    a thread whose subject does not name the activity, is not proof.
+    A step we cannot confirm (bring, wear, return) keeps the row, and so
+    does a payment that has not been confirmed. One finished step does
+    not finish the others.
     """
     del rows  # the other rows are not evidence about this one
-    steps = _closable_steps(row)
+    steps = _ask_steps(str((row or {}).get('task') or ''))
     if not steps:
         return False
     return all(_step_done(step, row, emails, children) for step in steps)
@@ -764,10 +839,13 @@ def _ask_steps(task):
 
 
 def _ask_spans(text):
+    """Every required action, including bring, wear, and return."""
     found = []
     for kind, pattern in _ASK_RE.items():
         for match in pattern.finditer(text or ''):
             found.append((match.start(), match.end(), kind))
+    for match in _NEVER_CLOSE_RE.finditer(text or ''):
+        found.append((match.start(), match.end(), 'keep'))
     found.sort()
     spans = []
     last_end = -1
@@ -853,16 +931,18 @@ def _ask_kind(text):
 
 
 def _same_thing(row, source, email, sentence):
-    """The later email is about this activity.
+    """This passage is about the activity.
 
-    A reused subject such as "Weekly newsletter" is not the activity.
-    The activity's own name has to appear, or the later email has to
-    sit on a thread whose subject already names it.
+    The confirmation's own words have to name it. Another sentence in
+    the same email does not. A thread counts only when its subject
+    already names the activity and the confirmation does not name a
+    different one.
     """
     activity = _activity_tokens(row)
-    other = _tokens(_email_text(email)) | _tokens(sentence)
-    if activity and len(activity & other) >= min(2, len(activity)):
+    if _about_activity(sentence, activity):
         return True
+    if _other_topic(sentence, activity):
+        return False
     return _activity_thread(source, email, activity)
 
 

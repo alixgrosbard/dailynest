@@ -92,6 +92,46 @@ def test_a_reused_newsletter_does_not_close_the_registration():
     assert calls == []
 
 
+def test_a_confirmation_in_another_passage_does_not_close_the_registration():
+    """The confirmation itself has to name the activity."""
+    emails = [
+        _email('ask', 'Wake Forest session',
+               'Please register for the Wake Forest session.',
+               '2026-10-10', thread_id='th-wake'),
+        _email('yes', 'Swim team',
+               'Swim team practice is at 4. '
+               'Registration confirmed for Sam. '
+               'Wake Forest session registration is still open.',
+               '2026-10-13', thread_id='th-swim'),
+    ]
+    parsed = {'action_items': [_todo(
+        'Register for the Wake Forest session', source_email_id='ask',
+        _state_item_id='wake-saved')]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == ['Register for the Wake Forest session']
+
+    calls = []
+
+    class Db:
+        def get_action_item(self, item_id):
+            return {'user_id': 'family-b', 'item_id': item_id}
+
+        def mark_action_done(self, item_id):
+            calls.append(item_id)
+
+        def get_open_action_items(self, user_id):
+            return [{'item_id': 'wake-saved',
+                     'task': 'Register for the Wake Forest session',
+                     'child_name': 'Sam'}]
+
+        def update_action_item_task(self, user_id, item_id, task):
+            return False
+
+    result = tc.commit_stored(Db(), 'family-b', fixed)
+    assert result['closed'] == []
+    assert calls == []
+
+
 def test_a_confirmation_does_not_close_an_unrelated_registration():
     """Naming the child is not proof the confirmation is about this activity."""
     emails = [
@@ -140,6 +180,23 @@ def test_an_unrelated_email_with_the_same_price_does_not_change_it():
     ]
     task = 'Buy Fall concert tickets, $12 for adults and $5 for students'
     parsed = {'action_items': [_todo(task, source_email_id='concert')]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == [task]
+
+
+def test_a_rehearsal_mention_does_not_take_the_neighboring_price():
+    """A mention of the concert does not import the next sentence's price."""
+    emails = [
+        _email('old', 'Wake Forest concert',
+               'Wake Forest concert tickets are $12 for adults and $5 for students.',
+               '2026-10-10'),
+        _email('news', 'Weekly newsletter',
+               'Wake Forest concert rehearsal is Thursday. '
+               'The field trip is $20 for adults and $8 for students.',
+               '2026-10-14'),
+    ]
+    task = 'Buy Wake Forest concert tickets, $12 for adults and $5 for students'
+    parsed = {'action_items': [_todo(task, source_email_id='old')]}
     fixed = tc.apply(parsed, emails, SAM)
     assert _tasks(fixed) == [task]
 
@@ -196,6 +253,61 @@ def test_prices_follow_the_named_group_not_the_order():
     assert '$7 for students' in task
     assert '$7 for adults' not in task
     assert '$15 for students' not in task
+
+
+def test_bring_and_an_unpaid_fee_keep_the_row():
+    """A finished registration does not delete the fee or the slip."""
+    ask = _email(
+        'ask', 'Wake Forest session',
+        'Please register for the Wake Forest session, then pay $20 '
+        'and bring the signed permission slip.',
+        '2026-10-10', thread_id='th-wake')
+    yes = _email(
+        'yes', 'Re: Wake Forest session',
+        'Registration confirmed for Sam.',
+        '2026-10-13', thread_id='th-wake')
+    task = ('Register for the Wake Forest session, then pay $20 '
+            'and bring the signed permission slip')
+    parsed = {'action_items': [_todo(
+        task, source_email_id='ask', _state_item_id='slip')]}
+    fixed = tc.apply(parsed, [ask, yes], SAM)
+    kept = _tasks(fixed)[0].lower()
+    assert 'pay' in kept and '$20' in kept
+    assert 'bring' in kept and 'permission' in kept
+    assert 'register' not in kept
+
+    calls = []
+
+    class Db:
+        def get_action_item(self, item_id):
+            if item_id == 'slip':
+                return {'user_id': 'family-b', 'item_id': item_id}
+            return None
+
+        def mark_action_done(self, item_id):
+            calls.append(('done', item_id))
+
+        def update_action_item_task(self, user_id, item_id, task):
+            calls.append(('task', task))
+            return True
+
+        def get_open_action_items(self, user_id):
+            return []
+
+    result = tc.commit_stored(Db(), 'family-b', fixed)
+    assert result['closed'] == []
+    assert calls == [('task',
+                      'pay $20 and bring the signed permission slip')]
+
+    paid = _email(
+        'paid', 'Re: Wake Forest session',
+        'Your payment has been received.',
+        '2026-10-14', thread_id='th-wake')
+    still = tc.apply(parsed, [ask, yes, paid], SAM)
+    left = _tasks(still)[0].lower()
+    assert 'bring' in left and 'permission' in left
+    assert 'pay' not in left and '$20' not in left
+    assert still.get('_currency_closed') == []
 
 
 def test_then_pay_stays_when_only_the_registration_is_confirmed():
