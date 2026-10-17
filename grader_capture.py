@@ -72,8 +72,19 @@ def capture_root():
                         'grader_captures')
 
 
+_USER_ID_RE = re.compile(r'^[A-Za-z0-9-]{1,64}$')
+
+
 def _user_dir(user_id):
-    return os.path.join(capture_root(), str(int(user_id)))
+    """The family's own folder. User ids are UUID strings in production
+    (an int-only folder name failed every capture from Oct 15 to 17), so
+    any id of letters, digits and dashes is accepted and anything else,
+    a slash or a dot included, is refused so a path cannot leave the
+    capture folder."""
+    uid = str(user_id or '').strip()
+    if not _USER_ID_RE.fullmatch(uid):
+        raise ValueError('unusable user id')
+    return os.path.join(capture_root(), uid)
 
 
 def _email_record(email):
@@ -156,7 +167,7 @@ def capture(user_id, user_email, today_iso, *, emails, gathered=None,
                 f"{secrets.token_hex(3)}.json")
         record = {
             'format': FORMAT_VERSION,
-            'user_id': int(user_id),
+            'user_id': str(user_id),
             'letter_day': today_iso,
             'built_at': stamp.isoformat(),
             'code': os.environ.get('RENDER_GIT_COMMIT', ''),

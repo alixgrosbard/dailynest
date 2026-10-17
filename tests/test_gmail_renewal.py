@@ -45,3 +45,5 @@ def test_renewal_message_is_short_and_account_specific(monkeypatch):
     assert 'Maya’s school and activity emails' in message['text']
     assert 'Keep my briefing coming' in message['html']
     assert 'Questions? Just reply here.' in message['text']
+    assert message['text'].endswith('Questions? Just reply here.\n\nDailyNest')
+    assert '<p>Questions? Just reply here.</p><p>DailyNest</p>' in message['html']

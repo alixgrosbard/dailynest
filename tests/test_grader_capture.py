@@ -53,7 +53,7 @@ def test_a_pilot_build_writes_every_input_and_kept_row(tmp_path, monkeypatch):
                       parsed=parsed, path='one-brain')
 
     rec = json.loads((root / '7' / name).read_text())
-    assert rec['letter_day'] == TODAY and rec['user_id'] == 7
+    assert rec['letter_day'] == TODAY and rec['user_id'] == '7'
     assert rec['emails'][0]['id'] == 'g1'
     assert rec['emails'][0]['writer_text'].endswith('[PDF] form')
     assert rec['emails'][0]['writer_text_cut'] is False
@@ -227,3 +227,26 @@ def test_a_half_written_file_is_never_left_behind(tmp_path, monkeypatch):
                         lambda *a, **k: (_ for _ in ()).throw(ValueError('x')))
     assert gc.capture(7, PILOT, TODAY, emails=[]) is None
     assert list((root / '7').iterdir()) == []
+
+
+def test_a_real_uuid_user_id_is_captured(tmp_path, monkeypatch):
+    """Production ids are UUID strings; the first cut called int() on them
+    and every capture from Oct 15 to 17 was skipped."""
+    root = _point_disk_at(tmp_path, monkeypatch)
+    uid = 'f6c53b4b-5615-4f1e-8928-294b45eebce5'
+    name = gc.capture(uid, PILOT, TODAY, emails=[_email('g1', 'x', 'y')])
+    assert name is not None
+    rec = json.loads((root / uid / name).read_text())
+    assert rec['user_id'] == uid
+    assert gc.list_captures(uid)[0]['file'] == name
+    assert gc.read_capture(uid, name)
+
+
+def test_a_user_id_that_could_leave_the_folder_is_refused(tmp_path,
+                                                          monkeypatch):
+    root = _point_disk_at(tmp_path, monkeypatch)
+    for bad in ('../escape', 'a/b', '..', ''):
+        assert gc.capture(bad, PILOT, TODAY, emails=[]) is None
+        assert gc.list_captures(bad) == []
+        assert gc.read_capture(bad, '2026-10-15T000000Z_abcdef.json') is None
+    assert not root.exists() or not any(root.iterdir())
