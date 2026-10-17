@@ -158,6 +158,66 @@ class TestTicketConfirmationFolds:
         kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
         assert len(kept) == 2
 
+    def test_swapped_notes_stay_in_order(self):
+        detail = (
+            'Tickets include lunch (drinks sold separately). '
+            'Tickets include drinks (lunch sold separately).'
+        )
+        collapsed = rh.collapse_repeated_facts(detail)
+        lowered = collapsed.lower()
+        assert 'lunch (drinks sold separately)' in lowered
+        assert 'drinks (lunch sold separately)' in lowered
+        rows = [
+            _event('Castle day',
+                   'Tickets include lunch (drinks sold separately).'),
+            _event('Castle day',
+                   'Tickets include drinks (lunch sold separately).'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+
+    def test_order_and_confirm_stay_two_steps(self):
+        detail = 'Order tickets by Friday. Confirm tickets by Friday.'
+        collapsed = rh.collapse_repeated_facts(detail)
+        lowered = collapsed.lower()
+        assert 'order' in lowered
+        assert 'confirm' in lowered
+        rows = [
+            _event('Order tickets by Friday'),
+            _event('Confirm tickets by Friday'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+
+    def test_north_school_is_not_north_high_school(self):
+        detail = (
+            'Name will be on the guest list at North School. '
+            'Name will be on the guest list at North High School.'
+        )
+        collapsed = rh.collapse_repeated_facts(detail)
+        lowered = collapsed.lower()
+        assert 'north school' in lowered
+        assert 'north high school' in lowered
+        plain = [
+            _event('North School', date='2026-11-03'),
+            _event('North High School', date='2026-11-03'),
+        ]
+        assert len(one_fact_one_row(plain, [], KIDS, ORGS)[0]) == 2
+        assert len(rh.fold_duplicates(plain, 'event', KIDS, ORGS)[0]) == 2
+        closed = [
+            _event('North School: no school', date='2026-11-03'),
+            _event('North High School: no school', date='2026-11-03'),
+        ]
+        assert len(one_fact_one_row(closed, [], KIDS, ORGS)[0]) == 2
+        assert len(rh.fold_duplicates(closed, 'event', KIDS, ORGS)[0]) == 2
+        venues = [
+            _event('Name will be on the guest list at North School.'),
+            _event('Name will be on the guest list at North High School.'),
+        ]
+        assert len(one_fact_one_row(venues, [], KIDS, ORGS)[0]) == 2
+        assert len(rh.fold_duplicates(venues, 'event', KIDS, ORGS)[0]) == 2
+
     def test_the_same_sentence_twice_folds(self):
         detail = 'Tickets include lunch today. Tickets include lunch today .'
         collapsed = rh.collapse_repeated_facts(detail)

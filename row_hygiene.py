@@ -2826,6 +2826,8 @@ def are_duplicates(ra, rb, kind: str, kid_names: Iterable[str] = (),
         k1 = same_fact_title(ta_raw)
         if k1 and k1 == same_fact_title(tb_raw):
             return True
+    if _school_level_split(ta_raw, tb_raw):
+        return False
     if status_conflict(ta_raw, tb_raw):
         return False
     orgs = _keep_orgs(org_names)
@@ -3311,28 +3313,24 @@ _SCHOOL_GENERIC = frozenset({
 })
 
 
-# The only words the ticket rule may set aside. "Purchased" and "general
-# admission" are how the second email says the same purchase. Every other
-# word, number, day, and note in parentheses or brackets stays.
-_TICKET_WORDING = frozenset({
+# The #652 twin only. "Purchased" and "general admission" are the two
+# ways the same receipt is worded. "Order" and "confirm" are not in here:
+# those are two different things to do.
+_TWIN_WORDING = frozenset({
     'purchased', 'purchase', 'purchases', 'bought', 'buy', 'buying',
-    'admission', 'admissions', 'general',
-    'confirm', 'confirmed', 'confirmation', 'receipt', 'receipts',
-    'order', 'ordered', 'orders',
+    'general', 'admission', 'admissions',
 })
 
 
-def _fact_words(text) -> frozenset:
-    """Every word and number in ``text``, including inside () and [].
-
-    Case is folded. Nothing else is removed: not a day, not a time, not
-    a note in parentheses or brackets."""
+def _ordered_words(text) -> tuple:
+    """Words and numbers in the order they are written, including inside
+    () and []. Nothing is dropped and nothing is sorted."""
     found = []
     for word in _WORD_RE.findall((text or '').casefold()):
         word = word.split("'")[0].split('’')[0]
         if word:
             found.append(word)
-    return frozenset(found)
+    return tuple(found)
 
 
 def _ticket_spine(words) -> bool:
@@ -3341,61 +3339,53 @@ def _ticket_spine(words) -> bool:
     return bool(words & {'guest', 'guests'}) and bool(words & {'list', 'lists'})
 
 
-def _confirmation_view(text, _kid_names=(), _org_names=()):
-    """The #652 ticket purchase inside ``text``, or None when it is not one.
-
-    This is not the general sentence comparison. It only recognizes one
-    purchase said as "purchased" and again as "general admission". The
-    count stays tied to who it is for. A place named on one wording may
-    be absent on the other. Every other word stays in the comparison, so
-    "today" and "tomorrow", or two different notes in brackets, do not
-    match."""
+def _strip_place_tail(text):
+    """The text with its last "at …" venue removed, and that venue's
+    normalized spelling. Words after the venue stay."""
     raw = text or ''
-    words = _fact_words(raw)
-    if not _ticket_spine(words):
+    places = list(_PLACE_TAIL_RE.finditer(raw))
+    if not places:
+        return raw, ''
+    tail = places[-1]
+    body = (raw[:tail.start()] + ' ' + raw[tail.end():]).strip()
+    return body, _harmless_key(tail.group(1))
+
+
+def _confirmation_view(text, _kid_names=(), _org_names=()):
+    """The #652 ticket purchase, or None when ``text`` is not one.
+
+    The words stay in order. Only "purchased" / "general admission" are
+    set aside, and a venue is set aside so the richer wording can name
+    the building. Two venues match only when their spelling matches.
+    "Order tickets" and "confirm tickets" are not this purchase."""
+    raw = text or ''
+    if not _ticket_spine(set(_ordered_words(raw))):
         return None
     pairs, uncertain = _parse_purchases(raw)
-    count_tokens = set()
-    for match in _COUNT_RE.finditer(raw):
-        number = match.group(1).lower()
-        count_tokens.add(number)
-        if number.isdigit():
-            count_tokens.add(number.lstrip('0') or '0')
-    for pair in pairs:
-        if pair[0]:
-            count_tokens.add(pair[0])
-            for word, number in _COUNT_WORD.items():
-                if number == pair[0]:
-                    count_tokens.add(word)
-    places = list(_PLACE_TAIL_RE.finditer(raw))
-    place = (_fact_words(places[-1].group(1)) if places else frozenset())
-    drop = set(_TICKET_WORDING) | count_tokens
-    if places:
-        # "at Hempstead House" is the venue the richer wording adds.
-        drop |= set(place)
-        drop.add('at')
-    core = words - drop
-    if len(core) < 3:
+    body, place = _strip_place_tail(raw)
+    words = tuple(word for word in _ordered_words(body)
+                  if word not in _TWIN_WORDING)
+    if len(words) < 3:
         return None
-    negated = bool(_NEGATION_RE.search(raw))
-    return core, pairs, place, negated, uncertain
+    return words, pairs, place, uncertain
 
 
 def _views_match(left, right) -> bool:
     if not left or not right:
         return False
-    core_a, pairs_a, place_a, neg_a, uncertain_a = left
-    core_b, pairs_b, place_b, neg_b, uncertain_b = right
+    words_a, pairs_a, place_a, uncertain_a = left
+    words_b, pairs_b, place_b, uncertain_b = right
     if uncertain_a or uncertain_b:
         return False
-    if neg_a != neg_b or core_a != core_b:
+    # Order matters. Lunch-then-drinks is not drinks-then-lunch.
+    if words_a != words_b:
         return False
     # The count stays tied to who it is for. A line that states "two" and
     # a line that states no number are not the same purchase, just as two
     # child plus one adult is not one child plus two adult.
     if pairs_a != pairs_b:
         return False
-    if place_a and place_b and not (place_a <= place_b or place_b <= place_a):
+    if place_a and place_b and place_a != place_b:
         return False
     return True
 
@@ -3520,13 +3510,25 @@ def _school_identity(phrases) -> frozenset:
 
 
 def _schools_same(left, right) -> bool:
+    """The same school. A level on one side only is a different school:
+    "North School" is not "North High School"."""
     a, b = _school_identity(left), _school_identity(right)
     if not a or not b or not (a <= b or b <= a):
         return False
-    levels_a, levels_b = _LEVEL_WORDS & a, _LEVEL_WORDS & b
-    if levels_a and levels_b and levels_a != levels_b:
+    if (_LEVEL_WORDS & a) != (_LEVEL_WORDS & b):
         return False
     return True
+
+
+def _school_level_split(title_a, title_b) -> bool:
+    """True when the only new word is a school level. "North School" and
+    "North High School" are two schools."""
+    words_a = set(_ordered_words(title_a))
+    words_b = set(_ordered_words(title_b))
+    extra = words_a ^ words_b
+    if not extra or not extra <= _LEVEL_WORDS:
+        return False
+    return bool({'school', 'schools'} & (words_a | words_b))
 
 
 def _closure_reason(title, phrases, kid_names, org_names) -> frozenset:
@@ -3742,13 +3744,15 @@ def _row_plain_text(row, kind) -> str:
 
 def _row_places(row, kid_names, org_names):
     """Places named on the row: the location field, and the last "at" tail
-    in the title or detail. Empty when the row names none."""
+    in the title or detail. Empty when the row names none. Spelling is
+    compared exactly, so "North School" is not "North High School"."""
+    del kid_names, org_names
     places = []
 
     def add(text):
-        tokens = significant_tokens(text or '', kid_names, org_names)
-        if tokens and tokens not in places:
-            places.append(tokens)
+        key = _harmless_key(text)
+        if key and key not in places:
+            places.append(key)
 
     location = ' '.join(str((row or {}).get('location') or '').split())
     if location:
@@ -3762,15 +3766,11 @@ def _row_places(row, kid_names, org_names):
 
 
 def _places_conflict(left, right) -> bool:
-    """True when both rows name a place and none of those places agree.
-    One side with no place is not a conflict: the other row is what named it."""
+    """True when both rows name a place and none of those places are the
+    same spelling. One side with no place is not a conflict."""
     if not left or not right:
         return False
-    for a in left:
-        for b in right:
-            if a <= b or b <= a:
-                return False
-    return True
+    return not any(a == b for a in left for b in right)
 
 
 def _confirmation_facts_conflict(ra, rb, kind, kid_names, org_names) -> bool:
