@@ -118,6 +118,21 @@ def test_open_window_keeps_a_clock_on_the_deadline():
     assert row['deadline'] == '2026-10-14 08:15'
 
 
+def test_a_camp_range_does_not_replace_the_stated_deadline():
+    # The range is when camp happens. "by October 20" is the deadline.
+    email = {
+        'gmail_id': 'camp1', 'date': 'Mon, 12 Oct 2026 08:00:00 -0400',
+        'subject': 'Fall camp',
+        'body': 'Register for fall camp October 24\u201325 by October 20.',
+    }
+    row = {'task': 'Register for fall camp', 'deadline': '2026-10-20',
+           'gmail_id': 'camp1'}
+    out = _run({'action_items': [row]}, [email])
+    assert row['deadline'] == '2026-10-20'
+    assert 'end_date' not in row
+    assert not any(out.values())
+
+
 def test_bake_sale_moves_to_the_day_its_subject_says_and_stays():
     row = _bake()
     parsed = {'action_items': [row], 'events': []}
@@ -193,6 +208,12 @@ def test_a_clock_after_a_date_is_not_mistaken_for_a_day_tail():
     row = _practice(description='Starts Oct 18, 5 pm.')
     _run({'events': [row]}, [PRACTICE])
     assert row['description'] == 'Starts Oct 18, 5 pm.'
+
+
+def test_a_quantity_after_a_date_is_kept():
+    row = _practice(description='Practice Oct 18, 2 water bottles required.')
+    _run({'events': [row]}, [PRACTICE])
+    assert row['description'] == 'Practice Oct 18, 2 water bottles required.'
 
 
 def test_a_title_loses_an_unstated_day_tail_but_keeps_its_words():

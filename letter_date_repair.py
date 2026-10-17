@@ -41,6 +41,16 @@ _THROUGH_RE = re.compile(
 _MONTHS = ('jan', 'feb', 'mar', 'apr', 'may', 'jun',
            'jul', 'aug', 'sep', 'oct', 'nov', 'dec')
 _NOT_A_DAY_AFTER_RE = re.compile(r'(?i)^\s*(?::\d|[ap]\.?m\b)')
+# Words that make the dates in front of them the to-do's own window
+# ("Turn-In (Oct. 14–15)"), not the event the to-do is about.
+_WINDOW_CUE_RE = re.compile(
+    r'(?i)\b(?:turn[\s-]?ins?|submit(?:ted)?|due|deadline|return(?:ed)?|'
+    r'drop[\s-]?offs?|hand[\s-]?ins?|bring|closes?|closing|rsvp|'
+    r'by|before|until|no\s+later\s+than)\b')
+# After a day-list number: the end of the phrase, or another day. A word
+# ("2 water bottles") means the number is a quantity.
+_DATE_TAIL_FOLLOW_RE = re.compile(
+    r'(?i)^(?:\s*$|\s*[.,;:)]|\s*(?:,|or|and|&|/)\s*\d{1,2}\b)')
 
 
 # ------------------------------------------------------------ small helpers
@@ -190,7 +200,27 @@ def _deadlines(unit, row, email_text, anchor):
     return set()
 
 
-def _usable_spans(bound, parse_anchor, email_day):
+def _span_is_submission_window(unit, span, anchor):
+    """The range is when this to-do happens, not when the event does.
+
+    "Turn-In (Oct. 14–15)" is a window: a turn-in word sits in front of
+    the range, and no other deadline is named outside it. "Register for
+    fall camp October 24–25 by October 20" is not: October 20 is the
+    deadline, and the range is the camp."""
+    start, end = span
+    if any(d < start or d > end for d in dsr._cued_days(unit, anchor)):
+        return False
+    for hit in dsr.find_dates(unit, anchor=anchor):
+        if _day(hit.get('date')) != start:
+            continue
+        head = unit[:int(hit.get('start') or 0)]
+        return bool(_WINDOW_CUE_RE.search(head))
+    return False
+
+
+def _usable_spans(bound, parse_anchor, email_day, windows_only=False):
+    """Ranges in the bound clauses. A to-do keeps one only when the clause
+    presents it as that to-do's own submission window."""
     spans = []
     if email_day is None:
         return spans
@@ -199,9 +229,13 @@ def _usable_spans(bound, parse_anchor, email_day):
         if rng is None:
             continue
         start, end = rng
-        if 0 <= (end - start).days <= MAX_SPAN_DAYS and start >= email_day:
-            if (start, end) not in spans:
-                spans.append((start, end))
+        if not (0 <= (end - start).days <= MAX_SPAN_DAYS and start >= email_day):
+            continue
+        if windows_only and not _span_is_submission_window(
+                unit, (start, end), parse_anchor):
+            continue
+        if (start, end) not in spans:
+            spans.append((start, end))
     return spans
 
 
@@ -228,9 +262,22 @@ def _tidy(text):
     return text.strip()
 
 
+def _tail_is_another_day(match, after):
+    """True when the number continues a date ("or 20", "10 and 17").
+    "2 water bottles" is a quantity: a word follows, and nothing says
+    the number is a day."""
+    raw = match.group(0)
+    if re.search(r'(?i)\d\s*(?:st|nd|rd|th)\b', raw):
+        return True
+    if re.search(r'(?i)\bor\b|/', raw):
+        return True
+    return bool(_DATE_TAIL_FOLLOW_RE.match(after or ''))
+
+
 def _strip_unstated_tails(text, stated_md, anchor):
     """Delete a day tail ("or 20", ", 17") whose day the email never writes.
-    The primary date token and any tail the email does state stay."""
+    The primary date token, any tail the email does state, and a quantity
+    after a date ("2 water bottles") stay."""
     text = str(text or '')
     if not text:
         return text
@@ -243,6 +290,8 @@ def _strip_unstated_tails(text, stated_md, anchor):
         while True:
             m = dsr._DAY_TAIL_RE.match(text, pos)
             if not m:
+                break
+            if not _tail_is_another_day(m, text[m.end():]):
                 break
             try:
                 tail = date(base.year, base.month, int(m.group(1)))
@@ -299,9 +348,20 @@ def _repair_action(parsed, row, em, letter_day, counts):
     bound = [u for u in dsr._units(text) if _names_row(u, row, 'action', text)]
     if not bound:
         return
-    spans = _usable_spans(bound, parse_anchor, email_day)
+    spans = _usable_spans(bound, parse_anchor, email_day, windows_only=True)
     if len(spans) > 1:
         return
+    if len(spans) == 1:
+        start, end = spans[0]
+        # A deadline the email states on its own ("by October 20") is the
+        # to-do's day. The range must not replace it.
+        stated_due = set()
+        for unit in bound:
+            stated_due |= _deadlines(unit, row, text, parse_anchor)
+        current = _day(row.get('deadline'))
+        if stated_due and (any(d < start or d > end for d in stated_due)
+                           or (current in stated_due and current != start)):
+            spans = []
     if len(spans) == 1:
         start, end = spans[0]
         if end < letter_day:
