@@ -1,0 +1,258 @@
+"""Places in a letter come from the event's own words, never a footer.
+
+The four shapes are the Fri Oct 16 letters (issue #657), with the street
+addresses and school names replaced by stand-ins. Nothing here is a real
+family's mail. A second family's call cannot see the first family's place.
+"""
+import place_proof
+from place_proof import prove_letter_places, split_body
+
+
+CHILDREN = [
+    {'name': 'Sam', 'school': 'Riverside School'},
+    {'name': 'Ari', 'school': 'Riverside School'},
+]
+
+
+def _email(gid, body, subject='Weekly note'):
+    return {'gmail_id': gid, 'subject': subject, 'body': body}
+
+
+def _event(title, location, gid='g1', **extra):
+    row = {'title': title, 'location': location, 'gmail_id': gid, 'date': '2026-10-30'}
+    row.update(extra)
+    return row
+
+
+HAVDALAH = _email('g1', """Dear families,
+Join us for Fall Mitzvah Havdalah at WSCAH. Doors open at 6:30 PM.
+
+Congregation Beth Shalom
+140 West 79th Street
+New York, NY 10024
+Unsubscribe | Privacy Policy
+""")
+
+SHABBAT = _email('g2', """This week at school:
+PA Shabbat Table, 84th sidewalk (8:00 am - 9:00 am). Bring a snack.
+
+Riverside School
+100 West 80th Street
+New York, NY 10024
+Unsubscribe
+""")
+
+PARADE = _email('g3', """LD Halloween Parade, Friday, October 30, 11:00am-12:00pm, Alumni Field.
+Please arrive a few minutes early.
+Enter the Lower Division via Tibbett Avenue and follow the signs.
+
+Riverside School
+100 West 80th Street
+New York, NY 10024
+To stop receiving these notes, unsubscribe.
+""")
+
+SALON = _email('g4', """Sam's haircut is this Saturday.
+Drop-off: 11:00 AM at Glam Salon, 10 Main Street.
+Pick-up: 1:30 PM at Joe's Pizza, 20 Oak Avenue.
+""")
+
+
+def test_footer_address_is_not_the_venue_and_the_extra_row_goes():
+    good = _event('Fall Mitzvah Havdalah', 'WSCAH')
+    extra = _event('Havdalah', '140 West 79th Street', time='6:30 PM')
+    parsed = prove_letter_places(
+        {'events': [good, extra], 'action_items': []}, [HAVDALAH], CHILDREN)
+    assert len(parsed['events']) == 1
+    kept = parsed['events'][0]
+    assert kept['location'] == 'WSCAH'
+    blob = ' '.join(
+        '%s %s %s' % (row.get('title'), row.get('location'), row.get('description'))
+        for row in parsed['events'])
+    assert '79th' not in blob
+    assert '140' not in blob
+
+
+def test_footer_address_on_the_only_row_is_replaced_with_the_named_spot():
+    row = _event('Fall Mitzvah Havdalah', '140 West 79th Street', time='6:30 PM')
+    prove_letter_places({'events': [row], 'action_items': []}, [HAVDALAH], CHILDREN)
+    assert row['location'] == 'WSCAH'
+    assert '79th' not in row['location']
+
+
+def test_school_name_does_not_replace_the_stated_sidewalk():
+    row = _event('PA Shabbat Table', 'Riverside School', gid='g2', date='2026-10-17')
+    prove_letter_places({'events': [row], 'action_items': []}, [SHABBAT], CHILDREN)
+    assert '84th' in row['location']
+    assert 'sidewalk' in row['location'].lower()
+    assert 'Riverside' not in row['location']
+
+
+def test_writer_sidewalk_paraphrase_stays_when_the_words_are_in_the_email():
+    # "84th St sidewalk" still has 84th and sidewalk in the body. St is
+    # not a place of its own. The school name is not put back.
+    row = _event('PA Shabbat Table', '84th St sidewalk', gid='g2')
+    prove_letter_places({'events': [row], 'action_items': []}, [SHABBAT], CHILDREN)
+    assert row['location'] == '84th St sidewalk'
+    assert 'Riverside' not in row['location']
+
+
+def test_named_field_beats_the_route():
+    row = _event('LD Halloween Parade', 'Lower Division via Tibbett Avenue', gid='g3')
+    prove_letter_places({'events': [row], 'action_items': []}, [PARADE], CHILDREN)
+    assert row['location'] == 'Alumni Field'
+    assert 'Tibbett' not in row['location']
+
+
+def test_drop_off_stays_and_comes_before_pick_up():
+    row = _event('Haircut', "Joe's Pizza, 20 Oak Avenue", gid='g4',
+                 date='2026-10-18', time='11:00 AM to 1:30 PM')
+    prove_letter_places({'events': [row], 'action_items': []}, [SALON], CHILDREN)
+    loc = row['location']
+    assert loc.lower().startswith('drop-off at')
+    assert 'Glam Salon' in loc
+    assert '10 Main Street' in loc
+    assert "Joe's Pizza" in loc
+    assert loc.lower().find('drop-off') < loc.lower().find('pick-up')
+
+
+def test_a_real_venue_in_the_body_stays():
+    email = _email('g5', 'Birthday party at 12 Elm Street. Cupcakes in the gym.')
+    row = _event('Birthday party', '12 Elm Street', gid='g5')
+    prove_letter_places({'events': [row], 'action_items': []}, [email], CHILDREN)
+    assert row['location'] == '12 Elm Street'
+
+
+def test_no_stated_place_leaves_the_location_blank_not_the_school():
+    email = _email('g6', 'Picture day is Friday. Send the form back.\n\n'
+                   'Riverside School\n100 West 80th Street\nNew York, NY 10024\n'
+                   'Unsubscribe\n', subject='Riverside Weekly')
+    row = _event('Picture day', 'Riverside School', gid='g6')
+    prove_letter_places({'events': [row], 'action_items': []}, [email], CHILDREN)
+    assert row['location'] == ''
+
+
+def test_school_calendar_row_keeps_the_school_name():
+    row = _event('No school', 'Riverside School', source='school_calendar',
+                 source_subject='published school calendar', _school_calendar=True)
+    prove_letter_places({'events': [row], 'action_items': []}, [SHABBAT], CHILDREN)
+    assert row['location'] == 'Riverside School'
+
+
+def test_a_row_with_no_source_email_is_left_alone():
+    row = _event('Chess club', 'Room 12', gid='missing')
+    prove_letter_places({'events': [row], 'action_items': []}, [HAVDALAH], CHILDREN)
+    assert row['location'] == 'Room 12'
+
+
+def test_a_different_event_in_the_same_email_is_not_dropped():
+    havdalah = _event('Fall Mitzvah Havdalah', 'WSCAH')
+    other = _event('Tot Shabbat', '140 West 79th Street', time='9:00 AM')
+    parsed = prove_letter_places(
+        {'events': [havdalah, other], 'action_items': []}, [HAVDALAH], CHILDREN)
+    titles = [row['title'] for row in parsed['events']]
+    assert 'Tot Shabbat' in titles
+    assert 'Fall Mitzvah Havdalah' in titles
+    tot = next(row for row in parsed['events'] if row['title'] == 'Tot Shabbat')
+    assert '79th' not in (tot.get('location') or '')
+
+
+def test_header_view_in_browser_does_not_eat_the_body():
+    body, footer = split_body(
+        'View this email in your browser\n\n'
+        'Fall Mitzvah Havdalah at WSCAH.\n\n'
+        '140 West 79th Street\nUnsubscribe')
+    assert 'WSCAH' in body
+    assert '79th' not in body
+    assert 'Unsubscribe' in footer
+
+
+def test_one_family_cannot_leave_a_place_on_the_next_family():
+    first = _event('Fall Mitzvah Havdalah', '140 West 79th Street')
+    prove_letter_places({'events': [first], 'action_items': []}, [HAVDALAH], CHILDREN)
+    assert first['location'] == 'WSCAH'
+    other_kids = [{'name': 'Noah', 'school': 'Oak Hill School'}]
+    picnic = {'title': 'Park picnic', 'location': '', 'gmail_id': 'other',
+              'date': '2026-10-18'}
+    other_mail = _email('other', 'Park picnic on the north lawn. Bring a ball.')
+    prove_letter_places(
+        {'events': [picnic], 'action_items': []}, [other_mail], other_kids)
+    assert 'WSCAH' not in picnic['location']
+    assert '79th' not in picnic['location']
+    assert 'Riverside' not in picnic['location']
+    assert 'Glam' not in picnic['location']
+
+
+def test_running_twice_does_not_change_the_corrected_place():
+    row = _event('LD Halloween Parade', 'Lower Division via Tibbett Avenue', gid='g3')
+    parsed = {'events': [row], 'action_items': []}
+    prove_letter_places(parsed, [PARADE], CHILDREN)
+    once = row['location']
+    prove_letter_places(parsed, [PARADE], CHILDREN)
+    assert row['location'] == once == 'Alumni Field'
+    assert len(parsed['events']) == 1
+
+
+def test_a_sentence_about_the_day_is_not_the_place():
+    # The email never names a spot. The school name is not filled in, and
+    # the sentence "Picture day is Friday" is not a venue either.
+    email = _email(
+        'g7', 'Picture day is Friday. Wear uniforms.', subject='Picture Day')
+    row = _event("Sam's picture day — wear uniform", 'Riverside School', gid='g7')
+    prove_letter_places({'events': [row], 'action_items': []}, [email], CHILDREN)
+    assert row['location'] == ''
+    assert '_place_proof' not in row
+
+
+def test_two_teams_in_one_email_both_stay():
+    email = _email('g8', """JV soccer, west field, 3:00 PM.
+Varsity soccer, main field, 4:30 PM.
+
+Riverside School
+100 West 80th Street
+New York, NY 10024
+Unsubscribe
+""")
+    jv = _event('JV soccer', '100 West 80th Street', gid='g8', time='3:00 PM')
+    varsity = _event('Varsity soccer', 'main field', gid='g8', time='3:20 PM')
+    parsed = prove_letter_places(
+        {'events': [jv, varsity], 'action_items': []}, [email], CHILDREN)
+    titles = [row['title'] for row in parsed['events']]
+    assert titles == ['JV soccer', 'Varsity soccer']
+    assert 'west field' in jv['location'].lower()
+    assert varsity['location'] == 'main field'
+    assert '80th' not in jv['location']
+
+
+def test_a_place_already_in_the_email_is_not_swapped_for_another_line():
+    # The writer already used a spot the email names. A second "at" line
+    # is not a reason to overwrite it.
+    email = _email(
+        'g9', 'Class picnic at the boathouse. Sheep Meadow is the backup.')
+    row = _event('Class picnic', 'Sheep Meadow', gid='g9')
+    prove_letter_places({'events': [row], 'action_items': []}, [email], CHILDREN)
+    assert row['location'] == 'Sheep Meadow'
+
+
+def test_drop_off_for_one_event_does_not_land_on_another():
+    email = _email('g4b', SALON['body'] + '\nPicture day in the gym.\n')
+    picture = _event('Picture day', 'the gym', gid='g4b')
+    haircut = _event('Haircut', "Joe's Pizza", gid='g4b', time='11:00 AM')
+    prove_letter_places(
+        {'events': [picture, haircut], 'action_items': []}, [email], CHILDREN)
+    assert picture['location'] == 'the gym'
+    assert 'Glam Salon' not in picture['location']
+    assert haircut['location'].lower().startswith('drop-off at')
+
+
+def test_prompt_tells_the_writer_which_place():
+    import oneshot_digest
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Sam', 'email': 'sam@example.com'},
+        CHILDREN,
+        [HAVDALAH],
+        '2026-10-17')
+    assert 'Copy the place from the email body' in prompt
+    assert 'unsubscribe block is never the place' in prompt
+    assert 'drop-off first' in prompt
+    assert 'An org goes on a title only when it RUNS it' in prompt

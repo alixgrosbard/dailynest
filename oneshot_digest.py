@@ -2481,7 +2481,7 @@ its body -- it proves the link; never paraphrase.
     STORED ITEMS are candidate facts — include a row if it is still true,
     still for THESE kids, and still a real upcoming date. A May-enrolled September class stays. Do not copy a handbook dump just because it
     was stored.
-12. Put a place in location. An org goes on a title only when it RUNS it;
+12. Put a place in location only when that event's own words name it. Copy the place from the email body. A signature, footer, mailing address, or unsubscribe block is never the place. Do not fill in a school name the event itself does not name. If no place is stated, leave location empty. When the email gives a drop-off place and a pick-up place, keep both, drop-off first. A named venue beats a directions or route line. An org goes on a title only when it RUNS it;
     a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
 12a. Write what is true, never how you know it. Never describe our sources, notes, listings, storage or conflicts between them, and never use words like "stored", "listed", "another note", "notices list", or "the calendar says X but the email says Y". When two times disagree, give the one the most recent primary email states; if you truly cannot tell, write the single phrase "time to confirm" and nothing else.
 {evidence_rule_text}{source_rule_text}
@@ -5577,6 +5577,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             db=db, user_id=user_id, user_email=user.get('email'))
         parsed = attach_source_from_emails(parsed, emails)
         if one_brain:
+            parsed = _prove_letter_places(parsed, emails, children)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
         else:
@@ -13211,6 +13212,28 @@ def _one_brain_group_game_occurrences(parsed):
     return parsed
 
 
+def _prove_letter_places(parsed, emails, children):
+    """A place must be written in that event's own email, above the
+    footer. This family's gathered mail only. Fail-open. See place_proof.py.
+    No flag: a wrong place is a wrong letter, the same as a wrong date
+    once we can see the email it came from."""
+    try:
+        import place_proof
+        place_proof.prove_letter_places(parsed, emails or [], children)
+        counts = {}
+        if isinstance(parsed, dict):
+            counts = parsed.pop('_place_proof_counts', None) or {}
+        changed = sum(counts.get(k, 0) for k in (
+            'replaced', 'blanked', 'two_places'))
+        if changed:
+            print('[place-proof] replaced=%s blanked=%s two_places=%s' % (
+                counts.get('replaced', 0), counts.get('blanked', 0),
+                counts.get('two_places', 0)))
+    except Exception as exc:  # noqa: BLE001
+        print(f'[place-proof] skipped (fail-open): {exc}')
+    return parsed
+
+
 def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
                            second_read=None):
     """EVERY DATE IN A LETTER IS WRITTEN IN ITS EMAIL (founder 2026-09-30:
@@ -14799,6 +14822,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     except Exception as pregraded_amendment_error:
                         print('[briefing-state] pregraded amendment read '
                               f'skipped: {pregraded_amendment_error}')
+                parsed = _prove_letter_places(parsed, emails or [], children)
                 parsed = _prove_one_brain_dates(
                     db, user_id, parsed, emails or [], live_fetch=False,
                     second_read=False)
@@ -15275,6 +15299,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                                     and not emails_injected))
             except Exception as _reminder_e:
                 print(f'[reminder-memory] skipped (fail-open): {_reminder_e}')
+            parsed = _prove_letter_places(parsed, emails or [], children)
             parsed = _prove_one_brain_dates(
                 db, user_id, parsed, emails or [],
                 live_fetch=persist and not strict_shadow and not emails_injected)
@@ -15349,6 +15374,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # Rows added after the finalizer (second read, school and
             # amendment passes) get the same date check; rows already
             # judged are skipped, so this is one pass per row.
+            parsed = _prove_letter_places(parsed, emails or [], children)
             parsed = _prove_one_brain_dates(
                 db, user_id, parsed, emails or [], live_fetch=False,
                 second_read=persist and not strict_shadow and not emails_injected)
@@ -15417,6 +15443,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
               f'uid={user_id} as_of={today_iso}')
         parsed = attach_source_from_store(parsed, open_events, open_actions)
         parsed = attach_source_from_emails(parsed, emails)
+        parsed = _prove_letter_places(parsed, emails, children)
         # A stored id minted before SOURCE_LINK_PROOF rides forward every
         # morning, so proving today's rows is not enough to keep today's
         # LETTER honest. One email cannot be the source of rows naming
@@ -18192,6 +18219,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             print(f'[check-rubric] deep apply skipped (non-fatal): {_ca_e}')
 
         parsed = attach_source_from_emails(parsed, gathered)
+        parsed = _prove_letter_places(parsed, gathered, children)
         try:
             from missing_dates import recover_missing_dates as _recover_dates
             parsed = _recover_dates(
