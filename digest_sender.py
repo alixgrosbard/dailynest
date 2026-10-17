@@ -6574,9 +6574,11 @@ class DigestSender:
                     dropped.append((why, item.get('title')))
                 else:
                     events.append(item)
+            from letter_date_repair import window_has_closed as _window_closed
             for item in projected.get('action_items') or []:
                 if (isinstance(item, dict)
-                        and _rh.is_stale_todo(item, today_iso)):
+                        and (_rh.is_stale_todo(item, today_iso)
+                             or _window_closed(item, today))):
                     dropped.append(('nothing_past', item.get('task')))
                 else:
                     actions.append(item)
@@ -27381,6 +27383,9 @@ class DigestSender:
             date_label = ''
         if context_nested and kind == 'action' and date_label:
             date_label = 'Due ' + date_label
+        if kind == 'action' and date_label and ' to ' not in date_label:
+            from letter_date_repair import action_range_suffix
+            date_label += action_range_suffix(item)
         pill = ''
         if child and child.lower() not in ('unknown', 'none', '?'):
             # Presentation only. The validated writer value is rendered as-is;

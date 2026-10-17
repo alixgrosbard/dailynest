@@ -13311,6 +13311,14 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
                         summary.get('mode'), summary['changes'], live=True)
         except Exception as exc:  # noqa: BLE001
             print(f'[date-second-read] skipped (fail-open): {exc}')
+    if fixed is not None:
+        try:
+            import letter_date_repair
+            letter_date_repair.repair_letter_dates(
+                parsed, emails or [], _second_read_letter_day(db, user_id),
+                originals=originals, parent_fixed_ids=fixed)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[letter-dates] skipped (fail-open): {exc}')
     # A blank is not a second clock, and a named zone stays on the clock.
     # Only the emails already in this call. See stated_time.py.
     try:
