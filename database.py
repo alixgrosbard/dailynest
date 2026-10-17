@@ -2452,6 +2452,9 @@ class Database:
                     "WHERE COALESCE(sample_subjects, '') != ''")
             except Exception:
                 pass
+            cursor.execute(
+                "DELETE FROM learned_marketing_senders WHERE user_id IS NULL "
+                "OR TRIM(user_id) = '' OR user_id = '__quarantine__'")
 
             # Discovered kids — auto-detected from email patterns.
             # The parser scans school/activity emails for first names that
@@ -4780,9 +4783,23 @@ class Database:
                     payload TEXT NOT NULL,
                     checksum TEXT NOT NULL,
                     completed_at TEXT NOT NULL,
+                    owner_id TEXT,
                     PRIMARY KEY (build_id, stage_key, input_digest, schema_version)
                 )
             """)
+            try:
+                cursor.execute(
+                    "ALTER TABLE briefing_checkpoints ADD COLUMN owner_id TEXT")
+            except sqlite3.OperationalError:
+                pass
+            cursor.execute(
+                "UPDATE briefing_checkpoints SET owner_id = ("
+                "SELECT b.owner_id FROM briefing_builds b "
+                "WHERE b.build_id = briefing_checkpoints.build_id) "
+                "WHERE owner_id IS NULL OR TRIM(owner_id) = ''")
+            cursor.execute(
+                "DELETE FROM briefing_checkpoints "
+                "WHERE owner_id IS NULL OR TRIM(owner_id) = ''")
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_briefing_builds_lease "
                 "ON briefing_builds(status, lease_expires_at)"
@@ -5188,23 +5205,56 @@ class Database:
             # existing changes nothing on its own.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS judge_verdict_cache (
-                    input_hash     TEXT PRIMARY KEY,
+                    user_id        TEXT NOT NULL,
+                    input_hash     TEXT NOT NULL,
                     model          TEXT NOT NULL DEFAULT '',
                     prompt_version TEXT NOT NULL DEFAULT '',
                     raw_response   TEXT NOT NULL,
                     verdict_json   TEXT,
-                    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, input_hash)
                 )
             """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_judge_verdict_cache_created "
-                "ON judge_verdict_cache(created_at)"
-            )
             try:
                 cursor.execute(
                     "ALTER TABLE judge_verdict_cache ADD COLUMN user_id TEXT")
             except sqlite3.OperationalError:
                 pass
+            _jvc_pk = [r[1] for r in sorted(
+                cursor.execute(
+                    "PRAGMA table_info(judge_verdict_cache)").fetchall(),
+                key=lambda r: r[5]) if r[5]]
+            if _jvc_pk != ['user_id', 'input_hash']:
+                cursor.execute("DROP TABLE IF EXISTS judge_verdict_cache_owned")
+                cursor.execute("""
+                    CREATE TABLE judge_verdict_cache_owned (
+                        user_id        TEXT NOT NULL,
+                        input_hash     TEXT NOT NULL,
+                        model          TEXT NOT NULL DEFAULT '',
+                        prompt_version TEXT NOT NULL DEFAULT '',
+                        raw_response   TEXT NOT NULL,
+                        verdict_json   TEXT,
+                        created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (user_id, input_hash)
+                    )
+                """)
+                cursor.execute("""
+                    INSERT OR REPLACE INTO judge_verdict_cache_owned
+                        (user_id, input_hash, model, prompt_version,
+                         raw_response, verdict_json, created_at)
+                    SELECT user_id, input_hash, model, prompt_version,
+                           raw_response, verdict_json, created_at
+                      FROM judge_verdict_cache
+                     WHERE user_id IS NOT NULL AND TRIM(user_id) != ''
+                """)
+                cursor.execute("DROP TABLE judge_verdict_cache")
+                cursor.execute(
+                    "ALTER TABLE judge_verdict_cache_owned "
+                    "RENAME TO judge_verdict_cache")
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_judge_verdict_cache_created "
+                "ON judge_verdict_cache(created_at)"
+            )
             # Judge HAIKU SHADOW results (2026-07-30, measurement only). One
             # row per sampled shadow comparison: the Sonnet verdict that was
             # ACTUALLY used vs what the shadow model would have said. Read by

@@ -107,6 +107,16 @@ def note_source_owner(row, source_user_id):
     return row
 
 
+def _unverified_foreign_claim(row, recipient) -> bool:
+    """True when a row has no verified mailbox but claims another account's."""
+    if not isinstance(row, dict):
+        return False
+    recipient = str(recipient or '').strip()
+    verified = str(row.get('source_mailbox_user_id') or '').strip()
+    claim = str(row.get('_source_mailbox_user_id_claim') or '').strip()
+    return bool(not verified and claim and claim != recipient)
+
+
 def carry_source_owner(source_user_id, parsed):
     """Record one account on the rows of a briefing built from its own sources.
 
@@ -120,8 +130,14 @@ def carry_source_owner(source_user_id, parsed):
         rows = parsed.get(key)
         if not isinstance(rows, list):
             continue
+        kept = []
         for row in rows:
+            if _unverified_foreign_claim(row, source_user_id):
+                continue
             note_source_owner(row, source_user_id)
+            kept.append(row)
+        if len(kept) != len(rows):
+            rows[:] = kept
     return parsed
 
 

@@ -631,3 +631,83 @@ def test_approve_fetches_each_family_separately(tmp_path, monkeypatch):
     assert 'Own fetch 2' not in ada_letter
     assert 'Proposal copy must not be saved' not in ada_letter
     assert 'Proposal copy must not be saved' not in bea_letter
+
+
+def test_two_fieldston_accounts_fetch_the_same_public_url_and_keep_their_own_days(
+        tmp_path):
+    import public_calendar_sources as pcs
+    db = _db(tmp_path, 'fieldston.db')
+    ada = db.create_user('ada-fs@example.com', 'g-ada-fs', 'Ada')
+    bea = db.create_user('bea-fs@example.com', 'g-bea-fs', 'Bea')
+    db.add_child(ada, 'Ari', school='Ethical Culture Fieldston School')
+    db.add_child(bea, 'Bo', school='Fieldston')
+    public_title = 'Fieldston public closure - school closed'
+    ics = (
+        'BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\n'
+        'SUMMARY:%s\nDTSTART;VALUE=DATE:20261201\n'
+        'END:VEVENT\nEND:VCALENDAR\n' % public_title)
+    target = 'https://www.ecfs.org/ecfs-short-calendar'
+
+    def fake_get(url, *a, **k):
+        if url.rstrip('/') == target.rstrip('/'):
+            return ics, 'text/calendar', None
+        return '<html></html>', 'text/html', None
+
+    for uid, school in ((ada, 'Ethical Culture Fieldston School'),
+                        (bea, 'Fieldston')):
+        sc.discover_school(
+            db, school, user_id=uid, execute=True,
+            http_get=fake_get, scan_pdfs=True)
+
+    ada_rows = db.get_school_calendar_events_for_user(ada)
+    bea_rows = db.get_school_calendar_events_for_user(bea)
+
+    def _pairs(rows):
+        return {(r['title'], str(r['date'])[:10]) for r in rows}
+
+    assert _pairs(ada_rows) == _pairs(bea_rows)
+    assert (public_title, '2026-12-01') in _pairs(ada_rows)
+    ada_cal = sc.find_calendar(
+        db, 'Ethical Culture Fieldston School', user_ctx=sc.user_context(db, ada))
+    bea_cal = sc.find_calendar(
+        db, 'Fieldston', user_ctx=sc.user_context(db, bea))
+    assert ada_cal and bea_cal
+    assert ada_cal['id'] != bea_cal['id']
+    assert ada_cal['user_id'] == ada and bea_cal['user_id'] == bea
+    assert ada != bea
+
+    only = 'Ada only fieldston upload'
+    sc.apply_dates(
+        db, 'Ethical Culture Fieldston School',
+        'Ethical Culture Fieldston School',
+        [{'date': '2026-11-20', 'title': only, 'kind': 'no_school'}],
+        source='web', merge=True, user_id=ada)
+    ada_titles = {r['title'] for r in db.get_school_calendar_events_for_user(ada)}
+    bea_titles = {r['title'] for r in db.get_school_calendar_events_for_user(bea)}
+    assert only in ada_titles and only not in bea_titles
+    ada_letter = _letter(db, ada, [
+        {'name': 'Ari', 'school': 'Ethical Culture Fieldston School'}])
+    bea_letter = _letter(db, bea, [{'name': 'Bo', 'school': 'Fieldston'}])
+    assert only in ada_letter
+    assert only not in bea_letter
+    assert only not in _dashboard(db, bea)
+    assert public_title in ada_letter and public_title in bea_letter
+    for row in pcs.entries().values():
+        assert 'title' not in row and 'date' not in row
+
+
+def test_carry_source_owner_drops_only_unverified_foreign_claims():
+    from account_boundary import carry_source_owner
+    parsed = {'events': [
+        {'title': 'spelling test'},
+        {'title': 'grandparents', 'source_mailbox_user_id': '',
+         '_source_mailbox_user_id_claim': 'someone-else-entirely'},
+        {'title': 'mine', 'source_mailbox_user_id': 'me',
+         '_source_mailbox_user_id_claim': 'someone-else-entirely'},
+        {'title': 'partner', 'source_mailbox_user_id': 'partner'},
+    ]}
+    carry_source_owner('me', parsed)
+    titles = [r['title'] for r in parsed['events']]
+    assert titles == ['spelling test', 'mine', 'partner']
+    spelling = parsed['events'][0]
+    assert spelling['user_id'] == spelling['account_id'] == spelling['owner_id'] == 'me'

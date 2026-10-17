@@ -14000,12 +14000,11 @@ class PostgresDatabase:
                     "INSERT INTO judge_verdict_cache "
                     "(input_hash, model, prompt_version, raw_response, "
                     "verdict_json, user_id) VALUES (%s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (input_hash) DO UPDATE SET "
+                    "ON CONFLICT (user_id, input_hash) DO UPDATE SET "
                     "model = EXCLUDED.model, "
                     "prompt_version = EXCLUDED.prompt_version, "
                     "raw_response = EXCLUDED.raw_response, "
                     "verdict_json = EXCLUDED.verdict_json, "
-                    "user_id = EXCLUDED.user_id, "
                     "created_at = DEFAULT",
                     (input_hash, model or '', prompt_version or '',
                      raw_response, verdict_json, str(user_id).strip()))

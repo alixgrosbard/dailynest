@@ -1242,12 +1242,14 @@ def _call_for_account(method, *args):
 
 
 def public_calendar_source(school_name, school_key=''):
-    """Later: a public URL for this school, with no events and no account.
+    """Official public calendar URL for this school, or None.
 
-    The next change can return {'url': '...'} and nothing else. Until
-    that list exists, discovery does not get a URL from here.
+    The dict is only {'url', 'parser'}. No events, no account, no
+    school name. Lookup is the folded school key, never a domain,
+    city, or district match.
     """
-    return None
+    from public_calendar_sources import lookup
+    return lookup(school_name, school_key)
 
 
 def find_calendar(db, name, stored=None, user_ctx=None):
@@ -4184,21 +4186,22 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                      if e.get('kind') in STRUCTURE_KINDS]
 
     # Known concierge pages + /calendar HTML. Skip when a feed already won.
-    if scan_pdfs and not email_feed and not structure and domain:
+    if scan_pdfs and not email_feed and not structure:
         pages = []
         try:
             public = public_calendar_source(school, key)
         except Exception:
             public = None
-        if isinstance(public, dict):
+        if isinstance(public, dict) and set(public) <= {'url', 'parser'}:
             public_url = str(public.get('url') or '').strip()
-            leaked = any(public.get(field) for field in (
-                'events', 'dates', 'user_id', 'account_id'))
-            if public_url and not leaked:
+            parser = str(public.get('parser') or '').strip().lower()
+            if (public_url.startswith('https://')
+                    and parser in ('html', 'ics', 'pdf')):
                 pages.append(public_url)
-        pages.extend(list(extra_pages or ()))
-        pages.extend(SCHOOL_CALENDAR_PAGES.get(domain, ()))
-        pages.extend(calendar_page_urls(domain)[:5])
+        if domain:
+            pages.extend(list(extra_pages or ()))
+            pages.extend(SCHOOL_CALENDAR_PAGES.get(domain, ()))
+            pages.extend(calendar_page_urls(domain)[:5])
         for page_url in pages:
             hit = _take(page_url, 'site', page_url, kw=site_kw)
             if (hit and hit.get('kind') in ('feed', 'html_feed')
