@@ -6490,7 +6490,15 @@ def dashboard():
                 key=lambda h: (h.get('item_date') or h.get('created_at') or ''),
                 reverse=True,
             )
-            latest_line = (durable_sorted[0].get('title') or '').strip()
+            top = durable_sorted[0]
+            owner = str(top.get('user_id') or '').strip()
+            if _keep_account_rows(state_owner_uid, [{
+                    'title': top.get('title') or '',
+                    'account_id': owner,
+                    'user_id': owner,
+                    'owner_id': owner,
+            }]):
+                latest_line = (top.get('title') or '').strip()
         meta_parts = []
         if profile and profile.get('current_school'):
             meta_parts.append(profile['current_school'])
@@ -6706,7 +6714,7 @@ def dashboard():
             with db._connection() as conn:
                 sc = conn.cursor()
                 sc.execute(
-                    "SELECT title, start_time, child_name, all_day "
+                    "SELECT title, start_time, child_name, all_day, user_id "
                     "FROM pending_events "
                     "WHERE user_id = ? AND start_time >= ? "
                     "  AND hidden_at IS NULL AND dismissed_at IS NULL "
@@ -6714,8 +6722,12 @@ def dashboard():
                     (state_owner_uid, _now_iso),
                 )
                 _next_events = [dict(zip(
-                    ('title', 'start_time', 'child_name', 'all_day'), r
+                    ('title', 'start_time', 'child_name', 'all_day', 'user_id'), r
                 )) for r in sc.fetchall()]
+                for _ev in _next_events:
+                    _ev['account_id'] = _ev.get('user_id')
+                    _ev['owner_id'] = _ev.get('user_id')
+                _next_events = _keep_account_rows(state_owner_uid, _next_events)
 
             _digest_time = format_time_filter(user.get('digest_time'))
             if _next_events:
@@ -6806,13 +6818,24 @@ def dashboard():
             with db._connection() as conn:
                 mc = conn.cursor()
                 mc.execute(
-                    "SELECT title, start_time, child_name FROM pending_events "
+                    "SELECT title, start_time, child_name, user_id FROM pending_events "
                     "WHERE user_id = ? AND start_time >= ? "
                     "  AND hidden_at IS NULL AND dismissed_at IS NULL "
                     "ORDER BY start_time ASC",
                     (state_owner_uid, _today.isoformat()),
                 )
-                for _t, _st, _cn in mc.fetchall():
+                _milestone_rows = []
+                for _t, _st, _cn, _uid in mc.fetchall():
+                    _milestone_rows.append({
+                        'title': _t, 'start_time': _st, 'child_name': _cn,
+                        'account_id': _uid, 'user_id': _uid, 'owner_id': _uid,
+                    })
+                _milestone_rows = _keep_account_rows(
+                    state_owner_uid, _milestone_rows)
+                for _row in _milestone_rows:
+                    _t = _row.get('title')
+                    _st = _row.get('start_time')
+                    _cn = _row.get('child_name')
                     if not _t or not _milestone_re.search(_t):
                         continue
                     _kn = (_cn or '').strip().split()[0].lower() if (_cn or '').strip() else ''
@@ -7099,6 +7122,15 @@ def dashboard():
                           roster_reconfirm_due=roster_reconfirm_due)
 
 
+def _keep_account_rows(user_id, rows, surface='dashboard'):
+    """Rows that name this account. A missing or foreign owner clears the list."""
+    try:
+        from account_boundary import ForeignAccountItem, screen_items
+        return screen_items(user_id, rows, surface=surface)
+    except ForeignAccountItem:
+        return []
+
+
 def _build_on_deck_items(db, user_id):
     """Build the "Coming up this week" list for the v3 dashboard.
     Returns upcoming pending events + open action items in the next
@@ -7153,6 +7185,7 @@ def _build_on_deck_items(db, user_id):
             cur.execute(
                 """SELECT pe.event_id, pe.title, pe.description, pe.start_time, pe.end_time,
                           pe.all_day, pe.child_name, pe.source_email_id,
+                          pe.user_id AS row_user_id,
                           a.parent_id, p.display_name, p.kind
                    FROM pending_events pe
                    LEFT JOIN item_assignments a
@@ -7213,6 +7246,8 @@ def _build_on_deck_items(db, user_id):
                     'edit_all_day': bool(row['all_day']),
                     'item_kind': 'event',
                     'item_id': row['event_id'],
+                    'account_id': row['row_user_id'],
+                    'user_id': row['row_user_id'],
                 })
 
             # Open action items with future deadlines in the next 7 days.
@@ -7224,7 +7259,7 @@ def _build_on_deck_items(db, user_id):
             # all-day so the calendar entry lands on the right day regardless of timestamp).
             cur.execute(
                 """SELECT ai.item_id, ai.task, ai.deadline, ai.urgency, ai.child_name,
-                          ai.source_email_id,
+                          ai.source_email_id, ai.user_id AS row_user_id,
                           a.parent_id, p.display_name, p.kind
                    FROM action_items ai
                    LEFT JOIN item_assignments a
@@ -7285,14 +7320,18 @@ def _build_on_deck_items(db, user_id):
                     'edit_deadline_date': (row['deadline'] or '')[:10],
                     'item_kind': 'action',
                     'item_id': row['item_id'],
+                    'account_id': row['row_user_id'],
+                    'user_id': row['row_user_id'],
                 })
     except Exception as e:
         print(f"[ComingUp] Failed to build items: {e}")
         return []
 
-    # Sort merged list by sort_key, cap at 12 rows.
+    # Sort merged list by sort_key, cap at 12 rows. The owner on each
+    # row is the account stored with it. A row for someone else, or a
+    # row that names nobody, is not shown.
     items.sort(key=lambda i: i.get('sort_key') or '')
-    return items[:12]
+    return _keep_account_rows(user_id, items)[:12]
 
 
 def _format_when(iso_string, all_day):
@@ -25483,6 +25522,20 @@ def admin_school_items_gap():
     return jsonify(payload)
 
 
+def _calendar_account_from_request(db):
+    """The account an admin calendar write is for. Never a shared row."""
+    user_arg = (request.args.get('user') or request.args.get('email') or '').strip()
+    if not user_arg and request.method == 'POST':
+        body = request.get_json(silent=True) or {}
+        if isinstance(body, dict):
+            user_arg = str(body.get('user') or body.get('email') or '').strip()
+    if not user_arg:
+        return None
+    if '@' in user_arg:
+        return db.get_user_by_email(user_arg)
+    return db.get_user(user_arg)
+
+
 @app.route('/admin/school-calendar/set')
 def admin_school_calendar_set():
     """Fetch one ICS URL, print the first 10 dates, optionally store.
@@ -25521,12 +25574,18 @@ def admin_school_calendar_set():
     if not result.ok:
         payload['stored'] = False
         return jsonify(payload), 400
+    db = Database()
+    account = _calendar_account_from_request(db)
+    if not account:
+        payload['stored'] = False
+        payload['error'] = 'name the account with &user='
+        return jsonify(payload), 400
     if not structure:
         # WordPress events feeds parse as ICS but have no closures.
         # Do not mark the school covered.
         cal = _sc.apply_dates(
-            Database(), school, school, [],
-            source='web', feed_url=url)
+            db, school, school, [],
+            source='web', feed_url=url, user_id=account['id'])
         db = Database()
         if cal:
             db.touch_school_calendar(
@@ -25538,8 +25597,8 @@ def admin_school_calendar_set():
             'Not marked active. Use set-dates for published dates.')
         return jsonify(payload)
     cal = _sc.apply_dates(
-        Database(), school, school, result.events,
-        source='web', feed_url=url)
+        db, school, school, result.events,
+        source='web', feed_url=url, user_id=account['id'])
     payload['stored'] = True
     payload['calendar'] = cal
     return jsonify(payload)
@@ -25607,8 +25666,14 @@ def admin_school_calendar_set_dates():
     if not execute:
         payload['note'] = 'dry run — add &execute=1 to store'
         return jsonify(payload)
+    db = Database()
+    account = _calendar_account_from_request(db)
+    if not account:
+        payload['stored'] = False
+        payload['error'] = 'name the account with &user='
+        return jsonify(payload), 400
     cal = _sc.apply_dates(
-        Database(), school, school_name, dates, source='web')
+        db, school, school_name, dates, source='web', user_id=account['id'])
     payload['stored'] = True
     payload['calendar'] = cal
     return jsonify(payload)
@@ -25692,9 +25757,18 @@ def admin_school_calendar_ingest_pdf():
         payload['stored'] = False
         payload['error'] = outcome
         return jsonify(payload), 400
+    account = None
+    if execute:
+        db = Database()
+        account = _calendar_account_from_request(db)
+        if not account:
+            payload['stored'] = False
+            payload['error'] = 'name the account with &user='
+            return jsonify(payload), 400
     result = _sc.ingest_document(
         Database(), school, text, school_name=school,
-        source='pdf', apply=execute, feed_url=url)
+        source='pdf', apply=execute, feed_url=url,
+        user_id=(account or {}).get('id'))
     payload.update({
         'n': result.get('n'),
         'n_structure': result.get('n_structure'),
@@ -30330,7 +30404,9 @@ def admin_reattribute_all_users():
             'error': 'must pass ?dry=1 to preview or ?execute=1 to apply'
         }, 400
 
-    from attribution_rules import is_all_school_title, is_marketing_sender
+    from attribution_rules import (
+        is_all_school_title, is_marketing_sender,
+        refresh_learned_marketing_domains)
     from datetime import datetime as _dt, timedelta as _td
 
     cutoff_iso = (_dt.now() - _td(days=days)).strftime('%Y-%m-%d %H:%M:%S')
@@ -30363,6 +30439,7 @@ def admin_reattribute_all_users():
         u_actions_rerouted = 0
         u_marketing_events = 0
         u_marketing_actions = 0
+        refresh_learned_marketing_domains(db, user_id=uid)
         try:
             with db._connection() as conn:
                 conn.row_factory = _sqlite3.Row
@@ -30383,7 +30460,7 @@ def admin_reattribute_all_users():
                     title = row['title'] or ''
                     kid = (row['child_name'] or '').strip()
                     sender = row['source_sender'] or ''
-                    if is_marketing_sender(sender):
+                    if is_marketing_sender(sender, user_id=uid):
                         hide_event_ids.append(row['event_id'])
                     elif (kid and kid.lower() not in ('family', 'both', 'unknown')
                           and is_all_school_title(title)):
@@ -30828,10 +30905,13 @@ def admin_reattribute_existing():
     if not user_id:
         return {'error': f'user not found: {user_arg!r}'}, 404
 
-    from attribution_rules import is_all_school_title, is_marketing_sender
+    from attribution_rules import (
+        is_all_school_title, is_marketing_sender,
+        refresh_learned_marketing_domains)
     from datetime import datetime as _dt, timedelta as _td
 
     cutoff_iso = (_dt.now() - _td(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    refresh_learned_marketing_domains(db, user_id=user_id)
 
     all_school_rerouted = []
     marketing_hidden = []
@@ -30862,7 +30942,7 @@ def admin_reattribute_existing():
                 'source_sender': sender,
                 'start_time': row['start_time'],
             }
-            if is_marketing_sender(sender):
+            if is_marketing_sender(sender, user_id=user_id):
                 marketing_hidden.append({**sample, 'action': 'hide'})
             elif (kid and kid.lower() not in ('family', 'both', 'unknown')
                   and is_all_school_title(title)):
@@ -34638,7 +34718,6 @@ def admin_marketing_learn_run():
     def _compute(app_ctx):
         with app_ctx:
             try:
-                import json as _json
                 from marketing_learner import (aggregate_sender_stats,
                                                compute_marketing_candidates,
                                                ai_confirm_marketing, route_status)
@@ -34646,39 +34725,49 @@ def admin_marketing_learn_run():
                 _db = Database()
                 stats = aggregate_sender_stats(_db)
                 listed = {d.lower() for d in _MARKETING_DOMAINS}
-                cleared = _db.get_cleared_marketing_domains()
-                current_active = _db.get_active_marketing_domains()
-                current_active_l = {d.lower() for d in current_active}
-                cands = compute_marketing_candidates(
-                    stats, already_listed=listed, cleared=cleared)
-                # Phase 2 routing: human-corroborated (or already-active) drops
-                # ENFORCE ('active'); new structure-only drops go to 'shadow'
-                # (visible + reviewable, but never consumed — only 'active'
-                # suppresses) so the predictive net widens without a silent drop.
+                by_user = {}
+                for stat in stats:
+                    by_user.setdefault(stat.get('user_id'), []).append(stat)
+                # One account at a time. A human signal from this account
+                # can suppress for this account only, so one skip is enough.
                 newly_active, shadowed, kept = [], [], []
-                for c in cands:
-                    verdict, reason = ai_confirm_marketing(c, display_name=c['domain'])
-                    status = route_status(c, verdict, current_active=current_active)
-                    rec = {'domain': c['domain'], 'reason': reason,
-                           'family_events': c['family_events'],
-                           'user_count': c['user_count'],
-                           'corroborator': c.get('corroborator'),
-                           'max_events_per_email': c.get('max_events_per_email'),
-                           'samples': c['sample_subjects'][:5]}
-                    if execute:
-                        _db.upsert_learned_marketing_sender(
-                            c['domain'], status=status, score=c['score'],
-                            reason=reason,
-                            sample_subjects=_json.dumps(c['sample_subjects']),
-                            user_count=c['user_count'],
-                            family_events=c['family_events'])
-                    if status == 'active':
-                        if c['domain'].lower() not in current_active_l:
-                            newly_active.append(rec)  # genuinely new enforcement
-                    elif status == 'shadow':
-                        shadowed.append(rec)
-                    else:
-                        kept.append(rec)
+                n_cands = 0
+                for uid, user_stats in by_user.items():
+                    if not uid:
+                        continue
+                    cleared = _db.get_cleared_marketing_domains(uid)
+                    current_active = _db.get_active_marketing_domains(uid)
+                    current_active_l = {d.lower() for d in current_active}
+                    cands = compute_marketing_candidates(
+                        user_stats, already_listed=listed, cleared=cleared,
+                        min_skip_users=1)
+                    n_cands += len(cands)
+                    for c in cands:
+                        verdict, reason = ai_confirm_marketing(
+                            c, display_name=c['domain'])
+                        status = route_status(
+                            c, verdict, current_active=current_active)
+                        rec = {'domain': c['domain'], 'reason': reason,
+                               'user_id': uid,
+                               'family_events': c['family_events'],
+                               'user_count': c['user_count'],
+                               'corroborator': c.get('corroborator'),
+                               'max_events_per_email': c.get('max_events_per_email'),
+                               'samples': []}
+                        if execute:
+                            _db.upsert_learned_marketing_sender(
+                                c['domain'], user_id=uid, status=status,
+                                score=c['score'], reason=reason,
+                                sample_subjects='',
+                                user_count=c['user_count'],
+                                family_events=c['family_events'])
+                        if status == 'active':
+                            if c['domain'].lower() not in current_active_l:
+                                newly_active.append(rec)
+                        elif status == 'shadow':
+                            shadowed.append(rec)
+                        else:
+                            kept.append(rec)
                 if execute and (newly_active or shadowed):
                     try:
                         _notify_founder_marketing(newly_active, shadowed)
@@ -34686,7 +34775,7 @@ def admin_marketing_learn_run():
                         print(f"[marketing-learn] founder notify failed: {_ne}")
                 store['last'] = {
                     'status': 'done', 'mode': 'execute' if execute else 'dry-run',
-                    'candidates': len(cands),
+                    'candidates': n_cands,
                     'newly_active': newly_active, 'shadowed': shadowed, 'kept': kept,
                 }
             except Exception as e:
@@ -34743,8 +34832,16 @@ def admin_marketing_learn_clear():
     domain = (request.args.get('domain') or '').strip().lower()
     if not domain:
         return {'error': 'missing ?domain='}, 400
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'name the account with &user='}, 400
     db = Database()
-    n = db.clear_marketing_sender(domain, reason=request.args.get('reason', 'manual'))
+    user = db.get_user_by_email(user_arg) or db.get_user(user_arg)
+    uid = str((user or {}).get('id') or '').strip()
+    if not uid:
+        return {'error': 'account not found'}, 404
+    n = db.clear_marketing_sender(
+        domain, reason=request.args.get('reason', 'manual'), user_id=uid)
     return {'cleared': domain, 'rows': n}
 
 
@@ -34760,9 +34857,16 @@ def admin_marketing_learn_activate():
     domain = (request.args.get('domain') or '').strip().lower()
     if not domain:
         return {'error': 'missing ?domain='}, 400
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'name the account with &user='}, 400
     db = Database()
+    user = db.get_user_by_email(user_arg) or db.get_user(user_arg)
+    uid = str((user or {}).get('id') or '').strip()
+    if not uid:
+        return {'error': 'account not found'}, 404
     n = db.activate_marketing_sender(
-        domain, reason=request.args.get('reason', 'from shadow'))
+        domain, reason=request.args.get('reason', 'from shadow'), user_id=uid)
     if not n:
         return {'error': f'{domain} not found in learned_marketing_senders '
                          '(must be surfaced as shadow first)'}, 404
@@ -38603,15 +38707,11 @@ def _admin_school_normalized(raw):
         return s
 
 
-def _admin_school_calendar_state(db, key):
-    """Is there already a stored school calendar for this school key, and how
-    many upcoming closures does it hold?
+def _admin_school_calendar_state(db, key, user_id=None):
+    """Does THIS account already have a calendar for this school key?
 
-    A stored calendar is joined to a family by the school_key of the string on
-    children.school, so this is the answer the caller actually needs: did this
-    write just connect the family to dates we already have, or is the school
-    still uncovered? Non-fatal — a calendar read that fails must not stop the
-    roster write.
+    Dates another family saved do not count. Non-fatal — a calendar read
+    that fails must not stop the roster write.
     """
     state = {
         'school_key': key,
@@ -38626,7 +38726,7 @@ def _admin_school_calendar_state(db, key):
         return state
     try:
         import school_calendar as _sc
-        cal = db.get_school_calendar_by_key(key)
+        cal = db.get_school_calendar_by_key(key, user_id) if user_id else None
         if not cal:
             return state
         state.update({
@@ -38751,7 +38851,7 @@ def admin_set_child_school(email):
         }, 400
 
     key = _sc.school_key(would_store)
-    calendar = _admin_school_calendar_state(db, key)
+    calendar = _admin_school_calendar_state(db, key, user['id'])
 
     rows = [{
         'child_id': t.get('id'),
@@ -38807,7 +38907,7 @@ def admin_set_child_school(email):
         'junk_school': junk,
         'forced_junk': bool(junk and force_junk),
         'children': out_rows,
-        **_admin_school_calendar_state(db, final_key),
+        **_admin_school_calendar_state(db, final_key, user['id']),
     }
 
 
@@ -41126,6 +41226,9 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
 
     sent, errors = _SentRecipients(), []
     sent.receipts = {}
+    _owner_error = _freeze_release_ownership_error(hold, db)
+    if _owner_error:
+        return sent, [{'to': '', 'error': _owner_error}]
     # Defense in depth for callers that bypass the release state machine. This
     # runs before recipient lookup or any provider call and contains only a
     # bounded reason, never the signed URL or its token.
@@ -41511,6 +41614,54 @@ def _alert_held_delivery_failure(hold, detail, *, db=None, sender=None,
         return False
 
 
+def _freeze_release_ownership_error(hold, db=None):
+    """Block a parked letter whose rows are not this account's.
+
+    Freeze and advance snapshots are mailed later, from stored bytes.
+    The park writes proof that the ownership check passed. Release
+    reads that proof and, when the rows were saved too, checks them
+    again. Anything else is logged and not mailed. Other holds are
+    not this gate.
+    """
+    try:
+        import first_letter_freeze as flf
+        if not flf.is_freeze_hold(hold.get('reasons') or ''):
+            return None
+        meta = flf.freeze_meta(hold.get('reasons') or '')
+    except Exception as exc:  # noqa: BLE001
+        print('[account-boundary] blocked release surface=letter '
+              'recipient=%s error=%s' % (hold.get('user_id'), exc))
+        return 'account ownership unreadable'
+    from account_boundary import (
+        ForeignAccountItem, proof_allows_release, screen_parsed)
+    recipient = str(hold.get('user_id') or '').strip()
+    proof = meta.get('account_ownership') if isinstance(meta, dict) else None
+    if not proof_allows_release(recipient, proof):
+        print('[account-boundary] blocked release surface=letter recipient=%s'
+              % recipient)
+        return 'account ownership missing'
+    saved = None
+    try:
+        store = db
+        if store is None:
+            from database import Database
+            store = Database()
+        raw = store.get_app_state('parked_rows:%s' % int(hold.get('id')))
+        if raw:
+            saved = json.loads(raw)
+    except Exception as exc:  # noqa: BLE001
+        print('[account-boundary] blocked release surface=letter '
+              'recipient=%s error=%s' % (recipient, exc))
+        return 'account ownership unreadable'
+    parsed = saved.get('parsed') if isinstance(saved, dict) else None
+    if isinstance(parsed, dict):
+        try:
+            screen_parsed(recipient, parsed, surface='letter')
+        except ForeignAccountItem:
+            return 'account ownership rejected'
+    return None
+
+
 def _claim_and_release_held_digest(db, hold, recipients):
     """Release one immutable snapshot with durable per-recipient progress.
 
@@ -41539,6 +41690,11 @@ def _claim_and_release_held_digest(db, hold, recipients):
     result['claimed'] = True
     claimed = db.get_held_digest(hold_id) or dict(hold)
     claimed['status'] = claim_status
+    _owner_error = _freeze_release_ownership_error(claimed, db)
+    if _owner_error:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].append({'to': '', 'error': _owner_error})
+        return result
     from source_delivery_contract import (
         SourceControlViolation, assert_source_controls)
 

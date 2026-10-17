@@ -401,12 +401,11 @@ _VENUE_DOMAINS = frozenset({
     'meatpacking-district.com', 'thefashionclass.com',
 })
 
-# Populated at runtime from the learned_marketing_senders table (base-wide,
-# AI-confirmed). Empty unless LEARNED_MARKETING_ENABLED is on — refresh_learned_
-# marketing_domains() respects that flag, so when off this stays empty and
-# behavior is byte-identical to the hardcoded list.
-_LEARNED_MARKETING_DOMAINS = set()
-_learned_refresh_state = {'ts': 0.0}
+# Per-account learned domains. Empty unless LEARNED_MARKETING_ENABLED is on
+# and that account has been refreshed. A missing account never reads another
+# account's rows, and never reads the old shared set.
+_LEARNED_BY_ACCOUNT = {}
+_learned_refresh_state = {}
 
 
 def learned_marketing_enabled() -> bool:
@@ -415,27 +414,53 @@ def learned_marketing_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
-def set_learned_marketing_domains(domains) -> None:
-    """Replace the in-process learned-marketing set (also used by tests)."""
-    global _LEARNED_MARKETING_DOMAINS
-    _LEARNED_MARKETING_DOMAINS = {(d or '').lower().strip() for d in (domains or set()) if d}
+def set_learned_marketing_domains(domains, user_id=None) -> None:
+    """Replace one account's in-process learned domains.
+
+    No account clears every account's set. It does not install a shared set.
+    """
+    global _LEARNED_BY_ACCOUNT
+    uid = str(user_id or '').strip()
+    cleaned = {(d or '').lower().strip() for d in (domains or set()) if d}
+    if not uid:
+        _LEARNED_BY_ACCOUNT = {}
+        return
+    if cleaned:
+        _LEARNED_BY_ACCOUNT[uid] = cleaned
+    else:
+        _LEARNED_BY_ACCOUNT.pop(uid, None)
 
 
-def refresh_learned_marketing_domains(db, ttl: int = 600) -> None:
-    """Refresh the learned set from the DB at most once per `ttl` seconds.
-    No-op (and clears the set) when LEARNED_MARKETING_ENABLED is off, so the
-    feature ships dark. `db` is passed in to avoid a Database import here."""
+def learned_domains_for(user_id=None):
+    """This account's learned domains. No account means none."""
+    uid = str(user_id or '').strip()
+    if not uid:
+        return set()
+    return set(_LEARNED_BY_ACCOUNT.get(uid) or ())
+
+
+def refresh_learned_marketing_domains(db, user_id=None, ttl: int = 600) -> None:
+    """Refresh one account's learned domains at most once per `ttl` seconds.
+
+    No-op (and clears every account) when LEARNED_MARKETING_ENABLED is off.
+    No account loads nothing: there is no shared set to refresh.
+    """
     import time
     if not learned_marketing_enabled():
-        if _LEARNED_MARKETING_DOMAINS:
+        if _LEARNED_BY_ACCOUNT:
             set_learned_marketing_domains(set())
         return
+    uid = str(user_id or '').strip()
+    if not uid:
+        return
     now = time.monotonic()
-    if now - _learned_refresh_state['ts'] < ttl and _LEARNED_MARKETING_DOMAINS:
+    prev = _learned_refresh_state.get(uid, 0.0)
+    if now - prev < ttl and uid in _LEARNED_BY_ACCOUNT:
         return
     try:
-        set_learned_marketing_domains(db.get_active_marketing_domains())
-        _learned_refresh_state['ts'] = now
+        set_learned_marketing_domains(
+            db.get_active_marketing_domains(user_id=uid), user_id=uid)
+        _learned_refresh_state[uid] = now
     except Exception as e:
         print(f"[marketing] learned refresh failed (non-fatal): {e}")
 
@@ -448,7 +473,7 @@ def _domain_of(sender: Optional[str]) -> str:
 
 
 def marketing_drop_decision(sender: Optional[str], email_text: str = '',
-                            household_tokens=()) -> bool:
+                            household_tokens=(), user_id=None) -> bool:
     """Scanner-side drop decision (True = drop the email pre-extraction). Like
     is_marketing_domain_strict, but a CONDITIONAL domain (venue or learned) is
     KEPT when the email carries one of this household's enrolled-program tokens —
@@ -458,9 +483,10 @@ def marketing_drop_decision(sender: Optional[str], email_text: str = '',
         return False
     if '.'.join(domain.split('.')[-2:]) in _CAMP_PLATFORM_ROOTS:
         return False
-    if domain not in _MARKETING_DOMAINS and domain not in _LEARNED_MARKETING_DOMAINS:
+    learned = learned_domains_for(user_id)
+    if domain not in _MARKETING_DOMAINS and domain not in learned:
         return False
-    conditional = domain in _VENUE_DOMAINS or domain in _LEARNED_MARKETING_DOMAINS
+    conditional = domain in _VENUE_DOMAINS or domain in learned
     if conditional:
         # The 'unless it's about my kid' guard. A CONDITIONAL domain (venue or
         # learned) drops only when we can PROVE it's not about this family's
@@ -482,7 +508,7 @@ def marketing_drop_decision(sender: Optional[str], email_text: str = '',
     return True
 
 
-def is_marketing_sender(sender: Optional[str],
+def is_marketing_sender(sender: Optional[str], user_id=None,
                         include_learned: bool = True) -> bool:
     """True when the sender's domain looks like bulk-mail marketing
     infrastructure (not a legitimate school/parent/personal sender).
@@ -490,10 +516,11 @@ def is_marketing_sender(sender: Optional[str],
     Accepts either the raw header form ('"Name" <user@domain.com>')
     or just the email address.
 
-    `include_learned=False` answers from the fixed lists only, never the
-    auto-learned domains (which are learned across every family's mail);
-    the writer bake-off judge uses it so one family's learning is never
-    evidence against another family's letter. Default unchanged.
+    Learned domains belong to one account. With no account, only the
+    fixed lists count. `include_learned=False` answers from the fixed
+    lists only, even when an account is named. The writer bake-off
+    judge uses that so one family's learning is never evidence against
+    another family's letter.
     """
     if not sender:
         return False
@@ -512,9 +539,9 @@ def is_marketing_sender(sender: Optional[str],
     if root in _CAMP_PLATFORM_ROOTS:
         return False
 
-    # Strict commercial-domain match (hardcoded + auto-learned)
-    if domain in _MARKETING_DOMAINS or (
-            include_learned and domain in _LEARNED_MARKETING_DOMAINS):
+    # Fixed commercial lists, plus this account's learned rows when asked.
+    learned = learned_domains_for(user_id) if include_learned else set()
+    if domain in _MARKETING_DOMAINS or domain in learned:
         return True
 
     # Subdomain prefix match — only when there's a clear .COMPANY.TLD
@@ -534,7 +561,7 @@ def is_marketing_sender(sender: Optional[str],
     return False
 
 
-def is_marketing_domain_strict(sender: Optional[str]) -> bool:
+def is_marketing_domain_strict(sender: Optional[str], user_id=None) -> bool:
     """HIGH-CONFIDENCE marketing check for PRE-AI hard drops only.
 
     Unlike is_marketing_sender (the broad subdomain-prefix heuristic), this
@@ -558,7 +585,7 @@ def is_marketing_domain_strict(sender: Optional[str]) -> bool:
     root = '.'.join(domain.split('.')[-2:])
     if root in _CAMP_PLATFORM_ROOTS:
         return False
-    return domain in _MARKETING_DOMAINS or domain in _LEARNED_MARKETING_DOMAINS
+    return domain in _MARKETING_DOMAINS or domain in learned_domains_for(user_id)
 
 
 # =================================================================
@@ -1269,7 +1296,8 @@ def apply_attribution_rules(items, item_kind, sender_lookup, children_list,
         # value is protecting the fallback on any camp mailer not yet listed.
         if apply_marketing and it.get('_routing_source') != 'camp_date_recovery':
             sender = sender_lookup(it) if callable(sender_lookup) else None
-            if sender and is_marketing_sender(sender):
+            if sender and is_marketing_sender(
+                    sender, user_id=(it.get('user_id') if isinstance(it, dict) else None)):
                 it['_filter_reason'] = 'marketing_sender'
                 marketing += 1
 

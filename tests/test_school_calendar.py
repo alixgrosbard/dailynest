@@ -96,9 +96,10 @@ def test_ssrf_localhost_refused():
 
 def test_refresh_idempotent(tmp_path):
     db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-refresh', 'Parent')
     cal = sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        sc.parse_ics(ICS), source='web')
+        sc.parse_ics(ICS), source='web', user_id=uid)
     n1 = db.replace_school_calendar_events(cal['id'], sc.parse_ics(ICS), merge=True)
     n2 = db.replace_school_calendar_events(cal['id'], sc.parse_ics(ICS), merge=True)
     assert n1 == n2
@@ -116,7 +117,7 @@ def test_family_calendar_rows_carry_the_published_source_url(tmp_path):
         db, 'walnut-acres', 'Walnut Acres Elementary',
         [{'date': '2026-09-08', 'title': 'First day of school',
           'kind': 'first_last_day'}],
-        source='web', feed_url=source_url)
+        source='web', feed_url=source_url, user_id=uid)
 
     rows = db.get_school_calendar_events_for_user(uid)
 
@@ -212,11 +213,11 @@ def test_seed_merges_rest_of_year_onto_a_thin_avenues_calendar(tmp_path):
          'kind': 'conference'},
     ]
     sc.apply_dates(db, 'avenues-the-world', 'Avenues The World School',
-                   thin, source='web')
+                   thin, source='web', user_id=uid)
     n = sc.seed_presets_for_user(db, uid, [
         {'name': 'Riley', 'school': 'Avenues The World School'}])
     assert n == 1
-    cal = db.get_school_calendar_by_key(sc.school_key('Avenues The World School'))
+    cal = db.get_school_calendar_by_key(sc.school_key('Avenues The World School'), uid)
     rows = db.get_school_calendar_events(cal['id'])
     dates = {(r.get('date') or '')[:10] for r in rows}
     assert '2026-09-09' in dates
@@ -228,12 +229,17 @@ def test_seed_merges_rest_of_year_onto_a_thin_avenues_calendar(tmp_path):
         {'name': 'Riley', 'school': 'Avenues The World School'}]) == 0
 
 
-def test_seed_all_presets_writes_avenues_without_a_user(tmp_path):
+def test_seed_all_presets_needs_an_account(tmp_path):
     db = _db(str(tmp_path))
-    n = sc.seed_all_presets(db)
-    assert n >= 1
-    cal = db.get_school_calendar_by_key(sc.school_key('Avenues The World School'))
+    assert sc.seed_all_presets(db) == 0
+    assert db.list_school_calendars() == []
+    uid = db.create_user('grace.b.ormond@gmail.com', 'g-grace-all', 'Grace')
+    db.add_child(uid, 'Riley', school='Avenues The World School')
+    assert sc.seed_all_presets(db) >= 1
+    cal = db.get_school_calendar_by_key(
+        sc.school_key('Avenues The World School'), uid)
     assert cal is not None
+    assert cal['user_id'] == uid
     rows = db.get_school_calendar_events(cal['id'])
     assert any((r.get('date') or '')[:10] == '2026-09-09' for r in rows)
     assert sc.seed_all_presets(db) == 0
@@ -469,7 +475,7 @@ def test_remember_golden_flag_on(tmp_path, monkeypatch):
     db.add_child(uid, 'Jack', school='ECFS')
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     block = oneshot_digest.build_remember_block(
         db, uid, 'alixgrosbard@gmail.com', '2026-08-15')
     assert 'SCHOOL CALENDAR' in block
@@ -489,7 +495,7 @@ def test_remember_flag_off_byte_identical(tmp_path, monkeypatch):
     db.add_child(uid, 'Jack', school='ECFS')
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     block = oneshot_digest.build_remember_block(
         db, uid, 'alixgrosbard@gmail.com', '2026-08-15')
     assert 'SCHOOL CALENDAR' not in block
@@ -520,7 +526,7 @@ def test_events_feed_does_not_count_as_covered(tmp_path):
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
         [{'date': '2026-08-25', 'title': 'Coffee with the Principals',
           'kind': 'event'}],
-        source='web')
+        source='web', user_id=uid)
     rows = db.school_calendar_coverage()
     match = [r for r in rows if r['school_key'] == sc.school_key('ECFS')]
     assert match
@@ -534,7 +540,7 @@ def test_preset_does_count_as_covered(tmp_path, monkeypatch):
     db.add_child(uid, 'Jack', school='ECFS')
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
 
     # Coverage counts the next 60 days from the real clock, so pin it to
     # the start of the preset's school year. Unpinned, the test began
@@ -722,7 +728,7 @@ def test_horace_mann_pdf_ingest_reaches_active(tmp_path):
         db, 'Horace Mann School',
         '2026-27 calendar. Labor Day school closed. Conference day Nov 25.',
         school_name='Horace Mann School', apply=True, source='pdf',
-        claude_call=_fake_claude())
+        claude_call=_fake_claude(), user_id=uid)
     assert result['applied'] is True
     cal = result['calendar']
     assert cal['status'] == 'active'
@@ -767,12 +773,12 @@ def test_discover_pdf_never_auto_applies(tmp_path, monkeypatch):
         return '<html>login</html>', 'text/html', ''
 
     result = sc.discover_school(
-        db, 'The Dalton School', domain='dalton.org',
+        db, 'The Dalton School', domain='dalton.org', user_id=uid,
         execute=True, http_get=fake_ics, claude_call=_fake_claude(),
         as_of='2026-08-15')
     assert result['outcome'] == 'found_pdf'
     assert result['stored'] is False
-    cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
+    cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'), uid)
     assert cal is not None
     assert cal['status'] == 'needs_user'
     assert cal['source'] == 'pdf'
@@ -823,7 +829,7 @@ END:VCALENDAR
         return '<html></html>', 'text/html', ''
 
     result = sc.discover_school(
-        db, 'Horace Mann School', domain='horacemann.org',
+        db, 'Horace Mann School', domain='horacemann.org', user_id=uid,
         execute=True, http_get=fake_ics, scan_pdfs=False)
     assert result['outcome'] == 'found_feed'
     assert result['stored'] is True
@@ -933,7 +939,7 @@ def test_discover_html_dates_never_auto_applies(tmp_path, monkeypatch):
         claude_call=_fake_claude())
     assert result['outcome'] == 'found_html'
     assert result['stored'] is False
-    cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
+    cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'), uid)
     assert cal is not None
     assert cal['status'] == 'needs_user'
 
@@ -1075,7 +1081,7 @@ def test_refresh_replaces_a_partial_web_calendar_with_complete_source(
         db, 'Northstar Academy', 'Northstar Academy', [{
             'date': '2026-09-01', 'title': 'First Day of School',
             'kind': 'first_last_day', 'raw_uid': 'old-first-day',
-        }], source='web', feed_url=source_url)
+        }], source='web', feed_url=source_url, user_id=uid)
 
     def fake_get(url):
         body = (FINALSITE_OCTOBER if 'cal_date=2026-10-01' in url
@@ -1088,7 +1094,7 @@ def test_refresh_replaces_a_partial_web_calendar_with_complete_source(
     # skipped as already-fresh once the real date passes as_of minus
     # REFRESH_AFTER_DAYS -- which is why this went red on 2026-09-04.
     cal_seed = db.get_school_calendar_by_key(
-        sc.school_key('Northstar Academy'))
+        sc.school_key('Northstar Academy'), uid)
     with db._connection() as conn:
         conn.execute(
             "UPDATE school_calendars SET last_fetched_at = '2026-01-01 00:00:00' "
@@ -1100,7 +1106,7 @@ def test_refresh_replaces_a_partial_web_calendar_with_complete_source(
 
     assert result == {'refreshed': 1, 'skipped': 0, 'errors': 0}
     cal = db.get_school_calendar_by_key(
-        sc.school_key('Northstar Academy'))
+        sc.school_key('Northstar Academy'), uid)
     rows = db.get_school_calendar_events(cal['id'])
     assert {row['raw_uid'] for row in rows} == {
         'finalsite:29308764', 'finalsite:picture-day',
@@ -1141,7 +1147,7 @@ def test_refresh_records_added_moved_removed_once(tmp_path):
             {'date': '2026-10-12', 'title': 'Indigenous Peoples Day - school closed',
              'kind': 'no_school'},
         ],
-        source='web', feed_url='https://www.ecfs.org/calendar.ics')
+        source='web', feed_url='https://www.ecfs.org/calendar.ics', user_id=uid)
     assert db.list_unreported_school_calendar_changes(cal['id']) == []
 
     ics_new = """BEGIN:VCALENDAR
@@ -1208,7 +1214,7 @@ def test_assurance_announces_once_then_silent(tmp_path, monkeypatch):
     db.add_child(uid, 'Jack', school='ECFS')
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     first = sc.assurance_lines(db, uid, '2026-09-10', stamp=True)
     assert len(first) == 1
     assert "We've got" in first[0]
@@ -1225,7 +1231,7 @@ def test_second_school_announces_separately(tmp_path, monkeypatch):
     db.add_child(uid, 'Lucie', school='Horace Mann School')
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     sc.assurance_lines(db, uid, '2026-09-10', stamp=True)
     hm = list(HM_DATES) + [
         {'date': '2026-09-08', 'title': 'First day of school',
@@ -1233,7 +1239,7 @@ def test_second_school_announces_separately(tmp_path, monkeypatch):
     ]
     sc.apply_dates(
         db, 'Horace Mann School', 'Horace Mann School',
-        hm, source='pdf')
+        hm, source='pdf', user_id=uid)
     lines = sc.assurance_lines(db, uid, '2026-09-10', stamp=True)
     assert len(lines) == 1
     assert 'Horace Mann' in lines[0]
@@ -1253,7 +1259,7 @@ def test_change_notice_once_then_silent(tmp_path, monkeypatch):
             {'date': '2026-11-25', 'title': 'Conference day',
              'kind': 'conference'},
         ],
-        source='web')
+        source='web', user_id=uid)
     sc.assurance_lines(db, uid, '2026-09-10', stamp=True)
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
@@ -1263,7 +1269,7 @@ def test_change_notice_once_then_silent(tmp_path, monkeypatch):
             {'date': '2026-12-02', 'title': 'Conference day',
              'kind': 'conference'},
         ],
-        source='web', merge=False)
+        source='web', merge=False, user_id=uid)
     lines = sc.assurance_lines(db, uid, '2026-09-11', stamp=True)
     assert len(lines) == 1
     assert 'moved to' in lines[0]
@@ -1305,7 +1311,7 @@ def test_live_stamps_shadow_does_not(tmp_path, monkeypatch):
     db.add_child(uid, 'Jack', school='ECFS')
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     from digest_sender import DigestSender
     shadow = DigestSender(
         gmail_client=MagicMock(), base_url='https://dailynest.io',
@@ -1336,12 +1342,12 @@ def test_reactivation_after_error_is_fresh_once(tmp_path, monkeypatch):
     db.add_child(uid, 'Jack', school='ECFS')
     cal = sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     sc.assurance_lines(db, uid, '2026-09-10', stamp=True)
     db.touch_school_calendar(cal['id'], status='error', last_error='fetch')
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     lines = sc.assurance_lines(db, uid, '2026-09-11', stamp=True)
     assert len(lines) == 1
     assert "We've got" in lines[0]
@@ -1391,7 +1397,7 @@ def test_alix_aug16_preview_line(tmp_path, monkeypatch):
     db.add_child(uid, 'Lucie', school='ECFS')
     cal = sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     n_off, n_other = sc._structure_count_30d(db, cal['id'], '2026-08-16')
     assert (n_off, n_other) == (0, 1)
     assert sc._structure_count_30d(db, cal['id'], '2026-08-19') == (0, 1)
@@ -1411,7 +1417,7 @@ def test_assurance_flag_off_holds_line_and_does_not_stamp(tmp_path, monkeypatch)
     db.add_child(uid, 'Jack', school='ECFS')
     cal = sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     assert sc.assurance_lines(db, uid, '2026-09-10', stamp=True) == []
     assert db.school_calendar_announced(uid, cal['id']) is False
     from digest_sender import DigestSender
@@ -1432,7 +1438,7 @@ def test_preview_shows_line_without_stamp_when_flag_off(tmp_path, monkeypatch):
     db.add_child(uid, 'Jack', school='ECFS')
     cal = sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     lines = sc.assurance_lines(
         db, uid, '2026-08-16', stamp=True, preview=True)
     assert lines == [ALIX_AUG16_LINE]
@@ -1459,7 +1465,7 @@ def test_live_gate_off_before_first_day(tmp_path, monkeypatch):
     db.add_child(uid, 'Jack', school='ECFS')
     cal = sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     assert sc.school_has_started(db, cal['id'], '2026-08-16') is False
     assert sc.school_has_started(db, cal['id'], '2026-08-19') is False
     assert sc.assurance_lines(db, uid, '2026-08-16', stamp=True) == []
@@ -1475,7 +1481,7 @@ def test_live_gate_fail_closed_without_first_day_row(tmp_path, monkeypatch):
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
         [{'date': '2026-09-21', 'title': 'Yom Kippur - school closed',
           'kind': 'no_school'}],
-        source='web')
+        source='web', user_id=uid)
     assert sc.school_has_started(db, cal['id'], '2026-09-22') is False
     assert sc.assurance_lines(db, uid, '2026-09-22', stamp=True) == []
     assert db.school_calendar_announced(uid, cal['id']) is False
@@ -1488,7 +1494,7 @@ def test_live_after_first_day_once_then_silent(tmp_path, monkeypatch):
     db.add_child(uid, 'Jack', school='ECFS')
     cal = sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     assert sc.school_has_started(db, cal['id'], '2026-09-10') is True
     first = sc.assurance_lines(db, uid, '2026-09-10', stamp=True)
     assert len(first) == 1
@@ -1505,5 +1511,5 @@ def test_last_day_title_is_not_a_first_day(tmp_path):
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
         [{'date': '2026-06-08', 'title': 'Last day of classes',
           'kind': 'first_last_day'}],
-        source='web')
+        source='web', user_id=uid)
     assert sc.school_has_started(db, cal['id'], '2026-08-16') is False

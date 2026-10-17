@@ -378,6 +378,36 @@ def _clean_letter_off_unless_asked(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _letter_fixtures_belong_to_the_test_account(monkeypatch):
+    """Hand-built letter rows in the suite belong to that test account.
+
+    The product records ownership when a row is built from an account's
+    own mail, and the send refuses a row that still names nobody. These
+    fixtures never went through that builder. Recording the account here
+    keeps the other letter tests about the thing they are testing.
+
+    A test that sets ``_ownership_unproven`` on the briefing is proving
+    the refusal, so this fixture leaves those rows alone.
+    """
+    import functools
+    import digest_sender
+    original = digest_sender.DigestSender.generate_and_send
+
+    @functools.wraps(original)
+    def wrapped(self, to_emails, parsed_data, email_count, dry_run=False):
+        if (not dry_run and getattr(self, 'user_id', None)
+                and isinstance(parsed_data, dict)
+                and not parsed_data.get('_ownership_unproven')):
+            from account_boundary import carry_source_owner
+            carry_source_owner(self.user_id, parsed_data)
+        return original(
+            self, to_emails, parsed_data, email_count, dry_run=dry_run)
+
+    monkeypatch.setattr(
+        digest_sender.DigestSender, 'generate_and_send', wrapped)
+
+
+@pytest.fixture(autouse=True)
 def _ledger_journal_beside_test_db(request, monkeypatch):
     """The ledger journal's working copy lives in a shared temp folder in
     production (it is off the persistent disk). Tests that exercise it set

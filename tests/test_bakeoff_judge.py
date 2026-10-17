@@ -1554,17 +1554,24 @@ def test_the_rendered_day_and_kind_win_over_the_matched_parsed_row():
 
 def test_learned_marketing_domains_are_not_junk_proof(monkeypatch):
     import attribution_rules as ar
-    monkeypatch.setattr(ar, '_LEARNED_MARKETING_DOMAINS',
-                        {'learnedbrand.com'})
+    monkeypatch.setattr(ar, '_LEARNED_BY_ACCOUNT', {})
+    ar.set_learned_marketing_domains({'learnedbrand.com'}, user_id='family-a')
     em = dict(_email(1, body='Soccer clinic signups open this week.'),
               sender='hello@learnedbrand.com')
     g = _grade({'junk': [_junk(1, quote='Soccer clinic signups open')]},
                [_row('Soccer clinic signups')], [em])
     assert g['junk'] == [] and g['unverified']['junk'] == 1
-    # The live scanner's answer is unchanged: it still uses the list.
-    assert ar.is_marketing_sender('hello@learnedbrand.com') is True
-    assert ar.is_marketing_sender('hello@learnedbrand.com',
-                                  include_learned=False) is False
+    # That account's own learned list still answers for that account.
+    assert ar.is_marketing_sender(
+        'hello@learnedbrand.com', user_id='family-a') is True
+    # No account, another account, or a judge that skips learned lists:
+    # not proof.
+    assert ar.is_marketing_sender('hello@learnedbrand.com') is False
+    assert ar.is_marketing_sender(
+        'hello@learnedbrand.com', user_id='family-b') is False
+    assert ar.is_marketing_sender(
+        'hello@learnedbrand.com', user_id='family-a',
+        include_learned=False) is False
     # The fixed lists still count as proof.
     assert ar.is_marketing_sender('deals@mg.babybrand.com',
                                   include_learned=False) is True

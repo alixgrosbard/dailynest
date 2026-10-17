@@ -53,9 +53,17 @@ def _freeze_reason(release_at):
         'digest_state': 'normal', 'base_subject': 'Test subject'})
 
 
+def _ownership_proof(uid):
+    """The proof a real park writes after the ownership check passes."""
+    return {'recipient': uid, 'rows': 0, 'owners': []}
+
+
 def _park(db, uid, email, release_at, html='<p>frozen letter</p>'):
+    meta = json.loads(_freeze_reason(release_at).split('|', 1)[1])
+    meta['account_ownership'] = _ownership_proof(uid)
+    reason = flf.REASON_PREFIX + '|' + json.dumps(meta)
     return db.create_held_digest(
-        uid, email, _freeze_reason(release_at), html,
+        uid, email, reason, html,
         subject='Test subject', text_body='frozen letter',
         recipients=json.dumps([email]))
 
@@ -64,6 +72,7 @@ def _park_advance(db, uid, email, release_at,
                   html='<p>advance letter</p>'):
     reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
         'release_at': release_at, 'letter_ledger_version': 1,
+        'account_ownership': _ownership_proof(uid),
     })
     return db.create_held_digest(
         uid, email, reason, html, subject='Advance subject',
@@ -1098,7 +1107,8 @@ class TestReviewSurface:
         assert not hasattr(flf, 'notify_founder_frozen')
         import inspect
         import digest_sender
-        src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
+        src = inspect.getsource(inspect.unwrap(
+            digest_sender.DigestSender.generate_and_send))
         assert 'notify_founder_frozen' not in src
         assert 'log_review_manifest' in src
 
@@ -1285,7 +1295,8 @@ class TestParkIsNotASentLetter:
         the caller silently records a delivery that never happened."""
         import inspect
         import digest_sender
-        src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
+        src = inspect.getsource(inspect.unwrap(
+            digest_sender.DigestSender.generate_and_send))
         assert '_freeze_parked = True' in src
 PREBUILD = 'DIGEST_PREBUILD_ENABLED'
 

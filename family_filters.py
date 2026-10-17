@@ -1169,7 +1169,7 @@ def deterministic_verdict(item: Dict, item_kind: str) -> str:
     #    heuristic was re-dropping real camp/school/studio blasts on .com bulk-
     #    mail subdomains (email.steveandkate.com) that the scanner now lets
     #    through — a second silent loss (audit Finding P0 #1).
-    if is_marketing_domain_strict(sender):
+    if is_marketing_domain_strict(sender, user_id=item.get('user_id')):
         return 'drop'
     # 2. Kid-age-targeted → KEEP first, so a youth/under-age event survives even
     #    from a broadcaster we otherwise drop ("Under Age 13 Championship").

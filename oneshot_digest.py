@@ -17030,9 +17030,8 @@ def _verify_junk(f, rows, entries, today_iso, children=None):
     if not proof:
         try:
             import attribution_rules
-            # Fixed lists only. The learned marketing list is built from
-            # every family's mail, so one family's learning must never be
-            # evidence against another family's letter.
+            # Fixed lists only. Learned domains belong to one account,
+            # and they are never evidence against another family's letter.
             if attribution_rules.is_marketing_sender(
                     sender, include_learned=False):
                 proof = 'marketing sender'
