@@ -2,18 +2,18 @@
 
 {% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled. DailyNest.{% elif headline_variant == 'remember' %}You don't have to be the family's memory. DailyNest.{% elif preview_r2 %}All the kid chaos. One daily summary. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 
-{% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged for 30 days.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 30-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 %}DailyNest reads school, camp, sports and activity emails and sends one briefing with every event and to-do. Start your 30-day free trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 30-day free trial.{% endif %}{% endblock %}
+{% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 2 weeks free, card on file, $0 charged for 2 weeks.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 14-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 %}DailyNest reads school, camp, sports and activity emails and sends one briefing with every event and to-do. Start your 14-day free trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 14-day free trial.{% endif %}{% endblock %}
 
 {% block canonical_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 
 {% block og_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}All the kid chaos. One daily summary.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
-{% block og_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free, $0 charged for 30 days.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you. No forwarding, nothing to type in.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
+{% block og_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 2 weeks free, $0 charged for 2 weeks.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you. No forwarding, nothing to type in.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block og_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 {% block og_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 {% block og_image_alt %}{% if not hero_variant and not headline_variant and preview_r2 %}DailyNest, all the kid chaos, one daily summary{% else %}DailyNest, every kid email, one daily briefing{% endif %}{% endblock %}
 
 {% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}All the kid chaos. One daily summary.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
-{% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
+{% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 2 weeks free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block twitter_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 
 {% block extra_head %}{% if preview_noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}{% if preview_r2 %}<style>.lp-hero h1, .lp-section-h2 { text-wrap: balance; }</style>{% endif %}{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %}<link rel="stylesheet" href="{{ url_for('static', filename='homepage-hero-demo.css') }}">{% endif %}{% endblock %}
@@ -748,6 +748,7 @@
 </style>
 
 <!-- NAV -->
+{% if hero_variant != 'mothers-day' %}{% include "_nypost_strip.html" %}{% endif %}
 <div class="lp-nav">
     <a class="lp-lockup" href="/">
         <img src="/static/brand/logo-horizontal.svg" alt="DailyNest">
@@ -776,9 +777,9 @@
         <div class="lp-hero-eyebrow">Stop being the only one who remembers</div>
         {%- endif %}
         {% if hero_variant == 'mothers-day' %}
-        <div class="lp-mothers-day-eyebrow">MOTHER'S DAY GIFT &middot; 30 DAYS FREE</div>
+        <div class="lp-mothers-day-eyebrow">MOTHER'S DAY GIFT &middot; 2 WEEKS FREE</div>
         <h1>Never forget picture day again.</h1>
-        <p class="lede"><strong style="color: var(--blue); font-weight: 700;">Free for 30 days for Mother's Day.</strong> DailyNest reads every school, camp, and activity email and sends her one daily summary. Card on file, $0 charged for 30 days.</p>
+        <p class="lede"><strong style="color: var(--blue); font-weight: 700;">Free for 2 weeks for Mother's Day.</strong> DailyNest reads every school, camp, and activity email and sends her one daily summary. Card on file, $0 charged for 2 weeks.</p>
         {% elif hero_variant == 'picture-day' %}
         <h1>Never forget picture day again.</h1>
         <p class="lede">Permission slips. Field trips. Spirit days. Snack signups. DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.</p>
@@ -828,7 +829,7 @@
             from the footer, ten screens down. Pattern borrowed from
             /mothers-day, which forks demo-first then "or" to the real trial. #}
         <div class="lp-cta-pair">
-            <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Try it free{% endif %}</a>
+            <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 2 weeks free{% else %}Start free trial{% endif %}</a>
             {%- if preview_r2 %}
             <a href="{{ url_for('sample_digest') }}" class="lp-cta-secondary">See a real DailyNest briefing</a>
             {%- endif %}
@@ -1570,8 +1571,8 @@
 <!-- PRICING -->
 <section class="lp-block center">
     {% if hero_variant == 'mothers-day' %}
-    <div class="lp-section-eyebrow" style="color: var(--coral-deep);">Mother's Day cohort &middot; 30 days free</div>
-    <h2 class="lp-section-h2">One plan. Free for 30 days.</h2>
+    <div class="lp-section-eyebrow" style="color: var(--coral-deep);">Mother's Day cohort &middot; 2 weeks free</div>
+    <h2 class="lp-section-h2">One plan. Free for 2 weeks.</h2>
     {% else %}
     <div class="lp-section-eyebrow">What you'll get</div>
     {%- if landing_v3 %}
@@ -1581,16 +1582,7 @@
     {%- endif %}
     {% endif %}
 
-    {%- set show_promo = back_to_school_promo_on and hero_variant != 'mothers-day' %}
     <div class="lp-pricing-card">
-        {%- if show_promo %}
-        {#- BACK TO SCHOOL PROMO (2026-08-01, founder). back_to_school_promo_on
-            comes from billing.back_to_school_promo_active() via the
-            context processor — the SAME function that gates the coupon in
-            create_checkout_session, so this badge can never show while
-            checkout is charging list price, or vice versa. -#}
-        <div class="lp-promo-badge">Back to school pricing, until Sept 15</div>
-        {%- endif %}
         {#- TIER TOGGLE hidden on the R2 homepage 2026-07-29 (founder): "get
             rid of 2nd plan for 2 inboxes. Include it in the 20/month plan. So
             we have just one toggle." Kept in the template for the non-R2
@@ -1602,50 +1594,39 @@
             _resolve_price_id folds plan=household onto the single price), so
             no page may offer a choice we cannot charge for — including the
             HOMEPAGE_R2=0 rollback page, which would otherwise display $25 for
-            a plan that bills $20. -#}
+            a plan that bills $9.99. -#}
         {#- CADENCE TOGGLE. Hidden 2026-07-29 ("I dont like the toggle"),
             RESTORED 2026-08-01 at the founder's request. Annual is
             preselected and stays the default, so the cheaper price is what
             a visitor sees first and monthly is a deliberate opt-in.
             The JS below propagates the choice to EVERY signup CTA on the
             page (hero and nav included, not just this card), because the
-            failure that matters here is showing $24 and charging $20. -#}
+            failure that matters here is showing $12.99 and charging $9.99. -#}
         <div class="lp-toggle" role="tablist" aria-label="Billing cadence">
             <button type="button" id="lp-toggle-annual" class="active" role="tab" aria-selected="true">Annual</button>
             <button type="button" id="lp-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
         </div>
         {#- $0 BANNER 2026-07-30 (founder): emphasize that the next month
             is free, at the top of anywhere we list pricing. Reworded
-            2026-08-27 to "Pay nothing for 30 days" so it matches the
+            2026-08-27 to "Pay nothing for 2 weeks" so it matches the
             actual trial length, not a calendar month. -#}
         <div class="lp-zero-banner">
-            <div class="lp-zero-head">Pay nothing for 30 days.</div>
-            <div class="lp-zero-sub">Free for 30 days. Cancel any time before then and you pay nothing.</div>
+            <div class="lp-zero-head">Pay nothing for 2 weeks.</div>
+            <div class="lp-zero-sub">Free for 2 weeks. Cancel any time before then and you pay nothing.</div>
         </div>
         {#- Price row + cadence line are ONE combined if/else (not two
             separate ones) so each branch is self-contained: the price
-            sits immediately next to its own qualifier ("$20 /month when
+            sits immediately next to its own qualifier ("$9.99 /month when
             billed annually") with no unrelated branch's markup between
             them. Two separate if/else pairs put the OTHER branch's full
-            markup in between, which read as a bare, unqualified "$20" to
+            markup in between, which read as a bare, unqualified "$9.99" to
             tests/test_pricing_monthly_frame.py's proximity scanner --
             correctly: raw source is raw source, and a de-branching human
             skim of this file would hit the same wall. -#}
-        {%- if show_promo %}
         <div class="lp-price-row">
             <span class="lp-price" id="lp-price-amount">$9.99</span><span class="lp-per" id="lp-price-per">/month</span>
         </div>
-        {#- Must match priceFor()'s annual string exactly: renderPrice()
-            runs on load and would otherwise rewrite this a beat after the
-            page paints. Save is vs monthly ($14 x 12 = $168 vs $119 = $49),
-            not vs the retired list price. Hide the pill on Monthly. -#}
-        <div class="lp-cadence"><span id="lp-price-cadence">$119 billed annually.</span> <span class="lp-save-pill" id="lp-price-save">Save $49 a year vs monthly</span></div>
-        {%- else %}
-        <div class="lp-price-row">
-            <span class="lp-price" id="lp-price-amount">$20</span><span class="lp-per" id="lp-price-per">/month</span>
-        </div>
-        <div class="lp-cadence" id="lp-price-cadence">when billed annually. Save 17% vs. paying monthly.</div>
-        {%- endif %}
+        <div class="lp-cadence" id="lp-price-cadence">when billed annually ($119 a year). Save over 20% vs. paying monthly.</div>
         {%- if landing_v3 %}
         <div class="lp-price-reframe" style="font-family: Nunito, sans-serif; font-size: 13px; line-height: 1.5; color: var(--text-mute); margin: -6px 0 14px; font-weight: 500;">One missed camp deposit or one forgotten picture day costs more than a month of this, and a lot more stress.</div>
         {%- endif %}
@@ -1695,8 +1676,8 @@
             {% endif %}
         </ul>
         {%- endif %}
-        <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start my 30-day free trial{% endif %}</a>
-        <div class="micro">{% if hero_variant == 'mothers-day' %}30 days free. $0 charged for 30 days. Cancel anytime.{% else %}{% include "_signup_offer_line.html" %}{% endif %}</div>
+        <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 2 weeks free{% else %}Start free trial{% endif %}</a>
+        <div class="micro">{% if hero_variant == 'mothers-day' %}2 weeks free. $0 charged for 2 weeks. Cancel anytime.{% else %}{% include "_signup_offer_line.html" %}{% endif %}</div>
         {%- if preview_r2 and hero_variant != 'mothers-day' %}
         {#- PRESS (2026-08-01, founder mockup "dailynest-nypost-placements",
             Placement D "The Share Card"). Two references, both pointing at
@@ -1748,21 +1729,21 @@
 <!-- CLOSER -->
 <div class="lp-closer{% if preview_r2 and landing_v3 and not hero_variant and not headline_variant %} current-homepage-closer{% endif %}">
     {% if hero_variant == 'mothers-day' %}
-    <h2>30 days free for Mother's Day. Cancel in two clicks.</h2>
-    <a href="{{ url_for('auth_login') }}?cohort=mothersday" class="cta">Get 30 days free</a>
+    <h2>2 weeks free for Mother's Day. Cancel in two clicks.</h2>
+    <a href="{{ url_for('auth_login') }}?cohort=mothersday" class="cta">Get 2 weeks free</a>
     {#- "June 9" deleted 2026-07-30: a hardcoded charge date from the May
         Mother's Day campaign that has been wrong on a pricing line ever since.
         Stated as a duration instead, which stays true whenever this variant is
         served. "Dashboard", not "settings" (founder) -- billing is a row on
         the dashboard that POSTs to the Stripe portal. -#}
-    <div class="note">Card on file. $0 charged for 30 days. Cancel anytime from your dashboard.</div>
+    <div class="note">Card on file. $0 charged for 2 weeks. Cancel anytime from your dashboard.</div>
     {% else %}
     <h2>The chaos, handled.</h2>
-    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day free trial</a>
+    <a href="{{ signup_cta_url }}" class="cta">Start free trial</a>
     {#- "Never forward another email" was the closer H2. It still kills
         the forward-to-us competitors, so it moves under the button with
         the trial facts rather than disappearing. -#}
-    <div class="note">Never forward another email. 30 days free, cancel in two clicks.</div>
+    <div class="note">Never forward another email. 2 weeks free, cancel in two clicks.</div>
     {% endif %}
 </div>
 
@@ -1791,17 +1772,9 @@
 
 <script>
 (function() {
-    // Meta Pixel: fire InitiateCheckout when a visitor clicks a "Start your
-    // free trial" CTA (mirrors the fbq style in base.html). Fail-safe: guarded
-    // on fbq being defined so it never breaks the click if the pixel is blocked.
-    var trialCtas = document.querySelectorAll('a.lp-cta-btn, a#lp-card-cta');
-    for (var i = 0; i < trialCtas.length; i++) {
-        trialCtas[i].addEventListener('click', function() {
-            if (typeof fbq === 'function') {
-                fbq('track', 'InitiateCheckout');
-            }
-        });
-    }
+    // 2026-10-09: a "Start free trial" click is not a checkout, so it no
+    // longer fires Meta InitiateCheckout. That fires once, on the plan
+    // screen (funnel_events.py).
 
     var hamburger = document.getElementById('lp-hamburger');
     var menu = document.getElementById('lp-nav-menu');
@@ -1821,10 +1794,6 @@
     var cad = document.getElementById('lp-price-cadence');
     var was = document.getElementById('lp-price-was');
     var save = document.getElementById('lp-price-save');
-    {#- Same flag that gated the badge/struck-price markup server-side, so
-        the toggle can never show a promo price the initial render didn't
-        already promise (or vice versa). -#}
-    var PROMO_ACTIVE = {{ 'true' if (show_promo) else 'false' }};
     var cardCta = document.getElementById('lp-card-cta');
     var cardCtaBase = cardCta ? cardCta.getAttribute('href').split('?')[0] : '';
     // The hero and nav "Get Started" buttons are the most-clicked paths in,
@@ -1853,20 +1822,9 @@
 
     function priceFor(tier, cadence) {
         // Household branches removed 2026-07-29 with the tier itself.
-        if (PROMO_ACTIVE) {
-            // Annual is $119/yr billed annually. Monthly is $14.
-            // Savings copy is vs the other plan, Annual tab only.
-            // Struck list prices are not the real alternative.
-            if (cadence === 'monthly') {
-                return {amt: '$14', was: '', cad: 'Billed monthly. Cancel anytime.',
-                       save: ''};
-            }
-            return {amt: '$9.99', was: '', cad: '$119 billed annually.',
-                   save: 'Save $49 a year vs monthly'};
-        }
-        if (cadence === 'monthly') return {amt: '$24', was: '', cad: 'Billed monthly. Cancel anytime.', save: ''};
+        if (cadence === 'monthly') return {amt: '$12.99', was: '', cad: 'Billed monthly. Cancel anytime.', save: ''};
         // default: individual annual
-        return {amt: '$20', was: '', cad: 'when billed annually. Save 17% vs. paying monthly.', save: ''};
+        return {amt: '$9.99', was: '', cad: 'when billed annually ($119 a year). Save over 20% vs. paying monthly.', save: ''};
     }
 
     function renderPrice() {

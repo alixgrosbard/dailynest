@@ -27,6 +27,7 @@ import referral_codes
 import partner_deals
 import inapp_browser
 import signup_link
+import funnel_events
 import kids_first
 import signup_v2
 import spend_report
@@ -1227,6 +1228,7 @@ def _start_scheduler():
             process_trial_ending_emails,
         )
         from lifecycle import process_money_protection, process_onboarding_lifecycle
+        from gmail_renewal_tracking import scheduled_scan as scan_gmail_renewals
         from founder_notify import process_account_alert_retries
         import trial_experiment as _trial_exp
         from apscheduler.triggers.interval import IntervalTrigger
@@ -1247,6 +1249,14 @@ def _start_scheduler():
                 ).start()
             wrapper.__name__ = f'_threaded_{label}'
             return wrapper
+
+        scheduler.scheduler.add_job(
+            func=_threaded(scan_gmail_renewals, 'gmail_renewal_scan'),
+            trigger=IntervalTrigger(hours=1),
+            id='gmail_renewal_scan',
+            name='Gmail renewal notice tracking',
+            replace_existing=True,
+        )
 
         scheduler.scheduler.add_job(
             func=_threaded(process_pending_drips, 'drip_processor'),
@@ -2333,6 +2343,21 @@ def format_datetime_filter(value):
 
 
 # ============ AUTHENTICATION ROUTES =====
+def _is_own_site_url(url: str) -> bool:
+    """True when a referrer is one of our own pages (dailynest.io, join.,
+    or the host serving this request)."""
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(url).hostname or '').lower()
+        if not host:
+            return False
+        own = {'dailynest.io', 'www.dailynest.io', 'join.dailynest.io',
+               (request.host or '').split(':')[0].lower()}
+        return host in own
+    except Exception:
+        return False
+
+
 def _capture_attribution(landing_path: str = None):
     """Stash UTM params + referer + landing path into the session so
     create_user can persist them on signup. No-op if the user is
@@ -2354,12 +2379,22 @@ def _capture_attribution(landing_path: str = None):
     if 'user_id' in session:
         return  # already a user; don't overwrite original attribution
     partner_deals.restore_into_session(session, request)
-    for key in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content'):
+    for key in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content',
+                'utm_term'):
         v = (request.args.get(key) or '').strip()
         if v:
             session[key] = v[:120]  # cap to avoid pathological lengths
+    # Ad click ids (2026-10-09): the Meta and Google ids that tie this signup
+    # to the exact ad click. Saved onto the account at creation.
+    for key in ('fbclid', 'gclid'):
+        v = (request.args.get(key) or '').strip()
+        if v:
+            session[key] = v[:255]
     ref = (request.referrer or '').strip()
-    if ref:
+    # Our own pages are not where she came from (2026-10-09): with capture
+    # now also running on the kids page and the email door, an internal hop
+    # from the homepage must not overwrite the real outside referrer.
+    if ref and not _is_own_site_url(ref):
         session['referer_url'] = ref[:500]
     if landing_path:
         # Only set landing_path on the FIRST landing — preserve original
@@ -2860,22 +2895,55 @@ def mothers_day_lead():
     return render_template('mothers_day.html', submitted=True, lead_email=email)
 
 
-@app.route('/mothers-day/stop')
+class _WaitlistOptedOut(Exception):
+    """The waitlist address opted out; its confirmation is not sent."""
+
+
+@app.route('/mothers-day/stop', methods=['GET', 'POST'])
 def mothers_day_stop():
     """Lead-driven opt-out from the demo briefing sequence. Linked
     from inside every demo briefing email. Token-authenticated.
-    One-click — no confirmation needed. Renders a small thank-you
-    page with the door left open if they want to come back via OAuth."""
+    Token-authenticated. GET IS SAFE: a mail scanner or link preview that
+    GETs every URL in an email must not opt a lead out, so GET shows a
+    one-button confirmation and only POST writes. The mail client's RFC 8058
+    one-click (the briefings carry List-Unsubscribe-Post) is a POST with no
+    form field and gets a bare 200; the confirmation button POSTs `confirm`
+    and gets the thank-you page with the door left open to come back via
+    OAuth. A POST also records the ADDRESS as opted out, so no other sample
+    or waitlist send reaches it."""
     from demo_funnel import verify_lead_token
     token = (request.args.get('t') or '').strip()
     db = Database()
     lead = verify_lead_token(token, db) if token else None
     if not lead:
         return render_template_string(NOT_FOUND_TEMPLATE), 404
+    if request.method == 'GET':
+        return _unsub_recipient_page(
+            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+            "color:#E8726A;font-size:28px;\">Stop the sample briefings?</h1>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+            "font-size:16px;line-height:1.6;\">You asked for a sample "
+            "DailyNest briefing. Confirm below and we won't send you any "
+            "more.</p>"
+            f"<form method=\"post\" action=\"{html.escape(request.full_path, quote=True)}\" "
+            "style=\"margin:24px 0 0;\">"
+            "<input type=\"hidden\" name=\"confirm\" value=\"1\">"
+            "<button type=\"submit\" style=\"font-family:'Nunito',sans-serif;"
+            "font-size:15px;font-weight:700;color:#FFFFFF;background:#4A7AE5;"
+            "border:0;border-radius:999px;padding:13px 26px;cursor:pointer;\">"
+            "Yes, stop the samples</button></form>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
+            "font-size:14px;padding-top:18px;\">Didn't mean to click? Just "
+            "close this page. Nothing changes until you confirm.</p>")
     try:
         db.mark_demo_funnel_lead_unsubscribed(lead['id'])
+        db.suppress_email(lead.get('email'), source='demo_stop')
     except Exception as e:
         print(f"[mothers_day_stop] mark_unsubscribed failed: {e}")
+        if not (request.form.get('confirm') or '').strip():
+            return ('', 500)
+    if not (request.form.get('confirm') or '').strip():
+        return ('', 200)  # RFC 8058 one-click
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -2908,8 +2976,8 @@ def mothers_day_stop():
   <a href="/"><img class="logo" src="/static/brand/logo-horizontal.svg" alt="DailyNest"></a>
   <h1>You're off the <em>sample list.</em></h1>
   <p>We won't send any more demo briefings. Thanks for trying it out.</p>
-  <p>If you change your mind, you can connect your real Gmail anytime and start a 30-day free trial.</p>
-  <a class="cta" href="/mothers-day/connect?t={token}&amp;b=0">Connect Gmail and start 30 days free</a>
+  <p>If you change your mind, you can connect your real Gmail anytime and start a 14-day free trial.</p>
+  <a class="cta" href="/mothers-day/connect?t={token}&amp;b=0">Connect Gmail and start 2 weeks free</a>
   <div><a class="home" href="/">Back to dailynest.io</a></div>
 </div>
 </body></html>"""
@@ -3616,8 +3684,12 @@ def waitlist_signup():
         # remaining waitlist traffic.
         if not provider_notify:
             try:
-                from urllib.parse import quote
-                unsubscribe_url = f"mailto:unsubscribe@dailynest.io?subject={quote('Unsubscribe ' + email)}"
+                from email_service import (signed_address_unsubscribe_url,
+                                           address_suppressed)
+                if address_suppressed(email):
+                    print(f"[Waitlist] {email} opted out; confirmation skipped")
+                    raise _WaitlistOptedOut()
+                unsubscribe_url = signed_address_unsubscribe_url(email)
                 html_body = render_template('emails/waitlist-confirmation.html', unsubscribe_url=unsubscribe_url)
                 text_body = render_template('emails/waitlist-confirmation.txt', unsubscribe_url=unsubscribe_url)
                 send_email(
@@ -3630,6 +3702,8 @@ def waitlist_signup():
                         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
                     },
                 )
+            except _WaitlistOptedOut:
+                pass
             except Exception as e:
                 print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
 
@@ -4177,6 +4251,9 @@ def auth_google():
     potential information leak.
     """
     force = (request.args.get('force_consent') or '').strip() in ('1', 'true', 'yes')
+    session.pop('gmail_renewal_user_id', None)
+    session.pop('gmail_renewal_complete', None)
+    session.pop('gmail_renewal_expiry_date', None)
     # Stash ?plan / ?cadence from a landing CTA that skipped /auth/login.
     _capture_signup_plan_params()
     # Optional ?prompt= override. Used by /auth/login's silent-recovery
@@ -4222,6 +4299,69 @@ def auth_google():
     resp.headers['Location'] = authorization_url
     resp.headers['Content-Length'] = '0'
     return resp
+
+
+@app.route('/renew-gmail/<token>')
+def renew_gmail(token):
+    """Take the account named in a signed email straight to Google consent."""
+    from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+
+    serializer = URLSafeTimedSerializer(app.secret_key, salt='gmail-renewal-v1')
+    try:
+        payload = serializer.loads(token, max_age=30 * 24 * 60 * 60)
+    except (BadSignature, SignatureExpired):
+        return "This link has expired. Please contact hi@dailynest.io for a new one.", 400
+    user_id = payload.get('user_id') if isinstance(payload, dict) else payload
+    expiry_date = payload.get('expiry_date') if isinstance(payload, dict) else None
+    db = Database()
+    user = db.get_user(user_id)
+    if not user or not user.get('email'):
+        return "This link is unavailable. Please contact hi@dailynest.io.", 404
+
+    session['gmail_renewal_user_id'] = str(user_id)
+    session.pop('gmail_renewal_expiry_date', None)
+    if expiry_date and db.get_gmail_renewal_cycle(str(user_id), expiry_date):
+        db.mark_gmail_renewal_link_opened(str(user_id), expiry_date)
+        session['gmail_renewal_expiry_date'] = expiry_date
+    session['oauth_login_hint'] = user['email']
+    authorization_url, _ = get_authorization_url(force_consent=True)
+    resp = make_response('', 302)
+    resp.headers['Location'] = authorization_url
+    resp.headers['Content-Length'] = '0'
+    return resp
+
+
+@app.route('/admin/gmail-renewals')
+def admin_gmail_renewals():
+    """Private read-only view of notice, click, and consent status."""
+    import hmac
+    expected = os.environ.get('ADMIN_KEY', '')
+    if not expected or not hmac.compare_digest(request.args.get('key', ''), expected):
+        return {'error': 'not found'}, 404
+    from datetime import date
+    from gmail_renewal_tracking import build_renewal_roster
+    db = Database()
+    rows = db.list_gmail_renewal_cycles()
+    roster = build_renewal_roster(db)
+    today = date.today()
+    summary = {'noticed': len(rows), 'consent_completed': 0,
+               'link_opened_without_completion': 0, 'unresolved': 0,
+               'past_deadline_without_completion': 0}
+    for row in rows:
+        if row.get('consent_completed_at'):
+            summary['consent_completed'] += 1
+        else:
+            summary['unresolved'] += 1
+            if row.get('link_opened_at'):
+                summary['link_opened_without_completion'] += 1
+            if date.fromisoformat(str(row['expiry_date'])) < today:
+                summary['past_deadline_without_completion'] += 1
+    summary['signup_based_candidates'] = sum(
+        row['deadline_source'] == 'signup_estimate' for row in roster)
+    summary['google_notice_candidates'] = sum(
+        row['deadline_source'] == 'google_notice' for row in roster)
+    return {'summary': summary, 'cycles': rows, 'outreach_roster': roster,
+            'note': 'Unresolved means our link was not completed; a parent may have renewed directly with Google.'}
 
 
 @app.route('/fix-account')
@@ -4585,6 +4725,7 @@ def auth_callback():
             flash("Google didn't finish adding Calendar. Try again.", 'error')
             return redirect(url_for('calendar_connect'))
     if error:
+        session.pop('gmail_renewal_user_id', None)
         if kids_first.kids_ready_for_gmail(session):
             flash(
                 "We still need Gmail to find the school emails. "
@@ -4727,9 +4868,14 @@ def auth_callback():
                 _exp_db = Database()
                 _exp_user = _exp_db.get_user(_uid)
                 if trial_experiment.user_skips_card(_exp_user):
-                    if trial_experiment.record_trial_started(
-                            _exp_db, _exp_user):
+                    _trial_now = trial_experiment.record_trial_started(
+                        _exp_db, _exp_user)
+                    if _trial_now:
                         _queue_gads_event('purchase')
+                        # Only the connect that STARTS the trial; a later
+                        # reconnect through the mailed link is not a signup.
+                        funnel_events.queue_trial_started(
+                            session, _uid, start_trial=True)
                     # Same confirmation the onboarding no-card end fires;
                     # the atomic send-once claim makes the pair safe.
                     _send_signup_confirmation_async(
@@ -4739,6 +4885,9 @@ def auth_callback():
                     resp = redirect(_post_signup_landing())
                 else:
                     resp = redirect(url_for('billing_setup_required'))
+        elif session.pop('gmail_renewal_complete', False):
+            flash('Your Gmail is connected to DailyNest.', 'success')
+            resp = redirect(url_for('dashboard'))
         elif result['is_new_user']:
             # 2026-07-30 (founder: "remove the preview digest builder which is
             # the current first step in the flow. That's critical."). New users
@@ -5053,6 +5202,10 @@ def onboard_kids():
     one saved kid before /onboard/connect.
     """
     _capture_signup_plan_params()
+    # Ad links sometimes point straight here; until 2026-10-09 their tags
+    # were dropped because only the landing pages captured them.
+    if request.method == 'GET':
+        _capture_attribution(landing_path='/onboard/kids')
     inapp_cookies = []
     if (request.args.get(inapp_browser.MARKER) or '') == '1':
         inapp_cookies = []
@@ -5072,8 +5225,12 @@ def onboard_kids():
             return redirect(url_for('signup_start', **_signup_carry_args()))
         # skip=1 used to stamp the step done and hop to Connect Gmail
         # with zero kids. Ignore it. The form is the only way forward.
-        return _funnel_page(_render_onboard_kids(inapp_cookies=inapp_cookies),
+        page = _funnel_page(_render_onboard_kids(inapp_cookies=inapp_cookies),
                             'kids')
+        # The kid form rendered with her kept kids, so they were not what
+        # broke: the 500 page may keep them again next time.
+        session.pop(_ERROR_KEPT_MARKER, None)
+        return page
 
     action = (request.form.get('action') or '').strip()
     if action == 'remove':
@@ -6016,7 +6173,8 @@ def onboard_plan():
             # Meta Pixel: grandfathered users finish onboarding without
             # going through Stripe, so CompleteRegistration fires on the
             # dashboard render they're about to land on.
-            session['fb_events'] = ['CompleteRegistration']
+            funnel_events.queue(
+                session, funnel_events.COMPLETE_REGISTRATION, user_id)
             return redirect(url_for('dashboard'))
 
         # Non-grandfathered users: redirect to Stripe Checkout. Card is
@@ -6084,8 +6242,10 @@ def onboard_plan():
                 # not on any click, and once ever per subject via the
                 # atomic trial_started_at claim. Non-subjects (a fleet-wide
                 # CARD_FREE_TRIAL flip) keep the old no-conversion behavior.
-                if trial_experiment.record_trial_started(db, user):
+                _trial_now = trial_experiment.record_trial_started(db, user)
+                if _trial_now:
                     _queue_gads_event('purchase')
+                funnel_events.queue_trial_started(session, user_id, _trial_now)
                 flash('You\'re in. Your first digest is on its way.', 'success')
                 return redirect(_post_signup_landing())
 
@@ -6113,7 +6273,7 @@ def onboard_plan():
     user = db.get_user(user_id)
     # Cohort-aware trial length so the payment-setup copy on this screen can
     # never contradict the actual Stripe grant (billing.create_checkout_session
-    # reads the same signup_cohort). demo_funnel / mothersday_2026 = 30 days.
+    # reads the same signup_cohort). Everyone gets billing.TRIAL_DAYS (14).
     from billing import trial_days_for_cohort
     trial_days = trial_days_for_cohort(session.get('signup_cohort'))
     # Pre-select whatever the landing toggle chose, defaulting to annual.
@@ -6126,13 +6286,14 @@ def onboard_plan():
     # not tell a visitor who balked at the consent screen from one who got
     # all the way to the card and stopped. Queued for base.html to fire on
     # this render; deduped so a reload doesn't double-count.
-    _q = list(session.get('fb_events') or [])
-    if 'InitiateCheckout' not in _q:
-        _q.append('InitiateCheckout')
-    session['fb_events'] = _q
+    # 2026-10-09: once per account in this browser, with a stable id, so a
+    # refresh or a back-and-forth is not a second checkout. The homepage
+    # button no longer fires it (a click is not a checkout).
+    funnel_events.queue(session, funnel_events.INITIATE_CHECKOUT, user_id,
+                        once_per_account=True)
     # trial_card_required experiment: a no_card-arm user finishes signup on
     # this screen with no Stripe page after it, so the card-required copy
-    # ("your card isn't charged until day 30") would promise a step that
+    # ("your card isn't charged until day 14") would promise a step that
     # never comes. The template already carries accurate no-card copy behind
     # card_free_on; passing it explicitly wins over the context processor
     # (Flask keeps caller-supplied values), so this ONE render is arm-aware
@@ -6165,8 +6326,11 @@ def onboard_plan():
         trial_days=trial_days, charge_day=trial_days + 1,
         default_cadence=(session.get('signup_cadence') or 'annual'),
         is_household_plan=_is_household,
-        price_monthly=('$28' if _is_household else '$24'),
-        price_annual_monthly=('$25' if _is_household else '$20'),
+        # Household tier retired 2026-07-29; one price for everyone.
+        # Regular price since 2026-10-07: $9.99/mo billed annually ($119/yr),
+        # $12.99/mo billed monthly.
+        price_monthly='$12.99',
+        price_annual_monthly='$9.99',
     )
 
 
@@ -7519,7 +7683,7 @@ def _setup_required_trial_view(user):
     the trial has NOT started. Card-free: the trial started at signup and is
     already running (or has lapsed and the entitlement gate stopped her
     digests), so she is a CUSTOMER adding a card to continue, not a signup
-    finishing. "Add a card to start your free 30-day trial" and "we don't
+    finishing. "Add a card to start your free 14-day trial" and "we don't
     charge until day 30" are both false for her — she may be on day 22.
 
     Returns {'state': 'active'|'expired'|'none', 'days_left': int,
@@ -9354,6 +9518,11 @@ def _render_signup_start(**kw):
     if inapp and signup_v2.active(request, session) and not inapp.get('send_link'):
         inapp = None
     kw.setdefault('inapp', inapp)
+    kw.setdefault('pending_kids_saved',
+                  bool(kids_first.get_pending_kids(session)))
+    # The "not ready for Gmail" box rides a hidden field on POST, so a typo
+    # re-render keeps it.
+    kw.setdefault('later', (request.values.get('later') or '').strip() == '1')
     return render_template('signup/start.html', **kw)
 
 
@@ -9394,6 +9563,8 @@ def signup_start():
     proves she reads that mailbox.
     """
     _capture_signup_plan_params()
+    if request.method == 'GET':
+        _capture_attribution(landing_path='/start')
 
     # A real customer must never be routed into signup. Anyone with a live
     # session or a remember cookie is one; send them where they were going.
@@ -9403,13 +9574,24 @@ def signup_start():
     if request.method == 'GET':
         # Search/web: kids first, then Gmail. In-app, or a half-finished
         # email-first session, stay on this form (the emailed-link door).
+        # ?later=1 is "Not ready to connect Gmail?" on the Connect Gmail
+        # screen (2026-10-09). Before this, that link sent Chrome and Safari
+        # straight back to the kid form: the button promised a way through
+        # and bounced her one screen back. It now opens this same email form,
+        # which saves her kids and mails a link to connect Gmail later.
+        # ?edit=1 is "Use a different address" on check-your-email, which
+        # bounced the same way once the signup session was gone.
+        later = (request.args.get('later') or '').strip() == '1'
+        edit = (request.args.get('edit') or '').strip() == '1'
         if (not _wants_email_first_signup()
                 and not (request.args.get('inapp') or '').strip()
+                and not later and not edit
                 and not _signup_session_active()):
             return redirect(url_for('onboard_kids', **_signup_carry_args()))
         return _render_signup_start(
             prefill=(session.get(SIGNUP_PENDING_EMAIL_KEY)
-                     if _signup_session_active() else ''))
+                     if _signup_session_active() else ''),
+            later=later)
 
     ip = (request.remote_addr or '').strip()
     email = signup_link.normalize_email(request.form.get('email'))
@@ -9469,6 +9651,9 @@ def signup_start():
             utm_content=session.get('utm_content'),
             landing_path=session.get('landing_path'),
             referer_url=session.get('referer_url'),
+            utm_term=session.get('utm_term'),
+            fbclid=session.get('fbclid'),
+            gclid=session.get('gclid'),
         )
     except Exception as e:
         print(f"[Signup] create_user failed for {email}: {e!r}")
@@ -9499,6 +9684,11 @@ def signup_start():
     # not on the submit click. Existing / claimed addresses above never
     # reach here.
     _queue_gads_event('lead')
+    # Meta Lead on the email door too (2026-10-09): until now only the Google
+    # door counted, so every Instagram signup was invisible to the ad set.
+    # Same stable id as the Google door, so an account that later connects
+    # Gmail is still one lead.
+    funnel_events.queue(session, funnel_events.LEAD, user_id)
     response = _signup_after_account(
         db, db.get_user(user_id) or {'id': user_id, 'email': email},
         ip, send_link_now)
@@ -10734,11 +10924,8 @@ def billing_success():
     # Meta deduplicates it against the server-side CAPI StartTrial (fired from
     # billing._on_checkout_completed with the same id). CompleteRegistration
     # has no server-side twin, so it stays a plain string entry.
-    start_trial_event = (
-        {'name': 'StartTrial', 'event_id': session_id}
-        if session_id else 'StartTrial'
-    )
-    session['fb_events'] = ['CompleteRegistration', start_trial_event]
+    # 2026-10-09: decided below, once we know whether the trial starts now.
+    # A no-card subject adding a card weeks later already sent both.
     # Google Ads purchase: Stripe just confirmed. This route redirects, so
     # the conversion fires on the dashboard page that actually loads — not
     # on the checkout button click, and not on refresh (session queue is
@@ -10759,6 +10946,9 @@ def billing_success():
         trial_experiment.record_event(db, _exp_user, 'card_collected_at')
         if trial_experiment.record_trial_started(db, _exp_user):
             _queue_gads_event('purchase')
+            funnel_events.queue_trial_started(
+                session, user_id, start_trial=True,
+                start_trial_event_id=session_id or None)
         # Spec: the arm must ride the Stripe customer as metadata. This is
         # the first moment a customer id reliably exists for this user.
         trial_experiment.stamp_stripe_customer(
@@ -10766,6 +10956,9 @@ def billing_success():
             trial_experiment.stored_arm(_exp_user))
     else:
         _queue_gads_event('purchase')
+        funnel_events.queue_trial_started(
+            session, user_id, start_trial=True,
+            start_trial_event_id=session_id or None)
     return redirect(_post_signup_landing())
 
 
@@ -13477,6 +13670,13 @@ def unhide_item_route(item_kind, item_id):
         ok = db.unhide_event(user_id, item_id)
     else:
         ok = db.unhide_action(user_id, item_id)
+    # A copy tucked away as "the same item" (item_identity.py) comes back
+    # for good: the link is undone and never written again.
+    try:
+        import item_identity
+        item_identity.undo(db, user_id, item_kind, item_id)
+    except Exception as e:
+        print(f"[item-identity] undo on unhide skipped (non-fatal): {e}")
 
     # Always render a confirmation, even if the row was already unhidden
     # (idempotency — repeated clicks shouldn't 404). Uses the dedicated
@@ -14752,6 +14952,92 @@ def _render_mime_part(part, body_loader=None):
     return '', 'empty'
 
 
+@app.route('/find-email')
+def find_source_email():
+    """See email for a row whose exact Gmail id did not survive.
+
+    The letter used to link a mail.google.com #search page, which on a phone
+    opens the inbox instead of the email. This signed route runs that same
+    search in the family's own Gmail on our server. A search hit is not proof
+    of the source, so it opens an email on its own only when the result page
+    is complete and exactly one email carries the searched subject exactly;
+    anything else is a short list for the parent to pick from, and nothing
+    found is an honest page, never the inbox.
+    """
+    from source_email_links import (authorized_mailbox, find_subject_key,
+                                    verify_email_find_token)
+    from digest_sender import signed_email_url
+    from source_provider_deadline import (
+        ProviderBusy, ProviderCredentialsMissing, ProviderTimedOut,
+        find_messages, run_provider_phase,
+    )
+    user_id = (request.args.get('u') or '').strip()
+    query = (request.args.get('q') or '').strip()
+    token = (request.args.get('t') or '').strip()
+    mailbox = (request.args.get('m') or '').strip() or user_id
+    if not verify_email_find_token(user_id, mailbox, query, token):
+        return _email_unavailable('This email link could not be verified.', 401, sign_in=True)
+    try:
+        if not authorized_mailbox(Database(), user_id, mailbox):
+            return _email_unavailable('The original email for this item is unavailable.', 404)
+    except Exception:
+        return _email_unavailable('The original email is temporarily unavailable.')
+    try:
+        found, more = run_provider_phase(lambda: find_messages(
+            lambda mailbox_id: get_user_credentials(
+                mailbox_id, refresh_timeout_seconds=3),
+            mailbox, query))
+    except ProviderCredentialsMissing:
+        return _email_unavailable(
+            'DailyNest has lost access to this Gmail. Reconnect Gmail from your dashboard.',
+            503, sign_in=True)
+    except (ProviderBusy, ProviderTimedOut):
+        return _email_unavailable('Gmail is slow right now. Try the link again in a minute.')
+    except Exception as exc:
+        print(f"[find-email] search failed user={user_id}: {type(exc).__name__}")
+        return _email_unavailable('The original email is temporarily unavailable.')
+    base = request.host_url.rstrip('/')
+    if not found:
+        return _email_unavailable(
+            "We couldn't find this email in your Gmail. It may have been deleted or archived.",
+            404)
+    target = ''
+    if query.startswith('subject:(') and query.endswith(')'):
+        target = find_subject_key(query[len('subject:('):-1])
+    exact = [m for m in found
+             if target and find_subject_key(m.get('subject')) == target]
+    if not more and len(exact) == 1:
+        return redirect(signed_email_url(base, mailbox, exact[0]['id']), code=302)
+    # Every candidate Gmail returned, exact-subject ones first.
+    choices = exact + [m for m in found if m not in exact]
+    for match in choices:
+        match['url'] = signed_email_url(base, mailbox, match['id'])
+    single = len(choices) == 1 and not more
+    return render_template_string("""
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Which email? - DailyNest</title></head>
+<body style="font-family:Arial,sans-serif;background:#FDF8F3;color:#2A2A33;">
+<main style="max-width:560px;margin:40px auto;padding:24px;">
+{% if single %}
+<h1 style="font-size:22px;">Is this the email?</h1>
+<p>This is the closest match in your Gmail, but its subject isn't an exact match. Tap it if it's the right one.</p>
+{% else %}
+<h1 style="font-size:22px;">Which email?</h1>
+<p>{% if more %}Your Gmail has more matches than this. Here are the newest {{ choices|length }}.{% else %}These emails in your Gmail match this item.{% endif %} Tap the one you want.</p>
+{% endif %}
+{% for m in choices %}
+<a href="{{ m.url }}" style="display:block;background:#fff;border:1px solid #E4DCD0;border-radius:12px;padding:14px 16px;margin:10px 0;color:#2A2A33;text-decoration:none;">
+<div style="font-weight:700;">{{ m.subject or 'No subject' }}</div>
+<div style="font-size:13px;color:#6b6b75;margin-top:4px;">{{ m.sender }}</div>
+<div style="font-size:12px;color:#8a8a94;margin-top:2px;">{{ m.date }}</div>
+</a>
+{% endfor %}
+<a href="/dashboard">Open DailyNest</a>
+</main></body></html>""", choices=choices, more=more, single=single)
+
+
 @app.route('/email/<message_id>')
 def view_email(message_id, _archive_owner_id=None, _archive_mailbox_id=None,
                _archive_kind=None, _archive_item_id=None,
@@ -15661,8 +15947,16 @@ def _unsubscribe_rescue():
                 'url': url,
                 'label': first[0] if first else '',
             })
+        # An address with no account and no recipient row (a waitlist or
+        # invite address) used to get nothing and the same "check your inbox"
+        # page. It gets a link that records the opt-out against the address.
+        address_url = ''
+        if not holder_url and not recipient_links:
+            from email_service import signed_address_unsubscribe_url
+            address_url = signed_address_unsubscribe_url(email)
         send_unsubscribe_rescue_email(
-            email, holder_url=holder_url, recipient_links=recipient_links)
+            email, holder_url=holder_url, recipient_links=recipient_links,
+            address_url=address_url)
     except Exception as e:
         print(f"[unsub-rescue] lookup/send failed (non-fatal): {e}")
     return _unsub_rescue_done_page()
@@ -15709,6 +16003,75 @@ def _unsub_holder_button(action: str, label: str, query: str,
         f"<button type=\"submit\" style=\"{style}\">"
         f"{label}</button></form>"
     )
+
+
+def _is_household_partner(db, user) -> bool:
+    """True for a paired household member who is NOT the household primary."""
+    if not user or (user.get('role') or 'primary') != 'partner':
+        return False
+    owner = _resolve_state_owner_uid(db, user)
+    return bool(owner) and owner != user.get('id')
+
+
+def _unsubscribe_partner_copy(db, user, user_id, email, query):
+    """The partner's /unsubscribe landing page. One choice: stop (or restart)
+    THIS address's copy of the household letter. Writes only the partner's own
+    users.digest_copy_stopped_at; the primary's letter, the pause, the
+    billing and every other recipient are untouched. POST only; GET shows."""
+    action = (request.form.get('action') or '').strip()
+    if request.method == 'POST' and action in ('stop_my_copy', 'start_my_copy'):
+        stopping = action == 'stop_my_copy'
+        if not db.set_digest_copy_stopped(user_id, stopping):
+            # Never tell someone their copy stopped when nothing was saved.
+            print(f"[unsubscribe] partner u={user_id} save FAILED "
+                  f"({'stop' if stopping else 'restart'})")
+            return _unsub_holder_page(
+                _unsub_holder_h1("That didn't save")
+                + _unsub_holder_p(
+                    "Something went wrong on our side and nothing changed. "
+                    "Please try again in a minute.")
+                + _unsub_holder_button(action,
+                                       "Stop my copy" if stopping
+                                       else "Start my copy again", query)
+                + _unsub_holder_small(
+                    "Still stuck? Reply to any DailyNest email and we'll "
+                    "do it for you.")), 500
+        print(f"[unsubscribe] partner u={user_id} "
+              f"{'stopped' if stopping else 'restarted'} their own copy")
+        if stopping:
+            return _unsub_holder_page(
+                _unsub_holder_h1("Your copy is stopped")
+                + _unsub_holder_p(
+                    f"We won't email the daily digest to {email} anymore. "
+                    "Everyone else on the household still gets theirs.")
+                + _unsub_holder_button('start_my_copy', "Start my copy again",
+                                       query)
+                + _unsub_holder_small(
+                    "Nothing about the household's plan or anyone else's "
+                    "briefing changed."))
+        return _unsub_holder_page(
+            _unsub_holder_h1("Your copy is back on")
+            + _unsub_holder_p(
+                f"The daily digest will arrive at {email} again."))
+    stopped = db.digest_copy_stopped(user_id)
+    body = (
+        _unsub_holder_h1("Stop your copy?")
+        + _unsub_holder_p(f"This is the DailyNest account for {email}.")
+        + _unsub_holder_p(
+            "This stops the daily digest from being emailed to this address "
+            "only. The other parent and everyone else on the household still "
+            "get theirs.")
+    )
+    if stopped:
+        body += (_unsub_holder_p("Your copy is currently stopped.")
+                 + _unsub_holder_button('start_my_copy',
+                                        "Start my copy again", query))
+    else:
+        body += _unsub_holder_button('stop_my_copy', "Stop my copy", query)
+    body += _unsub_holder_small(
+        "Didn't mean to click? Close this page. Nothing changes until you "
+        "pick one.")
+    return _unsub_holder_page(body)
 
 
 def _unsubscribe_holder_v2(user_id: str, valid: bool):
@@ -15810,11 +16173,23 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
                 # write lands on the household state owner (one household,
                 # one digest), same resolution as the pause actions below.
                 _oc_db = Database()
-                _oc_owner = _resolve_state_owner_uid(
-                    _oc_db, _oc_db.get_user(user_id)) or user_id
-                _oc_db.set_digests_stopped(_oc_owner, True)
-                print(f"[unsubscribe] one-click stopped digest u={user_id} "
-                      f"(owner={_oc_owner})")
+                _oc_user = _oc_db.get_user(user_id)
+                if _is_household_partner(_oc_db, _oc_user):
+                    # A partner's press stops THEIR copy, never the primary's.
+                    if not _oc_db.set_digest_copy_stopped(user_id, True):
+                        # A one-click client must not hear "done" when
+                        # nothing was saved; a non-2xx lets it retry.
+                        print(f"[unsubscribe] one-click partner copy save "
+                              f"FAILED u={user_id}")
+                        return ('', 500)
+                    print(f"[unsubscribe] one-click stopped partner copy "
+                          f"u={user_id}")
+                else:
+                    _oc_owner = _resolve_state_owner_uid(
+                        _oc_db, _oc_user) or user_id
+                    _oc_db.set_digests_stopped(_oc_owner, True)
+                    print(f"[unsubscribe] one-click stopped digest u={user_id} "
+                          f"(owner={_oc_owner})")
             else:
                 Database().mark_user_unsubscribed(user_id)
                 print(f"[unsubscribe] one-click announcements-off u={user_id}")
@@ -15833,6 +16208,13 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         # to turn off; don't render a page addressed to nobody.
         return _unsub_holder_page(_UNSUB_HOLDER_BAD_LINK)
     email = html.escape((user.get('email') or '').strip())
+
+    # A household PARTNER's link stops THEIR OWN copy and nothing shared. The
+    # pause / stop / cancel actions below write to the household state owner
+    # (the primary), so a partner who pressed them would stop the primary's
+    # letter and every other recipient's with it.
+    if _is_household_partner(db, user):
+        return _unsubscribe_partner_copy(db, user, user_id, email, query)
 
     today = _dt.now().date()
     earliest = today + _td(days=1)
@@ -16381,6 +16763,64 @@ def unsubscribe_recipient():
             "DailyNest email and we'll help.</p>"
         )
     return _unsub_recipient_page(body)
+
+
+@app.route('/unsubscribe/address', methods=['GET', 'POST'])
+def unsubscribe_address():
+    """Self-serve opt-out for an ADDRESS with no account: a household-invite or
+    partner-invite target, a waitlist signup, a Mother's Day sample lead.
+
+    Keyed to the lower-cased address and an HMAC token (no new scheme: the
+    same SECRET_KEY signing as the holder and recipient links). POST records
+    the address in email_suppressions; the invite, waitlist and sample send
+    paths skip it from then on. GET is safe (confirmation only, never a
+    write), for the same prefetch reason as /unsubscribe/recipient; the mail
+    client's RFC 8058 one-click is a POST with no form field and gets a bare
+    2xx. Idempotent. Touches nothing else: not an account, not a digest."""
+    from email_service import verify_address_unsubscribe_token
+    addr = (request.args.get('e') or '').strip().lower()
+    token = (request.args.get('t') or '').strip()
+    valid = bool(addr) and verify_address_unsubscribe_token(addr, token)
+
+    if request.method == 'GET':
+        if not valid:
+            return _unsubscribe_rescue()
+        return _unsub_recipient_page(
+            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+            "color:#E8726A;font-size:28px;\">Stop DailyNest emails to "
+            "this address?</h1>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+            "font-size:16px;line-height:1.6;\">Confirm below and DailyNest "
+            "will not send invitations, waitlist notes or sample briefings "
+            f"to {html.escape(addr)}.</p>"
+            f"<form method=\"post\" action=\"{html.escape(request.full_path, quote=True)}\" "
+            "style=\"margin:24px 0 0;\">"
+            "<input type=\"hidden\" name=\"confirm\" value=\"1\">"
+            "<button type=\"submit\" style=\"font-family:'Nunito',sans-serif;"
+            "font-size:15px;font-weight:700;color:#FFFFFF;background:#4A7AE5;"
+            "border:0;border-radius:999px;padding:13px 26px;cursor:pointer;\">"
+            "Yes, stop them</button></form>"
+            "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
+            "font-size:14px;padding-top:18px;\">Didn't mean to click? Just "
+            "close this page. Nothing changes until you confirm.</p>")
+
+    ok = False
+    if valid:
+        try:
+            ok = Database().suppress_email(addr, source='address_link')
+            print(f"[unsub-address] suppressed {addr}")
+        except Exception as e:
+            print(f"[unsub-address] suppress failed for {addr}: {e}")
+    if not (request.form.get('confirm') or '').strip():
+        return ('', 200) if (valid and ok) else ('', 400 if not valid else 500)
+    if not (valid and ok):
+        return _unsub_recipient_page(_UNSUB_RECIPIENT_BAD_LINK)
+    return _unsub_recipient_page(
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "color:#E8726A;font-size:28px;\">You're unsubscribed</h1>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+        "font-size:16px;line-height:1.6;\">We won't email this address "
+        "again about invitations, the waitlist or samples.</p>")
 
 
 @app.route('/admin/summer-blast')
@@ -21042,8 +21482,8 @@ def admin_preview_trial_ending():
 
     Usage: /admin/preview-trial-ending?key=...&email=you@example.com
            optional: &ends=2026-08-08  (the date the copy should name)
-                     &charge=$20 a month, billed annually as one payment of
-                             $240   (card-on-file amount)
+                     &charge=$9.99 a month, billed annually as one payment of
+                             $119   (card-on-file amount)
 
     Deliberately bypasses everything the real processor honors: the CRM pause,
     TRIAL_ENDING_EMAIL_ENABLED, eligibility, the once-ever stamps, and Stripe.
@@ -21070,7 +21510,7 @@ def admin_preview_trial_ending():
     else:
         ends_label = trial_end_label(datetime.now() + timedelta(days=4))
     charge_label = ((request.args.get('charge') or '').strip()
-                    or '$20 a month, billed annually as one payment of $240')
+                    or '$9.99 a month, billed annually as one payment of $119')
 
     db = Database()
     user = db.get_user_by_email(email_target)
@@ -21695,7 +22135,7 @@ def admin_lup_send_heads_up():
             print(f"[lup-heads-up] name lookup failed: {e}")
 
     from email_service import (
-        send_email,
+        send_customer_email as send_email,
         _build_lup_announcement_v2_html,
         _build_lup_announcement_v2_text,
     )
@@ -21739,7 +22179,7 @@ def admin_send_mothers_day_referral():
 
     Builds a referral URL pointing to /mothers-day?ref=<recipient's_user_id>
     so the recipient can share it. When a friend clicks the shared link,
-    they land on the Mother's Day landing page (30-day cohort trial) AND
+    they land on the Mother's Day landing page (cohort trial) AND
     the original recipient gets attribution via referrer_id.
 
     Usage:
@@ -21913,7 +22353,7 @@ def _build_waitlist_launch_preview(first_name: str):
     """
     promo_code = 'DNFRIEND'
     subject = f"{first_name}, DailyNest is live, here's a month on me."
-    preheader = f"Use {promo_code} for an extra month free, on top of the 30-day trial."
+    preheader = f"Use {promo_code} for an extra month free, on top of the 14-day trial."
     finish_url = 'https://dailynest.io/login'
     html_body = f"""<!doctype html>
 <html lang="en"><head>
@@ -21936,12 +22376,12 @@ def _build_waitlist_launch_preview(first_name: str):
         </h1>
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;">Hi {first_name},</p>
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;">You signed up early, thank you. DailyNest is officially open today. Connect your Gmail, add your kids, and your first daily briefing lands within minutes.</p>
-        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;">Because you stuck around, I'm adding an extra month free on top of the standard 30-day trial.</p>
+        <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;">Because you stuck around, I'm adding an extra month free on top of the standard 14-day trial.</p>
         <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;margin:0 0 32px 0;">
           <tr><td style="background:#FFFFFF;border:1px solid #E4DCD0;border-top:3px solid #E8726A;border-radius:14px;padding:24px;text-align:center;">
             <div style="font-family:Nunito,sans-serif;font-size:11px;font-weight:800;color:#8a8a94;letter-spacing:2.2px;text-transform:uppercase;margin:0 0 10px 0;">Friend code &middot; one month free</div>
             <div style="font-family:'Fraunces',Georgia,serif;font-weight:500;font-size:34px;letter-spacing:6px;color:#4A7AE5;margin:0 0 8px 0;">{promo_code}</div>
-            <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;">Stacks with your 30-day trial. Apply at checkout.</div>
+            <div style="font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;">Stacks with your 14-day trial. Apply at checkout.</div>
           </td></tr>
         </table>
         <div style="margin:8px 0 28px 0;">
@@ -22384,7 +22824,7 @@ def admin_preview_on_deck_digest():
 def admin_send_waitlist_launch():
     """One-time launch announcement to the 4 pre-launch waitlist signups,
     including the DNFRIEND friend code (one extra month free, stacks with
-    the 30-day trial; coupon promo_1TSSioKHUpzKtnRHUU4G2ZYj must already
+    the 14-day trial; coupon promo_1TSSioKHUpzKtnRHUU4G2ZYj must already
     exist in Stripe).
 
     Idempotent: each recipient is sent at most once. State is one
@@ -22431,7 +22871,7 @@ def admin_send_waitlist_launch():
 
     def _build_email(first_name: str):
         subject = f"{first_name}, DailyNest is live — here's a month on me."
-        preheader = f"Use {promo_code} for an extra month free, on top of the 30-day trial."
+        preheader = f"Use {promo_code} for an extra month free, on top of the 14-day trial."
         finish_url = 'https://dailynest.io/login'
         html = f"""<!doctype html>
 <html lang=\"en\"><head>
@@ -22478,7 +22918,7 @@ def admin_send_waitlist_launch():
           You signed up early — thank you. DailyNest is officially open today. Connect your Gmail, add your kids, and your first daily briefing lands within minutes. School emails, sports sign-ups, birthday invites, permission slips — all sorted into one calm note each morning.
         </p>
         <p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;font-weight:400;\">
-          Because you stuck around, I'm adding an extra month free on top of the standard 30-day trial. Use the code below at checkout.
+          Because you stuck around, I'm adding an extra month free on top of the standard 14-day trial. Use the code below at checkout.
         </p>
 
         <table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;margin:0 0 32px 0;\">
@@ -22490,7 +22930,7 @@ def admin_send_waitlist_launch():
               {promo_code}
             </div>
             <div style=\"font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;line-height:1.5;\">
-              Stacks with your 30-day trial. Apply at checkout.
+              Stacks with your 14-day trial. Apply at checkout.
             </div>
           </td></tr>
         </table>
@@ -22531,7 +22971,7 @@ def admin_send_waitlist_launch():
             "emails, sports sign-ups, birthday invites, permission slips, all "
             "sorted into one calm note each morning.\n\n"
             "Because you stuck around, I'm adding an extra month free on top "
-            f"of the standard 30-day trial. Use code {promo_code} at checkout.\n\n"
+            f"of the standard 14-day trial. Use code {promo_code} at checkout.\n\n"
             f"Start your trial: {finish_url}\n\n"
             "Reply if anything's off — I read every note.\n"
             "— Alix\n\n"
@@ -22539,7 +22979,7 @@ def admin_send_waitlist_launch():
         )
         return subject, html, text
 
-    from email_service import send_email
+    from email_service import send_customer_email as send_email
     from datetime import datetime as _dt
 
     results = []
@@ -22561,6 +23001,13 @@ def admin_send_waitlist_launch():
             continue
 
         subject, html_body, text_body = _build_email(first_name)
+
+        from email_service import address_suppressed as _suppressed
+        if _suppressed(email_addr):
+            print(f'[WaitlistLaunch] {email_addr} opted out; skipped')
+            results.append({'email': email_addr, 'status': 'skipped',
+                            'reason': 'opted out'})
+            continue
 
         if dry_run:
             results.append({
@@ -22657,7 +23104,7 @@ def admin_send_waitlist_postlaunch():
 
     def _build_email():
         subject = "DailyNest is live — here's a month on me."
-        preheader = f"Use {promo_code} for an extra month free, on top of the 30-day trial."
+        preheader = f"Use {promo_code} for an extra month free, on top of the 14-day trial."
         html = f"""<!doctype html>
 <html lang=\"en\"><head>
 <meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">
@@ -22703,7 +23150,7 @@ def admin_send_waitlist_postlaunch():
           You signed up early — thank you. DailyNest is officially open. Connect your Gmail, add your kids, and your first daily briefing lands within minutes. School emails, sports sign-ups, birthday invites, permission slips — all sorted into one calm note each morning.
         </p>
         <p style=\"font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 28px 0;font-weight:400;\">
-          As a thank-you for joining the waitlist, I'm adding an extra month free on top of the standard 30-day trial. Use the code below at checkout.
+          As a thank-you for joining the waitlist, I'm adding an extra month free on top of the standard 14-day trial. Use the code below at checkout.
         </p>
 
         <table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;margin:0 0 32px 0;\">
@@ -22715,7 +23162,7 @@ def admin_send_waitlist_postlaunch():
               {promo_code}
             </div>
             <div style=\"font-family:'Fraunces',Georgia,serif;font-style:italic;font-size:14px;color:#4a4a52;line-height:1.5;\">
-              Stacks with your 30-day trial. Apply at checkout.
+              Stacks with your 14-day trial. Apply at checkout.
             </div>
           </td></tr>
         </table>
@@ -22756,7 +23203,7 @@ def admin_send_waitlist_postlaunch():
             "emails, sports sign-ups, birthday invites, permission slips, all "
             "sorted into one calm note each morning.\n\n"
             "As a thank-you for joining the waitlist, I'm adding an extra "
-            f"month free on top of the standard 30-day trial. Use code {promo_code} at checkout.\n\n"
+            f"month free on top of the standard 14-day trial. Use code {promo_code} at checkout.\n\n"
             f"Start your trial: {finish_url}\n\n"
             "Reply if anything's off — I read every note.\n"
             "— Alix\n\n"
@@ -22792,7 +23239,7 @@ def admin_send_waitlist_postlaunch():
             continue
         plan.append(email_addr)
 
-    from email_service import send_email
+    from email_service import send_customer_email as send_email
     from datetime import datetime as _dt
 
     subject, html_body, text_body = _build_email()
@@ -22808,6 +23255,11 @@ def admin_send_waitlist_postlaunch():
 
     results = []
     for email_addr in plan:
+        from email_service import address_suppressed as _suppressed
+        if _suppressed(email_addr):
+            print(f'[WaitlistPostLaunch] {email_addr} opted out; skipped')
+            skipped.append({'email': email_addr, 'reason': 'opted out'})
+            continue
         # Take this address's send BEFORE mailing it, so two runs at once
         # cannot both send. A claim we cannot record means no send.
         try:
@@ -24552,6 +25004,40 @@ def admin_letter_ledger_run():
                 'rerun_anyway': 'add &force=1'}
     return {'started': True, 'user': raw,
             'read_it_at': '/admin/letter-ledger'}
+
+
+@app.route('/admin/grader-captures')
+def admin_grader_captures():
+    """What each pilot family's letter was built from, for the offline
+    grader. Read-only: no Gmail, no model, no writes.
+
+    Usage: /admin/grader-captures?key=$ADMIN_KEY&user=EMAIL
+               lists that family's captures, newest first
+           /admin/grader-captures?key=...&user=EMAIL&file=NAME.json
+               returns one capture (customer emails; keep it private)
+    """
+    if not _admin_key_ok():
+        return {'error': 'not found'}, 404
+    import grader_capture
+    email = (request.args.get('user') or '').strip().lower()
+    if not email:
+        return {'error': 'user= is required',
+                'families': sorted(grader_capture.CAPTURE_ACCOUNTS)}, 400
+    db = Database()
+    user = db.get_user_by_email_ci(email)
+    if not user:
+        return {'error': 'no such user'}, 404
+    name = request.args.get('file')
+    if name:
+        body = grader_capture.read_capture(user['id'], name)
+        if body is None:
+            return {'error': 'no such capture'}, 404
+        return Response(body, mimetype='application/json',
+                        headers={'Cache-Control': 'no-store'})
+    return {'user': email,
+            'capturing': grader_capture.enabled_for(email),
+            'keep_days': grader_capture.KEEP_DAYS,
+            'captures': grader_capture.list_captures(user['id'])}
 
 
 @app.route('/admin/oneshot-shadows')
@@ -27385,6 +27871,17 @@ def _acquisition_bucket(user: dict, billing_detail: dict) -> tuple:
     utm_campaign = (user.get('utm_campaign') or '').strip()
     sub = utm_campaign or '(no campaign)'
 
+    # 2026-10-09: Instagram and Facebook short tags. A paid medium is a
+    # Meta ad; anything else from those sources is a creator or organic post.
+    # Before this, utm_source=ig showed up as its own "Ig" bucket.
+    _paid = utm_medium in ('cpc', 'paid', 'paid_social', 'paidsocial', 'ppc',
+                           'cpm', 'ads', 'ad')
+    if utm_source in ('ig', 'instagram', 'fb') and _paid:
+        sub = f"{sub} · {utm_source}"
+        return ("Meta Ads", sub)
+    if utm_source in ('ig', 'fb'):
+        return ("Organic Social", f"{utm_source}{(' · ' + utm_campaign) if utm_campaign else ''}")
+
     if utm_source == 'meta' or utm_source == 'facebook':
         # Bucket as Meta Ads regardless of utm_medium — flag in
         # sub_source if the medium isn't 'cpc' (e.g., organic post
@@ -27406,6 +27903,10 @@ def _acquisition_bucket(user: dict, billing_detail: dict) -> tuple:
 
     if utm_source == 'referral':
         return ("Referral", utm_campaign or 'unspecified')
+
+    if not utm_source and (user.get('gclid') or '').strip():
+        # A Google click id with no tags is still a Google ad click.
+        return ("Google Ads", '(auto-tagged)')
 
     if utm_source:
         # Unrecognized utm_source — surface raw so we can spot new
@@ -27642,32 +28143,37 @@ def admin_briefing_regenerate():
 def admin_blog_draft_next():
     """
     Trigger this week's content engine. Called by the weekly Render cron
-    and from a browser for manual runs. Returns JSON with the pick so
-    cron logs are useful.
+    and from a browser for manual runs. Returns 202 with an authenticated
+    status path immediately; poll that path for the finished pick.
 
     The engine emails Alix one timely post (from the existing pile, from
     Growth Decisions, or a newly drafted seasonal topic). Pass
     &legacy=1 to run the old "next Queued row" drafter instead.
     """
-    admin_key = request.args.get('key', '')
+    admin_key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
-    if (request.args.get('legacy') or '').strip() in ('1', 'true', 'yes'):
-        try:
-            from blog_drafter import draft_next_post
-            return draft_next_post(), 200
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            return {'error': f'Blog draft failed: {e}'}, 500
-    try:
-        from blog_drafter import run_blog_cron
-        return run_blog_cron(), 200
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'error': f'Blog draft failed: {e}'}, 500
+    legacy = (request.args.get('legacy') or '').strip() in ('1', 'true', 'yes')
+
+    def run():
+        from blog_drafter import draft_next_post, run_blog_cron
+        return draft_next_post() if legacy else run_blog_cron()
+
+    from blog_background_jobs import jobs
+    return jobs.submit(app, 'legacy-draft' if legacy else 'draft', run)
+
+
+@app.route('/admin/blog/jobs/<job_id>')
+def admin_blog_job_status(job_id):
+    """Read a background blog job. Restarted/lost jobs are never success."""
+    admin_key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    from blog_background_jobs import jobs
+    result = jobs.get(job_id)
+    return (result, 200) if result else ({'error': 'blog job not found'}, 404)
 
 
 @app.route('/admin/blog/publish', methods=['GET', 'POST'])
@@ -31510,19 +32016,19 @@ REGRESSION_CHECKS_TEMPLATE = """
 def admin_blog_publish_reminders():
     """
     Send publish-day reminder emails for any post publishing today that
-    hasn't already received one. Called by the daily Render cron.
+    hasn't already received one. Called by the daily Render cron. Returns
+    202 immediately; the shared blog job status reports completion.
     """
-    admin_key = request.args.get('key', '')
+    admin_key = request.headers.get('X-Admin-Key') or request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
-    try:
+    def run():
         from blog_drafter import send_publish_reminders
-        return send_publish_reminders(), 200
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {'error': f'Publish reminders failed: {e}'}, 500
+        return send_publish_reminders()
+
+    from blog_background_jobs import jobs
+    return jobs.submit(app, 'publish-reminders', run)
 
 
 @app.route('/admin/waitlist.csv')
@@ -33612,6 +34118,159 @@ def _run_source_link_repair(_slr, db, user_id, rows, max_ids,
     }
 
 
+INSPECT_EMAIL_LIGHT_MAX_BODY_CHARS = 200_000
+
+
+def _inspect_email_light(db, user_id, user_email, gmail_id):
+    """`light=1` mode of /admin/inspect-email-body. Returns (payload, status).
+
+    One Gmail messages.get(format='full') through the family's own token and
+    nothing else: no attachment download, no PDF/OCR/model call, no link
+    following, no cache. Attachments come back as filename, mimetype and size
+    only (read off the part metadata Gmail already returned). The only write
+    anywhere on this path is the OAuth token refresh TokenManager itself does
+    for every Gmail caller; this function writes to no table.
+
+    Every failure is a short, non-secret code in `error` (never the exception
+    text, which can carry tokens or addresses): credentials_unavailable,
+    not_found, gmail_error, timeout, exception:<Type>.
+    """
+    import base64 as _b64
+    import socket as _socket
+    from datetime import datetime as _dt, timezone as _tz
+
+    def _err(code, status):
+        return {'error': code, 'gmail_id': gmail_id}, status
+
+    try:
+        creds = TokenManager(db).get_credentials(user_id)
+    except Exception:
+        return _err('credentials_unavailable', 502)
+    if not creds:
+        return _err('credentials_unavailable', 502)
+
+    from googleapiclient.errors import HttpError
+    try:
+        from gmail_client import GmailClient, _execute_read
+        gmail = GmailClient(credentials=creds)
+        message = _execute_read(gmail.service.users().messages().get(
+            userId='me', id=gmail_id, format='full'))
+    except HttpError as e:
+        resp = getattr(e, 'resp', None) or (e.args[0] if e.args else None)
+        status = getattr(resp, 'status', None) or getattr(e, 'status_code', None)
+        if str(status) == '404':
+            return _err('not_found', 404)
+        return _err('gmail_error', 502)
+    except (TimeoutError, _socket.timeout):
+        return _err('timeout', 502)
+    except Exception as e:
+        return _err(f'exception:{type(e).__name__}', 502)
+
+    if not message:
+        return _err('not_found', 404)
+
+    try:
+        payload = message.get('payload') or {}
+        headers = {}
+        for h in payload.get('headers') or []:
+            name = (h.get('name') or '').lower()
+            if name and name not in headers:
+                headers[name] = h.get('value', '')
+
+        def _decode(data):
+            return _b64.urlsafe_b64decode(
+                data + '=' * (-len(data) % 4)).decode('utf-8', 'replace')
+
+        plain, html_part, attachments = [], [], []
+
+        def _is_attachment(part):
+            # A named part, or one the sender marked as an attachment, is
+            # never the email body, even when Gmail hands its bytes inline
+            # (a small notes.txt arrives with body.data set).
+            if part.get('filename'):
+                return True
+            for h in part.get('headers') or []:
+                if (h.get('name') or '').lower() == 'content-disposition':
+                    if (h.get('value') or '').strip().lower().startswith(
+                            'attachment'):
+                        return True
+            return False
+
+        def _walk(part):
+            """Collect attachment metadata, and return a copy of `part` with
+            every attachment leaf removed, for the body chooser."""
+            mime = part.get('mimeType', '') or ''
+            body = part.get('body') or {}
+            if _is_attachment(part):
+                attachments.append({
+                    'filename': part.get('filename') or '',
+                    'mimetype': mime,
+                    'size': body.get('size', 0),
+                })
+                return None
+            if body.get('data'):
+                if mime == 'text/plain':
+                    plain.append(_decode(body['data']).strip())
+                elif mime == 'text/html':
+                    html_part.append(_decode(body['data']))
+            kept = dict(part)
+            if part.get('parts'):
+                kept['parts'] = [k for k in (_walk(sub) for sub in part['parts'])
+                                 if k is not None]
+            return kept
+
+        body_payload = _walk(payload) or {}
+
+        # The body is the SAME text the Digest 2.0 gather hands the writer:
+        # _get_email_details builds it with GmailClient._extract_body (the
+        # richer of plain vs html, so a bulk-mail "view in browser" teaser
+        # in text/plain loses to the real html). Only the attachment text it
+        # appends afterwards is left out here. body_source reports which part
+        # that choice came from.
+        text = (gmail._extract_body(body_payload) or '').strip()
+        if not text:
+            source = 'none'
+        elif text in plain:
+            # Any plain part the chooser could have picked, nested ones too.
+            source = 'text/plain'
+        elif html_part:
+            source = 'text/html'
+        else:
+            source = 'unknown'
+        total = len(text)
+        truncated = total > INSPECT_EMAIL_LIGHT_MAX_BODY_CHARS
+        if truncated:
+            text = text[:INSPECT_EMAIL_LIGHT_MAX_BODY_CHARS]
+
+        internal_date = ''
+        try:
+            internal_date = _dt.fromtimestamp(
+                int(message.get('internalDate')) / 1000, tz=_tz.utc
+            ).strftime('%Y-%m-%dT%H:%M:%SZ')
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+
+        return {
+            'light': True,
+            'user_id': user_id,
+            'user_email': user_email,
+            'gmail_id': message.get('id') or gmail_id,
+            'thread_id': message.get('threadId', ''),
+            'internal_date': internal_date,
+            'from': headers.get('from', ''),
+            'to': headers.get('to', ''),
+            'cc': headers.get('cc', ''),
+            'subject': headers.get('subject', ''),
+            'body': text,
+            'body_source': source,
+            'body_length': total,
+            'body_truncated': truncated,
+            'attachments': attachments,
+        }, 200
+    except Exception as e:
+        return _err(f'exception:{type(e).__name__}', 502)
+
+
 @app.route('/admin/inspect-email-body')
 def admin_inspect_email_body():
     """READ-ONLY diagnostic: fetch and return the RAW BODY TEXT of one Gmail
@@ -33631,6 +34290,12 @@ def admin_inspect_email_body():
     Usage:
       /admin/inspect-email-body?key=...&user=<email|user_id>&gmail_id=<id>
       /admin/inspect-email-body?key=...&user=...&gmail_id=...&raw_html=1  (also include raw_html)
+      /admin/inspect-email-body?key=...&user=...&gmail_id=...&light=1
+          LIGHT mode: one messages.get, headers + text body (capped at
+          INSPECT_EMAIL_LIGHT_MAX_BODY_CHARS) + attachment filename/mimetype/
+          size only. No attachment download, OCR, model call or link
+          following. Failures are JSON {'error': <short code>}. Everything
+          without light=1 is unchanged.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -33642,6 +34307,7 @@ def admin_inspect_email_body():
     if not user_arg or not gmail_id:
         return {'error': 'missing required params: user, gmail_id'}, 400
     include_raw_html = (request.args.get('raw_html') or '').strip() in ('1', 'true', 'yes')
+    light = (request.args.get('light') or '').strip() in ('1', 'true', 'yes')
 
     db = Database()
 
@@ -33659,7 +34325,14 @@ def admin_inspect_email_body():
         if row:
             user_id, user_email = row[0], row[1]
     if not user_id:
+        if light:
+            return {'error': 'user_not_found', 'gmail_id': gmail_id}, 404
         return {'error': f'user not found: {user_arg!r}'}, 404
+
+    if light:
+        light_payload, light_status = _inspect_email_light(
+            db, user_id, user_email, gmail_id)
+        return light_payload, light_status
 
     try:
         token_manager = TokenManager(db)
@@ -39665,6 +40338,48 @@ def _discard_freeze_hold(db, hold_id, via=''):
             'note': 'discarded — the next tick rebuilds this letter'}, 200
 
 
+# ============ MORNING NOTE: Show me (founder 2026-10-15) ============
+# Every problem in the founder's morning note carries a signed Show me link.
+# No admin key rides in the email: each link is an HMAC over (report day,
+# problem, page, example) and only works for morning_note.LINK_DAYS days.
+# All three pages are read-only: the letter is made inert, and the original
+# email is one light Gmail read through the family's own token.
+
+def _morning_note_guard(report_date, pid, action, n=0):
+    import morning_note as _mn
+    token = (request.args.get('t') or '').strip()
+    return _mn if _mn.verify(report_date, pid, action, n, token) else None
+
+
+@app.route('/note/<report_date>/<pid>')
+def morning_note_show(report_date, pid):
+    mn = _morning_note_guard(report_date, pid, 'show')
+    body = mn.show_page(report_date, pid) if mn else None
+    if body is None:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    return Response(body, mimetype='text/html', headers={'Cache-Control': 'no-store'})
+
+
+@app.route('/note/<report_date>/<pid>/letter/<int:n>')
+def morning_note_letter(report_date, pid, n):
+    mn = _morning_note_guard(report_date, pid, 'letter', n)
+    body = mn.letter_page(Database(), report_date, pid, n) if mn else None
+    if body is None:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    return Response(body, mimetype='text/html', headers={'Cache-Control': 'no-store'})
+
+
+@app.route('/note/<report_date>/<pid>/email/<int:n>')
+def morning_note_email(report_date, pid, n):
+    mn = _morning_note_guard(report_date, pid, 'email', n)
+    ex = mn.email_example(report_date, pid, n) if mn else None
+    if ex is None:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    payload, _status = _inspect_email_light(Database(), ex['mailbox'], '', ex['source_id'])
+    return Response(mn.email_page(payload, ex), mimetype='text/html',
+                    headers={'Cache-Control': 'no-store'})
+
+
 @app.route('/freeze/discard/<hold_id>', methods=['GET', 'POST'])
 def freeze_discard_signed(hold_id):
     """One-click discard of a parked first letter from the parked-letter
@@ -40375,6 +41090,20 @@ def _held_digest_recipients(hold):
         if clean and key not in seen:
             seen.add(key)
             out.append(clean)
+    # A household partner who stopped THEIR OWN copy is left off, that address
+    # only (the holder, listed first, and every other recipient still get the
+    # letter). Evaluated when the release runs, so a stop pressed after the
+    # letter was parked still takes effect. Fail-open: an error keeps everyone.
+    try:
+        holder_key = str(hold.get('user_email') or '').strip().lower()
+        stop_db = Database()
+        kept = [a for a in out
+                if a.lower() == holder_key
+                or stop_db.digest_copy_stopped_for_email(a) is not True]
+        if kept:
+            out = kept
+    except Exception as e:  # noqa: BLE001
+        print(f"[held-send] stopped-copy filter skipped (non-fatal): {e}")
     return out
 
 
@@ -40500,6 +41229,50 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
                     # Always, even with the footer flag off: a co-parent must
                     # not get the holder's Cancel link.
                     html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
+                elif addr == holder:
+                    # The account holder's own copy of a released letter gets
+                    # the same signed link and header a live send gives them
+                    # (HOLDER_UNSUBSCRIBE_FIX). A released snapshot, a hand
+                    # letter and a live-ledger advance letter all come
+                    # through here, and each used to mail the bare footer link
+                    # with no List-Unsubscribe header at all.
+                    from digest_sender import apply_holder_unsubscribe_footer
+                    base_url = 'https://dailynest.io'
+                    hu = (email_service.signed_unsubscribe_url(
+                        hold.get('user_id'), base_url)
+                        if hold.get('user_id') else '')
+                    if hu and email_service.holder_unsubscribe_fix_enabled():
+                        html_to_send, text_to_send = (
+                            apply_holder_unsubscribe_footer(
+                                html_to_send, text_to_send, base_url, hu))
+                        extra_headers = email_service.unsubscribe_headers(
+                            hu + '&a=digest')
+                else:
+                    # Neither the holder nor a recipient row: the link for
+                    # that address's own account or single recipient row.
+                    from digest_sender import (apply_holder_unsubscribe_footer,
+                                               apply_recipient_unsubscribe_footer,
+                                               strip_holder_cancel_footer)
+                    base_url = 'https://dailynest.io'
+                    ou = email_service.unsubscribe_url_for_email(addr)
+                    if (ou and 't=' in ou
+                            and '/unsubscribe/address' not in ou):
+                        if '/unsubscribe/recipient' in ou:
+                            html_to_send, text_to_send = (
+                                apply_recipient_unsubscribe_footer(
+                                    html_to_send, text_to_send, base_url, ou))
+                            html_to_send = strip_holder_cancel_footer(
+                                html_to_send, base_url)
+                        else:
+                            html_to_send, text_to_send = (
+                                apply_holder_unsubscribe_footer(
+                                    html_to_send, text_to_send, base_url, ou))
+                        # &a=digest: for a household partner this stops THEIR
+                        # copy only (the route never touches the primary's
+                        # letter).
+                        extra_headers = email_service.unsubscribe_headers(
+                            ou if '/unsubscribe/recipient' in ou
+                            else ou + '&a=digest')
             except Exception as e:  # noqa: BLE001
                 print(f"[held-send] recipient footer skipped for {recipient} "
                       f"(non-fatal): {e}")
@@ -43481,6 +44254,31 @@ _ENUM_FLAGS = {
         'kill. Hides parent-life junk only when the row does not name a '
         'registered kid and does not look like school/camp/class/team/'
         'form/childcare'),
+    # Three states (2026-10-10). Unset = pilot only (founder first).
+    'ITEM_IDENTITY_ENABLED': (
+        'item_identity', 'scope',
+        ('off', 'pilot', 'fleet'), 'pilot',
+        'one permanent ID per item: when a letter proves two saved copies '
+        'are one thing, the extra copy is linked and tucked away (Hidden '
+        'footer, one tap back) and rows print once by ID. off = nobody, '
+        'pilot = the pilot accounts only (founder first), fleet = every '
+        'family. Set 0 to turn it off, 1 for everyone'),
+    # Three states (2026-10-09). A bool here reported "off" while the
+    # founder's letter was already on the pilot. Unset = every family
+    # since 2026-10-10.
+    'DATE_SECOND_READ': (
+        'date_second_read', 'scope',
+        ('off', 'shadow', 'act'), 'act',
+        'the second read of dates and times before a letter sends: act = '
+        'proven corrections are applied (the default), shadow = read and '
+        'log only, off = no model call'),
+    'SAME_FACT_JUDGE_ENABLED': (
+        'same_fact_judge', 'scope',
+        ('off', 'pilot', 'fleet'), 'fleet',
+        'which letters the AI repeat-spotter reads: off = nobody, '
+        'pilot = the pilot accounts only (founder first), fleet = every '
+        'family (the default). One call per letter. Set 0 to turn it off, '
+        'pilot for the founder only'),
 }
 
 
@@ -44926,6 +45724,11 @@ _KNOWN_FLAGS = (
     #     SUNSET: keep the rule, retire the switch after two clean weeks.
     ('TODO_CAP', 'killsw', None),
     ('TODO_CAP_COUNT', 'int', None),
+    #   NEW_ASKS_ALWAYS_SHOW — a to-do from mail that arrived since the
+    #     last letter is never cut by the five-limit (Alix 2026-10-11,
+    #     Lucie's Pre-K sign-ups). Unset = ON, 0 = the plain five.
+    #     SUNSET: retire the switch after two clean fleet weeks; keep it.
+    ('NEW_ASKS_ALWAYS_SHOW', 'killsw', None),
     #   TODO_LAYOUT_V2 — to-dos only in the list at the bottom, after
     #     every event; a to-do that only prepares for an event becomes a
     #     gray line under it (founder 2026-09-29, picked off a preview).
@@ -45607,6 +46410,14 @@ _KNOWN_FLAGS = (
     #   report then says it could not check). SUNSET: permanent kill switch;
     #   retire the switch after two clean weeks.
     ('FIX_CHECK_ENABLED', 'killsw', None),
+    #   MORNING_NOTE -- KILL SWITCH, unset = ON (2026-10-15). Founder: "i dont
+    #   read any of my DailyNest business report emails"; she wants a head of
+    #   product telling her about yesterday's letters. One AI-written note
+    #   (morning_note.py) replaces the sectioned business report and the
+    #   nightly digest check email; every problem has a signed Show me link.
+    #   Set 0 for the old report. SUNSET: delete the old renderer and the
+    #   switch after two weeks of notes.
+    ('MORNING_NOTE', 'killsw', None),
     #   LETTER_DATE_PROOF -- unset = SHADOW since 2026-10-05 (was a kill
     #   switch, unset = ON, from 2026-09-30; acting erased real dates). Founder:
     #   "DAILY NEST MUST NEVER GET A DATE WRONG." Every dated one-brain row
@@ -45616,11 +46427,60 @@ _KNOWN_FLAGS = (
     #   confirm". Never invents. Set 0 for shadow (logs only). SUNSET:
     #   permanent rule; retire the switch after two clean fleet weeks.
     ('LETTER_DATE_PROOF', 'bool', None),
+    #   DATE_SECOND_READ -- THREE states (2026-10-15). Unset = act for every
+    #   family; 'shadow' = read, verify and log, change nothing; 0 = off (no
+    #   model call). Before a live letter sends, a model reads every dated
+    #   row beside the email it cites and code verifies each change against
+    #   an exact quote (date_second_read.py): a wrong day, a missing last
+    #   day of a span, a wrong or missing time, a detail line naming a day
+    #   the email never gave. Never erases a date or hides a row. Every
+    #   change rides letter_change_alarm. SUNSET: delete the switch after
+    #   two clean fleet weeks with no wrong date in the morning note.
+    ('DATE_SECOND_READ', 'enum', None),
     #   LETTER_CHANGE_ALARM -- KILL SWITCH, unset = ON (2026-10-05). Emails
     #   the founder the same hour when an automatic step moves or erases many
     #   dates in letters (letter_change_alarm.py). Set 0 to stop the email;
     #   the Business Report line stays. SUNSET: permanent kill switch.
     ('LETTER_CHANGE_ALARM', 'killsw', None),
+    #   WEEKLY_REPEAT_FOLD -- unset = ON (2026-10-09). A weekly class
+    #   printed once a week, or one to-do written on two dates, prints once
+    #   on its soonest date with "Every Sunday through Nov 8." / "Also due
+    #   Oct 24."; the later weeks are held for carry_forward. Exact titles
+    #   only (row_hygiene.collapse_weekly_series / fold_same_todo_dates).
+    #   Set 0 for the old letter. SUNSET: retire the switch after two clean
+    #   fleet weeks graded off delivered Resend HTML; keep the rule.
+    ('WEEKLY_REPEAT_FOLD', 'killsw', None),
+    #   SAME_FACT_JUDGE_ENABLED -- THREE states, not a bool (2026-10-09).
+    #   Unset = every family (2026-10-10; was the founder-only pilot).
+    #   'pilot' = the pilot accounts only. 0 = nobody. Reporting it as a bool hid the pilot: /admin/flags said
+    #   off while her letter was on. The AI second reader
+    #   (same_fact_judge.py) asks about near-miss pairs the word comparator
+    #   refused; a verified "same" folds the twin to the Hidden footer.
+    #   One call per letter. Word-proved folds still run when this is off.
+    #   SUNSET: delete the switch after two clean fleet weeks graded off
+    #   delivered Resend HTML, or delete the judge if the fleet says no.
+    ('SAME_FACT_JUDGE_ENABLED', 'enum', None),
+    #   ITEM_IDENTITY_ENABLED -- THREE states (2026-10-10). Unset = the
+    #   pilot accounts only (founder first). 1 = every family. 0 = nobody.
+    #   When a letter PROVES two stored rows are one item (exact twin, one
+    #   source email, our own rewrite, the AI repeat-spotter's verified
+    #   verdict, a copy of the published school calendar), the extra row is
+    #   linked to the one that stays and stored hidden (`same_item`, Hidden
+    #   footer, one tap back); rows resolving to one id print once. A fold
+    #   on similar words alone is never linked. Families off the switch get
+    #   a shadow log line only (item_identity.py). SUNSET: retire after two
+    #   clean founder weeks graded off delivered Resend HTML, widen to the
+    #   fleet, then delete once the word folds are only a safety net.
+    ('ITEM_IDENTITY_ENABLED', 'enum', None),
+    #   FOLD_HIDES_STORED_TWINS -- default OFF (2026-10-05). When a fold
+    #   drops a row that was a STORED row (carry-forward brought it back),
+    #   persist used to store that row hidden with no undo, so a wrong fold
+    #   lost the item for good. OFF: a fold changes only what prints today;
+    #   nothing stored is hidden by it (tomorrow may repeat a row, which is
+    #   cheaper than a lost one). Set 1 to restore the hide. SUNSET: delete
+    #   the switch and the hide after two clean founder weeks of fold logs
+    #   with no wrong fold.
+    ('FOLD_HIDES_STORED_TWINS', 'bool', None),
     #   LETTER_STANDARD_ENFORCE — docs/LETTER_STANDARD.md (2026-09-27).
     #     Every one-brain letter is graded against the one-page standard
     #     before it parks or sends; a hard-rule break is repaired where
@@ -45864,7 +46724,27 @@ _KNOWN_FLAGS = (
     #     OFF = byte-identical. SUNSET: widen after two clean founder
     #     weeks; delete when it is the only way a letter carries yesterday.
     ('CARRY_FORWARD_ENABLED', 'killsw', None),
-    #   REMINDER_MEMORY_ENABLED (2026-10-01, default OFF, founder-only,
+    #   SINCE_YESTERDAY (2026-10-08, kill switch, unset = ON for the
+    #     founder-first list in since_yesterday.ALLOWLIST; the env list
+    #     SINCE_YESTERDAY_ACCOUNTS may only narrow it) — the letter opens
+    #     with what is new or changed since the last delivered letter: a
+    #     date, time or place a NEWER email moved, or a row from a school
+    #     or program the last letter did not know. Never our own edits,
+    #     never a parent's own forward. Set 0 to turn off for everyone.
+    #     OFF = byte-identical. SUNSET: widen after two clean founder
+    #     weeks graded off delivered HTML; delete when it is the default.
+    ('SINCE_YESTERDAY', 'killsw', None),
+    #   TOMORROW_PREP (2026-10-08, kill switch, unset = ON for the
+    #     founder-first list in tomorrow_prep.ALLOWLIST; the env list
+    #     TOMORROW_PREP_ACCOUNTS may only narrow it) — one sentence under
+    #     the weather in a morning letter naming what tomorrow needs,
+    #     from the printing to-dos (due tomorrow, or the prep line under
+    #     tomorrow's event), each backed by one of her emails, in the
+    #     row's own words. Set 0 to turn off for everyone. OFF =
+    #     byte-identical. SUNSET: widen after two clean founder weeks
+    #     graded off delivered HTML; delete when it is the default opener.
+    ('TOMORROW_PREP', 'killsw', None),
+    #   REMINDER_MEMORY_ENABLED (2026-10-01; unset = ON since 2026-10-10, founder-only,
     #     reminder_memory.enabled_for) — a to-do a newer email asks about
     #     again is tagged "Asked again" and moved up; a to-do her mail
     #     proves she did (a confirmation naming it, or her own answer in
@@ -45873,7 +46753,7 @@ _KNOWN_FLAGS = (
     #     /admin/reminder-memory/replay?key=...&user=EMAIL[&days=4].
     #     OFF = byte-identical. SUNSET: widen after two clean founder
     #     weeks with no to-do wrongly closed; delete when it is default.
-    ('REMINDER_MEMORY_ENABLED', 'bool', None),
+    ('REMINDER_MEMORY_ENABLED', 'killsw', None),
     #   REMINDER_MEMORY_AUTO_CLOSE (2026-10-01, default OFF) — with the
     #     flag above on, a proven-done to-do is hidden and closed after
     #     delivery instead of carrying a "Looks done" line. SUNSET: decide
@@ -45912,7 +46792,9 @@ _KNOWN_FLAGS = (
     #     timeout. OFF = byte-identical. SUNSET: make unconditional once
     #     ON two clean weeks with no wrong-town complaint.
     ('WEATHER_CITY_DISPLAY', 'bool', None),
-    #   SCHOOL_CALENDAR_WEB_SEARCH (2026-09-27, default OFF,
+    #   SCHOOL_CALENDAR_WEB_SEARCH (2026-09-27; unset = ON since 2026-10-10,
+    #     the Render env list is full so the default lives in code; a found
+    #     calendar is still only saved after Alix confirms it;
     #     school_calendar_search.py) — a nightly, per-school web search
     #     for a THIN registered school (no useful near-term dates on
     #     file): finds the school's official site, verifies it is the
@@ -45927,9 +46809,10 @@ _KNOWN_FLAGS = (
     #     tick does nothing. SUNSET: retire both switches (make search
     #     unconditional) once ON two clean fleet weeks with no wrongly
     #     saved calendar found in the daily report; keep the report.
-    ('SCHOOL_CALENDAR_WEB_SEARCH', 'bool', None),
-    #   SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE — the run may actually STORE a
-    #     verified calendar (and remember a verified ZIP for weather).
+    ('SCHOOL_CALENDAR_WEB_SEARCH', 'killsw', None),
+    #   SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE (unset = ON since 2026-10-10) —
+    #     the run may write its 14-day search memory (and a verified ZIP);
+    #     since 2026-09-30 it never saves a calendar without Alix's tap.
     #     Deliberately NOT chained to SCHOOL_CALENDAR_WEB_SEARCH: the
     #     on-demand admin route honours this alone, same idiom as
     #     COVERAGE_SWEEP_EXECUTE. Default OFF = the night's report says
@@ -45937,7 +46820,7 @@ _KNOWN_FLAGS = (
     #     no location overlay, no search-memory cooldown — so the real
     #     run still happens once this is flipped. SUNSET: dies with
     #     SCHOOL_CALENDAR_WEB_SEARCH.
-    ('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'bool', None),
+    ('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'killsw', None),
     # Three-account Digest 2.0 pilot. OFF by default; day_highlights also
     # hard-narrows to Alix, Becky, and Jordan and skips Sunday planning. SUNSET:
     # remove after two clean pilot weeks and an explicit rollout decision.
@@ -46218,7 +47101,10 @@ _KNOWN_FLAGS = (
     # stop link. Set 0 to restore the old footer. SUNSET: delete once
     # this is the only footer, or keep as a never-rewrite kill switch.
     ('RECIPIENT_UNSUBSCRIBE_ENABLED', 'killsw', None),
-    ('HOLDER_UNSUBSCRIBE_FIX', 'bool', None),
+    # 2026-10-07: the holder's footer link and List-Unsubscribe point at the
+    # choice page that can stop the emails. Unset = ON; set 0 for the old
+    # announcement-only page. SUNSET: keep as the never-rewrite kill switch.
+    ('HOLDER_UNSUBSCRIBE_FIX', 'killsw', None),
     # 2026-09-01: twice-daily founder email reading the first-letter freeze
     # drawer (parked_letter_review.py) before each wave — past dates,
     # near-duplicate rows, fragment titles, one-click discard. Unset = ON;
@@ -46753,11 +47639,36 @@ def internal_error(e):
     """Branded 500 page. Clears session to break redirect loops."""
     import traceback
     traceback.print_exc()
-    # Clear session to break any redirect loops caused by stale auth
+    # Clear session to break any redirect loops caused by stale auth, but
+    # keep what a visitor typed before she had an account (2026-10-09).
+    # session.clear() used to wipe her kids and the ad tags with it, so one
+    # server error mid-signup meant retyping every kid and an untagged
+    # signup. Only the pre-account keys in _ERROR_SAFE_SESSION_KEYS
+    # survive; every login, OAuth and signup-account key is still cleared.
+    # A second error right after a kept one means the kept keys may be the
+    # cause (a malformed kid, say), and "Back to signup" would loop back
+    # here. The second time, clear everything as before.
+    kept_signup = False
     try:
+        kept = ({} if session.get(_ERROR_KEPT_MARKER)
+                else _signup_progress_to_keep(session))
         session.clear()
+        session.update(kept)
+        kept_signup = bool(kept.get(kids_first.PENDING_KIDS_KEY))
+        if kept_signup:
+            session[_ERROR_KEPT_MARKER] = 1
     except Exception:
-        pass
+        try:
+            session.clear()
+        except Exception:
+            pass
+    if kept_signup:
+        message = "We hit an unexpected error. Your kids are still saved."
+        button_href, button_text = '/onboard/kids', 'Back to signup'
+    else:
+        message = ("We hit an unexpected error. Your session has been "
+                   "reset. Click below to start fresh.")
+        button_href, button_text = '/', 'Go to homepage'
     return render_template_string("""
 <!DOCTYPE html>
 <html>
@@ -46786,13 +47697,42 @@ def internal_error(e):
 <body>
     <div class="container">
         <h1>Something went wrong</h1>
-        <p>We hit an unexpected error. Your session has been reset. Click below to start fresh.</p>
-        <a href="/" class="btn">Go to homepage</a>
+        <p>{{ message }}</p>
+        <a href="{{ button_href }}" class="btn">{{ button_text }}</a>
         <a href="/auth/logout" class="logout-link">Log out and try again</a>
     </div>
 </body>
 </html>
-"""), 500
+""", message=message, button_href=button_href, button_text=button_text), 500
+
+
+# Pre-account signup progress the 500 page keeps. Nothing here signs anyone
+# in or points at an account: typed kids, the ad tags and landing page, the
+# referral / partner cohort, the plan the homepage toggle chose, and the
+# SIGNUP_V2 preview switch. user_id, oauth_state, connect_* and the
+# email-first signup-session keys are deliberately absent.
+_ERROR_SAFE_SESSION_KEYS = (
+    kids_first.PENDING_KIDS_KEY,
+    kids_first.PENDING_KIDS_DONE_KEY,
+    'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
+    'fbclid', 'gclid', 'referer_url', 'landing_path', 'referrer_id', 'signup_cohort',
+    'signup_plan', 'signup_cadence', signup_v2.PREVIEW_KEY,
+)
+
+
+_ERROR_KEPT_MARKER = '_error_kept_signup'
+
+
+def _signup_progress_to_keep(sess) -> dict:
+    """The pre-account keys to put back after the 500 page clears a session.
+
+    Only for a visitor who has no account in this session yet: a logged-in
+    session that errored is reset completely, as before, because that reset
+    is what breaks a stale-login redirect loop.
+    """
+    if sess.get('user_id'):
+        return {}
+    return {k: sess[k] for k in _ERROR_SAFE_SESSION_KEYS if k in sess}
 
 
 # ============ Google Calendar guinea pig (founder only) =====

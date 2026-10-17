@@ -118,6 +118,18 @@ class TestThinness:
         assert scs.school_needs_search(db, cal, TODAY) is True
 
 
+def test_switches_on_unless_set_off(monkeypatch):
+    # Unset = ON since 2026-10-10 (Render's env list is full).
+    assert scs.web_search_enabled()
+    assert scs.web_search_execute_enabled()
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH', '0')
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', 'off')
+    assert not scs.web_search_enabled()
+    assert not scs.web_search_execute_enabled()
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH', '1')
+    assert scs.web_search_enabled()
+
+
 def test_in_season():
     assert scs.in_season('2026-06-01') is False
     assert scs.in_season('2026-07-15') is False

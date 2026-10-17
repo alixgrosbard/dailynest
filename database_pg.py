@@ -275,7 +275,9 @@ class PostgresDatabase:
                      signup_cohort: str = None,
                      utm_source: str = None, utm_medium: str = None,
                      utm_campaign: str = None, utm_content: str = None,
-                     landing_path: str = None, referer_url: str = None) -> str:
+                     landing_path: str = None, referer_url: str = None,
+                     utm_term: str = None, fbclid: str = None,
+                     gclid: str = None) -> str:
         """Create a new user and return their ID. Also creates their
         1-person household, matching database.py's create_user side effect."""
         user_id = str(uuid.uuid4())
@@ -285,11 +287,12 @@ class PostgresDatabase:
                 """INSERT INTO users
                    (id, email, google_id, display_name, signup_cohort,
                     utm_source, utm_medium, utm_campaign, utm_content,
-                    landing_path, referer_url)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    landing_path, referer_url, utm_term, fbclid, gclid)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                           %s, %s, %s)""",
                 (user_id, email, google_id, display_name, signup_cohort,
                  utm_source, utm_medium, utm_campaign, utm_content,
-                 landing_path, referer_url)
+                 landing_path, referer_url, utm_term, fbclid, gclid)
             )
 
         try:
@@ -1114,6 +1117,125 @@ class PostgresDatabase:
     # Postgres-compatible almost verbatim (Postgres wants EXCLUDED, but
     # unquoted identifiers are case-insensitive in both, so `excluded.col`
     # parses fine unchanged). Only the placeholder style needed to change.
+
+    def upsert_gmail_renewal_notice(
+            self, user_id: str, expiry_date: str, notice_message_id: str,
+            notice_received_at: str, detected_at: str = None,
+            deadline_verified_at: str = None) -> bool:
+        """Save a verified Google notice without reopening a completed cycle."""
+        if not all((user_id, expiry_date, notice_message_id,
+                    notice_received_at)):
+            return False
+        try:
+            if datetime.strptime(expiry_date, '%Y-%m-%d').strftime(
+                    '%Y-%m-%d') != expiry_date:
+                return False
+        except (TypeError, ValueError):
+            return False
+        detected_at = detected_at or datetime.utcnow().isoformat()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO gmail_renewal_cycles (
+                    user_id, expiry_date, notice_message_id,
+                    notice_received_at, detected_at, deadline_verified_at
+                ) VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT(user_id, expiry_date) DO UPDATE SET
+                    notice_message_id = excluded.notice_message_id,
+                    notice_received_at = excluded.notice_received_at,
+                    deadline_verified_at = COALESCE(
+                        excluded.deadline_verified_at,
+                        gmail_renewal_cycles.deadline_verified_at)
+            """, (user_id, expiry_date, notice_message_id,
+                  notice_received_at, detected_at, deadline_verified_at))
+            return True
+
+    def list_gmail_renewal_scan_candidates(
+            self, *, limit: int = 100,
+            after_user_id: str = '') -> List[Dict]:
+        """Page through established active Gmail accounts, without tokens."""
+        limit = max(1, min(int(limit), 500))
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT u.id, u.email, u.display_name, u.timezone, u.created_at
+                FROM users u
+                WHERE u.id > %s AND u.is_active = 1
+                  AND u.google_id IS NOT NULL AND u.google_id != ''
+                  AND u.google_id NOT LIKE 'pending:%%'
+                  AND u.reauth_required_at IS NULL
+                  AND u.digests_stopped_at IS NULL
+                  AND EXISTS (
+                      SELECT 1 FROM user_tokens t
+                      WHERE t.user_id = u.id
+                        AND t.refresh_token IS NOT NULL
+                        AND t.refresh_token != '')
+                ORDER BY u.id LIMIT %s
+            """, (after_user_id, limit))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_gmail_renewal_cycle(self, user_id: str,
+                                expiry_date: str) -> Optional[Dict]:
+        """Return one account-bound renewal cycle, if recorded."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM gmail_renewal_cycles "
+                "WHERE user_id = %s AND expiry_date = %s",
+                (user_id, expiry_date))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def list_gmail_renewal_cycles(self, *, due_before: str = None,
+                                  open_only: bool = False) -> List[Dict]:
+        """List renewal cycles; optional deadline and incomplete filters."""
+        clauses = []
+        params = []
+        if due_before is not None:
+            clauses.append('expiry_date <= %s')
+            params.append(due_before)
+        if open_only:
+            clauses.append('consent_completed_at IS NULL')
+        where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                'SELECT * FROM gmail_renewal_cycles' + where +
+                ' ORDER BY expiry_date, user_id', tuple(params))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def mark_gmail_renewal_completed(
+            self, user_id: str, expiry_date: str,
+            completed_at: str = None) -> bool:
+        """Close one account's verified cycle after its OAuth callback."""
+        if not user_id or not expiry_date:
+            return False
+        completed_at = completed_at or datetime.utcnow().isoformat()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE gmail_renewal_cycles "
+                "SET consent_completed_at = %s "
+                "WHERE user_id = %s AND expiry_date = %s "
+                "AND consent_completed_at IS NULL",
+                (completed_at, user_id, expiry_date))
+            return cursor.rowcount == 1
+
+    def mark_gmail_renewal_link_opened(
+            self, user_id: str, expiry_date: str,
+            opened_at: str = None) -> bool:
+        """Record first link click. A click does not prove Google consent."""
+        if not user_id or not expiry_date:
+            return False
+        opened_at = opened_at or datetime.utcnow().isoformat()
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE gmail_renewal_cycles "
+                "SET link_opened_at = COALESCE(link_opened_at, %s) "
+                "WHERE user_id = %s AND expiry_date = %s",
+                (opened_at, user_id, expiry_date))
+            return cursor.rowcount == 1
 
     def upsert_user_tokens(self, user_id: str, access_token: str, refresh_token: str,
                             token_expiry: datetime = None, scopes: str = None):
@@ -7629,6 +7751,167 @@ class PostgresDatabase:
         if not user_id:
             return False
         return self.get_digests_stopped_at(user_id) is not None
+
+    def set_digest_copy_stopped(self, user_id: str, stopped: bool) -> bool:
+        """Mirror of the SQLite method; column added in migration 0062."""
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                if stopped:
+                    cursor.execute(
+                        "UPDATE users SET digest_copy_stopped_at = "
+                        "COALESCE(digest_copy_stopped_at, NOW()) "
+                        "WHERE id = %s", (user_id,))
+                else:
+                    cursor.execute(
+                        "UPDATE users SET digest_copy_stopped_at = NULL "
+                        "WHERE id = %s", (user_id,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] set_digest_copy_stopped failed: {e}")
+            return False
+
+    def digest_copy_stopped(self, user_id: str) -> bool:
+        """True iff this user stopped their own copy. Fail-OPEN to False."""
+        if not user_id:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT digest_copy_stopped_at FROM users WHERE id = %s",
+                    (user_id,))
+                row = cursor.fetchone()
+                return bool(row and row[0])
+        except Exception as e:
+            print(f"[DB] digest_copy_stopped failed: {e}")
+            return False
+
+    def digest_copy_stopped_for_email(self, email: str) -> bool:
+        """True iff an account with this address stopped its own copy."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM users WHERE LOWER(email) = %s "
+                    "AND digest_copy_stopped_at IS NOT NULL LIMIT 1",
+                    (addr,))
+                return cursor.fetchone() is not None
+        except Exception as e:
+            print(f"[DB] digest_copy_stopped_for_email failed: {e}")
+            return False
+
+    def suppress_email(self, email: str, source: str = None) -> bool:
+        """Mirror of the SQLite method; table added in migration 0062."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO email_suppressions (email, source) "
+                    "VALUES (%s, %s) ON CONFLICT (email) DO NOTHING",
+                    (addr, source))
+                return True
+        except Exception as e:
+            print(f"[DB] suppress_email failed: {e}")
+            return False
+
+    def is_email_suppressed(self, email: str) -> bool:
+        """Fails CLOSED: a read error reads as suppressed."""
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM email_suppressions WHERE email = %s",
+                    (addr,))
+                return cursor.fetchone() is not None
+        except Exception as e:
+            print(f"[DB] is_email_suppressed failed (treating as suppressed): {e}")
+            return True
+
+    def unsuppress_email(self, email: str) -> bool:
+        addr = (email or '').strip().lower()
+        if not addr:
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM email_suppressions WHERE email = %s", (addr,))
+                return cursor.rowcount > 0
+        except Exception as e:
+            print(f"[DB] unsuppress_email failed: {e}")
+            return False
+
+
+    # ---- One permanent ID per item (item_identity.py, 2026-10-10) ----
+    # Mirrors the SQLite methods; table added in migration 0064.
+
+    def add_item_identity_link(self, user_id: str, kind: str, alias_id: str,
+                               canonical_id: str, reason: str,
+                               evidence: str = None) -> bool:
+        if (not user_id or kind not in ('event', 'action') or not alias_id
+                or not canonical_id or alias_id == canonical_id):
+            return False
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO item_identity_links "
+                    "(user_id, kind, alias_id, canonical_id, reason, evidence) "
+                    "VALUES (%s, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT (user_id, kind, alias_id, canonical_id) "
+                    "DO NOTHING",
+                    (user_id, kind, str(alias_id), str(canonical_id),
+                     reason, (evidence or '')[:500]))
+                return (cursor.rowcount or 0) > 0
+        except Exception as e:
+            print(f"[DB] add_item_identity_link failed: {e}")
+            return False
+
+    def get_item_identity_links(self, user_id: str,
+                                include_undone: bool = False) -> List[Dict]:
+        if not user_id:
+            return []
+        try:
+            with self._connection() as conn:
+                cursor = self._dict_cursor(conn)
+                cursor.execute(
+                    "SELECT kind, alias_id, canonical_id, reason, evidence, "
+                    "created_at, undone_at FROM item_identity_links "
+                    "WHERE user_id = %s"
+                    + ("" if include_undone else " AND undone_at IS NULL")
+                    + " ORDER BY id",
+                    (user_id,))
+                return [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] get_item_identity_links failed: {e}")
+            return []
+
+    def undo_item_identity_links(self, user_id: str, kind: str,
+                                 alias_id: str) -> int:
+        if not user_id or not alias_id:
+            return 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE item_identity_links SET undone_at = NOW() "
+                    "WHERE user_id = %s AND kind = %s AND alias_id = %s "
+                    "AND undone_at IS NULL",
+                    (user_id, kind, str(alias_id)))
+                return cursor.rowcount or 0
+        except Exception as e:
+            print(f"[DB] undo_item_identity_links failed: {e}")
+            return 0
 
     def count_user_reports_today(self, user_id: str) -> int:
         """Number of kind='user_reported' quality events this user logged

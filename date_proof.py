@@ -668,6 +668,10 @@ def prove_letter_dates(parsed, emails, *, mailbox_user_id=None,
         print(f"[date-proof] {mode} {kind} {title!r} {was} -> "
               f"{now or 'date to confirm'} ({reason}; {where})")
     counts['changed'] = changed
+    # The originals fetched for store-carried rows, so the second read
+    # (date_second_read.py) can read the same emails without a second
+    # round of Gmail fetches.
+    counts['originals'] = fetched
     return counts
 
 

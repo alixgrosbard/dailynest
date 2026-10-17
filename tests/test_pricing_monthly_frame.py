@@ -45,8 +45,10 @@ import pytest
 
 ROOT = os.path.join(os.path.dirname(__file__), '..')
 
-# The monthly figure. "$20", "$20.00", "$ 20" all count; "$200" does not.
-MONTHLY = re.compile(r'\$\s?20(?:\.\d{2})?(?!\d)')
+# The monthly figure.
+# (Regular price since 2026-10-07 is $9.99 billed annually, $12.99 monthly;
+# the retired $20 / $24 / $240 prices are covered by ANNUAL_TOTAL below.)
+MONTHLY = re.compile(r'\$\s?9\.99(?!\d)')
 
 # The annual total, in any of the shapes it has actually appeared in.
 ANNUAL_TOTAL = re.compile(r'\$\s?240(?![\d])|\$\s?300(?![\d])')
@@ -109,7 +111,7 @@ def _assert_monthly_frame(text, label, allow_annual_total=False):
     bare = _bare_monthly_figures(text)
     assert not bare, (
         "%s states the monthly price with no billing cadence attached. "
-        "Monthly-only is $24, so a bare \"$20 a month\" is a price no "
+        "Monthly-only is $12.99, so a bare \"$9.99 a month\" is a price no "
         "customer can buy. Offending copy: %r" % (label, bare))
     if not allow_annual_total:
         hit = ANNUAL_TOTAL.search(text)
@@ -236,18 +238,18 @@ def test_trial_ending_card_on_file_states_the_real_charge_monthly_first():
     """THE EXCEPTION. She is about to be charged, so the amount that lands on
     her statement has to be in the email. The monthly frame still leads."""
     from email_service import build_trial_ending_email
-    label = '$20 a month, billed annually as one payment of $240'
+    label = '$9.99 a month, billed annually as one payment of $119'
     email = build_trial_ending_email(
         'card_on_file', 'Sarah', 'Friday, August 8', charge_label=label)
     for part in ('html_body', 'text_body'):
         text = _visible(email[part])
-        assert '$240' in text, (
+        assert '$119' in text, (
             'the card-on-file notice must name the amount actually being '
             'charged; hiding it is how you earn a card dispute (%s)' % part)
         monthly_at = MONTHLY.search(text).start()
-        annual_at = text.index('$240')
+        annual_at = text.index('$119')
         assert monthly_at < annual_at, (
-            'the card-on-file notice states $240 before the monthly frame '
+            'the card-on-file notice states $119 before the monthly frame '
             '(%s)' % part)
         # The exception covers the annual total only. The bare-monthly half of
         # the rule still applies.
@@ -281,20 +283,26 @@ def test_the_charge_label_derives_the_monthly_figure_from_stripe():
 
     original = stripe.Subscription
     try:
-        stripe.Subscription = _stub(24000, 'year')
+        stripe.Subscription = _stub(11900, 'year')
         label = drip_scheduler._trial_ending_charge_label('sub_1')
-        assert label == '$20 a month, billed annually as one payment of $240'
+        assert label == '$9.99 a month, billed annually as one payment of $119'
+
+        # A customer still on the retired $240 price is framed against HER
+        # own monthly figure, not against $9.99.
+        stripe.Subscription = _stub(24000, 'year')
+        assert drip_scheduler._trial_ending_charge_label('sub_1') == (
+            '$20 a month, billed annually as one payment of $240')
 
         # A retired-household-price subscription must be framed against ITS
-        # own monthly figure, not against $20.
+        # own monthly figure, not against $9.99.
         stripe.Subscription = _stub(30000, 'year')
         assert drip_scheduler._trial_ending_charge_label('sub_1') == (
             '$25 a month, billed annually as one payment of $300')
 
         # Monthly cadence needs no annual frame; the charge IS the month.
-        stripe.Subscription = _stub(2400, 'month')
+        stripe.Subscription = _stub(1299, 'month')
         assert drip_scheduler._trial_ending_charge_label('sub_1') == (
-            '$24 for the month')
+            '$12.99 for the month')
     finally:
         stripe.Subscription = original
 
@@ -315,9 +323,10 @@ def test_trial_ending_fineprint_names_both_cadences_without_the_total():
     """A reader with no card has not picked a cadence, so both prices belong
     here. The annual total does not."""
     from email_service import TRIAL_ENDING_PRICE_FINEPRINT as fp
-    assert '$20 a month, billed annually' in fp
-    assert '$24 a month' in fp
+    assert '$9.99 a month, billed annually' in fp
+    assert '$12.99 a month' in fp
     assert '240' not in fp
+    assert '119' not in fp
 
 
 # ---------------------------------------------------------- other surfaces
@@ -330,12 +339,24 @@ def test_demo_funnel_copy_leads_with_the_monthly_frame():
                 _assert_monthly_frame(value, 'demo_funnel[%r][%r]' % (key, field))
 
 
+# Other companies' prices that happen to equal ours ($9.99 is a common app
+# price). They are not DailyNest's monthly figure, so they are not held to the
+# billing-cadence rule.
+COMPETITOR_PRICE_PHRASES = (
+    'inside a $9.99 monthly subscription',
+    'Premium starts at $9.99 a month',
+    'Premium from $9.99/month',
+)
+
+
 def test_blog_copy_leads_with_the_monthly_frame():
     import blog_posts
     for post in blog_posts.BLOG_POSTS:
         for field in ('title', 'excerpt', 'content', 'meta_description'):
             value = post.get(field)
             if isinstance(value, str):
+                for phrase in COMPETITOR_PRICE_PHRASES:
+                    value = value.replace(phrase, 'a competitor price')
                 _assert_monthly_frame(
                     _visible(value), 'blog post %r (%s)' % (post.get('slug'), field))
 
@@ -346,5 +367,5 @@ def test_structured_data_offer_is_the_monthly_price():
     $249 annual price nobody is on."""
     src = _strip_comments(_read('templates/base.html'))
     prices = re.findall(r'"price":\s*"([\d.]+)"', src)
-    assert prices == ['20.00'], prices
+    assert prices == ['9.99'], prices
     assert '"priceCurrency": "USD"' in src

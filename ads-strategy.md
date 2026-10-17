@@ -1,6 +1,6 @@
 # DailyNest Paid Search Strategy
 
-**Budget: $100/month | Target: $20/month subscription (30-day free trial) | Platform: Google Ads**
+**Budget: $100/month | Target: $9.99/month subscription billed annually, $12.99 monthly (14-day free trial) | Platform: Google Ads**
 
 ---
 
@@ -163,20 +163,20 @@ Headlines (15 max, use all 15):
 4. AI Reads Your School Emails For You
 5. Stop Forgetting School Deadlines
 6. Your Morning School Briefing
-7. Free 30-Day Trial
+7. Free 14-Day Trial
 8. DailyNest for Parents
 9. Every Permission Slip, Every Deadline
 10. Missed Spirit Day? Never Again
 11. Know What's Due Before Drop-Off
 12. AI-Powered School Email Digest
-13. $20/Month, Cancel Anytime
+13. $9.99/Month, Cancel Anytime
 14. Works With Your Gmail
 15. 5 Minutes Every Morning, Zero Surprises
 
 Descriptions (4 max):
-1. DailyNest scans your Gmail for school and activity emails, then sends you one clean daily briefing. Every deadline, every event, every form. Try it free for 30 days.
+1. DailyNest scans your Gmail for school and activity emails, then sends you one clean daily briefing. Every deadline, every event, every form. Try it free for 2 weeks.
 2. You have 47 unread school emails. DailyNest reads them all and tells you what actually matters today. Permission slips, picture day, early dismissal. One email, every morning.
-3. Built for parents with kids in 2+ activities who are tired of missing things buried in email. AI pulls out dates, deadlines, and action items. Free 30-day trial.
+3. Built for parents with kids in 2+ activities who are tired of missing things buried in email. AI pulls out dates, deadlines, and action items. Free 14-day trial.
 4. Stop the Sunday night panic of scrolling through a week of school emails. DailyNest gives you a daily briefing with everything you need to know. Try it free.
 
 **Ad Group 2: Email Overload**
@@ -188,18 +188,18 @@ Headlines:
 4. AI Summarizes Your Kid Emails
 5. School Email Overload, Solved
 6. Your School Inbox, Organized
-7. Free 30-Day Trial
+7. Free 14-Day Trial
 8. DailyNest for Busy Parents
 9. From Chaos to One Clean Email
 10. Stop Scrolling, Start Knowing
 11. Works With Gmail
 12. Every School Email, Summarized
-13. $20/Month, Cancel Anytime
+13. $9.99/Month, Cancel Anytime
 14. AI-Powered Parent Email Digest
 15. Know What Matters Before School
 
 Descriptions:
-1. DailyNest connects to your Gmail and pulls every school and activity email into one daily briefing. No more scrolling, no more missing deadlines. 30-day free trial.
+1. DailyNest connects to your Gmail and pulls every school and activity email into one daily briefing. No more scrolling, no more missing deadlines. 14-day free trial.
 2. The average parent gets 15+ school-related emails per week. DailyNest reads them all and gives you a 2-minute summary every morning. Try it free.
 3. PTA updates, coach emails, teacher newsletters, activity reminders. DailyNest scans everything and tells you what needs your attention today.
 4. Connect your Gmail. DailyNest's AI finds every school and activity email, pulls out dates and action items, and sends you one briefing each morning. Free trial.
@@ -211,13 +211,13 @@ Headlines:
 2. AI-Powered Parent Briefing
 3. Every School Event in One Email
 4. Built for Parents, Not Teachers
-5. Free 30-Day Trial
+5. Free 14-Day Trial
 6. Track Every Kid's Schedule
 7. DailyNest, Your Daily School Briefing
 8. Works With Your Existing Gmail
 9. No New App to Check
 10. One Email Every Morning
-11. $20/Month, Cancel Anytime
+11. $9.99/Month, Cancel Anytime
 12. Stop Missing School Events
 13. 2 Minutes a Day, Fully Informed
 14. Permission Slips to Practice Times
@@ -226,7 +226,7 @@ Headlines:
 Descriptions:
 1. DailyNest is not another app you'll forget to check. It connects to Gmail and sends you one daily email with every school event, deadline, and action item. Free trial.
 2. Track soccer practice, school picture day, the bake sale sign-up, and the field trip form, all in one morning email. DailyNest reads your inbox so you don't have to.
-3. Parents with kids in multiple schools and activities need DailyNest. Our AI scans your email and gives you a single daily briefing. 30-day free trial, $20/month after.
+3. Parents with kids in multiple schools and activities need DailyNest. Our AI scans your email and gives you a single daily briefing. 14-day free trial, $9.99/month after.
 4. No spreadsheets. No shared calendars. No new app. DailyNest connects to your Gmail and sends a clean summary of everything school-related, every morning.
 
 ---
@@ -291,7 +291,7 @@ Do NOT send traffic to your homepage. Build a dedicated landing page at dailynes
 **Above the fold (no scrolling required):**
 - Headline: "One email every morning. Everything your kids' schools and activities need you to know."
 - Subhead: "DailyNest scans your Gmail and sends a daily briefing with every deadline, event, and permission slip. So you never miss picture day again."
-- CTA button: "Start Your Free 30-Day Trial" (green or teal, high contrast)
+- CTA button: "Start Your Free 14-Day Trial" (green or teal, high contrast)
 - Below button: "No credit card required. Works with Gmail. Cancel anytime."
 - Social proof: "Join 200+ parents who stopped missing school deadlines" (adjust number as it grows; if you have zero users, skip this and use a testimonial from beta testing instead)
 
@@ -299,12 +299,12 @@ Do NOT send traffic to your homepage. Build a dedicated landing page at dailynes
 - Section 1: "How it works" in three steps. (1) Connect your Gmail. (2) DailyNest AI scans for school and activity emails. (3) Get one clean briefing every morning.
 - Section 2: Screenshot of an actual daily briefing email. This is the single most important element on the page. If the briefing looks good, people will sign up. If it looks like a robot wrote it, they won't.
 - Section 3: "Built for parents with kids in 2+ activities." Address the specific pain: "You're on 3 school email lists, 2 sports teams, a dance studio, and a religious school. That's 40+ emails a week. DailyNest reads them all."
-- Section 4: Pricing. "$20/month or $240/year. 30-day free trial. No credit card to start."
+- Section 4: Pricing. "$9.99/month billed annually ($119/year) or $12.99/month. 14-day free trial. No credit card to start."
 - Final CTA: Same button, repeated.
 
 **What to A/B test (one variable at a time):**
 - Test 1: Headline. "Never miss picture day again" vs. "One email every morning."
-- Test 2: CTA text. "Start Free Trial" vs. "Try It Free for 30 Days"
+- Test 2: CTA text. "Start Free Trial" vs. "Try It Free for 2 Weeks"
 - Test 3: Credit card. Requiring a credit card upfront will cut trial signups by 50-60% but will roughly double trial-to-paid conversion. Test both. At this volume, run each for 2 weeks and compare.
 
 ---

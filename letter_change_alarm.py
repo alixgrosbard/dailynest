@@ -37,7 +37,8 @@ PER_LETTER_ALARM = 5
 BASELINE_DAYS = 7
 EXAMPLES_PER_LETTER = 5
 
-_NAMES = {'date_check': 'the date check'}
+_NAMES = {'date_check': 'the date check',
+          'second_read': 'the second read of dates and times'}
 
 
 def alarm_enabled():

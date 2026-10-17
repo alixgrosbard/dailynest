@@ -187,7 +187,12 @@ def test_per_recipient_rerender_stays_capped_and_snapshot_equals_sent(monkeypatc
         hist = s.db.get_user_digest_history(s.user_id, 1)
         assert hist, 'no digest_history row written'
         parent_html = dict(sent)['parent@example.com']
-        assert hist[0]['digest_content'] == parent_html
+        # The account holder's mailed copy carries their own signed
+        # unsubscribe link (2026-10-07); the stored snapshot keeps the bare
+        # footer. Nothing else may differ.
+        import re as _re
+        assert hist[0]['digest_content'] == _re.sub(
+            r'/unsubscribe\?u=[^&"]+&t=[0-9a-f]+', '/unsubscribe', parent_html)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

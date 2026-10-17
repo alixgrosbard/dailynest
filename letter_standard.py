@@ -43,6 +43,7 @@ Pure: no network, no database, no model call. Fail-open to an explicit
 
 from __future__ import annotations
 
+import os
 import html as _htmllib
 import re
 from datetime import date, datetime, timedelta
@@ -412,10 +413,19 @@ def parse(html: str, sent_at: Optional[datetime] = None,
         'rows': visible,
         'hidden_rows': [r for r in rows if r['in_hidden_footer']],
         'body_text': body_text,
-        # The "what changed" snapshot comment never rides to Gmail
-        # (letter_fit.mailed_html strips it), so it is not counted.
-        'bytes': len(_SNAPSHOT_RE.sub('', raw).encode('utf-8')),
+        # Measured on what Gmail receives: letter_fit.mailed_html strips the
+        # "what changed" snapshot comment and the invisible row-origin tags.
+        'bytes': _mailed_size(raw),
     }
+
+
+def _mailed_size(raw: str) -> int:
+    """Bytes Gmail receives for this HTML (see letter_fit.mailed_bytes)."""
+    try:
+        import letter_fit
+        return letter_fit.mailed_bytes(raw)
+    except Exception:  # noqa: BLE001
+        return len(_SNAPSHOT_RE.sub('', raw or '').encode('utf-8'))
 
 
 # ---------------------------------------------------------------------------
@@ -543,12 +553,11 @@ def _kid_names_for(roster, letter) -> List[str]:
 
 
 def _org_names_for(roster) -> List[str]:
-    out = []
-    for c in _roster_children(roster):
-        s = str(c.get('school') or '').strip()
-        if s and s not in out:
-            out.append(s)
-    return out
+    """The registered schools, with which kid attends which, so a kid-named
+    row and the school-named row about the same day can be proved one fact
+    (row_hygiene.OrgNames)."""
+    import row_hygiene as rh
+    return rh.org_names_from_children(_roster_children(roster))
 
 
 # Words that say what kind of day or thing it is, not which one. Two rows
@@ -601,6 +610,16 @@ def _html_twins(a, b, kid_names, org_names) -> bool:
     if ta and ta == tb:
         return True
     if len((ta & tb) - _GENERIC_TOKENS) >= 2:
+        return True
+    clock_a, clock_b = rh.row_clock(a), rh.row_clock(b)
+    if (clock_a and clock_a == clock_b and rh.org_prefix(title_a)
+            and rh.org_prefix(title_a) == rh.org_prefix(title_b)
+            and (ta <= tb or tb <= ta) and abs(len(ta) - len(tb)) <= 2):
+        # The same organisation, the same clock, and one title wholly
+        # inside the other once the organisation and the kid's name are
+        # set aside, even when that leaves nothing: "Greenwich Pediatric
+        # Dental: Oliver" / "Greenwich Pediatric Dental: Oliver's
+        # appointment" (Becky Katz Davis, Resend HTML 2026-10-03).
         return True
     if bool(rh.org_prefix(title_a)) != bool(rh.org_prefix(title_b)):
         # One side names who it is with before the colon and the other
@@ -1120,7 +1139,8 @@ def check_change_leads(letter, roster, subject='', local_hour=None) -> list:
                     'detail': "subject does not name the change '%s'"
                     % lead[:70], 'row': None})
     first = rows[0] if rows else None
-    if first is not None and not _scl.is_schedule_change(first, 'event'):
+    if first is not None and not _scl.is_schedule_change(first, 'event',
+                                                         rows):
         out.append(_f('change_leads', "'%s' is above the change '%s'"
                       % (first['title'][:60], lead[:60]), first['_row']))
     return out
@@ -1691,10 +1711,222 @@ def fold_same_fact(rows, kind, kid_names=(), org_names=()):
                 if rh.is_curated(keep):
                     continue
                 keep, gone = gone, keep
+            # "Mason: picture day" folded into the school's own
+            # "PS 267: Picture Day": the survivor keeps the kid the other
+            # row named (Jordan Kafenbaum 2026-10-04), the detail sentences
+            # only the other row had ("Light blue background"), and the
+            # other row's own words as the evidence the kid-tag rule needs
+            # to keep that name on the pill.
+            rh.absorb_twin(keep, gone, kind, org_names=org_names)
             dropped_ids.add(id(gone))
             pairs.append((gone, keep))
     kept = [r for r in (rows or []) if id(r) not in dropped_ids]
     return kept, pairs
+
+
+def fold_undated_into_dated(events, kid_names=(), org_names=()):
+    """An undated event that is the same fact as a dated row folds into the
+    dated row (founder 2026-10-06: "we should know those dates"). The
+    comparator is ``row_hygiene.undated_twin_of_dated``; the dated row stays
+    and takes the longer description (``absorb_twin``). ONE dated twin
+    only: if more than one dated row qualifies (two days, or two same-day
+    meetings at different times) the occurrence is ambiguous and the
+    undated row is left alone (it prints under "Also mentioned", never
+    dropped). Returns ``(events, [(gone, kept)])``."""
+    import row_hygiene as rh
+    events = list(events or [])
+    # A published-calendar row is never the survivor here: it is a day of
+    # one school's calendar, and whether an undated closure belongs to it is
+    # decided by school (fold_undated_closure_into_calendar), not by words.
+    dated = [e for e in events
+             if isinstance(e, dict) and rh.row_date(e, 'event')
+             and not rh.is_published_calendar_row(e)]
+    undated = [e for e in events
+               if isinstance(e, dict) and not rh.row_date(e, 'event')
+               and not rh.is_curated(e)]
+    if not dated or not undated:
+        return events, []
+    gone, pairs = set(), []
+    for row in undated:
+        twins = [d for d in dated
+                 if rh.undated_twin_of_dated(row, d, 'event', kid_names,
+                                             org_names)]
+        if len(twins) != 1:
+            continue
+        rh.absorb_twin(twins[0], row, 'event', org_names=org_names)
+        gone.add(id(row))
+        pairs.append((row, twins[0]))
+    return [e for e in events if id(e) not in gone], pairs
+
+
+def _closure_title(row):
+    """The row's title with the closure words the published calendar's own
+    titles carry; a title that only says it in its detail line ("Fall
+    Recess", detail "School closed through 11/29") is read as closed."""
+    import school_calendar as sc
+    title = str((row or {}).get('title') or '').strip()
+    if sc._PUBLISHED_CLOSURE_RE.search(title):
+        return title
+    detail = str((row or {}).get('description') or '').strip()
+    if detail and sc._PUBLISHED_CLOSURE_RE.search(detail):
+        return title + ' - school closed'
+    return title
+
+
+def _calendar_key_of(row):
+    return (row.get('_school_calendar_key') or row.get('school_calendar_key')
+            or row.get('school_key') or '')
+
+
+def _calendar_name_of(row):
+    return str(row.get('school_name') or row.get('location') or '').strip()
+
+
+def _roster_school_keys(row, children):
+    """The school keys of the kids a row names; every registered school
+    when it names none."""
+    import school_calendar as sc
+    from row_hygiene import kid_set
+    named = kid_set(str((row or {}).get('child') or ''))
+    keys, every = set(), set()
+    for child in children or []:
+        key = sc.school_key(str((child or {}).get('school') or ''))
+        if not key:
+            continue
+        every.add(key)
+        first = str((child or {}).get('name') or '').strip().lower().split()
+        if first and first[0] in named:
+            keys.add(key)
+    return keys or every
+
+
+# The neutral group at the end of the events for a row nothing proves a day
+# for (never "Date to confirm", never under a time heading).
+ALSO_MENTIONED_HEADING = 'Also mentioned'
+
+_END_CUES = ('through', 'thru', 'until', 'till', 'to')
+
+
+def _stated_last_days(row, anchor_day):
+    """The last day(s) an undated row already states for itself: its own
+    ``end_date``, and any end its title or detail gives ("closed through
+    11/29", "Nov 25-29"), read with ``date_reader`` only. ``anchor_day``
+    (the calendar candidate's first day) settles a year-less date. Empty
+    when the row states no end."""
+    import date_reader
+    out = set()
+    own = str((row or {}).get('end_date') or '').strip()[:10]
+    if own:
+        out.add(own)
+    try:
+        anchor = date.fromisoformat(str(anchor_day)[:10])
+    except (TypeError, ValueError):
+        anchor = None
+    text = ' . '.join(str((row or {}).get(k) or '')
+                      for k in ('title', 'description'))
+    if not text.strip() or anchor is None:
+        return out
+    ranged = date_reader.parse_range(text, anchor=anchor)
+    if ranged:
+        out.add(ranged[1])
+    for hit in date_reader.find_dates(text, anchor=anchor):
+        before = text[:hit['start']].split()
+        if before and before[-1].lower().strip(',;:') in _END_CUES:
+            out.add(hit['date'])
+    return out
+
+
+def fold_undated_closure_into_calendar(events, calendar_rows, children=()):
+    """An undated school closure whose published-calendar row has dates.
+
+    "Fall Recess - school closed" with no day, detail "closed through 11/29",
+    beside the school's published calendar row Nov 25 to 29 (founder
+    2026-10-06). Reuses the calendar's own matching: ``school_calendar``'s
+    strict published-closure title test and its school identity helpers, no
+    word list of its own. Both rows have to be closures of the SAME school
+    (the calendar row's school is one of the kids' schools the row names, or
+    of every registered school when it names none) with agreeing kids, and
+    exactly one upcoming calendar span may match. Then:
+
+    - the calendar row is one of the letter's own ``events``: the undated
+      row folds into it and leaves;
+    - it is not (a stored calendar row read from the store): the undated
+      row takes the calendar's dates IN PLACE (same row object) and stays
+      one row.
+
+    A date is never guessed from the undated row's own words. A last day the
+    row already states (an ``end_date``, or "through Nov 29" read by
+    ``date_reader``) is a known partial date: the calendar span's last day
+    has to be that same day, or the row neither folds nor takes dates and
+    stays as it was. A row that folds into the letter's calendar row hands
+    over any detail that row does not already say (``absorb_twin``:
+    "Aftercare remains open until 6 PM"). Returns
+    ``(events, [(gone, kept)])``."""
+    import school_calendar as sc
+    import row_hygiene as rh
+    events = list(events or [])
+    org_names = rh.org_names_from_children(children)
+    pool = [c for c in calendar_rows or []
+            if isinstance(c, dict) and rh.row_date(c, 'event')]
+    undated = [e for e in events
+               if isinstance(e, dict) and not rh.row_date(e, 'event')
+               and not rh.is_curated(e)]
+    if not pool or not undated:
+        return events, []
+    gone, pairs = set(), []
+    for row in undated:
+        title = _closure_title(row)
+        if not sc._PUBLISHED_CLOSURE_RE.search(title):
+            continue
+        schools = _roster_school_keys(row, children)
+        if not schools:
+            continue
+        kids = rh.kid_set(str(row.get('child') or ''))
+        found = []
+        for cal in pool:
+            key = _calendar_key_of(cal)
+            if not key or sc.school_key(key) not in schools:
+                continue
+            if not sc._published_closure_titles_match(
+                    title, str(cal.get('title') or ''), _calendar_name_of(cal)):
+                continue
+            audience = cal.get('_school_calendar_children')
+            if kids and isinstance(audience, list) and audience:
+                if not kids <= rh.kid_set(','.join(audience)):
+                    continue
+            found.append(cal)
+        spans = {(rh.row_date(c, 'event'), str(c.get('end_date') or '')[:10])
+                 for c in found}
+        if len(spans) != 1:
+            continue
+        cal = found[0]
+        stated = _stated_last_days(row, rh.row_date(cal, 'event'))
+        cal_last = (str(cal.get('end_date') or '')[:10]
+                    or rh.row_date(cal, 'event'))
+        if stated and stated != {cal_last}:
+            # The row already says when it ends and the calendar says
+            # otherwise (11/29 against 11/27): neither is taken on faith.
+            continue
+        if any(cal is e for e in events):
+            rh.absorb_twin(cal, row, 'event', org_names=org_names)
+            gone.add(id(row))
+            pairs.append((row, cal))
+        else:
+            # Takes the calendar's dates in place (same row object, same
+            # place in the letter); nothing is guessed from its own words.
+            row['date'] = rh.row_date(cal, 'event')
+            end = str(cal.get('end_date') or '')[:10]
+            if end and end != row['date']:
+                row['end_date'] = end
+            row['_date_from_calendar'] = True
+    return [e for e in events if id(e) not in gone], pairs
+
+
+def undated_fold_enabled() -> bool:
+    """Kill switch UNDATED_FOLD, unset = ON for every family, `0` = the old
+    letter (undated events under "Date to confirm", never folded)."""
+    raw = str(os.environ.get('UNDATED_FOLD') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
 
 
 def one_fact_one_row(events, actions, kid_names=(), org_names=()):
@@ -1710,11 +1942,30 @@ def one_fact_one_row(events, actions, kid_names=(), org_names=()):
     events = list(events or [])
     actions = list(actions or [])
     events, canceled = rh.drop_canceled_originals(events, kid_names, org_names)
-    events, copies = rh.drop_calendar_copies(events, kid_names)
+    events, copies = rh.drop_calendar_copies(events, kid_names, org_names)
+    events, twin_spans = rh.drop_duplicate_calendar_spans(
+        events, kid_names, org_names)
     events, span_days = rh.drop_days_inside_published_span(
         events, kid_names, org_names)
     events, stale_times = rh.drop_superseded_times(events, kid_names, org_names)
-    dropped = list(canceled) + list(copies) + list(span_days) + list(stale_times)
+    events, run_days = rh.merge_consecutive_closure_days(
+        events, kid_names, org_names)
+    # A break written one row per day is one span only now: the calendar's
+    # own copy of it can be recognised (family-50's "MEA, no school" beside
+    # "MEA - no school, Kid Zone closed" on the same two days).
+    events, late_copies = rh.drop_calendar_copies(events, kid_names, org_names)
+    dropped = (list(canceled) + list(copies) + list(twin_spans)
+               + list(span_days) + list(stale_times) + list(run_days)
+               + list(late_copies))
+    # An undated event that is the same fact as a dated row folds into the
+    # dated row (founder 2026-10-06: "we should know those dates").
+    try:
+        if undated_fold_enabled():
+            events, undated_twins = fold_undated_into_dated(
+                events, kid_names, org_names)
+            dropped += list(undated_twins)
+    except Exception as e:  # noqa: BLE001  the earlier passes still stand
+        print(f'[one-brain] undated fold skipped (non-fatal): {e}')
     try:
         if enforce_enabled():
             folded_events, ev_twins = fold_same_fact(
@@ -1725,4 +1976,22 @@ def one_fact_one_row(events, actions, kid_names=(), org_names=()):
             dropped += list(ev_twins) + list(ac_twins)
     except Exception as e:  # noqa: BLE001  the earlier passes still stand
         print(f'[one-brain] standard fold skipped (non-fatal): {e}')
+    # The same row on more than one date (founder 2026-10-09): a weekly
+    # class prints once, a to-do written on two dates prints once, and the
+    # kept row says the other dates. Exact titles only.
+    try:
+        events, weekly = rh.collapse_weekly_series(events, kid_names, org_names)
+        actions, todo_dates = rh.fold_same_todo_dates(actions, kid_names, org_names)
+        dropped += list(weekly) + list(todo_dates)
+    except Exception as e:  # noqa: BLE001  the earlier passes still stand
+        print(f'[one-brain] same-row-other-date fold skipped (non-fatal): {e}')
+    # Measurement only (row_origin.py): every row a pass above dropped
+    # leaves its origin on the row that replaced it. Idempotent, so a pass
+    # that already recorded it (absorb_twin) changes nothing here.
+    try:
+        import row_origin
+        for gone, kept in dropped:
+            row_origin.merge_origin(kept, gone)
+    except Exception:  # noqa: BLE001
+        pass
     return events, actions, dropped

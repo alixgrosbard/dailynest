@@ -725,7 +725,9 @@ def test_exact_action_fold_keeps_original_source_for_opening():
         {'events': [], 'action_items': [other, tagged]},
         [{'name': 'Alex'}], '2026-09-25')
     assert len(out['action_items']) == 1
-    assert out['action_items'][0]['description'] == (
+    # The survivor keeps its own detail; the folded twin's extra words ride
+    # along (a fold never drops a fact).
+    assert out['action_items'][0]['description'].startswith(
         'A longer unvalidated detail.')
     selected = dh.collect_highlights(
         out, lambda _row: True, '2026-09-25')

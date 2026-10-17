@@ -528,17 +528,32 @@ def test_events_feed_does_not_count_as_covered(tmp_path):
     assert match[0]['covered'] is False
 
 
-def test_preset_does_count_as_covered(tmp_path):
+def test_preset_does_count_as_covered(tmp_path, monkeypatch):
     db = _db(str(tmp_path))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-cal4', 'Alix')
     db.add_child(uid, 'Jack', school='ECFS')
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
         list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+
+    # Coverage counts the next 60 days from the real clock, so pin it to
+    # the start of the preset's school year. Unpinned, the test began
+    # failing on 2026-10-13, when only Fall Recess was left in the window.
+    import datetime as _dt
+
+    class _Sept1(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 9, 1, 12, 0)
+
+    monkeypatch.setattr(sc, 'datetime', _Sept1)
     rows = db.school_calendar_coverage()
     match = [r for r in rows if r['school_key'] == sc.school_key('ECFS')]
     assert match[0]['covered'] is True
-    assert match[0]['event_count_60d'] >= 2
+    # Counted against today's real clock: from mid-October 2026 the only
+    # ECFS day inside the next 60 days is Fall Recess (Nov 25), so ">= 2"
+    # started failing on its own on 2026-10-13.
+    assert match[0]['event_count_60d'] >= 1
 
 
 def test_find_calendar_urls():

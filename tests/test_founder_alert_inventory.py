@@ -17,7 +17,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'tests/fixtures/founder_alert_sender_inventory.json'
 CALLEES = frozenset({
-    'send_email', 'send_alert_email', '_send_admin_alert',
+    'send_email', 'send_customer_email', 'send_alert_email', '_send_admin_alert',
     'enqueue_account_alert', 'queue_signup_alert', 'queue_gmail_status_alert',
     'queue_recovery_alert', 'queue_delivery_failure_alert',
     'send_founder_alert', 'retry_founder_alert',

@@ -57,9 +57,12 @@ CONFIRM_PARTY = _email(
 
 # --- the switch ------------------------------------------------------------
 
-def test_off_by_default_and_founder_only(monkeypatch):
+def test_on_by_default_founder_only_and_zero_turns_it_off(monkeypatch):
     monkeypatch.delenv('REMINDER_MEMORY_ENABLED', raising=False)
     monkeypatch.delenv('REMINDER_MEMORY_ACCOUNTS', raising=False)
+    assert rm.enabled_for('alixgrosbard@gmail.com')
+    assert not rm.enabled_for('someone@example.com')
+    monkeypatch.setenv('REMINDER_MEMORY_ENABLED', '0')
     assert not rm.enabled_for('alixgrosbard@gmail.com')
     monkeypatch.setenv('REMINDER_MEMORY_ENABLED', '1')
     assert rm.enabled_for('AlixGrosbard@gmail.com')

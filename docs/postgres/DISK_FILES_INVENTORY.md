@@ -68,6 +68,7 @@ where that is true.
 | Digest 2.0 shadow copies | `oneshot_digest.py` | **Moved to R2 (2026-10-01)**, `reports/oneshot_shadows/`. The disk folder is only the fallback while the R2 env vars are unset, and is still read for older copies. |
 | Four-policy nightly gate | `digest_policy_gate.py` | **Moved to R2 (2026-10-01)**, `reports/digest_policy_gate/`; its nightly claims moved to `app_state`. |
 | Prompt cache and picture-reading benches | `prompt_cache_bench.py`, `image_effort_bench.py` | **Moved to R2 (2026-10-01)** with the shadow copies they are saved beside. |
+| Grader input captures (pilot families) | `grader_capture.py` | **On the disk on purpose (2026-10-15):** `grader_captures/<user_id>/*.json`, the emails a pilot letter was built from, for the offline grader. Customer email text, so kept off R2. 21 days, capped at 150 MB. Losing it only means those letters can't be graded; nothing a customer sees. Delete with the module when the grader's answer set is frozen. |
 
 ### Caches: safe to lose, they rebuild
 

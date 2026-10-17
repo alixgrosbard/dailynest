@@ -1,6 +1,8 @@
 """The trial length must say the same thing everywhere.
 
-Changed 14 -> 30 days on 2026-07-30 (founder). Python code calls
+Changed 14 -> 30 days on 2026-07-30 (founder), then back to 14 ("2 weeks
+free") on 2026-10-07 with the new $9.99 / $119 / $12.99 pricing. The STALE
+pattern below now guards against the retired 30-day wording. Python code calls
 billing.trial_days_for_cohort, so it cannot drift. Static marketing and legal
 pages carry the literal, and those are what actually went stale last time:
 until 2026-07-16 the demo_funnel cohort was GRANTED 14 days against a promised
@@ -57,15 +59,14 @@ PLANNING_DOCS = [
 # only looked for days. Nothing was found stating the trial in weeks, but the
 # pattern belongs in the guard so it cannot be introduced later.
 STALE = re.compile(
-    r'\b14[- ]day (?:free )?trial'
-    r'|free (?:for )?14 days'
-    r'|14 days free'
-    r'|charge until day 14'
-    r"|charged until (?:your )?14"
-    r'|(?:two|2)[- ]weeks? (?:free )?trial'
-    r'|(?:free )?trial (?:is |lasts )?(?:two|2) weeks'
-    r'|free for (?:two|2) weeks'
-    r'|(?:two|2) weeks free',
+    r'\b30[- ]day (?:free )?trial'
+    r'|free (?:for )?30 days'
+    r'|30 days free'
+    r'|charge until day 30'
+    r"|charged until (?:your )?30"
+    r'|(?:four|4)[- ]weeks? (?:free )?trial'
+    r'|free for (?:four|4) weeks'
+    r'|your free month',
     re.I)
 
 
@@ -79,23 +80,23 @@ def _trial_days():
     return billing.trial_days_for_cohort(None)
 
 
-def test_the_source_of_truth_is_thirty():
-    assert _trial_days() == 30
+def test_the_source_of_truth_is_fourteen():
+    assert _trial_days() == 14
 
 
 def test_every_cohort_gets_the_same_length():
     """The cohort list survives for analytics, but it must no longer change the
-    number: both campaigns promised 30 and everyone now gets 30."""
+    number: everyone gets the same 14 days."""
     import billing
     for cohort in (None, '', 'mothersday_2026', 'demo_funnel', 'unknown_cohort'):
-        assert billing.trial_days_for_cohort(cohort) == 30, cohort
+        assert billing.trial_days_for_cohort(cohort) == 14, cohort
 
 
 @pytest.mark.parametrize('rel', SURFACES + PLANNING_DOCS)
 def test_no_surface_still_says_fourteen(rel):
     hit = STALE.search(_read(rel))
     assert hit is None, (
-        '%s still states a 14-day trial (%r) while trial_days_for_cohort '
+        '%s still states a retired 30-day trial (%r) while trial_days_for_cohort '
         'returns %d' % (rel, hit.group(0) if hit else '', _trial_days()))
 
 
@@ -113,25 +114,25 @@ def test_any_stated_number_matches_the_source(rel):
 
 class TestZeroDollarEmphasis:
     """Founder 2026-07-30: put the free month at the top of anywhere we list
-    pricing. Reworded 2026-08-27 to "Pay nothing for 30 days" so the line
+    pricing. Reworded 2026-08-27 to "Pay nothing for 2 weeks" so the line
     matches the actual trial length, not a calendar month."""
 
     # The wording is per-surface because the CLAIM is per-surface.
     #
-    # landing, pricing, and onboard/plan are pre-charge: 30 days really are
+    # landing, pricing, and onboard/plan are pre-charge: 2 weeks really are
     # ahead of her.
     #
     # billing/setup_required is NOT: it is reached by someone who already
     # completed onboarding, already had her first briefing sent
     # (web_server.py:3109 fires it before the Stripe redirect), and is already
     # on a running trial clock that /billing/checkout pins Stripe to. On day 25
-    # "pay nothing for 30 days" would be false. It says "$0 today" instead --
+    # "pay nothing for 2 weeks" would be false. It says "$0 today" instead --
     # same rule, still the first number on the page, but a claim that holds for
     # everyone who actually sees it.
     PRICING_SURFACES = {
-        'templates/landing.html': 'Pay nothing for 30 days',
-        'templates/pricing.html': 'Pay nothing for 30 days',
-        'templates/onboard/plan.html': 'Pay nothing for 30 days',
+        'templates/landing.html': 'Pay nothing for 2 weeks',
+        'templates/pricing.html': 'Pay nothing for 2 weeks',
+        'templates/onboard/plan.html': 'Pay nothing for 2 weeks',
         'templates/billing/setup_required.html': 'You pay $0 today',
     }
 
@@ -147,7 +148,7 @@ class TestZeroDollarEmphasis:
 
     def test_on_the_homepage_it_sits_above_the_price(self):
         src = _read('templates/landing.html')
-        zero = src.index('Pay nothing for 30 days')
+        zero = src.index('Pay nothing for 2 weeks')
         price = src.index('id="lp-price-amount"')
         assert zero < price, (
             'the free-month line renders below the price; it is meant to be '
@@ -156,30 +157,28 @@ class TestZeroDollarEmphasis:
     def test_on_onboarding_it_sits_above_the_cadence_choice(self):
         src = _read('templates/onboard/plan.html')
         # The legacy screen. The SIGNUP_V2 last step (2026-09-02) states the
-        # free month in its plan header ("Free for 30 days, then") instead.
+        # free month in its plan header ("Free for 2 weeks, then") instead.
         if '{% if signup_v2_on %}' in src:
             v2 = src[:src.index('\n{% else %}\n')]
-            assert v2.index('Free for 30 days') < v2.index('name="billing_cadence"')
+            assert v2.index('Free for 2 weeks') < v2.index('name="billing_cadence"')
             src = src[src.index('\n{% else %}\n'):]
-        zero = src.index('Pay nothing for 30 days')
+        zero = src.index('Pay nothing for 2 weeks')
         first_option = src.index('name="billing_cadence"')
         assert zero < first_option
 
 
-def test_the_guard_would_catch_a_weeks_phrasing():
-    """Meta-test. The 2026-07-30 gap was that the sweep looked only for days,
-    so a page could have said "two weeks free trial" and passed. Prove the
-    pattern now catches it, rather than trusting that it does."""
-    for phrasing in ('2-week trial', 'two week free trial', 'free for two weeks',
-                     '14-day free trial', '14 days free'):
+def test_the_guard_would_catch_the_retired_thirty_day_phrasing():
+    """Meta-test: prove the pattern catches the retired wording rather than
+    trusting that it does."""
+    for phrasing in ('30-day trial', '30-day free trial', 'free for 30 days',
+                     '30 days free', 'your free month'):
         assert STALE.search(phrasing), 'guard misses %r' % phrasing
 
 
-def test_the_guard_does_not_trip_on_unrelated_two_week_copy():
-    """"Pause for 2 weeks" (vacation pause) and "an early dismissal mentioned
-    in a thread from two weeks ago" (the about page story) are not trial
-    claims. A guard that flags them gets switched off."""
-    for benign in ('Pause for 2 weeks', 'a thread from two weeks ago',
-                   'the past 14 days', '14-day cooldown',
-                   "You've been on DailyNest for two weeks"):
+def test_the_guard_does_not_trip_on_unrelated_thirty_day_copy():
+    """"The last 30 days" (the first-briefing look-back), "30 days notice" of a
+    price change and the 30-day dashboard window are not trial claims."""
+    for benign in ('It looks back over the last 30 days', 'at least 30 days notice',
+                   'Digest content is retained for 30 days', '30-day cleanup schedule',
+                   'Pause for 2 weeks', '14-day free trial'):
         assert not STALE.search(benign), 'guard false-positives on %r' % benign

@@ -300,13 +300,28 @@ class TestADayOfAPublishedBreak:
         kept, _ = rh.drop_days_inside_published_span([span, day], [])
         assert len(kept) == 2
 
-    def test_a_span_that_is_not_from_the_calendar_is_not_a_break(self):
+    def test_a_writers_span_absorbs_a_day_only_when_both_are_days_off(self):
+        # Widened 2026-10-04 (Alix, 14-family audit): a multi-day row from an
+        # email is a span too. It absorbs a day of the same school only when
+        # both say school is closed (or share the same clock). Before, a span
+        # not from the calendar never did, and Walnut Acres' day row printed
+        # beside its own "Fall Break - No School Oct 5-12".
         writer_span = _fbcwp_span()
         writer_span.pop('school_calendar_key')
         day = _ev('FBCWP: Fall Break - no school', '2026-09-30',
                   location='First Baptist Cumming Weekday Preschool')
-        kept, _ = rh.drop_days_inside_published_span([writer_span, day],
-                                                     HAMILTON_KIDS, HAMILTON_ORGS)
+        kept, dropped = rh.drop_days_inside_published_span(
+            [writer_span, day], HAMILTON_KIDS, HAMILTON_ORGS)
+        assert kept == [writer_span] and dropped == [(day, writer_span)]
+
+    def test_a_writers_span_that_is_not_a_day_off_absorbs_nothing(self):
+        camp = _ev('Fall Break Camp', '2026-09-28', kid='Carter',
+                   end='2026-10-02',
+                   location='First Baptist Cumming Weekday Preschool')
+        day = _ev('FBCWP: Fall Break Camp', '2026-09-30',
+                  location='First Baptist Cumming Weekday Preschool')
+        kept, _ = rh.drop_days_inside_published_span(
+            [camp, day], HAMILTON_KIDS, HAMILTON_ORGS)
         assert len(kept) == 2
 
 

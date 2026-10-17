@@ -37,6 +37,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import attachment_text
+import row_origin as _row_origin
 import stored_clock
 
 # Keep the most recent N emails when the window is bigger than one call can
@@ -2328,7 +2329,14 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
    or newsletter-posted notice, class-parent introduction, or link-only ping.
    A photo or gallery link may accompany a substantive classroom narrative
    but cannot create an opening by itself. A gallery link belongs only on a
-   real recap, never as the recap itself. Never write meta-commentary such as
+   real recap, never as the recap itself. A teacher's own class newsletter
+   or weekly update for a registered child always gets that child's opening
+   (Alix 2026-10-10: "For classroom updates, we usually do a blurb at the
+   top with a link out to photos"), even when most of it is reminders and
+   sign-ups: write 1-3 sentences on what the class is doing or working on
+   (what they learned, the home-school focus, what the children will do
+   next) from that email's own words, and copy its photo album link. Its
+   asks and reminders still get their own rows. Never write meta-commentary such as
    "no learning recap," "logistics-only," or "email does not contain."
    Keep important logistics as normal event or action rows with every
    condition, date, and source fact intact; they do not require an opening.
@@ -2460,8 +2468,7 @@ Rules:{classroom_rule}
    dates in titles.
 6. Deduplicate: one entry per real-world event or task, even if several
    emails mention it; a Welcome Picnic plus Link Family picnic is one event, and one newsletter naming the same picnic twice is still ONE picnic. Reconcile an explicit schedule change only when the source proves the same event and clear supersession; then use the latest.
-   Preserve distinct events, children, and institutions. Conflicting times without clear supersession must state the uncertainty, never two confirmed instructions or a guessed time.
-   Keep each date and time with its named activity in a multi-event newsletter. RSVP is a to-do, not a second calendar row.
+   Preserve distinct events, children, and institutions. Conflicting times without clear supersession follow rule 12a: never two confirmed instructions or a guessed time. Keep each date and time with its named activity in a multi-event newsletter. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.
@@ -2480,6 +2487,7 @@ its body -- it proves the link; never paraphrase.
     was stored.
 12. Put a place in location. An org goes on a title only when it RUNS it;
     a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
+12a. Write what is true, never how you know it. Never describe our sources, notes, listings, storage or conflicts between them, and never use words like "stored", "listed", "another note", "notices list", or "the calendar says X but the email says Y". When two times disagree, give the one the most recent primary email states; if you truly cannot tell, write the single phrase "time to confirm" and nothing else.
 {evidence_rule_text}{source_rule_text}
 {extra_rules}
 """
@@ -4181,6 +4189,10 @@ def _normalize_parsed(data, children, one_brain=False):
             'series_key_evidence': str(e.get('series_key_evidence') or '').strip(),
             '_state_item_id': str(e.get('item_id') or '').strip(),
         }
+        # Where the row came from (measurement only, row_origin.py): a
+        # writer row that echoes a stored id, or a new one.
+        row['_origin'] = (_row_origin.WRITER_MEMORY_ID
+                          if row['_state_item_id'] else _row_origin.WRITER_NEW)
         if one_brain:
             end_time = str(e.get('end_time') or '').strip()
             if end_time:
@@ -4256,6 +4268,8 @@ def _normalize_parsed(data, children, one_brain=False):
             'series_key_evidence': str(a.get('series_key_evidence') or '').strip(),
             '_state_item_id': str(a.get('item_id') or '').strip(),
         }
+        row['_origin'] = (_row_origin.WRITER_MEMORY_ID
+                          if row['_state_item_id'] else _row_origin.WRITER_NEW)
         if one_brain:
             row['_editorial_layer'] = _editorial_layer(a.get('layer'))
             # Relationship fields are display claims only.  A model never
@@ -7996,7 +8010,8 @@ def one_brain_parent_life_findings(parsed, children=None):
 # Every one-brain junk floor that hides rows in the finalizer. A class
 # missing here renders hidden but is NOT stored hidden, so tomorrow's
 # Remember block carries the row back in.
-_ONE_BRAIN_FLOOR_CLASSES = ('parent_life', 'creator_pitch', 'standing_rule')
+_ONE_BRAIN_FLOOR_CLASSES = ('parent_life', 'creator_pitch', 'standing_rule',
+                            'duplicate_fold')
 
 
 def _one_brain_apply_hide_findings(parsed, findings, label, cls):
@@ -11231,6 +11246,7 @@ def reconcile_source_backed_schedule_amendments(
         row['source_subject'] = proof_tuple[1]
         row['source_sender'] = proof_tuple[2]
         row['source_mailbox_user_id'] = source_mailbox
+        row['_source_received_at'] = str(source.get('received_at') or '')
         row['_source_quote_proof'] = _SOURCE_QUOTE_PROOF
         row['_source_quote_proof_source'] = proof_tuple
         row['_source_mailbox_proof'] = (_VERIFIED_SOURCE_MAILBOX, proof_tuple)
@@ -11293,6 +11309,17 @@ def reconcile_source_backed_schedule_amendments(
         resolved_ids.add(event_id)
         survivors[event_id] = row
     if resolved_ids:
+        # Measurement only (row_origin.py): the amendment never mints a
+        # row, it adjusts one. Record that it touched the survivor, and
+        # any twin it drops folds its origin into that survivor.
+        for _gone in events:
+            _sid = str(_gone.get('_state_item_id') or '')
+            _survivor = survivors.get(_sid)
+            if _sid in resolved_ids and _survivor is not None \
+                    and _survivor is not _gone:
+                _row_origin.merge_origin(_survivor, _gone)
+        for _survivor in survivors.values():
+            _row_origin.note(_survivor, _row_origin.AMENDMENT)
         parsed['events'] = [row for row in events
                             if (str(row.get('_state_item_id') or '')
                                 not in resolved_ids)
@@ -11418,6 +11445,11 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
                     or _placeholder_gmail_id(item.get('gmail_id'))):
             item['gmail_id'] = gid
             item['source_email_id'] = gid
+            # Gmail's own receipt clock for this source (internalDate, ms).
+            # since_yesterday.py reads it to PROVE an email arrived after
+            # the last letter before calling a row "new" or "changed"; a
+            # row with no clock is never news (Codex review 2026-10-08).
+            item['_source_received_at'] = str(em.get('received_at') or '')
         subj = (em.get('subject') or '').strip()
         if subj and (authoritative
                      or not (item.get('source_subject') or '').strip()):
@@ -11808,6 +11840,11 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
         else:
             return
 
+        # A writer row that carried no id but matched one stored row by
+        # title and date is the writer retyping a Remember line (best
+        # effort, measurement only: row_origin.py).
+        if (not state_id and item.get('_origin') == _row_origin.WRITER_NEW):
+            item['_origin'] = _row_origin.WRITER_MEMORY_NOID
         gid = (row.get('source_email_id') or row.get('gmail_id') or '').strip()
         subj = (row.get('source_subject') or '').strip()
         sender = (row.get('source_sender') or '').strip()
@@ -12393,13 +12430,24 @@ def _merge_one_brain_provable_twins(existing, duplicate):
     """Keep the fullest deterministic representation of one source fact."""
     existing_kind = str(existing.get('source_kind') or '').casefold()
     duplicate_kind = str(duplicate.get('source_kind') or '').casefold()
+    # Keep the survivor's origin, and record the twin's (row_origin.py).
+    # Pinned BEFORE the blanket copy below so an untagged survivor never
+    # inherits the twin's origin.
+    _row_origin.stamp(existing, _row_origin.origin_of(existing))
+    _kept_merged = _row_origin.merged_of(existing)
     for key, value in duplicate.items():
         if not existing.get(key) and value not in (None, ''):
             existing[key] = value
-    old_description = str(existing.get('description') or '').strip()
-    new_description = str(duplicate.get('description') or '').strip()
-    if len(new_description) > len(old_description):
-        existing['description'] = duplicate.get('description')
+    existing.pop(_row_origin.MERGED_KEY, None)
+    if _kept_merged:
+        existing[_row_origin.MERGED_KEY] = _kept_merged
+    _row_origin.merge_origin(existing, duplicate)
+    import row_hygiene as _rh
+    merged_detail = _rh.merge_detail(
+        existing, duplicate,
+        'action' if (existing.get('task') and not existing.get('title')) else 'event')
+    if merged_detail != str(existing.get('description') or '').strip():
+        existing['description'] = merged_detail
     if duplicate.get('_editorial_layer') == 'must_know':
         existing['_editorial_layer'] = 'must_know'
     if existing_kind == 'memory' and duplicate_kind == 'email':
@@ -12526,6 +12574,7 @@ def _one_brain_merge_twin(survivor, twin):
     if (_one_brain_twin_audience(survivor.get('child')) == 'family'
             and _one_brain_twin_audience(twin.get('child')) != 'family'):
         survivor['child'] = twin.get('child')
+    _rh.carry_kid_evidence(survivor, twin)
     return survivor
 
 
@@ -12539,6 +12588,118 @@ def _one_brain_audit_kid_pills(parsed, children):
     """
     from kid_tag import audit_letter
     return audit_letter(parsed, children)
+
+
+_STORE_ID_KEYS = ('_carried_id', 'event_id', '_action_id')
+
+
+def _row_store_ids(row):
+    ids = {str(row.get(k)) for k in _STORE_ID_KEYS if row.get(k)}
+    if row.get('_state_id_accepted') and row.get('_state_item_id'):
+        ids.add(str(row['_state_item_id']))
+    return ids
+
+
+def _link_fold(survivor, twin):
+    """Tie a folded twin to the row that absorbed it with a plain string key
+    (it survives a checkpoint round trip, an object reference would not), so
+    persist can ask "did the survivor actually get stored?" before it hides
+    the twin's stored row."""
+    import uuid
+    key = survivor.get('_fold_key')
+    if not key:
+        key = uuid.uuid4().hex[:12]
+        survivor['_fold_key'] = key
+    if isinstance(twin, dict):
+        twin['_folded_into_key'] = key
+    return key
+
+
+def _note_folded_store_twin(parsed, kind, twin, survivor, require_persisted=False,
+                            why='', identity_only=False):
+    """Remember a folded twin that is a STORED row (carry-forward brought it
+    back), so persist can mark that stored row hidden (`duplicate_fold`) and
+    tomorrow's carry-forward and Remember block stop offering it. A twin
+    that was only ever a writer row has no stored copy and needs nothing.
+
+    The twin's stored row is hidden ONLY if the survivor ended persist
+    stored (`_fold_survivor_stored`): hiding it when the survivor's save
+    failed would leave neither copy tomorrow. ``require_persisted`` is for a
+    survivor that IS the old stored row under a new title: its own old id
+    does not count, it must have been written under a fresh one.
+
+    ``why`` names the fold (exact / paraphrase / retitled / judged_same)
+    for item_identity.py, which links only folds made on proof.
+    ``identity_only`` notes are for item_identity alone: the
+    FOLD_HIDES_STORED_TWINS sweep ignores them, so that switch keeps
+    exactly the behaviour it had."""
+    try:
+        same_row = survivor is twin
+        if identity_only:
+            # Exact folds call this for every twin; only a twin that is a
+            # stored row needs a note, and only then are fold keys set.
+            probe = _row_store_ids(twin) - (
+                _row_store_ids(survivor) if isinstance(survivor, dict) else set())
+            if not probe:
+                return
+        if same_row:
+            key = _link_fold(survivor, None)
+            ids = _row_store_ids(twin)
+        else:
+            key = _link_fold(survivor, twin) if isinstance(survivor, dict) and survivor else ''
+            ids = _row_store_ids(twin) - (_row_store_ids(survivor) if isinstance(survivor, dict) else set())
+        if not ids:
+            return
+        notes = parsed.setdefault('_folded_store_twins', [])
+        import row_hygiene as _rh
+        same_source = bool(
+            not same_row and isinstance(survivor, dict)
+            and _rh.source_id(twin) and _rh.source_id(twin) == _rh.source_id(survivor))
+        for item_id in sorted(ids):
+            notes.append({'kind': kind, 'id': item_id, 'survivor_key': key,
+                          'require_persisted': bool(require_persisted),
+                          'why': str(why or ''),
+                          'same_source': same_source,
+                          'identity_only': bool(identity_only),
+                          'title': str(twin.get('title') or twin.get('task') or '')})
+    except Exception as exc:  # noqa: BLE001
+        print(f'[one-brain] folded-twin note skipped (non-fatal): {exc}')
+
+
+def _fold_survivor_stored(parsed, key, require_persisted=False):
+    """True when the row carrying fold key ``key`` was stored by persist
+    (`event_id` / `_action_id`), or, unless ``require_persisted``, is itself
+    a stored row carried back under its own id. A missing key means a note
+    from before keys existed: allow."""
+    if not key:
+        return True
+    for list_key, id_key in (('events', 'event_id'), ('action_items', '_action_id')):
+        for row in parsed.get(list_key) or []:
+            if not isinstance(row, dict) or row.get('_fold_key') != key:
+                continue
+            if row.get(id_key):
+                return True
+            if not require_persisted and row.get('_carried_id'):
+                return True
+    return False
+
+
+def _merge_carried_rewrite(parsed, carried, fresh, kind, kid_names, org_names):
+    """The carried (stored) row absorbs the writer's rewrite of it: it keeps
+    its own stored id and gains the writer's fuller title and text. If the
+    title changes, persist stores the fuller one and the old stored row is
+    hidden by the folded-twin sweep, so the store converges on one row."""
+    import row_hygiene as _rh
+    from same_fact_judge import _merge
+    if (_rh._specificity(fresh, kind, kid_names, org_names)
+            > _rh._specificity(carried, kind, kid_names, org_names)):
+        key = 'title' if kind == 'event' else 'task'
+        if fresh.get(key):
+            _note_folded_store_twin(parsed, kind, carried, carried,
+                                    require_persisted=True, why='retitled')
+            carried['_carried_title_was'] = carried.get(key)
+            carried[key] = fresh[key]
+    _merge(carried, fresh, kind)
 
 
 def _one_brain_fold_paraphrase_twins(parsed, children):
@@ -12572,6 +12733,9 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             school = str(child.get('school') or '').strip()
             if school and school not in org_names:
                 org_names.append(school)
+        # Same list, plus which kid attends which school, so a kid-named row
+        # and the school-named row about the same day can be proved one fact.
+        org_names = _rh.org_names_from_children(children)
         folded_total = 0
 
         def _fold_rows_without_crossing_game_guards(candidate_rows):
@@ -12612,6 +12776,28 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                         rows.remove(calendar_row)
                         folded_total += 1
                 parsed[key] = rows
+            # THE STORE REPEAT (Marciniak "RE@Fourth U" and Vlasto's Photo
+            # Day, Oct 2026): carry-forward brings yesterday's row back and
+            # the writer rewrites it from the SAME email. Fold the writer's
+            # row into the carried one by source email, before any title
+            # comparison, keeping the stored row's id.
+            carried_pairs = _rh.carried_rewrite_pairs(
+                [r for r in rows if _one_brain_calendar_scope(r) is None],
+                kind, kid_names, org_names)
+            if carried_pairs:
+                gone_ids = set()
+                for carried_row, fresh_row in carried_pairs:
+                    _merge_carried_rewrite(parsed, carried_row, fresh_row, kind,
+                                           kid_names, org_names)
+                    gone_ids.add(id(fresh_row))
+                    print(f"[one-brain] carried row and its rewrite are one "
+                          f"({kind}): "
+                          f"{str(fresh_row.get('title') or fresh_row.get('task') or '')[:80]!r}"
+                          f" folded into "
+                          f"{str(carried_row.get('title') or carried_row.get('task') or '')[:80]!r}")
+                rows = [r for r in rows if id(r) not in gone_ids]
+                parsed[key] = rows
+                folded_total += len(carried_pairs)
             # Calendar facts can share Family, date, and wording while
             # describing different schools. Keep every fold within its
             # calendar; ordinary email rows retain their existing rules.
@@ -12727,6 +12913,8 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
                         survivor_note['_opening_snapshot'] = snapshot
                         survivor['day_highlight'] = survivor_note
                 safe_folds.append((twin, survivor))
+                _note_folded_store_twin(parsed, kind, twin, survivor,
+                                        why='paraphrase')
                 _one_brain_merge_twin(survivor, twin)
                 print(f"[one-brain] same fact, two wordings ({kind}): "
                       f"folded {str(twin.get('title') or twin.get('task') or '')[:80]!r}"
@@ -12752,6 +12940,9 @@ def _one_brain_fold_paraphrase_twins(parsed, children):
             ev_kept.extend(survivors)
             cross.extend(twins)
         for ev, act in cross:
+            _note_folded_store_twin(parsed, 'event', ev, act,
+                                    why='event_todo')
+            _row_origin.merge_origin(act, ev)
             for field in ('time', 'location', 'gmail_id', 'source_subject',
                           'source_sender'):
                 if not act.get(field) and ev.get(field):
@@ -12981,6 +13172,7 @@ def _one_brain_group_game_occurrences(parsed):
                                   str(item[1].get('source_ref') or ''))):
             _one_brain_add_game_detail(details, row.get('title'))
             _one_brain_add_game_detail(details, row.get('description'))
+            _row_origin.merge_origin(anchor, row)
             if kind == 'generic':
                 title = str(row.get('title') or '').strip()
                 if title and title not in context_titles:
@@ -13023,19 +13215,37 @@ def _one_brain_group_game_occurrences(parsed):
     return parsed
 
 
-def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
+def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
+                           second_read=None):
     """EVERY DATE IN A LETTER IS WRITTEN IN ITS EMAIL (founder 2026-09-30:
     "DAILY NEST MUST NEVER GET A DATE WRONG"). A date the row's own email
     does not state for it is corrected to the date the email does state,
     or dropped to "date to confirm". Store-carried rows are re-checked
     against their original email on a live build. See date_proof.py.
-    Fail-open: any error leaves the letter as the writer wrote it."""
+    Fail-open: any error leaves the letter as the writer wrote it.
+
+    `second_read` (default: `live_fetch`): also run the model second read
+    (date_second_read.py) over every eligible row not yet read. The live
+    path calls this twice, before the finalizer (with the fetched originals)
+    and again over the finished letter, so rows added in between (the
+    opening letters' second read, the school and amendment passes) are read
+    too; a row is read once."""
+    # A parent-set date is protected whatever else fails: this read stands
+    # on its own, and an unreadable answer protects every row (Astra, PR 647).
+    fixed = None
+    try:
+        import date_proof
+        fixed = date_proof.parent_fixed_rows(db, user_id, parsed)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[date-proof] parent protection unreadable: {exc}')
+    out = None
     try:
         import date_proof
         fetch = None
         if live_fetch and (os.environ.get('DATE_PROOF_FETCH') or '1').strip() != '0':
             from amendment_source_context import fetch_original_source as fetch
-        fixed = date_proof.parent_fixed_rows(db, user_id, parsed)
+        if fixed is None:
+            raise RuntimeError('parent protection unreadable')
 
         def _forward(source_id):
             getter = getattr(db, 'get_submitted_source', None)
@@ -13060,7 +13270,61 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch):
                 out['changed'], live=bool(live_fetch))
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] skipped (fail-open): {exc}')
+        out = None
+    # THE SECOND READ (founder 2026-10-15, 11 families with a wrong date on
+    # Oct 14): a model reads every dated row beside the email it cites and
+    # code verifies each change against an exact quote. Live builds only,
+    # each row once, fail-open. See date_second_read.py. The originals the
+    # date check fetched ride on `parsed` to the second pass over the
+    # finished letter, and leave it there.
+    if second_read is None:
+        second_read = bool(live_fetch)
+    originals = {}
+    if isinstance(parsed, dict):
+        originals = dict(parsed.pop('_second_read_originals', None) or {})
+        originals.update((out or {}).get('originals') or {})
+    if second_read and fixed is None:
+        print('[date-second-read] skipped: parent protection unreadable')
+    elif second_read:
+        try:
+            import date_second_read
+            if date_second_read.enabled():
+                if live_fetch and originals and isinstance(parsed, dict):
+                    # The first pass keeps them for the second; the second
+                    # pass pops them above, so they never reach persist.
+                    parsed['_second_read_originals'] = originals
+                summary = date_second_read.read_letter(
+                    parsed, emails or [],
+                    letter_day=_second_read_letter_day(db, user_id),
+                    originals=originals,
+                    parent_fixed_ids=fixed,
+                    user_id=user_id)
+                if summary.get('changes'):
+                    import letter_change_alarm
+                    email = ''
+                    try:
+                        email = (db.get_user(user_id) or {}).get('email') or ''
+                    except Exception:  # noqa: BLE001
+                        pass
+                    letter_change_alarm.record(
+                        db, user_id, email, date_second_read.CHANGER,
+                        summary.get('mode'), summary['changes'], live=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[date-second-read] skipped (fail-open): {exc}')
     return parsed
+
+
+def _second_read_letter_day(db, user_id):
+    """Today in the family's own timezone; the build's own clock as a
+    fallback. Only used to resolve "this week" / "tomorrow"."""
+    try:
+        from zoneinfo import ZoneInfo
+        tz = (db.get_user(user_id) or {}).get('timezone') or ''
+        if tz:
+            return datetime.now(ZoneInfo(tz)).date()
+    except Exception:  # noqa: BLE001
+        pass
+    return datetime.now().date()
 
 
 def _store_one_brain_date_corrections(db, user_id, parsed):
@@ -13070,6 +13334,12 @@ def _store_one_brain_date_corrections(db, user_id, parsed):
             date_proof.store_corrections(db, user_id, parsed)
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] store correction skipped: {exc}')
+    try:
+        import date_second_read
+        if date_second_read.scope() == 'act':
+            date_second_read.store_corrections(db, user_id, parsed)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[date-second-read] store correction skipped: {exc}')
 
 
 _INTERNAL_TITLE_LABEL_RE = re.compile(
@@ -13097,7 +13367,7 @@ def _one_brain_strip_internal_title_labels(parsed):
                 row[title_key] = strip_internal_title_label(row[title_key])
 
 
-def refold_letter_rows(parsed, children):
+def refold_letter_rows(parsed, children, judge_ctx=None):
     """Run the paraphrase fold again over a letter that has since grown.
 
     ``finalize_one_brain_letter`` folds what the writer produced, but rows
@@ -13109,13 +13379,39 @@ def refold_letter_rows(parsed, children):
     """
     try:
         _one_brain_strip_internal_title_labels(parsed)
-        return _one_brain_fold_paraphrase_twins(parsed, children) or parsed
+        parsed = _one_brain_fold_paraphrase_twins(parsed, children) or parsed
+        _one_brain_judge_same_fact(parsed, children, judge_ctx)
+        return parsed
     except Exception as exc:  # noqa: BLE001
         print(f"[one-brain] refold skipped (non-fatal): {exc}")
         return parsed
 
 
-def finalize_one_brain_letter(parsed, children, today_iso=None):
+def _one_brain_judge_same_fact(parsed, children, judge_ctx):
+    """The AI same-fact judge (same_fact_judge.py) on the near misses the
+    word comparator refused. Only where the caller supplies a context
+    (the live letter path: the source emails and the user); the offline
+    renderers, shadows and every other finalize call never ask a model.
+    Fail-open."""
+    if not judge_ctx:
+        return 0
+    try:
+        import same_fact_judge
+        # SAME_FACT_JUDGE_ENABLED: unset = pilot accounts only, 1 = everyone,
+        # 0 = nobody. No client and no fold from the judge when this family
+        # is off. The word-proved folds above already ran.
+        if not same_fact_judge.enabled(judge_ctx.get('user_id')):
+            return 0
+        return same_fact_judge.apply(
+            parsed, children, emails=judge_ctx.get('emails'),
+            client=judge_ctx.get('client'), model=judge_ctx.get('model'),
+            user_id=judge_ctx.get('user_id'))
+    except Exception as exc:  # noqa: BLE001
+        print(f'[same-fact] skipped (non-fatal): {exc}')
+        return 0
+
+
+def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
     """Apply provable corrections without making editorial judgments.
 
     This is the only post-writer editorial-normalization pass in one-brain
@@ -13169,6 +13465,8 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
                 continue
             identity = _one_brain_provable_twin_identity(row, kind)
             if identity in seen:
+                _note_folded_store_twin(parsed, kind, row, seen[identity],
+                                        why='exact', identity_only=True)
                 _preserve_one_brain_highlight_snapshot(seen[identity], row, kind)
                 _merge_one_brain_provable_twins(seen[identity], row)
                 continue
@@ -13182,6 +13480,11 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
             # stay two rows.
             fact = _one_brain_same_fact_key(row, kind)
             if fact is not None and fact in facts:
+                # Same words, day, audience and clock, but no shared email
+                # and no place check: right for today's letter, too weak to
+                # tuck a saved row away for good (two schools' Picture Day).
+                _note_folded_store_twin(parsed, kind, row, facts[fact],
+                                        why='exact_fact', identity_only=True)
                 _preserve_one_brain_highlight_snapshot(facts[fact], row, kind)
                 _merge_one_brain_provable_twins(facts[fact], row)
                 continue
@@ -13194,6 +13497,8 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
                         twin = prev
                         break
                 if twin is not None:
+                    _note_folded_store_twin(parsed, kind, row, twin,
+                                            why='exact', identity_only=True)
                     _preserve_one_brain_highlight_snapshot(twin, row, kind)
                     _merge_one_brain_provable_twins(twin, row)
                     continue
@@ -13209,6 +13514,14 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
     for row in parsed.get('events') or []:
         if isinstance(row, dict):
             row.pop('_one_brain_game_fold_guard', None)
+
+    # THE NEAR MISSES THE WORDS CANNOT SETTLE (Alix 2026-10-04): the same
+    # appointment under two titles from one email, a class with and without
+    # its date. One question to the checker's house about the few pairs the
+    # comparator refused but that are close; only "same" with a quote the
+    # code finds folds, and the twin goes to the Hidden footer. Live path
+    # only (judge_ctx); fail-open.
+    _one_brain_judge_same_fact(parsed, children, judge_ctx)
 
     # ONE RULE FOR EVERY KID TAG, AFTER EVERY FOLD (founder 2026-09-21,
     # off Meg Vlasto's delivered Sunday letter: "Yom Kippur - school
@@ -13913,7 +14226,90 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
         _persist_one_brain_hidden(db, user_id, parsed)
     except Exception as exc:
         print(f'[one-brain] hidden-row persist skipped (non-fatal): {exc}')
+    # ONE PERMANENT ID PER ITEM (item_identity.py): a pair this letter
+    # proved is one item is linked for good and the extra stored row is
+    # tucked away (Hidden footer, one tap back); rows that resolve to the
+    # same id print once. Pilot only; everyone else gets a shadow log.
+    try:
+        import item_identity as _item_identity
+        _item_identity.after_persist(db, user_id, parsed)
+    except Exception as exc:
+        print(f'[item-identity] skipped (non-fatal): {exc}')
+    # Measurement only: tag any row no producer claimed. The origin counts
+    # are logged at send time from the rows that actually printed.
+    _row_origin.stamp_unset(parsed)
     return parsed
+
+
+def _printing_store_ids(parsed):
+    """Stored ids of the rows that still print: the id persist gave each
+    (`event_id` / `_action_id`), or, for a row persist never reached, the
+    stored id it was carried under."""
+    ids = set()
+    for key, id_key in (('events', 'event_id'), ('action_items', '_action_id')):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict) or row.get('_check_hidden'):
+                continue
+            if row.get(id_key):
+                ids.add(str(row[id_key]))
+            elif row.get('_carried_id'):
+                ids.add(str(row['_carried_id']))
+    return ids
+
+
+def fold_hides_stored_twins_enabled() -> bool:
+    """FOLD_HIDES_STORED_TWINS, default OFF, read at call time. A fold
+    decides what PRINTS today; it never decides what the family's store
+    keeps. This stored-hide has no undo (the row is not in the Hidden
+    footer), so a wrong fold would lose the item for good, and a repeat in
+    tomorrow's letter is cheaper than a lost item. OFF: nothing stored is
+    hidden by a fold. Render's env-var cap is full, so OFF lives here:
+    unset = off, `1` = on. SUNSET: delete the switch and the hide after
+    two clean founder weeks of fold logs showing no wrong fold, or delete
+    the hide if repeats from the store stay rare."""
+    raw = (os.environ.get('FOLD_HIDES_STORED_TWINS') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+def _hide_folded_store_twins(db, user_id, parsed):
+    """A twin the fold dropped that was a STORED row (carry-forward brought
+    it back) is stored hidden, reason `duplicate_fold`, so tomorrow's
+    carry-forward and Remember block never offer it again. Becky's two
+    dental rows: after the fold, the one that does not print is hidden.
+    Never an id that a printing row still carries (database dedup can map a
+    twin onto its survivor). Fail-open per row. Behind
+    FOLD_HIDES_STORED_TWINS (default OFF): by default no fold hides a
+    stored row."""
+    notes = [n for n in parsed.get('_folded_store_twins') or []
+             if isinstance(n, dict) and not n.get('identity_only')]
+    if not notes:
+        return
+    if not fold_hides_stored_twins_enabled():
+        print(f"[same-fact] stored twins left open ({len(notes)} fold note(s)); "
+              f"FOLD_HIDES_STORED_TWINS is off")
+        return
+    printing = _printing_store_ids(parsed)
+    done = set()
+    for note in notes:
+        kind, item_id = note.get('kind'), str(note.get('id') or '')
+        if not item_id or item_id in printing or (kind, item_id) in done:
+            continue
+        if not _fold_survivor_stored(parsed, note.get('survivor_key'),
+                                     bool(note.get('require_persisted'))):
+            print(f"[same-fact] kept store twin open: survivor not persisted "
+                  f"({kind} {item_id}: {str(note.get('title') or '')[:80]!r})")
+            continue
+        done.add((kind, item_id))
+        fn = getattr(db, 'mark_event_hidden' if kind == 'event'
+                     else 'mark_action_hidden', None)
+        if fn is None:
+            continue
+        try:
+            fn(user_id, item_id, 'duplicate_fold')
+            print(f"[one-brain] stored twin hidden ({kind} {item_id}): "
+                  f"{str(note.get('title') or '')[:80]!r}")
+        except Exception as exc:  # noqa: BLE001
+            print(f'[one-brain] stored-twin hide failed (non-fatal): {exc}')
 
 
 def _persist_one_brain_hidden(db, user_id, parsed):
@@ -13925,6 +14321,7 @@ def _persist_one_brain_hidden(db, user_id, parsed):
     mornings that way -- so every floor that hides here must be named
     in `_ONE_BRAIN_FLOOR_CLASSES`.
     """
+    _hide_folded_store_twins(db, user_id, parsed)
     entries = parsed.get('_one_brain_hidden') or []
     if not entries:
         return
@@ -13933,6 +14330,16 @@ def _persist_one_brain_hidden(db, user_id, parsed):
         if isinstance(e, dict):
             by_key.setdefault((e.get('kind'), e.get('title')), e)
     hidden_ids = list(parsed.get('_hidden_by_check') or [])
+    # A twin the same-fact judge folded is stored hidden, but never when the
+    # store handed it the SAME id as a row that still prints: database dedup
+    # can map a twin onto its survivor, and hiding that id would hide the
+    # survivor tomorrow.
+    visible_ids = {
+        str(row.get(id_key))
+        for key, id_key in (('action_items', '_action_id'), ('events', 'event_id'))
+        for row in parsed.get(key) or []
+        if isinstance(row, dict) and row.get(id_key)
+        and not row.get('_check_hidden')}
     for kind, key, title_key, id_key, marker in (
             ('action', 'action_items', 'task', '_action_id',
              'mark_action_hidden'),
@@ -13946,6 +14353,13 @@ def _persist_one_brain_hidden(db, user_id, parsed):
             row_id = row.get(id_key)
             title = str(row.get(title_key) or '').strip()
             if not row_id:
+                continue
+            if cls == 'duplicate_fold' and str(row_id) in visible_ids:
+                continue
+            if cls == 'duplicate_fold' and not _fold_survivor_stored(
+                    parsed, row.get('_folded_into_key')):
+                print(f'[same-fact] kept store twin open: survivor not '
+                      f'persisted ({kind} {row_id}: {title[:80]!r})')
                 continue
             try:
                 fn = getattr(db, marker, None)
@@ -14247,6 +14661,22 @@ def _stub_render_urls(parsed):
     return parsed
 
 
+def _capture_for_grader(user_id, user_email, today_iso, emails, gathered,
+                        remember, open_actions, open_events, parsed, path,
+                        caller=''):
+    """Save this build's inputs for the offline grader (pilot families
+    only). Never raises and never changes the letter."""
+    try:
+        import grader_capture
+        grader_capture.capture(
+            user_id, user_email, today_iso, emails=emails, gathered=gathered,
+            remember=remember, open_actions=open_actions,
+            open_events=open_events, parsed=parsed, path=path,
+            caller=caller)
+    except Exception as e:
+        print(f'[grader-capture] skipped (non-fatal): {e}')
+
+
 def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        emails=None, persist=False, base_url='https://dailynest.io',
                        caller_prefix='oneshot_digest', check=True, as_of=None,
@@ -14374,9 +14804,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         print('[briefing-state] pregraded amendment read '
                               f'skipped: {pregraded_amendment_error}')
                 parsed = _prove_one_brain_dates(
-                    db, user_id, parsed, emails or [], live_fetch=False)
+                    db, user_id, parsed, emails or [], live_fetch=False,
+                    second_read=False)
                 parsed = finalize_one_brain_letter(
-                    parsed, children, today_iso=today_iso)
+                    parsed, children, today_iso=today_iso,
+                    judge_ctx=(None if strict_shadow else
+                               {'emails': emails or [], 'user_id': user_id}))
                 if persist:
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=True)
@@ -14387,6 +14820,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     _store_one_brain_date_corrections(db, user_id, parsed)
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=False)
+                    if not strict_shadow:
+                        _capture_for_grader(
+                            user_id, user_email, today_iso, emails, None,
+                            '', open_actions, open_events, parsed,
+                            'pregraded', caller=caller_prefix)
                     if parsed.get('_may1_first'):
                         _claim_may1_after_persist(
                             db, user_id, user_email, one_brain=True)
@@ -14500,6 +14938,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 emails, children=children, one_brain=one_brain)
         elif may1_first:
             gathered_via_may1 = True
+        # The grader needs the gathered list too, before generated mail and
+        # round-ups are removed, so a dropped source is visible.
+        gathered_inventory = list(emails or [])
         emails = _writer_source_emails(emails, user_email, one_brain)
         emails = _stamp_calendar_facts(emails, today_iso, children)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
@@ -14855,7 +15296,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 db, user_id, parsed, emails or [],
                 live_fetch=persist and not strict_shadow and not emails_injected)
             parsed = finalize_one_brain_letter(
-                parsed, children, today_iso=today_iso)
+                parsed, children, today_iso=today_iso,
+                judge_ctx=(None if strict_shadow else
+                           {'emails': emails or [], 'user_id': user_id}))
             # The second read of a family's opening letters (founder
             # 2026-09-09): what the writer LEFT OUT or DOUBLED, proven by
             # the emails' own words. Live builds only; fail-open.
@@ -14924,8 +15367,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # amendment passes) get the same date check; rows already
             # judged are skipped, so this is one pass per row.
             parsed = _prove_one_brain_dates(
-                db, user_id, parsed, emails or [], live_fetch=False)
-            parsed = refold_letter_rows(parsed, children)
+                db, user_id, parsed, emails or [], live_fetch=False,
+                second_read=persist and not strict_shadow and not emails_injected)
+            parsed = refold_letter_rows(
+                parsed, children,
+                judge_ctx=(None if strict_shadow else
+                           {'emails': emails or [], 'user_id': user_id}))
             # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
             # AFTER the finalizer: the empty-letter store fill and the
             # opening letters' second read both mint rows with a pill.
@@ -14953,6 +15400,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed = apply_writer_state_updates(
                     db, user_id, parsed, emails or [], apply_updates=False)
                 persisted_ok = True
+                if not strict_shadow:
+                    _capture_for_grader(
+                        user_id, user_email, today_iso, emails,
+                        gathered_inventory, remember, open_actions,
+                        open_events, parsed,
+                        'may1-first' if gathered_via_may1 else 'one-brain',
+                        caller=caller_prefix)
                 if gathered_via_may1 and not claimed_this_run:
                     _claim_may1_after_persist(
                         db, user_id, user_email, one_brain=True)
@@ -18351,6 +18805,7 @@ def fill_empty_letter_from_store(parsed, open_actions, open_events,
                             or '').strip(),
             'parent_actionable': int(str(pa).strip()),
             '_empty_fill': True,
+            '_origin': _row_origin.EMPTY_FILL,
             '_store_title': task,
         })
     events = []
@@ -18383,6 +18838,7 @@ def fill_empty_letter_from_store(parsed, open_actions, open_events,
             'gmail_id': str(row.get('source_email_id') or row.get('gmail_id')
                             or '').strip(),
             '_empty_fill': True,
+            '_origin': _row_origin.EMPTY_FILL,
             '_store_title': title,
         })
     if actions or events:

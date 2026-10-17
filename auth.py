@@ -571,6 +571,18 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     email = user_info['email']
     display_name = user_info.get('name', email.split('@')[0])
 
+    # A mailed renewal link is bound to one existing account. A different
+    # Google account must never create a new customer or replace its tokens.
+    renewal_user_id = session.pop('gmail_renewal_user_id', None)
+    renewal_expiry_date = session.pop('gmail_renewal_expiry_date', None)
+    if renewal_user_id:
+        renewal_user = db.get_user(renewal_user_id)
+        if (not renewal_user or str(renewal_user.get('id')) != str(renewal_user_id)
+                or renewal_user.get('google_id') != google_id
+                or (renewal_user.get('email') or '').lower() != email.lower()):
+            raise ValueError("Please choose the Gmail account connected to DailyNest.")
+        session.pop('oauth_login_hint', None)
+
     # Check if user exists
     existing_user = db.get_user_by_google_id(google_id)
     print(f"[Auth] Existing user: {existing_user is not None}")
@@ -630,6 +642,9 @@ def handle_oauth_callback(callback_args: dict) -> dict:
             utm_content=utm_content,
             landing_path=landing_path,
             referer_url=referer_url,
+            utm_term=session.get('utm_term'),
+            fbclid=session.get('fbclid'),
+            gclid=session.get('gclid'),
         )
         print(
             f"[Auth] Created user {user_id} (cohort={cohort or 'none'}, "
@@ -681,6 +696,10 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     print("[Auth] Storing OAuth tokens...")
     token_manager.store_tokens(user_id, credentials)
     print("[Auth] Tokens stored")
+    if renewal_user_id:
+        if renewal_expiry_date:
+            db.mark_gmail_renewal_completed(user_id, renewal_expiry_date)
+        session['gmail_renewal_complete'] = True
 
     # trial_card_required experiment: Google auth just succeeded, which is
     # the assignment moment. New + adopted accounts only — a returning
@@ -752,10 +771,15 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     # the first checkpoint she can actually reach: Google consent granted.
     # Queued, not sent here — base.html pops session['fb_events'] on the next
     # render and fires it, so this costs nothing and cannot fail the callback.
-    _queued = list(session.get('fb_events') or [])
-    if 'Lead' not in _queued:
-        _queued.append('Lead')
-    session['fb_events'] = _queued
+    #
+    # 2026-10-09: only a NEW account is a lead. A returning customer signing
+    # back in fired Lead too, which inflated every ad set's lead count with
+    # people who were already paying. funnel_events.queue de-dupes and gives
+    # the event a stable id per account.
+    # An ADOPTED account was created at /start, which already counted it.
+    if not existing_user and not adopted_id:
+        import funnel_events
+        funnel_events.queue(session, funnel_events.LEAD, user_id)
 
     # Get updated user info
     user = db.get_user(user_id)

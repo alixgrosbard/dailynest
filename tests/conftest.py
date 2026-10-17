@@ -344,6 +344,40 @@ def _deterministic_check_vendor(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _clean_letter_off_unless_asked(monkeypatch):
+    """The clean letter (clean_letter.py) is on by default for four real
+    accounts, the founder's among them, and hundreds of renderer tests use
+    her address to pin the ordinary letter. Off here; tests/test_clean_letter.py
+    turns it back on for itself."""
+    monkeypatch.setenv('CLEAN_LETTER', '0')
+    # Same for the founder-only openers (since_yesterday.py,
+    # tomorrow_prep.py): on by default for her address, off for the
+    # suite; their own test files turn them back on.
+    monkeypatch.setenv('SINCE_YESTERDAY', '0')
+    monkeypatch.setenv('TOMORROW_PREP', '0')
+    # Reminder memory (founder-only) and the nightly school calendar web
+    # search are on by default since 2026-10-10; off for the suite, and
+    # their own test files turn them back on.
+    monkeypatch.setenv('REMINDER_MEMORY_ENABLED', '0')
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH', '0')
+    monkeypatch.setenv('SCHOOL_CALENDAR_WEB_SEARCH_EXECUTE', '0')
+    # The AI repeat-spotter (same_fact_judge.py) is on for every family
+    # since 2026-10-10; off for the suite so no letter test reaches a real
+    # model. Its own tests set or clear it themselves.
+    monkeypatch.setenv('SAME_FACT_JUDGE_ENABLED', '0')
+    # The second read of dates and times before a send (date_second_read.py)
+    # is on for every family since 2026-10-15 and makes one model call per
+    # live letter; off for the suite. tests/test_date_second_read.py turns
+    # it back on for itself.
+    monkeypatch.setenv('DATE_SECOND_READ', '0')
+    # The founder's morning note (morning_note.py) replaces the sectioned
+    # business report by default and asks a model to write it; off for the
+    # suite so the report tests keep pinning the old renderer and no test
+    # reaches a real model. tests/test_morning_note.py turns it back on.
+    monkeypatch.setenv('MORNING_NOTE', '0')
+
+
+@pytest.fixture(autouse=True)
 def _ledger_journal_beside_test_db(request, monkeypatch):
     """The ledger journal's working copy lives in a shared temp folder in
     production (it is off the persistent disk). Tests that exercise it set
