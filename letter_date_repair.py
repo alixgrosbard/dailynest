@@ -52,6 +52,21 @@ _WINDOW_CUE_RE = re.compile(
 _DAY_LIST_TOKEN_RE = re.compile(
     r'(?i)\s*(?:,\s*(?:(?:and|or)\b\s+|&\s+)?|(?:\b(?:and|or)\b|&|/)\s+)'
     r'\d{1,2}(?:st|nd|rd|th)?\b')
+# A time or scheduling phrase after those numbers. It belongs to the
+# date, so the numbers stay dates and these words stay in the letter
+# ("or 20 at 5 pm" loses 20 and keeps "at 5 pm").
+_SCHEDULE_AFTER_RE = re.compile(
+    r'(?i)^(?:'
+    r'(?:at|@)\s+(?:\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]\.?m\b)?|noon\b|midnight\b)|'
+    r'from\s+\d{1,2}\b|'
+    r'(?:until|till|til|by|before|after|around|about)\s+'
+    r'(?:\d{1,2}(?:[:.]\d{2})?\b|noon\b|midnight\b)|'
+    r'(?:starting|begins?|beginning)\b|'
+    r'(?:in\s+the\s+)?(?:early\s+|late\s+)?(?:morning|afternoon|evening|night)\b|'
+    r'(?:noon|midnight)\b|'
+    r'\d{1,2}(?:[:.]\d{2})?\s*[ap]\.?m\b|'
+    r'[ap]\.?m\b'
+    r')')
 
 
 # ------------------------------------------------------------ small helpers
@@ -263,13 +278,21 @@ def _tidy(text):
     return text.strip()
 
 
+def _rest_is_schedule(rest):
+    """True when what follows the day numbers is a time, not a new fact
+    about the number ("at 5 pm", "from 4", "in the morning")."""
+    rest = re.sub(r'^[(\[]\s*', '', (rest or '').lstrip())
+    return bool(_SCHEDULE_AFTER_RE.match(rest))
+
+
 def _tail_is_another_day(match, after):
     """True only when this number is clearly another date.
 
-    The words after a date are another date when they are nothing but
-    day numbers ("or 20", "10, and 17"). Any other word means keep the
-    whole list, whatever the word is ("2 water bottles", "1st grade
-    only", "1st, 2nd, and 3rd grade only")."""
+    A run of day numbers is another date when the phrase ends there
+    ("or 20", "10, and 17") or when a time follows ("or 20 at 5 pm").
+    The time stays. Any other word means the numbers are not dates, so
+    the whole list stays ("2 water bottles", "1st grade only",
+    "1st, 2nd, and 3rd grade only")."""
     phrase = (match.group(0) or '') + (after or '')
     pos = 0
     found = 0
@@ -288,7 +311,7 @@ def _tail_is_another_day(match, after):
         rest = re.sub(r'^[.,;:!?)\]]+\s*', '', rest)
         if not rest or rest[0].isupper():
             return True
-    return False
+    return _rest_is_schedule(rest)
 
 
 def _strip_unstated_tails(text, stated_md, anchor):

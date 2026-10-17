@@ -249,6 +249,15 @@ def test_any_words_after_a_date_are_kept():
     assert row['description'] == text
 
 
+def test_an_invented_day_before_a_time_is_removed():
+    row = _practice(description='Practice Oct 19 or 20 at 5 pm')
+    _run({'events': [row]}, [PRACTICE])
+    assert row['description'] == 'Practice Oct 19 at 5 pm'
+    listed = _practice(description='Also Oct 3, 10, and 17 at 5 pm.')
+    _run({'events': [listed]}, [PRACTICE])
+    assert listed['description'] == 'Also Oct 3 at 5 pm.'
+
+
 def test_an_oxford_comma_day_list_is_still_removed():
     row = _practice(description='Also Oct 3, 10, and 17.')
     _run({'events': [row]}, [PRACTICE])
