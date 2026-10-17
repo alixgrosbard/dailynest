@@ -112,7 +112,7 @@ def test_calendar_refresh_patches_real_parked_event_with_strict_resolver(db):
     school_calendar.apply_dates(
         db, 'North Academy', 'North Academy',
         [{'date': '2026-09-21', 'title': 'School closed', 'kind': 'closure'}],
-        source='web', feed_url='https://north.example/calendar')
+        source='web', feed_url='https://north.example/calendar', user_id=uid)
     event_id = 'event-calendar-1'
     db.add_pending_event(
         event_id, 'School closed', '2026-09-21 00:00',

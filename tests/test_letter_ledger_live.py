@@ -570,7 +570,7 @@ def test_opening_writer_is_the_only_editor_for_complete_school_source(
                 'title': 'Prospective Family School Tour',
                 'kind': 'event', 'raw_uid': 'school-tour',
             },
-        ], source='web', feed_url='')
+        ], source='web', feed_url='', user_id=uid)
     captured = {}
 
     def opening_writer(_db, _uid, evidence, *_args, **_kwargs):
@@ -638,7 +638,7 @@ def test_partial_school_rows_do_not_suppress_source_discovery(
         store, 'Eisenhower', 'Eisenhower', [{
             'date': '2026-09-01', 'title': 'First day',
             'kind': 'first_last_day', 'raw_uid': 'partial-first-day',
-        }], source='web', feed_url='')
+        }], source='web', feed_url='', user_id=uid)
     calls = []
     monkeypatch.setattr(
         school_calendar, 'refresh_for_user',

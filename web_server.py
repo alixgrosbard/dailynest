@@ -25454,6 +25454,20 @@ def admin_school_items_gap():
     return jsonify(payload)
 
 
+def _calendar_account_from_request(db):
+    """The account an admin calendar write is for. Never a shared row."""
+    user_arg = (request.args.get('user') or request.args.get('email') or '').strip()
+    if not user_arg and request.method == 'POST':
+        body = request.get_json(silent=True) or {}
+        if isinstance(body, dict):
+            user_arg = str(body.get('user') or body.get('email') or '').strip()
+    if not user_arg:
+        return None
+    if '@' in user_arg:
+        return db.get_user_by_email(user_arg)
+    return db.get_user(user_arg)
+
+
 @app.route('/admin/school-calendar/set')
 def admin_school_calendar_set():
     """Fetch one ICS URL, print the first 10 dates, optionally store.
@@ -25492,12 +25506,18 @@ def admin_school_calendar_set():
     if not result.ok:
         payload['stored'] = False
         return jsonify(payload), 400
+    db = Database()
+    account = _calendar_account_from_request(db)
+    if not account:
+        payload['stored'] = False
+        payload['error'] = 'name the account with &user='
+        return jsonify(payload), 400
     if not structure:
         # WordPress events feeds parse as ICS but have no closures.
         # Do not mark the school covered.
         cal = _sc.apply_dates(
-            Database(), school, school, [],
-            source='web', feed_url=url)
+            db, school, school, [],
+            source='web', feed_url=url, user_id=account['id'])
         db = Database()
         if cal:
             db.touch_school_calendar(
@@ -25509,8 +25529,8 @@ def admin_school_calendar_set():
             'Not marked active. Use set-dates for published dates.')
         return jsonify(payload)
     cal = _sc.apply_dates(
-        Database(), school, school, result.events,
-        source='web', feed_url=url)
+        db, school, school, result.events,
+        source='web', feed_url=url, user_id=account['id'])
     payload['stored'] = True
     payload['calendar'] = cal
     return jsonify(payload)
@@ -25578,8 +25598,14 @@ def admin_school_calendar_set_dates():
     if not execute:
         payload['note'] = 'dry run — add &execute=1 to store'
         return jsonify(payload)
+    db = Database()
+    account = _calendar_account_from_request(db)
+    if not account:
+        payload['stored'] = False
+        payload['error'] = 'name the account with &user='
+        return jsonify(payload), 400
     cal = _sc.apply_dates(
-        Database(), school, school_name, dates, source='web')
+        db, school, school_name, dates, source='web', user_id=account['id'])
     payload['stored'] = True
     payload['calendar'] = cal
     return jsonify(payload)
@@ -25663,9 +25689,18 @@ def admin_school_calendar_ingest_pdf():
         payload['stored'] = False
         payload['error'] = outcome
         return jsonify(payload), 400
+    account = None
+    if execute:
+        db = Database()
+        account = _calendar_account_from_request(db)
+        if not account:
+            payload['stored'] = False
+            payload['error'] = 'name the account with &user='
+            return jsonify(payload), 400
     result = _sc.ingest_document(
         Database(), school, text, school_name=school,
-        source='pdf', apply=execute, feed_url=url)
+        source='pdf', apply=execute, feed_url=url,
+        user_id=(account or {}).get('id'))
     payload.update({
         'n': result.get('n'),
         'n_structure': result.get('n_structure'),
@@ -38574,15 +38609,11 @@ def _admin_school_normalized(raw):
         return s
 
 
-def _admin_school_calendar_state(db, key):
-    """Is there already a stored school calendar for this school key, and how
-    many upcoming closures does it hold?
+def _admin_school_calendar_state(db, key, user_id=None):
+    """Does THIS account already have a calendar for this school key?
 
-    A stored calendar is joined to a family by the school_key of the string on
-    children.school, so this is the answer the caller actually needs: did this
-    write just connect the family to dates we already have, or is the school
-    still uncovered? Non-fatal — a calendar read that fails must not stop the
-    roster write.
+    Dates another family saved do not count. Non-fatal — a calendar read
+    that fails must not stop the roster write.
     """
     state = {
         'school_key': key,
@@ -38597,7 +38628,7 @@ def _admin_school_calendar_state(db, key):
         return state
     try:
         import school_calendar as _sc
-        cal = db.get_school_calendar_by_key(key)
+        cal = db.get_school_calendar_by_key(key, user_id) if user_id else None
         if not cal:
             return state
         state.update({
@@ -38722,7 +38753,7 @@ def admin_set_child_school(email):
         }, 400
 
     key = _sc.school_key(would_store)
-    calendar = _admin_school_calendar_state(db, key)
+    calendar = _admin_school_calendar_state(db, key, user['id'])
 
     rows = [{
         'child_id': t.get('id'),
@@ -38778,7 +38809,7 @@ def admin_set_child_school(email):
         'junk_school': junk,
         'forced_junk': bool(junk and force_junk),
         'children': out_rows,
-        **_admin_school_calendar_state(db, final_key),
+        **_admin_school_calendar_state(db, final_key, user['id']),
     }
 
 

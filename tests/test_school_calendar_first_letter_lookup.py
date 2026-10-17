@@ -46,7 +46,7 @@ def install_lookup(monkeypatch):
     calls = []
     def discover(db, uid, email, children, as_of=None):
         calls.append((uid, as_of))
-        sc.apply_dates(db, SCHOOL, SCHOOL, DATES, source='web', feed_url=URL)
+        sc.apply_dates(db, SCHOOL, SCHOOL, DATES, source='web', feed_url=URL, user_id=uid)
         return {'looked': 1, 'stored': 1, 'budget_hit': False}
     monkeypatch.setattr(sc, 'ensure_calendars_for_user', discover)
     return calls
@@ -156,13 +156,13 @@ def test_supplied_live_letter_seeds_its_known_school_before_lookup(
     monkeypatch.setattr(od, '_one_brain_enabled_for_run', lambda *a, **k: True)
     db.add_child(uid, 'Avery', school='ECFS')
     # North Academy is already covered, so neither school needs discovery.
-    sc.apply_dates(db, SCHOOL, SCHOOL, DATES, source='web', feed_url=URL)
+    sc.apply_dates(db, SCHOOL, SCHOOL, DATES, source='web', feed_url=URL, user_id=uid)
     result = od.run_oneshot_digest(db, uid, parsed=graded(), persist=True,
                                    model='offline', check=False, as_of=TODAY)
     assert 'error' not in result
     assert any(e.get('child') == 'Avery' and e.get('_school_calendar')
                for e in result['events'])
-    assert any('fieldston' in c['school_key'] for c in db.list_school_calendars())
+    assert any('fieldston' in c['school_key'] for c in db.list_school_calendars(uid))
 
 
 def test_calendar_source_is_not_replaced_by_other_schools_matching_email(family):
@@ -336,7 +336,7 @@ def test_two_school_readback_keeps_exactly_two_scoped_rows(family, recover_again
     db.add_child(uid, 'Bea', school='South Academy')
     children = db.get_user_children(uid)
     for school, url in [(SCHOOL, URL), ('South Academy', 'https://south.example/calendar')]:
-        sc.apply_dates(db, school, school, DATES, source='web', feed_url=url)
+        sc.apply_dates(db, school, school, DATES, source='web', feed_url=url, user_id=uid)
     first = sc.merge_stored_school_days(db, uid, {'events': []}, children, TODAY)
     first = od.persist_one_brain_letter(db, uid, first, 'https://dailynest.example')
     ids = {row['_school_calendar_key']: row['event_id'] for row in first['events']}

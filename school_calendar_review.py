@@ -227,9 +227,27 @@ def propose_pick(target: dict, choices, family_emails, season: str):
 
 # ---------------------------------------------------------- answering --
 
+def _accounts_for_proposal(db, proposal):
+    """The families named on the review page, and nobody else."""
+    owners = []
+    seen = set()
+    for email in proposal.get('families') or []:
+        user = None
+        try:
+            user = db.get_user_by_email(email) or db.get_user_by_email_ci(email)
+        except Exception:
+            user = None
+        uid = str((user or {}).get('id') or '').strip()
+        if uid and uid not in seen:
+            seen.add(uid)
+            owners.append(uid)
+    return owners
+
+
 def approve(db, pid: str, as_of=None):
-    """Right school: save exactly the dates on the review page.
-    Returns (ok, plain-English message)."""
+    """Right school: save exactly the dates on the review page,
+    once for each named family. Returns (ok, plain-English message)."""
+    import copy
     import school_calendar
     import school_calendar_search as scs
     p = load(pid)
@@ -238,23 +256,36 @@ def approve(db, pid: str, as_of=None):
     if p.get('status') != PENDING:
         return False, 'This one was already answered (%s).' % p.get('status')
     today = as_of or datetime.utcnow().date()
-    try:
-        cal = school_calendar.find_calendar(
-            db, p.get('school') or '', user_ctx=school_calendar.ANY_FAMILY)
-    except Exception:
-        cal = None
-    if not scs.school_needs_search(db, cal, today):
+    owners = _accounts_for_proposal(db, p)
+    if not owners:
+        return False, 'Name the family before saving these dates.'
+    base = p.get('discovery') or {}
+    if not (base.get('_candidate') or {}).get('dates'):
+        return False, 'No dates were kept with this one, so nothing was saved.'
+    saved = 0
+    already = 0
+    for uid in owners:
+        try:
+            cal = school_calendar.find_calendar(
+                db, p.get('school') or '', user_ctx={'user_id': uid})
+        except Exception:
+            cal = None
+        if not scs.school_needs_search(db, cal, today):
+            already += 1
+            continue
+        result = copy.deepcopy(base)
+        result['user_id'] = uid
+        school_calendar._apply_discovery_candidate(
+            db, result, apply_pages=True, as_of=today)
+        if result.get('stored'):
+            saved += 1
+    if saved == 0 and already == len(owners):
         p['status'] = NOT_NEEDED
         p['answered_at'] = _now()
         save(p)
         return True, ('%s already has its days off saved, so nothing '
                       'new was needed.' % (p.get('school') or 'This school'))
-    result = dict(p.get('discovery') or {})
-    if not result.get('_candidate', {}).get('dates'):
-        return False, 'No dates were kept with this one, so nothing was saved.'
-    school_calendar._apply_discovery_candidate(
-        db, result, apply_pages=True, as_of=today)
-    if not result.get('stored'):
+    if saved == 0:
         return False, ('The dates did not pass the save check, so nothing '
                        'was saved.')
     if p.get('zip_ok') and p.get('zip'):

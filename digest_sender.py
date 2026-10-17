@@ -6842,12 +6842,22 @@ class DigestSender:
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
 
+    def _screen_account_boundary(self, parsed_data):
+        """Refuse a letter that contains another account's item."""
+        from account_boundary import screen_parsed
+        return screen_parsed(
+            getattr(self, 'user_id', None), parsed_data or {}, surface='letter')
+
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
+        parsed_data = self._screen_account_boundary(parsed_data)
         if getattr(self, '_use_v2_layout', False):
             try:
                 rendered_html = self._generate_html_v2(parsed_data, email_count)
                 return self._briefing_changes_finalize(rendered_html)[0]
             except Exception as e:
+                from account_boundary import ForeignAccountItem
+                if isinstance(e, ForeignAccountItem):
+                    raise
                 if (parsed_data or {}).get('_one_brain_two_layer'):
                     print(f'[one-brain] HTML render failed; refusing legacy '
                           f'fallback: {e}')
@@ -13377,7 +13387,7 @@ class DigestSender:
             rows = self.db.get_school_calendar_events_for_user(
                 self.user_id, start=date, end=date) or []
             children = self.db.get_user_children(self.user_id) or []
-            stored = self.db.list_school_calendars() or []
+            stored = self.db.list_school_calendars(self.user_id) or []
             ctx = sc.user_context(self.db, self.user_id)
         except Exception:
             return ''
@@ -27980,6 +27990,7 @@ class DigestSender:
         return self._briefing_changes_finalize(one_brain_html)[0]
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
+        parsed_data = self._screen_account_boundary(parsed_data)
         # 2.0 format lock: the 7am letter, even if this caller forgot the
         # force flags or left `_render_variant` at its default `prod`.
         if self._is_oneshot_render():

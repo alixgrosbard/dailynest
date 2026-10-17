@@ -8509,7 +8509,8 @@ class PostgresDatabase:
 
     def upsert_school_calendar(self, school_key: str, school_name: str = '',
                                feed_url: str = '', source: str = 'manual',
-                               status: str = 'active', source_url: str = '') -> int:
+                               status: str = 'active', source_url: str = '',
+                               user_id: str = None) -> int:
         """Insert or update one school-scoped calendar. Returns id.
 
         Ported 2026-09-19 (Postgres-twin restore session) from the
@@ -8519,12 +8520,16 @@ class PostgresDatabase:
         this is a straight %s-placeholder translation, same CASE/COALESCE
         shape."""
         import school_calendar as _sc
+        user_id = str(user_id or '').strip()
+        if not user_id:
+            raise ValueError('a school calendar can only be saved for one account')
         verified_source_url = _sc.valid_published_source_url(source_url)
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
-                "SELECT id, feed_url FROM school_calendars WHERE school_key = %s",
-                (school_key,))
+                "SELECT id, feed_url FROM school_calendars "
+                "WHERE user_id = %s AND school_key = %s",
+                (user_id, school_key,))
             row = cursor.fetchone()
             if row:
                 cal_id = int(row['id'])
@@ -8553,20 +8558,25 @@ class PostgresDatabase:
                 return cal_id
             cursor.execute(
                 """INSERT INTO school_calendars
-                       (school_key, school_name, feed_url, source_url,
+                       (user_id, school_key, school_name, feed_url, source_url,
                         source, status)
-                   VALUES (%s, %s, %s, %s, %s, %s)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)
                    RETURNING id""",
-                (school_key, school_name or school_key, feed_url or '',
+                (user_id, school_key, school_name or school_key, feed_url or '',
                  verified_source_url, source or 'manual', status or 'active'))
             return int(cursor.fetchone()['id'])
 
-    def get_school_calendar_by_key(self, school_key: str):
+    def get_school_calendar_by_key(self, school_key: str, user_id: str = None):
+        """One account's calendar. No user id means no row."""
+        user_id = str(user_id or '').strip()
+        if not user_id or not (school_key or '').strip():
+            return None
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
-                "SELECT * FROM school_calendars WHERE school_key = %s",
-                (school_key,))
+                "SELECT * FROM school_calendars "
+                "WHERE user_id = %s AND school_key = %s",
+                (user_id, school_key))
             row = cursor.fetchone()
             return dict(row) if row else None
 
@@ -8579,29 +8589,66 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def list_school_calendars(self):
+    def list_school_calendars(self, user_id: str = None):
+        """Calendars for one account. Without an account, return nothing."""
+        user_id = str(user_id or '').strip()
+        if not user_id:
+            return []
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
-                "SELECT * FROM school_calendars ORDER BY school_name")
+                "SELECT * FROM school_calendars WHERE user_id = %s "
+                "ORDER BY school_name",
+                (user_id,))
             return [dict(r) for r in cursor.fetchall()]
 
-    def rekey_school_calendar(self, calendar_id: int, new_key: str) -> bool:
-        """Rename school_key. False if new_key already belongs to another row."""
+    def list_user_ids(self):
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM users ORDER BY id")
+            return [row[0] for row in cursor.fetchall()]
+
+    def user_ids_for_exact_school(self, school: str):
+        school = (school or '').strip()
+        if not school:
+            return []
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT DISTINCT c.user_id
+                     FROM children c
+                     JOIN users u ON u.id = c.user_id
+                    WHERE TRIM(c.school) = %s
+                      AND u.is_active = 1
+                    ORDER BY c.user_id""",
+                (school,))
+            return [row[0] for row in cursor.fetchall()]
+
+    def rekey_school_calendar(self, calendar_id: int, new_key: str,
+                              user_id: str = None) -> bool:
+        """Rename school_key inside one account."""
         new_key = (new_key or '').strip()
-        if not new_key or not calendar_id:
+        user_id = str(user_id or '').strip()
+        if not new_key or not calendar_id or not user_id:
             return False
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
-                "SELECT id FROM school_calendars WHERE school_key = %s",
-                (new_key,))
+                "SELECT id, user_id FROM school_calendars WHERE id = %s",
+                (calendar_id,))
+            current = cursor.fetchone()
+            if not current or str(current['user_id'] or '') != user_id:
+                return False
+            cursor.execute(
+                "SELECT id FROM school_calendars WHERE user_id = %s AND school_key = %s",
+                (user_id, new_key))
             row = cursor.fetchone()
             if row and int(row['id']) != int(calendar_id):
                 return False
             cursor.execute(
-                "UPDATE school_calendars SET school_key = %s WHERE id = %s",
-                (new_key, calendar_id))
+                "UPDATE school_calendars SET school_key = %s "
+                "WHERE id = %s AND user_id = %s",
+                (new_key, calendar_id, user_id))
             return cursor.rowcount > 0
 
     def touch_school_calendar(self, calendar_id: int, status: str = None,
@@ -8629,11 +8676,19 @@ class PostgresDatabase:
                                        merge: bool = True) -> int:
         events = list(events or [])
         with self._connection() as conn:
-            cursor = conn.cursor()
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT user_id FROM school_calendars WHERE id = %s",
+                (calendar_id,))
+            owner = cursor.fetchone()
+            owner_id = str(owner['user_id'] or '').strip() if owner else ''
+            if not owner_id:
+                return 0
             if not merge:
                 cursor.execute(
-                    "DELETE FROM school_calendar_events WHERE calendar_id = %s",
-                    (calendar_id,))
+                    "DELETE FROM school_calendar_events WHERE calendar_id = %s "
+                    "AND user_id = %s",
+                    (calendar_id, owner_id))
             n = 0
             for ev in events:
                 date = (ev.get('date') or '')[:10]
@@ -8642,13 +8697,14 @@ class PostgresDatabase:
                     continue
                 cursor.execute(
                     """INSERT INTO school_calendar_events
-                           (calendar_id, date, end_date, title, kind, raw_uid)
-                       VALUES (%s, %s, %s, %s, %s, %s)
+                           (user_id, calendar_id, date, end_date, title, kind, raw_uid)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (calendar_id, date, title) DO UPDATE SET
                            end_date = EXCLUDED.end_date,
                            kind = EXCLUDED.kind,
-                           raw_uid = EXCLUDED.raw_uid""",
-                    (calendar_id, date, ev.get('end_date') or None, title,
+                           raw_uid = EXCLUDED.raw_uid,
+                           user_id = EXCLUDED.user_id""",
+                    (owner_id, calendar_id, date, ev.get('end_date') or None, title,
                      ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200]))
                 n += 1
             return n
@@ -8687,7 +8743,7 @@ class PostgresDatabase:
         stored = None
         if _sc:
             try:
-                stored = self.list_school_calendars() or []
+                stored = self.list_school_calendars(user_id) or []
             except Exception:
                 stored = []
         for c in children:
@@ -8802,10 +8858,17 @@ class PostgresDatabase:
                 if cursor.fetchone():
                     continue
                 cursor.execute(
+                    "SELECT user_id FROM school_calendars WHERE id = %s",
+                    (calendar_id,))
+                owner = cursor.fetchone()
+                owner_id = (owner[0] if owner else '') or ''
+                if not str(owner_id).strip():
+                    continue
+                cursor.execute(
                     """INSERT INTO school_calendar_changes
-                           (calendar_id, date, old_date, title, change)
-                       VALUES (%s, %s, %s, %s, %s)""",
-                    (calendar_id, date, old_date, title, kind))
+                           (user_id, calendar_id, date, old_date, title, change)
+                       VALUES (%s, %s, %s, %s, %s, %s)""",
+                    (owner_id, calendar_id, date, old_date, title, kind))
                 n += 1
         return n
 
@@ -11220,7 +11283,7 @@ class PostgresDatabase:
                        user_count = excluded.user_count,
                        family_events = excluded.family_events,
                        last_evaluated_at = CURRENT_TIMESTAMP""",
-                (domain, status, score, reason, sample_subjects,
+                (domain, status, score, reason, '',
                  user_count, family_events),
             )
 
@@ -13875,18 +13938,22 @@ class PostgresDatabase:
 
     # ---- judge verdict cache + shadow (judgment_layer) ----
 
-    def get_judge_cached_verdict(self, input_hash: str) -> Optional[Dict]:
-        """Cached judge row for an exact input hash, or None. Fail-soft: any
-        error reads as a miss."""
-        if not input_hash:
+    def get_judge_cached_verdict(self, input_hash: str,
+                                 user_id: str = None) -> Optional[Dict]:
+        """Cached judge row for this account's exact input, or None.
+
+        A row saved without an account, or for a different account, is a miss.
+        Fail-soft: any error reads as a miss."""
+        if not input_hash or not str(user_id or '').strip():
             return None
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute(
                     "SELECT input_hash, model, prompt_version, raw_response, "
-                    "verdict_json, created_at FROM judge_verdict_cache "
-                    "WHERE input_hash = %s", (input_hash,))
+                    "verdict_json, created_at, user_id FROM judge_verdict_cache "
+                    "WHERE input_hash = %s AND user_id = %s",
+                    (input_hash, str(user_id).strip()))
                 row = cursor.fetchone()
                 return dict(row) if row else None
         except Exception as e:
@@ -13895,12 +13962,15 @@ class PostgresDatabase:
 
     def put_judge_cached_verdict(self, input_hash: str, model: str,
                                  prompt_version: str, raw_response: str,
-                                 verdict_json: str = None) -> bool:
+                                 verdict_json: str = None,
+                                 user_id: str = None) -> bool:
         """Store (or refresh) one judge response. INSERT OR REPLACE deletes
         and re-inserts on SQLite, so created_at resets to its default; the
         ON CONFLICT DO UPDATE here sets created_at = DEFAULT to keep that
         exact semantic. Fail-soft False."""
         if not input_hash or not (raw_response or '').strip():
+            return False
+        if not str(user_id or '').strip():
             return False
         try:
             with self._connection() as conn:
@@ -13908,15 +13978,16 @@ class PostgresDatabase:
                 cursor.execute(
                     "INSERT INTO judge_verdict_cache "
                     "(input_hash, model, prompt_version, raw_response, "
-                    "verdict_json) VALUES (%s, %s, %s, %s, %s) "
+                    "verdict_json, user_id) VALUES (%s, %s, %s, %s, %s, %s) "
                     "ON CONFLICT (input_hash) DO UPDATE SET "
                     "model = EXCLUDED.model, "
                     "prompt_version = EXCLUDED.prompt_version, "
                     "raw_response = EXCLUDED.raw_response, "
                     "verdict_json = EXCLUDED.verdict_json, "
+                    "user_id = EXCLUDED.user_id, "
                     "created_at = DEFAULT",
                     (input_hash, model or '', prompt_version or '',
-                     raw_response, verdict_json))
+                     raw_response, verdict_json, str(user_id).strip()))
                 return True
         except Exception as e:
             print(f"[judge-cache] put failed: {e}")

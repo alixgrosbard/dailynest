@@ -20,6 +20,29 @@ import complimentary
 import job_liveness as _job_liveness
 
 
+def sqlite_table_create_sql(conn, table):
+    """CREATE statement for one SQLite table, or '' when it is missing.
+
+    Lives here because reading sqlite_master is SQLite-only. The calendar
+    ownership copy calls this instead of embedding that SQL itself.
+    """
+    try:
+        cur = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,))
+        row = cur.fetchone()
+    except Exception:
+        return ''
+    if not row:
+        return ''
+    return row[0] or ''
+
+
+def sqlite_set_foreign_keys(conn, enabled):
+    """Toggle SQLite foreign keys for the calendar-table rebuild."""
+    conn.execute('PRAGMA foreign_keys=' + ('ON' if enabled else 'OFF'))
+
+
 def _normalize_digest_history_sent_at(value):
     """Store provider instants in the UTC format used by CURRENT_TIMESTAMP."""
     if not value:
@@ -2391,6 +2414,14 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_learned_marketing_status "
                 "ON learned_marketing_senders(status)"
             )
+            # Subject lines from a family's mail must not sit in this
+            # shared table. The domain verdict stays; the samples go.
+            try:
+                cursor.execute(
+                    "UPDATE learned_marketing_senders SET sample_subjects = '' "
+                    "WHERE COALESCE(sample_subjects, '') != ''")
+            except Exception:
+                pass
 
             # Discovered kids — auto-detected from email patterns.
             # The parser scans school/activity emails for first names that
@@ -5139,6 +5170,11 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_judge_verdict_cache_created "
                 "ON judge_verdict_cache(created_at)"
             )
+            try:
+                cursor.execute(
+                    "ALTER TABLE judge_verdict_cache ADD COLUMN user_id TEXT")
+            except sqlite3.OperationalError:
+                pass
             # Judge HAIKU SHADOW results (2026-07-30, measurement only). One
             # row per sampled shadow comparison: the Sonnet verdict that was
             # ACTUALLY used vs what the shadow model would have said. Read by
@@ -5191,13 +5227,15 @@ class Database:
                 "ON connect_tokens(user_id, created_at)"
             )
 
-            # School calendar spine (2026-08-15). School-scoped, shared
-            # across every family at that school. SQLite source of truth;
-            # Alembic 0032 mirrors this into Postgres.
+            # School calendar spine. Each account has its own copy.
+            # A school name is only a label. Alembic 0032 created the
+            # shared shape; 0065 (and migrate_sqlite below) gives every
+            # row an owner. SQLite source of truth for this process.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendars (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    school_key TEXT NOT NULL UNIQUE,
+                    user_id TEXT NOT NULL,
+                    school_key TEXT NOT NULL,
                     school_name TEXT,
                     feed_url TEXT,
                     source_url TEXT,
@@ -5205,7 +5243,8 @@ class Database:
                     status TEXT,
                     last_fetched_at TIMESTAMP,
                     last_error TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, school_key)
                 )
             """)
             # A verified public source must be independent from the refresh
@@ -5221,6 +5260,7 @@ class Database:
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendar_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
                     calendar_id INTEGER NOT NULL,
                     date TEXT NOT NULL,
                     end_date TEXT,
@@ -5248,6 +5288,7 @@ class Database:
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendar_changes (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
                     calendar_id INTEGER NOT NULL,
                     date TEXT,
                     old_date TEXT,
@@ -5261,6 +5302,15 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_school_cal_changes_cal "
                 "ON school_calendar_changes(calendar_id, reported_at)"
             )
+            # Existing databases still have the shared calendar shape.
+            # Copy each row onto every family that could already see it.
+            try:
+                import school_calendar_ownership as _own
+                _own.migrate_sqlite(conn)
+            except Exception as _own_err:
+                print('[school-calendar] ownership migration failed: %s'
+                      % _own_err)
+                raise
 
             conn.commit()
 
@@ -5708,10 +5758,13 @@ class Database:
         # persist title/child/source_email_id per row; scan_dispositions
         # persists sender/subject) ---
         'render_manifests',
-        # School-calendar assurance stamps (0033). The CALENDAR itself is
-        # school-scoped and shared, so it must survive — only this
-        # per-user "already announced" row belongs to the deleted user.
+        # School-calendar assurance stamps (0033). The calendar, its
+        # days, and its change notes belong to the account too.
         'school_calendar_announcements',
+        'school_calendar_events',
+        'school_calendar_changes',
+        'school_calendars',
+        'judge_verdict_cache',
         'scan_dispositions',
         # --- added 2026-08-07 B1 phase 2a. census_bodies stores the parser-
         # ready BODY of captured mail, which is the most sensitive thing this
@@ -8456,7 +8509,7 @@ class Database:
                        user_count = excluded.user_count,
                        family_events = excluded.family_events,
                        last_evaluated_at = CURRENT_TIMESTAMP""",
-                (domain, status, score, reason, sample_subjects,
+                (domain, status, score, reason, '',
                  user_count, family_events),
             )
             conn.commit()
@@ -11784,19 +11837,23 @@ class Database:
 
     # ==== JUDGE VERDICT CACHE + HAIKU SHADOW (2026-07-30 cost levers) ====
 
-    def get_judge_cached_verdict(self, input_hash: str) -> Optional[Dict]:
-        """Return the cached judge row for an exact input hash, or None.
+    def get_judge_cached_verdict(self, input_hash: str,
+                                 user_id: str = None) -> Optional[Dict]:
+        """Return the cached judge row for this account's exact input, or None.
+
+        A row saved without an account, or for a different account, is a miss.
         Fail-soft: any error reads as a miss (the caller then makes the
         real model call)."""
-        if not input_hash:
+        if not input_hash or not str(user_id or '').strip():
             return None
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT input_hash, model, prompt_version, raw_response, "
-                    "verdict_json, created_at FROM judge_verdict_cache "
-                    "WHERE input_hash = ?", (input_hash,))
+                    "verdict_json, created_at, user_id FROM judge_verdict_cache "
+                    "WHERE input_hash = ? AND user_id = ?",
+                    (input_hash, str(user_id).strip()))
                 row = cursor.fetchone()
                 if not row:
                     return None
@@ -11808,11 +11865,14 @@ class Database:
 
     def put_judge_cached_verdict(self, input_hash: str, model: str,
                                  prompt_version: str, raw_response: str,
-                                 verdict_json: str = None) -> bool:
+                                 verdict_json: str = None,
+                                 user_id: str = None) -> bool:
         """Store (or refresh) one judge response under its input hash.
         Fail-soft: a store failure only means the next identical input pays
         for a real call again."""
         if not input_hash or not (raw_response or '').strip():
+            return False
+        if not str(user_id or '').strip():
             return False
         try:
             with self._connection() as conn:
@@ -11820,9 +11880,9 @@ class Database:
                 cursor.execute(
                     "INSERT OR REPLACE INTO judge_verdict_cache "
                     "(input_hash, model, prompt_version, raw_response, "
-                    "verdict_json) VALUES (?, ?, ?, ?, ?)",
+                    "verdict_json, user_id) VALUES (?, ?, ?, ?, ?, ?)",
                     (input_hash, model or '', prompt_version or '',
-                     raw_response, verdict_json))
+                     raw_response, verdict_json, str(user_id or '').strip()))
                 conn.commit()
                 return True
         except Exception as e:
@@ -22793,16 +22853,21 @@ class Database:
 
     def upsert_school_calendar(self, school_key: str, school_name: str = '',
                                feed_url: str = '', source: str = 'manual',
-                               status: str = 'active', source_url: str = '') -> int:
-        """Insert or update one school-scoped calendar. Returns id."""
+                               status: str = 'active', source_url: str = '',
+                               user_id: str = None) -> int:
+        """Insert or update one account's calendar. Returns id."""
         import school_calendar as _sc
+        user_id = str(user_id or '').strip()
+        if not user_id:
+            raise ValueError('a school calendar can only be saved for one account')
         verified_source_url = _sc.valid_published_source_url(source_url)
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
             cur.execute(
-                "SELECT id, feed_url FROM school_calendars WHERE school_key = ?",
-                (school_key,))
+                "SELECT id, feed_url FROM school_calendars "
+                "WHERE user_id = ? AND school_key = ?",
+                (user_id, school_key,))
             row = cur.fetchone()
             if row:
                 cal_id = int(row['id'])
@@ -22831,19 +22896,24 @@ class Database:
                 return cal_id
             cur.execute(
                 """INSERT INTO school_calendars
-                       (school_key, school_name, feed_url, source_url,
+                       (user_id, school_key, school_name, feed_url, source_url,
                         source, status)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (school_key, school_name or school_key, feed_url or '',
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, school_key, school_name or school_key, feed_url or '',
                  verified_source_url, source or 'manual', status or 'active'))
             return int(cur.lastrowid)
 
-    def get_school_calendar_by_key(self, school_key: str):
+    def get_school_calendar_by_key(self, school_key: str, user_id: str = None):
+        """One account's calendar. No user id means no row, never a shared one."""
+        user_id = str(user_id or '').strip()
+        if not user_id or not (school_key or '').strip():
+            return None
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
-                "SELECT * FROM school_calendars WHERE school_key = ?",
-                (school_key,)).fetchone()
+                "SELECT * FROM school_calendars "
+                "WHERE user_id = ? AND school_key = ?",
+                (user_id, school_key)).fetchone()
             return dict(row) if row else None
 
     def get_school_calendar(self, calendar_id: int):
@@ -22854,31 +22924,66 @@ class Database:
                 (calendar_id,)).fetchone()
             return dict(row) if row else None
 
-    def list_school_calendars(self):
+    def list_school_calendars(self, user_id: str = None):
+        """Calendars for one account. Without an account, return nothing."""
+        user_id = str(user_id or '').strip()
+        if not user_id:
+            return []
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT * FROM school_calendars ORDER BY school_name"
+                "SELECT * FROM school_calendars WHERE user_id = ? "
+                "ORDER BY school_name",
+                (user_id,),
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def rekey_school_calendar(self, calendar_id: int, new_key: str) -> bool:
-        """Rename school_key. False if new_key already belongs to another row."""
+    def list_user_ids(self):
+        with self._connection() as conn:
+            rows = conn.execute("SELECT id FROM users ORDER BY id").fetchall()
+            return [row[0] for row in rows]
+
+    def user_ids_for_exact_school(self, school: str):
+        school = (school or '').strip()
+        if not school:
+            return []
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT DISTINCT c.user_id
+                     FROM children c
+                     JOIN users u ON u.id = c.user_id
+                    WHERE TRIM(c.school) = ?
+                      AND u.is_active = 1
+                    ORDER BY c.user_id""",
+                (school,)).fetchall()
+            return [row[0] for row in rows]
+
+    def rekey_school_calendar(self, calendar_id: int, new_key: str,
+                              user_id: str = None) -> bool:
+        """Rename school_key inside one account. False if that account already has it."""
         new_key = (new_key or '').strip()
-        if not new_key or not calendar_id:
+        user_id = str(user_id or '').strip()
+        if not new_key or not calendar_id or not user_id:
             return False
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
             cur.execute(
-                "SELECT id FROM school_calendars WHERE school_key = ?",
-                (new_key,))
+                "SELECT id, user_id FROM school_calendars WHERE id = ?",
+                (calendar_id,))
+            current = cur.fetchone()
+            if not current or str(current['user_id'] or '') != user_id:
+                return False
+            cur.execute(
+                "SELECT id FROM school_calendars WHERE user_id = ? AND school_key = ?",
+                (user_id, new_key))
             row = cur.fetchone()
             if row and int(row['id']) != int(calendar_id):
                 return False
             cur.execute(
-                "UPDATE school_calendars SET school_key = ? WHERE id = ?",
-                (new_key, calendar_id))
+                "UPDATE school_calendars SET school_key = ? "
+                "WHERE id = ? AND user_id = ?",
+                (new_key, calendar_id, user_id))
             return cur.rowcount > 0
 
     def touch_school_calendar(self, calendar_id: int, status: str = None,
@@ -22908,11 +23013,19 @@ class Database:
         deletes rows for this calendar first."""
         events = list(events or [])
         with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
             cur = conn.cursor()
+            owner = cur.execute(
+                "SELECT user_id FROM school_calendars WHERE id = ?",
+                (calendar_id,)).fetchone()
+            owner_id = str(owner['user_id'] or '').strip() if owner else ''
+            if not owner_id:
+                return 0
             if not merge:
                 cur.execute(
-                    "DELETE FROM school_calendar_events WHERE calendar_id = ?",
-                    (calendar_id,))
+                    "DELETE FROM school_calendar_events WHERE calendar_id = ? "
+                    "AND user_id = ?",
+                    (calendar_id, owner_id))
             n = 0
             for ev in events:
                 date = (ev.get('date') or '')[:10]
@@ -22921,13 +23034,14 @@ class Database:
                     continue
                 cur.execute(
                     """INSERT INTO school_calendar_events
-                           (calendar_id, date, end_date, title, kind, raw_uid)
-                       VALUES (?, ?, ?, ?, ?, ?)
+                           (user_id, calendar_id, date, end_date, title, kind, raw_uid)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(calendar_id, date, title) DO UPDATE SET
                            end_date = excluded.end_date,
                            kind = excluded.kind,
-                           raw_uid = excluded.raw_uid""",
-                    (calendar_id, date, ev.get('end_date') or None, title,
+                           raw_uid = excluded.raw_uid,
+                           user_id = excluded.user_id""",
+                    (owner_id, calendar_id, date, ev.get('end_date') or None, title,
                      ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200]))
                 n += 1
             return n
@@ -22965,7 +23079,7 @@ class Database:
         stored = None
         if _sc:
             try:
-                stored = self.list_school_calendars() or []
+                stored = self.list_school_calendars(user_id) or []
             except Exception:
                 stored = []
         for c in children:
@@ -23079,11 +23193,17 @@ class Database:
                     (calendar_id, kind, date, old_date, title))
                 if cur.fetchone():
                     continue
+                owner = cur.execute(
+                    "SELECT user_id FROM school_calendars WHERE id = ?",
+                    (calendar_id,)).fetchone()
+                owner_id = (owner[0] if owner else '') or ''
+                if not str(owner_id).strip():
+                    continue
                 cur.execute(
                     """INSERT INTO school_calendar_changes
-                           (calendar_id, date, old_date, title, change)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    (calendar_id, date, old_date, title, kind))
+                           (user_id, calendar_id, date, old_date, title, change)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (owner_id, calendar_id, date, old_date, title, kind))
                 n += 1
         return n
 

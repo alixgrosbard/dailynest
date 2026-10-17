@@ -263,7 +263,7 @@ _AI_PROMPT = (
     "program a child is actually ENROLLED in.\n\n"
     "Sender: {name} <{domain}>\n"
     "Base-wide it produced {fam} events, ALL un-attributed to any specific child, "
-    "with up to {mpe} events from a SINGLE email. Sample subjects/titles:\n{samples}\n\n"
+    "with up to {mpe} events from a SINGLE email.\n\n"
     "Tells of a REAL ENROLLED program (=> keep): one program's recurring named "
     "sessions/classes, rosters, 'your camper'/'your child', dismissal/pickup or "
     "start/end-of-session logistics, registration for a specific class a family "
@@ -291,13 +291,11 @@ def ai_confirm_marketing(
     fail-open ('keep') on any error or missing client. `client` is an Anthropic-style
     client (injectable for tests)."""
     import json as _json
-    samples = '\n'.join(f'  - {s}' for s in (candidate.get('sample_subjects') or [])[:12]) or '  (none)'
     prompt = _AI_PROMPT.format(
         name=display_name or candidate.get('domain', ''),
         domain=candidate.get('domain', ''),
         fam=candidate.get('family_events', 0),
         mpe=candidate.get('max_events_per_email', 1),
-        samples=samples,
     )
     try:
         if client is None:
