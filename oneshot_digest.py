@@ -2483,7 +2483,7 @@ its body -- it proves the link; never paraphrase.
     was stored.
 12. Put a place in location. An org goes on a title only when it RUNS it;
     a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
-12a. Write what is true, never how you know it. Never describe our sources, notes, listings, storage or conflicts between them, and never use words like "stored", "listed", "another note", "notices list", or "the calendar says X but the email says Y". When two times disagree, give the one the most recent primary email states; if you truly cannot tell, write the single phrase "time to confirm" and nothing else.
+12a. Write what is true, never how you know it. Never describe our sources, notes, listings, storage or conflicts between them, and never use words like "stored", "listed", "another note", "notices list", or "the calendar says X but the email says Y". A missing time is not a disagreement: a later reminder, a receipt, a reply, or a note with no clock does not cancel a clock another email states. Only two different stated start times count. A start-and-end range is one time, not two. When two different start times are stated, give the one the most recent primary email states, copied as that email writes it, including a named time zone ("1:00 PM Pacific"). Never drop that zone and never rewrite the clock as if it were already in the family's own zone. Write the single phrase "time to confirm" and nothing else only when two different start times are stated and no newer primary email states one of them.
 {evidence_rule_text}{source_rule_text}
 {extra_rules}
 """
@@ -13307,6 +13307,20 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
                         summary.get('mode'), summary['changes'], live=True)
         except Exception as exc:  # noqa: BLE001
             print(f'[date-second-read] skipped (fail-open): {exc}')
+    # A blank is not a second clock, and a named zone stays on the clock.
+    # Only the emails already in this call. See stated_time.py.
+    try:
+        import stated_time
+        family_tz = ''
+        try:
+            family_tz = str((db.get_user(user_id) or {}).get('timezone') or '')
+        except Exception:  # noqa: BLE001
+            family_tz = ''
+        stated_time.repair_stated_times(
+            parsed, stated_time.emails_for_this_letter(emails, originals),
+            family_timezone=family_tz)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[stated-time] skipped (fail-open): {exc}')
     return parsed
 
 
