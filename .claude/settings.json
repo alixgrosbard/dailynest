@@ -20,7 +20,11 @@
       "mcp__render__get_deploy",
       "mcp__render__get_service",
       "mcp__render__list_services",
-      "mcp__render__list_workspaces"
+      "mcp__render__list_workspaces",
+      "mcp__github__pull_request_read",
+      "Bash(curl -s https://dailynest.io/health)",
+      "Bash(curl -s https://dailynest.io/deploy-safety)",
+      "Bash(python3 letter_answer_key.py diff)"
     ]
   },
   "hooks": {
