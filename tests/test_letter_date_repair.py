@@ -280,6 +280,20 @@ def test_a_number_that_counts_a_noun_is_kept():
         assert row['description'] == text
 
 
+def test_a_quantity_with_a_preposition_is_kept():
+    # "per" and "for" are not a time, so the number stays.
+    for text in (
+        'Practice Oct 18, 2 per family',
+        'Practice Oct 18, 2 for $10',
+        'Practice Oct 18, 2 per child.',
+        'Practice Oct 18, 1 for each kid.',
+        'Practice Oct 18, 3 at a time.',
+    ):
+        row = _practice(description=text)
+        _run({'events': [row]}, [PRACTICE])
+        assert row['description'] == text
+
+
 def test_an_oxford_comma_day_list_is_still_removed():
     row = _practice(description='Also Oct 3, 10, and 17.')
     _run({'events': [row]}, [PRACTICE])

@@ -53,16 +53,19 @@ _MONTH_ALT = (
     r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|'
     r'aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?')
 _TAIL_TOKEN_RE = re.compile(
-    r'(?i)\s*(?:,|\bor\b|\band\b|&|/|-|–|—)\s*(?:(?:,|\bor\b|\band\b|&)\s*)?'
+    r'(?i)\s*(?:,|\bor\b|\band\b|\bthrough\b|\bthru\b|&|/|-|–|—)'
+    r'\s*(?:(?:,|\bor\b|\band\b|&)\s*)?'
     r'(?:(' + _MONTH_ALT + r')\.?\s+)?'
     r'(\d{1,2})(?:st|nd|rd|th)?\b')
-# Words that are not a noun a number can count. "at 5 pm" is one of
-# these. "morning", "sessions", "grade", "kids" are not: any other word
-# is the thing the number counts, so the number stays.
-_FUNCTION_WORD_RE = re.compile(
-    r'(?i)^(?:at|from|until|till|til|by|before|after|around|about|'
-    r'on|in|to|through|thru|for|with|during|between|into|over|via|per|'
-    r'a|an|the)\b')
+# A time after the day ("at 5 pm", "5:30 pm"). "per", "for", and
+# "morning" are not a time, so the number in front of them stays.
+_AT_TIME_RE = re.compile(
+    r'(?i)^(?:'
+    r'(?:at|@)\s+(?:\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]\.?m\b)?|noon\b|midnight\b)|'
+    r'\d{1,2}(?:[:.]\d{2})?\s*[ap]\.?m\b|'
+    r'[ap]\.?m\b|'
+    r'(?:noon|midnight)\b'
+    r')')
 
 
 # ------------------------------------------------------------ small helpers
@@ -274,32 +277,27 @@ def _tidy(text):
     return text.strip()
 
 
-def _counts_a_noun(rest):
-    """True when a word right after the number is the thing it counts.
-
-    "2 morning sessions", "1st grade", and "3 kids" all count a noun,
-    even with a word in front of the noun. "at 5 pm" does not: "at" is
-    not a noun."""
+def _followed_by_day_context(rest):
+    """True when the days are followed by nothing, the end of the
+    clause, or a time ("at 5 pm"). Anything else is not a day."""
     rest = re.sub(r'^[(\[]\s*', '', (rest or '').lstrip())
-    if rest[:1] in '.,;:!?':
+    if not rest:
+        return True
+    if rest[0] in '.,;:!?':
         rest = re.sub(r'^[.,;:!?)\]]+\s*', '', rest)
         if not rest or rest[0].isupper():
-            return False
-    word = re.match(r"[A-Za-z']+", rest)
-    if not word:
-        return False
-    return _FUNCTION_WORD_RE.match(word.group(0)) is None
+            return True
+    return bool(_AT_TIME_RE.match(rest))
 
 
 def _tail_is_another_day(match, after):
-    """True only when this number parses as a day the phrase added on.
+    """True only when this number is positively a day.
 
-    It has to be a bare day or a month-day joined by "or", "and", a
-    comma, or a dash ("or 20", "or Oct 20", "10, and 17", "Oct 18-20").
-    A noun right after it means the number counts that noun, so the
-    whole list stays ("2 morning sessions", "2 water bottles",
-    "1st grade only", "1st, 2nd, and 3rd grade only"). "at 5 pm" is not
-    that noun, so the day can still come off and the time stays."""
+    The default is to keep it. It is a day only when it is joined with
+    "or", "and", a comma, a dash, or "through", and what follows is
+    nothing, the end of the clause, another day, or a time ("or 20",
+    "or 20 at 5 pm", "10, and 17"). "2 per family", "2 for $10",
+    "2 morning sessions", "1st grade", and "2 water bottles" stay."""
     phrase = (match.group(0) or '') + (after or '')
     pos = 0
     found = 0
@@ -311,7 +309,7 @@ def _tail_is_another_day(match, after):
         pos = token.end()
     if not found:
         return False
-    return not _counts_a_noun(phrase[pos:])
+    return _followed_by_day_context(phrase[pos:])
 
 
 def _tail_date(match, base):
@@ -336,8 +334,8 @@ def _tail_date(match, base):
 
 
 def _strip_unstated_tails(text, stated_md, anchor):
-    """Delete a day the email never wrote. The number has to be a day
-    joined onto the date, and it cannot be counting a noun."""
+    """Delete a day the email never wrote. A number stays unless it is
+    positively a day joined onto the date."""
     text = str(text or '')
     if not text:
         return text
