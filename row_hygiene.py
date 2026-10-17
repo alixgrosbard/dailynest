@@ -3311,65 +3311,84 @@ _SCHOOL_GENERIC = frozenset({
 })
 
 
-def _confirmation_view(text, kid_names=(), org_names=()):
-    """The confirmation inside ``text``, or None when it is not one.
+# The only words the ticket rule may set aside. "Purchased" and "general
+# admission" are how the second email says the same purchase. Every other
+# word, number, day, and note in parentheses or brackets stays.
+_TICKET_WORDING = frozenset({
+    'purchased', 'purchase', 'purchases', 'bought', 'buy', 'buying',
+    'admission', 'admissions', 'general',
+    'confirm', 'confirmed', 'confirmation', 'receipt', 'receipts',
+    'order', 'ordered', 'orders',
+})
 
-    Spine is the word "ticket", or both "guest" and "list". A count or a
-    child/adult word counts even with other words before "ticket" ("two
-    general admission tickets", "child VIP tickets"). A street number is
-    not a count. The core is what is left after the wording, the count,
-    and the place are set aside."""
-    tokens = significant_tokens(text or '', kid_names, org_names)
-    if 'ticket' not in tokens and not ({'guest', 'list'} <= tokens):
+
+def _fact_words(text) -> frozenset:
+    """Every word and number in ``text``, including inside () and [].
+
+    Case is folded. Nothing else is removed: not a day, not a time, not
+    a note in parentheses or brackets."""
+    found = []
+    for word in _WORD_RE.findall((text or '').casefold()):
+        word = word.split("'")[0].split('’')[0]
+        if word:
+            found.append(word)
+    return frozenset(found)
+
+
+def _ticket_spine(words) -> bool:
+    if words & {'ticket', 'tickets'}:
+        return True
+    return bool(words & {'guest', 'guests'}) and bool(words & {'list', 'lists'})
+
+
+def _confirmation_view(text, _kid_names=(), _org_names=()):
+    """The #652 ticket purchase inside ``text``, or None when it is not one.
+
+    This is not the general sentence comparison. It only recognizes one
+    purchase said as "purchased" and again as "general admission". The
+    count stays tied to who it is for. A place named on one wording may
+    be absent on the other. Every other word stays in the comparison, so
+    "today" and "tomorrow", or two different notes in brackets, do not
+    match."""
+    raw = text or ''
+    words = _fact_words(raw)
+    if not _ticket_spine(words):
         return None
-    pairs, uncertain = _parse_purchases(text or '')
+    pairs, uncertain = _parse_purchases(raw)
     count_tokens = set()
-    for match in _COUNT_RE.finditer(text or ''):
-        raw = match.group(1).lower()
-        count_tokens.add(raw)
-        if raw.isdigit():
-            count_tokens.add(raw.lstrip('0') or '0')
-    # A count with words between it and "ticket" still leaves the core.
+    for match in _COUNT_RE.finditer(raw):
+        number = match.group(1).lower()
+        count_tokens.add(number)
+        if number.isdigit():
+            count_tokens.add(number.lstrip('0') or '0')
     for pair in pairs:
         if pair[0]:
             count_tokens.add(pair[0])
             for word, number in _COUNT_WORD.items():
                 if number == pair[0]:
                     count_tokens.add(word)
-    places = list(_PLACE_TAIL_RE.finditer(text or ''))
-    place = (significant_tokens(places[-1].group(1), kid_names, org_names)
-             if places else frozenset())
-    core = tokens - _CONFIRM_ELABORATION - place - frozenset(count_tokens)
+    places = list(_PLACE_TAIL_RE.finditer(raw))
+    place = (_fact_words(places[-1].group(1)) if places else frozenset())
+    drop = set(_TICKET_WORDING) | count_tokens
+    if places:
+        # "at Hempstead House" is the venue the richer wording adds.
+        drop |= set(place)
+        drop.add('at')
+    core = words - drop
     if len(core) < 3:
         return None
-    negated = bool(_NEGATION_RE.search(text or ''))
-    # Notes in parentheses are part of the fact. "lunch (vegetarian)" and
-    # "lunch (drinks sold separately)" are not the same sentence.
-    return core, pairs, place, negated, uncertain, _parentheticals(text)
-
-
-def _parentheticals(text) -> frozenset:
-    """The notes inside parentheses, lowered. Empty when a line has none."""
-    found = []
-    for match in re.finditer(r'\(([^)]*)\)', text or ''):
-        note = ' '.join(match.group(1).lower().split())
-        if note:
-            found.append(note)
-    return frozenset(found)
+    negated = bool(_NEGATION_RE.search(raw))
+    return core, pairs, place, negated, uncertain
 
 
 def _views_match(left, right) -> bool:
     if not left or not right:
         return False
-    core_a, pairs_a, place_a, neg_a, uncertain_a, parens_a = left
-    core_b, pairs_b, place_b, neg_b, uncertain_b, parens_b = right
+    core_a, pairs_a, place_a, neg_a, uncertain_a = left
+    core_b, pairs_b, place_b, neg_b, uncertain_b = right
     if uncertain_a or uncertain_b:
         return False
     if neg_a != neg_b or core_a != core_b:
-        return False
-    # Both lines have no parenthetical, or they name the same one.
-    # One line having a note the other lacks is a different fact.
-    if parens_a != parens_b:
         return False
     # The count stays tied to who it is for. A line that states "two" and
     # a line that states no number are not the same purchase, just as two
@@ -3379,6 +3398,19 @@ def _views_match(left, right) -> bool:
     if place_a and place_b and not (place_a <= place_b or place_b <= place_a):
         return False
     return True
+
+
+def _harmless_key(text) -> str:
+    """Case, whitespace, and the spaces beside punctuation. Every word,
+    number, and bracket stays, so this is the only general sentence rule."""
+    folded = (text or '').casefold().replace('’', "'").replace('‘', "'")
+    folded = ' '.join(folded.split())
+    return re.sub(r'\s*([^\w\s])\s*', r'\1', folded)
+
+
+def _same_written_sentence(left, right) -> bool:
+    key_a, key_b = _harmless_key(left), _harmless_key(right)
+    return bool(key_a) and key_a == key_b
 
 
 def _spine_spans(text):
@@ -3869,13 +3901,14 @@ def detail_same_fact(ra, rb, kind: str = 'event', kid_names=(),
 
 
 def collapse_repeated_facts(text):
-    """One confirmation written twice inside a single detail becomes once.
+    """One fact written twice inside a single detail becomes once.
 
-    Exact-sentence dedup keeps both, because "purchased" and "general
-    admission" are not the same sentence. The richer wording stays (more
-    meaningful words, then the longer one; a tie keeps the earlier). The
-    address and a "print the confirmation" line have no ticket spine, so
-    they stay. Returns the input unchanged when nothing is dropped."""
+    Two sentences fold only when they are the same after harmless
+    normalization (case, whitespace, spaces beside punctuation). The
+    ticket purchase is the one exception, and it has its own rule. The
+    richer wording stays (more meaningful words, then the longer one; a
+    tie keeps the earlier). Returns the input unchanged when nothing is
+    dropped."""
     if not isinstance(text, str) or not text:
         return text
     try:
@@ -3910,8 +3943,12 @@ def _collapse_sentence_spans(part):
                     continue
                 if not (left[1] < right[0] or right[1] < left[0]):
                     continue
-                if not _confirmation_same(_span_text(sentences, left),
-                                          _span_text(sentences, right)):
+                left_text = _span_text(sentences, left)
+                right_text = _span_text(sentences, right)
+                # Same sentence, or the one ticket-purchase wording.
+                # Nothing else is allowed to swallow a different sentence.
+                if not (_same_written_sentence(left_text, right_text)
+                        or _confirmation_same(left_text, right_text)):
                     continue
                 rank_left, rank_right = richness(left), richness(right)
                 if rank_left == rank_right:
