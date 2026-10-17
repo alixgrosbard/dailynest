@@ -1016,13 +1016,21 @@ def _activity_thread(source, email, activity):
 
 
 def _conflicts(row, source, sentence, email):
-    """The receipt names a different thing than this to-do."""
+    """The receipt names a different thing than this to-do.
+
+    This row's own child is not a different thing, even when her name
+    is only in the confirmation. Another child, or another activity, is.
+    """
     known = _tokens(row.get('task'))
     if source is not None:
         known |= _tokens(_email_text(source))
-    extra = _tokens(sentence) | _tokens(email.get('subject'))
-    foreign = {token for token in extra - known if len(token) >= 5}
-    return bool(foreign)
+    known |= _row_child_tokens(row)
+    extra = set()
+    for token in _tokens(sentence) | _tokens(email.get('subject')):
+        token = re.sub(r"'s$", '', token)
+        if len(token) >= 5 and token not in known:
+            extra.add(token)
+    return bool(extra)
 
 
 def _child_ok(row, sentence, children):

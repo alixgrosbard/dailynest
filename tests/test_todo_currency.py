@@ -115,6 +115,35 @@ def test_the_childs_own_name_is_not_another_activity():
     assert _tasks(tc.apply(parsed, [ask, other], kids)) == [task]
 
 
+def test_a_long_child_name_on_the_confirmation_still_closes_her_row():
+    """Charlotte is not in the ask. Her name is still not a new activity."""
+    ask = _email(
+        'ask', 'Wake Forest session',
+        'Please register for the Wake Forest session.',
+        '2026-10-10', thread_id='th-wake')
+    kids = [{'name': 'Charlotte'}, {'name': 'Lucie'}]
+    task = 'Register for the Wake Forest session'
+    parsed = {'action_items': [_todo(
+        task, child='Charlotte', source_email_id='ask')]}
+    confirmed = _email(
+        'yes', 'Re: Wake Forest session',
+        'Registration confirmed for Charlotte.',
+        '2026-10-13', thread_id='th-wake')
+    assert _tasks(tc.apply(parsed, [ask, confirmed], kids)) == []
+
+    sibling = _email(
+        'sib', 'Re: Wake Forest session',
+        'Registration confirmed for Lucie.',
+        '2026-10-13', thread_id='th-wake')
+    assert _tasks(tc.apply(parsed, [ask, sibling], kids)) == [task]
+
+    activity = _email(
+        'sport', 'Re: Wake Forest session',
+        'Registration confirmed for Charlotte for the swim team.',
+        '2026-10-13', thread_id='th-wake')
+    assert _tasks(tc.apply(parsed, [ask, activity], kids)) == [task]
+
+
 def test_a_confirmation_in_another_passage_does_not_close_the_registration():
     """The confirmation itself has to name the activity."""
     emails = [
