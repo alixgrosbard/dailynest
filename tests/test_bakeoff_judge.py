@@ -1827,10 +1827,54 @@ def test_task_identity_reads_kind_and_which_one():
         ('form', 'permission')}
     assert ti('Zoo permission slip') == {('form', 'permission')}
     assert ti('Return zoo field trip medical form') == {('form', 'medical')}
-    assert ti('Pay the zoo trip fee') == {('money', 'trip')}
+    assert ti('Pay the zoo trip fee') == {('money', '')}
+    assert ti('Pay fee for zoo trip') == {('money', '')}
     assert ti('Soccer registration form') == {('form', 'registration')}
     assert not od._same_task('Zoo permission form', 'Zoo medical form')
     assert od._same_task('Zoo permission form', 'Permission slip')
     assert not od._same_missing(
         {'what': 'Zoo permission form', 'quote': ''},
         {'what': 'Museum permission form', 'quote': ''})
+
+
+
+# --- round 7 (Astra, 2026-10-17) -------------------------------------------
+
+FEE = _email(1, subject='Zoo trip', body='Pay the zoo trip fee by October 6.',
+             sent='Thu, 01 Oct 2026 09:00:00 -0400')
+
+
+def test_the_same_task_in_other_words_is_covered_and_counted_once():
+    raw = {'missing': [{'email': 1, 'what': 'Pay zoo trip fee',
+                        'quote': 'Pay the zoo trip fee by October 6'}]}
+    rows = [_row('Pay fee for zoo trip', date='2026-10-06', kind='action')]
+    g = od.grade_judged_letter(raw, rows, _entries([FEE]), TODAY, 0, KIDS)
+    assert g['missing'] == []
+    raw['missing'].append({'email': 1, 'what': 'Pay fee for zoo trip',
+                           'quote': 'Pay the zoo trip fee by October 6'})
+    g = od.grade_judged_letter(raw, [_row('Soccer')], _entries([FEE]), TODAY,
+                               0, KIDS)
+    assert [m['what'] for m in g['missing']] == ['Pay zoo trip fee']
+
+
+def test_the_zoo_and_the_museum_forms_of_one_type_stay_two():
+    q = ('Return the zoo medical form and the museum medical form by '
+         'October 6')
+    em = _email(1, subject='Trips', body=q + '.',
+                sent='Thu, 01 Oct 2026 09:00:00 -0400')
+    raw = {'missing': [
+        {'email': 1, 'what': 'Zoo medical form', 'quote': q},
+        {'email': 1, 'what': 'Museum medical form', 'quote': q}]}
+    g = od.grade_judged_letter(raw, [_row('Soccer')], _entries([em]), TODAY,
+                               0, KIDS)
+    assert len(g['missing']) == 2
+    # Nor does the museum's form cover the zoo's.
+    museum = [_row('Return museum medical form', date='2026-10-06',
+                   kind='action')]
+    g = od.grade_judged_letter({'missing': raw['missing'][:1]}, museum,
+                               _entries([em]), TODAY, 0, KIDS)
+    assert len(g['missing']) == 1
+    assert not od._same_task('Zoo field trip permission form',
+                             'Museum field trip permission form')
+    assert od._same_task('Zoo field trip permission form',
+                         'Permission slip for the zoo')
