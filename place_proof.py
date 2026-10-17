@@ -12,7 +12,9 @@ Fri Oct 16: 7 of 56 families got a wrong place. Three ways it happened:
 This module asks, row by row, in code, using only the emails already
 gathered for THIS letter:
 
-  1. Cut the signature, mailing block, and unsubscribe off the email.
+  1. Cut a trailing signature or unsubscribe block off the email.
+     A street, a city, and a ZIP are an address, not proof of a footer.
+     The cut needs a sign-off, a sender line, or an unsubscribe line.
      A place has to appear above that cut.
   2. When the event's own lines name a spot, the location has to be
      that spot. A route ("via Tibbett") does not beat a named venue.
@@ -209,11 +211,9 @@ def _short_org_line(line):
 def split_body(text):
     """Return (body, footer). Header 'view in browser' stays in the body.
 
-    The footer starts at the first unsubscribe-style line that is not in
-    the opening of the email, or at a trailing signature or boilerplate
-    block, whichever comes first. A venue name and its street at the end
-    of the note stay. They are the place. A line that is about the event
-    is never footer.
+    The footer starts at a signature, a sender line, or an unsubscribe
+    line. A street, a city, and a ZIP are an address. They never prove a
+    footer by themselves. A line that is about the event is never footer.
     """
     text = _plain(text)
     lines = text.splitlines()
@@ -240,17 +240,13 @@ def split_body(text):
     return text[:offsets[cut]], text[offsets[cut]:]
 
 
-def _signature_or_mailing(line):
-    """Clear sender boilerplate: a sign-off, a phone, or an unsubscribe line.
+def _sender_signature(line):
+    """A sign-off, a phone, an email, or an unsubscribe line.
 
-    A street or a short name above the street is not enough. Those are
-    how a venue is written at the end of a note. A city and ZIP counts
-    only together with the rest of this check: if the note above already
-    names that venue, the block is kept.
+    A street, a city, a ZIP, or a short name above them is an address.
+    That shape is how a venue is written. It is not sender evidence.
     """
     if _SIGN_OFF_RE.match(line or ''):
-        return True
-    if _CITY_ZIP_RE.search(line or ''):
         return True
     if _PHONE_RE.search(line or ''):
         return True
@@ -260,68 +256,55 @@ def _signature_or_mailing(line):
         return True
     if re.search(r'https?://|www\.', line or '') and len(line or '') < 90:
         return True
-    if re.search(r'@', line or '') and len(line or '') < 80:
+    if re.search(r'@', line or '') and len(line or '') < 80 and not _STREET_RE.search(line or ''):
         return True
     return False
 
 
-def _above_names_place(above, names, streets):
-    """The event text above already names this venue or this street."""
-    blob = above.lower()
-    for raw in streets:
-        match = _STREET_RE.search(raw)
-        if match and match.group(0).lower() in blob:
-            return True
-    for name in names:
-        toks = distinctive_tokens(name)
-        if toks and all(_word_in(tok, blob) for tok in toks):
-            return True
-    return False
+def _trailing_name_line(line):
+    """A short signature name. A sentence or "at the venue" is the event."""
+    if not _short_org_line(line):
+        return False
+    if _PROSE_RE.search(line or ''):
+        return False
+    if re.search(r'(?i)\bat\b', line or ''):
+        return False
+    return True
 
 
 def _trailing_start(lines):
-    """Index of a trailing signature or boilerplate block, or None.
+    """Index of a trailing signature or unsubscribe block, or None.
 
-    A block counts only when a sign-off, a phone, a city and ZIP, or an
-    unsubscribe line is in it. A venue name above its street is not
-    that proof. If the note above already names that venue or that
-    street, the block stays, boilerplate and all.
+    Walks up from the bottom over address lines and a few short names.
+    The block is removed only when a separate sender, signature, or
+    unsubscribe line is in it. A name, a street, and a city are kept,
+    whatever order they sit in. The school name higher up in the note
+    does not keep the mailing address.
     """
     i = len(lines) - 1
     start = None
-    saw_street = False
-    saw_boilerplate = False
-    streets = []
-    names = []
-    org_used = False
+    saw_sender = False
+    names = 0
     while i >= 0:
         raw = lines[i].strip()
         if not raw:
             i -= 1
             continue
         if _footerish(raw):
-            if _STREET_RE.search(raw):
-                saw_street = True
-                streets.append(raw)
-            if _signature_or_mailing(raw):
-                saw_boilerplate = True
+            if _sender_signature(raw):
+                saw_sender = True
             start = i
             i -= 1
             continue
-        # The line above the address is included so a real footer can
-        # take the school name with it. It is not evidence by itself.
-        # "The Playroom" above "12 Elm Street" is the venue.
-        if saw_street and not org_used and _short_org_line(raw):
-            org_used = True
-            names.append(raw)
+        # A real signature puts the person's name above the street.
+        # The name is not evidence. A venue line stops the walk.
+        if names < 4 and _trailing_name_line(raw):
+            names += 1
             start = i
             i -= 1
             continue
         break
-    if not saw_street or not saw_boilerplate or start is None:
-        return None
-    above = '\n'.join(lines[:start])
-    if _above_names_place(above, names, streets):
+    if not saw_sender or start is None:
         return None
     return start
 
