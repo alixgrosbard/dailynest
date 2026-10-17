@@ -16861,10 +16861,12 @@ def _letter_has_item(what, quote, rows, children=None):
     want = _content_words(what, children)
     core = {w for w in want if w not in _JUDGE_TODO_VERBS}
     todo = _item_is_todo(what, quote)
-    # For a to-do, the words that say WHICH task: the form, the payment,
-    # the action. A covering row must carry one of them.
-    task = ((core & _JUDGE_TASK_NOUNS) | (want & _JUDGE_TODO_VERBS)
-            if todo else set())
+    # For a to-do, the words that say WHICH task. When the item names a
+    # task word (the form, the payment) the covering row must name that
+    # same task: a shared verb ("return") plus the trip's name is not the
+    # same task. With no task word, the action itself has to match.
+    nouns = core & _JUDGE_TASK_NOUNS
+    task = ((nouns or (want & _JUDGE_TODO_VERBS)) if todo else set())
     for r in rows:
         title = r.get('title') or ''
         detail = r.get('detail') or ''
@@ -17009,13 +17011,31 @@ def _verify_junk(f, rows, entries, today_iso, children=None):
             'why': str(f.get('why') or '')[:160], 'proof': str(proof)[:60]}
 
 
+def _task_nouns(what):
+    """The task words an item names ("permission form" -> permission,
+    form; "trip payment" -> payment)."""
+    return {_stem_word(w) for w in re.findall(r'[a-z]+', (what or '').lower())
+            } & _JUDGE_TASK_NOUNS
+
+
+def _same_task(what_a, what_b):
+    """Two items name the same task: when either names a task word, they
+    share one ("permission form" and "permission slip" do; "permission
+    form" and "trip payment" do not, whatever trip they are for)."""
+    ta, tb = _task_nouns(what_a), _task_nouns(what_b)
+    return not (ta or tb) or bool(ta & tb)
+
+
 def _same_missing(a, b):
-    """One missing item quoted twice: the same email with overlapping
-    quotes, or the same thing by name."""
-    if a['email'] == b['email']:
-        qa, qb = _norm_quote(a['quote']), _norm_quote(b['quote'])
-        if qa in qb or qb in qa or _bakeoff_overlap(qa, qb) >= 0.6:
-            return True
+    """One missing item reported twice: the same thing by name, the same
+    role (a to-do is never the event it is for) and, for a to-do, the same
+    task. Sharing a quote proves nothing: one zoo sentence can be the
+    evidence for both the missing trip and its missing permission form."""
+    if _item_is_todo(a['what'], a['quote']) != _item_is_todo(
+            b['what'], b['quote']):
+        return False
+    if not _same_task(a['what'], b['what']):
+        return False
     return _bakeoff_same(a['what'], b['what'])
 
 

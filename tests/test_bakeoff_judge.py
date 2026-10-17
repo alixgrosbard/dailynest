@@ -1711,3 +1711,44 @@ def test_an_event_whose_detail_asks_for_the_form_covers_it():
     g = od.grade_judged_letter(raw, other, _entries([ZOO_FORM]), TODAY, 0,
                                KIDS)
     assert len(g['missing']) == 1
+
+
+
+# --- round 4 (Astra, 2026-10-17) -------------------------------------------
+
+def test_a_different_task_for_the_same_trip_does_not_cover_the_form():
+    quote = ('Return the zoo permission form by October 6 for the zoo field '
+             'trip on October 10')
+    raw = {'missing': [{'email': 1,
+                        'what': 'Return zoo field trip permission form',
+                        'quote': quote}]}
+    pay = [_row('Return zoo field trip payment', date='2026-10-06',
+                kind='action')]
+    g = od.grade_judged_letter(raw, pay, _entries([ZOO_FORM]), TODAY, 0,
+                               KIDS)
+    assert len(g['missing']) == 1
+    slip = [_row('Return zoo permission slip', date='2026-10-06',
+                 kind='action')]
+    g = od.grade_judged_letter(raw, slip, _entries([ZOO_FORM]), TODAY, 0,
+                               KIDS)
+    assert g['missing'] == []
+
+
+def test_the_trip_and_its_form_are_two_missing_items_from_one_sentence():
+    quote = ('Return the zoo permission form by October 6 for the zoo field '
+             'trip on October 10')
+    raw = {'missing': [
+        {'email': 1, 'what': 'Zoo field trip', 'quote': quote},
+        {'email': 1, 'what': 'Zoo field trip permission form',
+         'quote': quote},
+        # The same form said again is still one item.
+        {'email': 1, 'what': 'Permission form for the zoo trip',
+         'quote': quote}]}
+    g = od.grade_judged_letter(raw, [_row('Soccer')], _entries([ZOO_FORM]),
+                               TODAY, 0, KIDS)
+    assert [m['what'] for m in g['missing']] == [
+        'Zoo field trip', 'Zoo field trip permission form']
+    # Two different tasks for the same trip stay two.
+    assert not od._same_missing(
+        {'what': 'Return zoo field trip permission form', 'quote': quote},
+        {'what': 'Return zoo field trip payment', 'quote': quote})
