@@ -51,6 +51,17 @@ _WINDOW_CUE_RE = re.compile(
 # ("2 water bottles") means the number is a quantity.
 _DATE_TAIL_FOLLOW_RE = re.compile(
     r'(?i)^(?:\s*$|\s*[.,;:)]|\s*(?:,|or|and|&|/)\s*\d{1,2}\b)')
+# A grade, a count, or an instruction after the number means it is not a
+# day ("1st grade", "2 water bottles", "1st and 2nd grade").
+_NOT_A_DATE_WORD_RE = re.compile(
+    r'(?i)^(?:\s*(?:,|or|and|&|/)\s*\d{1,2}(?:st|nd|rd|th)?\b)*'
+    r'\s*-?\s*(?:grades?|graders?|'
+    r'bottles?|cups?|box(?:es)?|bags?|packs?|'
+    r'water|snacks?|kids?|child(?:ren)?|students?|'
+    r'only|please|bring|required|needed|each|per|'
+    r'place|prizes?|priority|come|steps?|rounds?|'
+    r'items?|pairs?|shirts?|forms?|copies|dollars?|'
+    r'half|servings?)\b')
 
 
 # ------------------------------------------------------------ small helpers
@@ -264,14 +275,18 @@ def _tidy(text):
 
 def _tail_is_another_day(match, after):
     """True when the number continues a date ("or 20", "10 and 17").
-    "2 water bottles" is a quantity: a word follows, and nothing says
-    the number is a day."""
+
+    A grade, a quantity, or an instruction after it is not a day
+    ("1st grade only", "2 water bottles"), ordinal or not. An ordinal
+    is another day only when nothing follows it but the end of the
+    phrase, or another day ("10th and 17")."""
+    after = after or ''
+    if _NOT_A_DATE_WORD_RE.match(after):
+        return False
     raw = match.group(0)
-    if re.search(r'(?i)\d\s*(?:st|nd|rd|th)\b', raw):
-        return True
     if re.search(r'(?i)\bor\b|/', raw):
         return True
-    return bool(_DATE_TAIL_FOLLOW_RE.match(after or ''))
+    return bool(_DATE_TAIL_FOLLOW_RE.match(after))
 
 
 def _strip_unstated_tails(text, stated_md, anchor):

@@ -216,6 +216,20 @@ def test_a_quantity_after_a_date_is_kept():
     assert row['description'] == 'Practice Oct 18, 2 water bottles required.'
 
 
+def test_an_ordinal_grade_after_a_date_is_kept():
+    row = _practice(description='Practice Oct 18, 1st grade only.')
+    _run({'events': [row]}, [PRACTICE])
+    assert row['description'] == 'Practice Oct 18, 1st grade only.'
+    paired = _practice(description='Practice Oct 18, 1st and 2nd grade.')
+    _run({'events': [paired]}, [PRACTICE])
+    assert paired['description'] == 'Practice Oct 18, 1st and 2nd grade.'
+    invented = _practice(
+        description='Sunday teams start Oct 18; non-Sunday teams start Oct 19 or 20th.')
+    _run({'events': [invented]}, [PRACTICE])
+    assert '20' not in invented['description']
+    assert 'Oct 19' in invented['description']
+
+
 def test_a_title_loses_an_unstated_day_tail_but_keeps_its_words():
     row = _practice(title='Practice Oct 19 or 20')
     _run({'events': [row]}, [PRACTICE])
