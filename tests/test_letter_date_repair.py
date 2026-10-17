@@ -1,0 +1,475 @@
+"""Dates a letter prints that its own email contradicts (GitHub issue 655).
+
+Synthetic emails only; the phrases are the public issue's. Each case is a
+row the second read (PR 647) leaves alone without a model verdict.
+"""
+from datetime import date
+
+import pytest
+
+import letter_date_repair as ldr
+
+D14 = date(2026, 10, 14)
+D16 = date(2026, 10, 16)
+
+RAFFLE = {
+    'gmail_id': 'raffle1', 'date': 'Mon, 12 Oct 2026 08:00:00 -0400',
+    'subject': 'Raffle',
+    'body': ('Raffle Ticket Turn-In (Oct. 14\u201315): Please submit raffle '
+             'tickets during morning carpool next Wednesday and Thursday.'),
+}
+BAKE = {
+    'gmail_id': 'bake1', 'date': 'Mon, 12 Oct 2026 08:00:00 -0400',
+    'subject': 'Bake Sale Forms (Due Oct. 15)', 'body': '',
+}
+PRACTICE = {
+    'gmail_id': 'prac1', 'date': 'Mon, 12 Oct 2026 08:00:00 -0400',
+    'subject': 'Practice dates',
+    'body': 'October 18-19 First official practice dates for all 10U-14U teams.',
+}
+BOOT = {
+    'gmail_id': 'boot1', 'date': 'Mon, 12 Oct 2026 08:00:00 -0400',
+    'subject': 'Bootcamp',
+    'body': 'October 24 Bootcamp for 13U-14U Elite teams.',
+}
+
+
+def _soccer_email(days=None):
+    days = days or ('Oct 11, Oct 18, Oct 25, Nov 1, Nov 8, Nov 15, Nov 22, '
+                    'Nov 29, Dec 6 and Dec 13')
+    return {
+        'gmail_id': 'soc1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Classes',
+        'body': f'Soccer Superstars Sunday classes: {days}.',
+    }
+
+
+def _raffle(deadline, gid='raffle1', **kw):
+    row = {'task': 'Submit raffle tickets during morning carpool',
+           'deadline': deadline, 'gmail_id': gid}
+    row.update(kw)
+    return row
+
+
+def _bake(deadline='2026-10-16', **kw):
+    row = {'task': 'Submit bake sale forms', 'deadline': deadline,
+           'gmail_id': 'bake1'}
+    row.update(kw)
+    return row
+
+
+def _practice(**kw):
+    row = {'title': 'First official practice', 'date': '2026-10-18',
+           'description': 'Sunday teams start Oct 18; non-Sunday teams start '
+                          'Oct 19 or 20.',
+           'gmail_id': 'prac1'}
+    row.update(kw)
+    return row
+
+
+def _soccer(**kw):
+    row = {'title': 'Soccer Superstars: Sunday soccer', 'date': '2026-10-11',
+           'description': 'Every Sunday through Nov 8.', 'gmail_id': 'soc1'}
+    row.update(kw)
+    return row
+
+
+def _boot(**kw):
+    row = {'title': 'Tsunami Cobb: 13U-14U Elite bootcamp',
+           'date': '2026-11-03', 'gmail_id': 'boot1'}
+    row.update(kw)
+    return row
+
+
+def _run(parsed, emails, day=D16, **kw):
+    kw.setdefault('parent_fixed_ids', set())
+    return ldr.repair_letter_dates(parsed, emails, day, **kw)
+
+
+# ------------------------------------------------------------ to-dos
+
+def test_raffle_dropped_when_its_window_has_closed():
+    parsed = {'action_items': [_raffle('2026-10-16')], 'events': []}
+    out = _run(parsed, [RAFFLE])
+    assert parsed['action_items'] == []
+    assert out['closed'] == 1
+
+
+def test_closed_window_drops_even_when_the_stored_deadline_is_the_real_past_day():
+    parsed = {'action_items': [_raffle('2026-10-15')], 'events': []}
+    out = _run(parsed, [RAFFLE])
+    assert parsed['action_items'] == []
+    assert out['closed'] == 1
+
+
+def test_raffle_kept_with_its_real_days_while_the_window_is_open():
+    row = _raffle('2026-10-16')
+    parsed = {'action_items': [row], 'events': []}
+    out = _run(parsed, [RAFFLE], day=D14)
+    assert parsed['action_items'] == [row]
+    assert row['deadline'] == '2026-10-14'
+    assert row['end_date'] == '2026-10-15'
+    assert out['ranges'] == 1
+
+
+def test_open_window_keeps_a_clock_on_the_deadline():
+    row = _raffle('2026-10-16 08:15')
+    _run({'action_items': [row]}, [RAFFLE], day=D14)
+    assert row['deadline'] == '2026-10-14 08:15'
+
+
+def test_bake_sale_moves_to_the_day_its_subject_says_and_stays():
+    row = _bake()
+    parsed = {'action_items': [row], 'events': []}
+    out = _run(parsed, [BAKE])
+    assert parsed['action_items'] == [row]
+    assert row['deadline'] == '2026-10-15'
+    assert 'end_date' not in row
+    assert out['redated'] == 1 and out['closed'] == 0
+
+
+def test_bake_sale_subject_still_wins_when_the_body_says_submit():
+    # The due date is the subject. The body only repeats the ask, so the
+    # writer's verb "submit" is in the email but not on the dated line.
+    email = dict(BAKE, body='Please submit the bake sale forms.')
+    row = _bake()
+    _run({'action_items': [row]}, [email])
+    assert row['deadline'] == '2026-10-15'
+
+
+def test_a_different_subject_does_not_lend_its_deadline():
+    email = dict(BAKE, subject='Picture Day (Due Oct. 15)',
+                 body='Please submit the bake sale forms.')
+    row = _bake()
+    _run({'action_items': [row]}, [email])
+    assert row['deadline'] == '2026-10-16'
+
+
+def test_bake_sale_not_moved_when_the_deadline_is_already_the_cued_day():
+    row = _bake('2026-10-15')
+    out = _run({'action_items': [row]}, [BAKE])
+    assert row['deadline'] == '2026-10-15'
+    assert not any(out.values())
+
+
+def test_bake_sale_not_moved_when_the_email_cues_two_days():
+    email = dict(BAKE, subject='Bake Sale Forms (Due Oct. 15)',
+                 body='Bake sale forms are also due Oct. 13.')
+    row = _bake()
+    _run({'action_items': [row]}, [email])
+    assert row['deadline'] == '2026-10-16'
+
+
+def test_a_future_cued_deadline_is_not_pulled_back():
+    email = dict(BAKE, subject='Bake Sale Forms (Due Oct. 20)')
+    row = _bake()
+    _run({'action_items': [row]}, [email])
+    assert row['deadline'] == '2026-10-16'
+
+
+# ------------------------------------------------------------ events
+
+def test_practice_gains_its_last_day_and_loses_the_invented_one():
+    row = _practice()
+    out = _run({'events': [row], 'action_items': []}, [PRACTICE])
+    assert row['date'] == '2026-10-18'
+    assert row['end_date'] == '2026-10-19'
+    assert '20' not in row['description']
+    assert row['description'] == ('Sunday teams start Oct 18; non-Sunday '
+                                  'teams start Oct 19.')
+    assert row['title'] == 'First official practice'
+    assert out['ranges'] >= 1
+    assert 'or 20' not in PRACTICE['body']
+
+
+def test_a_stated_tail_day_is_kept():
+    email = dict(PRACTICE, body=PRACTICE['body'] + ' Oct 19 or 20 for the rest.')
+    row = _practice()
+    _run({'events': [row]}, [email])
+    assert row['description'].endswith('Oct 19 or 20.')
+
+
+def test_a_clock_after_a_date_is_not_mistaken_for_a_day_tail():
+    row = _practice(description='Starts Oct 18, 5 pm.')
+    _run({'events': [row]}, [PRACTICE])
+    assert row['description'] == 'Starts Oct 18, 5 pm.'
+
+
+def test_a_title_loses_an_unstated_day_tail_but_keeps_its_words():
+    row = _practice(title='Practice Oct 19 or 20')
+    _run({'events': [row]}, [PRACTICE])
+    assert row['title'] == 'Practice Oct 19'
+
+
+def test_soccer_through_date_follows_the_email():
+    row = _soccer()
+    out = _run({'events': [row]}, [_soccer_email()])
+    assert row['description'] == 'Every Sunday through Dec 13.'
+    assert row['_series_last'] == '2026-12-13'
+    assert row['date'] == '2026-10-11'
+    assert out['through'] == 1
+
+
+def test_a_gap_in_the_weeks_stops_the_run():
+    days = ('Oct 11, Oct 18, Oct 25, Nov 1, Nov 8, Nov 22, Nov 29, Dec 6 '
+            'and Dec 13')
+    row = _soccer()
+    _run({'events': [row]}, [_soccer_email(days)])
+    assert 'Dec 13' not in row['description']
+    assert row['description'] == 'Every Sunday through Nov 8.'
+    assert row.get('_series_last') == '2026-11-08'
+
+
+def test_a_through_sentence_is_not_invented():
+    row = _soccer(description='Private class.')
+    _run({'events': [row]}, [_soccer_email()])
+    assert row['description'] == 'Private class.'
+    assert row['_series_last'] == '2026-12-13'
+
+
+def test_a_single_day_bootcamp_does_not_move():
+    row = _boot()
+    out = _run({'events': [row]}, [BOOT])
+    assert row['date'] == '2026-11-03'
+    assert 'end_date' not in row
+    assert not any(out.values())
+
+
+def test_a_correct_future_event_date_is_unchanged():
+    row = {'title': 'First official practice', 'date': '2026-10-18',
+           'end_date': '2026-10-19', 'description': 'Bring water.',
+           'gmail_id': 'prac1'}
+    before = dict(row)
+    out = _run({'events': [row]}, [PRACTICE])
+    assert row == before
+    assert not any(out.values())
+
+
+def test_two_occurrences_do_not_move_a_row_off_its_own_day():
+    email = {'gmail_id': 'prac1', 'date': 'Mon, 12 Oct 2026 08:00:00 -0400',
+             'subject': 'Practice',
+             'body': ('First official practice is Oct 18. '
+                      'First official practice is also Oct 25.')}
+    row = _practice(description='')
+    _run({'events': [row]}, [email])
+    assert row['date'] == '2026-10-18'
+    assert 'end_date' not in row
+
+
+def test_idempotent_for_the_bake_sale_and_the_practice():
+    bake, prac = _bake(), _practice()
+    parsed = {'action_items': [bake], 'events': [prac]}
+    _run(parsed, [BAKE, PRACTICE])
+    snap = (dict(bake), dict(prac))
+    out = _run(parsed, [BAKE, PRACTICE])
+    assert (bake, prac) == snap
+    assert not any(out.values())
+
+
+# ------------------------------------------------------------ privacy
+
+def test_a_row_only_reads_the_email_it_cites():
+    other = {'gmail_id': 'other2', 'date': 'Mon, 12 Oct 2026 08:00:00 -0400',
+             'subject': 'Library', 'body': 'Library books are due Nov 30.'}
+    unrelated = _raffle('2026-10-16', gid='other2')
+    unrelated['task'] = 'Return library books'
+    parsed = {'action_items': [unrelated], 'events': []}
+    _run(parsed, [RAFFLE, other])
+    assert parsed['action_items'] == [unrelated]
+    assert unrelated['deadline'] == '2026-10-16'
+
+
+def test_a_row_citing_a_different_gmail_id_is_not_read_against_the_raffle():
+    stray = _raffle('2026-10-16', gid='zzz9')
+    parsed = {'action_items': [stray], 'events': []}
+    _run(parsed, [RAFFLE])
+    assert parsed['action_items'] == [stray]
+
+
+def test_a_row_with_no_source_id_is_untouched():
+    row = _raffle('2026-10-16')
+    del row['gmail_id']
+    parsed = {'action_items': [row], 'events': []}
+    out = _run(parsed, [RAFFLE])
+    assert parsed['action_items'] == [row]
+    assert not any(out.values())
+
+
+def test_a_parent_fixed_row_is_untouched():
+    row = _raffle('2026-10-16')
+    parsed = {'action_items': [row], 'events': []}
+    out = _run(parsed, [RAFFLE], parent_fixed_ids={id(row)})
+    assert parsed['action_items'] == [row]
+    assert not any(out.values())
+
+
+def test_a_curated_row_is_untouched():
+    row = _raffle('2026-10-16', _curated=True)
+    parsed = {'action_items': [row], 'events': []}
+    _run(parsed, [RAFFLE])
+    assert parsed['action_items'] == [row]
+
+
+def test_a_school_calendar_row_is_untouched():
+    row = _practice(source_sender='Published school calendar')
+    _run({'events': [row]}, [PRACTICE])
+    assert 'end_date' not in row
+
+
+def test_a_hidden_row_is_untouched():
+    row = _raffle('2026-10-16', _check_hidden='duplicate')
+    parsed = {'action_items': [row]}
+    _run(parsed, [RAFFLE])
+    assert parsed['action_items'] == [row]
+
+
+def test_originals_are_used_only_for_the_rows_own_id_and_mailbox():
+    row = _raffle('2026-10-16', source_mailbox_user_id='u-a')
+    parsed = {'action_items': [row], 'events': []}
+    _run(parsed, [], originals={('u-b', 'raffle1'): RAFFLE})
+    assert parsed['action_items'] == [row]
+    _run(parsed, [], originals={('u-a', 'raffle1'): RAFFLE})
+    assert parsed['action_items'] == []
+
+
+def test_originals_keyed_by_a_bare_id_work_and_other_ids_do_not():
+    row = _raffle('2026-10-16')
+    parsed = {'action_items': [row]}
+    _run(parsed, [], originals={'someone-else': RAFFLE})
+    assert parsed['action_items'] == [row]
+    _run(parsed, [], originals={'raffle1': RAFFLE})
+    assert parsed['action_items'] == []
+
+
+def test_two_originals_with_no_way_to_tell_the_mailbox_skip_the_row():
+    row = _raffle('2026-10-16')
+    parsed = {'action_items': [row]}
+    twin = dict(RAFFLE)
+    _run(parsed, [], originals={('u-a', 'raffle1'): RAFFLE,
+                                ('u-b', 'raffle1'): twin})
+    assert parsed['action_items'] == [row]
+
+
+def test_the_in_window_email_wins_over_an_original():
+    stale = dict(RAFFLE, body='Raffle Ticket Turn-In (Nov. 2-3): please submit '
+                              'raffle tickets during morning carpool.')
+    row = _raffle('2026-10-16')
+    parsed = {'action_items': [row]}
+    _run(parsed, [RAFFLE], originals={('u', 'raffle1'): stale})
+    assert parsed['action_items'] == []
+
+
+def test_letter_b_never_uses_letter_a_emails():
+    a = {'action_items': [_raffle('2026-10-16')], 'events': []}
+    b_row = _raffle('2026-10-16')
+    b = {'action_items': [b_row], 'events': []}
+    _run(a, [RAFFLE])
+    assert a['action_items'] == []
+    _run(b, [])
+    assert b['action_items'] == [b_row]
+    assert b_row['deadline'] == '2026-10-16'
+
+
+def test_no_module_level_mutable_state():
+    def snapshot():
+        return {k: id(v) for k, v in vars(ldr).items()
+                if isinstance(v, (dict, list, set, bytearray))
+                and not k.startswith('__')}
+    before = snapshot()
+    assert before == {}
+    _run({'action_items': [_raffle('2026-10-16')], 'events': [_practice()]},
+         [RAFFLE, PRACTICE], originals={('u', 'x'): BOOT})
+    _run({'action_items': [_bake()]}, [BAKE])
+    assert snapshot() == before
+
+
+# ------------------------------------------------------------ guards
+
+def test_no_parent_protection_changes_nothing():
+    row = _raffle('2026-10-16')
+    parsed = {'action_items': [row], 'events': []}
+    out = ldr.repair_letter_dates(parsed, [RAFFLE], D16, parent_fixed_ids=None)
+    assert parsed['action_items'] == [row]
+    assert out == {'closed': 0, 'redated': 0, 'ranges': 0, 'through': 0}
+
+
+def test_an_empty_protection_set_still_runs():
+    parsed = {'action_items': [_raffle('2026-10-16')], 'events': []}
+    out = ldr.repair_letter_dates(parsed, [RAFFLE], D16, parent_fixed_ids=set())
+    assert out['closed'] == 1
+
+
+def test_an_unreadable_letter_day_changes_nothing():
+    row = _raffle('2026-10-16')
+    parsed = {'action_items': [row]}
+    out = ldr.repair_letter_dates(parsed, [RAFFLE], '2026-10-16',
+                                  parent_fixed_ids=set())
+    assert parsed['action_items'] == [row]
+    assert not any(out.values())
+
+
+def test_one_bad_row_does_not_stop_the_others():
+    bad = {'task': object(), 'deadline': '2026-10-16', 'gmail_id': 'raffle1'}
+    good = _bake()
+    parsed = {'action_items': [bad, 'junk', good], 'events': []}
+    _run(parsed, [RAFFLE, BAKE])
+    assert good['deadline'] == '2026-10-15'
+
+
+# ------------------------------------------------------------ helpers
+
+def test_window_has_closed():
+    assert ldr.window_has_closed(
+        {'task': 'x', 'deadline': '2026-10-14', 'end_date': '2026-10-15'}, D16)
+    assert not ldr.window_has_closed(
+        {'task': 'x', 'deadline': '2026-10-15'}, D16)
+    assert not ldr.window_has_closed(
+        {'task': 'x', 'deadline': '2026-10-15', 'end_date': '2026-10-16'}, D16)
+    assert not ldr.window_has_closed(
+        {'task': 'x', 'end_date': '2026-10-15', '_curated': True}, D16)
+    assert not ldr.window_has_closed('nope', D16)
+    assert not ldr.window_has_closed({'end_date': '2026-10-15'}, 'bad')
+    assert not ldr.window_has_closed({'end_date': 'soon'}, D16)
+
+
+def test_action_range_suffix():
+    assert ldr.action_range_suffix(
+        {'deadline': '2026-10-14', 'end_date': '2026-10-15'}) == ' to Oct 15'
+    assert ldr.action_range_suffix({'deadline': '2026-10-14'}) == ''
+    assert ldr.action_range_suffix(
+        {'deadline': '2026-10-15', 'end_date': '2026-10-15'}) == ''
+    assert ldr.action_range_suffix(None) == ''
+
+
+# ------------------------------------------------------------ the render
+
+def _sender():
+    from digest_sender import DigestSender
+    return DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                        database=None, user_id='u1')
+
+
+@pytest.fixture
+def _enforce(monkeypatch):
+    monkeypatch.delenv('LETTER_STANDARD_ENFORCE', raising=False)
+    import letter_standard
+    assert letter_standard.enforce_enabled()
+
+
+def test_conform_drops_a_closed_window_and_keeps_a_single_past_deadline(_enforce):
+    closed = {'task': 'Submit raffle tickets', 'deadline': '2026-10-14',
+              'end_date': '2026-10-15'}
+    recent = {'task': 'Submit bake sale forms', 'deadline': '2026-10-15'}
+    event = {'title': 'Fall concert', 'date': '2026-10-20'}
+    projected = {'events': [event], 'action_items': [closed, recent]}
+    out = _sender()._one_brain_conform_to_standard(projected, date(2026, 10, 16))
+    assert closed not in out['action_items']
+    assert recent in out['action_items']
+    assert event in out['events']
+
+
+def test_row_label_carries_the_range_for_a_to_do(_enforce):
+    item = {'task': 'Submit raffle tickets', 'deadline': '2026-10-14',
+            'end_date': '2026-10-15'}
+    html = _sender()._v2_one_brain_row(item, 'action', todo=True)
+    assert 'Wed, Oct 14 to Oct 15' in html
