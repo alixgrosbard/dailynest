@@ -41197,6 +41197,9 @@ def _send_held_digest_snapshot(hold, recipients, db=None, preflight_only=False):
 
     sent, errors = _SentRecipients(), []
     sent.receipts = {}
+    _owner_error = _freeze_release_ownership_error(hold, db)
+    if _owner_error:
+        return sent, [{'to': '', 'error': _owner_error}]
     # Defense in depth for callers that bypass the release state machine. This
     # runs before recipient lookup or any provider call and contains only a
     # bounded reason, never the signed URL or its token.
@@ -41582,6 +41585,54 @@ def _alert_held_delivery_failure(hold, detail, *, db=None, sender=None,
         return False
 
 
+def _freeze_release_ownership_error(hold, db=None):
+    """Block a parked letter whose rows are not this account's.
+
+    Freeze and advance snapshots are mailed later, from stored bytes.
+    The park writes proof that the ownership check passed. Release
+    reads that proof and, when the rows were saved too, checks them
+    again. Anything else is logged and not mailed. Other holds are
+    not this gate.
+    """
+    try:
+        import first_letter_freeze as flf
+        if not flf.is_freeze_hold(hold.get('reasons') or ''):
+            return None
+        meta = flf.freeze_meta(hold.get('reasons') or '')
+    except Exception as exc:  # noqa: BLE001
+        print('[account-boundary] blocked release surface=letter '
+              'recipient=%s error=%s' % (hold.get('user_id'), exc))
+        return 'account ownership unreadable'
+    from account_boundary import (
+        ForeignAccountItem, proof_allows_release, screen_parsed)
+    recipient = str(hold.get('user_id') or '').strip()
+    proof = meta.get('account_ownership') if isinstance(meta, dict) else None
+    if not proof_allows_release(recipient, proof):
+        print('[account-boundary] blocked release surface=letter recipient=%s'
+              % recipient)
+        return 'account ownership missing'
+    saved = None
+    try:
+        store = db
+        if store is None:
+            from database import Database
+            store = Database()
+        raw = store.get_app_state('parked_rows:%s' % int(hold.get('id')))
+        if raw:
+            saved = json.loads(raw)
+    except Exception as exc:  # noqa: BLE001
+        print('[account-boundary] blocked release surface=letter '
+              'recipient=%s error=%s' % (recipient, exc))
+        return 'account ownership unreadable'
+    parsed = saved.get('parsed') if isinstance(saved, dict) else None
+    if isinstance(parsed, dict):
+        try:
+            screen_parsed(recipient, parsed, surface='letter')
+        except ForeignAccountItem:
+            return 'account ownership rejected'
+    return None
+
+
 def _claim_and_release_held_digest(db, hold, recipients):
     """Release one immutable snapshot with durable per-recipient progress.
 
@@ -41610,6 +41661,11 @@ def _claim_and_release_held_digest(db, hold, recipients):
     result['claimed'] = True
     claimed = db.get_held_digest(hold_id) or dict(hold)
     claimed['status'] = claim_status
+    _owner_error = _freeze_release_ownership_error(claimed, db)
+    if _owner_error:
+        db.transition_held_digest_status(hold_id, claim_status, 'held')
+        result['errors'].append({'to': '', 'error': _owner_error})
+        return result
     from source_delivery_contract import (
         SourceControlViolation, assert_source_controls)
 

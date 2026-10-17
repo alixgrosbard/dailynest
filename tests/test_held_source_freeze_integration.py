@@ -12,7 +12,11 @@ def _user(db):
     uid=db.create_user('held@example.com','gid','Held'); db.update_user(uid,onboarding_complete=1); return uid
 
 def _hold(db,uid,recipients,html='<html><body>ok</body></html>'):
-    reason='first_letter_freeze|' + json.dumps({'release_at':(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat(),'items_count':1})
+    reason='first_letter_freeze|' + json.dumps({
+        'release_at': (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+        'items_count': 1,
+        'account_ownership': {'recipient': uid, 'rows': 0, 'owners': []},
+    })
     return db.create_held_digest(uid,'held@example.com',reason,html,subject='s',text_body='t',recipients=json.dumps(recipients))
 
 def test_claim_preflights_bad_second_envelope_before_any_send(db,monkeypatch):

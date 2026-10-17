@@ -5102,6 +5102,7 @@ class DigestSender:
             # timed releaser from mailing unreviewed bytes; the existing
             # freeze drawer can inspect and edit the exact snapshot.
             release_at = (_dt.now(_tz.utc) + _td(days=365)).isoformat()
+            from account_boundary import ownership_proof
             meta = {
                 'release_at': release_at,
                 'source_contract_hold': True,
@@ -5109,6 +5110,12 @@ class DigestSender:
                 'email_count': int(email_count or 0),
                 'items_count': self._body_true_items_count(parsed_data),
                 'base_subject': (subject or '').strip() or None,
+                # The send path already refused a missing or foreign
+                # owner. Keep that evidence so a later release can
+                # check it again instead of mailing a snapshot that
+                # never recorded who the rows belong to.
+                'account_ownership': ownership_proof(
+                    self.user_id, parsed_data),
             }
             hold_id = self.db.replace_held_digest(
                 self.user_id, user.get('email') or '',
@@ -5333,6 +5340,9 @@ class DigestSender:
         if self._one_brain_horizon_empty(parsed_data):
             self._horizon_empty_skipped = True
             if getattr(self, '_freeze_park', None):
+                # Same ownership rule as a letter that will be mailed.
+                # An empty marker is still a snapshot with this account's name.
+                self._refuse_foreign_letter(parsed_data)
                 try:
                     self._park_horizon_empty_marker(
                         to_emails, parsed_data, email_count,
@@ -5584,12 +5594,17 @@ class DigestSender:
             if (_fz or _must_park) and not dry_run and self.db and self.user_id:
                 if not _fz:
                     raise RuntimeError('park stamp missing')
+                # Before any deliverable snapshot. This branch returns
+                # before the mail-provider check, so a missing or foreign
+                # owner must stop the park itself.
+                self._refuse_foreign_letter(parsed_data)
                 import json as _fz_json
                 import first_letter_freeze as _flf
                 _fz_is_advance = bool(
                     (parsed_data or {}).get('_letter_ledger_live'))
                 _fz_items = self._body_true_items_count(parsed_data)
-                _fz_meta = _fz_json.dumps({
+                from account_boundary import ownership_proof
+                _fz_meta = {
                     'release_at': _fz.get('release_at'),
                     'founder_test': bool(_fz.get('founder_test')),
                     'email_count': email_count,
@@ -5605,7 +5620,10 @@ class DigestSender:
                     'letter_ledger_manifest': (
                         parsed_data.get('_letter_ledger_manifest')
                         if _fz_is_advance else None),
-                })
+                    'account_ownership': ownership_proof(
+                        self.user_id, parsed_data),
+                }
+                _fz_meta = _fz_json.dumps(_fz_meta)
                 _fz_user = self.db.get_user(self.user_id) or {}
                 _fz_subject = self._thread_unique_subject(
                     base_subject, force=True)
@@ -5691,6 +5709,9 @@ class DigestSender:
                           f"(non-fatal): {_fz_note_err}")
                 return True
         except Exception as _fz_err:  # noqa: BLE001
+            from account_boundary import ForeignAccountItem
+            if isinstance(_fz_err, ForeignAccountItem):
+                raise
             _must_park = bool(getattr(self, '_freeze_must_park', False))
             _prebuild = False
             try:
@@ -6640,6 +6661,9 @@ class DigestSender:
             'letter_ledger_manifest': parsed_data.get(
                 '_letter_ledger_manifest'),
         }
+        from account_boundary import ownership_proof
+        meta['account_ownership'] = ownership_proof(
+            self.user_id, parsed_data)
         user = self.db.get_user(self.user_id) or {}
         if not meta['slot_at'] and not meta['founder_test']:
             raise RuntimeError('horizon-empty marker has no intended slot')

@@ -125,6 +125,51 @@ def carry_source_owner(source_user_id, parsed):
     return parsed
 
 
+def ownership_proof(recipient_user_id, parsed) -> dict:
+    """Evidence that every row already passed the screen for this account.
+
+    Written onto a parked letter after the check, and read again when
+    that letter is released. A missing proof, a different account, or a
+    row count with no owner does not pass.
+    """
+    recipient = str(recipient_user_id or '').strip()
+    owners = []
+    count = 0
+    if isinstance(parsed, dict):
+        for key in ITEM_BINS:
+            rows = parsed.get(key)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                found = item_owners(row)
+                if found is None:
+                    continue
+                count += 1
+                for owner in found:
+                    if owner not in owners:
+                        owners.append(owner)
+    return {'recipient': recipient, 'rows': count, 'owners': owners}
+
+
+def proof_allows_release(recipient_user_id, proof) -> bool:
+    """True only for proof this account produced for its own rows."""
+    if not isinstance(proof, dict):
+        return False
+    recipient = str(recipient_user_id or '').strip()
+    if not recipient or str(proof.get('recipient') or '').strip() != recipient:
+        return False
+    owners = proof.get('owners')
+    if not isinstance(owners, list):
+        return False
+    try:
+        rows = int(proof.get('rows') or 0)
+    except (TypeError, ValueError):
+        return False
+    if rows < 0 or (rows and not owners):
+        return False
+    return all(str(owner or '').strip() == recipient for owner in owners)
+
+
 def screen_parsed(recipient_user_id, parsed, *, surface: str = 'letter',
                   alert: Optional[Callable] = None):
     """Screen every letter bin on a parsed briefing. Raises on a mismatch.

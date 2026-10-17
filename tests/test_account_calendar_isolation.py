@@ -370,6 +370,90 @@ def test_live_send_blocks_when_a_row_has_no_owner(tmp_path, monkeypatch, capsys)
     assert '[account-boundary]' in capsys.readouterr().out
 
 
+def test_freeze_and_release_block_a_row_with_no_owner(tmp_path, monkeypatch, capsys):
+    """A parked letter is a letter. A missing or foreign owner is logged
+    and never reaches the mail provider, on the way in or the way out.
+    """
+    import json
+    from digest_sender import DigestSender
+    from oneshot_format import stamp_live_format
+    import email_service
+    import web_server
+
+    db = _db(tmp_path, 'freeze.db')
+    ada = db.create_user('ada-freeze@example.com', 'g-ada-z', 'Ada')
+    db.log_digest(1, 1, 'prior digest', user_id=ada)
+    sent = []
+
+    def _fake_send(*args, **kwargs):
+        sent.append(kwargs or args)
+        return {'id': 'should-not-send'}
+
+    monkeypatch.setattr(email_service, 'send_email', _fake_send)
+    sender = DigestSender(MagicMock(), 'https://dailynest.io', db, user_id=ada)
+    sender._oneshot_path = True
+    stamp_live_format(sender)
+    sender._freeze_park = {'release_at': '2026-10-18T11:00:00+00:00'}
+    missing = {'title': 'Bring a water bottle', 'child': 'Ari',
+               'date': '2026-10-18'}
+    with pytest.raises(ForeignAccountItem):
+        sender.generate_and_send(
+            ['ada-freeze@example.com'],
+            {'events': [missing], '_ownership_unproven': True},
+            1)
+    assert sent == []
+    assert db.get_open_hold_for_user(ada) is None
+    assert 'account_id' not in missing
+
+    foreign = {'title': 'Ada picnic', 'user_id': 'someone-else',
+               'date': '2026-10-18'}
+    with pytest.raises(ForeignAccountItem):
+        sender.generate_and_send(
+            ['ada-freeze@example.com'],
+            {'events': [foreign], '_ownership_unproven': True},
+            1)
+    assert sent == []
+    assert db.get_open_hold_for_user(ada) is None
+
+    bare = db.create_held_digest(
+        ada, 'ada-freeze@example.com',
+        'first_letter_freeze|' + json.dumps(
+            {'release_at': '2026-10-18T11:00:00+00:00'}),
+        '<html><body>Leaked picnic from the shared calendar</body></html>',
+        subject='Leaked picnic from the shared calendar',
+        text_body='Leaked picnic from the shared calendar',
+        recipients=json.dumps(['ada-freeze@example.com']))
+    missing_proof = web_server._claim_and_release_held_digest(
+        db, db.get_held_digest(bare), ['ada-freeze@example.com'])
+    assert missing_proof['sent'] == []
+    assert db.get_held_digest(bare)['status'] == 'held'
+
+    forged = db.create_held_digest(
+        ada, 'ada-freeze@example.com',
+        'first_letter_freeze|' + json.dumps({
+            'release_at': '2026-10-18T11:00:00+00:00',
+            'account_ownership': {
+                'recipient': ada, 'rows': 1, 'owners': [ada],
+            },
+        }),
+        '<html><body>Leaked picnic from the shared calendar</body></html>',
+        subject='Leaked picnic from the shared calendar',
+        text_body='Leaked picnic from the shared calendar',
+        recipients=json.dumps(['ada-freeze@example.com']))
+    db.set_app_state('parked_rows:%s' % forged, json.dumps({
+        'parsed': {'events': [{
+            'title': 'Leaked picnic from the shared calendar',
+            'user_id': 'someone-else',
+        }]},
+    }))
+    foreign_rows = web_server._claim_and_release_held_digest(
+        db, db.get_held_digest(forged), ['ada-freeze@example.com'])
+    assert foreign_rows['sent'] == []
+    assert sent == []
+    assert db.get_held_digest(forged)['status'] == 'held'
+    assert '[account-boundary]' in capsys.readouterr().out
+
+
 def test_live_send_blocks_another_accounts_row(tmp_path, monkeypatch, capsys):
     db = _db(tmp_path, 'send-foreign.db')
     ada = db.create_user('ada-foreign@example.com', 'g-ada-f', 'Ada')

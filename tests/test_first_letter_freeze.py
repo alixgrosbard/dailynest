@@ -53,9 +53,17 @@ def _freeze_reason(release_at):
         'digest_state': 'normal', 'base_subject': 'Test subject'})
 
 
+def _ownership_proof(uid):
+    """The proof a real park writes after the ownership check passes."""
+    return {'recipient': uid, 'rows': 0, 'owners': []}
+
+
 def _park(db, uid, email, release_at, html='<p>frozen letter</p>'):
+    meta = json.loads(_freeze_reason(release_at).split('|', 1)[1])
+    meta['account_ownership'] = _ownership_proof(uid)
+    reason = flf.REASON_PREFIX + '|' + json.dumps(meta)
     return db.create_held_digest(
-        uid, email, _freeze_reason(release_at), html,
+        uid, email, reason, html,
         subject='Test subject', text_body='frozen letter',
         recipients=json.dumps([email]))
 
@@ -64,6 +72,7 @@ def _park_advance(db, uid, email, release_at,
                   html='<p>advance letter</p>'):
     reason = flf.ADVANCE_SNAPSHOT_PREFIX + '|' + json.dumps({
         'release_at': release_at, 'letter_ledger_version': 1,
+        'account_ownership': _ownership_proof(uid),
     })
     return db.create_held_digest(
         uid, email, reason, html, subject='Advance subject',
