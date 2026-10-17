@@ -189,7 +189,8 @@ def _seed_other_account(db, other: dict, today_iso: str):
     school = other['kids'][0]['school']
     cal_id = db.upsert_school_calendar(
         sc.school_key(school), school_name=school, feed_url='',
-        source=other.get('calendar_source') or 'email', status='active')
+        source=other.get('calendar_source') or 'email', status='active',
+        user_id=uid)
     rows = []
     for ev in other.get('calendar_events') or []:
         rows.append({'date': ev['date'], 'end_date': ev.get('end_date') or ev['date'],
