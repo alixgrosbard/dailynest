@@ -113,6 +113,19 @@ enroll enrolment enrolled enrolling confirmed confirmation
 received successfully tickets ticket adults adult students student
 updated update now new price prices are is was be
 '''.split())
+# Words that trail an activity name and are not the activity itself.
+# "session" and "concert" are not in here: a newsletter that only shares
+# the school name does not name the activity.
+_NOT_THE_ACTIVITY = frozenset('''
+a an the and or of to for in on at by from with your you we our
+please kindly dear hello hi thanks thank this that these those it its
+been being have has had will just also still only into over than then
+today tomorrow tonight week monday tuesday wednesday thursday friday
+saturday sunday january february march april may june july august
+september october november december
+register registration registering registered signup sign signing signed
+rsvp reply respond pay payment paid submit book reserve booking booked
+'''.split())
 
 
 def apply(parsed, emails, children=None):
@@ -995,7 +1008,7 @@ def _same_thing(row, source, email, sentence):
         return True
     if _other_topic(sentence, activity, _row_child_tokens(row)):
         return False
-    return _activity_thread(source, email, activity)
+    return _activity_thread(source, email, row)
 
 
 def _activity_tokens(row):
@@ -1005,14 +1018,50 @@ def _activity_tokens(row):
     return _tokens(text)
 
 
-def _activity_thread(source, email, activity):
-    """A reply on a thread whose subject names this activity."""
-    if not activity or source is None:
+def _activity_phrase(row):
+    """The activity being asked, without a later "then call" step."""
+    text = ''
+    if isinstance(row, dict):
+        text = row.get('_activity_task') or row.get('task') or ''
+    text = str(text)
+    steps = _ask_steps(text)
+    return steps[0] if steps else text
+
+
+def _activity_noun(phrase):
+    """The activity's own name, such as concert or session.
+
+    School words can sit in front of it. They are not a substitute.
+    """
+    words = re.findall(r"[a-z0-9']+", str(phrase or '').lower())
+    for word in reversed(words):
+        word = word.strip("'")
+        if len(word) >= 4 and word not in _NOT_THE_ACTIVITY:
+            return word
+    return ''
+
+
+def _subject_words(subject):
+    text = _REPLY_PREFIX_RE.sub('', str(subject or ''))
+    return {word.strip("'") for word in re.findall(r"[a-z0-9']+", text.lower())}
+
+
+def _activity_thread(source, email, row):
+    """A reply on a thread whose subject names this activity.
+
+    "Wake Forest" on a newsletter is the school, not the concert. The
+    subject has to name the activity itself.
+    """
+    if source is None:
         return False
     if not _thread(source) or _thread(source) != _thread(email):
         return False
-    named = activity & _tokens(source.get('subject'))
-    return len(named) >= min(2, len(activity))
+    phrase = _activity_phrase(row)
+    noun = _activity_noun(phrase)
+    if not noun or noun not in _subject_words(source.get('subject')):
+        return False
+    named = _tokens(phrase)
+    return not named or set(named) <= _tokens(source.get('subject'))
 
 
 def _conflicts(row, source, sentence, email):
