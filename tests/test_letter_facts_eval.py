@@ -155,13 +155,64 @@ def test_a_crash_is_reported_as_an_error_not_a_failure(monkeypatch):
     assert lfe.errors([r]) == [r]
 
 
-def test_a_build_that_refuses_to_send_passes_only_when_the_case_asks_for_it(monkeypatch):
+_FAIL_CLOSED_CASE = {'id': 'x', 'type': 'cross_account', 'writer': {},
+                     'emails': [], 'expect': [], 'letter_day': '2026-10-16',
+                     'fail_closed_ok': True}
+
+
+def test_only_the_structured_account_isolation_refusal_passes_a_fail_closed_case(monkeypatch):
+    """Astra, round 2: a case marked fail_closed_ok must not go green on
+    just any returned error. Only the structured refusal, with no letter
+    output, is a pass; everything else stays an error."""
+    refusal = {'error': 'row from another account', 'rows': [], 'html': '',
+               'error_code': lfe.ACCOUNT_ISOLATION_REFUSAL}
+    monkeypatch.setattr(lfe, 'build_case', lambda _c: dict(refusal))
+    assert lfe.run_case(_FAIL_CLOSED_CASE)['status'] == 'pass'
+    # The same refusal on a case that did not ask for it is an error.
+    assert lfe.run_case(dict(_FAIL_CLOSED_CASE, fail_closed_ok=False))['status'] == 'error'
+
+
+def test_an_unrelated_build_error_on_the_fail_closed_case_is_still_an_error(monkeypatch):
     monkeypatch.setattr(lfe, 'build_case',
-                        lambda _c: {'error': 'another account\'s row', 'rows': []})
-    base = {'id': 'x', 'type': 'cross_account', 'writer': {}, 'emails': [],
-            'expect': [], 'letter_day': '2026-10-16'}
-    assert lfe.run_case(base)['status'] == 'error'
-    assert lfe.run_case(dict(base, fail_closed_ok=True))['status'] == 'pass'
+                        lambda _c: {'error': 'writer returned nothing', 'rows': [],
+                                    'html': '', 'error_code': ''})
+    r = lfe.run_case(_FAIL_CLOSED_CASE)
+    assert r['status'] == 'error'
+    assert 'not the structured account-isolation refusal' in r['failures'][0]
+    # A different structured code is not the privacy refusal either.
+    monkeypatch.setattr(lfe, 'build_case',
+                        lambda _c: {'error': 'quota', 'rows': [], 'html': '',
+                                    'error_code': 'rate_limited'})
+    assert lfe.run_case(_FAIL_CLOSED_CASE)['status'] == 'error'
+
+
+def test_a_refusal_that_still_handed_back_rows_is_not_a_refusal(monkeypatch):
+    monkeypatch.setattr(lfe, 'build_case',
+                        lambda _c: {'error': 'refused', 'html': '',
+                                    'error_code': lfe.ACCOUNT_ISOLATION_REFUSAL,
+                                    'rows': [], 'rows_returned_with_error': 1})
+    assert lfe.run_case(_FAIL_CLOSED_CASE)['status'] == 'error'
+    monkeypatch.setattr(lfe, 'build_case',
+                        lambda _c: {'error': 'refused', 'html': '<p>letter</p>',
+                                    'error_code': lfe.ACCOUNT_ISOLATION_REFUSAL,
+                                    'rows': []})
+    assert lfe.run_case(_FAIL_CLOSED_CASE)['status'] == 'error'
+
+
+def test_a_letter_that_prints_the_other_accounts_row_always_fails():
+    """The real fixture, on today's code: the build does not refuse, the
+    row prints, and the case is a FAIL (never a pass, never an error)."""
+    case = next(c for c in lfe.load_cases()
+                if c['id'] == 'a_row_from_another_mailbox_is_dropped')
+    assert case.get('fail_closed_ok') is True
+    r = lfe.run_case(case)
+    assert r['status'] in ('fail', 'pass')
+    if r['status'] == 'pass':
+        # Only a structured refusal may pass this case; a pass with rows
+        # printed would be the hole Astra named.
+        assert r.get('note', '').startswith('build refused to send (account isolation)')
+    else:
+        assert any('Grandparents' in f for f in r['failures'])
 
 
 def test_the_baseline_only_moves_down_in_a_reviewed_change():

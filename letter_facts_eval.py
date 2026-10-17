@@ -30,8 +30,11 @@ How it works, in plain words:
   whatever the baseline says: a type where every case already fails must
   not be able to hide a broken harness (Astra, PR 665). The one exception
   is a case marked ``fail_closed_ok``: the design says a letter carrying
-  another account's row must refuse to send, so a build that refuses is
-  that case passing.
+  another account's row must refuse to send, so a build that refuses FOR
+  THAT REASON, with no letter output, is that case passing. The refusal
+  has to be the structured one (``error_code`` equal to
+  ``ACCOUNT_ISOLATION_REFUSAL`` on the build's error result); any other
+  returned error on that case is still an ``error`` (Astra, round 2).
 
 What it is and is not: it exercises every step AFTER the writer with the
 writer's mistake already made, so it answers "does the pipeline catch and
@@ -70,6 +73,13 @@ TYPES = ('wrong_date', 'wrong_time', 'wrong_place', 'wrong_todo',
          'made_up_ask', 'date_missing', 'repeat', 'cross_account', 'recall')
 
 FAMILY_EMAIL = 'facts-family@example.com'
+
+# The one build error that is a PASS, and only on a case marked
+# ``fail_closed_ok``: the guard the design calls for (PR 658, "if the
+# account id does not match, the send fails closed") must return
+# ``{'error': ..., 'error_code': ACCOUNT_ISOLATION_REFUSAL}`` with no rows.
+# A plain error string, or any other code, is a harness or pipeline error.
+ACCOUNT_ISOLATION_REFUSAL = 'account_isolation'
 OTHER_EMAIL = 'facts-other-family@example.com'
 
 # The build runs the shipped code with the shipped defaults, except that
@@ -255,9 +265,18 @@ def build_case(case: dict) -> dict:
             check=False, client=client, caller_prefix='letter_facts_eval',
             school_retry_emails=[], school_retry_may1_emails=[])
         if not isinstance(parsed, dict) or parsed.get('error'):
-            return {'error': (parsed or {}).get('error') if isinstance(parsed, dict)
-                    else 'build returned nothing', 'parsed': parsed,
-                    'html': '', 'rows': [], 'hidden': []}
+            err = (parsed.get('error') if isinstance(parsed, dict)
+                   else 'build returned nothing') or 'build returned an error'
+            code = (str(parsed.get('error_code') or '').strip()
+                    if isinstance(parsed, dict) else '')
+            # A refusal that still handed back rows is not a refusal.
+            leaked = []
+            if isinstance(parsed, dict):
+                leaked = list(parsed.get('events') or []) + list(
+                    parsed.get('action_items') or [])
+            return {'error': err, 'error_code': code, 'parsed': parsed,
+                    'html': '', 'rows': [], 'hidden': [],
+                    'rows_returned_with_error': len(leaked)}
 
         from digest_sender import DigestSender
         import letter_standard
@@ -422,6 +441,18 @@ def _describe(r: dict) -> str:
 
 # ------------------------------------------------------------------- runs
 
+def is_account_isolation_refusal(built: dict) -> bool:
+    """True only for the structured refusal the design asks for: the error
+    code names account isolation AND nothing was rendered or returned."""
+    if not isinstance(built, dict) or not built.get('error'):
+        return False
+    if (built.get('error_code') or '') != ACCOUNT_ISOLATION_REFUSAL:
+        return False
+    if built.get('rows') or built.get('html') or built.get('rows_returned_with_error'):
+        return False
+    return True
+
+
 def run_case(case: dict) -> dict:
     """One case. ``status`` is one of pass / fail / error / skipped.
 
@@ -443,12 +474,17 @@ def run_case(case: dict) -> dict:
                 'failures': [f'crashed: {exc!r}', traceback.format_exc()[-800:]],
                 'rows': []}
     if built.get('error'):
-        if case.get('fail_closed_ok'):
+        if is_account_isolation_refusal(built) and case.get('fail_closed_ok'):
             return {'id': case['id'], 'type': case['type'], 'status': 'pass',
                     'failures': [], 'rows': [],
-                    'note': f'build refused to send: {built["error"]}'}
+                    'note': f'build refused to send (account isolation): '
+                            f'{built["error"]}'}
+        why = f'build failed: {built["error"]}'
+        if case.get('fail_closed_ok'):
+            why += (' (not the structured account-isolation refusal, so this '
+                    'is an error, not a pass)')
         return {'id': case['id'], 'type': case['type'], 'status': 'error',
-                'failures': [f'build failed: {built["error"]}'], 'rows': []}
+                'failures': [why], 'rows': []}
     try:
         fails = check_expectations(case, built)
     except Exception as exc:  # noqa: BLE001
