@@ -86,6 +86,84 @@ def test_a_newer_email_with_a_different_clock_wins():
     assert got['time'] == '11:00 a.m.'
 
 
+def test_a_newer_email_about_another_day_keeps_this_days_time():
+    """Tuesday soccer stays at Tuesday's time when a newer email states Thursday."""
+    tuesday = _row('Soccer', date='2026-10-13', gmail_id='msg-tue',
+                   source_subject='Soccer on Tuesday')
+    thursday = _row('Soccer', date='2026-10-15', gmail_id='msg-thu',
+                    source_subject='Soccer on Thursday')
+    tue_mail = _email(
+        'Soccer on Tuesday, October 13 at 4:00 PM on the field.',
+        'Soccer on Tuesday',
+        'Mon, 12 Oct 2026 09:00:00 -0400', gmail_id='msg-tue')
+    thu_mail = _email(
+        'Soccer on Thursday, October 15 at 5:30 PM on the field.',
+        'Soccer on Thursday',
+        'Wed, 14 Oct 2026 09:00:00 -0400', gmail_id='msg-thu')
+    other = _email(
+        'Soccer on Tuesday, October 13 at 6:00 PM.',
+        'Soccer on Tuesday',
+        'Tue, 13 Oct 2026 08:00:00 -0400',
+        gmail_id='msg-other', mailbox='family-b')
+    emails = [tue_mail, thu_mail, other]
+    got_tue = _repair(tuesday, emails)
+    got_thu = _repair(thursday, emails)
+    assert got_tue['time'] == '4:00 PM'
+    assert '5:30' not in got_tue['time']
+    assert '6:00' not in got_tue['time']
+    assert got_thu['time'] == '5:30 PM'
+    assert '4:00' not in got_thu['time']
+
+
+def test_one_note_with_two_days_gives_each_day_its_own_time():
+    email = _email(
+        'Soccer is Tuesday, October 13 at 4:00 PM and '
+        'Thursday, October 15 at 5:30 PM.',
+        'Soccer this week',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13',
+                           source_subject='Soccer this week'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15',
+                            source_subject='Soccer this week'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
+
+
+def test_a_weekday_with_no_calendar_date_stays_on_that_weekday():
+    tuesday = _row('Soccer', date='2026-10-13', gmail_id='msg-tue',
+                   source_subject='Soccer Tuesday')
+    thursday = _row('Soccer', date='2026-10-15', gmail_id='msg-thu',
+                    source_subject='Soccer Thursday')
+    tue_mail = _email(
+        'Soccer on Tuesday at 4:00 PM on the field.',
+        'Soccer Tuesday',
+        'Mon, 12 Oct 2026 09:00:00 -0400', gmail_id='msg-tue')
+    thu_mail = _email(
+        'Soccer on Thursday at 5:30 PM on the field.',
+        'Soccer Thursday',
+        'Wed, 14 Oct 2026 09:00:00 -0400', gmail_id='msg-thu')
+    emails = [tue_mail, thu_mail]
+    assert _repair(tuesday, emails)['time'] == '4:00 PM'
+    assert _repair(thursday, emails)['time'] == '5:30 PM'
+
+
+def test_next_week_does_not_fill_this_week():
+    this_week = _row('Soccer', date='2026-10-15', gmail_id='msg-this',
+                     source_subject='Soccer this Thursday')
+    next_week = _row('Soccer', date='2026-10-22', gmail_id='msg-next',
+                     source_subject='Soccer next Thursday')
+    emails = [
+        _email('Soccer this Thursday at 4:00 PM.',
+               'Soccer this Thursday',
+               'Wed, 14 Oct 2026 09:00:00 -0400', gmail_id='msg-this'),
+        _email('Soccer next Thursday at 5:30 PM.',
+               'Soccer next Thursday',
+               'Wed, 14 Oct 2026 15:00:00 -0400', gmail_id='msg-next'),
+    ]
+    assert _repair(this_week, emails)['time'] == '4:00 PM'
+    assert _repair(next_week, emails)['time'] == '5:30 PM'
+
+
 def test_two_clocks_and_no_newer_email_stays_to_confirm():
     row = _row('Walkathon')
     email = _email(

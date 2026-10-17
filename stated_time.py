@@ -12,6 +12,10 @@ handed to this call (this family's window, plus originals fetched for
 these rows in this same call). It keeps nothing afterward, and an email
 that names a different account is ignored.
 
+A clock applies only to the day it was stated for. A newer email about
+another day's session does not lend its time. A clock with no day still
+counts.
+
 A real clock the writer already chose is left alone, unless it is the
 same clock with the zone dropped. An empty time stays empty. A true tie
 stays "time to confirm".
@@ -166,7 +170,7 @@ def _readings(row, emails):
         for unit in dsr._units(text):
             clauses.extend(_same_event_clauses(unit))
         tied = [c for c in clauses if _tied_to_row(c, row, text)]
-        kind, stmt = _collect(tied, text, when, row)
+        kind, stmt = _for_this_day(tied, text, when, row, _event_day(row))
         if kind == 'tie':
             out.append(('tie', when, None))
         elif kind == 'one':
@@ -186,6 +190,9 @@ _ORDINAL_RE = re.compile(r'(?i)\b\d{1,2}(?:st|nd|rd|th)\b')
 _WEEKDAY_ALT = (
     r'monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
     r'mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun')
+_BARE_WEEKDAY_RE = re.compile(r'(?i)\b(' + _WEEKDAY_ALT + r')\b')
+_QUALIFIED_DAY_RE = re.compile(
+    r'(?i)\b(?:this|next|coming)\s+(?:' + _WEEKDAY_ALT + r')\b')
 # Opens with a date or a clock. That alone does not keep the piece:
 # "Sunday's dance starts at 6 PM" opens with a day and names a dance.
 _CONTINUATION_RE = re.compile(
@@ -273,22 +280,6 @@ def _tied_to_row(clause, row, email_text):
     # merely contains it and then a different event's clock.
     title = dsr._norm(row.get('title') or '')
     return len(title) >= 3 and title in dsr._norm(clause)
-
-
-def _collect(units, email_text, when, row):
-    found = []
-    for unit in units:
-        got = _unit_statement(unit, email_text, when, row)
-        if got == 'tie':
-            return 'tie', None
-        if got:
-            found.append(got)
-    clocks = {s['hhmm'] for s in found}
-    if len(clocks) > 1:
-        return 'tie', None
-    if len(clocks) == 1:
-        return 'one', _best(found)
-    return None, None
 
 
 # date_second_read's clock pattern ends on a word boundary, which falls
@@ -399,31 +390,12 @@ def _clock_belongs(text, clock_start, clock_end, row):
     return False
 
 
-def _unit_statement(unit, email_text, when, row):
-    """A clock counts only inside the clause that names this event."""
-    clauses = [c for c in _same_event_clauses(unit)
-               if _tied_to_row(c, row, email_text)]
-    found = []
-    for clause in clauses:
-        got = _clocks_of_clause(clause, email_text, when, row)
-        if got == 'tie':
-            return 'tie'
-        if got:
-            found.append(got)
-    clocks = {s['hhmm'] for s in found}
-    if len(clocks) > 1:
-        return 'tie'
-    if len(clocks) == 1:
-        return _best(found)
-    return None
-
-
 def _clocks_of_clause(unit, email_text, when, row):
     # Two events in one string have no single clock. The caller passes
     # one event's clause. A clock counts only when no other event is
     # named between this row and that clock.
     if len(_same_event_clauses(unit)) != 1:
-        return None
+        return []
     text = unit or ''
     starts = []
     spans = {}
@@ -469,15 +441,163 @@ def _clocks_of_clause(unit, email_text, when, row):
             left, right = spans[hhmm]
             if end - match.start() > right - left:
                 spans[hhmm] = (match.start(), end)
-    if len(starts) > 1:
-        return 'tie'
-    if len(starts) != 1:
+    found = []
+    for hhmm in starts:
+        left, right = spans[hhmm]
+        verbatim = _with_zone(text, left, right)
+        if not verbatim:
+            continue
+        stmt = _decorate(verbatim, email_text, when, hhmm)
+        stmt['start'] = left
+        found.append(stmt)
+    return found
+
+
+def _for_this_day(clauses, email_text, when, row, event_day):
+    """Clocks in this email that were stated for this row's day.
+
+    A written date has to be that exact day. A bare weekday matches when
+    the row falls on that weekday. A clock with no day still counts, unless
+    this email states the event only on other days. Nothing is stored, and
+    the caller has already dropped every other account's mail.
+    """
+    anchor = when.date() if when is not None else event_day
+    kept = []
+    saw_tie = False
+    saw_this = False
+    saw_other = False
+    undated = []
+    undated_tie = False
+    for clause in clauses:
+        for session in _sessions(clause, email_text, when, row, anchor):
+            clocks = session['clocks']
+            fit = _fits(session['days'], event_day)
+            distinct = {c['hhmm'] for c in clocks}
+            if fit is None:
+                if len(distinct) > 1:
+                    undated_tie = True
+                elif clocks:
+                    undated.append(_best(clocks))
+                continue
+            if not fit:
+                saw_other = True
+                continue
+            saw_this = True
+            if len(distinct) > 1:
+                saw_tie = True
+            elif clocks:
+                kept.append(_best(clocks))
+    if event_day is not None and saw_other and not saw_this:
+        undated = []
+        undated_tie = False
+    kept.extend(undated)
+    if undated_tie:
+        saw_tie = True
+    if saw_tie:
+        return 'tie', None
+    distinct = {c['hhmm'] for c in kept}
+    if len(distinct) > 1:
+        return 'tie', None
+    if len(distinct) == 1:
+        return 'one', _best(kept)
+    return None, None
+
+
+def _sessions(clause, email_text, when, row, anchor):
+    """One session per stated day that already has its own clock.
+
+    Days written before the clock share that clock ("Saturday, Sunday at
+    10"). A new day or a new clock after a session that already has both
+    starts the next one ("Tuesday at 4 and Thursday at 5:30").
+    """
+    marks = []
+    for start, kind, value in _day_marks(clause, anchor):
+        marks.append((start, 0, 'day', (kind, value)))
+    for clock in _clocks_of_clause(clause, email_text, when, row):
+        marks.append((clock.get('start', 0), 1, 'clock', clock))
+    sessions = []
+    current = {'days': [], 'clocks': []}
+
+    def _both():
+        return bool(current['days']) and bool(current['clocks'])
+
+    for _pos, _order, kind, payload in sorted(marks):
+        if kind == 'day':
+            if _both() and payload not in current['days']:
+                sessions.append(current)
+                current = {'days': [payload], 'clocks': []}
+            elif payload not in current['days']:
+                current['days'].append(payload)
+        elif _both():
+            sessions.append(current)
+            current = {'days': [], 'clocks': [payload]}
+        else:
+            current['clocks'].append(payload)
+    if current['days'] or current['clocks']:
+        sessions.append(current)
+    return sessions
+
+
+def _fits(days, event_day):
+    """True when these days include the row's day, False when they are
+    other days, None when no day was stated. A row with no day of its own
+    is not refused a clock."""
+    if event_day is None:
+        return True
+    if not days:
         return None
-    left, right = spans[starts[0]]
-    verbatim = _with_zone(text, left, right)
-    if not verbatim:
-        return None
-    return _decorate(verbatim, email_text, when, starts[0])
+    explicit = [value for kind, value in days if kind == 'date']
+    if explicit:
+        return event_day in explicit
+    return event_day.weekday() in [value for kind, value in days if kind == 'weekday']
+
+
+def _day_marks(clause, anchor):
+    """(position, 'date'|'weekday', value) for days this clause states.
+
+    A weekday that only labels the date after it ("Saturday, October 17")
+    is not a second day. "this Thursday" / "next Thursday" is that exact
+    day, resolved from this email's own date.
+    """
+    text = str(clause or '')
+    explicit = []
+    if anchor is not None:
+        for hit in dsr.find_dates(text, anchor=anchor):
+            day = dsr._day_of(hit.get('date'))
+            raw = str(hit.get('raw') or '')
+            if day is None or not raw:
+                continue
+            start = int(hit.get('start') or 0)
+            explicit.append((start, start + len(raw), day))
+        from date_reader import to_iso
+        for match in _QUALIFIED_DAY_RE.finditer(text):
+            if any(a <= match.start() < b or a < match.end() <= b
+                   for a, b, _day in explicit):
+                continue
+            day = dsr._day_of(to_iso(match.group(0), anchor=anchor))
+            if day is None:
+                continue
+            explicit.append((match.start(), match.end(), day))
+    covered = [(a, b) for a, b, _day in explicit]
+    marks = [(start, 'date', day) for start, _end, day in explicit]
+    for match in _BARE_WEEKDAY_RE.finditer(text):
+        start, end = match.start(), match.end()
+        if any(a <= start < b or a < end <= b for a, b in covered):
+            continue
+        # "Sunday's dance" names the event. It is not a session on Sunday.
+        if re.match(r"(?i)^['\u2019]s\b", text[end:]):
+            continue
+        later = [item for item in explicit if item[0] >= end]
+        if later:
+            nxt = min(later)
+            if re.match(r'^[\s,]*$', text[end:nxt[0]]):
+                continue
+        week = dsr._READER_WEEKDAYS.get(match.group(1).lower())
+        if week is None:
+            continue
+        marks.append((start, 'weekday', week))
+    marks.sort(key=lambda item: item[0])
+    return marks
 
 
 def _decorate(verbatim, email_text, when, hhmm):
