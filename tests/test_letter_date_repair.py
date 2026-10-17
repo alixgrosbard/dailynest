@@ -280,6 +280,45 @@ def test_a_number_that_counts_a_noun_is_kept():
         assert row['description'] == text
 
 
+def test_an_invented_day_before_any_time_phrase_is_removed():
+    # A clock after the extra day, however the time is worded.
+    cases = {
+        'Practice Oct 19 or 20 from 5 to 7 pm':
+            'Practice Oct 19 from 5 to 7 pm',
+        'Practice Oct 19 or 20 between 5 and 7 pm':
+            'Practice Oct 19 between 5 and 7 pm',
+        'Practice Oct 19 or 20 until 6 pm':
+            'Practice Oct 19 until 6 pm',
+        'Practice Oct 19 or 20 by noon':
+            'Practice Oct 19 by noon',
+        'Practice Oct 19 or 20 starting at 5 pm':
+            'Practice Oct 19 starting at 5 pm',
+        'Practice Oct 19 or 20, 5-7 pm':
+            'Practice Oct 19, 5-7 pm',
+        'Practice Oct 19 or 20, 5 to 7 pm':
+            'Practice Oct 19, 5 to 7 pm',
+        'Practice Oct 19 or 20, 5 and 7 pm':
+            'Practice Oct 19, 5 and 7 pm',
+        'Practice Oct 19 or 20 and 7 pm':
+            'Practice Oct 19 and 7 pm',
+        'Practice Oct 19 or 20 at 5 in the morning':
+            'Practice Oct 19 at 5 in the morning',
+    }
+    for src, want in cases.items():
+        row = _practice(description=src)
+        _run({'events': [row]}, [PRACTICE])
+        assert row['description'] == want, src
+    stayed = 'Starts Oct 18, 5-7 pm.'
+    clock = _practice(description=stayed)
+    _run({'events': [clock]}, [PRACTICE])
+    assert clock['description'] == stayed
+    # "from" without a clock is not a time, so the day stays.
+    kept = 'Practice Oct 19 or 20 from the gym.'
+    row = _practice(description=kept)
+    _run({'events': [row]}, [PRACTICE])
+    assert row['description'] == kept
+
+
 def test_a_quantity_with_a_preposition_is_kept():
     # "per" and "for" are not a time, so the number stays.
     for text in (

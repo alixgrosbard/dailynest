@@ -40,7 +40,18 @@ _THROUGH_RE = re.compile(
     r'\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b')
 _MONTHS = ('jan', 'feb', 'mar', 'apr', 'may', 'jun',
            'jul', 'aug', 'sep', 'oct', 'nov', 'dec')
-_NOT_A_DAY_AFTER_RE = re.compile(r'(?i)^\s*(?::\d|[ap]\.?m\b)')
+# The number is a clock, not a day: "5 pm", "5:30", "5-7 pm", "5 to 7 pm".
+_NOT_A_DAY_AFTER_RE = re.compile(
+    r'(?i)^\s*(?:'
+    r':\d|[ap]\.?m\b'
+    r'|(?:-|–|—|\bto\b)\s*\d{1,2}(?:[:.]\d{2})?'
+    r'(?:\s*[ap]\.?m\b|\s+(?:in\s+the\s+)?(?:morning|afternoon|evening|night)\b)'
+    r')')
+# "5 and 7 pm" is a clock range. "20 and 7 pm" is still a day.
+_CLOCK_AND_RE = re.compile(
+    r'(?i)^\s*\band\b\s*\d{1,2}(?:[:.]\d{2})?'
+    r'(?:\s*[ap]\.?m\b|\s+(?:in\s+the\s+)?'
+    r'(?:morning|afternoon|evening|night)\b)')
 # Words that make the dates in front of them the to-do's own window
 # ("Turn-In (Oct. 14–15)"), not the event the to-do is about.
 _WINDOW_CUE_RE = re.compile(
@@ -57,14 +68,38 @@ _TAIL_TOKEN_RE = re.compile(
     r'\s*(?:(?:,|\bor\b|\band\b|&)\s*)?'
     r'(?:(' + _MONTH_ALT + r')\.?\s+)?'
     r'(\d{1,2})(?:st|nd|rd|th)?\b')
-# A time after the day ("at 5 pm", "5:30 pm"). "per", "for", and
-# "morning" are not a time, so the number in front of them stays.
+# A time after the day. Any clock counts: "at 5 pm", "from 5 to 7 pm",
+# "until 6 pm", "between 5 and 7 pm", "5-7 pm", "by noon", "5 in the evening".
+# A bare "morning", "per", "for", or "at a time" is not a clock.
+_DAYPART = r'(?:morning|afternoon|evening|night)\b'
+_HOUR = r'\d{1,2}(?:[:.]\d{2})?'
+_AMPM = r'[ap]\.?m\b'
+_RANGE = r'(?:-|–|—|\bto\b|\band\b)'
+_AT_CLOCK = (
+    rf'(?:{_HOUR}(?:\s*{_AMPM})?(?:\s+(?:in\s+the\s+)?{_DAYPART})?'
+    rf'|noon\b|midnight\b)')
+_MARKED_CLOCK = (
+    rf'(?:{_HOUR}\s*{_RANGE}\s*{_HOUR}'
+    rf'(?:\s*{_AMPM}|\s+(?:in\s+the\s+)?{_DAYPART})'
+    rf'|{_HOUR}\s*{_AMPM}'
+    rf'|\d{{1,2}}[:.]\d{{2}}\b'
+    rf'|noon\b|midnight\b'
+    rf'|{_HOUR}\s+(?:in\s+the\s+)?{_DAYPART})')
 _AT_TIME_RE = re.compile(
     r'(?i)^(?:'
-    r'(?:at|@)\s+(?:\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]\.?m\b)?|noon\b|midnight\b)|'
-    r'\d{1,2}(?:[:.]\d{2})?\s*[ap]\.?m\b|'
-    r'[ap]\.?m\b|'
-    r'(?:noon|midnight)\b'
+    rf'(?:at|@)\s+{_AT_CLOCK}'
+    r'|(?:from|by|until|till|til|starting|between)\b\s+'
+    rf'(?:at\s+{_AT_CLOCK}|{_MARKED_CLOCK})'
+    rf'|{_HOUR}\s*(?:-|–|—|\bto\b)\s*{_HOUR}'
+    rf'(?:\s*{_AMPM}|\s+(?:in\s+the\s+)?{_DAYPART})'
+    # The first hour was the day token: "5 to 7 pm", "5-7 pm".
+    rf'|(?:-|–|—|\bto\b)\s*{_HOUR}'
+    rf'(?:\s*{_AMPM}|\s+(?:in\s+the\s+)?{_DAYPART})'
+    rf'|{_HOUR}\s*{_AMPM}'
+    rf'|{_AMPM}'
+    r'|(?:noon|midnight)\b'
+    rf'|{_HOUR}\s+(?:in\s+the\s+)?{_DAYPART}'
+    rf'|(?:in\s+the\s+)?{_DAYPART}\s+at\s+{_HOUR}'
     r')')
 
 
@@ -279,7 +314,8 @@ def _tidy(text):
 
 def _followed_by_day_context(rest):
     """True when the days are followed by nothing, the end of the
-    clause, or a time ("at 5 pm"). Anything else is not a day."""
+    clause, or a time ("at 5 pm", "from 5 to 7 pm"). Anything else
+    is not a day."""
     rest = re.sub(r'^[(\[]\s*', '', (rest or '').lstrip())
     if not rest:
         return True
@@ -296,8 +332,9 @@ def _tail_is_another_day(match, after):
     The default is to keep it. It is a day only when it is joined with
     "or", "and", a comma, a dash, or "through", and what follows is
     nothing, the end of the clause, another day, or a time ("or 20",
-    "or 20 at 5 pm", "10, and 17"). "2 per family", "2 for $10",
-    "2 morning sessions", "1st grade", and "2 water bottles" stay."""
+    "or 20 at 5 pm", "or 20 from 5 to 7 pm", "10, and 17"). "2 per
+    family", "2 for $10", "2 morning sessions", "1st grade", and
+    "2 water bottles" stay."""
     phrase = (match.group(0) or '') + (after or '')
     pos = 0
     found = 0
@@ -357,6 +394,11 @@ def _strip_unstated_tails(text, stated_md, anchor):
             if tail is None:
                 break
             if _NOT_A_DAY_AFTER_RE.match(text[m.end():]):
+                break
+            # "5 and 7 pm" — a clock hour, not a second day. A day past
+            # 12 ("or 20 and 7 pm") still comes off.
+            hour = int(m.group(2))
+            if 1 <= hour <= 12 and _CLOCK_AND_RE.match(text[m.end():]):
                 break
             if (tail.month, tail.day) not in stated_md:
                 cuts.append((m.start(), m.end()))
