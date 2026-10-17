@@ -256,6 +256,28 @@ def test_an_invented_day_before_a_time_is_removed():
     listed = _practice(description='Also Oct 3, 10, and 17 at 5 pm.')
     _run({'events': [listed]}, [PRACTICE])
     assert listed['description'] == 'Also Oct 3 at 5 pm.'
+    named = _practice(description='Practice Oct 19 or Oct 20 at 5 pm')
+    _run({'events': [named]}, [PRACTICE])
+    assert named['description'] == 'Practice Oct 19 at 5 pm'
+    dashed = _practice(description='Practice Oct 18-20')
+    _run({'events': [dashed]}, [PRACTICE])
+    assert dashed['description'] == 'Practice Oct 18'
+    kept = _practice(description='Practice Oct 18-19')
+    _run({'events': [kept]}, [PRACTICE])
+    assert kept['description'] == 'Practice Oct 18-19'
+
+
+def test_a_number_that_counts_a_noun_is_kept():
+    # The number is not a day when a noun comes next, whatever the noun is.
+    for text in (
+        'Practice Oct 18, 2 morning sessions available',
+        'Practice Oct 18, 2 early sessions.',
+        'Practice Oct 18, 3 kids only.',
+        'Practice Oct 18, 4 siblings invited.',
+    ):
+        row = _practice(description=text)
+        _run({'events': [row]}, [PRACTICE])
+        assert row['description'] == text
 
 
 def test_an_oxford_comma_day_list_is_still_removed():

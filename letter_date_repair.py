@@ -47,26 +47,22 @@ _WINDOW_CUE_RE = re.compile(
     r'(?i)\b(?:turn[\s-]?ins?|submit(?:ted)?|due|deadline|return(?:ed)?|'
     r'drop[\s-]?offs?|hand[\s-]?ins?|bring|closes?|closing|rsvp|'
     r'by|before|until|no\s+later\s+than)\b')
-# A run of day numbers joined the way a date list is joined
-# ("or 20", "10, and 17", "1st, 2nd, and 3rd").
-_DAY_LIST_TOKEN_RE = re.compile(
-    r'(?i)\s*(?:,\s*(?:(?:and|or)\b\s+|&\s+)?|(?:\b(?:and|or)\b|&|/)\s+)'
-    r'\d{1,2}(?:st|nd|rd|th)?\b')
-# A time or scheduling phrase after those numbers. It belongs to the
-# date, so the numbers stay dates and these words stay in the letter
-# ("or 20 at 5 pm" loses 20 and keeps "at 5 pm").
-_SCHEDULE_AFTER_RE = re.compile(
-    r'(?i)^(?:'
-    r'(?:at|@)\s+(?:\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]\.?m\b)?|noon\b|midnight\b)|'
-    r'from\s+\d{1,2}\b|'
-    r'(?:until|till|til|by|before|after|around|about)\s+'
-    r'(?:\d{1,2}(?:[:.]\d{2})?\b|noon\b|midnight\b)|'
-    r'(?:starting|begins?|beginning)\b|'
-    r'(?:in\s+the\s+)?(?:early\s+|late\s+)?(?:morning|afternoon|evening|night)\b|'
-    r'(?:noon|midnight)\b|'
-    r'\d{1,2}(?:[:.]\d{2})?\s*[ap]\.?m\b|'
-    r'[ap]\.?m\b'
-    r')')
+# A day joined to the date in front of it: a bare day ("or 20", ", 17",
+# "-20") or a month and a day ("or Oct 20").
+_MONTH_ALT = (
+    r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|'
+    r'aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?')
+_TAIL_TOKEN_RE = re.compile(
+    r'(?i)\s*(?:,|\bor\b|\band\b|&|/|-|–|—)\s*(?:(?:,|\bor\b|\band\b|&)\s*)?'
+    r'(?:(' + _MONTH_ALT + r')\.?\s+)?'
+    r'(\d{1,2})(?:st|nd|rd|th)?\b')
+# Words that are not a noun a number can count. "at 5 pm" is one of
+# these. "morning", "sessions", "grade", "kids" are not: any other word
+# is the thing the number counts, so the number stays.
+_FUNCTION_WORD_RE = re.compile(
+    r'(?i)^(?:at|from|until|till|til|by|before|after|around|about|'
+    r'on|in|to|through|thru|for|with|during|between|into|over|via|per|'
+    r'a|an|the)\b')
 
 
 # ------------------------------------------------------------ small helpers
@@ -278,45 +274,70 @@ def _tidy(text):
     return text.strip()
 
 
-def _rest_is_schedule(rest):
-    """True when what follows the day numbers is a time, not a new fact
-    about the number ("at 5 pm", "from 4", "in the morning")."""
+def _counts_a_noun(rest):
+    """True when a word right after the number is the thing it counts.
+
+    "2 morning sessions", "1st grade", and "3 kids" all count a noun,
+    even with a word in front of the noun. "at 5 pm" does not: "at" is
+    not a noun."""
     rest = re.sub(r'^[(\[]\s*', '', (rest or '').lstrip())
-    return bool(_SCHEDULE_AFTER_RE.match(rest))
+    if rest[:1] in '.,;:!?':
+        rest = re.sub(r'^[.,;:!?)\]]+\s*', '', rest)
+        if not rest or rest[0].isupper():
+            return False
+    word = re.match(r"[A-Za-z']+", rest)
+    if not word:
+        return False
+    return _FUNCTION_WORD_RE.match(word.group(0)) is None
 
 
 def _tail_is_another_day(match, after):
-    """True only when this number is clearly another date.
+    """True only when this number parses as a day the phrase added on.
 
-    A run of day numbers is another date when the phrase ends there
-    ("or 20", "10, and 17") or when a time follows ("or 20 at 5 pm").
-    The time stays. Any other word means the numbers are not dates, so
-    the whole list stays ("2 water bottles", "1st grade only",
-    "1st, 2nd, and 3rd grade only")."""
+    It has to be a bare day or a month-day joined by "or", "and", a
+    comma, or a dash ("or 20", "or Oct 20", "10, and 17", "Oct 18-20").
+    A noun right after it means the number counts that noun, so the
+    whole list stays ("2 morning sessions", "2 water bottles",
+    "1st grade only", "1st, 2nd, and 3rd grade only"). "at 5 pm" is not
+    that noun, so the day can still come off and the time stays."""
     phrase = (match.group(0) or '') + (after or '')
     pos = 0
     found = 0
     while True:
-        token = _DAY_LIST_TOKEN_RE.match(phrase, pos)
+        token = _TAIL_TOKEN_RE.match(phrase, pos)
         if not token:
             break
         found += 1
         pos = token.end()
     if not found:
         return False
-    rest = phrase[pos:].lstrip()
-    if not rest:
-        return True
-    if rest[0] in '.,;:!?':
-        rest = re.sub(r'^[.,;:!?)\]]+\s*', '', rest)
-        if not rest or rest[0].isupper():
-            return True
-    return _rest_is_schedule(rest)
+    return not _counts_a_noun(phrase[pos:])
+
+
+def _tail_date(match, base):
+    """The day this tail names, or None when the number is not a day."""
+    day_n = int(match.group(2))
+    month_name = match.group(1)
+    if month_name:
+        month = _MONTHS.index(month_name[:3].lower()) + 1
+        year = base.year
+    else:
+        month, year = base.month, base.year
+    try:
+        tail = date(year, month, day_n)
+    except ValueError:
+        return None
+    if month_name and tail < base - timedelta(days=60):
+        try:
+            tail = date(year + 1, month, day_n)
+        except ValueError:
+            return None
+    return tail
 
 
 def _strip_unstated_tails(text, stated_md, anchor):
-    """Delete a day tail the email never wrote, and only when the wording
-    is clearly another date ("or 20", ", 17"). Anything else stays."""
+    """Delete a day the email never wrote. The number has to be a day
+    joined onto the date, and it cannot be counting a noun."""
     text = str(text or '')
     if not text:
         return text
@@ -327,16 +348,15 @@ def _strip_unstated_tails(text, stated_md, anchor):
             continue
         pos = int(hit.get('start', 0)) + len(str(hit.get('raw') or ''))
         while True:
-            m = dsr._DAY_TAIL_RE.match(text, pos)
+            m = _TAIL_TOKEN_RE.match(text, pos)
             if not m:
                 break
             # Judge this number with the rest of the list still attached,
             # so "1st, 2nd, and 3rd grade" is kept whole or not at all.
             if not _tail_is_another_day(m, text[m.end():]):
                 break
-            try:
-                tail = date(base.year, base.month, int(m.group(1)))
-            except ValueError:
+            tail = _tail_date(m, base)
+            if tail is None:
                 break
             if _NOT_A_DAY_AFTER_RE.match(text[m.end():]):
                 break
