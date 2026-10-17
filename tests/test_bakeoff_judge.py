@@ -1752,3 +1752,27 @@ def test_the_trip_and_its_form_are_two_missing_items_from_one_sentence():
     assert not od._same_missing(
         {'what': 'Return zoo field trip permission form', 'quote': quote},
         {'what': 'Return zoo field trip payment', 'quote': quote})
+
+
+def test_astras_lunch_order_and_trip_fee_cases():
+    lunch = [_row('Return zoo field trip lunch order', date='2026-10-06',
+                  kind='action')]
+    quote = ('Return the zoo permission form by October 6 for the zoo field '
+             'trip on October 10')
+    raw = {'missing': [{'email': 1,
+                        'what': 'Return zoo field trip permission form',
+                        'quote': quote}]}
+    g = od.grade_judged_letter(raw, lunch, _entries([ZOO_FORM]), TODAY, 0,
+                               KIDS)
+    assert len(g['missing']) == 1
+    both = _email(1, subject='Zoo trip', body=(
+        'Return the zoo permission form and pay the trip fee by October 6.'),
+        sent='Thu, 01 Oct 2026 09:00:00 -0400')
+    q = 'Return the zoo permission form and pay the trip fee by October 6'
+    raw = {'missing': [
+        {'email': 1, 'what': 'Return zoo permission form', 'quote': q},
+        {'email': 1, 'what': 'Pay zoo trip fee', 'quote': q}]}
+    g = od.grade_judged_letter(raw, [_row('Soccer')], _entries([both]),
+                               TODAY, 0, KIDS)
+    assert [m['what'] for m in g['missing']] == [
+        'Return zoo permission form', 'Pay zoo trip fee']
