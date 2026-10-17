@@ -70,7 +70,7 @@ Emails shortened before the writer, on the days the report printed a count. None
 | Oct 11 | 5,749 across 56 letters | 474 | 16 |
 | Oct 12 | — | 125 | 5 |
 
-The date check stayed watch-only. It moved 0 dates on every day that printed the line. Dates it would have erased: none on Oct 4; 9 on Oct 5; 10 to 12 on each of Oct 6, Oct 9, and Oct 12; 15 on Oct 7; 11 on Oct 8; 3 on Oct 10; 6 on Oct 11. The Oct 17 note says a second date check is waiting on the next release.
+The date check stayed watch-only. It moved 0 dates on every day that printed the line. Dates it would have erased: none on Oct 4; 9 on Oct 5; 10 to 12 on each of Oct 6, Oct 9, and Oct 12; 15 on Oct 7; 11 on Oct 8; 3 on Oct 10; 6 on Oct 11. Those "would have erased" counts are the Sept 30 class, and on the days the check acted they were mostly wrong, so the count is a measure of the check's appetite, not a list of bad dates. The Oct 17 note says a second date check is waiting on the next release.
 
 Nightly digest checks in the same stretch. Each one graded 8 letters. The email's own text says the flags are possible problems, not confirmed errors. This is not the 56-family number, and it does not fail a pull request.
 
@@ -191,7 +191,9 @@ Keep one job for the model: decide which things in this account's mail matter th
 
 **A fact is a span.** Every letter item stores `account_id`, the message id, and a character start and end in that account's own copy of that email, or in that account's own copy of a calendar it fetched. Date, time, place, amount, and condition are slices of that span, copied word for word. The framing around them can be written. The framing is not allowed to contain a date, a clock, a place, a price, or a condition that is not one of those slices. "Time to confirm" is allowed only when no span in the item's emails contains a clock. A missing clock in a later email is not a conflict.
 
-**The span is the full stored body.** The start and end index the account's stored copy from before the shortening in step 1. The picker that chooses the span sees that full copy. A shortened copy may be used only to frame. A deadline, a clock, or a place that exists only past the cut cannot be invented, and it cannot be filled in later from a guess. If the picker never saw a required item, the recall floor fails. The pre-send check drops any fact that is not a slice of the stored full body. Shortening stops being a way to choose facts.
+**The span is the full stored body.** The start and end index the account's stored copy from before the shortening in step 1. The picker that chooses the span sees that full copy. A shortened copy may be used only to frame. A deadline, a clock, or a place that exists only past the cut cannot be invented, and it cannot be filled in later from a guess. If the picker never saw a required item, the recall floor fails. The pre-send check blanks any fact that is not a slice of the stored full body. Shortening stops being a way to choose facts.
+
+**A picture, a PDF, or an invite is a body too.** Much of a family's school mail is a flyer attached as an image or a PDF, read by the vision model, or a calendar invite file. Today those reads already exist (`attachment_transcripts` stores a complete read keyed by the exact bytes; the ICS prose is copied through the Gmail fetch). The stored copy of an email is therefore a set of named texts, not one string: the body, one transcription per attachment, and the invite text. A span names which text it indexes (`body`, `attachment:<sha>`, `ics`) plus start and end. A fact from a flyer is a slice of that flyer's transcription, and the row says so ("from the attached flyer") so a parent can check it. A read that came back partial, uncertain, or failed has no text, so no fact may be taken from it, and the row either waits for a complete read or ships without that fact. A fact whose only support is a picture nobody could read is not a fact. The eval set carries a flyer case for this.
 
 **A relative date is computed, then checked.** "Next Wednesday" and "this week" are not copied into the date field as words. Code computes the calendar day from the email's sent date (the Date header) and the weekday, in the account's timezone. "This week" is the week of that sent date, not the letter's day. A range stays a range. The item stores the span of those words and the resolved date. Before send, the check recomputes the date from the sent date and the span. If the two do not match, the date is dropped and the row stays undated. The row is not sent with a guessed day.
 
@@ -208,6 +210,8 @@ If either mention has no identity, or the identities do not match, the match is 
 "Soccer practice Monday at 10" and "piano practice Monday at Studio B" stay two items. Nothing joins 10 o'clock to Studio B. "Practice Monday at 10" and "practice Monday at Studio B", with no sport named, are unsure, so they stay two items too.
 
 When the identities match, the item keeps every supporting span, including spans from different emails, and keeps a detail that appears in only one span. "Two child tickets purchased" and "two child general admission tickets" match on "two child tickets" and on the guest-list clause, so they are one item. Both spans stay. "General admission" and the venue stay. "Two child tickets" and "one adult ticket" do not match, so they stay two items.
+
+This identity rule is still a rule about words: a stricter cousin of today's title overlap, with the burden of proof flipped. It makes a wrong merge much harder and a repeat rarer. It does not make repeats impossible, so the morning repeat count stays the number that decides whether it is working, and the one-week case rule below applies to it like any other type.
 
 Carry-forward runs after that. It may attach a stored span only when that stored item's identity matches. An unsure pair stays two rows, and their fields are not combined. If today has no mention of that identity, carry-forward brings the one stored item by itself. Title overlap is not this rule.
 
@@ -237,11 +241,11 @@ If the only place words are after that cut, the item has no location. A location
 - the span indexes that account's stored full body, or that account's own calendar copy, not the shortened copy
 - every fact string matches its span under the compare rule above, and the mailed characters of the fact equal the slice
 - a resolved relative date matches the date recomputed from the email's sent date and the span; if it does not, the date is dropped and the row stays undated
-- a location span ends before the footer cut. A location span that starts at or after the cut is dropped. The place is not taken from a signature or an unsubscribe block
+- a location span ends before the footer cut. A location span that starts at or after the cut is blanked and the row keeps no place. The place is not taken from a signature or an unsubscribe block
 - an open to-do has no newer email in the supersede list that says it is confirmed, paid, closed, or replaced
-- identity has already run. A second item is dropped, and its spans move onto the survivor, only when both state the same event identity. A pair that is only compatible on day, clock, or place stays two items. "Soccer practice Monday at 10" and "piano practice Monday at Studio B" stay two. "Two child tickets" and "one adult ticket" stay two.
+- identity has already run. A second item folds into the survivor, and its spans move onto it, only when both state the same event identity. A pair that is only compatible on day, clock, or place stays two items. "Soccer practice Monday at 10" and "piano practice Monday at Studio B" stay two. "Two child tickets" and "one adult ticket" stay two.
 
-If any check fails, that item is dropped, except the relative-date mismatch, which drops the date and keeps the row undated. If the account id does not match, the send fails closed: drop, raise, alert, do not send.
+**A failed check blanks the fact. It never deletes the row.** This is the rule in `docs/DIGEST_NORTHSTAR.md` (section 6, and the first of its three questions): losing a real event is worse than any duplicate, any clumsy title, any slightly fat letter, and a checker that can delete will eventually delete the dentist appointment. So: an unproven date leaves the row undated; an unproven clock leaves it with no clock (and "time to confirm" is written only when no span in its emails has a clock); an unproven place leaves it with no place; a to-do with a newer email that says confirmed, paid, or closed is kept with a "looks done" line, or hidden recoverably into the Hidden footer with one tap back, never deleted; a condition word ("only if") that cannot be proven leaves the to-do as a plain note rather than a required ask; a fold moves a twin's spans onto a survivor, which is not a loss. A row with every fact blanked still prints its framing sentence and its See email link, or hides recoverably. The one hard failure is the account id: if it does not match the recipient, the send fails closed: raise, alert, do not send.
 
 This check is a deterministic substring test. The morning fact-check is still a model that compares the sent letter to the mail. They are not the same number. How the two stay tied is in Target and eval.
 
@@ -255,6 +259,7 @@ This check is a deterministic substring test. The morning fact-check is still a 
 | `source_quote` of 5 to 12 words | The span (message id + start + end) into the full stored body. The quote is the slice, not a sample. |
 | Shortening a body before facts are chosen | Removed for fact selection. A shortened copy may frame. It may not be the text a span indexes. |
 | Date proof that moves or erases, and the model second read that rewrites dates | Deleted once the span check is the only date writer. Until then, date proof stays watch-only. Do not turn it back on. |
+| A check that can remove a row | A check that can only blank a fact, fold a twin into a survivor, or hide recoverably. The north star rule. |
 | Paraphrase fold, `are_duplicates`, the same-fact judge, `item_identity` | Identity above. Mentions merge only when both state the same event identity. Compatible details are not enough. An unsure pair stays separate, before carry-forward and before send. A matched item keeps every span and every distinct detail. |
 | Carry-forward of yesterday's sentence | Carry-forward of the item record, after identity. It attaches a span only when the identity matches. An unsure pair stays two rows. |
 | `todo_cap` and the three-day stale grace (on today's letter) | They may order and cap. They may not change a date, a condition, or a price. A closed window is dropped or labeled with its real past day. It is never shown as the letter's day. |
@@ -304,8 +309,10 @@ Today, on the days a report was found: 34 to 46 families, and at least one cross
 
 1. **Week of Oct 20, 2026.** The eval below runs on every pull request and is red on today's code for each mistake type it covers. The cross-account case is red. The fixture baseline below is recorded from that red run. No production change yet.
 2. **Week of Oct 27, 2026.** Per-account calendars and the send-time account check are live. The morning note shows zero cross-account items. Fact mistakes may still be high.
-3. **Week of Nov 3, 2026.** New letters copy facts from spans, including a relative date computed from the email's sent date, and a place that cannot come from a footer. The pre-send check drops anything it cannot match. Wrong dates and wrong times are under 3 families a day for five weekdays.
+3. **Week of Nov 3, 2026.** New letters copy facts from spans, including a relative date computed from the email's sent date, and a place that cannot come from a footer. The pre-send check blanks any fact it cannot match and never removes a row. Wrong dates and wrong times are under 3 families a day for five weekdays, and the #649 recall floor is still green.
 4. **Week of Nov 10, 2026.** All fact types together are under 3 of 56 families for five weekdays, the #649 recall floor is still green, and zero cross-account items.
+
+If the span rewrite (week 3) slips, weeks 1 and 2 ship anyway. The isolation fix and the recall floor never wait on the rewrite; the rewrite waits on them.
 
 **Eval set.** Checked-in cases. Each case is a short source text we wrote, the letter day, and the item that must appear or must not appear. No real inbox, no name, no address. Patterns taken from the reports and from #651, #652, #655, #656, #657:
 
@@ -330,7 +337,9 @@ Today, on the days a report was found: 34 to 46 families, and at least one cross
 - "Practice Monday at 10." and "Practice Monday at Studio B." with no sport named. Two items. The clock and the place are not combined.
 - Account A has a calendar built from A's mail. Account B types the same school name. B's letter and dashboard have none of A's events. The shared registry fixture is a list of official public calendar URLs and nothing else: no school name, no parsing instructions, no events, no account ids. A row that pairs a URL with a school name, or with parsing instructions, fails. B does not receive the copy A fetched.
 - An item whose `account_id` is not the recipient is injected. The builder drops it and does not send.
-- An item whose date is not a substring of its span is dropped.
+- An item whose date is not a substring of its span loses the date and stays in the letter undated. The row is still present.
+- A flyer attached as a picture states a date the body does not. The item carries that date, its span indexes the flyer's transcription, and the row says it came from the attached flyer. The same flyer with a failed read yields the row with no date, not a guessed one.
+- A real appointment whose location span starts inside the footer. The row prints with no place. It is not removed.
 
 **#649 recall floor**, from that issue's tally, as planted text in a fixture inbox, not as a copy of the test account's mail: the festival and its signup deadline, the photo-order deadline, the retake date, both weekdays of the practice, and the early-pickup ask must be present. The items that issue already says were captured must stay captured.
 
