@@ -54,18 +54,19 @@ def test_a_later_confirmation_removes_the_register_to_do():
     assert _tasks(fixed) == []
 
 
-def test_confirmation_closes_the_only_registration_for_that_child():
-    """The confirmation email does not have to repeat the program name."""
+def test_a_confirmation_does_not_close_an_unrelated_registration():
+    """Naming the child is not proof the confirmation is about this activity."""
     emails = [
         _email('ask', 'Wake Forest session',
                'Please register for the Wake Forest session.', '2026-10-10'),
-        _email('yes', 'You are confirmed',
-               'Registration confirmed for Sam.', '2026-10-13'),
+        _email('yes', 'Swim team',
+               'Registration confirmed for Sam for the swim team.',
+               '2026-10-13'),
     ]
     parsed = {'action_items': [_todo(
         'Register for the Wake Forest session', source_email_id='ask')]}
     fixed = tc.apply(parsed, emails, SAM)
-    assert _tasks(fixed) == []
+    assert _tasks(fixed) == ['Register for the Wake Forest session']
 
 
 def test_a_later_price_replaces_the_older_one():
@@ -86,6 +87,85 @@ def test_a_later_price_replaces_the_older_one():
     task = _tasks(fixed)[0]
     assert '$15' in task and '$7' in task
     assert '$12' not in task and '$5' not in task
+    assert '$15 for adults' in task
+    assert '$7 for students' in task
+
+
+def test_an_unrelated_email_with_the_same_price_does_not_change_it():
+    emails = [
+        _email('concert', 'Fall concert tickets',
+               'Fall concert tickets are $12 for adults and $5 for students.',
+               '2026-10-10'),
+        _email('trip', 'Field trip',
+               'The field trip is $12 for adults and $20 for students.',
+               '2026-10-14'),
+    ]
+    task = 'Buy Fall concert tickets, $12 for adults and $5 for students'
+    parsed = {'action_items': [_todo(task, source_email_id='concert')]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == [task]
+
+
+def test_prices_follow_the_named_group_not_the_order():
+    emails = [
+        _email('old', 'Fall concert tickets',
+               'Fall concert tickets are $12 for adults and $5 for students.',
+               '2026-10-10', thread_id='th-tix'),
+        _email('new', 'Re: Fall concert tickets',
+               'Updated prices: $7 for students and $15 for adults.',
+               '2026-10-14', thread_id='th-tix'),
+    ]
+    parsed = {'action_items': [_todo(
+        'Buy Fall concert tickets, $12 for adults and $5 for students',
+        source_email_num=1)]}
+    fixed = tc.apply(parsed, emails, SAM)
+    task = _tasks(fixed)[0]
+    assert '$15 for adults' in task
+    assert '$7 for students' in task
+    assert '$7 for adults' not in task
+    assert '$15 for students' not in task
+
+
+def test_confirming_one_step_keeps_the_unfinished_step():
+    emails = [
+        _email('ask', 'Wake Forest session',
+               'Please register for the Wake Forest session and pay $20.',
+               '2026-10-10', thread_id='th-wake'),
+        _email('yes', 'Re: Wake Forest session',
+               'Registration confirmed for Sam.',
+               '2026-10-13', thread_id='th-wake'),
+    ]
+    parsed = {'action_items': [_todo(
+        'Register for the Wake Forest session and pay $20',
+        source_email_id='ask', _state_item_id='both')]}
+    fixed = tc.apply(parsed, emails, SAM)
+    task = _tasks(fixed)[0].lower()
+    assert 'pay' in task and '$20' in task
+    assert 'register' not in task
+    assert 'wake forest' not in task
+
+    calls = []
+
+    class Db:
+        def get_action_item(self, item_id):
+            if item_id == 'both':
+                return {'user_id': 'family-b', 'item_id': item_id}
+            return None
+
+        def mark_action_done(self, item_id):
+            calls.append(('done', item_id))
+
+        def update_action_item_task(self, user_id, item_id, task):
+            calls.append(('task', user_id, item_id, task))
+            return True
+
+        def get_open_action_items(self, user_id):
+            return []
+
+    result = tc.commit_stored(Db(), 'family-b', fixed)
+    assert result['closed'] == []
+    assert calls == [('task', 'family-b', 'both', 'pay $20')]
+    assert not any(call[0] == 'done' for call in calls)
 
 
 def test_an_optional_call_does_not_become_a_required_to_do():
@@ -263,9 +343,11 @@ def _planted_letter():
                'Return the permission slip and $12 by October 16.',
                '2026-10-14'),
         _email('ask', 'Wake Forest session',
-               'Please register for the Wake Forest session.', '2026-10-10'),
-        _email('yes', 'You are confirmed',
-               'Registration confirmed for Sam.', '2026-10-13'),
+               'Please register for the Wake Forest session.', '2026-10-10',
+               thread_id='th-wake'),
+        _email('yes', 'Re: Wake Forest session',
+               'Registration confirmed for Sam.', '2026-10-13',
+               thread_id='th-wake'),
         _email('note', 'Notice from the office',
                'Please call the office if you would like to discuss.',
                '2026-10-12'),
@@ -327,9 +409,11 @@ def test_running_one_family_then_another_does_not_carry_words_across():
         {'action_items': [_todo('Register for the Wake Forest session',
                                 source_email_id='ask')]},
         [_email('ask', 'Wake Forest session',
-                'Please register for the Wake Forest session.', '2026-10-10'),
-         _email('yes', 'Confirmed', 'Registration confirmed for Sam.',
-                '2026-10-13')],
+                'Please register for the Wake Forest session.', '2026-10-10',
+                thread_id='th-wake'),
+         _email('yes', 'Re: Wake Forest session',
+                'Registration confirmed for Sam.', '2026-10-13',
+                thread_id='th-wake')],
         SAM)
     assert _tasks(first) == []
     second = tc.apply(
@@ -535,9 +619,11 @@ def test_the_writer_is_told_to_keep_conditions_and_close_done_asks():
 def test_finalize_uses_this_familys_emails_to_drop_a_finished_to_do():
     emails = [
         _email('ask', 'Wake Forest session',
-               'Please register for the Wake Forest session.', '2026-10-10'),
-        _email('yes', 'You are confirmed',
-               'Registration confirmed for Sam.', '2026-10-13'),
+               'Please register for the Wake Forest session.', '2026-10-10',
+               thread_id='th-wake'),
+        _email('yes', 'Re: Wake Forest session',
+               'Registration confirmed for Sam.', '2026-10-13',
+               thread_id='th-wake'),
     ]
     parsed = {
         'events': [],

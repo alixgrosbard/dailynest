@@ -170,6 +170,12 @@ def apply(parsed, emails, children=None):
         if _closed_by_later_mail(row, same_family, scoped, children):
             _note_closed(closed, details, row)
             continue
+        remaining = _remaining_task(row, scoped, children)
+        if remaining and remaining != (row.get('task') or ''):
+            row['task'] = remaining
+            row['description'] = ''
+            if _known_ids(row):
+                row['_currency_task_updated'] = True
         still.append(row)
     parsed['action_items'] = still
     parsed['_currency_closed'] = list(dict.fromkeys(closed))
@@ -523,24 +529,18 @@ def _missing_requirement(task, sentence):
     return ' '.join(words or missing)
 
 
+_CATEGORY_RE = re.compile(
+    r'\b(adults?|students?|kids?|children|child)\b', re.IGNORECASE)
+_STEP_SPLIT_RE = re.compile(r'\s*(?:;|\band\b)\s*', re.IGNORECASE)
+
+
 def _refresh_prices(row, emails):
-    old_prices, new_prices = _price_pair(row, emails)
-    if not old_prices or not new_prices or old_prices == new_prices:
-        return
-    if len(old_prices) != len(new_prices):
-        stale = [p for p in old_prices if p not in new_prices]
-        fresh = [p for p in new_prices if p not in old_prices]
-        if len(stale) != len(fresh) or not stale:
-            return
-        mapping = dict(zip(stale, fresh))
-    else:
-        mapping = {old: new for old, new in zip(old_prices, new_prices)
-                   if old != new}
-    if not mapping:
+    changes = _price_changes(row, emails)
+    if not changes:
         return
     changed = False
     for key in ('task', 'description'):
-        updated = _swap_prices(row.get(key) or '', mapping)
+        updated = _replace_categorized_prices(row.get(key) or '', changes)
         if updated != (row.get(key) or ''):
             row[key] = updated
             changed = True
@@ -549,38 +549,106 @@ def _refresh_prices(row, emails):
 
 
 def _stale_prices(row, emails):
-    old_prices, new_prices = _price_pair(row, emails)
-    if not old_prices or not new_prices or old_prices == new_prices:
+    changes = _price_changes(row, emails)
+    if not changes:
         return ''
     blob = f"{row.get('task') or ''} {row.get('description') or ''}"
-    stale = [price for price in old_prices
-             if price not in new_prices and price in blob]
-    if not stale:
-        return ''
+    stale = []
+    for match in _PRICE_RE.finditer(blob):
+        cat = _category_near(blob, match.start(), match.end())
+        if cat in changes and match.group(0) != changes[cat]:
+            stale.append(match.group(0))
     return ' '.join(stale)
 
 
-def _price_pair(row, emails):
-    related = _related_emails(row, emails)
-    priced = [(email, _prices(_email_text(email))) for email in related]
-    priced = [(email, prices) for email, prices in priced if prices]
-    if len(priced) < 2:
-        return [], []
-    priced.sort(key=lambda item: _when(item[0]) or datetime.min.replace(
+def _price_changes(row, emails):
+    """Newest price for each named group, from emails about this same event.
+
+    A price with no named group is left alone. Position in the sentence
+    is not a match: adults stay adults even when the later email lists
+    students first.
+    """
+    dated = []
+    for email in _related_emails(row, emails):
+        cats = _prices_by_category(_email_text(email))
+        if cats:
+            dated.append((email, cats))
+    if len(dated) < 2:
+        return {}
+    dated.sort(key=lambda item: _when(item[0]) or datetime.min.replace(
         tzinfo=timezone.utc))
-    return priced[0][1], priced[-1][1]
+    changes = {}
+    categories = set()
+    for _email, cats in dated:
+        categories.update(cats)
+    for cat in categories:
+        mentions = [cats[cat] for _email, cats in dated if cat in cats]
+        if len(mentions) < 2 or mentions[0] == mentions[-1]:
+            continue
+        changes[cat] = mentions[-1]
+    return changes
 
 
-def _swap_prices(text, mapping):
-    if not text or not mapping:
+def _prices_by_category(text):
+    found = {}
+    for match in _PRICE_RE.finditer(text or ''):
+        cat = _category_near(text, match.start(), match.end())
+        if cat and cat not in found:
+            found[cat] = match.group(0)
+    return found
+
+
+def _category_near(text, start, end):
+    window_start = max(0, start - 40)
+    window_end = min(len(text), end + 40)
+    window = text[window_start:window_end]
+    price_start = start - window_start
+    price_end = end - window_start
+    best = ''
+    best_dist = None
+    best_after = False
+    for cat in _CATEGORY_RE.finditer(window):
+        after = cat.start() >= price_end
+        if cat.end() <= price_start:
+            dist = price_start - cat.end()
+        elif after:
+            dist = cat.start() - price_end
+        else:
+            dist = 0
+        # "$5 for students" names the group after the amount. On a tie,
+        # that beats the group that came before it.
+        if (best_dist is None or dist < best_dist
+                or (dist == best_dist and after and not best_after)):
+            best_dist = dist
+            best_after = after
+            best = cat.group(1)
+    return _category_key(best)
+
+
+def _category_key(word):
+    word = (word or '').lower()
+    if word.startswith('adult'):
+        return 'adult'
+    if word.startswith('student'):
+        return 'student'
+    if word in ('kid', 'kids', 'child', 'children'):
+        return 'child'
+    return ''
+
+
+def _replace_categorized_prices(text, changes):
+    if not text or not changes:
         return text
-    for old in sorted(mapping, key=len, reverse=True):
-        text = re.sub(re.escape(old) + r'(?!\d)', mapping[old], text)
-    return text
-
-
-def _prices(text):
-    return _PRICE_RE.findall(text or '')
+    parts = []
+    last = 0
+    for match in _PRICE_RE.finditer(text):
+        parts.append(text[last:match.start()])
+        cat = _category_near(text, match.start(), match.end())
+        new = changes.get(cat)
+        parts.append(new if new and new != match.group(0) else match.group(0))
+        last = match.end()
+    parts.append(text[last:])
+    return ''.join(parts)
 
 
 def _related_emails(row, emails):
@@ -612,88 +680,106 @@ def _related_emails(row, emails):
             continue
         if len(task_tokens & _tokens(_email_text(email))) >= 2:
             add(email)
-    task_prices = set(_prices(row.get('task')) + _prices(row.get('description')))
-    if task_prices:
-        for email in emails or []:
-            if task_prices & set(_prices(_email_text(email))):
-                add(email)
-        anchored = list(related)
-        for email in emails or []:
-            for have in anchored:
-                same_thread = _thread(have) and _thread(have) == _thread(email)
-                same_subject = (_subject_key(have.get('subject'))
-                                and _subject_key(have.get('subject'))
-                                == _subject_key(email.get('subject')))
-                if same_thread or same_subject:
-                    add(email)
     return related
 
 
 def _closed_by_later_mail(row, rows, emails, children):
-    if not isinstance(row, dict):
+    """True only when every ask in the to-do is confirmed.
+
+    One finished step does not finish the others. A confirmation that
+    does not name this activity, and is not in its thread, does not
+    count. Being the only registration in the letter is not proof.
+    """
+    del rows  # the other rows are not evidence about this one
+    steps = _closable_steps(row)
+    if not steps:
         return False
-    task = str(row.get('task') or '')
-    if not task or _NEVER_CLOSE_RE.search(task):
+    return all(_step_done(step, row, emails, children) for step in steps)
+
+
+def _remaining_task(row, emails, children):
+    """Drop finished steps and keep the ones still open."""
+    task = str((row or {}).get('task') or '')
+    steps = _ask_steps(task)
+    if len(steps) < 2:
+        return task
+    kept = []
+    changed = False
+    for step in steps:
+        if (step in _closable_steps(row)
+                and _step_done(step, row, emails, children)):
+            changed = True
+            continue
+        kept.append(step)
+    if not changed or not kept:
+        return task
+    return ' and '.join(kept)
+
+
+def _closable_steps(row):
+    task = str((row or {}).get('task') or '')
+    if not task:
+        return []
+    steps = []
+    for step in _ask_steps(task):
+        if _NEVER_CLOSE_RE.search(step):
+            continue
+        if not _ask_kinds(step):
+            continue
+        steps.append(step)
+    return steps
+
+
+def _ask_steps(task):
+    parts = [part.strip() for part in _STEP_SPLIT_RE.split(task or '')
+             if part and part.strip()]
+    if not parts:
+        return [task] if task else []
+    steps = []
+    buf = parts[0]
+    for part in parts[1:]:
+        if _ask_kinds(part):
+            steps.append(buf)
+            buf = part
+        else:
+            buf = f'{buf} and {part}'
+    steps.append(buf)
+    return steps
+
+
+def _step_done(step, row, emails, children):
+    """A later email confirms this step of this same activity."""
+    kinds = _ask_kinds(step)
+    if not kinds:
         return False
-    kind = _ask_kind(task)
-    if not kind:
-        return False
+    step_row = dict(row)
+    step_row['task'] = step
     source = _source_email(row, emails)
-    receipts = []
     for email in emails or []:
         if source is not None and email is source:
             continue
         if not _is_later(email, source, row):
             continue
-        for receipt_kind in _receipt_kinds(kind):
-            sentence = _receipt_sentence(email, receipt_kind)
-            if not sentence:
-                continue
-            if not _child_ok(row, sentence, children):
-                continue
-            if _conflicts(row, source, sentence, email):
-                continue
-            # A signup confirmation can close a registration (and the
-            # other way around) only when it is clearly the same thing.
-            # A bare "registration confirmed" closes the one open
-            # registration, and leaves a festival signup deadline alone.
-            if receipt_kind != kind:
-                if _same_thing(row, source, email, sentence):
+        for kind in kinds:
+            for receipt_kind in _receipt_kinds(kind):
+                sentence = _receipt_sentence(email, receipt_kind)
+                if not sentence:
+                    continue
+                if not _child_ok(row, sentence, children):
+                    continue
+                if _conflicts(step_row, source, sentence, email):
+                    continue
+                # Same thread, same subject, or the activity's own name.
+                # A receipt that only names the child is a different event.
+                if _same_thing(step_row, source, email, sentence):
                     return True
-                continue
-            if _same_thing(row, source, email, sentence):
-                return True
-            receipts.append((email, sentence))
-    if not receipts:
-        return False
-    return _only_ask_for_this_child(row, rows, receipts, children, kind)
+    return False
 
 
 def _receipt_kinds(kind):
     if kind in ('register', 'signup'):
         return (kind, 'signup' if kind == 'register' else 'register')
     return (kind,)
-
-
-def _only_ask_for_this_child(row, rows, receipts, children, kind):
-    """A confirmation that names this child closes the only ask of that kind.
-
-    Two open registrations for the same child stay open unless the
-    confirmation also names the thing.
-    """
-    for _email, sentence in receipts:
-        named = _named_children(sentence, children, row)
-        if len(named) != 1:
-            continue
-        child = named[0]
-        matches = [other for other in rows
-                   if isinstance(other, dict)
-                   and _ask_kind(other.get('task')) == kind
-                   and not _NEVER_CLOSE_RE.search(other.get('task') or '')
-                   and _child_matches(other, child)]
-        if len(matches) == 1 and matches[0] is row:
-            return True
-    return False
 
 
 def _receipt_sentence(email, kind):
@@ -709,18 +795,25 @@ def _receipt_sentence(email, kind):
     return ''
 
 
-def _ask_kind(text):
-    """The kind of ask, from the first ask-word in the text."""
-    text = text or ''
+def _ask_kinds(text):
+    """Every kind of ask in the text, in the order the words appear."""
     found = []
     for kind, pattern in _ASK_RE.items():
-        match = pattern.search(text)
+        match = pattern.search(text or '')
         if match:
             found.append((match.start(), kind))
-    if not found:
-        return ''
     found.sort()
-    return found[0][1]
+    kinds = []
+    for _start, kind in found:
+        if kind not in kinds:
+            kinds.append(kind)
+    return kinds
+
+
+def _ask_kind(text):
+    """The kind of ask, from the first ask-word in the text."""
+    kinds = _ask_kinds(text)
+    return kinds[0] if kinds else ''
 
 
 def _same_thing(row, source, email, sentence):
@@ -754,13 +847,6 @@ def _child_ok(row, sentence, children):
         return True
     first = child.split()[0].lower()
     return any(name.split()[0].lower() == first for name in named)
-
-
-def _child_matches(row, child):
-    current = str(row.get('child') or row.get('child_name') or '').strip()
-    if current.lower() in _GENERIC_CHILD:
-        return True
-    return current.split()[0].lower() == child.split()[0].lower()
 
 
 def _named_children(text, children, row):
