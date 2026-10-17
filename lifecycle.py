@@ -532,9 +532,9 @@ def build_reconnect_email(step: int, first_name: str, inbox_email: str,
         return {
             'subject': subject,
             'html_body': _shell_html(first_name, paras, 'Connect Gmail',
-                                     RECONNECT_URL),
+                                     RECONNECT_URL, sign_off='DailyNest'),
             'text_body': _shell_text(first_name, text, 'Connect Gmail',
-                                     RECONNECT_URL),
+                                     RECONNECT_URL, sign_off='DailyNest'),
         }
     if step == 1:
         paras = [
@@ -574,8 +574,10 @@ def build_reconnect_email(step: int, first_name: str, inbox_email: str,
         raise ValueError(f'bad reconnect step {step}')
     return {
         'subject': subject,
-        'html_body': _shell_html(first_name, paras, 'Reconnect Gmail', RECONNECT_URL),
-        'text_body': _shell_text(first_name, text, 'Reconnect Gmail', RECONNECT_URL),
+        'html_body': _shell_html(first_name, paras, 'Reconnect Gmail', RECONNECT_URL,
+                                 sign_off='DailyNest'),
+        'text_body': _shell_text(first_name, text, 'Reconnect Gmail', RECONNECT_URL,
+                                 sign_off='DailyNest'),
     }
 
 
