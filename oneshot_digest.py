@@ -16814,35 +16814,69 @@ _JUDGE_TODO_VERBS = frozenset((
     'drop pick wear turn').split())
 
 
-def _item_is_todo(what):
-    words = re.findall(r'[a-z]+', (what or '').lower())
-    return bool(words) and words[0] in _JUDGE_TODO_VERBS
+# Nouns that name a thing to DO even with no verb in front ("Zoo field
+# trip permission form"), and nouns that name a thing that HAPPENS
+# ("registration night"), which keep it an event.
+_JUDGE_TASK_NOUNS = frozenset((
+    'form slip payment fee deposit waiver rsvp registration signup '
+    'application permission consent tuition invoice survey questionnaire '
+    'paperwork checklist').split())
+_JUDGE_EVENT_NOUNS = frozenset((
+    'night day fair meeting open party game practice conference assembly '
+    'festival fundraiser trip show concert recital tournament ceremony '
+    'picnic dance class lesson camp').split())
+
+
+def _item_is_todo(what, quote=''):
+    """Is the missing item a thing to DO? Its first word is an action
+    ("Return ..."), or its own words name a task ("... permission form")
+    with that task word last or not followed by a thing that happens; or
+    its quote puts an action verb right before one of the item's words."""
+    words = [_stem_word(w) for w in re.findall(r'[a-z]+', (what or '').lower())]
+    if not words:
+        return False
+    if words[0] in _JUDGE_TODO_VERBS:
+        return True
+    tasks = [i for i, w in enumerate(words) if w in _JUDGE_TASK_NOUNS]
+    if tasks and not any(w in _JUDGE_EVENT_NOUNS for w in words[tasks[-1]:]):
+        return True
+    if not tasks and any(w in _JUDGE_EVENT_NOUNS for w in words):
+        return False                      # "Zoo field trip" is the event
+    core = {w for w in words if w not in _JUDGE_GENERIC_WORDS}
+    q = [_stem_word(w) for w in re.findall(r'[a-z]+', (quote or '').lower())]
+    for i, w in enumerate(q):
+        window = set(q[i + 1:i + 7])
+        if (w in _JUDGE_TODO_VERBS and core & window
+                and window & _JUDGE_TASK_NOUNS):
+            return True
+    return False
 
 
 def _letter_has_item(what, quote, rows, children=None):
     """Some row already says THIS item, judged on the item's own words and
     role, never on the words around it in the quote: a "Zoo field trip"
     event does not cover a missing "Return zoo permission form" to-do just
-    because the quote names the trip. `quote` is accepted for symmetry and
-    deliberately unused."""
+    because the quote names the trip. The quote is read only to tell
+    whether the item is a thing to do, never as coverage."""
     want = _content_words(what, children)
     core = {w for w in want if w not in _JUDGE_TODO_VERBS}
-    todo = _item_is_todo(what)
-    verbs = {w for w in want if w in _JUDGE_TODO_VERBS}
+    todo = _item_is_todo(what, quote)
+    # For a to-do, the words that say WHICH task: the form, the payment,
+    # the action. A covering row must carry one of them.
+    task = ((core & _JUDGE_TASK_NOUNS) | (want & _JUDGE_TODO_VERBS)
+            if todo else set())
     for r in rows:
         title = r.get('title') or ''
         detail = r.get('detail') or ''
         row_todo = r.get('role') == 'todo' or r.get('kind') == 'action'
-        if todo and not row_todo:
-            # An event covers a to-do only when its own detail line asks
-            # for the same thing, verb and all.
-            told = _content_words(detail, children)
-            if not (verbs & told and core and (
-                    len(core & told) * 5 >= len(core) * 3)):
-                continue
-        if _bakeoff_same(what, title):
+        # An event covers a to-do only through its own detail line; its
+        # title alone never does.
+        text = (f'{title} {detail}' if (row_todo or not todo) else detail)
+        mine = _content_words(text, children)
+        if task and not task & mine:
+            continue
+        if (not todo or row_todo) and _bakeoff_same(what, title):
             return True
-        mine = _content_words(f'{title} {detail}', children)
         if core and (core <= mine or (
                 len(core) >= 2 and len(core & mine) * 5 >= len(core) * 3)):
             return True

@@ -1654,3 +1654,42 @@ def test_the_trip_event_does_not_cover_the_missing_permission_form():
     g = od.grade_judged_letter(raw_event, trip, _entries([ZOO_FORM]), TODAY,
                                0, KIDS)
     assert g['missing'] == []
+
+
+# --- round 3 (Astra, 2026-10-17) -------------------------------------------
+
+def test_a_form_named_without_a_verb_is_still_a_to_do_the_trip_cannot_cover():
+    trip = [_row('Zoo field trip', date='2026-10-10')]
+    quote = ('Return the zoo permission form by October 6 for the zoo field '
+             'trip on October 10')
+    for what in ('Zoo field trip permission form', 'Permission form',
+                 'Zoo trip form'):
+        raw = {'missing': [{'email': 1, 'what': what, 'quote': quote}]}
+        g = od.grade_judged_letter(raw, trip, _entries([ZOO_FORM]), TODAY, 0,
+                                   KIDS)
+        assert len(g['missing']) == 1, what
+    # A to-do about something else on the same trip does not cover it.
+    lunch = trip + [_row('Pack lunch for the zoo field trip',
+                         date='2026-10-10', kind='action')]
+    raw = {'missing': [{'email': 1, 'what': 'Zoo field trip permission form',
+                        'quote': quote}]}
+    g = od.grade_judged_letter(raw, lunch, _entries([ZOO_FORM]), TODAY, 0,
+                               KIDS)
+    assert len(g['missing']) == 1
+    # The form's own to-do does.
+    form = trip + [_row('Zoo permission slip', date='2026-10-06',
+                        kind='action')]
+    g = od.grade_judged_letter(raw, form, _entries([ZOO_FORM]), TODAY, 0,
+                               KIDS)
+    assert g['missing'] == []
+
+
+def test_what_counts_as_a_thing_to_do():
+    assert od._item_is_todo('Return zoo permission form')
+    assert od._item_is_todo('Zoo field trip permission form')
+    assert od._item_is_todo('Robotics payment')
+    assert not od._item_is_todo('Registration night')
+    assert not od._item_is_todo('Zoo field trip')
+    assert od._item_is_todo('Robotics club',
+                            'Please sign the robotics club permission form')
+    assert not od._item_is_todo('Robotics club', 'Robotics club meets Friday')
