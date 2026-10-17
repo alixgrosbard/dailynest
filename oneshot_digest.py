@@ -2463,7 +2463,7 @@ Rules:{classroom_rule}
    playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
    dates in titles.
 6. Deduplicate: one entry per real-world event or task, even if several
-   emails mention it; a Welcome Picnic plus Link Family picnic is one event, and one newsletter naming the same picnic twice is still ONE picnic. Reconcile an explicit schedule change only when the source proves the same event and clear supersession; then use the latest.
+   emails mention it; a Welcome Picnic plus Link Family picnic is one event, and one newsletter naming the same picnic twice is still ONE picnic. Reconcile an explicit schedule change only when the source proves the same event and clear supersession; then use the latest. A later email in the same thread, or about the same thing, closes an earlier to-do when it confirms it, receipts it, or says it is done, and its newer prices and requirements replace the older ones. Copy conditions word for word, including only if, if you would like, optional, a color, and must. Leave an optional ask out, or keep it only with that condition still in the words. "If you have not already" is still a real to-do.
    Preserve distinct events, children, and institutions. Conflicting times without clear supersession follow rule 12a: never two confirmed instructions or a guessed time. Keep each date and time with its named activity in a multi-event newsletter. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
@@ -6885,6 +6885,10 @@ CHECK_ACTIONS = {
     'systemic': 'report',          # whole briefing looks off — send, log
     'uncertain': 'demote',         # CHECK_UNCERTAIN_CLASS: row stays in
                                    # the letter, never leads the subject
+    'already_done': 'report',      # todo_currency already removed it
+    'stale_detail': 'report',      # todo_currency already rewrote it
+    'optional_ask': 'report',      # flag only; do not hide a real ask
+    'dropped_requirement': 'report',
 }
 # Severity labels retained in quality reporting. Digest 2.0 never parks a
 # customer letter for a second-reader finding.
@@ -7204,6 +7208,16 @@ _CHECK_RUBRIC = (
     "                 alone is enough.\n"
     "  systemic     — the briefing as a whole looks wrong (mass wrong-kid,\n"
     "                 mostly junk, empty when mail existed). Use sparingly.\n"
+    "  already_done — a later email in the same thread or about the same\n"
+    "                 thing confirms, receipts, or says this to-do is done.\n"
+    "  stale_detail — the to-do repeats an older price or detail after a\n"
+    "                 later email in the same thread or topic changed it.\n"
+    "  optional_ask — the source says only if, if you would like, or\n"
+    "                 optional, and the to-do dropped that condition or\n"
+    "                 turned it into a required ask. \"if you have not\n"
+    "                 already\" is still a real to-do.\n"
+    "  dropped_requirement — the to-do dropped a requirement the source\n"
+    "                 stated, such as a color or \"must be accompanied\".\n"
 )
 
 
@@ -13363,6 +13377,31 @@ def _one_brain_strip_internal_title_labels(parsed):
                 row[title_key] = strip_internal_title_label(row[title_key])
 
 
+def _apply_todo_currency(parsed, children, judge_ctx):
+    """Close or rewrite to-dos from this family's own later emails.
+
+    No emails, no change. A failure leaves the letter as it was.
+    """
+    emails = judge_ctx.get('emails') if isinstance(judge_ctx, dict) else None
+    if not emails:
+        return parsed
+    try:
+        import todo_currency
+        return todo_currency.apply(parsed, emails, children)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[todo-currency] skipped (non-fatal): {exc}')
+        return parsed
+
+
+def _commit_todo_currency(db, user_id, parsed):
+    """After the letter is saved, update only this account's stored to-dos."""
+    try:
+        import todo_currency
+        todo_currency.commit_stored(db, user_id, parsed)
+    except Exception as exc:  # noqa: BLE001
+        print(f'[todo-currency] store update skipped (non-fatal): {exc}')
+
+
 def refold_letter_rows(parsed, children, judge_ctx=None):
     """Run the paraphrase fold again over a letter that has since grown.
 
@@ -13374,6 +13413,7 @@ def refold_letter_rows(parsed, children, judge_ctx=None):
     Fail-open: any error leaves the letter exactly as it was.
     """
     try:
+        parsed = _apply_todo_currency(parsed, children, judge_ctx)
         _one_brain_strip_internal_title_labels(parsed)
         parsed = _one_brain_fold_paraphrase_twins(parsed, children) or parsed
         _one_brain_judge_same_fact(parsed, children, judge_ctx)
@@ -13423,6 +13463,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
     parsed.setdefault('schedule_changes', [])
     parsed.setdefault('items_to_bring', [])
     parsed.setdefault('coming_up', [])
+    parsed = _apply_todo_currency(parsed, children, judge_ctx)
 
     _one_brain_strip_internal_title_labels(parsed)
     for key in ('events', 'action_items'):
@@ -14812,6 +14853,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed = persist_one_brain_letter(
                         db, user_id, parsed, base_url)
                     if not strict_shadow:
+                        _commit_todo_currency(db, user_id, parsed)
                         record_writer_plan(db, user_id, parsed)
                     _store_one_brain_date_corrections(db, user_id, parsed)
                     parsed = apply_writer_state_updates(
@@ -15378,6 +15420,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed = persist_one_brain_letter(
                     db, user_id, parsed, base_url)
                 if not strict_shadow:
+                    _commit_todo_currency(db, user_id, parsed)
                     record_writer_plan(db, user_id, parsed)
                 _store_one_brain_date_corrections(db, user_id, parsed)
                 parsed = apply_writer_state_updates(

@@ -1,0 +1,945 @@
+"""Keep one family's to-dos current with later mail from that same family.
+
+A to-do taken from an earlier email stays wrong when a later email in the
+same thread, or about the same thing, confirms it, receipts it, or changes
+a detail (a newer ticket price replaces the older one). The writer also
+turns "call if you would like" into "Call the school" and "pink" into
+"any". This pass fixes those from the emails already in this letter.
+
+Nothing here is remembered between families. A to-do is only compared with
+emails that belong to its own mailbox. There is no cache.
+
+Builds do not write. ``commit_stored`` runs only after a letter is saved,
+and only for rows that belong to that same account.
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+
+_PRICE_RE = re.compile(r'\$\d{1,4}(?:\.\d{2})?(?!\d)')
+_SENTENCE_RE = re.compile(r'(?<=[.!?])\s+|\n+')
+_REPLY_PREFIX_RE = re.compile(
+    r'^(?:(?:re|fw|fwd)\s*:\s*)+', re.IGNORECASE)
+_OPTIONAL_RE = re.compile(
+    r"\b(?:only if|if you would like|if you'd like|if you wish|optional)\b",
+    re.IGNORECASE)
+_KEEP_CONDITIONAL_RE = re.compile(
+    r"\bif you have not\b|\bif you haven't\b|\bunless you (?:have )?already\b",
+    re.IGNORECASE)
+_COLOR_RE = re.compile(
+    r'\b(pink|blue|red|green|yellow|orange|purple|black|white|navy|gold|'
+    r'silver|teal|gray|grey)\b',
+    re.IGNORECASE)
+_MUST_RE = re.compile(r'\bmust\b(.{0,80})', re.IGNORECASE)
+_VERB_RE = re.compile(
+    r'\b(register|sign|rsvp|reply|respond|pay|submit|complete|fill|book|'
+    r'reserve|enrol\w*|bring|wear|pack|return|buy|order|call|contact|'
+    r'phone|email|reach|discuss)\b',
+    re.IGNORECASE)
+_COURTESY_RE = re.compile(
+    r'\b(?:call|contact|phone|email|reach|discuss)\b', re.IGNORECASE)
+_NEVER_CLOSE_RE = re.compile(
+    r'\b(?:bring|wear|pack|return|buy|purchase|pick\s+up|drop\s+off|'
+    r'order|practice|read)\b',
+    re.IGNORECASE)
+_ASK_RE = {
+    'pay': re.compile(r'\b(?:pay|payment|paid)\b', re.IGNORECASE),
+    'rsvp': re.compile(r'\b(?:rsvp|r\.s\.v\.p\.?|reply|respond)\b', re.IGNORECASE),
+    'register': re.compile(
+        r'\b(?:register|registration|enrol\w*)\b', re.IGNORECASE),
+    # A deadline signup ("sign up by Friday") is not the same ask as a
+    # session registration. A bare "registration confirmed" must not
+    # close the festival signup.
+    'signup': re.compile(r'\b(?:sign[\s-]?up|signup)\b', re.IGNORECASE),
+    'submit': re.compile(
+        r'\b(?:submit|submission|fill\s+out|complete\s+(?:the\s+)?form)\b',
+        re.IGNORECASE),
+    'book': re.compile(r'\b(?:book|reserve|reservation)\b', re.IGNORECASE),
+}
+_RECEIPT_RE = {
+    'pay': re.compile(
+        r'\b(?:payment\s+(?:has\s+been\s+)?(?:received|confirmed)|'
+        r'receipt\s+for\s+your\s+payment|payment\s+receipt|'
+        r'thank\s+you\s+for\s+your\s+payment)\b',
+        re.IGNORECASE),
+    'rsvp': re.compile(
+        r"\b(?:thanks?(?:\s+you)?\s+for\s+(?:your\s+)?(?:rsvp|responding|"
+        r"replying)|you\s+replied\s+(?:yes|no)|your\s+rsvp\s+(?:has\s+been\s+)?"
+        r"(?:received|confirmed)|rsvp\s+confirm(?:ed|ation))\b",
+        re.IGNORECASE),
+    'register': re.compile(
+        r'\b(?:registration\s+(?:has\s+been\s+|is\s+|was\s+)?confirmed|'
+        r'registration\s+confirm(?:ed|ation)|you(?:\'ve|\s+have|\s+are)\s+'
+        r'(?:successfully\s+)?(?:registered|enrolled)|'
+        r'(?:successfully|now)\s+(?:registered|enrolled)|'
+        r'thanks?(?:\s+you)?\s+for\s+(?:registering|your\s+registration|'
+        r'enrolling))\b',
+        re.IGNORECASE),
+    'signup': re.compile(
+        r"\b(?:you(?:'ve|\s+have|\s+are)\s+(?:successfully\s+)?signed\s+up|"
+        r'(?:successfully|now)\s+signed\s+up|'
+        r'thanks?(?:\s+you)?\s+for\s+signing\s+up|'
+        r'sign[\s-]?up\s+confirm(?:ed|ation))\b',
+        re.IGNORECASE),
+    'submit': re.compile(
+        r'\b(?:(?:form|submission)\s+(?:has\s+been\s+)?(?:received|submitted)|'
+        r'thanks?(?:\s+you)?\s+for\s+(?:your\s+)?(?:submission|submitting)|'
+        r'your\s+response\s+has\s+been\s+recorded)\b',
+        re.IGNORECASE),
+    'book': re.compile(
+        r'\b(?:reservation\s+confirm(?:ed|ation)|booking\s+confirm(?:ed|ation)|'
+        r'you(?:\'re|\s+are)\s+booked)\b',
+        re.IGNORECASE),
+}
+_NOT_A_RECEIPT_RE = re.compile(
+    r'\?|\b(?:if|once|after|when|unless|whether|make\s+sure|ensure|'
+    r'have\s+you|did\s+you|not\s+yet|waitlist|pending|incomplete|'
+    r'action\s+required|still\s+need|please|must|deadline)\b',
+    re.IGNORECASE)
+_GENERIC_CHILD = frozenset({'', 'family', 'unknown', 'both', 'all'})
+_STOP = frozenset('''
+a an the and or of to for in on at by from with your you we our
+please kindly dear hello hi thanks thank this that these those it its
+email emails school class session program kids kid child children
+family families parents parent today tomorrow tonight week monday
+tuesday wednesday thursday friday saturday sunday january february
+march april may june july august september october november december
+register registration registering registered signup sign signing signed
+rsvp reply respond pay payment paid submit book reserve booking booked
+enroll enrolment enrolled enrolling confirmed confirmation
+received successfully tickets ticket adults adult students student
+updated update now new price prices are is was be
+'''.split())
+
+
+def apply(parsed, emails, children=None):
+    """Return a copy of the letter with current, word-for-word to-dos.
+
+    The input is left unchanged. Hidden rows are left unchanged. Events
+    are left unchanged.
+    """
+    parsed = dict(parsed or {})
+    emails = [e for e in (emails or []) if isinstance(e, dict)]
+    children = list(children or [])
+    closed = list(parsed.get('_currency_closed') or [])
+    details = list(parsed.get('_currency_closed_details') or [])
+    actions = []
+    for raw in parsed.get('action_items') or []:
+        if not isinstance(raw, dict):
+            actions.append(raw)
+            continue
+        if raw.get('_check_hidden'):
+            actions.append(dict(raw))
+            continue
+        row = dict(raw)
+        scoped = _emails_for(row, emails)
+        sentence = _source_sentence(row, scoped, children)
+        if sentence and _is_optional(sentence):
+            phrase = _optional_phrase(sentence)
+            task = str(row.get('task') or '')
+            if phrase and phrase.lower() in task.lower():
+                row['optional'] = True
+            elif _is_courtesy(task) or not _shares_a_concrete_ask(task, sentence):
+                _note_closed(closed, details, row)
+                continue
+            else:
+                row['task'] = _clean(sentence)
+                row['description'] = ''
+                row['optional'] = True
+                if _known_ids(row):
+                    row['_currency_task_updated'] = True
+        elif sentence:
+            restored = _restore_requirement(row.get('task') or '', sentence)
+            if restored and restored != (row.get('task') or ''):
+                row['task'] = restored
+                row['description'] = ''
+                if _known_ids(row):
+                    row['_currency_task_updated'] = True
+        _refresh_prices(row, scoped)
+        actions.append(row)
+
+    still = []
+    for row in actions:
+        if not isinstance(row, dict):
+            still.append(row)
+            continue
+        scoped = _emails_for(row, emails)
+        same_family = _same_family(row, actions)
+        if _closed_by_later_mail(row, same_family, scoped, children):
+            _note_closed(closed, details, row)
+            continue
+        still.append(row)
+    parsed['action_items'] = still
+    parsed['_currency_closed'] = list(dict.fromkeys(closed))
+    parsed['_currency_closed_details'] = _dedupe_details(details)
+    return parsed
+
+
+def grade(parsed, emails, children=None):
+    """Name the to-dos that are still wrong. Empty means the letter is current."""
+    parsed = parsed or {}
+    emails = [e for e in (emails or []) if isinstance(e, dict)]
+    children = list(children or [])
+    findings = []
+    rows = [r for r in (parsed.get('action_items') or [])
+            if isinstance(r, dict) and not r.get('_check_hidden')]
+    for row in rows:
+        scoped = _emails_for(row, emails)
+        task = str(row.get('task') or '')
+        sentence = _source_sentence(row, scoped, children)
+        if sentence and _is_optional(sentence):
+            phrase = _optional_phrase(sentence)
+            if not (phrase and phrase.lower() in task.lower()):
+                findings.append({
+                    'kind': 'optional_ask',
+                    'task': task,
+                    'detail': _clean(sentence),
+                })
+        if sentence:
+            missing = _missing_requirement(task, sentence)
+            if missing:
+                findings.append({
+                    'kind': 'requirement_dropped',
+                    'task': task,
+                    'detail': missing,
+                })
+        stale = _stale_prices(row, scoped)
+        if stale:
+            findings.append({
+                'kind': 'stale_detail',
+                'task': task,
+                'detail': stale,
+            })
+        if _closed_by_later_mail(row, _same_family(row, rows), scoped, children):
+            findings.append({
+                'kind': 'already_done',
+                'task': task,
+                'detail': 'a later email confirms it',
+            })
+    return findings
+
+
+def replay(cases):
+    """Count wrong to-dos before and after, one family at a time.
+
+    ``cases`` is a list of ``{parsed, emails, children}``. Nothing is
+    kept after a case finishes.
+    """
+    before = 0
+    after = 0
+    letters = []
+    for case in cases or []:
+        parsed = case.get('parsed') or {}
+        emails = case.get('emails') or []
+        children = case.get('children')
+        before += len(grade(parsed, emails, children))
+        fixed = apply(parsed, emails, children)
+        after += len(grade(fixed, emails, children))
+        letters.append(fixed)
+    return {'before': before, 'after': after, 'letters': letters}
+
+
+def commit_stored(db, user_id, parsed):
+    """After a letter is saved, close or rewrite only this account's rows.
+
+    A missing owner check skips the row. A build that is not saved must
+    not call this.
+    """
+    if db is None or not user_id or not isinstance(parsed, dict):
+        return {'closed': [], 'rewritten': []}
+    user_id = str(user_id)
+    closed, rewritten = [], []
+    for item_id in parsed.get('_currency_closed') or []:
+        if _close_if_owner(db, user_id, item_id):
+            closed.append(str(item_id))
+    _close_matching_open_items(db, user_id, parsed, closed)
+    for row in parsed.get('action_items') or []:
+        if not isinstance(row, dict) or not row.get('_currency_task_updated'):
+            continue
+        task = str(row.get('task') or '').strip()
+        if not task:
+            continue
+        for item_id in _known_ids(row):
+            if _rewrite_if_owner(db, user_id, item_id, task):
+                rewritten.append(item_id)
+    return {'closed': closed, 'rewritten': rewritten}
+
+
+def _known_ids(row):
+    """Ids this letter already trusts for this to-do. Claims are not ids."""
+    if not isinstance(row, dict):
+        return []
+    found = []
+    for key in ('item_id', '_action_id', '_state_item_id',
+                '_stored_control_id'):
+        val = str(row.get(key) or '').strip()
+        if val and val not in found:
+            found.append(val)
+    return found
+
+
+def _note_closed(closed, details, row):
+    for item_id in _known_ids(row):
+        closed.append(item_id)
+    details.append({
+        'ids': _known_ids(row),
+        'task': str(row.get('task') or ''),
+        'source_email_id': _row_source_id(row),
+        'child': str(row.get('child') or row.get('child_name') or ''),
+    })
+
+
+def _row_source_id(row):
+    """A source id already on the row. A model's unproven claim is not one."""
+    for key in ('source_email_id', 'gmail_id', 'source_gmail_id'):
+        val = str(row.get(key) or '').strip()
+        if val:
+            return val
+    return ''
+
+
+def _dedupe_details(details):
+    seen = set()
+    kept = []
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        key = (tuple(detail.get('ids') or []),
+               detail.get('task') or '',
+               detail.get('source_email_id') or '')
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(detail)
+    return kept
+
+
+def _close_matching_open_items(db, user_id, parsed, closed):
+    """Close this account's saved copy of a to-do the letter just dropped.
+
+    The writer often copies the saved id onto ``_state_item_id`` and
+    leaves ``item_id`` empty. A saved row with no id on the letter is
+    closed only when it is the one open ask with the same words. Another
+    account's rows are never read.
+    """
+    details = [d for d in (parsed.get('_currency_closed_details') or [])
+               if isinstance(d, dict)]
+    if not details or not hasattr(db, 'get_open_action_items'):
+        return
+    try:
+        open_rows = list(db.get_open_action_items(user_id) or [])
+    except Exception:
+        return
+    already = set(closed)
+    for detail in details:
+        matches = []
+        for stored in open_rows:
+            if not isinstance(stored, dict):
+                continue
+            item_id = str(stored.get('item_id') or stored.get('id') or
+                          '').strip()
+            if not item_id or item_id in already:
+                continue
+            if not _stored_same_ask(detail, stored):
+                continue
+            matches.append(item_id)
+        if len(matches) != 1:
+            continue
+        if _close_if_owner(db, user_id, matches[0]):
+            closed.append(matches[0])
+            already.add(matches[0])
+
+
+def _stored_same_ask(detail, stored):
+    stored_id = str(stored.get('item_id') or stored.get('id') or '').strip()
+    if stored_id and stored_id in (detail.get('ids') or []):
+        return True
+    stored_task = str(stored.get('task') or '')
+    task = str(detail.get('task') or '')
+    if not stored_task or not task or _tasks_conflict(task, stored_task):
+        return False
+    source = str(detail.get('source_email_id') or '')
+    stored_source = str(stored.get('source_email_id') or
+                        stored.get('gmail_id') or '').strip()
+    if source and stored_source and source == stored_source:
+        return _child_compatible(detail.get('child'), stored)
+    kind = _ask_kind(task)
+    if not kind or _ask_kind(stored_task) != kind:
+        return False
+    if not _child_compatible(detail.get('child'), stored):
+        return False
+    # A saved to-do that names an extra thing stays open. "Wake Forest
+    # and the spring concert" is not finished because Wake Forest is.
+    extra = {token for token in _tokens(stored_task) - _tokens(task)
+             if len(token) >= 5}
+    if extra:
+        return False
+    if _norm_task(task) == _norm_task(stored_task):
+        return True
+    return len(_tokens(task) & _tokens(stored_task)) >= 2
+
+
+def _tasks_conflict(left, right):
+    """Both sides name a thing the other does not. Extra detail is fine."""
+    left_tokens = _tokens(left)
+    right_tokens = _tokens(right)
+    left_only = {token for token in left_tokens - right_tokens if len(token) >= 5}
+    right_only = {token for token in right_tokens - left_tokens if len(token) >= 5}
+    return bool(left_only and right_only)
+
+
+def _child_compatible(child, stored):
+    left = str(child or '').strip()
+    right = str(stored.get('child_name') or stored.get('child') or '').strip()
+    if left.lower() in _GENERIC_CHILD or right.lower() in _GENERIC_CHILD:
+        return True
+    return left.split()[0].lower() == right.split()[0].lower()
+
+
+def _norm_task(text):
+    return re.sub(r'[^a-z0-9]+', ' ', str(text or '').lower()).strip()
+
+
+def _close_if_owner(db, user_id, item_id):
+    item_id = str(item_id or '').strip()
+    if not item_id:
+        return False
+    try:
+        stored = db.get_action_item(item_id)
+    except Exception:
+        return False
+    if not stored or str(stored.get('user_id') or '') != user_id:
+        return False
+    try:
+        db.mark_action_done(item_id)
+    except Exception:
+        return False
+    return True
+
+
+def _rewrite_if_owner(db, user_id, item_id, task):
+    try:
+        stored = db.get_action_item(item_id)
+    except Exception:
+        return False
+    if not stored or str(stored.get('user_id') or '') != user_id:
+        return False
+    try:
+        return bool(db.update_action_item_task(user_id, item_id, task))
+    except Exception:
+        return False
+
+
+def _same_family(row, rows):
+    box = _mailbox(row)
+    if not box:
+        return [other for other in rows if not _mailbox(other)]
+    return [other for other in rows if _mailbox(other) in ('', box)]
+
+
+def _emails_for(row, emails):
+    """Emails this to-do may read. Another mailbox is never included."""
+    row_box = _mailbox(row)
+    labeled = {}
+    unlabeled = []
+    for email in emails or []:
+        box = _mailbox(email)
+        if box:
+            labeled.setdefault(box, []).append(email)
+        else:
+            unlabeled.append(email)
+    if row_box:
+        own = list(labeled.get(row_box) or [])
+        if len(labeled) <= 1:
+            own.extend(unlabeled)
+        return own
+    if len(labeled) > 1:
+        return unlabeled
+    if len(labeled) == 1:
+        return unlabeled + next(iter(labeled.values()))
+    return list(emails or [])
+
+
+def _mailbox(obj):
+    if not isinstance(obj, dict):
+        return ''
+    return str(obj.get('source_mailbox_user_id') or obj.get('mailbox_user_id')
+               or '').strip()
+
+
+def _is_optional(text):
+    if _KEEP_CONDITIONAL_RE.search(text or ''):
+        return False
+    return bool(_OPTIONAL_RE.search(text or ''))
+
+
+def _optional_phrase(text):
+    match = _OPTIONAL_RE.search(text or '')
+    return match.group(0) if match else ''
+
+
+def _is_courtesy(task):
+    return bool(_COURTESY_RE.search(task or '')) and not _NEVER_CLOSE_RE.search(
+        task or '')
+
+
+def _shares_a_concrete_ask(task, sentence):
+    """A wear, bring, pay, or register ask is concrete. A bare call is not."""
+    if _NEVER_CLOSE_RE.search(task or '') or _ASK_RE['pay'].search(task or ''):
+        return True
+    if (_ASK_RE['register'].search(task or '')
+            or _ASK_RE['signup'].search(task or '')
+            or _ASK_RE['submit'].search(task or '')):
+        return True
+    return False
+
+
+def _restore_requirement(task, sentence):
+    missing = _missing_requirement(task, sentence)
+    if not missing:
+        return task
+    return _clean(sentence)
+
+
+def _missing_requirement(task, sentence):
+    """A color or a must-clause the task dropped. Empty if the task kept it."""
+    blob = (task or '').lower()
+    for color in _COLOR_RE.findall(sentence or ''):
+        if color.lower() not in blob:
+            return color.lower()
+    clause = _MUST_RE.search(sentence or '')
+    if not clause:
+        return ''
+    missing = []
+    for token in _tokens(clause.group(0)):
+        if token not in _tokens(task):
+            missing.append(token)
+    if not missing:
+        return ''
+    # "must" alone is not a dropped fact. A real word from the clause is.
+    words = [token for token in missing if token != 'must']
+    return ' '.join(words or missing)
+
+
+def _refresh_prices(row, emails):
+    old_prices, new_prices = _price_pair(row, emails)
+    if not old_prices or not new_prices or old_prices == new_prices:
+        return
+    if len(old_prices) != len(new_prices):
+        stale = [p for p in old_prices if p not in new_prices]
+        fresh = [p for p in new_prices if p not in old_prices]
+        if len(stale) != len(fresh) or not stale:
+            return
+        mapping = dict(zip(stale, fresh))
+    else:
+        mapping = {old: new for old, new in zip(old_prices, new_prices)
+                   if old != new}
+    if not mapping:
+        return
+    changed = False
+    for key in ('task', 'description'):
+        updated = _swap_prices(row.get(key) or '', mapping)
+        if updated != (row.get(key) or ''):
+            row[key] = updated
+            changed = True
+    if changed and _known_ids(row):
+        row['_currency_task_updated'] = True
+
+
+def _stale_prices(row, emails):
+    old_prices, new_prices = _price_pair(row, emails)
+    if not old_prices or not new_prices or old_prices == new_prices:
+        return ''
+    blob = f"{row.get('task') or ''} {row.get('description') or ''}"
+    stale = [price for price in old_prices
+             if price not in new_prices and price in blob]
+    if not stale:
+        return ''
+    return ' '.join(stale)
+
+
+def _price_pair(row, emails):
+    related = _related_emails(row, emails)
+    priced = [(email, _prices(_email_text(email))) for email in related]
+    priced = [(email, prices) for email, prices in priced if prices]
+    if len(priced) < 2:
+        return [], []
+    priced.sort(key=lambda item: _when(item[0]) or datetime.min.replace(
+        tzinfo=timezone.utc))
+    return priced[0][1], priced[-1][1]
+
+
+def _swap_prices(text, mapping):
+    if not text or not mapping:
+        return text
+    for old in sorted(mapping, key=len, reverse=True):
+        text = re.sub(re.escape(old) + r'(?!\d)', mapping[old], text)
+    return text
+
+
+def _prices(text):
+    return _PRICE_RE.findall(text or '')
+
+
+def _related_emails(row, emails):
+    """Emails about this to-do: its source, the same thread, or the same thing."""
+    source = _source_email(row, emails)
+    related = []
+    seen = set()
+
+    def add(email):
+        if email is None:
+            return
+        key = id(email)
+        if key in seen:
+            return
+        seen.add(key)
+        related.append(email)
+
+    add(source)
+    source_thread = _thread(source)
+    source_subject = _subject_key(source.get('subject') if source else
+                                  row.get('source_subject'))
+    task_tokens = _tokens(row.get('task'))
+    for email in emails or []:
+        if source_thread and _thread(email) == source_thread:
+            add(email)
+            continue
+        if source_subject and _subject_key(email.get('subject')) == source_subject:
+            add(email)
+            continue
+        if len(task_tokens & _tokens(_email_text(email))) >= 2:
+            add(email)
+    task_prices = set(_prices(row.get('task')) + _prices(row.get('description')))
+    if task_prices:
+        for email in emails or []:
+            if task_prices & set(_prices(_email_text(email))):
+                add(email)
+        anchored = list(related)
+        for email in emails or []:
+            for have in anchored:
+                same_thread = _thread(have) and _thread(have) == _thread(email)
+                same_subject = (_subject_key(have.get('subject'))
+                                and _subject_key(have.get('subject'))
+                                == _subject_key(email.get('subject')))
+                if same_thread or same_subject:
+                    add(email)
+    return related
+
+
+def _closed_by_later_mail(row, rows, emails, children):
+    if not isinstance(row, dict):
+        return False
+    task = str(row.get('task') or '')
+    if not task or _NEVER_CLOSE_RE.search(task):
+        return False
+    kind = _ask_kind(task)
+    if not kind:
+        return False
+    source = _source_email(row, emails)
+    receipts = []
+    for email in emails or []:
+        if source is not None and email is source:
+            continue
+        if not _is_later(email, source, row):
+            continue
+        for receipt_kind in _receipt_kinds(kind):
+            sentence = _receipt_sentence(email, receipt_kind)
+            if not sentence:
+                continue
+            if not _child_ok(row, sentence, children):
+                continue
+            if _conflicts(row, source, sentence, email):
+                continue
+            # A signup confirmation can close a registration (and the
+            # other way around) only when it is clearly the same thing.
+            # A bare "registration confirmed" closes the one open
+            # registration, and leaves a festival signup deadline alone.
+            if receipt_kind != kind:
+                if _same_thing(row, source, email, sentence):
+                    return True
+                continue
+            if _same_thing(row, source, email, sentence):
+                return True
+            receipts.append((email, sentence))
+    if not receipts:
+        return False
+    return _only_ask_for_this_child(row, rows, receipts, children, kind)
+
+
+def _receipt_kinds(kind):
+    if kind in ('register', 'signup'):
+        return (kind, 'signup' if kind == 'register' else 'register')
+    return (kind,)
+
+
+def _only_ask_for_this_child(row, rows, receipts, children, kind):
+    """A confirmation that names this child closes the only ask of that kind.
+
+    Two open registrations for the same child stay open unless the
+    confirmation also names the thing.
+    """
+    for _email, sentence in receipts:
+        named = _named_children(sentence, children, row)
+        if len(named) != 1:
+            continue
+        child = named[0]
+        matches = [other for other in rows
+                   if isinstance(other, dict)
+                   and _ask_kind(other.get('task')) == kind
+                   and not _NEVER_CLOSE_RE.search(other.get('task') or '')
+                   and _child_matches(other, child)]
+        if len(matches) == 1 and matches[0] is row:
+            return True
+    return False
+
+
+def _receipt_sentence(email, kind):
+    pattern = _RECEIPT_RE.get(kind)
+    if pattern is None:
+        return ''
+    for sentence in _sentences(_email_text(email)):
+        if not pattern.search(sentence):
+            continue
+        if _NOT_A_RECEIPT_RE.search(sentence):
+            continue
+        return sentence
+    return ''
+
+
+def _ask_kind(text):
+    """The kind of ask, from the first ask-word in the text."""
+    text = text or ''
+    found = []
+    for kind, pattern in _ASK_RE.items():
+        match = pattern.search(text)
+        if match:
+            found.append((match.start(), kind))
+    if not found:
+        return ''
+    found.sort()
+    return found[0][1]
+
+
+def _same_thing(row, source, email, sentence):
+    if source is not None and _thread(source) and _thread(source) == _thread(email):
+        return True
+    if _subject_key(email.get('subject')) and _subject_key(
+            email.get('subject')) == _subject_key(
+            (source or {}).get('subject') or row.get('source_subject')):
+        return True
+    task_tokens = _tokens(row.get('task'))
+    other = _tokens(_email_text(email)) | _tokens(sentence)
+    return len(task_tokens & other) >= 2
+
+
+def _conflicts(row, source, sentence, email):
+    """The receipt names a different thing than this to-do."""
+    known = _tokens(row.get('task'))
+    if source is not None:
+        known |= _tokens(_email_text(source))
+    extra = _tokens(sentence) | _tokens(email.get('subject'))
+    foreign = {token for token in extra - known if len(token) >= 5}
+    return bool(foreign)
+
+
+def _child_ok(row, sentence, children):
+    named = _named_children(sentence, children, row)
+    if not named:
+        return True
+    child = str(row.get('child') or row.get('child_name') or '').strip()
+    if child.lower() in _GENERIC_CHILD:
+        return True
+    first = child.split()[0].lower()
+    return any(name.split()[0].lower() == first for name in named)
+
+
+def _child_matches(row, child):
+    current = str(row.get('child') or row.get('child_name') or '').strip()
+    if current.lower() in _GENERIC_CHILD:
+        return True
+    return current.split()[0].lower() == child.split()[0].lower()
+
+
+def _named_children(text, children, row):
+    blob = (text or '').lower()
+    found = []
+    seen = set()
+    names = []
+    for child in children or []:
+        if isinstance(child, dict):
+            names.append(child.get('name') or '')
+        else:
+            names.append(str(child or ''))
+    own = str(row.get('child') or row.get('child_name') or '').strip()
+    if own and own.lower() not in _GENERIC_CHILD:
+        names.append(own)
+    for name in names:
+        first = str(name).strip().split()[:1]
+        if not first:
+            continue
+        token = first[0]
+        if len(token) < 2 or token.lower() in seen:
+            continue
+        if re.search(r'\b' + re.escape(token) + r'\b', blob, re.IGNORECASE):
+            seen.add(token.lower())
+            found.append(token)
+    return found
+
+
+def _is_later(email, source, row):
+    if source is not None:
+        if _email_id(email) and _email_id(email) == _email_id(source):
+            return False
+        left = _when(email)
+        right = _when(source)
+        if left and right:
+            return left > right
+        return True
+    source_id = str(row.get('source_email_id') or row.get('gmail_id') or
+                    row.get('source_gmail_id') or '').strip()
+    if source_id and _email_id(email) == source_id:
+        return False
+    return True
+
+
+def _source_sentence(row, emails, children):
+    quote = _clean(row.get('source_quote') or '')
+    bound = _source_email(row, emails)
+    pool = [bound] if bound is not None else list(emails or [])
+    if quote:
+        for email in pool:
+            if email is None:
+                continue
+            if quote.lower() in _email_text(email).lower():
+                for sentence in _sentences(_email_text(email)):
+                    if quote.lower() in sentence.lower():
+                        return sentence
+                return quote
+    best = ''
+    best_score = 0
+    task = str(row.get('task') or '')
+    task_tokens = _tokens(task)
+    task_verbs = {v.lower() for v in _VERB_RE.findall(task)}
+    for email in pool:
+        if email is None:
+            continue
+        for sentence in _sentences(_email_text(email)):
+            score = len(task_tokens & _tokens(sentence))
+            verbs = {v.lower() for v in _VERB_RE.findall(sentence)}
+            if task_verbs & verbs:
+                score += 1
+            if score > best_score:
+                best_score = score
+                best = sentence
+    if best_score >= 2 or (best_score >= 1 and task_verbs):
+        return best
+    return ''
+
+
+def _source_email(row, emails):
+    wanted = str(row.get('source_email_id') or row.get('gmail_id') or
+                 row.get('source_gmail_id') or '').strip()
+    if wanted:
+        for email in emails or []:
+            if _email_id(email) == wanted:
+                return email
+    number = row.get('source_email_num')
+    try:
+        number = int(number)
+    except (TypeError, ValueError):
+        number = None
+    if number and emails and 1 <= number <= len(emails):
+        return emails[number - 1]
+    subject = _subject_key(row.get('source_subject'))
+    if subject:
+        for email in emails or []:
+            if _subject_key(email.get('subject')) == subject:
+                return email
+    quote = _clean(row.get('source_quote') or '').lower()
+    if quote:
+        for email in emails or []:
+            if quote in _email_text(email).lower():
+                return email
+    return None
+
+
+def _sentences(text):
+    parts = [_clean(part) for part in _SENTENCE_RE.split(text or '')]
+    return [part for part in parts if part]
+
+
+def _email_text(email):
+    if not isinstance(email, dict):
+        return ''
+    return f"{email.get('subject') or ''}\n{email.get('body') or ''}"
+
+
+def _email_id(email):
+    if not isinstance(email, dict):
+        return ''
+    return str(email.get('gmail_id') or email.get('id') or '').strip()
+
+
+def _thread(email):
+    if not isinstance(email, dict):
+        return ''
+    return str(email.get('thread_id') or email.get('threadId') or '').strip()
+
+
+def _subject_key(subject):
+    text = _REPLY_PREFIX_RE.sub('', str(subject or '')).strip().casefold()
+    return re.sub(r'\s+', ' ', text)
+
+
+def _tokens(text):
+    return {token for token in re.findall(r"[a-z0-9']+", str(text or '').lower())
+            if len(token) >= 4 and token not in _STOP}
+
+
+def _clean(text):
+    return re.sub(r'\s+', ' ', str(text or '')).strip()
+
+
+def _when(email):
+    if not isinstance(email, dict):
+        return None
+    for key in ('received_at', 'date', 'internal_date'):
+        raw = email.get(key)
+        if not raw:
+            continue
+        parsed = _parse_when(raw)
+        if parsed:
+            return parsed
+    return None
+
+
+def _parse_when(raw):
+    if isinstance(raw, datetime):
+        if raw.tzinfo is None:
+            return raw.replace(tzinfo=timezone.utc)
+        return raw
+    text = str(raw).strip()
+    if not text:
+        return None
+    if text.isdigit():
+        try:
+            return datetime.fromtimestamp(int(text) / 1000.0, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    try:
+        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    except ValueError:
+        pass
+    try:
+        parsed = parsedate_to_datetime(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None

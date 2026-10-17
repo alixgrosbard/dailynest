@@ -1,0 +1,561 @@
+"""To-dos that say the wrong thing (issue #651).
+
+A later email from the same family confirms an ask, changes a price, or
+the writer drops a condition. These cases are the shapes from the Oct 15
+letters, with the names and schools changed. Nothing is shared across
+accounts.
+"""
+import copy
+
+import todo_currency as tc
+import oneshot_digest
+
+
+SAM = [{'name': 'Sam'}, {'name': 'Mia'}]
+
+
+def _email(gid, subject, body, day, **extra):
+    row = {
+        'gmail_id': gid,
+        'subject': subject,
+        'body': body,
+        'date': f'{day}T09:00:00+00:00',
+        'sender': 'school@example.org',
+    }
+    row.update(extra)
+    return row
+
+
+def _todo(task, **extra):
+    row = {'task': task, 'child': 'Sam', 'description': ''}
+    row.update(extra)
+    return row
+
+
+def _tasks(parsed):
+    return [row.get('task') or '' for row in parsed.get('action_items') or []]
+
+
+# --- the four cases from the issue -----------------------------------------
+
+def test_a_later_confirmation_removes_the_register_to_do():
+    emails = [
+        _email('ask', 'Wake Forest session',
+               'Please register for the Wake Forest session.', '2026-10-10',
+               thread_id='th-wake'),
+        _email('yes', 'Re: Wake Forest session',
+               'Registration confirmed for Sam.', '2026-10-13',
+               thread_id='th-wake'),
+    ]
+    parsed = {'action_items': [_todo(
+        'Register for the Wake Forest session', source_email_num=1)]}
+    assert tc.grade(parsed, emails, SAM)[0]['kind'] == 'already_done'
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == []
+
+
+def test_confirmation_closes_the_only_registration_for_that_child():
+    """The confirmation email does not have to repeat the program name."""
+    emails = [
+        _email('ask', 'Wake Forest session',
+               'Please register for the Wake Forest session.', '2026-10-10'),
+        _email('yes', 'You are confirmed',
+               'Registration confirmed for Sam.', '2026-10-13'),
+    ]
+    parsed = {'action_items': [_todo(
+        'Register for the Wake Forest session', source_email_id='ask')]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == []
+
+
+def test_a_later_price_replaces_the_older_one():
+    emails = [
+        _email('old', 'Fall concert tickets',
+               'Fall concert tickets are $12 for adults and $5 for students.',
+               '2026-10-10', thread_id='th-tix'),
+        _email('new', 'Re: Fall concert tickets',
+               'Fall concert tickets are now $15 for adults and $7 for students.',
+               '2026-10-14', thread_id='th-tix'),
+    ]
+    parsed = {'action_items': [_todo(
+        'Buy Fall concert tickets, $12 for adults and $5 for students',
+        source_email_num=1)]}
+    assert any(item['kind'] == 'stale_detail'
+               for item in tc.grade(parsed, emails, SAM))
+    fixed = tc.apply(parsed, emails, SAM)
+    task = _tasks(fixed)[0]
+    assert '$15' in task and '$7' in task
+    assert '$12' not in task and '$5' not in task
+
+
+def test_an_optional_call_does_not_become_a_required_to_do():
+    emails = [_email(
+        'note', 'Notice from the office',
+        'Please call the office if you would like to discuss the notice.',
+        '2026-10-12')]
+    parsed = {'action_items': [_todo(
+        'Call the school', source_email_num=1, source_quote=(
+            'call the office if you would like to discuss'))]}
+    assert tc.grade(parsed, emails, SAM)[0]['kind'] == 'optional_ask'
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == []
+
+
+def test_an_optional_ask_that_keeps_its_condition_stays_marked_optional():
+    emails = [_email(
+        'note', 'Notice from the office',
+        'Please call the office if you would like to discuss the notice.',
+        '2026-10-12')]
+    parsed = {'action_items': [_todo(
+        'Call the office if you would like to discuss the notice',
+        source_email_num=1)]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert fixed['action_items'][0]['optional'] is True
+    assert 'if you would like' in fixed['action_items'][0]['task']
+
+
+def test_only_if_on_a_real_ask_keeps_the_condition():
+    emails = [_email(
+        'jacket', 'Field day',
+        'Bring a jacket only if it is raining.', '2026-10-12')]
+    parsed = {'action_items': [_todo(
+        'Bring a jacket', source_email_num=1)]}
+    fixed = tc.apply(parsed, emails, SAM)
+    task = _tasks(fixed)[0].lower()
+    assert 'only if' in task
+    assert 'raining' in task
+    assert fixed['action_items'][0]['optional'] is True
+
+
+def test_pink_stays_in_the_to_do():
+    emails = [_email(
+        'pink', 'Pink Out',
+        'Pink Out: wear a pink top.', '2026-10-12')]
+    parsed = {'action_items': [_todo('Wear any top', source_email_num=1)]}
+    assert any(item['kind'] == 'requirement_dropped'
+               for item in tc.grade(parsed, emails, SAM))
+    fixed = tc.apply(parsed, emails, SAM)
+    task = _tasks(fixed)[0].lower()
+    assert 'pink' in task
+    assert 'any' not in task
+
+
+def test_a_must_requirement_stays_word_for_word():
+    sentence = 'Non-resident children must be accompanied by a resident.'
+    emails = [_email('rule', 'Pool guest rule', sentence, '2026-10-12')]
+    parsed = {'action_items': [_todo(
+        'Outside guests need a resident host',
+        source_quote=sentence, source_email_num=1)]}
+    fixed = tc.apply(parsed, emails, SAM)
+    task = _tasks(fixed)[0]
+    assert task == sentence
+    assert 'host' not in task.lower()
+
+
+# --- do not close or rewrite a real to-do ----------------------------------
+
+def test_wear_is_not_closed_by_a_confirmation():
+    emails = [
+        _email('pink', 'Pink Out', 'Pink Out: wear a pink top.', '2026-10-10'),
+        _email('yes', 'Confirmed', 'Registration confirmed for Sam.',
+               '2026-10-13'),
+    ]
+    parsed = {'action_items': [_todo('Wear a pink top', source_email_num=1)]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert 'pink' in _tasks(fixed)[0].lower()
+
+
+def test_a_different_childs_confirmation_does_not_close_it():
+    emails = [
+        _email('ask', 'Wake Forest session',
+               'Please register for the Wake Forest session.', '2026-10-10',
+               thread_id='th-wake'),
+        _email('yes', 'Re: Wake Forest session',
+               'Registration confirmed for Mia.', '2026-10-13',
+               thread_id='th-wake'),
+    ]
+    parsed = {'action_items': [_todo(
+        'Register for the Wake Forest session', child='Sam',
+        source_email_num=1)]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == ['Register for the Wake Forest session']
+
+
+def test_two_registrations_are_not_both_closed_by_a_bare_confirmation():
+    emails = [
+        _email('wake', 'Wake Forest session',
+               'Please register for the Wake Forest session.', '2026-10-10'),
+        _email('swim', 'Swim team',
+               'Please register Sam for the swim team.', '2026-10-11'),
+        _email('yes', 'Confirmed',
+               'Registration confirmed for Sam.', '2026-10-13'),
+    ]
+    parsed = {'action_items': [
+        _todo('Register for the Wake Forest session', source_email_id='wake'),
+        _todo('Register Sam for the swim team', source_email_id='swim'),
+    ]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert len(_tasks(fixed)) == 2
+
+
+def test_a_named_confirmation_closes_only_that_registration():
+    emails = [
+        _email('wake', 'Wake Forest session',
+               'Please register for the Wake Forest session.', '2026-10-10'),
+        _email('swim', 'Swim team',
+               'Please register Sam for the swim team.', '2026-10-11'),
+        _email('yes', 'Wake Forest session',
+               'Registration confirmed for Sam for the Wake Forest session.',
+               '2026-10-13'),
+    ]
+    parsed = {'action_items': [
+        _todo('Register for the Wake Forest session', source_email_id='wake'),
+        _todo('Register Sam for the swim team', source_email_id='swim'),
+    ]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == ['Register Sam for the swim team']
+
+
+def test_a_festival_signup_deadline_is_not_a_registration():
+    """A bare registration receipt is a different ask from 'sign up by Friday'."""
+    emails = [
+        _email('fest', 'Fall Festival',
+               'Please sign up for the Fall Festival by Friday, October 30.',
+               '2026-10-14'),
+        _email('yes', 'You are confirmed',
+               'Registration confirmed for Sam.', '2026-10-15'),
+        _email('done', 'Re: Fall Festival',
+               'Thanks for signing up for the Fall Festival.', '2026-10-16',
+               thread_id='th-fest'),
+    ]
+    still_open = {'action_items': [_todo(
+        'Sign up for the Fall Festival by October 30',
+        source_email_id='fest')]}
+    fixed = tc.apply(still_open, emails[:2], SAM)
+    assert _tasks(fixed) == ['Sign up for the Fall Festival by October 30']
+    closed = tc.apply(still_open, emails, SAM)
+    assert _tasks(closed) == []
+
+
+def test_if_you_have_not_already_stays_a_real_to_do():
+    emails = [_email(
+        'photos', 'Picture day',
+        'Please register for photo orders if you have not already.',
+        '2026-10-12')]
+    task = 'Register for photo orders if you have not already'
+    parsed = {'action_items': [_todo(task, source_email_num=1)]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == [task]
+    assert 'optional' not in fixed['action_items'][0]
+
+
+# --- #649 planted to-dos must still be found --------------------------------
+
+def _planted_letter():
+    emails = [
+        _email('fest', 'Fall Festival',
+               'Fall Festival on Saturday, November 7, 10:00 AM to 2:00 PM. '
+               'Please sign up by Friday, October 30.', '2026-10-14'),
+        _email('pics', 'Picture Day',
+               'Picture Day is October 20 at 10:30. Order online by Oct 19. '
+               'Retakes are November 10.', '2026-10-14'),
+        _email('slip', 'Field trip',
+               'Return the permission slip and $12 by October 16.',
+               '2026-10-14'),
+        _email('ask', 'Wake Forest session',
+               'Please register for the Wake Forest session.', '2026-10-10'),
+        _email('yes', 'You are confirmed',
+               'Registration confirmed for Sam.', '2026-10-13'),
+        _email('note', 'Notice from the office',
+               'Please call the office if you would like to discuss.',
+               '2026-10-12'),
+    ]
+    parsed = {'action_items': [
+        _todo('Sign up for the Fall Festival by October 30',
+              source_email_id='fest'),
+        _todo('Order Picture Day photos by Oct 19', source_email_id='pics'),
+        _todo('Return the permission slip and $12', source_email_id='slip'),
+        _todo('Register for the Wake Forest session', source_email_id='ask'),
+        _todo('Call the school', source_email_id='note', source_quote=(
+            'call the office if you would like to discuss')),
+    ]}
+    return parsed, emails
+
+
+def test_replay_drops_wrong_to_dos_and_keeps_planted_ones():
+    parsed, emails = _planted_letter()
+    report = tc.replay([{'parsed': parsed, 'emails': emails, 'children': SAM}])
+    assert report['before'] > report['after']
+    assert report['after'] == 0
+    tasks = ' '.join(_tasks(report['letters'][0])).lower()
+    assert 'fall festival' in tasks
+    assert 'oct 19' in tasks
+    assert '$12' in tasks
+    assert 'wake forest' not in tasks
+    assert 'call the school' not in tasks
+
+
+def test_apply_does_not_change_the_letter_it_was_given():
+    parsed, emails = _planted_letter()
+    snapshot = copy.deepcopy(parsed)
+    tc.apply(parsed, emails, SAM)
+    assert parsed == snapshot
+
+
+# --- one account never leaks into another -----------------------------------
+
+def test_another_accounts_confirmation_does_not_close_this_to_do():
+    emails = [
+        _email('a-ask', 'Swim', 'Please register for swim.', '2026-10-10',
+               source_mailbox_user_id='acct-a'),
+        _email('a-yes', 'Re: Swim', 'Registration confirmed for Sam.',
+               '2026-10-13', source_mailbox_user_id='acct-a',
+               thread_id='th-a'),
+        _email('b-ask', 'Swim', 'Please register for swim.', '2026-10-10',
+               source_mailbox_user_id='acct-b', thread_id='th-b'),
+    ]
+    parsed = {'action_items': [_todo(
+        'Register for swim', source_email_id='b-ask',
+        source_mailbox_user_id='acct-b')]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == ['Register for swim']
+    assert 'Wake Forest' not in str(fixed)
+
+
+def test_running_one_family_then_another_does_not_carry_words_across():
+    first = tc.apply(
+        {'action_items': [_todo('Register for the Wake Forest session',
+                                source_email_id='ask')]},
+        [_email('ask', 'Wake Forest session',
+                'Please register for the Wake Forest session.', '2026-10-10'),
+         _email('yes', 'Confirmed', 'Registration confirmed for Sam.',
+                '2026-10-13')],
+        SAM)
+    assert _tasks(first) == []
+    second = tc.apply(
+        {'action_items': [_todo('Sign up for the Fall Festival by October 30',
+                                source_email_id='fest')]},
+        [_email('fest', 'Fall Festival',
+                'Please sign up by Friday, October 30.', '2026-10-14')],
+        SAM)
+    assert 'Wake Forest' not in str(second)
+    assert 'Fall Festival' in _tasks(second)[0]
+
+
+def test_a_saved_close_never_marks_another_accounts_to_do_done():
+    calls = []
+
+    class Db:
+        def get_action_item(self, item_id):
+            if item_id == 'mine':
+                return {'user_id': 'family-b', 'item_id': item_id}
+            if item_id == 'theirs':
+                return {'user_id': 'family-a', 'item_id': item_id}
+            return None
+
+        def mark_action_done(self, item_id):
+            calls.append(('done', item_id))
+
+        def update_action_item_task(self, user_id, item_id, task):
+            calls.append(('task', user_id, item_id, task))
+            return True
+
+    result = tc.commit_stored(Db(), 'family-b', {
+        '_currency_closed': ['mine', 'theirs'],
+        'action_items': [{
+            'item_id': 'priced',
+            'task': 'Buy tickets, $15 for adults and $7 for students',
+            '_currency_task_updated': True,
+        }],
+    })
+    assert result['closed'] == ['mine']
+    assert calls == [('done', 'mine')]
+
+
+def test_the_saved_copy_is_closed_for_this_account_only():
+    """The writer puts the saved id on the row, not in item_id."""
+    calls = []
+
+    class Db:
+        def get_action_item(self, item_id):
+            owners = {
+                'wake-saved': 'family-b',
+                'swim-saved': 'family-b',
+                'other-family': 'family-a',
+            }
+            owner = owners.get(item_id)
+            return {'user_id': owner, 'item_id': item_id} if owner else None
+
+        def mark_action_done(self, item_id):
+            calls.append(item_id)
+
+        def get_open_action_items(self, user_id):
+            assert user_id == 'family-b'
+            return [
+                {'item_id': 'wake-saved', 'user_id': 'family-b',
+                 'task': 'Register for the Wake Forest session',
+                 'child_name': 'Sam'},
+                {'item_id': 'swim-saved', 'user_id': 'family-b',
+                 'task': 'Register Sam for the swim team',
+                 'child_name': 'Sam'},
+                {'item_id': 'other-family', 'user_id': 'family-a',
+                 'task': 'Register for the Wake Forest session',
+                 'child_name': 'Sam'},
+            ]
+
+        def update_action_item_task(self, user_id, item_id, task):
+            return False
+
+    parsed, emails = _planted_letter()
+    parsed['action_items'][3]['_state_item_id'] = 'wake-saved'
+    fixed = tc.apply(parsed, emails, SAM)
+    result = tc.commit_stored(Db(), 'family-b', fixed)
+    assert result['closed'] == ['wake-saved']
+    assert calls == ['wake-saved']
+    assert 'wake forest' not in ' '.join(_tasks(fixed)).lower()
+
+
+def test_one_saved_ask_with_the_same_words_is_closed():
+    calls = []
+
+    class Db:
+        def get_action_item(self, item_id):
+            if item_id == 'wake-saved':
+                return {'user_id': 'family-b', 'item_id': item_id}
+            return None
+
+        def mark_action_done(self, item_id):
+            calls.append(item_id)
+
+        def get_open_action_items(self, user_id):
+            assert user_id == 'family-b'
+            return [
+                {'item_id': 'wake-saved',
+                 'task': 'Register for the Wake Forest session',
+                 'child_name': 'Sam'},
+                {'item_id': 'swim-saved',
+                 'task': 'Register Sam for the swim team',
+                 'child_name': 'Sam'},
+            ]
+
+    parsed, emails = _planted_letter()
+    fixed = tc.apply(parsed, emails, SAM)
+    result = tc.commit_stored(Db(), 'family-b', fixed)
+    assert result['closed'] == ['wake-saved']
+    assert calls == ['wake-saved']
+
+
+def test_a_saved_to_do_that_names_something_else_stays_open():
+    calls = []
+
+    class Db:
+        def get_action_item(self, item_id):
+            return {'user_id': 'family-b', 'item_id': item_id}
+
+        def mark_action_done(self, item_id):
+            calls.append(item_id)
+
+        def get_open_action_items(self, user_id):
+            return [{
+                'item_id': 'both',
+                'task': 'Register for the Wake Forest session and the spring concert',
+                'child_name': 'Sam',
+            }]
+
+    parsed, emails = _planted_letter()
+    fixed = tc.apply(parsed, emails, SAM)
+    result = tc.commit_stored(Db(), 'family-b', fixed)
+    assert result['closed'] == []
+    assert calls == []
+
+
+def test_a_saved_price_rewrite_stays_on_this_account():
+    calls = []
+
+    class Db:
+        def get_action_item(self, item_id):
+            return {'user_id': 'family-b', 'item_id': item_id}
+
+        def mark_action_done(self, item_id):
+            calls.append(('done', item_id))
+
+        def update_action_item_task(self, user_id, item_id, task):
+            calls.append((user_id, item_id, task))
+            return True
+
+    tc.commit_stored(Db(), 'family-b', {'action_items': [{
+        'item_id': 'priced',
+        'task': 'Buy tickets, $15 for adults and $7 for students',
+        '_currency_task_updated': True,
+    }]})
+    assert calls == [(
+        'family-b', 'priced',
+        'Buy tickets, $15 for adults and $7 for students')]
+
+
+def test_a_saved_wording_fix_uses_the_id_the_writer_copied():
+    calls = []
+
+    class Db:
+        def get_action_item(self, item_id):
+            if item_id == 'pink-saved':
+                return {'user_id': 'family-b', 'item_id': item_id}
+            return None
+
+        def update_action_item_task(self, user_id, item_id, task):
+            calls.append((user_id, item_id, task))
+            return True
+
+    emails = [_email('pink', 'Pink Out', 'Pink Out: wear a pink top.',
+                      '2026-10-12')]
+    parsed = {'action_items': [_todo(
+        'Wear any top', source_email_num=1, _state_item_id='pink-saved')]}
+    fixed = tc.apply(parsed, emails, SAM)
+    tc.commit_stored(Db(), 'family-b', fixed)
+    assert calls == [('family-b', 'pink-saved', 'Pink Out: wear a pink top.')]
+    assert 'pink' in calls[0][2].lower()
+
+
+# --- the letter path and the writer's rule ----------------------------------
+
+def test_the_writer_is_told_to_keep_conditions_and_close_done_asks():
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat'}, SAM, [], '2026-10-15')
+    assert 'closes an earlier to-do' in prompt
+    assert 'if you would like' in prompt
+    assert 'word for word' in prompt
+    rubric = oneshot_digest._CHECK_RUBRIC
+    assert 'optional_ask' in rubric
+    assert 'if you would like' in rubric
+    assert oneshot_digest.CHECK_ACTIONS['optional_ask'] == 'report'
+    assert oneshot_digest.CHECK_ACTIONS['already_done'] == 'report'
+    assert oneshot_digest.CHECK_ACTIONS['dropped_requirement'] == 'report'
+
+
+def test_finalize_uses_this_familys_emails_to_drop_a_finished_to_do():
+    emails = [
+        _email('ask', 'Wake Forest session',
+               'Please register for the Wake Forest session.', '2026-10-10'),
+        _email('yes', 'You are confirmed',
+               'Registration confirmed for Sam.', '2026-10-13'),
+    ]
+    parsed = {
+        'events': [],
+        'action_items': [_todo(
+            'Register for the Wake Forest session', source_email_id='ask',
+            layer='must_know')],
+    }
+    out = oneshot_digest.finalize_one_brain_letter(
+        parsed, SAM, today_iso='2026-10-15',
+        judge_ctx={'emails': emails})
+    assert _tasks(out) == []
+
+
+def test_finalize_without_emails_leaves_the_to_do_alone():
+    parsed = {
+        'events': [],
+        'action_items': [_todo('Register for the Wake Forest session')],
+    }
+    out = oneshot_digest.finalize_one_brain_letter(
+        parsed, SAM, today_iso='2026-10-15')
+    assert _tasks(out) == ['Register for the Wake Forest session']
