@@ -230,6 +230,24 @@ def test_an_ordinal_grade_after_a_date_is_kept():
     assert 'Oct 19' in invented['description']
 
 
+def test_a_grade_list_with_an_oxford_comma_is_kept_whole():
+    text = 'Practice Oct 18, 1st, 2nd, and 3rd grade only.'
+    row = _practice(description=text)
+    _run({'events': [row]}, [PRACTICE])
+    assert row['description'] == text
+    counted = _practice(description='Practice Oct 18, 2, 3, and 4 water bottles.')
+    _run({'events': [counted]}, [PRACTICE])
+    assert counted['description'] == 'Practice Oct 18, 2, 3, and 4 water bottles.'
+
+
+def test_an_oxford_comma_day_list_is_still_removed():
+    row = _practice(description='Also Oct 3, 10, and 17.')
+    _run({'events': [row]}, [PRACTICE])
+    assert '10' not in row['description']
+    assert '17' not in row['description']
+    assert 'Oct 3' in row['description']
+
+
 def test_a_title_loses_an_unstated_day_tail_but_keeps_its_words():
     row = _practice(title='Practice Oct 19 or 20')
     _run({'events': [row]}, [PRACTICE])

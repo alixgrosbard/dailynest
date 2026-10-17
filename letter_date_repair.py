@@ -52,9 +52,11 @@ _WINDOW_CUE_RE = re.compile(
 _DATE_TAIL_FOLLOW_RE = re.compile(
     r'(?i)^(?:\s*$|\s*[.,;:)]|\s*(?:,|or|and|&|/)\s*\d{1,2}\b)')
 # A grade, a count, or an instruction after the number means it is not a
-# day ("1st grade", "2 water bottles", "1st and 2nd grade").
+# day. The whole list is read first, including an Oxford comma
+# ("1st, 2nd, and 3rd grade", "2, 3, and 4 water bottles").
+_LIST_JOIN = r'(?:,\s*(?:and\s+|or\s+|&\s+)?|(?:and|or|&|/)\s+)'
 _NOT_A_DATE_WORD_RE = re.compile(
-    r'(?i)^(?:\s*(?:,|or|and|&|/)\s*\d{1,2}(?:st|nd|rd|th)?\b)*'
+    r'(?i)^(?:\s*' + _LIST_JOIN + r'\d{1,2}(?:st|nd|rd|th)?\b)*'
     r'\s*-?\s*(?:grades?|graders?|'
     r'bottles?|cups?|box(?:es)?|bags?|packs?|'
     r'water|snacks?|kids?|child(?:ren)?|students?|'
@@ -277,9 +279,11 @@ def _tail_is_another_day(match, after):
     """True when the number continues a date ("or 20", "10 and 17").
 
     A grade, a quantity, or an instruction after it is not a day
-    ("1st grade only", "2 water bottles"), ordinal or not. An ordinal
+    ("1st grade only", "2 water bottles"), ordinal or not. A list of
+    them is one phrase ("1st, 2nd, and 3rd grade"): if the words at the
+    end say grade or a count, none of the numbers is a day. An ordinal
     is another day only when nothing follows it but the end of the
-    phrase, or another day ("10th and 17")."""
+    phrase, or another day ("10th and 17", "10, and 17")."""
     after = after or ''
     if _NOT_A_DATE_WORD_RE.match(after):
         return False
@@ -306,6 +310,8 @@ def _strip_unstated_tails(text, stated_md, anchor):
             m = dsr._DAY_TAIL_RE.match(text, pos)
             if not m:
                 break
+            # Judge this number with the rest of the list still attached,
+            # so "1st, 2nd, and 3rd grade" is kept whole or not at all.
             if not _tail_is_another_day(m, text[m.end():]):
                 break
             try:
