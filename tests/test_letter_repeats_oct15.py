@@ -218,6 +218,22 @@ class TestTicketConfirmationFolds:
         assert len(one_fact_one_row(venues, [], KIDS, ORGS)[0]) == 2
         assert len(rh.fold_duplicates(venues, 'event', KIDS, ORGS)[0]) == 2
 
+    def test_a_negated_purchase_stays(self):
+        detail = (
+            'Tickets can be purchased at the door. '
+            "Tickets can't be purchased at the door."
+        )
+        collapsed = rh.collapse_repeated_facts(detail)
+        lowered = collapsed.lower()
+        assert 'can be purchased' in lowered
+        assert "can't be purchased" in lowered
+        rows = [
+            _event('Castle day', 'Tickets can be purchased at the door.'),
+            _event('Castle day', "Tickets can't be purchased at the door."),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+
     def test_the_same_sentence_twice_folds(self):
         detail = 'Tickets include lunch today. Tickets include lunch today .'
         collapsed = rh.collapse_repeated_facts(detail)

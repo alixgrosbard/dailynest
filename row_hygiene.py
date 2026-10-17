@@ -3298,7 +3298,8 @@ _COUNT_RE = re.compile(
     re.I)
 _CHILD_AUDIENCE = frozenset({'child', 'children', 'kid', 'kids'})
 _ADULT_AUDIENCE = frozenset({'adult', 'adults'})
-_NEGATION_RE = re.compile(r"\b(?:not|no|never)\b|\b[a-z]+n['’]t\b", re.I)
+_NEGATION_RE = re.compile(
+    r"\b(?:not|no|never|cannot|cant)\b|\b[a-z]+n['’]t\b", re.I)
 # The last "at" / "@" only. "in" would treat "guest list" as a place.
 _PLACE_TAIL_RE = re.compile(r'(?:@|\bat\b)\s+([^.;\n]+)', re.I)
 _SCHOOL_PHRASE_RE = re.compile(
@@ -3367,15 +3368,25 @@ def _confirmation_view(text, _kid_names=(), _org_names=()):
                   if word not in _TWIN_WORDING)
     if len(words) < 3:
         return None
-    return words, pairs, place, uncertain
+    # "can't" is split down to "can" when the words are read, so the
+    # negation has to be kept on its own. A yes and a no are not one fact.
+    return words, pairs, place, uncertain, _is_negated(raw)
+
+
+def _is_negated(text) -> bool:
+    """True when the line says not, no, never, or a contraction like
+    can't, won't, don't, or isn't."""
+    return bool(_NEGATION_RE.search(text or ''))
 
 
 def _views_match(left, right) -> bool:
     if not left or not right:
         return False
-    words_a, pairs_a, place_a, uncertain_a = left
-    words_b, pairs_b, place_b, uncertain_b = right
+    words_a, pairs_a, place_a, uncertain_a, neg_a = left
+    words_b, pairs_b, place_b, uncertain_b, neg_b = right
     if uncertain_a or uncertain_b:
+        return False
+    if neg_a != neg_b:
         return False
     # Order matters. Lunch-then-drinks is not drinks-then-lunch.
     if words_a != words_b:
@@ -3945,6 +3956,10 @@ def _collapse_sentence_spans(part):
                     continue
                 left_text = _span_text(sentences, left)
                 right_text = _span_text(sentences, right)
+                # A "not" on one side is a different fact, even when the
+                # rest of the sentence matches.
+                if _is_negated(left_text) != _is_negated(right_text):
+                    continue
                 # Same sentence, or the one ticket-purchase wording.
                 # Nothing else is allowed to swallow a different sentence.
                 if not (_same_written_sentence(left_text, right_text)
