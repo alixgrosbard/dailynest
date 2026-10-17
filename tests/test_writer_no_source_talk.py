@@ -20,7 +20,7 @@ EMAILS = [{'gmail_id': 'em-1', 'sender': 'Maple <o@maple.example.org>',
            'body': 'Thursday at 6:30pm.'}]
 
 RULE = 'Never describe our sources, notes, listings, storage or conflicts'
-ESCAPE = 'write the single phrase "time to confirm" and nothing else'
+ESCAPE = 'Write the single phrase "time to confirm" and nothing else'
 
 
 def _flat(text):
@@ -55,3 +55,15 @@ def test_conflicting_times_no_longer_asks_for_uncertainty_talk():
     p = _build(True, False)
     assert 'Conflicting times without clear supersession follow rule 12a' in p
     assert 'must state the uncertainty' not in p
+
+
+def test_a_missing_time_is_not_a_conflict_and_a_zone_stays():
+    p = _flat(_build(True, False))
+    assert 'A missing time is not a disagreement' in p
+    assert 'Only two different stated start times count' in p
+    assert 'including a named time zone' in p
+    assert 'only when two different start times are stated' in p
+    stable, briefing = _build(True, True).split(od.PROMPT_SPLIT_MARKER, 1)
+    assert 'A missing time is not a disagreement' in _flat(stable)
+    assert 'named time zone' in _flat(stable)
+    assert 'A missing time is not a disagreement' not in _flat(briefing)

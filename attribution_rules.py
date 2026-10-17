@@ -508,12 +508,19 @@ def marketing_drop_decision(sender: Optional[str], email_text: str = '',
     return True
 
 
-def is_marketing_sender(sender: Optional[str], user_id=None) -> bool:
+def is_marketing_sender(sender: Optional[str], user_id=None,
+                        include_learned: bool = True) -> bool:
     """True when the sender's domain looks like bulk-mail marketing
     infrastructure (not a legitimate school/parent/personal sender).
 
     Accepts either the raw header form ('"Name" <user@domain.com>')
     or just the email address.
+
+    Learned domains belong to one account. With no account, only the
+    fixed lists count. `include_learned=False` answers from the fixed
+    lists only, even when an account is named. The writer bake-off
+    judge uses that so one family's learning is never evidence against
+    another family's letter.
     """
     if not sender:
         return False
@@ -532,8 +539,9 @@ def is_marketing_sender(sender: Optional[str], user_id=None) -> bool:
     if root in _CAMP_PLATFORM_ROOTS:
         return False
 
-    # Strict commercial-domain match (hardcoded + this account's learned rows)
-    if domain in _MARKETING_DOMAINS or domain in learned_domains_for(user_id):
+    # Fixed commercial lists, plus this account's learned rows when asked.
+    learned = learned_domains_for(user_id) if include_learned else set()
+    if domain in _MARKETING_DOMAINS or domain in learned:
         return True
 
     # Subdomain prefix match — only when there's a clear .COMPANY.TLD

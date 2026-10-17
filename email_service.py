@@ -41,7 +41,7 @@ def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
             f"to your Gmail will expire soon. It’s a 6-month routine check-in.\n\n"
             f"To keep {school_emails} in your briefing, tap below and confirm "
             f"with Google.\n\nKeep my briefing coming: {url}\n\n"
-            f"Questions? Just reply here.\n\nAlix")
+            f"Questions? Just reply here.\n\nDailyNest")
     html = (f'<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;'
             f'color:#222;max-width:520px;margin:auto"><p>{greeting_html}</p>'
             f'<p>Google may send you an email saying DailyNest’s access to your '
@@ -51,7 +51,7 @@ def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
             f'<p><a href="{html_lib.escape(url, quote=True)}" '
             f'style="display:inline-block;background:#25483f;color:#fff;padding:14px 22px;'
             f'border-radius:6px;text-decoration:none;font-weight:bold">Keep my briefing coming</a></p>'
-            f'<p>Questions? Just reply here.</p><p>Alix</p></div>')
+            f'<p>Questions? Just reply here.</p><p>DailyNest</p></div>')
     return {'subject': subject, 'html': html, 'text': text, 'url': url}
 
 
