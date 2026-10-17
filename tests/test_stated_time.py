@@ -107,6 +107,48 @@ def test_a_shared_sentence_does_not_give_this_event_the_other_clock():
     assert '6' not in got['time']
 
 
+def test_a_comma_does_not_give_this_event_the_other_clock():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        'Class party Saturday, dance at 6 PM.',
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == 'time to confirm'
+    assert '6' not in got['time']
+
+
+def test_a_semicolon_does_not_give_this_event_the_other_clock():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        'Class party Saturday; dance at 6 PM.',
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == 'time to confirm'
+    assert '6' not in got['time']
+
+
+def test_a_comma_keeps_this_events_own_clock():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        'The class party is Saturday from 3:30–5:00 PM, dance at 6 PM.',
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == '3:30–5:00 PM'
+
+
+def test_a_date_with_commas_keeps_its_clock():
+    row = _row('Walkathon', source_subject='Walkathon this Saturday')
+    email = _email(
+        'Join us for the Walkathon Saturday, October 17, 2026, 10:00 a.m.',
+        'Walkathon this Saturday',
+        'Thu, 01 Oct 2026 09:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == '10:00 a.m.'
+
+
 def test_a_shared_sentence_keeps_this_events_own_clock():
     row = _row('Class party', source_subject='Class party')
     email = _email(

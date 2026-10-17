@@ -160,8 +160,8 @@ def _readings(row, emails):
         if not _about(email, row, text):
             continue
         when = _received(email)
-        # A clock counts only in the clause about this event. A later
-        # event in the same sentence does not lend its time.
+        # A clock counts only beside the event it belongs to. A comma,
+        # a semicolon, or a joining word can start the next event.
         clauses = []
         for unit in dsr._units(text):
             clauses.extend(_same_event_clauses(unit))
@@ -174,39 +174,73 @@ def _readings(row, emails):
     return out
 
 
-# "and the dance starts at 6 PM": a second event, not a second clock
-# for the first. "or 11:00 a.m." stays, because that is still one event.
-_EVENT_JOIN_RE = re.compile(
-    r'(?i)\s+\b(and|but|while|whereas|or)\b\s+')
+# A comma, a semicolon, or a joining word starts a new event only when
+# the next piece names one. "Saturday, October 17, 2026, 10:00 a.m."
+# does not. "Saturday, dance at 6 PM" does. A time range has none of
+# these separators, so "3:30–5:00 PM" stays whole.
+_EVENT_SEP_RE = re.compile(
+    r'(?i)(;|,|\b(?:and|but|while|whereas|or)\b)')
+_ORDINAL_RE = re.compile(r'(?i)\b\d{1,2}(?:st|nd|rd|th)\b')
+# The next piece is still this event when it opens with the date or the
+# clock, not with another event's name. "10:00 a.m. The walk kicks off"
+# opens with the clock. "dance at 6 PM" does not.
+_CONTINUATION_RE = re.compile(
+    r'(?i)^(?:(?:at|on|from)\s+)?'
+    r'(?:'
+    r'(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
+    r'mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|'
+    r'january|february|march|april|may|june|july|august|september|'
+    r'october|november|december|'
+    r'jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b'
+    r'|\d{4}\b'
+    r'|\d{1,2}(?:st|nd|rd|th)\b'
+    r'|\d{1,2}:\d{2}(?:\s*[ap]\.?m\.?)?'
+    r'|\d{1,2}\s*[ap]\.?m\.?'
+    r'|noon\b|midnight\b'
+    r')')
 
 
 def _same_event_clauses(unit):
-    """Split off a later event joined in the same sentence."""
+    """One clause per event. Date commas and bare clocks stay put."""
     text = str(unit or '').strip()
     if not text:
         return []
-    bits = _EVENT_JOIN_RE.split(text)
-    current = bits[0].strip()
+    cuts = []
+    for match in _EVENT_SEP_RE.finditer(text):
+        if _separator_starts_new_event(text[match.end():]):
+            cuts.append((match.start(), match.end()))
     clauses = []
-    i = 1
-    while i + 1 < len(bits):
-        conj, rest = bits[i], bits[i + 1]
-        i += 2
-        if _names_another_event(rest):
-            if current:
-                clauses.append(current)
-            current = rest.strip()
-        else:
-            current = f'{current} {conj} {rest}'.strip()
-    if current:
-        clauses.append(current)
+    start = 0
+    for sep_at, sep_end in cuts:
+        piece = text[start:sep_at].strip(' ,;')
+        if piece:
+            clauses.append(piece)
+        start = sep_end
+    tail = text[start:].strip(' ,;')
+    if tail:
+        clauses.append(tail)
     return clauses
 
 
+def _leading_piece(text):
+    """The words up to the next separator, not the events after that."""
+    match = _EVENT_SEP_RE.search(text or '')
+    piece = text[:match.start()] if match else (text or '')
+    return piece.strip()
+
+
+def _separator_starts_new_event(rest):
+    piece = _leading_piece(rest)
+    if not piece or _CONTINUATION_RE.match(piece):
+        return False
+    return _names_another_event(piece)
+
+
 def _names_another_event(clause):
-    """True when this joined piece names something, not just another clock."""
+    """True when this piece names an event. A date or a clock does not."""
     stripped = _CLOCK_SPAN_RE.sub(' ', clause or '')
     stripped = _ZONE_PHRASE.sub(' ', stripped)
+    stripped = _ORDINAL_RE.sub(' ', stripped)
     words = {w for w in dsr._words(stripped) if not w.isdigit()}
     return bool(words)
 
@@ -289,6 +323,11 @@ def _unit_statement(unit, email_text, when, row):
 
 
 def _clocks_of_clause(unit, email_text, when):
+    # Two events in one string have no single clock. The caller passes
+    # one event's clause; a comma or semicolon that starts another event
+    # must not lend that event's time.
+    if len(_same_event_clauses(unit)) != 1:
+        return None
     text = unit or ''
     starts = []
     spans = {}
