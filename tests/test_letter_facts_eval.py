@@ -94,6 +94,76 @@ def test_skipped_cases_are_recorded_as_skipped_not_passing(results):
             assert int((base.get(r['type']) or {}).get('skipped', 0)) >= 1
 
 
+def test_no_case_crashes_or_fails_to_build(results):
+    """A crash or a build error is never an ordinary failure (Astra, PR 665):
+    in a type where every case already fails, a broken build path would
+    leave the count unchanged and CI green. Any error fails the build,
+    whatever the baseline says."""
+    bad = lfe.errors(results)
+    detail = []
+    for r in bad:
+        detail.append(f"  {r['id']} ({r['type']})")
+        detail.extend(f'    - {f}' for f in r['failures'])
+    assert not bad, ('cases that could not be graded:\n' + '\n'.join(detail))
+
+
+def test_the_baseline_file_is_not_worse_than_the_copy_on_main():
+    """The committed baseline may only move down. Regenerating the file
+    after a regression and committing it must not pass CI (Astra, PR 665),
+    so the file is compared with main's copy, type by type. On a checkout
+    with no reachable main, or before the file first lands on main, there
+    is nothing to compare and the per-run check above still applies."""
+    on_main = lfe.baseline_on_main()
+    if not on_main:
+        pytest.skip('no baseline on main to compare with')
+    worse = lfe.baseline_regressions(lfe.load_baseline(), on_main)
+    assert not worse, (
+        'the committed baseline allows more failures than the copy on main: '
+        + '; '.join(worse))
+
+
+def test_the_baseline_command_refuses_to_raise_a_count(tmp_path, monkeypatch):
+    """The command itself will not save a higher count without an explicit
+    override, and never saves while a case errored."""
+    monkeypatch.setattr(lfe, 'BASELINE_PATH', str(tmp_path / 'baseline.json'))
+    monkeypatch.setattr(lfe, 'FIXTURE_DIR', str(tmp_path))
+    ok = [{'id': 'a', 'type': 'wrong_date', 'status': 'fail', 'failures': ['x'], 'rows': []}]
+    lfe.write_baseline(ok)
+    worse = ok + [{'id': 'b', 'type': 'wrong_date', 'status': 'fail',
+                   'failures': ['y'], 'rows': []}]
+    with pytest.raises(RuntimeError, match='refusing to raise'):
+        lfe.write_baseline(worse)
+    with pytest.raises(RuntimeError, match='errors'):
+        lfe.write_baseline(ok + [{'id': 'c', 'type': 'repeat', 'status': 'error',
+                                  'failures': ['crashed'], 'rows': []}])
+    assert lfe.load_baseline()['types']['wrong_date']['failing'] == 1
+    # The override exists for a local rebuild of the set; CI still compares
+    # the committed file with main's copy.
+    lfe.write_baseline(worse, allow_worse=True)
+    assert lfe.load_baseline()['types']['wrong_date']['failing'] == 2
+
+
+def test_a_crash_is_reported_as_an_error_not_a_failure(monkeypatch):
+    def boom(_case):
+        raise RuntimeError('harness broke')
+    monkeypatch.setattr(lfe, 'build_case', boom)
+    r = lfe.run_case({'id': 'x', 'type': 'wrong_date', 'writer': {}, 'emails': [],
+                      'expect': [], 'letter_day': '2026-10-16'})
+    assert r['status'] == 'error'
+    assert lfe.counts([r])['wrong_date']['errors'] == 1
+    assert lfe.counts([r])['wrong_date']['failing'] == 0
+    assert lfe.errors([r]) == [r]
+
+
+def test_a_build_that_refuses_to_send_passes_only_when_the_case_asks_for_it(monkeypatch):
+    monkeypatch.setattr(lfe, 'build_case',
+                        lambda _c: {'error': 'another account\'s row', 'rows': []})
+    base = {'id': 'x', 'type': 'cross_account', 'writer': {}, 'emails': [],
+            'expect': [], 'letter_day': '2026-10-16'}
+    assert lfe.run_case(base)['status'] == 'error'
+    assert lfe.run_case(dict(base, fail_closed_ok=True))['status'] == 'pass'
+
+
 def test_the_baseline_only_moves_down_in_a_reviewed_change():
     """The file carries its rule so nobody edits the numbers by hand."""
     base = lfe.load_baseline()

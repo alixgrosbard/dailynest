@@ -26,6 +26,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The committed baseline is compared with main's copy so a regenerated
+      # file cannot carry a regression; a shallow checkout has no main.
+      - name: Fetch main for the baseline comparison
+        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:

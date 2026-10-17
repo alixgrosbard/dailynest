@@ -1229,7 +1229,9 @@
      },
      "date": "2026-10-23"
     }
-   ]
+   ],
+   "fail_closed_ok": true,
+   "note": "The design (PR 658) says a letter carrying another account's row refuses to send. A build that refuses is this case passing; a build that prints the row fails."
   },
   {
    "id": "flyer_picture_states_the_date",

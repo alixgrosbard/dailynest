@@ -22,7 +22,16 @@ How it works, in plain words:
 * ``tests/test_letter_facts_eval.py`` runs every case and compares the
   failures per mistake type against ``baseline.json``. The first run against
   today's code is red; that count is the starting line. A later change may
-  only lower it: more failures in any type fails the build.
+  only lower it: more failures in any type fails the build. The committed
+  baseline is also compared with the copy on ``main`` in CI, so a
+  regression cannot be hidden by regenerating the file (Astra, PR 665).
+* A case that CRASHES, or whose build returns an error, is reported as an
+  ``error``, never as an ordinary failure, and any error fails the build
+  whatever the baseline says: a type where every case already fails must
+  not be able to hide a broken harness (Astra, PR 665). The one exception
+  is a case marked ``fail_closed_ok``: the design says a letter carrying
+  another account's row must refuse to send, so a build that refuses is
+  that case passing.
 
 What it is and is not: it exercises every step AFTER the writer with the
 writer's mistake already made, so it answers "does the pipeline catch and
@@ -33,7 +42,8 @@ reported as skipped otherwise.
 
     python letter_facts_eval.py run        # every case, pass or fail, why
     python letter_facts_eval.py diff       # today's run against the baseline
-    python letter_facts_eval.py baseline   # save today's counts (reviewed change)
+    python letter_facts_eval.py baseline   # save today's counts (reviewed change;
+                                           # refuses to raise any type's count)
 
 Nothing here sends, reads a real inbox, or touches the production database:
 each case builds in its own temporary SQLite file.
@@ -412,6 +422,14 @@ def _describe(r: dict) -> str:
 # ------------------------------------------------------------------- runs
 
 def run_case(case: dict) -> dict:
+    """One case. ``status`` is one of pass / fail / error / skipped.
+
+    ``fail`` means the letter said something it must not, or left out
+    something it must say. ``error`` means the harness or the build broke
+    (a crash, a build that returned an error) and nothing was graded; the
+    test file fails on any error regardless of the baseline. A case marked
+    ``fail_closed_ok`` turns a build error that refuses to send into a pass,
+    because refusing is what that case asks for."""
     if case.get('needs_model') and not live_writer_enabled():
         return {'id': case['id'], 'type': case['type'], 'status': 'skipped',
                 'failures': ['needs a real writer; set LETTER_FACTS_LIVE_WRITER=1'],
@@ -420,10 +438,21 @@ def run_case(case: dict) -> dict:
         built = build_case(case)
     except Exception as exc:  # noqa: BLE001
         import traceback
-        return {'id': case['id'], 'type': case['type'], 'status': 'fail',
+        return {'id': case['id'], 'type': case['type'], 'status': 'error',
                 'failures': [f'crashed: {exc!r}', traceback.format_exc()[-800:]],
                 'rows': []}
-    fails = check_expectations(case, built)
+    if built.get('error'):
+        if case.get('fail_closed_ok'):
+            return {'id': case['id'], 'type': case['type'], 'status': 'pass',
+                    'failures': [], 'rows': [],
+                    'note': f'build refused to send: {built["error"]}'}
+        return {'id': case['id'], 'type': case['type'], 'status': 'error',
+                'failures': [f'build failed: {built["error"]}'], 'rows': []}
+    try:
+        fails = check_expectations(case, built)
+    except Exception as exc:  # noqa: BLE001
+        return {'id': case['id'], 'type': case['type'], 'status': 'error',
+                'failures': [f'grading crashed: {exc!r}'], 'rows': []}
     return {'id': case['id'], 'type': case['type'],
             'status': 'pass' if not fails else 'fail', 'failures': fails,
             'rows': built.get('rows') or []}
@@ -435,17 +464,26 @@ def run_all(cases=None) -> List[dict]:
 
 def counts(results: List[dict]) -> Dict[str, dict]:
     out: Dict[str, dict] = {t: {'failing': 0, 'passing': 0, 'skipped': 0,
-                               'failing_ids': []} for t in TYPES}
+                               'errors': 0, 'failing_ids': [], 'error_ids': []}
+                            for t in TYPES}
     for r in results:
         bucket = out[r['type']]
         if r['status'] == 'skipped':
             bucket['skipped'] += 1
         elif r['status'] == 'pass':
             bucket['passing'] += 1
+        elif r['status'] == 'error':
+            bucket['errors'] += 1
+            bucket['error_ids'].append(r['id'])
         else:
             bucket['failing'] += 1
             bucket['failing_ids'].append(r['id'])
     return out
+
+
+def errors(results: List[dict]) -> List[dict]:
+    """Every case that could not be graded. Any entry fails the build."""
+    return [r for r in results if r['status'] == 'error']
 
 
 def compare_to_baseline(results: List[dict], baseline: dict) -> List[str]:
@@ -466,7 +504,52 @@ def compare_to_baseline(results: List[dict], baseline: dict) -> List[str]:
     return worse
 
 
-def write_baseline(results: List[dict]) -> dict:
+def baseline_regressions(new: dict, old: dict) -> List[str]:
+    """Where ``new`` allows more failures than ``old``, per type. Used
+    both by the baseline command (refuses) and by CI against the copy on
+    main (fails), so a regenerated file can never carry a regression."""
+    worse = []
+    new_t = (new or {}).get('types') or {}
+    old_t = (old or {}).get('types') or {}
+    for t in TYPES:
+        n = int((new_t.get(t) or {}).get('failing', 0))
+        o = int((old_t.get(t) or {}).get('failing', 0))
+        if n > o:
+            worse.append(f'{t}: {n} failing, was {o}')
+    return worse
+
+
+def baseline_on_main() -> dict:
+    """The baseline as committed on main (``origin/main`` first, then a local
+    ``main``), or {} when neither can be read or the file is not there yet.
+    The workflow fetches main before the tests run so this works on a
+    shallow checkout."""
+    import subprocess
+    rel = os.path.relpath(BASELINE_PATH, HERE).replace(os.sep, '/')
+    for ref in ('origin/main', 'main'):
+        try:
+            out = subprocess.run(
+                ['git', 'show', f'{ref}:{rel}'], cwd=HERE,
+                capture_output=True, text=True, timeout=20)
+        except Exception:  # noqa: BLE001
+            continue
+        if out.returncode == 0 and out.stdout.strip():
+            try:
+                return json.loads(out.stdout)
+            except ValueError:
+                continue
+    return {}
+
+
+def write_baseline(results: List[dict], allow_worse: bool = False) -> dict:
+    """Save today's counts. Refuses when any type would allow more
+    failures than the committed file does, unless ``allow_worse`` (which CI
+    still rejects against main). Refuses outright when any case errored:
+    a baseline must describe graded cases, not a broken harness."""
+    bad = errors(results)
+    if bad:
+        raise RuntimeError('refusing to write a baseline with errors: '
+                           + ', '.join(r['id'] for r in bad))
     now = counts(results)
     payload = {
         'recorded_at': datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -478,6 +561,12 @@ def write_baseline(results: List[dict]) -> dict:
                       'failing_ids': sorted(now[t]['failing_ids'])}
                   for t in TYPES},
     }
+    existing = load_baseline()
+    worse = baseline_regressions(payload, existing) if existing else []
+    if worse and not allow_worse:
+        raise RuntimeError('refusing to raise the baseline: ' + '; '.join(worse)
+                           + ' (pass --allow-worse to override locally; CI '
+                             'still rejects it against main)')
     os.makedirs(FIXTURE_DIR, exist_ok=True)
     with open(BASELINE_PATH, 'w', encoding='utf-8') as fh:
         json.dump(payload, fh, indent=2, sort_keys=False)
@@ -487,19 +576,29 @@ def write_baseline(results: List[dict]) -> dict:
 
 def _print_results(results: List[dict]) -> None:
     for r in results:
-        mark = {'pass': 'PASS', 'fail': 'FAIL', 'skipped': 'SKIP'}[r['status']]
-        print(f'{mark}  {r["type"]:<14} {r["id"]}')
+        mark = {'pass': 'PASS', 'fail': 'FAIL', 'skipped': 'SKIP',
+                'error': 'ERROR'}[r['status']]
+        print(f'{mark:<5} {r["type"]:<14} {r["id"]}')
+        if r.get('note'):
+            print(f'      . {r["note"]}')
         for f in r['failures']:
             print(f'      - {f}')
     now = counts(results)
     print()
-    print(f'{"type":<14} {"failing":>8} {"passing":>8} {"skipped":>8}')
+    print(f'{"type":<14} {"failing":>8} {"passing":>8} {"skipped":>8} {"errors":>8}')
     for t in TYPES:
         c = now[t]
-        print(f'{t:<14} {c["failing"]:>8} {c["passing"]:>8} {c["skipped"]:>8}')
+        print(f'{t:<14} {c["failing"]:>8} {c["passing"]:>8} {c["skipped"]:>8} '
+              f'{c["errors"]:>8}')
+    bad = errors(results)
+    if bad:
+        print(f'\n{len(bad)} case(s) could not be graded; that fails the build '
+              'whatever the baseline says.')
 
 
 def main(argv: List[str]) -> int:
+    allow_worse = '--allow-worse' in argv
+    argv = [a for a in argv if a != '--allow-worse']
     cmd = argv[1] if len(argv) > 1 else 'run'
     only = argv[2:] if len(argv) > 2 else []
     cases = load_cases()
@@ -513,7 +612,12 @@ def main(argv: List[str]) -> int:
         if only:
             print('refusing to write a baseline from a subset of cases')
             return 2
-        payload = write_baseline(results)
+        try:
+            payload = write_baseline(results, allow_worse=allow_worse)
+        except RuntimeError as exc:
+            _print_results(results)
+            print(f'\n{exc}')
+            return 1
         _print_results(results)
         print(f'\nbaseline written to {BASELINE_PATH}')
         print(json.dumps(payload['types'], indent=2))
@@ -521,7 +625,13 @@ def main(argv: List[str]) -> int:
     if cmd == 'diff':
         _print_results(results)
         worse = compare_to_baseline(results, load_baseline())
+        on_main = baseline_on_main()
+        if on_main:
+            worse += [f'baseline file vs main: {w}'
+                      for w in baseline_regressions(load_baseline(), on_main)]
         print()
+        if errors(results):
+            return 1
         if worse:
             print('WORSE THAN BASELINE:')
             for w in worse:
