@@ -17,10 +17,10 @@ def db():
 def test_shadow_row_is_not_consumed_but_is_listed(db):
     db.upsert_learned_marketing_sender(
         'roundup.org', status='shadow', score=7, reason='structure-only',
-        family_events=8, user_count=1)
+        family_events=8, user_count=1, user_id='user-1')
     # NOT active -> never suppresses a scan/render.
-    assert 'roundup.org' not in db.get_active_marketing_domains()
-    assert 'roundup.org' not in db.get_cleared_marketing_domains()
+    assert 'roundup.org' not in db.get_active_marketing_domains('user-1')
+    assert 'roundup.org' not in db.get_cleared_marketing_domains('user-1')
     # ...but visible in the audit list for review.
     assert any(r['domain'] == 'roundup.org' and r['status'] == 'shadow'
                for r in db.list_learned_marketing_senders())
@@ -29,10 +29,11 @@ def test_shadow_row_is_not_consumed_but_is_listed(db):
 def test_activate_promotes_shadow_and_preserves_stats(db):
     db.upsert_learned_marketing_sender(
         'roundup.org', status='shadow', score=7, reason='structure-only',
-        family_events=8, user_count=3)
-    n = db.activate_marketing_sender('roundup.org', reason='reviewed ok')
+        family_events=8, user_count=3, user_id='user-1')
+    n = db.activate_marketing_sender('roundup.org', reason='reviewed ok', user_id='user-1')
     assert n == 1
-    assert 'roundup.org' in db.get_active_marketing_domains()
+    assert 'roundup.org' in db.get_active_marketing_domains('user-1')
+    assert 'roundup.org' not in db.get_active_marketing_domains('user-2')
     row = next(r for r in db.list_learned_marketing_senders()
                if r['domain'] == 'roundup.org')
     assert row['status'] == 'active'
@@ -43,8 +44,8 @@ def test_activate_promotes_shadow_and_preserves_stats(db):
 
 def test_activate_unknown_domain_is_noop(db):
     # Never invents an active row from nothing — must be surfaced (shadow) first.
-    assert db.activate_marketing_sender('never-seen.org') == 0
-    assert 'never-seen.org' not in db.get_active_marketing_domains()
+    assert db.activate_marketing_sender('never-seen.org', user_id='user-1') == 0
+    assert 'never-seen.org' not in db.get_active_marketing_domains('user-1')
 
 
 def test_activate_never_resurrects_a_cleared_sender(db):
@@ -52,11 +53,13 @@ def test_activate_never_resurrects_a_cleared_sender(db):
     # must NOT flip a deliberately-kept sender (PJ Library / Piedmont) back to
     # blocked. It stays cleared and activate is a no-op.
     db.clear_marketing_sender('piedmonteducationfoundation.ccsend.com',
-                              reason='founder keeps school foundation')
-    n = db.activate_marketing_sender('piedmonteducationfoundation.ccsend.com')
+                              reason='founder keeps school foundation',
+                              user_id='user-1')
+    n = db.activate_marketing_sender(
+        'piedmonteducationfoundation.ccsend.com', user_id='user-1')
     assert n == 0
-    assert 'piedmonteducationfoundation.ccsend.com' not in db.get_active_marketing_domains()
-    assert 'piedmonteducationfoundation.ccsend.com' in db.get_cleared_marketing_domains()
+    assert 'piedmonteducationfoundation.ccsend.com' not in db.get_active_marketing_domains('user-1')
+    assert 'piedmonteducationfoundation.ccsend.com' in db.get_cleared_marketing_domains('user-1')
 
 
 def test_dismiss_count_is_distinct_users_not_rows(db):

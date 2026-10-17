@@ -1138,10 +1138,10 @@ def _fold_phrase(canon):
 
 
 def school_key(raw, fold=True):
-    """Canonical key for a school name or domain. Shared across families.
+    """A label for a school name or domain. Never a lookup across accounts.
 
     fold=True (default): alias lookup, then strip generic K-12 tails so
-    Walnut Acres Elementary School and Walnut Acres share a calendar.
+    two spellings of the same school match inside ONE account.
     fold=False: today's slug — byte-identical on typed names
     (ECFS → ethical-culture-fieldston-school). No unslug, no tail fold.
     """
@@ -1200,20 +1200,71 @@ def roster_calendar_keys(raw, stored_calendars=None):
     return out
 
 
-def find_calendar(db, name, stored=None, user_ctx=None):
-    """Resolve a roster string to one calendar row.
+def _account_id(user_ctx):
+    """The one account a calendar read is for.
 
-    Exact canonical, then exact legacy, then walk stored rows by folded
-    match. Prefer the row whose key is already canonical so
-    edgemont-elementary-school still hits a family who typed Edgemont.
+    A missing context, or the old seeder escape, is not an account.
+    Those callers get no row rather than a row another family saved.
+    """
+    if not isinstance(user_ctx, dict) or user_ctx.get('_any_family'):
+        return ''
+    return str(user_ctx.get('user_id') or '').strip()
+
+
+def _call_for_account(method, *args):
+    """Call a database method with the account id as the last argument.
+
+    A test double that still takes only the older arguments is used as
+    a stand-in, and a row that names a different account is dropped.
+    """
+    account_id = str(args[-1] or '').strip() if args else ''
+
+    def _keep(row):
+        if not isinstance(row, dict):
+            return True
+        owner = str(row.get('user_id') or '').strip()
+        return not owner or owner == account_id
+
+    try:
+        result = method(*args)
+    except TypeError:
+        try:
+            result = method(*args[:-1])
+        except Exception:
+            return None
+    except Exception:
+        return None
+    if isinstance(result, list):
+        return [row for row in result if _keep(row)]
+    if isinstance(result, dict) and not _keep(result):
+        return None
+    return result
+
+
+def public_calendar_source(school_name, school_key=''):
+    """Later: a public URL for this school, with no events and no account.
+
+    The next change can return {'url': '...'} and nothing else. Until
+    that list exists, discovery does not get a URL from here.
+    """
+    return None
+
+
+def find_calendar(db, name, stored=None, user_ctx=None):
+    """Resolve a roster string to this account's calendar row.
+
+    Exact canonical, then exact legacy, then walk this account's stored
+    rows by folded match. Prefer the row whose key is already canonical
+    so edgemont-elementary-school still hits a family who typed Edgemont.
 
     A row seeded from a GENERIC preset (Eisenhower, Waverly Park) is
     returned only when preset_applies(user_ctx, preset) — the same rule
-    preset_for_school uses. No user_ctx → such a row is never returned.
+    preset_for_school uses. No account → no row, ever.
     """
+    account_id = _account_id(user_ctx)
     canonical = school_key(name, fold=True)
     legacy = school_key(name, fold=False)
-    if not canonical and not legacy:
+    if not account_id or (not canonical and not legacy):
         return None
 
     fallback = []
@@ -1224,10 +1275,7 @@ def find_calendar(db, name, stored=None, user_ctx=None):
         district's active year can still stand in for the school."""
         if not k:
             return None
-        try:
-            row = db.get_school_calendar_by_key(k)
-        except Exception:
-            return None
+        row = _call_for_account(db.get_school_calendar_by_key, k, account_id)
         if row and not _row_allowed(row, name, user_ctx):
             return None
         if row and (row.get('status') or '') != 'active':
@@ -1262,10 +1310,7 @@ def find_calendar(db, name, stored=None, user_ctx=None):
     if fallback:
         return fallback[0]
     if stored is None:
-        try:
-            stored = db.list_school_calendars() or []
-        except Exception:
-            stored = []
+        stored = _call_for_account(db.list_school_calendars, account_id) or []
     matches = []
     for cal in stored or []:
         if not isinstance(cal, dict):
@@ -1276,6 +1321,9 @@ def find_calendar(db, name, stored=None, user_ctx=None):
             continue
         if (school_key(stored_key, fold=True) == canonical
                 or school_key(stored_name, fold=True) == canonical):
+            owner = str(cal.get('user_id') or '').strip()
+            if owner and owner != account_id:
+                continue
             if not _row_allowed(cal, name, user_ctx):
                 continue
             matches.append(cal)
@@ -1294,7 +1342,7 @@ def calendars_for_user(db, user_id):
     except Exception:
         children = []
     try:
-        stored = db.list_school_calendars() or []
+        stored = _call_for_account(db.list_school_calendars, user_id) or []
     except Exception:
         stored = []
     out = []
@@ -1315,23 +1363,25 @@ def calendars_for_user(db, user_id):
     return out
 
 
-def _calendar_for_write(db, name, canonical_key):
-    """Find the row to write. Rekey an old slug when the canonical is free."""
-    found = find_calendar(db, name)
+def _calendar_for_write(db, name, canonical_key, user_id=None):
+    """Find this account's row to write. Rekey an old slug when free."""
+    user_id = str(user_id or '').strip()
+    ctx = {'user_id': user_id} if user_id else None
+    found = find_calendar(db, name, user_ctx=ctx)
     taken = None
-    try:
-        taken = (db.get_school_calendar_by_key(canonical_key)
-                 if canonical_key else None)
-    except Exception:
-        taken = None
+    if canonical_key and user_id:
+        taken = _call_for_account(
+            db.get_school_calendar_by_key, canonical_key, user_id)
     if not found:
+        return taken
+    if str(found.get('user_id') or '') not in ('', user_id):
         return taken
     if (found.get('school_key') or '') == canonical_key:
         return found
     if taken and taken.get('id') != found.get('id'):
         return taken
     try:
-        ok = db.rekey_school_calendar(found['id'], canonical_key)
+        ok = db.rekey_school_calendar(found['id'], canonical_key, user_id=user_id)
         if not ok and taken:
             return taken
     except Exception as e:
@@ -1344,11 +1394,13 @@ def _calendar_for_write(db, name, canonical_key):
 
 
 def decorate_coverage_rows(db, grouped_schools):
-    """Resolve via find_calendar and list other roster strings on the same key."""
-    try:
-        stored = db.list_school_calendars() or []
-    except Exception:
-        stored = []
+    """Per family: covered only when that account has its own dates.
+
+    same_key_as is still a name label for the admin page. It does not
+    mean those families share a calendar. calendar_id is set only when
+    exactly one family has the school, so the page never points at one
+    family's row as if it belonged to everyone.
+    """
     today = datetime.now().strftime('%Y-%m-%d')
     end = (datetime.now() + timedelta(days=60)).strftime('%Y-%m-%d')
     kinds = sorted(STRUCTURE_KINDS)
@@ -1359,16 +1411,25 @@ def decorate_coverage_rows(db, grouped_schools):
         if isinstance(r, dict):
             family_count = int(r.get('family_count') or 0)
         key = school_key(school)
-        # Admin inventory across families, not a render for one family.
-        cal = (find_calendar(db, school, stored=stored, user_ctx=ANY_FAMILY)
-               if school else None)
-        event_count = 0
-        if cal:
-            try:
-                event_count = len(db.get_school_calendar_events(
-                    cal['id'], start=today, end=end, kinds=kinds) or [])
-            except Exception:
-                event_count = 0
+        try:
+            owners = list(db.user_ids_for_exact_school(school) or []) if school else []
+        except Exception:
+            owners = []
+        ready = []
+        for uid in owners:
+            cal = find_calendar(db, school, user_ctx=user_context(db, uid))
+            count = 0
+            if cal and (cal.get('status') or '') == 'active':
+                try:
+                    count = len(db.get_school_calendar_events(
+                        cal['id'], start=today, end=end, kinds=kinds) or [])
+                except Exception:
+                    count = 0
+            if cal and (cal.get('status') or '') == 'active' and count > 0:
+                ready.append((cal, count))
+        covered = bool(owners) and len(ready) == len(owners)
+        event_count = min(count for _, count in ready) if covered else 0
+        cal = ready[0][0] if covered and len(owners) == 1 else None
         out.append({
             'school': school,
             'school_key': key,
@@ -1379,8 +1440,7 @@ def decorate_coverage_rows(db, grouped_schools):
             'last_fetched_at': (cal or {}).get('last_fetched_at'),
             'last_error': (cal or {}).get('last_error'),
             'event_count_60d': event_count,
-            'covered': bool(cal and (cal.get('status') == 'active')
-                            and event_count > 0),
+            'covered': covered,
             'same_key_as': [],
         })
     by_key = {}
@@ -1834,18 +1894,22 @@ def refresh_for_user(db, user_id, http_get=None, as_of=None):
 
 
 def apply_dates(db, school_key_raw, school_name, dates, source='web',
-                feed_url='', merge=True):
-    """Upsert a calendar row and its dated events. Returns the calendar dict.
+                feed_url='', merge=True, user_id=None):
+    """Upsert one account's calendar and its dated events.
 
     Records change rows against the prior stored set (added / moved;
     removed only when merge=False) so the digest assurance line can
     report a real delta later. An empty prior set is an initial load
     — no change rows, the first-digest announcement covers it.
     """
+    user_id = str(user_id or '').strip()
+    if not user_id:
+        raise ValueError('a school calendar can only be saved for one account')
     key = school_key(school_key_raw) or school_key(school_name)
     if not key:
         raise ValueError('missing school_key')
-    prev = _calendar_for_write(db, school_key_raw or school_name, key)
+    prev = _calendar_for_write(
+        db, school_key_raw or school_name, key, user_id=user_id)
     prev_status = (prev or {}).get('status')
     cal_id = db.upsert_school_calendar(
         school_key=key,
@@ -1853,6 +1917,7 @@ def apply_dates(db, school_key_raw, school_name, dates, source='web',
         feed_url=feed_url or '',
         source=source if source in VALID_SOURCES else 'web',
         status='active',
+        user_id=user_id,
     )
     if prev_status and prev_status != 'active':
         try:
@@ -1864,7 +1929,7 @@ def apply_dates(db, school_key_raw, school_name, dates, source='web',
         db, cal_id, rows, merge=merge,
         detect_removals=(not merge))
     db.touch_school_calendar(cal_id, status='active', last_error='', fetched=True)
-    return db.get_school_calendar_by_key(key)
+    return db.get_school_calendar_by_key(key, user_id)
 
 
 def _preset_dates_fully_stored(existing_rows, preset_dates):
@@ -1881,17 +1946,16 @@ def _preset_dates_fully_stored(existing_rows, preset_dates):
     return bool(want) and want.issubset(have)
 
 
-def _seed_one_preset(db, preset, log_uid=''):
-    """Merge one published year. Returns True when apply_dates ran."""
+def _seed_one_preset(db, preset, log_uid='', user_id=None):
+    """Copy one published year onto this account. Nothing is shared."""
+    user_id = str(user_id or log_uid or '').strip()
     key = (school_key(preset.get('school_key'))
            or school_key(preset.get('school_name')))
     dates = list(preset.get('dates') or [])
-    if not key or not dates:
+    if not user_id or not key or not dates:
         return False
     try:
-        # The preset's OWN row: not a family lookup, so no family gate.
-        existing = find_calendar(
-            db, preset.get('school_name') or key, user_ctx=ANY_FAMILY)
+        existing = db.get_school_calendar_by_key(key, user_id)
     except Exception:
         existing = None
     if existing and (existing.get('status') or '') == 'active':
@@ -1903,7 +1967,7 @@ def _seed_one_preset(db, preset, log_uid=''):
             return False
     apply_dates(
         db, key, preset.get('school_name') or '',
-        dates, source='web', merge=True)
+        dates, source='web', merge=True, user_id=user_id)
     extra = (' uid=%s' % log_uid) if log_uid else ''
     print('[school-calendar] seeded preset %s%s' % (key, extra))
     return True
@@ -1929,7 +1993,7 @@ def seed_presets_for_user(db, user_id, children):
             continue
         seen.add(key)
         try:
-            if _seed_one_preset(db, preset, log_uid=user_id):
+            if _seed_one_preset(db, preset, log_uid=user_id, user_id=user_id):
                 seeded += 1
         except Exception as e:
             print('[school-calendar] preset seed skipped (non-fatal): %s' % e)
@@ -1937,12 +2001,21 @@ def seed_presets_for_user(db, user_id, children):
 
 
 def seed_all_presets(db):
-    """Merge every published year. Safe on boot; skip when already full."""
+    """Copy published years onto each account that has those schools.
+
+    Safe on boot. An empty user list stores nothing: there is no shared
+    preset row for a later family to inherit.
+    """
     seeded = 0
-    for preset in PRESETS.values():
+    try:
+        user_ids = list(db.list_user_ids() or [])
+    except Exception as e:
+        print('[school-calendar] preset seed skipped (non-fatal): %s' % e)
+        return 0
+    for user_id in user_ids:
         try:
-            if _seed_one_preset(db, preset):
-                seeded += 1
+            children = db.get_user_children(user_id) or []
+            seeded += seed_presets_for_user(db, user_id, children) or 0
         except Exception as e:
             print('[school-calendar] preset seed skipped (non-fatal): %s' % e)
     return seeded
@@ -2393,6 +2466,9 @@ def stamp_stored_school_days(db, user_id, parsed, today_iso):
     events = parsed.get('events') or []
     stamped = 0
     for row in rows:
+        row_owner = str(row.get('user_id') or '').strip()
+        if row_owner != str(user_id):
+            continue
         date = (row.get('date') or '')[:10]
         title = (row.get('title') or '').strip()
         if not date or not title:
@@ -2489,6 +2565,9 @@ def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
                 '_school_calendar_key': key,
                 '_school_calendar_children': eligible,
             }
+            owner = _account_id(user_ctx)
+            if owner:
+                ev['account_id'] = owner
             if row.get('end_date') and str(row.get('end_date'))[:10] != date:
                 ev['end_date'] = str(row.get('end_date'))[:10]
             events.append(ev)
@@ -3359,7 +3438,8 @@ def extract_dates_from_text(text, school_name='', as_of=None, claude_call=None):
 
 
 def ingest_document(db, school_key_raw, text, school_name='', source='pdf',
-                    apply=False, feed_url='', as_of=None, claude_call=None):
+                    apply=False, feed_url='', as_of=None, claude_call=None,
+                    user_id=None):
     """Extract dates from already-extracted document text.
 
     apply=False (default) previews only — discover never auto-applies a
@@ -3371,11 +3451,11 @@ def ingest_document(db, school_key_raw, text, school_name='', source='pdf',
         as_of=as_of, claude_call=claude_call)
     structure = [d for d in dates if d.get('kind') in STRUCTURE_KINDS]
     cal = None
-    if apply and structure:
+    if apply and structure and str(user_id or '').strip():
         cal = apply_dates(
             db, school_key_raw, school_name or school_key_raw, dates,
             source=source if source in VALID_SOURCES else 'pdf',
-            feed_url=feed_url)
+            feed_url=feed_url, user_id=user_id)
     return {
         'dates': dates,
         'n': len(dates),
@@ -3386,14 +3466,14 @@ def ingest_document(db, school_key_raw, text, school_name='', source='pdf',
 
 
 def ingest_pdf_bytes(db, school_key_raw, raw_bytes, url='', school_name='',
-                     apply=False, as_of=None, claude_call=None):
+                     apply=False, as_of=None, claude_call=None, user_id=None):
     """Bytes → link_fetcher.extract_from_blob → ingest_document."""
     from link_fetcher import extract_from_blob
     text = extract_from_blob(raw_bytes or b'', 'application/pdf', url or '')
     return ingest_document(
         db, school_key_raw, text, school_name=school_name,
         source='pdf', apply=apply, feed_url=url, as_of=as_of,
-        claude_call=claude_call)
+        claude_call=claude_call, user_id=user_id)
 
 
 def guess_domain(school_name, key=None):
@@ -3816,7 +3896,7 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
         now = datetime.utcnow()
         ctx = user_context(db, user_id)
         try:
-            stored = db.list_school_calendars() or []
+            stored = _call_for_account(db.list_school_calendars, user_id) or []
         except Exception:
             stored = []
         deadline = _Deadline(
@@ -3860,6 +3940,8 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                     deadline.hit = True
                     result = {'outcome': 'lookup_deadline', 'stored': False}
                 else:
+                    if isinstance(result, dict):
+                        result['user_id'] = str(user_id or '')
                     _apply_discovery_candidate(db, result, apply_pages=True, as_of=as_of)
             except TimeoutError:
                 deadline.hit = True
@@ -3883,7 +3965,8 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                     else:
                         cal_id = db.upsert_school_calendar(
                             school_key=key, school_name=school,
-                            feed_url='', source='web', status='error')
+                            feed_url='', source='web', status='error',
+                            user_id=user_id)
                         db.touch_school_calendar(
                             cal_id, status='error',
                             last_error=('lookup_%s' % outcome)[:200],
@@ -3927,7 +4010,9 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
     kids_by_key = {}
     try:
         ctx = user_context(db, user_id)
-        stored = db.list_school_calendars() or []
+        if not isinstance(ctx, dict) or not ctx.get('user_id'):
+            ctx = {'user_id': str(user_id)}
+        stored = _call_for_account(db.list_school_calendars, user_id) or []
         for child in children or []:
             school = ((child or {}).get('school') or '').strip()
             name = ((child or {}).get('name') or '').strip()
@@ -3941,6 +4026,9 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
     events = list(parsed.get('events') or [])
     added = stamped = 0
     for row in rows:
+        row_owner = str(row.get('user_id') or '').strip()
+        if row_owner != str(user_id):
+            continue
         date = (row.get('date') or '')[:10]
         title = (row.get('title') or '').strip()
         kind = row.get('kind') or classify(title)
@@ -3958,6 +4046,8 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
             [c.get('name') for c in children or [] if c.get('name')])
         for existing in existing_rows:
             _stamp_published_school_day(existing, kind)
+            from account_boundary import note_source_owner
+            note_source_owner(existing, row_owner)
             existing['_school_calendar_key'] = (
                 existing.get('_school_calendar_key')
                 or existing.get('school_calendar_key') or key)
@@ -3987,6 +4077,9 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
             'source_email_num': None,
             'gmail_id': '',
             'source': 'school_calendar',
+            'account_id': row_owner,
+            'user_id': row_owner,
+            'owner_id': row_owner,
             '_school_calendar': True,
             '_origin': 'published_calendar',
             '_school_calendar_kind': kind,
@@ -4092,7 +4185,18 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
 
     # Known concierge pages + /calendar HTML. Skip when a feed already won.
     if scan_pdfs and not email_feed and not structure and domain:
-        pages = list(extra_pages or ())
+        pages = []
+        try:
+            public = public_calendar_source(school, key)
+        except Exception:
+            public = None
+        if isinstance(public, dict):
+            public_url = str(public.get('url') or '').strip()
+            leaked = any(public.get(field) for field in (
+                'events', 'dates', 'user_id', 'account_id'))
+            if public_url and not leaked:
+                pages.append(public_url)
+        pages.extend(list(extra_pages or ()))
         pages.extend(SCHOOL_CALENDAR_PAGES.get(domain, ()))
         pages.extend(calendar_page_urls(domain)[:5])
         for page_url in pages:
@@ -4151,6 +4255,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         'pdfs': [_hit_summary(h) for h in pdf_hits],
         'winner': _hit_summary(winner) if winner else None,
         'execute': execute,
+        'user_id': str(user_id or '').strip(),
         'stored': False,
         'reason': '',
         'calendar': None,
@@ -4166,15 +4271,21 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
 def _apply_discovery_candidate(db, result, apply_pages=False, as_of=None):
     school, domain, key = result['school'], result['domain'], result['school_key']
     outcome, winner = result['outcome'], result.get('_candidate')
+    user_id = str(result.get('user_id') or '').strip()
     stored = False
     cal = None
     reason = ''
+    if not user_id:
+        result.update(stored=False, calendar=None, reason='no_account',
+                      _candidate=winner,
+                      winner=_hit_summary(winner) if winner else None)
+        return result
     if outcome == 'found_feed' and winner:
         source = 'email_link' if winner.get('origin') == 'email' else 'web'
         cal = apply_dates(
             db, school or domain, school or domain,
             winner.get('dates') or [], source=source,
-            feed_url=winner.get('url') or '')
+            feed_url=winner.get('url') or '', user_id=user_id)
         stored = True
     elif (apply_pages and outcome in ('found_pdf', 'found_html')
             and winner and page_dates_trustworthy(
@@ -4184,26 +4295,28 @@ def _apply_discovery_candidate(db, result, apply_pages=False, as_of=None):
         cleaned = clean_page_dates(winner.get('dates'))
         cal = apply_dates(
             db, school or domain, school or domain,
-            cleaned, source=src, feed_url=winner.get('url') or '')
+            cleaned, source=src, feed_url=winner.get('url') or '',
+            user_id=user_id)
         winner = dict(winner, dates=cleaned, n_structure=_n_structure(cleaned))
         stored = True
         reason = 'applied_page'
     elif outcome in ('found_pdf', 'found_html') and winner:
         src = 'pdf' if outcome == 'found_pdf' else (
             'email_link' if winner.get('origin') == 'email' else 'web')
-        _calendar_for_write(db, school or domain, key)
+        _calendar_for_write(db, school or domain, key, user_id=user_id)
         cal_id = db.upsert_school_calendar(
             school_key=key,
             school_name=school or domain or key,
             feed_url=winner.get('url') or '',
             source=src if src in VALID_SOURCES else 'web',
             status='needs_user',
+            user_id=user_id,
         )
         db.touch_school_calendar(
             cal_id, status='needs_user',
             last_error='%s_preview_n_structure=%s' % (
                 outcome, winner.get('n_structure')))
-        cal = db.get_school_calendar_by_key(key)
+        cal = db.get_school_calendar_by_key(key, user_id)
         reason = 'needs_user'
     else:
         reason = (
@@ -4266,31 +4379,44 @@ def sweep_uncovered(db, execute=False, limit=40, http_get=None,
     uncovered = [r for r in rows if not r.get('covered')]
     results = []
     cap = max(1, min(int(limit or 40), 80))
-    for row in uncovered[:cap]:
-        domain = guess_domain(row.get('school'), row.get('school_key'))
-        user_id = None
+    for row in uncovered:
+        if len(results) >= cap:
+            break
+        school = row.get('school') or ''
+        domain = guess_domain(school, row.get('school_key'))
         try:
-            ids = db.list_user_ids_for_school(row.get('school_key') or '') or []
-            user_id = ids[0] if ids else None
+            owners = list(db.user_ids_for_exact_school(school) or [])
         except Exception:
-            user_id = None
-        try:
-            result = discover_school(
-                db, row.get('school') or '', domain=domain,
-                user_id=user_id, execute=execute, http_get=http_get,
-                claude_call=claude_call, as_of=as_of,
-                pdf_http_get=pdf_http_get)
-        except Exception as e:
-            result = {
-                'school': row.get('school'),
+            owners = []
+        if not owners:
+            results.append({
+                'school': school,
                 'school_key': row.get('school_key'),
-                'outcome': 'error',
-                'error': '%s: %s' % (type(e).__name__, e),
-            }
-        result['family_count'] = row.get('family_count')
-        results.append(result)
-        print('[school-calendar] sweep %s → %s' % (
-            result.get('school_key'), result.get('outcome')))
+                'outcome': 'no_account',
+                'family_count': row.get('family_count'),
+            })
+            continue
+        for user_id in owners:
+            if len(results) >= cap:
+                break
+            try:
+                result = discover_school(
+                    db, school, domain=domain,
+                    user_id=user_id, execute=execute, http_get=http_get,
+                    claude_call=claude_call, as_of=as_of,
+                    pdf_http_get=pdf_http_get)
+            except Exception as e:
+                result = {
+                    'school': school,
+                    'school_key': row.get('school_key'),
+                    'outcome': 'error',
+                    'error': '%s: %s' % (type(e).__name__, e),
+                }
+            result['family_count'] = 1
+            result['user_id'] = user_id
+            results.append(result)
+            print('[school-calendar] sweep %s uid=%s → %s' % (
+                result.get('school_key'), user_id, result.get('outcome')))
     apply_outcomes = ('found_pdf', 'found_html')
     human_outcomes = ('nothing', 'ics_no_closures', 'error', 'found_pdf_unparsed')
     return {

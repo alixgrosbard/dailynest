@@ -183,11 +183,18 @@ def test_district_row_stands_in_for_the_school_in_find_calendar():
     d = tempfile.mkdtemp()
     try:
         db = _db(d)
-        sc.seed_all_presets(db)
-        row = sc.find_calendar(db, 'Keewaydin Elementary', user_ctx=MN_CTX)
+        uid, children = _family(db)
+        assert sc.seed_presets_for_user(db, uid, children) >= 1
+        ctx = sc.user_context(db, uid)
+        row = sc.find_calendar(db, 'Keewaydin Elementary', user_ctx=ctx)
         assert row is not None
         assert row['school_key'] == 'minneapolis-public-schools'
-        assert sc.find_calendar(db, 'Keewaydin Elementary', user_ctx=NY_CTX) is None
+        ny_uid, _ny_kids = _family(
+            db, email='ny.keewaydin@example.com', tz='America/New_York',
+            kids=(('Sam', 'Keewaydin Elementary'),))
+        assert sc.find_calendar(
+            db, 'Keewaydin Elementary',
+            user_ctx=sc.user_context(db, ny_uid)) is None
         assert sc.find_calendar(db, 'Keewaydin Elementary') is None
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -200,19 +207,31 @@ def test_a_lookup_marker_row_does_not_shadow_the_district_year():
     d = tempfile.mkdtemp()
     try:
         db = _db(d)
-        sc.seed_all_presets(db)
+        uid, children = _family(db)
+        assert sc.seed_presets_for_user(db, uid, children) >= 1
         cid = db.upsert_school_calendar(
             school_key='keewaydin', school_name='Keewaydin Elementary',
-            status='error')
+            status='error', user_id=uid)
         db.touch_school_calendar(cid, status='error', last_error='lookup_nothing',
                                  fetched=True)
-        row = sc.find_calendar(db, 'Keewaydin Elementary', user_ctx=MN_CTX)
+        row = sc.find_calendar(
+            db, 'Keewaydin Elementary', user_ctx=sc.user_context(db, uid))
         assert row['school_key'] == 'minneapolis-public-schools'
-        # With no district proof, the marker itself is what resolves, so
-        # the lookup can see it was already tried.
-        row = sc.find_calendar(db, 'Keewaydin Elementary', user_ctx=NY_CTX)
+        # A second account's own marker is what that account reads.
+        # It never resolves to the first account's district year.
+        ny_uid, _ny_kids = _family(
+            db, email='ny.marker@example.com', tz='America/New_York',
+            kids=(('Sam', 'Keewaydin Elementary'),))
+        ny_cid = db.upsert_school_calendar(
+            school_key='keewaydin', school_name='Keewaydin Elementary',
+            status='error', user_id=ny_uid)
+        db.touch_school_calendar(
+            ny_cid, status='error', last_error='lookup_nothing', fetched=True)
+        row = sc.find_calendar(
+            db, 'Keewaydin Elementary', user_ctx=sc.user_context(db, ny_uid))
         assert row['school_key'] == 'keewaydin'
         assert row['status'] == 'error'
+        assert row['id'] == ny_cid
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -229,7 +248,7 @@ def test_stored_days_ride_the_letter_as_rows_even_when_the_writer_drops_them():
             db, kids=(('Gabe', 'Hannah Senesh Community Day School'),))
         sc.apply_dates(db, 'Hannah Senesh Community Day School',
                        'Hannah Senesh Community Day School', list(STORED),
-                       source='web', feed_url='https://www.hannahsenesh.org/calendar')
+                       source='web', feed_url='https://www.hannahsenesh.org/calendar', user_id=uid)
         parsed = oneshot_digest.recover_published_school_days(
             {'events': []}, children, TODAY, user_ctx=None,
             db=db, user_id=uid, user_email=FAMILY)
@@ -255,7 +274,7 @@ def test_stored_days_stay_out_when_the_spine_is_killed(monkeypatch):
             db, kids=(('Gabe', 'Hannah Senesh Community Day School'),))
         sc.apply_dates(db, 'Hannah Senesh Community Day School',
                        'Hannah Senesh Community Day School', list(STORED),
-                       source='web')
+                       source='web', user_id=uid)
         monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '0')
         parsed = oneshot_digest.recover_published_school_days(
             {'events': []}, children, TODAY, user_ctx=None,
@@ -273,7 +292,7 @@ def test_a_stored_day_already_in_the_letter_is_stamped_not_doubled():
             db, kids=(('Gabe', 'Hannah Senesh Community Day School'),))
         sc.apply_dates(db, 'Hannah Senesh Community Day School',
                        'Hannah Senesh Community Day School', list(STORED),
-                       source='web')
+                       source='web', user_id=uid)
         letter = {'events': [{
             'title': 'Yom Kippur, no school',
             'date': '2026-09-21',
@@ -327,7 +346,7 @@ def test_lookup_stores_a_trustworthy_page_and_tells_the_founder(monkeypatch):
         assert summary['looked'] == 1
         assert summary['stored'] == 1
         assert summary['outcomes'] == {sc.school_key('The Dalton School'): 'found_html'}
-        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
+        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'), uid)
         assert cal['status'] == 'active'
         assert cal['source'] == 'web'
         assert cal['feed_url'] == 'https://www.dalton.org/academic-calendar'
@@ -370,7 +389,7 @@ def test_lookup_parks_a_thin_page_for_a_person_and_does_not_retry_tomorrow(monke
             http_get=_html_everywhere, claude_call=_fake_claude(thin),
             notify=lambda *_a: notes.append(_a))
         assert summary['looked'] == 1 and summary['stored'] == 0
-        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
+        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'), uid)
         assert cal['status'] == 'needs_user'
         assert cal['last_fetched_at']
         assert notes == []
@@ -404,7 +423,7 @@ def test_lookup_that_finds_nothing_leaves_a_marker_and_waits(monkeypatch):
             http_get=_get, claude_call=_fake_claude([]))
         assert summary['looked'] == 1 and summary['stored'] == 0
         assert calls, 'the site was probed'
-        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
+        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'), uid)
         assert cal['status'] == 'error'
         assert cal['last_error'] == 'lookup_nothing'
         n = len(calls)
@@ -454,7 +473,7 @@ def test_lookup_respects_the_kill_switch(monkeypatch):
             http_get=lambda u: calls.append(u) or _nothing_anywhere(u))
         assert summary['enabled'] is False
         assert summary['looked'] == 0 and calls == []
-        assert db.get_school_calendar_by_key(sc.school_key('The Dalton School')) is None
+        assert db.get_school_calendar_by_key(sc.school_key('The Dalton School'), uid) is None
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -554,7 +573,7 @@ def test_a_missed_refresh_waits_before_trying_the_page_again():
         db = _db(d)
         uid, children = _dalton(db)
         sc.apply_dates(db, 'The Dalton School', 'The Dalton School', PAGE_DATES,
-                       source='web', feed_url='https://www.dalton.org/academic-calendar')
+                       source='web', feed_url='https://www.dalton.org/academic-calendar', user_id=uid)
         with db._connection() as conn:
             conn.execute("UPDATE school_calendars SET last_fetched_at = '2026-08-01 00:00:00'")
             conn.commit()
@@ -566,7 +585,7 @@ def test_a_missed_refresh_waits_before_trying_the_page_again():
 
         first = sc.refresh_for_user(db, uid, http_get=_get, as_of=TODAY)
         assert first['errors'] == 1 and len(calls) == 1
-        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
+        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'), uid)
         assert cal['status'] == 'active'
         assert str(cal['last_fetched_at']) >= '2026-09-09'   # text or datetime
         second = sc.refresh_for_user(db, uid, http_get=_get, as_of=TODAY)
@@ -716,7 +735,7 @@ def test_the_lookup_stores_the_cleaned_titles(monkeypatch):
             http_get=_html_everywhere, claude_call=_fake_claude(bare),
             notify=lambda s, b: notes.append(b))
         assert summary['stored'] == 1
-        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
+        cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'), uid)
         titles = {r['title'] for r in db.get_school_calendar_events(cal['id'])}
         assert 'Yom Kippur - school closed' in titles
         assert not any('yizkor' in t.lower() for t in titles)

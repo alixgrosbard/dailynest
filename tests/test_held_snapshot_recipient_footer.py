@@ -53,7 +53,9 @@ def test_each_recipient_of_a_released_snapshot_gets_their_own_footer(db, monkeyp
     html = ('<html><body><p>Your letter</p><div>'
             + HOLDER_FOOTER + _cancel_footer() + '</div></body></html>')
     hold_id = db.create_held_digest(
-        uid, holder, 'first_letter_freeze|{}', html,
+        uid, holder, 'first_letter_freeze|' + json.dumps({
+            'account_ownership': {'recipient': uid, 'rows': 0, 'owners': []},
+        }), html,
         subject='Test', text_body='Your letter',
         recipients=json.dumps([holder, coparent]))
     hold = db.get_held_digest(hold_id)

@@ -747,7 +747,7 @@ def test_endpoint_assurance_preview_never_stamps_no_claude(
     import school_calendar as sc
     cal = sc.apply_dates(
         temp_db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
 
     def boom(*a, **kw):
         raise AssertionError('oneshot must not run on cheap assurance preview')

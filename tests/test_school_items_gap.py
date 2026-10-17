@@ -197,7 +197,7 @@ def test_coverage_ledger_does_not_pick_the_bucket(tmp_path):
     _digest(db, uid)
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
     report = g.find_gaps(db, as_of=AS_OF)
     row = _by_email(report, 'ledger@example.com')
     assert row['calendar_covered'] is True

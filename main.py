@@ -1244,6 +1244,11 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
             db, user_id, job_id, user_email,
             allow_repeat=allow_repeat)):
         return None
+    from account_boundary import carry_source_owner
+    # These rows were built from this account's own mail and store.
+    # A row that already names someone else is left alone, and the
+    # send check then refuses it.
+    parsed = carry_source_owner(user_id, parsed)
     success = sender.generate_and_send(
         recipient_emails, parsed, parsed.get('_email_count', 0))
     if not success:

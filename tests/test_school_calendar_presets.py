@@ -125,30 +125,53 @@ def test_ecfs_and_avenues_are_unchanged():
 
 def test_find_calendar_hides_a_generic_row_from_a_family_it_does_not_fit(tmp_path):
     db = _db(str(tmp_path))
-    assert sc.seed_all_presets(db) >= 1
-    # The row exists (shared, seeded on boot) ...
-    assert db.get_school_calendar_by_key('eisenhower') is not None
-    # ... but a NY family with no Hopkins mail never resolves to it.
+    uid = _user(db, email='hopkins.family@example.com', school='Eisenhower Middle School')
+    db.mark_email_processed(
+        'm-hop', 'Welcome', 'office@hopkinsschools.org', user_id=uid)
+    assert sc.seed_presets_for_user(db, uid, db.get_user_children(uid)) >= 1
+    assert db.get_school_calendar_by_key('eisenhower', uid) is not None
+    # No account, no row — even for a context that would match the preset.
     assert sc.find_calendar(db, 'Eisenhower Middle School', user_ctx=NY_NO_MAIL) is None
     assert sc.find_calendar(db, 'Eisenhower') is None
-    # A family whose inbox carries hopkinsschools.org mail does.
-    row = sc.find_calendar(db, 'Eisenhower Middle School', user_ctx=HOPKINS_MAIL)
+    assert sc.find_calendar(db, 'Eisenhower Middle School', user_ctx=HOPKINS_MAIL) is None
+    # The family whose inbox carries hopkinsschools.org mail reads its own copy.
+    row = sc.find_calendar(
+        db, 'Eisenhower Middle School', user_ctx=sc.user_context(db, uid))
     assert row and row['school_key'] == 'eisenhower'
-    # ECFS resolves as before, context or not.
-    assert sc.find_calendar(db, 'ECFS') is not None
-    assert sc.find_calendar(db, 'ECFS', user_ctx=NY_NO_MAIL) is not None
-    # The full name in the school's own timezone keys onto the same row.
-    chicago = {'timezone': 'America/Chicago', 'sender_domains': set()}
-    row = sc.find_calendar(db, 'Eisenhower Elementary Hopkins', user_ctx=chicago)
-    assert row and row['school_key'] == 'eisenhower'
-    assert sc.find_calendar(db, 'Eisenhower Elementary Hopkins', user_ctx=NY_NO_MAIL) is None
+    assert row['user_id'] == uid
+    # A second family at a lookalike name does not see that copy.
+    other = _user(db, email='other.ny@example.com', school='Eisenhower Middle School',
+                  kid='Bea')
+    assert sc.find_calendar(
+        db, 'Eisenhower Middle School', user_ctx=sc.user_context(db, other)) is None
+    # ECFS is still per account. No account sees nothing.
+    assert sc.find_calendar(db, 'ECFS') is None
+    assert sc.find_calendar(db, 'ECFS', user_ctx=NY_NO_MAIL) is None
+    ecfs = _user(db, email='ecfs.family@example.com', school='ECFS', kid='Jack')
+    assert sc.seed_presets_for_user(db, ecfs, db.get_user_children(ecfs)) >= 1
+    assert sc.find_calendar(
+        db, 'ECFS', user_ctx=sc.user_context(db, ecfs)) is not None
+    # The full name in the school's timezone gets its own copy, not theirs.
+    chicago = _user(
+        db, email='chicago.family@example.com', tz='America/Chicago',
+        school='Eisenhower Elementary Hopkins', kid='June')
+    assert sc.seed_presets_for_user(db, chicago, db.get_user_children(chicago)) >= 1
+    own = sc.find_calendar(
+        db, 'Eisenhower Elementary Hopkins', user_ctx=sc.user_context(db, chicago))
+    assert own and own['school_key'] == 'eisenhower'
+    assert own['id'] != row['id']
+    assert sc.find_calendar(
+        db, 'Eisenhower Elementary Hopkins', user_ctx=NY_NO_MAIL) is None
 
 
 def test_seeder_still_sees_its_own_generic_row(tmp_path):
     db = _db(str(tmp_path))
-    assert sc.seed_all_presets(db) >= 1
+    uid = _user(db, email='hopkins.boot@example.com', school='Eisenhower Middle School')
+    db.mark_email_processed(
+        'm-boot', 'Welcome', 'office@hopkinsschools.org', user_id=uid)
+    assert sc.seed_presets_for_user(db, uid, db.get_user_children(uid)) >= 1
     # Second boot is a no-op: the seeder must find the Eisenhower row it
-    # wrote, or it would rewrite every generic preset on every boot.
+    # wrote for this account, or it would rewrite it on every boot.
     assert sc.seed_all_presets(db) == 0
 
 
@@ -170,9 +193,9 @@ def test_user_context_reads_timezone_and_seen_sender_domains(tmp_path):
 
 def test_ny_family_gets_no_hopkins_holidays_until_the_school_writes(tmp_path):
     db = _db(str(tmp_path))
-    sc.seed_all_presets(db)
     uid = _user(db)
     children = db.get_user_children(uid)
+    assert sc.seed_all_presets(db) == 0
 
     # Nothing seeds, nothing resolves, nothing merges, no kid is pinned.
     assert sc.seed_presets_for_user(db, uid, children) == 0
@@ -195,6 +218,7 @@ def test_ny_family_gets_no_hopkins_holidays_until_the_school_writes(tmp_path):
     # a Hopkins family: the preset applies and the kid pin is theirs.
     db.mark_email_processed('m1', 'Welcome back', 'office@hopkinsschools.org', user_id=uid)
     ctx = sc.user_context(db, uid)
+    assert sc.seed_presets_for_user(db, uid, children) == 1
     cals = sc.calendars_for_user(db, uid)
     assert len(cals) == 1 and cals[0]['school_key'] == 'eisenhower'
     parsed = sc.merge_published_school_days(

@@ -324,7 +324,11 @@ class TestReleasedLetters:
             [HOLDER], one_brain_parsed(), 1, dry_run=True)['html']
         text = f'Open Dashboard: {BASE}/dashboard\nUnsubscribe: {BASE}/unsubscribe'
         hold_id = world['db'].create_held_digest(
-            world['uid'], HOLDER, 'first_letter_freeze|{}', html,
+            world['uid'], HOLDER, 'first_letter_freeze|' + json.dumps({
+                'account_ownership': {
+                    'recipient': world['uid'], 'rows': 0, 'owners': [],
+                },
+            }), html,
             subject='Your daily briefing', text_body=text,
             recipients=json.dumps([HOLDER, COPARENT]))
         return world['db'].get_held_digest(hold_id)

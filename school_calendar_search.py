@@ -396,12 +396,19 @@ def search_targets(db, today, include_skipped=False):
         if len(name) < 2 or _name_too_vague(name):
             reason = 'name_too_vague'
         else:
-            try:
-                cal = school_calendar.find_calendar(
-                    db, name, user_ctx=school_calendar.ANY_FAMILY)
-            except Exception:
-                cal = None
-            if not school_needs_search(db, cal, today_iso):
+            # Thin means this account has no year of its own. One family's
+            # saved days never count as another family's calendar.
+            thin = False
+            for uid in g['user_ids']:
+                try:
+                    cal = school_calendar.find_calendar(
+                        db, name, user_ctx={'user_id': uid})
+                except Exception:
+                    cal = None
+                if school_needs_search(db, cal, today_iso):
+                    thin = True
+                    break
+            if not thin:
                 reason = 'not_thin'
             elif _review_block(key, today):
                 reason = _review_block(key, today)
@@ -1205,8 +1212,19 @@ def _days_off(dates, as_of):
     return out[:80]
 
 
+def _store_for_account(db, result, user_id, as_of):
+    """Save this public find onto one account. No account, no row."""
+    owner = str(user_id or '').strip()
+    if not owner:
+        return False
+    result['user_id'] = owner
+    school_calendar._apply_discovery_candidate(
+        db, result, apply_pages=True, as_of=as_of)
+    return bool(result.get('stored'))
+
+
 def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
-                    pdf_http_get=None, claude_call=None):
+                    pdf_http_get=None, claude_call=None, user_id=None):
     """Follow the verified domain/URLs through discover_school, and
     store only what passes the same trust floor a scraped page already
     has to. Thinness is re-checked BOTH before doing any of this work
@@ -1219,9 +1237,12 @@ def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
     today_iso = _as_iso(as_of) if as_of else _as_iso(datetime.utcnow().date())
 
     def _still_thin():
+        owner = str(user_id or '').strip()
+        if not owner:
+            return True
         try:
             existing = school_calendar.find_calendar(
-                db, school, user_ctx=school_calendar.ANY_FAMILY)
+                db, school, user_ctx={'user_id': owner})
         except Exception:
             existing = None
         return school_needs_search(db, existing, today_iso)
@@ -1261,8 +1282,10 @@ def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
                     'reason': 'feed_year_or_count',
                     'source_url': winner.get('url')}
         if execute:
-            school_calendar._apply_discovery_candidate(
-                db, result, apply_pages=True, as_of=as_of)
+            saved = _store_for_account(db, result, user_id, as_of)
+            if not saved:
+                return {'outcome': 'no_account', 'stored': False,
+                        'source_url': winner.get('url')}
             return {'outcome': 'saved', 'stored': True, 'n': len(dates),
                     'n_structure': winner.get('n_structure') or 0,
                     'source_url': winner.get('url')}
@@ -1281,8 +1304,10 @@ def fetch_and_store(db, school, verified, execute, as_of, http_get=None,
                     'reason': 'page_year_or_count',
                     'source_url': winner.get('url')}
         if execute:
-            school_calendar._apply_discovery_candidate(
-                db, result, apply_pages=True, as_of=as_of)
+            saved = _store_for_account(db, result, user_id, as_of)
+            if not saved:
+                return {'outcome': 'no_account', 'stored': False,
+                        'source_url': winner.get('url')}
             return {'outcome': 'saved', 'stored': True, 'n': len(cleaned),
                     'n_structure': school_calendar._n_structure(cleaned),
                     'source_url': winner.get('url')}

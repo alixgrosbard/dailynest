@@ -65,6 +65,27 @@ class TestWeeklySeries:
         # The kept row is a copy: the stored row is never rewritten.
         assert rows[0]['description'].endswith('$45 per kid.')
 
+    def test_series_last_stamp_extends_the_through_date(self):
+        days = ('2026-10-11', '2026-10-18', '2026-10-25', '2026-11-01', '2026-11-08')
+        rows = [_soccer(d, f'e{i}') for i, d in enumerate(days)]
+        rows[0]['_series_last'] = '2026-12-13'
+        kept, _dropped = rh.collapse_weekly_series(rows)
+        assert len(kept) == 1
+        assert kept[0]['description'].endswith('Every Sunday through Dec 13.')
+        assert rows[0]['description'].endswith('$45 per kid.')
+
+    def test_series_last_does_not_double_an_existing_through_note(self):
+        days = ('2026-10-11', '2026-10-18', '2026-10-25', '2026-11-01', '2026-11-08')
+        rows = [_ev('Soccer Superstars: Sunday soccer', d, f'e{i}', time='10:30 AM',
+                    description='Private class. Every Sunday through Nov 8.')
+                for i, d in enumerate(days)]
+        rows[0]['_series_last'] = '2026-12-13'
+        kept, _dropped = rh.collapse_weekly_series(rows)
+        assert len(kept) == 1
+        assert kept[0]['description'].count('through') == 1
+        assert kept[0]['description'].count('Dec 13') == 1
+        assert 'Nov 8' not in kept[0]['description']
+
     def test_a_missing_week_lists_the_dates(self):
         # Answer-key family-06: Oct 4, then Oct 18 and Oct 25 (no class Oct 11).
         rows = [_ev('Religious School: 7th grade Sunday session', d, f'e{i}',

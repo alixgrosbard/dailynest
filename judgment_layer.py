@@ -862,9 +862,10 @@ def _prompt_fingerprint(text: str) -> str:
 
 
 def _judge_input_hash(model: str, user_message: str,
-                      prompt_version: str = None) -> str:
+                      prompt_version: str = None, user_id: str = None) -> str:
     basis = "|".join((_CACHE_SCHEMA_V, model or "",
                       prompt_version or judge_prompt_version(),
+                      str(user_id or ""),
                       user_message or ""))
     return hashlib.sha256(basis.encode("utf-8")).hexdigest()
 
@@ -929,7 +930,7 @@ def _run_haiku_shadow(client, model: str, user_message: str,
         SHADOW_STATS["agree" if agree else "disagree"] += 1
         from database import Database
         Database().add_judge_shadow_result(
-            input_hash=_judge_input_hash(model, user_message),
+            input_hash=_judge_input_hash(model, user_message, user_id=user_id),
             sonnet_verdict=sv.get("relevance") or "",
             shadow_verdict=hv.get("relevance") or "",
             agree=agree, sonnet_model=model, shadow_model=smodel,
@@ -959,9 +960,10 @@ def _judge_model_text(client, model: str, user_message: str, caller: str,
     if verdict_cache_enabled():
         try:
             cache_key = _judge_input_hash(model, user_message,
-                                          prompt_version=prompt_v)
+                                          prompt_version=prompt_v,
+                                          user_id=user_id)
             from database import Database
-            row = Database().get_judge_cached_verdict(cache_key)
+            row = Database().get_judge_cached_verdict(cache_key, user_id=user_id)
             if row and (row.get("raw_response") or "").strip():
                 CACHE_STATS["hits"] += 1
                 print(f"[judge-cache] HIT {cache_key[:12]} caller={caller} "
@@ -989,7 +991,8 @@ def _judge_model_text(client, model: str, user_message: str, caller: str,
             Database().put_judge_cached_verdict(
                 input_hash=cache_key, model=model,
                 prompt_version=prompt_v,
-                raw_response=text, verdict_json=_extract_json_object(text))
+                raw_response=text, verdict_json=_extract_json_object(text),
+                user_id=user_id)
         except Exception as e:  # noqa: BLE001 — store failure never hurts
             print(f"[judge-cache] store failed (non-fatal): {e}")
     if haiku_shadow_enabled():
