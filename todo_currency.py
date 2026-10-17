@@ -531,7 +531,11 @@ def _missing_requirement(task, sentence):
 
 _CATEGORY_RE = re.compile(
     r'\b(adults?|students?|kids?|children|child)\b', re.IGNORECASE)
-_STEP_SPLIT_RE = re.compile(r'\s*(?:;|\band\b)\s*', re.IGNORECASE)
+# A price belongs to the words in its own clause. The next clause's
+# label must not steal it ("Adults: $12; students: $5").
+_CLAUSE_BOUNDARY_RE = re.compile(r';|\n+|\band\b', re.IGNORECASE)
+_STEP_CONNECTOR_RE = re.compile(
+    r'(?:[\s,;]*)(?:\b(?:and|then)\b[\s,;]*)+$', re.IGNORECASE)
 
 
 def _refresh_prices(row, emails):
@@ -599,30 +603,53 @@ def _prices_by_category(text):
 
 
 def _category_near(text, start, end):
-    window_start = max(0, start - 40)
-    window_end = min(len(text), end + 40)
-    window = text[window_start:window_end]
-    price_start = start - window_start
-    price_end = end - window_start
+    """The group named in the same clause as this amount.
+
+    "Adults: $12; students: $5" keeps $12 with adults. The label after
+    the semicolon is a different clause.
+    """
+    clause_start, clause_end = _clause_bounds(text or '', start, end)
+    found = []
+    for cat in _CATEGORY_RE.finditer(text or ''):
+        if cat.end() <= clause_start or cat.start() >= clause_end:
+            continue
+        found.append(cat)
+    if not found:
+        return ''
+    keys = {_category_key(cat.group(1)) for cat in found}
+    keys.discard('')
+    if len(keys) == 1:
+        return next(iter(keys))
     best = ''
     best_dist = None
-    best_after = False
-    for cat in _CATEGORY_RE.finditer(window):
-        after = cat.start() >= price_end
-        if cat.end() <= price_start:
-            dist = price_start - cat.end()
-        elif after:
-            dist = cat.start() - price_end
+    best_before = False
+    for cat in found:
+        before = cat.end() <= start
+        if before:
+            dist = start - cat.end()
+        elif cat.start() >= end:
+            dist = cat.start() - end
         else:
             dist = 0
-        # "$5 for students" names the group after the amount. On a tie,
-        # that beats the group that came before it.
+            before = True
         if (best_dist is None or dist < best_dist
-                or (dist == best_dist and after and not best_after)):
+                or (dist == best_dist and before and not best_before)):
             best_dist = dist
-            best_after = after
+            best_before = before
             best = cat.group(1)
     return _category_key(best)
+
+
+def _clause_bounds(text, start, end):
+    """Start and end of the clause that holds the price at [start, end)."""
+    left = 0
+    right = len(text)
+    for match in _CLAUSE_BOUNDARY_RE.finditer(text):
+        if match.start() <= start:
+            left = match.end()
+        elif match.start() >= end and match.start() < right:
+            right = match.start()
+    return left, right
 
 
 def _category_key(word):
@@ -652,7 +679,7 @@ def _replace_categorized_prices(text, changes):
 
 
 def _related_emails(row, emails):
-    """Emails about this to-do: its source, the same thread, or the same thing."""
+    """Emails about this same activity. A shared subject is not enough."""
     source = _source_email(row, emails)
     related = []
     seen = set()
@@ -667,18 +694,10 @@ def _related_emails(row, emails):
         related.append(email)
 
     add(source)
-    source_thread = _thread(source)
-    source_subject = _subject_key(source.get('subject') if source else
-                                  row.get('source_subject'))
-    task_tokens = _tokens(row.get('task'))
     for email in emails or []:
-        if source_thread and _thread(email) == source_thread:
-            add(email)
+        if email is source:
             continue
-        if source_subject and _subject_key(email.get('subject')) == source_subject:
-            add(email)
-            continue
-        if len(task_tokens & _tokens(_email_text(email))) >= 2:
+        if _same_thing(row, source, email, ''):
             add(email)
     return related
 
@@ -686,9 +705,8 @@ def _related_emails(row, emails):
 def _closed_by_later_mail(row, rows, emails, children):
     """True only when every ask in the to-do is confirmed.
 
-    One finished step does not finish the others. A confirmation that
-    does not name this activity, and is not in its thread, does not
-    count. Being the only registration in the letter is not proof.
+    One finished step does not finish the others. A shared subject, or
+    a thread whose subject does not name the activity, is not proof.
     """
     del rows  # the other rows are not evidence about this one
     steps = _closable_steps(row)
@@ -731,48 +749,66 @@ def _closable_steps(row):
 
 
 def _ask_steps(task):
-    parts = [part.strip() for part in _STEP_SPLIT_RE.split(task or '')
-             if part and part.strip()]
-    if not parts:
+    """One piece per required action, including "then pay"."""
+    spans = _ask_spans(task)
+    if len(spans) <= 1:
         return [task] if task else []
     steps = []
-    buf = parts[0]
-    for part in parts[1:]:
-        if _ask_kinds(part):
-            steps.append(buf)
-            buf = part
-        else:
-            buf = f'{buf} and {part}'
-    steps.append(buf)
-    return steps
+    for index, (start, _end, _kind) in enumerate(spans):
+        stop = spans[index + 1][0] if index + 1 < len(spans) else len(task)
+        begin = 0 if index == 0 else start
+        piece = _STEP_CONNECTOR_RE.sub('', task[begin:stop]).strip(' ,;')
+        if piece:
+            steps.append(piece)
+    return steps or ([task] if task else [])
+
+
+def _ask_spans(text):
+    found = []
+    for kind, pattern in _ASK_RE.items():
+        for match in pattern.finditer(text or ''):
+            found.append((match.start(), match.end(), kind))
+    found.sort()
+    spans = []
+    last_end = -1
+    for start, end, kind in found:
+        if start < last_end:
+            continue
+        spans.append((start, end, kind))
+        last_end = end
+    return spans
 
 
 def _step_done(step, row, emails, children):
-    """A later email confirms this step of this same activity."""
+    """Every action in this step is confirmed for this same activity."""
     kinds = _ask_kinds(step)
-    if not kinds:
+    if not kinds or _NEVER_CLOSE_RE.search(step):
         return False
+    return all(_kind_confirmed(kind, step, row, emails, children)
+               for kind in kinds)
+
+
+def _kind_confirmed(kind, step, row, emails, children):
     step_row = dict(row)
     step_row['task'] = step
+    # The pay half of "register, then pay" still has to be THIS activity.
+    step_row['_activity_task'] = row.get('task') or step
     source = _source_email(row, emails)
     for email in emails or []:
         if source is not None and email is source:
             continue
         if not _is_later(email, source, row):
             continue
-        for kind in kinds:
-            for receipt_kind in _receipt_kinds(kind):
-                sentence = _receipt_sentence(email, receipt_kind)
-                if not sentence:
-                    continue
-                if not _child_ok(row, sentence, children):
-                    continue
-                if _conflicts(step_row, source, sentence, email):
-                    continue
-                # Same thread, same subject, or the activity's own name.
-                # A receipt that only names the child is a different event.
-                if _same_thing(step_row, source, email, sentence):
-                    return True
+        for receipt_kind in _receipt_kinds(kind):
+            sentence = _receipt_sentence(email, receipt_kind)
+            if not sentence:
+                continue
+            if not _child_ok(row, sentence, children):
+                continue
+            if _conflicts(step_row, source, sentence, email):
+                continue
+            if _same_thing(step_row, source, email, sentence):
+                return True
     return False
 
 
@@ -817,15 +853,34 @@ def _ask_kind(text):
 
 
 def _same_thing(row, source, email, sentence):
-    if source is not None and _thread(source) and _thread(source) == _thread(email):
-        return True
-    if _subject_key(email.get('subject')) and _subject_key(
-            email.get('subject')) == _subject_key(
-            (source or {}).get('subject') or row.get('source_subject')):
-        return True
-    task_tokens = _tokens(row.get('task'))
+    """The later email is about this activity.
+
+    A reused subject such as "Weekly newsletter" is not the activity.
+    The activity's own name has to appear, or the later email has to
+    sit on a thread whose subject already names it.
+    """
+    activity = _activity_tokens(row)
     other = _tokens(_email_text(email)) | _tokens(sentence)
-    return len(task_tokens & other) >= 2
+    if activity and len(activity & other) >= min(2, len(activity)):
+        return True
+    return _activity_thread(source, email, activity)
+
+
+def _activity_tokens(row):
+    text = ''
+    if isinstance(row, dict):
+        text = row.get('_activity_task') or row.get('task') or ''
+    return _tokens(text)
+
+
+def _activity_thread(source, email, activity):
+    """A reply on a thread whose subject names this activity."""
+    if not activity or source is None:
+        return False
+    if not _thread(source) or _thread(source) != _thread(email):
+        return False
+    named = activity & _tokens(source.get('subject'))
+    return len(named) >= min(2, len(activity))
 
 
 def _conflicts(row, source, sentence, email):
