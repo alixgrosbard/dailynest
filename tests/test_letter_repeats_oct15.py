@@ -122,6 +122,38 @@ class TestTicketConfirmationStaysTwo:
         kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
         assert len(kept) == 2
 
+    def test_a_shared_guest_list_does_not_hide_a_different_purchase(self):
+        # The detail matches. The titles do not: two child tickets are not
+        # one adult ticket.
+        rows = [
+            _event('Two child tickets purchased',
+                   'Name will be on the guest list.'),
+            _event('One adult ticket purchased',
+                   'Name will be on the guest list.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+        shown = _shown(kept)
+        assert 'Two child' in shown
+        assert 'One adult' in shown or 'adult' in shown
+
+    def test_the_same_wording_at_two_places_stays_two_events(self):
+        castle = _event(
+            'Castle day',
+            'Two child tickets purchased; name will be on the guest list.')
+        castle['location'] = 'Hempstead House'
+        museum = _event(
+            'Princess day',
+            'Two child tickets purchased; name will be on the guest list.')
+        museum['location'] = 'Children Museum'
+        rows = [castle, museum]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+        titles = {r['title'] for r in kept}
+        assert titles == {'Castle day', 'Princess day'}
+
 
 class TestSchoolDayOffFoldsOnce:
     def test_the_calendar_row_and_the_email_row_are_one_day(self):

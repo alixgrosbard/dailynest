@@ -3515,9 +3515,85 @@ def _closure_same_fact(ra, rb, kind, kid_names, org_names) -> bool:
     return False
 
 
+def _count_and_audience(text):
+    """Counts and child/adult audience read off a whole row, not one line.
+    A shared guest-list sentence must not hide a different purchase."""
+    counts, audience = set(), set()
+    for match in _COUNT_RE.finditer(text or ''):
+        raw, noun = match.group(1).lower(), match.group(2).lower()
+        counts.add(_COUNT_WORD.get(raw, raw.lstrip('0') or '0'))
+        if noun in _CHILD_AUDIENCE:
+            audience.add('child')
+        elif noun in _ADULT_AUDIENCE:
+            audience.add('adult')
+    return frozenset(counts), frozenset(audience)
+
+
+def _row_plain_text(row, kind) -> str:
+    parts = [row_title(row, kind)]
+    for key in ('title', 'task', 'description', 'location'):
+        parts.append(str((row or {}).get(key) or ''))
+    return ' '.join(parts)
+
+
+def _row_places(row, kid_names, org_names):
+    """Places named on the row: the location field, and the last "at" tail
+    in the title or detail. Empty when the row names none."""
+    places = []
+
+    def add(text):
+        tokens = significant_tokens(text or '', kid_names, org_names)
+        if tokens and tokens not in places:
+            places.append(tokens)
+
+    location = ' '.join(str((row or {}).get('location') or '').split())
+    if location:
+        add(location)
+    for key in ('title', 'task', 'description'):
+        text = str((row or {}).get(key) or '')
+        tails = list(_PLACE_TAIL_RE.finditer(text))
+        if tails:
+            add(tails[-1].group(1))
+    return places
+
+
+def _places_conflict(left, right) -> bool:
+    """True when both rows name a place and none of those places agree.
+    One side with no place is not a conflict: the other row is what named it."""
+    if not left or not right:
+        return False
+    for a in left:
+        for b in right:
+            if a <= b or b <= a:
+                return False
+    return True
+
+
+def _confirmation_facts_conflict(ra, rb, kind, kid_names, org_names) -> bool:
+    """The whole rows disagree, so no single shared sentence may fold them."""
+    text_a = _row_plain_text(ra, kind)
+    text_b = _row_plain_text(rb, kind)
+    counts_a, audience_a = _count_and_audience(text_a)
+    counts_b, audience_b = _count_and_audience(text_b)
+    if counts_a and counts_b and counts_a != counts_b:
+        return True
+    if (audience_a and audience_b and len(audience_a) == 1
+            and len(audience_b) == 1 and audience_a != audience_b):
+        return True
+    return _places_conflict(
+        _row_places(ra, kid_names, org_names),
+        _row_places(rb, kid_names, org_names))
+
+
 def _rows_share_confirmation(ra, rb, kind, kid_names, org_names) -> bool:
     """A title and its detail are read apart, so a short title ("Castle
-    day") does not dilute the confirmation written under it."""
+    day") does not dilute the confirmation written under it. Counts,
+    audience, and place are read off the whole row first: a shared
+    guest-list line is not the same purchase, and the same wording at two
+    places is not the same event."""
+    if _confirmation_facts_conflict(ra, rb, kind, kid_names, org_names):
+        return False
+
     def views(row):
         found = []
         seen = set()
