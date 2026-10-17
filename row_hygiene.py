@@ -3355,10 +3355,10 @@ def _views_match(left, right) -> bool:
         return False
     if neg_a != neg_b or core_a != core_b:
         return False
-    # The count stays tied to who it is for. Two child plus one adult is
-    # not one child plus two adult, and child versus adult disagrees
-    # even when neither line gives a number.
-    if pairs_a and pairs_b and pairs_a != pairs_b:
+    # The count stays tied to who it is for. A line that states "two" and
+    # a line that states no number are not the same purchase, just as two
+    # child plus one adult is not one child plus two adult.
+    if pairs_a != pairs_b:
         return False
     if place_a and place_b and not (place_a <= place_b or place_b <= place_a):
         return False

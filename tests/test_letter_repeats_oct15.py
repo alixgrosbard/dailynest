@@ -94,6 +94,21 @@ class TestTicketConfirmationFolds:
         assert '127 Middle Neck Road' in collapsed
         assert 'purchased' not in collapsed.lower()
 
+    def test_a_missing_count_inside_one_detail_stays(self):
+        # "Two" is the quantity. The next sentence does not repeat it,
+        # so it must not be deleted.
+        detail = (
+            'Two tickets purchased; name will be on the guest list. '
+            'General admission tickets. '
+            'Name will be on the guest list at Hempstead House.'
+        )
+        collapsed = rh.collapse_repeated_facts(detail)
+        lowered = collapsed.lower()
+        assert 'two' in lowered
+        assert 'general admission' in lowered
+        assert 'hempstead' in lowered
+        assert 'guest list' in lowered
+
     def test_an_unchanged_detail_is_the_same_text(self):
         detail = 'Bring a water bottle. Wear sneakers.'
         assert rh.collapse_repeated_facts(detail) == detail
