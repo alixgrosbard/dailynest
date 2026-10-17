@@ -1,0 +1,532 @@
+"""Put a stated clock back on a row that says "time to confirm".
+
+Rule 12a tells the writer to use that phrase only when two different
+start times are stated and the newest email does not pick one. A later
+reminder, a receipt, or a stored row with no clock is not a second time.
+The writer was treating a blank as a disagreement and dropping the clock
+the email actually gave. A clock written in another zone ("1:00 PM
+Pacific") was also shown as if it were already in the family's zone.
+
+This pass runs on the letter about to send. It reads only the emails
+handed to this call (this family's window, plus originals fetched for
+these rows in this same call). It keeps nothing afterward, and an email
+that names a different account is ignored.
+
+A real clock the writer already chose is left alone, unless it is the
+same clock with the zone dropped. An empty time stays empty. A true tie
+stays "time to confirm".
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
+
+import date_second_read as dsr
+
+_PHRASE = re.compile(r'(?i)^\s*time to confirm\s*[.!]?\s*$')
+_DAY = re.compile(r'^(\d{4}-\d{2}-\d{2})')
+_ZONE_TAIL = re.compile(
+    r'(?i)^\s*(?:\(\s*)?(?:'
+    r'(?:pacific|eastern|central|mountain|alaska|hawaii|atlantic)'
+    r'(?:\s+(?:standard|daylight))?(?:\s+time)?'
+    r'|(?:PST|PDT|MST|MDT|CST|CDT|EST|EDT|AKST|AKDT|HST|UTC|GMT|'
+    r'PT|ET|CT|MT|AKT|HT)'
+    r')\b\)?')
+_ZONE_PHRASE = re.compile(
+    r'(?i)\b((?:pacific|eastern|central|mountain|alaska|hawaii|atlantic)'
+    r'(?:\s+(?:standard|daylight))?(?:\s+time)?'
+    r'|(?:PST|PDT|MST|MDT|CST|CDT|EST|EDT|AKST|AKDT|HST|UTC|GMT|'
+    r'PT|ET|CT|MT|AKT|HT))\b')
+
+# A named zone with no standard/daylight word follows that place's own
+# clock, including the fall-back. An explicit PST/PDT does not.
+_NAMED_ZONE = {
+    'pacific': 'America/Los_Angeles',
+    'pt': 'America/Los_Angeles',
+    'eastern': 'America/New_York',
+    'et': 'America/New_York',
+    'central': 'America/Chicago',
+    'ct': 'America/Chicago',
+    'mountain': 'America/Denver',
+    'mt': 'America/Denver',
+    'alaska': 'America/Anchorage',
+    'akt': 'America/Anchorage',
+    'hawaii': 'Pacific/Honolulu',
+    'ht': 'Pacific/Honolulu',
+    'atlantic': 'America/Halifax',
+}
+_FIXED_HOURS = {
+    'pst': -8, 'pdt': -7,
+    'est': -5, 'edt': -4,
+    'cst': -6, 'cdt': -5,
+    'mst': -7, 'mdt': -6,
+    'akst': -9, 'akdt': -8,
+    'hst': -10,
+    'utc': 0, 'gmt': 0,
+}
+_FIXED_NAME = {
+    ('pacific', 'standard'): -8, ('pacific', 'daylight'): -7,
+    ('eastern', 'standard'): -5, ('eastern', 'daylight'): -4,
+    ('central', 'standard'): -6, ('central', 'daylight'): -5,
+    ('mountain', 'standard'): -7, ('mountain', 'daylight'): -6,
+    ('alaska', 'standard'): -9, ('alaska', 'daylight'): -8,
+    ('hawaii', 'standard'): -10, ('hawaii', 'daylight'): -10,
+    ('atlantic', 'standard'): -4, ('atlantic', 'daylight'): -3,
+}
+_FAMILY_LABEL = {
+    'America/New_York': 'ET',
+    'America/Detroit': 'ET',
+    'America/Indiana/Indianapolis': 'ET',
+    'America/Chicago': 'CT',
+    'America/Denver': 'MT',
+    'America/Boise': 'MT',
+    'America/Phoenix': 'MT',
+    'America/Los_Angeles': 'PT',
+    'America/Anchorage': 'AKT',
+    'Pacific/Honolulu': 'HT',
+    'UTC': 'UTC',
+}
+
+
+def emails_for_this_letter(emails, originals=None):
+    """The emails this call may read. Nothing is stored."""
+    pool = []
+    seen = set()
+    extra = []
+    if isinstance(originals, dict):
+        extra = [v for v in originals.values() if isinstance(v, dict)]
+    for em in list(emails or []) + extra:
+        if not isinstance(em, dict):
+            continue
+        key = str(em.get('gmail_id') or em.get('id') or '').strip() or str(id(em))
+        if key in seen:
+            continue
+        seen.add(key)
+        pool.append(em)
+    return pool
+
+
+def repair_stated_times(parsed, emails, family_timezone=None):
+    """Fill "time to confirm" from this call's emails, and put a dropped
+    zone back on the same clock. Returns the same parsed dict."""
+    if not isinstance(parsed, dict):
+        return parsed
+    family_tz = str(family_timezone or '').strip()
+    email_list = emails_for_this_letter(emails)
+    restored = labeled = 0
+    for row in parsed.get('events') or []:
+        if _skip(row):
+            continue
+        phrase = bool(_PHRASE.match(str(row.get('time') or '')))
+        have = '' if phrase else (dsr._clock_of(row.get('time')) or '')
+        if not phrase and not have:
+            continue
+        chosen = _choose(_readings(row, email_list))
+        if not chosen:
+            continue
+        event_day = _event_day(row)
+        if phrase:
+            shown, date_hhmm = _display(chosen, event_day, family_tz)
+            _write(row, shown, date_hhmm)
+            restored += 1
+            continue
+        if chosen['hhmm'] != have or not chosen.get('zone'):
+            continue
+        if _zone_phrase(row.get('time')):
+            continue
+        local = _as_family(chosen['hhmm'], chosen.get('spec'), event_day, family_tz)
+        if local and local['same']:
+            continue
+        shown, date_hhmm = _display(chosen, event_day, family_tz)
+        if shown.strip() == str(row.get('time') or '').strip():
+            continue
+        _write(row, shown, date_hhmm)
+        labeled += 1
+    if restored or labeled:
+        print(f'[stated-time] restored={restored} labeled={labeled}')
+    return parsed
+
+
+# ----------------------------------------------------------------- reading
+
+
+def _readings(row, emails):
+    out = []
+    for email in emails:
+        text = dsr._email_text(email)
+        if not _about(email, row, text):
+            continue
+        when = _received(email)
+        bound = [u for u in dsr._units(text)
+                 if dsr._binds_row(u, row, 'event', text)]
+        kind, stmt = _collect(bound, text, when)
+        if kind == 'tie':
+            out.append(('tie', when, None))
+            continue
+        if kind == 'one':
+            out.append(('one', when, stmt))
+            continue
+        if not _owns(email, row):
+            continue
+        kind, stmt = _collect(dsr._units(text), text, when)
+        if kind == 'one':
+            out.append(('one', when, stmt))
+        elif kind == 'tie':
+            # This email is the row's own, and it states two clocks with
+            # nothing to say which one is the start.
+            out.append(('tie', when, None))
+    return out
+
+
+def _collect(units, email_text, when):
+    found = []
+    for unit in units:
+        got = _unit_statement(unit, email_text, when)
+        if got == 'tie':
+            return 'tie', None
+        if got:
+            found.append(got)
+    clocks = {s['hhmm'] for s in found}
+    if len(clocks) > 1:
+        return 'tie', None
+    if len(clocks) == 1:
+        return 'one', _best(found)
+    return None, None
+
+
+# date_second_read's clock pattern ends on a word boundary, which falls
+# before the last period of "a.m." / "p.m.". The gap then starts with "."
+# so "5:30 p.m. to 7:30 p.m." looks like two starts, and the copy drops
+# the period. This span keeps that period with the abbreviation.
+_CLOCK_SPAN_RE = re.compile(
+    r'(?i)\b('
+    r'\d{1,2}(?::\d{2})?\s*[ap]\.m\.'
+    r'|\d{1,2}(?::\d{2})?\s*[ap]\.m'
+    r'|\d{1,2}(?::\d{2})?\s*[ap]m'
+    r'|noon|midnight'
+    r'|\d{1,2}:\d{2}'
+    r')(?![A-Za-z])')
+
+
+def _abbr_period(text, end, matched):
+    if (end < len(text) and text[end] == '.'
+            and re.search(r'(?i)[ap]\.', matched or '')):
+        return end + 1
+    return end
+
+
+def _with_zone(text, start, end):
+    zone = _ZONE_TAIL.match(text[end:])
+    if zone:
+        end += zone.end()
+    return text[start:end].strip()
+
+
+def _unit_statement(unit, email_text, when):
+    text = unit or ''
+    starts = []
+    spans = {}
+    covered = []
+    for (a, b), start, _end in dsr._shared_meridiem_ranges(text):
+        b = _abbr_period(text, b, text[a:b])
+        covered.append((a, b))
+        if start not in spans:
+            starts.append(start)
+            spans[start] = (a, b)
+    prev_end = None
+    for match in _CLOCK_SPAN_RE.finditer(text):
+        if any(a <= match.start() < b for a, b in covered):
+            continue
+        end = _abbr_period(text, match.end(), match.group(1))
+        hhmm = dsr._clock_of(match.group(1))
+        if not hhmm:
+            prev_end = end
+            continue
+        before = text[:match.start()]
+        is_end = False
+        if prev_end is not None and dsr._RANGE_JOIN_RE.match(text[prev_end:match.start()]):
+            is_end = True
+        elif dsr._END_CUE_RE.search(before[-24:]):
+            is_end = True
+        prev_end = end
+        if is_end:
+            if starts:
+                left, _right = spans[starts[-1]]
+                spans[starts[-1]] = (left, end)
+            continue
+        if hhmm not in spans:
+            starts.append(hhmm)
+            spans[hhmm] = (match.start(), end)
+        else:
+            left, right = spans[hhmm]
+            if end - match.start() > right - left:
+                spans[hhmm] = (match.start(), end)
+    if len(starts) > 1:
+        return 'tie'
+    if len(starts) != 1:
+        return None
+    left, right = spans[starts[0]]
+    verbatim = _with_zone(text, left, right)
+    if not verbatim:
+        return None
+    return _decorate(verbatim, email_text, when, starts[0])
+
+
+def _decorate(verbatim, email_text, when, hhmm):
+    zone = _zone_phrase(verbatim)
+    if not zone:
+        zone = _global_zone_phrase(email_text)
+        if zone:
+            verbatim = f'{verbatim} {zone}'
+    return {
+        'hhmm': hhmm,
+        'verbatim': verbatim.strip(),
+        'zone': zone or '',
+        'spec': _zone_spec(zone) if zone else None,
+        'when': when,
+    }
+
+
+def _choose(readings):
+    ones = [r for r in readings if r[0] == 'one']
+    ties = [r for r in readings if r[0] == 'tie']
+    if not ones:
+        return None
+    clocks = {r[2]['hhmm'] for r in ones}
+    if len(clocks) == 1 and not ties:
+        return _best([r[2] for r in ones])
+    if any(r[1] is None for r in ones + ties):
+        return None
+    newest = max(r[1] for r in ones + ties)
+    top_ones = [r for r in ones if r[1] == newest]
+    top_ties = [r for r in ties if r[1] == newest]
+    if top_ties or len({r[2]['hhmm'] for r in top_ones}) != 1:
+        return None
+    return _best([r[2] for r in top_ones])
+
+
+def _best(statements):
+    def key(stmt):
+        return (
+            1 if stmt.get('zone') else 0,
+            stmt.get('when') or datetime.min.replace(tzinfo=timezone.utc),
+            len(stmt.get('verbatim') or ''),
+        )
+    return max(statements, key=key)
+
+
+# ----------------------------------------------------------------- display
+
+
+def _display(statement, event_day, family_tz):
+    verbatim = statement['verbatim']
+    spec = statement.get('spec')
+    if not spec:
+        hhmm = None if statement.get('zone') else statement['hhmm']
+        return verbatim, hhmm
+    local = _as_family(statement['hhmm'], spec, event_day, family_tz)
+    if not local:
+        return verbatim, None
+    if local['same'] or not local.get('label'):
+        return verbatim, statement['hhmm'] if local['same'] else None
+    extra = f"({local['pretty']} {local['label']})"
+    shown = verbatim if extra.lower() in verbatim.lower() else f'{verbatim} {extra}'
+    return shown, local['hhmm']
+
+
+def _as_family(hhmm, spec, event_day, family_tz):
+    if not spec or not family_tz or not event_day or not hhmm:
+        return None
+    try:
+        fam = ZoneInfo(family_tz)
+    except Exception:
+        return None
+    try:
+        hour, minute = int(hhmm[:2]), int(hhmm[3:5])
+        if spec[0] == 'fixed':
+            src = timezone(timedelta(hours=spec[1]))
+        else:
+            src = ZoneInfo(spec[1])
+        start = datetime(event_day.year, event_day.month, event_day.day,
+                         hour, minute, tzinfo=src)
+        there = start.astimezone(fam)
+    except Exception:
+        return None
+    label = _FAMILY_LABEL.get(family_tz)
+    pretty = ''
+    if label:
+        pretty = datetime.strptime(there.strftime('%H:%M'), '%H:%M').strftime('%-I:%M %p')
+    return {
+        'same': start.utcoffset() == there.utcoffset(),
+        'hhmm': there.strftime('%H:%M'),
+        'label': label,
+        'pretty': pretty,
+    }
+
+
+def _write(row, shown, date_hhmm):
+    row['time'] = shown
+    raw = str(row.get('date') or '')
+    match = _DAY.match(raw)
+    if not match:
+        return
+    day = match.group(1)
+    if date_hhmm:
+        row['date'] = f'{day} {date_hhmm}'
+    elif len(raw) > 10:
+        # A zone we could not convert must not stay on the date as if it
+        # were already the family's clock.
+        row['date'] = day
+
+
+def _zone_spec(phrase):
+    text = re.sub(r'\s+', ' ', str(phrase or '').strip().lower())
+    text = text.replace(' time', '').strip()
+    if text in _FIXED_HOURS:
+        return ('fixed', _FIXED_HOURS[text])
+    parts = text.split()
+    if len(parts) >= 2 and (parts[0], parts[1]) in _FIXED_NAME:
+        return ('fixed', _FIXED_NAME[(parts[0], parts[1])])
+    if text in _NAMED_ZONE:
+        return ('iana', _NAMED_ZONE[text])
+    return None
+
+
+def _zone_phrase(text):
+    match = _ZONE_PHRASE.search(str(text or ''))
+    return match.group(1) if match else ''
+
+
+def _global_zone_phrase(text):
+    match = dsr._GLOBAL_TZ_RE.search(str(text or ''))
+    if not match:
+        return ''
+    return _zone_phrase(match.group(0))
+
+
+# ------------------------------------------------------------------- whose
+
+
+def _skip(row):
+    if not isinstance(row, dict) or row.get('_check_hidden'):
+        return True
+    if row.get('_parent_decision_id'):
+        return True
+    if row.get('_school_calendar') or row.get('_school_calendar_key'):
+        return True
+    marks = ' '.join(str(row.get(k) or '') for k in (
+        'source_sender', 'source_subject', 'source')).lower()
+    if 'published school calendar' in marks or 'school_calendar' in marks:
+        return True
+    try:
+        from curated_events import is_curated_row
+        if is_curated_row(row):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _email_id(email):
+    for key in ('gmail_id', 'id', 'message_id'):
+        value = str(email.get(key) or '').strip()
+        if value:
+            return value
+    return ''
+
+
+def _row_ids(row):
+    found = set()
+    for key in ('gmail_id', 'source_email_id'):
+        value = str(row.get(key) or '').strip()
+        if value:
+            found.add(value)
+    return found
+
+
+def _mailbox(record, keys):
+    for key in keys:
+        value = str(record.get(key) or '').strip()
+        if value:
+            return value
+    return ''
+
+
+def _same_account(email, row):
+    box = _mailbox(email, ('source_mailbox_user_id', 'mailbox_user_id', 'user_id'))
+    row_box = _mailbox(row, ('source_mailbox_user_id',))
+    return not (box and row_box and box != row_box)
+
+
+def _norm_subject(text):
+    return re.sub(r'\s+', ' ', str(text or '')).strip().lower()
+
+
+def _owns(email, row):
+    if not _same_account(email, row):
+        return False
+    eid = _email_id(email)
+    if eid and eid in _row_ids(row):
+        return True
+    want = _norm_subject(row.get('source_subject'))
+    have = _norm_subject(email.get('subject'))
+    if not want or not have:
+        return False
+    if have == want:
+        return True
+    return min(len(have), len(want)) >= 12 and (want in have or have in want)
+
+
+def _about(email, row, text):
+    if not _same_account(email, row):
+        return False
+    if _owns(email, row):
+        return True
+    return any(dsr._binds_row(u, row, 'event', text) for u in dsr._units(text))
+
+
+def _received(email):
+    raw = email.get('received_at')
+    if raw in (None, ''):
+        raw = email.get('internal_date')
+    text = str(raw or '').strip()
+    if text.isdigit():
+        number = int(text)
+        if number > 10 ** 12:
+            number /= 1000.0
+        if number > 10 ** 8:
+            return datetime.fromtimestamp(number, tz=timezone.utc)
+    for key in ('received_at', 'date'):
+        text = str(email.get(key) or '').strip()
+        if not text or text.isdigit():
+            continue
+        try:
+            parsed = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+        try:
+            parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+    return None
+
+
+def _event_day(row):
+    match = _DAY.match(str(row.get('date') or ''))
+    if not match:
+        return None
+    try:
+        return datetime.strptime(match.group(1), '%Y-%m-%d').date()
+    except ValueError:
+        return None
