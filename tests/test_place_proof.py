@@ -59,7 +59,7 @@ Pick-up: 1:30 PM at Joe's Pizza, 20 Oak Avenue.
 
 
 def test_footer_address_is_not_the_venue_and_the_extra_row_goes():
-    good = _event('Fall Mitzvah Havdalah', 'WSCAH')
+    good = _event('Fall Mitzvah Havdalah', 'WSCAH', time='6:30 PM')
     extra = _event('Havdalah', '140 West 79th Street', time='6:30 PM')
     parsed = prove_letter_places(
         {'events': [good, extra], 'action_items': []}, [HAVDALAH], CHILDREN)
@@ -243,6 +243,93 @@ def test_drop_off_for_one_event_does_not_land_on_another():
     assert picture['location'] == 'the gym'
     assert 'Glam Salon' not in picture['location']
     assert haircut['location'].lower().startswith('drop-off at')
+
+
+def test_a_trailing_event_address_is_not_a_footer():
+    # The party address is the last line. It is not a signature, so the
+    # letter keeps it.
+    text = "Birthday party\nSaturday at 2 PM\n12 Elm Street"
+    body, footer = split_body(text)
+    assert '12 Elm Street' in body
+    assert 'Elm' not in footer
+    email = _email('g10', text)
+    row = _event('Birthday party', '12 Elm Street', gid='g10', time='2:00 PM')
+    prove_letter_places({'events': [row], 'action_items': []}, [email], CHILDREN)
+    assert row['location'] == '12 Elm Street'
+
+
+def test_a_mailing_block_is_still_a_footer_without_the_word_unsubscribe():
+    body, footer = split_body(
+        "Fall Mitzvah Havdalah at WSCAH.\n\n"
+        "Congregation Beth Shalom\n"
+        "140 West 79th Street\n"
+        "New York, NY 10024\n")
+    assert 'WSCAH' in body
+    assert '79th' not in body
+    assert '79th' in footer
+
+
+def test_each_outing_keeps_its_own_drop_off():
+    email = _email('g11', """Museum outing
+Drop-off: 9:00 AM at the Natural History Museum, 1 Art Street.
+Pick-up: 12:00 PM at the Natural History Museum, 1 Art Street.
+
+Swimming outing
+Drop-off: 1:00 PM at the Y Pool, 2 Water Lane.
+Pick-up: 3:00 PM at the Y Pool, 2 Water Lane.
+""")
+    museum = _event(
+        'Museum outing drop-off', 'somewhere else', gid='g11', time='9:00 AM')
+    swim = _event(
+        'Swimming outing drop-off', 'Natural History Museum, 1 Art Street',
+        gid='g11', time='1:00 PM')
+    prove_letter_places(
+        {'events': [museum, swim], 'action_items': []}, [email], CHILDREN)
+    assert 'Natural History' in museum['location']
+    assert 'Art Street' in museum['location']
+    assert 'Water' not in museum['location']
+    assert 'Y Pool' in swim['location']
+    assert 'Water Lane' in swim['location']
+    assert 'Art Street' not in swim['location']
+    assert 'Natural History' not in swim['location']
+    assert swim['location'].lower().find('drop-off') < swim['location'].lower().find('pick-up')
+
+
+def test_different_childrens_conferences_both_stay():
+    email = _email('g12', """Parent conference for Sam, Friday at 2:00 PM, Room 12.
+Parent conference for Ari, Friday at 2:20 PM, Room 14.
+
+Riverside School
+100 West 80th Street
+New York, NY 10024
+Unsubscribe
+""")
+    sam = _event(
+        'Parent conference', '100 West 80th Street', gid='g12',
+        time='2:00 PM', child='Sam')
+    ari = _event(
+        'Parent conference', 'Room 14', gid='g12', time='2:20 PM', child='Ari')
+    parsed = prove_letter_places(
+        {'events': [sam, ari], 'action_items': []}, [email], CHILDREN)
+    by_child = {row.get('child'): row for row in parsed['events']}
+    assert set(by_child) == {'Sam', 'Ari'}
+    assert '80th' not in (by_child['Sam'].get('location') or '')
+    assert 'Room 14' in by_child['Ari']['location']
+
+
+def test_same_clock_does_not_merge_two_children():
+    email = _email('g13', """Parent conference for Sam at 2:00 PM, Room 12.
+Parent conference for Ari at 2:00 PM, Room 14.
+""")
+    sam = _event(
+        'Parent conference', 'Room 12', gid='g13', time='2:00 PM', child='Sam')
+    ari = _event(
+        'Parent conference', 'Room 14', gid='g13', time='2:00 PM', child='Ari')
+    parsed = prove_letter_places(
+        {'events': [sam, ari], 'action_items': []}, [email], CHILDREN)
+    assert sorted(row.get('child') for row in parsed['events']) == ['Ari', 'Sam']
+    assert sam['location'] == 'Room 12'
+    assert ari['location'] == 'Room 14'
 
 
 def test_prompt_tells_the_writer_which_place():

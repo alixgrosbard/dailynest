@@ -23,7 +23,9 @@ gathered for THIS letter:
      No venue stated means an empty location. Never a guess.
   5. Drop-off and pick-up on the same event both stay, drop-off first.
   6. A second row that existed only to carry the footer address is
-     dropped once the real row already has the event.
+     dropped once the real row already has the event. Same email, same
+     child, and the same clock. A nearby time or a shared title is not
+     enough, so two children's conferences both stay.
 
 Nothing here is remembered. No module-level cache, no school directory,
 no other family's mail. A row whose email is not in this letter is left
@@ -208,8 +210,10 @@ def split_body(text):
     """Return (body, footer). Header 'view in browser' stays in the body.
 
     The footer starts at the first unsubscribe-style line that is not in
-    the opening of the email, or at a trailing block of address lines,
-    whichever comes first. A line that is about the event is never footer.
+    the opening of the email, or at a trailing signature or mailing
+    block, whichever comes first. A street address on its own at the end
+    of the note is the event's place, not a footer. A line that is about
+    the event is never footer.
     """
     text = _plain(text)
     lines = text.splitlines()
@@ -236,17 +240,42 @@ def split_body(text):
     return text[:offsets[cut]], text[offsets[cut]:]
 
 
-def _trailing_start(lines):
-    """Index of a trailing address block, or None.
+def _signature_or_mailing(line):
+    """A sign-off, a city and ZIP, a phone, or an unsubscribe line.
 
-    Walks up from the bottom over contact lines. A short organisation
-    line counts only once a street address sits below it. The street
-    address has to be absent from the lines above the block, so a venue
-    stated in the event and repeated in the footer stays in the body.
+    A street address by itself is not enough. The event's own address
+    often sits on the last line.
+    """
+    if _SIGN_OFF_RE.match(line or ''):
+        return True
+    if _CITY_ZIP_RE.search(line or ''):
+        return True
+    if _PHONE_RE.search(line or ''):
+        return True
+    if _FOOTER_MARK_RE.search(line or ''):
+        return True
+    if re.search(r'(?i)\b(?:facebook|instagram|twitter|linkedin)\b', line or ''):
+        return True
+    if re.search(r'https?://|www\.', line or '') and len(line or '') < 90:
+        return True
+    if re.search(r'@', line or '') and len(line or '') < 80:
+        return True
+    return False
+
+
+def _trailing_start(lines):
+    """Index of a trailing signature or mailing block, or None.
+
+    Walks up from the bottom over contact lines. A street address is
+    removed only when the block also has a signature or mailing line
+    (a sign-off, a city and ZIP, a phone, or the organisation name
+    above the street). The address has to be absent from the lines
+    above the block, so a venue repeated in the footer stays in the body.
     """
     i = len(lines) - 1
     start = None
     saw_street = False
+    saw_mailing = False
     streets = []
     org_used = False
     while i >= 0:
@@ -258,6 +287,8 @@ def _trailing_start(lines):
             if _STREET_RE.search(raw):
                 saw_street = True
                 streets.append(raw)
+            if _signature_or_mailing(raw):
+                saw_mailing = True
             start = i
             i -= 1
             continue
@@ -266,11 +297,12 @@ def _trailing_start(lines):
         # own line ("Alumni Field") stays in the body.
         if saw_street and not org_used and _short_org_line(raw):
             org_used = True
+            saw_mailing = True
             start = i
             i -= 1
             continue
         break
-    if not saw_street or start is None:
+    if not saw_street or not saw_mailing or start is None:
         return None
     above = '\n'.join(lines[:start])
     for raw in streets:
@@ -319,11 +351,20 @@ def _minutes(text):
     return hour * 60 + minute
 
 
-def _clocks_far(left, right):
+def _child_key(row):
+    raw = row.get('child')
+    if raw is None or str(raw).strip() == '':
+        raw = row.get('child_name')
+    return re.sub(r'[^a-z0-9]', '', str(raw or '').lower())
+
+
+def _same_child(left, right):
+    return _child_key(left) == _child_key(right)
+
+
+def _same_clock(left, right):
     a, b = _minutes(left.get('time')), _minutes(right.get('time'))
-    if a is None or b is None:
-        return False
-    return abs(a - b) > 45
+    return a is not None and a == b
 
 
 def _day(row):
@@ -412,13 +453,78 @@ def stated_venue(body, title):
     return same[0] if same else ''
 
 
-def _logistics_places(body):
-    drop = _DROP_RE.search(body or '')
-    pick = _PICK_RE.search(body or '')
-    if not drop or not pick:
+_LOGISTICS_LINE_RE = re.compile(r'(?i)^\s*(?:drop[\s-]?off|pick[\s-]?up)\b')
+
+
+def _without_logistics_words(title):
+    return re.sub(
+        r'(?i)\b(?:drop[\s-]?off|pick[\s-]?up)\b', ' ', str(title or ''))
+
+
+def _logistics_pairs(body):
+    """Each drop-off with the pick-up that follows it, before the next drop-off.
+
+    The window includes the heading line just above the drop-off, so
+    "Swimming outing" stays with the pool and not with the museum.
+    """
+    text = str(body or '')
+    drops = list(_DROP_RE.finditer(text))
+    picks = list(_PICK_RE.finditer(text))
+    pairs = []
+    for index, drop in enumerate(drops):
+        later = [pick for pick in picks if pick.start() >= drop.end()]
+        if not later:
+            continue
+        pick = later[0]
+        nxt = drops[index + 1].start() if index + 1 < len(drops) else None
+        if nxt is not None and pick.start() > nxt:
+            continue
+        start = _heading_start(text, drop.start())
+        window = text[start:pick.end()]
+        drop_place = _ok_place(drop.group(1)) or _clean_place(drop.group(1))[:60]
+        pick_place = _ok_place(pick.group(1)) or _clean_place(pick.group(1))[:60]
+        if drop_place and pick_place:
+            pairs.append((window, drop_place, pick_place))
+    return pairs
+
+
+def _heading_start(text, drop_at):
+    """Index of the event line above this drop-off, or the drop-off itself."""
+    head = text[:drop_at]
+    stripped = head.rstrip('\n')
+    if not stripped:
+        return drop_at
+    newline = stripped.rfind('\n')
+    prev = stripped[newline + 1:]
+    if not prev.strip() or _LOGISTICS_LINE_RE.match(prev):
+        return drop_at
+    return newline + 1 if newline >= 0 else 0
+
+
+def _logistics_for_title(body, title):
+    """The drop-off and pick-up for this event, or ('', '') when it has none.
+
+    Another event's pair in the same email is not used.
+    """
+    want = distinctive_tokens(_without_logistics_words(title))
+    if not want:
         return '', ''
-    return _ok_place(drop.group(1)) or _clean_place(drop.group(1))[:60], \
-        _ok_place(pick.group(1)) or _clean_place(pick.group(1))[:60]
+    need = 2 if len(want) >= 2 else 1
+    matched = []
+    for window, drop_place, pick_place in _logistics_pairs(body):
+        blob = window.lower()
+        hits = sum(1 for tok in want if _word_in(tok, blob))
+        if hits >= need:
+            matched.append((drop_place, pick_place))
+    distinct = []
+    for pair in matched:
+        if not any(
+                _same_place(pair[0], prev[0]) and _same_place(pair[1], prev[1])
+                for prev in distinct):
+            distinct.append(pair)
+    if len(distinct) != 1:
+        return '', ''
+    return distinct[0]
 
 
 def _place_name(place):
@@ -525,12 +631,17 @@ def _title_is_echo(shorter, longer):
 
 
 def _same_event(a, b, key_a, key_b):
+    """The same appointment, not two events that share a title.
+
+    A corrected place is not enough. The child and the clock have to
+    match too, so Sam's conference is not dropped because Ari's is nearby.
+    """
     if not key_a or key_a != key_b:
         return False
     day_a, day_b = _day(a), _day(b)
     if day_a and day_b and day_a != day_b:
         return False
-    if _clocks_far(a, b):
+    if not _same_child(a, b) or not _same_clock(a, b):
         return False
     return _title_is_echo(a, b) or _title_is_echo(b, a)
 
@@ -564,7 +675,7 @@ def _apply_row(row, kind, email, schools):
     body, footer = split_body(raw)
     title = _title(row, kind)
     location = str(row.get('location') or '').strip()
-    drop, pick = _logistics_places(body)
+    drop, pick = _logistics_for_title(body, title)
     if drop and pick and _row_mentions_logistics(row, drop, pick):
         if _already_two_places(location, drop, pick):
             return 'kept'
