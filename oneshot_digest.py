@@ -16570,12 +16570,54 @@ def _stem_word(w):
         'ss') else w
 
 
-def _shares_a_word(quote, *texts):
-    """Does the quote share at least one distinctive word (plural folded)
-    with the row's own words?"""
-    q = {_stem_word(w) for w in _bakeoff_words(quote)}
-    mine = {_stem_word(w) for t in texts for w in _bakeoff_words(t)}
-    return bool(q & mine)
+# Words two unrelated kid items share all the time: a weekday, a month, a
+# clock, "school". A quote that shares only these with a row says nothing
+# about that row.
+_JUDGE_GENERIC_WORDS = frozenset((
+    'monday mon tuesday tue tues wednesday wed thursday thu thur thurs '
+    'friday fri saturday sat sunday sun january jan february feb march mar '
+    'april apr may june jun july jul august aug september sep sept october '
+    'oct november nov december dec today tomorrow tonight week weekend '
+    'next this that am pm noon please will are be from all our we you '
+    'it its is was were has have school class kids kid students student '
+    'parents parent families family child children grade reminder update '
+    'event events info information time date dates').split())
+
+
+def _kid_name_words(children):
+    """Every registered kid's first name (and typed nickname), lower case:
+    a kid's name says who a row is for, not what it is about."""
+    out = set()
+    for c in children or []:
+        if not isinstance(c, dict):
+            continue
+        for key in ('name', 'nickname'):
+            for w in re.findall(r'[a-z0-9]+', str(c.get(key) or '').lower()):
+                out.add(w)
+    return out
+
+
+def _content_words(text, children=None):
+    """The words that say what a row or quote is ABOUT: plural folded,
+    stopwords, generic calendar words, bare numbers and kid names out."""
+    kids = _kid_name_words(children)
+    out = set()
+    for w in _bakeoff_words(text):
+        w = _stem_word(w)
+        if (w in _JUDGE_GENERIC_WORDS or w in kids or w.isdigit()
+                or re.fullmatch(r'\d+(?:st|nd|rd|th|am|pm)?', w)):
+            continue
+        out.add(w)
+    return out
+
+
+def _shares_a_word(quote, *texts, children=None):
+    """Does the quote share at least one word about the subject (not a
+    weekday, a month, a kid's name) with the row's own words?"""
+    mine = set()
+    for t in texts:
+        mine |= _content_words(t, children)
+    return bool(_content_words(quote, children) & mine)
 
 
 def _more_than_a_bare_date(quote):
@@ -16592,7 +16634,100 @@ def _more_than_a_bare_date(quote):
     return len(re.findall(r'[A-Za-z]{2,}', q)) >= 2
 
 
-def _verify_wrong_date(f, rows, entries, today_iso):
+# The words that give ONE date in a quote its meaning. A date owns the
+# words between the previous date (or the start of its sentence) and the
+# next date (or the end of its sentence): "Booked on Oct 2 for lessons
+# starting January 9" makes Oct 2 the booking day and January 9 the day it
+# happens.
+_DATE_SEGMENT_STOP = re.compile(r'[.;!?\n]')
+_BOOKING_CUE = _ROLE_CUES[1][1]
+_DEADLINE_CUE = re.compile(
+    r'\b(?:due|deadline|submit(?:ted)?|return(?:ed)?|by|no later than)\b',
+    re.I)
+_OLD_DAY_CUE = re.compile(
+    r'\b(?:from|originally|previously|was|instead of|formerly|old)\s*$',
+    re.I)
+
+
+def _date_segments(quote, anchor):
+    """[(iso, before, after)] for every date in the quote: `before` is the
+    text the date owns ahead of it, `after` the text behind it, both
+    stopping at the neighbouring date or the sentence edge."""
+    try:
+        import date_reader
+        hits = [h for h in date_reader.find_dates(quote, anchor=anchor)
+                if h.get('date')]
+    except Exception:
+        return []
+    out = []
+    for i, h in enumerate(hits):
+        start = int(h.get('start') or 0)
+        end = start + len(h.get('raw') or '')
+        lo = 0
+        if i:
+            prev = hits[i - 1]
+            lo = int(prev.get('start') or 0) + len(prev.get('raw') or '')
+        before = quote[lo:start]
+        stops = list(_DATE_SEGMENT_STOP.finditer(before))
+        if stops:
+            before = before[stops[-1].end():]
+        hi = len(quote)
+        if i + 1 < len(hits):
+            hi = int(hits[i + 1].get('start') or hi)
+        after = quote[end:hi]
+        stop = _DATE_SEGMENT_STOP.search(after)
+        if stop:
+            after = after[:stop.start()]
+        out.append((h['date'], before, after))
+    return out
+
+
+def _date_means(segments, iso, cue, where='both'):
+    """Does a copy of `iso` in the quote carry `cue` in the words it owns?
+    None when the quote does not hold that date at all."""
+    found = [(b, a) for d, b, a in segments if d == iso]
+    if not found:
+        return None
+    for b, a in found:
+        text = {'before': b, 'after': a}.get(where, f'{b} {a}')
+        if cue.search(text):
+            return True
+    return False
+
+
+def _date_role_holds(role, quote, letter_date, email_date, entry, anchor):
+    """The quote really gives each date the meaning the finding claims.
+
+    booking_or_sent_day: the row shows the day something was booked or
+    sent, so email_date (the real day) must NOT be a booking date in the
+    quote, and letter_date must be one (or the day the email was sent).
+    changed_day: email_date is the new day, never the one introduced by
+    "from" / "originally". deadline: email_date carries a due / by cue.
+    event_day: email_date is not a booking day or an old day."""
+    seg = _date_segments(quote, anchor)
+    real = [b for d, b, _a in seg if d == email_date]
+    if not real:
+        return False
+    old_real = all(_OLD_DAY_CUE.search(b) for b in real)
+    booking_real = _date_means(seg, email_date, _BOOKING_CUE)
+    if role == 'booking_or_sent_day':
+        if booking_real:
+            return False
+        if letter_date == _email_sent_date(entry['em']):
+            return True
+        return bool(_date_means(seg, letter_date, _BOOKING_CUE))
+    if role == 'changed_day':
+        if old_real:
+            return False
+        shown = [b for d, b, _a in seg if d == letter_date]
+        return not shown or any(_OLD_DAY_CUE.search(b) for b in shown)
+    if role == 'deadline':
+        return bool(_date_means(seg, email_date, _DEADLINE_CUE)) and (
+            not booking_real)
+    return not booking_real and not old_real
+
+
+def _verify_wrong_date(f, rows, entries, today_iso, children=None):
     n = _int_in(f.get('row'), 1, len(rows))
     e_no = _int_in(f.get('email'), 1, len(entries))
     role = str(f.get('role') or '').strip().lower()
@@ -16612,7 +16747,7 @@ def _verify_wrong_date(f, rows, entries, today_iso):
     # Tied to THIS row: the quote speaks about the row's own subject, and
     # is more than a date with a few words around it.
     if not _shares_a_word(quote, row.get('title') or '',
-                          row.get('detail') or ''):
+                          row.get('detail') or '', children=children):
         return None
     if not _more_than_a_bare_date(quote):
         return None
@@ -16623,6 +16758,11 @@ def _verify_wrong_date(f, rows, entries, today_iso):
         anchor = _anchor_for(entry, today_iso)
         hits = date_reader.find_dates(quote, anchor=anchor)
         if not any(h.get('date') == email_date for h in hits):
+            return None
+        # Each date must mean what the finding says it means: a booking
+        # day is never the "real" day, a "from" day is never the new one.
+        if not _date_role_holds(role, quote, letter_date, email_date,
+                                entry, anchor):
             return None
         # The email also says the row's own date: the row may be right
         # (the judge read another sentence), unless the date is the day it
@@ -16639,17 +16779,50 @@ def _verify_wrong_date(f, rows, entries, today_iso):
             'role': role}
 
 
-def _verify_missing(f, rows, entries, today_iso):
+def _quote_states(what, quote, children=None):
+    """The quote is about the thing named: at least half of `what`'s own
+    words (kid names, weekdays and the like aside), one at the least."""
+    want = _content_words(what, children)
+    if not want:
+        return False
+    have = _content_words(quote, children)
+    return len(want & have) * 2 >= len(want)
+
+
+def _letter_has_item(what, quote, rows, children=None):
+    """Some row already says it: the same thing by name, or a row whose
+    own subject words (two or more) the item and its quote carry."""
+    told = _content_words(what, children) | _content_words(quote, children)
+    want = _content_words(what, children)
+    for r in rows:
+        title = r.get('title') or ''
+        if _bakeoff_same(what, title):
+            return True
+        mine = _content_words(f"{title} {r.get('detail') or ''}", children)
+        head = _content_words(title, children)
+        if len(head) >= 2 and head & want and (
+                len(head & told) * 5 >= len(head) * 3):
+            return True
+        if mine and want and want <= mine:
+            return True
+    return False
+
+
+def _verify_missing(f, rows, entries, today_iso, children=None):
     e_no = _int_in(f.get('email'), 1, len(entries))
     what = str(f.get('what') or '').strip()
+    quote = str(f.get('quote') or '')
     if e_no is None or not what or not _quote_in_entry(
-            f.get('quote'), entries[e_no - 1]):
+            quote, entries[e_no - 1]):
+        return None
+    # The quote must state the item it is offered for: a real quote about
+    # a dance recital never proves a "missing" robotics payment.
+    if not _quote_states(what, quote, children):
         return None
     # The letter already has it: not missing, whatever the judge says.
-    if any(_bakeoff_same(what, r.get('title') or '') for r in rows):
+    if _letter_has_item(what, quote, rows, children):
         return None
-    return {'email': e_no, 'quote': str(f.get('quote'))[:200],
-            'what': what[:160]}
+    return {'email': e_no, 'quote': quote[:200], 'what': what[:160]}
 
 
 def _word_in(name, text):
@@ -16687,25 +16860,35 @@ def _quote_proves_kid(quote, right_kid, children):
     return False
 
 
+def _verify_wrong_kid(f, rows, entries, today_iso, children=None):
+    n = _int_in(f.get('row'), 1, len(rows))
+    e_no = _int_in(f.get('email'), 1, len(entries))
+    letter_kid = str(f.get('letter_kid') or '').strip()
+    right_kid = str(f.get('right_kid') or '').strip()
+    quote = str(f.get('quote') or '')
+    if (n is None or e_no is None or not right_kid
+            or letter_kid.lower() == right_kid.lower()
+            or not _quote_in_entry(quote, entries[e_no - 1])):
+        return None
+    row = rows[n - 1]
+    # The row must really carry the kid the judge says it does.
+    shown = str(row.get('child') or '').strip().lower()
+    if (letter_kid.lower() not in shown) if letter_kid else shown:
+        return None
+    # The quote is about THIS row's thing: Lucie's dance recital says
+    # nothing about who Jack's soccer practice is for.
+    if not _shares_a_word(quote, row.get('title') or '',
+                          row.get('detail') or '', children=children):
+        return None
+    if not _quote_proves_kid(quote, right_kid, children or []):
+        return None
+    return {'row': n, 'email': e_no, 'quote': quote[:200],
+            'letter_kid': letter_kid[:40], 'right_kid': right_kid[:40]}
+
+
 def _make_wrong_kid_verifier(children):
-    def verify(f, rows, entries, today_iso):
-        n = _int_in(f.get('row'), 1, len(rows))
-        e_no = _int_in(f.get('email'), 1, len(entries))
-        letter_kid = str(f.get('letter_kid') or '').strip()
-        right_kid = str(f.get('right_kid') or '').strip()
-        quote = str(f.get('quote') or '')
-        if (n is None or e_no is None or not right_kid
-                or letter_kid.lower() == right_kid.lower()
-                or not _quote_in_entry(quote, entries[e_no - 1])):
-            return None
-        # The row must really carry the kid the judge says it does.
-        shown = str(rows[n - 1].get('child') or '').strip().lower()
-        if (letter_kid.lower() not in shown) if letter_kid else shown:
-            return None
-        if not _quote_proves_kid(quote, right_kid, children):
-            return None
-        return {'row': n, 'email': e_no, 'quote': quote[:200],
-                'letter_kid': letter_kid[:40], 'right_kid': right_kid[:40]}
+    def verify(f, rows, entries, today_iso, _children=None):
+        return _verify_wrong_kid(f, rows, entries, today_iso, children)
     return verify
 
 
@@ -16716,7 +16899,7 @@ def _junk_wording_hit(text):
     return hit or _creator_pitch_hit(text)
 
 
-def _verify_junk(f, rows, entries, today_iso):
+def _verify_junk(f, rows, entries, today_iso, children=None):
     n = _int_in(f.get('row'), 1, len(rows))
     e_no = _int_in(f.get('email'), 1, len(entries))
     quote = str(f.get('quote') or '')
@@ -16725,14 +16908,19 @@ def _verify_junk(f, rows, entries, today_iso):
     entry = entries[e_no - 1]
     row = rows[n - 1]
     if not _quote_in_entry(quote, entry) or not _shares_a_word(
-            quote, row.get('title') or '', row.get('detail') or ''):
+            quote, row.get('title') or '', row.get('detail') or '',
+            children=children):
         return None
     sender = str(entry['em'].get('sender') or entry['em'].get('from') or '')
     proof = _junk_wording_hit(quote)
     if not proof:
         try:
             import attribution_rules
-            if attribution_rules.is_marketing_sender(sender):
+            # Fixed lists only. The learned marketing list is built from
+            # every family's mail, so one family's learning must never be
+            # evidence against another family's letter.
+            if attribution_rules.is_marketing_sender(
+                    sender, include_learned=False):
                 proof = 'marketing sender'
         except Exception:
             pass
@@ -16752,6 +16940,27 @@ def _same_missing(a, b):
     return _bakeoff_same(a['what'], b['what'])
 
 
+_JUDGE_FINDING_LISTS = ('wrong_date', 'missing', 'wrong_kid', 'junk')
+
+
+def judge_reply_incomplete(raw_letters, labels):
+    """Why a judge reply cannot be graded, or '' when it can. Every letter
+    label must carry a grade, and every grade all four finding lists
+    (empty is fine; absent is not). A missing grade is never a clean one:
+    `{}` would otherwise pass every letter."""
+    if not isinstance(raw_letters, dict):
+        return 'no letters in the reply'
+    for label in labels:
+        g = raw_letters.get(label)
+        if not isinstance(g, dict):
+            return f'no grade for letter {label}'
+        absent = [c for c in _JUDGE_FINDING_LISTS
+                  if not isinstance(g.get(c), list)]
+        if absent:
+            return f'letter {label} has no {", ".join(absent)} list'
+    return ''
+
+
 def grade_judged_letter(raw, rows, entries, today_iso='', repeats=0,
                         children=None):
     """One letter's grade from the judge's reply: only findings code could
@@ -16760,14 +16969,15 @@ def grade_judged_letter(raw, rows, entries, today_iso='', repeats=0,
     graded = {'unverified': {}, 'repeats': repeats}
     verifiers = (('wrong_date', _verify_wrong_date),
                  ('missing', _verify_missing),
-                 ('wrong_kid', _make_wrong_kid_verifier(children or [])),
+                 ('wrong_kid', _verify_wrong_kid),
                  ('junk', _verify_junk))
     for cat, verify in verifiers:
         items = raw.get(cat)
         items = items if isinstance(items, list) else []
         kept, seen, bad = [], set(), 0
         for f in items[:_JUDGE_CATEGORY_MAX]:
-            v = verify(f, rows, entries, today_iso) if isinstance(
+            v = verify(f, rows, entries, today_iso,
+                       children=children or []) if isinstance(
                 f, dict) else None
             if v is None:
                 bad += 1
@@ -16851,28 +17061,32 @@ def bakeoff_pass_detail(family_verdicts):
     distinct nights, each family seen on at least 2 nights, and passing in
     every verdict that counts. A verdict where the judge's own company
     wrote the letter does not count for that letter, ever; a verdict with
-    no 'passes' (the judge failed) is skipped; a letter missing from a
-    verdict that has others counts as a fail there.
+    no 'passes' (the judge failed, or only one shuffle was graded) is
+    skipped; so is a letter that could not be compared that night (no
+    baseline letter, or the letter was not in the run): it is neither a
+    pass nor a fail and adds no family or night.
     Returns {letter: {passes, excluded, families, nights, reason}}."""
     merged, excluded_in = {}, {}
     for v in family_verdicts or []:
-        passes = (v or {}).get('passes')
+        v = v or {}
+        passes = v.get('passes')
         if not isinstance(passes, dict) or not passes:
             continue
+        if v.get('countable') is False:
+            continue
         key = (str(v.get('family') or ''), str(v.get('night') or ''))
-        cur = merged.setdefault(key, {})
         for name, ok in passes.items():
+            if ok is None:
+                continue
+            cur = merged.setdefault(key, {})
             cur[name] = cur.get(name, True) and ok is True
-        for name in list(cur):
-            if name not in passes:
-                cur[name] = False
         for name in (v.get('excluded') or {}):
             excluded_in.setdefault(name, set()).add(key)
     names = {n for cur in merged.values() for n in cur} | set(excluded_in)
     out = {}
     for name in sorted(names):
-        counted = {k: cur.get(name) for k, cur in merged.items()
-                   if k not in excluded_in.get(name, ())}
+        counted = {k: cur[name] for k, cur in merged.items()
+                   if name in cur and k not in excluded_in.get(name, ())}
         families = {f for (f, _n) in counted}
         nights = {n for (_f, n) in counted}
         failed = sorted(f'{f} {n}' for (f, n), ok in counted.items()
@@ -16997,7 +17211,15 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
         order = [used]
         out['judge_vendor'], out['judge_model'] = used, model
         raw_letters = data.get('letters') if isinstance(
-            data.get('letters'), dict) else {}
+            data, dict) else None
+        missing = judge_reply_incomplete(raw_letters, list(key))
+        if missing:
+            msg = f'incomplete grade: {missing}'
+            if not shuffles:
+                out['error'] = msg
+                return out
+            out.setdefault('shuffle_errors', []).append(msg)
+            break
         grades = {n: grade_judged_letter(
             raw_letters.get(label), letters[n], entries, today_iso,
             repeats[n], children) for label, n in key.items()}
@@ -17017,8 +17239,15 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
         out['gates'][n] = {'passes_vs_baseline': None,
                            'first_failed_gate': None,
                            'excluded': 'judge_same_company'}
-    out['passes'] = {n: g['passes_vs_baseline']
-                     for n, g in out['gates'].items() if n not in excluded}
+    # A pass counts only when every shuffle was graded: one read alone is
+    # not the blind double check, so the night is kept for the record and
+    # never counts toward the pass rule.
+    out['countable'] = len(shuffles) == JUDGE_SHUFFLES
+    out['passes'] = ({n: g['passes_vs_baseline']
+                      for n, g in out['gates'].items()
+                      if n not in excluded
+                      and g['passes_vs_baseline'] is not None}
+                     if out['countable'] else {})
     out['shuffle_agree'] = (
         len({s['winner'] for s in shuffles}) == 1
         if len(shuffles) == JUDGE_SHUFFLES else None)
@@ -17080,20 +17309,93 @@ def save_bakeoff_verdict(user_email, verdict):
         return None
 
 
+def _bakeoff_verdict_names(limit=200):
+    """Newest saved verdict artifacts by NAME alone (they are saved as
+    `<stamp>_bakeoff-verdict-<family>.html`): one listing, no per-file
+    header read for every other shadow artifact in the store."""
+    import report_store
+    items = report_store.list(
+        f'{SHADOW_REPORT_NAMESPACE}/', limit=1000,
+        fallback_dir=shadow_artifact_dir(), recursive=False)
+    names = []
+    for item in items:
+        name = item['key'].split('/', 1)[1]
+        if (_ARTIFACT_NAME_RE.fullmatch(name)
+                and '_bakeoff-verdict-' in name):
+            names.append(name)
+    names.sort(reverse=True)
+    return names[:limit]
+
+
 def load_bakeoff_verdicts(limit=200):
-    """Saved family verdicts, newest first, for `bakeoff_pass_rule`."""
+    """Saved family verdicts, newest first, for `bakeoff_pass_rule`.
+    Reads storage: call it from a background thread, never a request."""
     out = []
     try:
-        for item in list_shadow_artifacts(limit=limit):
-            if _JUDGE_VERDICT_MARK not in (item.get('subject') or ''):
+        for name in _bakeoff_verdict_names(limit=limit):
+            text = read_shadow_artifact(name) or ''
+            if _JUDGE_VERDICT_MARK not in text[:4096]:
                 continue
-            text = read_shadow_artifact(item['name']) or ''
             m = re.search(r'<script type="application/json" '
                           r'id="bakeoff-verdict">(.*?)</script>', text, re.S)
             if m:
                 out.append(json.loads(m.group(1).replace('<\\/', '</')))
     except Exception as e:
         print(f'[writer-bakeoff-judge] verdicts unreadable: {e}')
+    return out
+
+
+# The standing report is built off the request thread. The web service has
+# one synchronous worker, so a request that read 200 artifacts from storage
+# would hold up every customer page and the health check behind it.
+BAKEOFF_REPORT_MAX_AGE = 600
+_bakeoff_report_lock = threading.Lock()
+_bakeoff_report_state = {'result': None, 'computed_at': None,
+                         'running': False, 'error': None}
+
+
+def _build_bakeoff_report():
+    try:
+        verdicts = load_bakeoff_verdicts()
+        result = {
+            'verdicts': len(verdicts),
+            'rule': {'families': JUDGE_PASS_MIN_FAMILIES,
+                     'nights': JUDGE_PASS_MIN_NIGHTS,
+                     'nights_per_family': 2},
+            'writers': bakeoff_pass_detail(verdicts)}
+        with _bakeoff_report_lock:
+            _bakeoff_report_state.update(
+                result=result, computed_at=time.time(), error=None)
+    except Exception as e:
+        with _bakeoff_report_lock:
+            _bakeoff_report_state['error'] = f'{type(e).__name__}: {e}'[:300]
+    finally:
+        with _bakeoff_report_lock:
+            _bakeoff_report_state['running'] = False
+
+
+def bakeoff_report_snapshot(refresh=False, now=None):
+    """The last built report, at once. Starts one background rebuild when
+    there is none, it is older than BAKEOFF_REPORT_MAX_AGE, or `refresh`
+    asks for one; never two at a time. Never reads storage itself."""
+    now = time.time() if now is None else now
+    start = False
+    with _bakeoff_report_lock:
+        st = dict(_bakeoff_report_state)
+        stale = (st['computed_at'] is None
+                 or now - st['computed_at'] > BAKEOFF_REPORT_MAX_AGE)
+        if (stale or refresh) and not st['running']:
+            _bakeoff_report_state['running'] = True
+            st['running'] = start = True
+    if start:
+        threading.Thread(target=_build_bakeoff_report, daemon=True,
+                         name='bakeoff-report').start()
+    out = {'status': ('building' if st['result'] is None
+                      else 'refreshing' if st['running'] else 'ready'),
+           'built_seconds_ago': (None if st['computed_at'] is None
+                                 else int(now - st['computed_at'])),
+           'error': st['error']}
+    out.update(st['result'] or {})
     return out
 
 
@@ -17229,9 +17531,10 @@ def bakeoff_draft_rows(draft, emails=None):
 def bakeoff_final_rows(html, parsed, emails=None, today_iso='', rows=None):
     """What the parent sees: the rendered rows, each matched back to the
     final parsed row it came from (title match, tolerant of an added org
-    prefix or a stripped kid name) for its detail line, role, ISO date and
-    source id. A row with no match keeps only what the HTML shows, with
-    its date read off its day label when that is plain."""
+    prefix or a stripped kid name) for its detail line and source id only.
+    The date is read off the day label the row printed under and the role
+    off the row's printed kind; a label that does not read as a day leaves
+    the row undated, as the parent saw it."""
     rows = bakeoff_rows(html) if rows is None else rows
     by_subject = _subject_ids(emails)
     cands = []
@@ -17259,15 +17562,16 @@ def bakeoff_final_rows(html, parsed, emails=None, today_iso='', rows=None):
             score += 0.5 * bool(label_day and c['date'] == label_day)
             if score > best_score:
                 best, best_score = i, score
+        # What the parent saw decides the date and the role: the printed
+        # day label and the row's printed kind. A matched parsed row only
+        # adds what the HTML does not carry (detail line, source email).
         row = dict(r)
-        if best is None:
-            row.update(date=label_day, detail='', source_id='',
-                       role='todo' if r['kind'] == 'action' else 'event')
-        else:
+        row.update(date=label_day, detail='', source_id='',
+                   role='todo' if r['kind'] == 'action' else 'event')
+        if best is not None:
             used.add(best)
             c = cands[best]
-            row.update(date=c['date'] or label_day, detail=c['detail'],
-                       source_id=c['source_id'], role=c['role'])
+            row.update(detail=c['detail'], source_id=c['source_id'])
         out.append(row)
     return out
 

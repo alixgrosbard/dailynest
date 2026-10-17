@@ -25326,22 +25326,20 @@ def admin_writer_bakeoff():
 def admin_writer_bakeoff_report():
     """Read-only: does each bake-off writer pass yet?
 
-    Loads every saved family verdict and runs the pass rule: at least 3
+    Runs the pass rule over every saved family verdict: at least 3
     families and 3 nights, each family on at least 2 nights, passing in
-    every verdict, and never counting a night the judge's own company
-    wrote the letter. Writes nothing, starts nothing."""
+    every verdict that counts, and never counting a night the judge's own
+    company wrote the letter. Answers at once from the last report built
+    in the background (status `building` the first time); `&refresh=1`
+    asks for a fresh build. Never reads storage on the request thread,
+    writes nothing, starts no bake-off run."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
     import oneshot_digest
-    verdicts = oneshot_digest.load_bakeoff_verdicts()
-    return jsonify({
-        'verdicts': len(verdicts),
-        'rule': {'families': oneshot_digest.JUDGE_PASS_MIN_FAMILIES,
-                 'nights': oneshot_digest.JUDGE_PASS_MIN_NIGHTS,
-                 'nights_per_family': 2},
-        'writers': oneshot_digest.bakeoff_pass_detail(verdicts)})
+    return jsonify(oneshot_digest.bakeoff_report_snapshot(
+        refresh=request.args.get('refresh') == '1'))
 
 
 @app.route('/admin/oneshot-deep-scan')

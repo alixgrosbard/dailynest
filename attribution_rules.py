@@ -482,12 +482,18 @@ def marketing_drop_decision(sender: Optional[str], email_text: str = '',
     return True
 
 
-def is_marketing_sender(sender: Optional[str]) -> bool:
+def is_marketing_sender(sender: Optional[str],
+                        include_learned: bool = True) -> bool:
     """True when the sender's domain looks like bulk-mail marketing
     infrastructure (not a legitimate school/parent/personal sender).
 
     Accepts either the raw header form ('"Name" <user@domain.com>')
     or just the email address.
+
+    `include_learned=False` answers from the fixed lists only, never the
+    auto-learned domains (which are learned across every family's mail);
+    the writer bake-off judge uses it so one family's learning is never
+    evidence against another family's letter. Default unchanged.
     """
     if not sender:
         return False
@@ -507,7 +513,8 @@ def is_marketing_sender(sender: Optional[str]) -> bool:
         return False
 
     # Strict commercial-domain match (hardcoded + auto-learned)
-    if domain in _MARKETING_DOMAINS or domain in _LEARNED_MARKETING_DOMAINS:
+    if domain in _MARKETING_DOMAINS or (
+            include_learned and domain in _LEARNED_MARKETING_DOMAINS):
         return True
 
     # Subdomain prefix match — only when there's a clear .COMPANY.TLD
