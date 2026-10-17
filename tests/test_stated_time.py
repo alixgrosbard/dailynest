@@ -149,6 +149,101 @@ def test_a_date_with_commas_keeps_its_clock():
     assert got['time'] == '10:00 a.m.'
 
 
+def test_a_day_name_does_not_give_this_event_the_other_clock():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        "Class party is Saturday, Sunday's dance starts at 6 PM.",
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == 'time to confirm'
+    assert '6' not in got['time']
+
+
+def test_a_day_name_joined_by_and_does_not_give_this_event_the_other_clock():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        "Class party is Saturday and Sunday's dance starts at 6 PM.",
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == 'time to confirm'
+    assert '6' not in got['time']
+
+
+def test_a_day_name_after_a_semicolon_does_not_give_this_event_the_other_clock():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        "Class party is Saturday; Sunday's dance starts at 6 PM.",
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == 'time to confirm'
+    assert '6' not in got['time']
+
+
+def test_a_weekday_without_a_possessive_does_not_lend_its_clock():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        'Class party is Saturday, Sunday dance at 6 PM.',
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == 'time to confirm'
+    assert '6' not in got['time']
+
+
+def test_another_event_between_the_name_and_the_clock_is_not_ours():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        "Class party is Saturday Sunday's dance starts at 6 PM.",
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == 'time to confirm'
+    assert '6' not in got['time']
+
+
+def test_this_events_own_clock_stays_beside_a_later_event():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        "The class party is Saturday at 2:00 PM, Sunday's dance starts at 6 PM.",
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == '2:00 PM'
+
+
+def test_a_later_weekday_without_another_event_keeps_the_clock():
+    row = _row('Walkathon', source_subject='Walkathon')
+    email = _email(
+        'The Walkathon is Saturday, Sunday at 10:00 a.m.',
+        'Walkathon',
+        'Thu, 01 Oct 2026 09:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == '10:00 a.m.'
+
+
+def test_the_named_event_keeps_the_clock_written_beside_it():
+    row = _row('Dance', source_subject='Class party')
+    email = _email(
+        "Class party is Saturday, Sunday's dance starts at 6 PM.",
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == '6 PM'
+
+
+def test_a_room_between_the_name_and_the_clock_is_not_another_event():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        'Please join the class party in the gym at 3:30 PM.',
+        'Class party',
+        'Mon, 05 Oct 2026 08:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == '3:30 PM'
+
+
 def test_a_shared_sentence_keeps_this_events_own_clock():
     row = _row('Class party', source_subject='Class party')
     email = _email(

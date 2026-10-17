@@ -175,20 +175,23 @@ def _readings(row, emails):
 
 
 # A comma, a semicolon, or a joining word starts a new event only when
-# the next piece names one. "Saturday, October 17, 2026, 10:00 a.m."
-# does not. "Saturday, dance at 6 PM" does. A time range has none of
+# the next piece names one. A day or a date stays with this event only
+# when that piece names no other event before the clock.
+# "Saturday, October 17, 2026, 10:00 a.m." does not name another event.
+# "Saturday, Sunday's dance at 6 PM" does. A time range has none of
 # these separators, so "3:30–5:00 PM" stays whole.
 _EVENT_SEP_RE = re.compile(
     r'(?i)(;|,|\b(?:and|but|while|whereas|or)\b)')
 _ORDINAL_RE = re.compile(r'(?i)\b\d{1,2}(?:st|nd|rd|th)\b')
-# The next piece is still this event when it opens with the date or the
-# clock, not with another event's name. "10:00 a.m. The walk kicks off"
-# opens with the clock. "dance at 6 PM" does not.
+_WEEKDAY_ALT = (
+    r'monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
+    r'mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun')
+# Opens with a date or a clock. That alone does not keep the piece:
+# "Sunday's dance starts at 6 PM" opens with a day and names a dance.
 _CONTINUATION_RE = re.compile(
     r'(?i)^(?:(?:at|on|from)\s+)?'
     r'(?:'
-    r'(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
-    r'mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|'
+    r'(?:' + _WEEKDAY_ALT + r'|'
     r'january|february|march|april|may|june|july|august|september|'
     r'october|november|december|'
     r'jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b'
@@ -230,19 +233,32 @@ def _leading_piece(text):
 
 
 def _separator_starts_new_event(rest):
+    """Split when the next piece names an event. A date opening stays
+    only when nothing else is named before its clock."""
     piece = _leading_piece(rest)
-    if not piece or _CONTINUATION_RE.match(piece):
+    if not piece:
         return False
+    if _CONTINUATION_RE.match(piece):
+        return _names_another_event(_before_clock(piece))
     return _names_another_event(piece)
+
+
+def _before_clock(piece):
+    """The words in front of the first clock. Empty when the clock is first."""
+    match = _CLOCK_SPAN_RE.search(piece or '')
+    return piece[:match.start()] if match else (piece or '')
 
 
 def _names_another_event(clause):
     """True when this piece names an event. A date or a clock does not."""
+    return bool(_event_nouns(clause))
+
+
+def _event_nouns(clause):
     stripped = _CLOCK_SPAN_RE.sub(' ', clause or '')
     stripped = _ZONE_PHRASE.sub(' ', stripped)
     stripped = _ORDINAL_RE.sub(' ', stripped)
-    words = {w for w in dsr._words(stripped) if not w.isdigit()}
-    return bool(words)
+    return {w for w in dsr._words(stripped) if not w.isdigit()}
 
 
 def _tied_to_row(clause, row, email_text):
@@ -303,13 +319,93 @@ def _with_zone(text, start, end):
     return text[start:end].strip()
 
 
+# A name that sits in front of a clock belongs to whatever event that
+# name is. "Sunday's dance", "the dance", and ", dance" are events.
+# "October 17" and "in the gym" are not.
+_EVENT_CUE = (
+    r'(?:'
+    r'\b(?:' + _WEEKDAY_ALT + r")(?:'s)?\s+"
+    r"|[A-Za-z]+'s\s+"
+    r"|(?<![A-Za-z'])\b(?:the|a|an|our|your|their|its|this|that)\s+"
+    r'|[,;]\s*'
+    r'|\b(?:and|but|while|whereas|or)\b\s+'
+    r')')
+_EVENT_NAMING_RE = re.compile(
+    r'(?i)' + _EVENT_CUE + r'(?:' + _EVENT_CUE + r")?([A-Za-z][A-Za-z']*)")
+_DET_START_RE = re.compile(
+    r'(?i)^(?:the|a|an|our|your|their|its|this|that)\b')
+_LOCATIVE_BEFORE_RE = re.compile(
+    r'(?i)\b(?:in|at|on|from|to|into|inside|near|by)\s+$')
+
+
+def _anchors(text, row):
+    """Where this row's own name sits in the clause."""
+    title = str((row or {}).get('title') or '').strip()
+    if not title or not text:
+        return []
+    parts = [re.escape(p) for p in re.findall(r"[A-Za-z0-9']+", title)]
+    found = []
+    if parts:
+        pat = r'(?i)\b' + r'\s+'.join(parts) + r'\b'
+        found = [(m.start(), m.end()) for m in re.finditer(pat, text)]
+    if found:
+        return found
+    for word in dsr._words(title):
+        for match in re.finditer(r'(?i)\b' + re.escape(word) + r'\b', text):
+            found.append((match.start(), match.end()))
+    return found
+
+
+def _is_foreign_noun(word, row):
+    nouns = _event_nouns(word)
+    if not nouns:
+        return False
+    own = _event_nouns(str((row or {}).get('title') or ''))
+    return not any(dsr._covered(w, own) for w in nouns)
+
+
+def _foreign_event_between(between, row):
+    """True when another event is named in this stretch."""
+    text = (between or '').replace('\u2019', "'").replace('\u2018', "'")
+    if not text.strip():
+        return False
+    for match in _EVENT_NAMING_RE.finditer(text):
+        word = match.group(1) or ''
+        if not _is_foreign_noun(word, row):
+            continue
+        if (_DET_START_RE.match(match.group(0) or '')
+                and _LOCATIVE_BEFORE_RE.search(text[:match.start()])):
+            continue
+        return True
+    return False
+
+
+def _clock_belongs(text, clock_start, clock_end, row):
+    """A clock is this row's only when no other event sits between the
+    row's name and the clock. No name, or another event in every gap,
+    leaves the time to confirm."""
+    anchors = _anchors(text, row)
+    if not anchors:
+        return False
+    for a_start, a_end in anchors:
+        if a_end <= clock_start:
+            gap = text[a_end:clock_start]
+        elif clock_end <= a_start:
+            gap = text[clock_end:a_start]
+        else:
+            continue
+        if not _foreign_event_between(gap, row):
+            return True
+    return False
+
+
 def _unit_statement(unit, email_text, when, row):
     """A clock counts only inside the clause that names this event."""
     clauses = [c for c in _same_event_clauses(unit)
                if _tied_to_row(c, row, email_text)]
     found = []
     for clause in clauses:
-        got = _clocks_of_clause(clause, email_text, when)
+        got = _clocks_of_clause(clause, email_text, when, row)
         if got == 'tie':
             return 'tie'
         if got:
@@ -322,10 +418,10 @@ def _unit_statement(unit, email_text, when, row):
     return None
 
 
-def _clocks_of_clause(unit, email_text, when):
+def _clocks_of_clause(unit, email_text, when, row):
     # Two events in one string have no single clock. The caller passes
-    # one event's clause; a comma or semicolon that starts another event
-    # must not lend that event's time.
+    # one event's clause. A clock counts only when no other event is
+    # named between this row and that clock.
     if len(_same_event_clauses(unit)) != 1:
         return None
     text = unit or ''
@@ -335,6 +431,8 @@ def _clocks_of_clause(unit, email_text, when):
     for (a, b), start, _end in dsr._shared_meridiem_ranges(text):
         b = _abbr_period(text, b, text[a:b])
         covered.append((a, b))
+        if not _clock_belongs(text, a, b, row):
+            continue
         if start not in spans:
             starts.append(start)
             spans[start] = (a, b)
@@ -353,6 +451,11 @@ def _clocks_of_clause(unit, email_text, when):
             is_end = True
         elif dsr._END_CUE_RE.search(before[-24:]):
             is_end = True
+        # Another event between this row and this clock: the clock is
+        # not this row's. Leave it out rather than guess.
+        if not _clock_belongs(text, match.start(), end, row):
+            prev_end = None
+            continue
         prev_end = end
         if is_end:
             if starts:
