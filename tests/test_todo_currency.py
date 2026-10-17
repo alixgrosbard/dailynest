@@ -173,6 +173,35 @@ def test_a_school_newsletter_does_not_close_the_concert():
     assert _tasks(tc.apply(parsed, concert, kids)) == []
 
 
+def test_the_childs_name_does_not_have_to_be_in_the_subject():
+    """Charlotte in the task is not the activity. The concert still is."""
+    kids = [{'name': 'Charlotte'}, {'name': 'Lucie'}]
+    task = 'Register Charlotte for the Wake Forest concert'
+    concert = [
+        _email('ask', 'Wake Forest concert',
+               'Please register Charlotte for the Wake Forest concert.',
+               '2026-10-10', thread_id='th-concert'),
+        _email('yes', 'Re: Wake Forest concert',
+               'Registration confirmed for Charlotte.',
+               '2026-10-13', thread_id='th-concert'),
+    ]
+    parsed = {'action_items': [_todo(
+        task, child='Charlotte', source_email_id='ask')]}
+    assert _tasks(tc.apply(parsed, concert, kids)) == []
+
+    newsletter = [
+        _email('news', 'Wake Forest newsletter',
+               'Please register Charlotte for the Wake Forest concert.',
+               '2026-10-10', thread_id='th-news'),
+        _email('no', 'Re: Wake Forest newsletter',
+               'Registration confirmed for Charlotte.',
+               '2026-10-13', thread_id='th-news'),
+    ]
+    parsed = {'action_items': [_todo(
+        task, child='Charlotte', source_email_id='news')]}
+    assert _tasks(tc.apply(parsed, newsletter, kids)) == [task]
+
+
 def test_a_confirmation_in_another_passage_does_not_close_the_registration():
     """The confirmation itself has to name the activity."""
     emails = [

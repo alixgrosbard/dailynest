@@ -1028,14 +1028,18 @@ def _activity_phrase(row):
     return steps[0] if steps else text
 
 
-def _activity_noun(phrase):
+def _activity_noun(phrase, skip=()):
     """The activity's own name, such as concert or session.
 
     School words can sit in front of it. They are not a substitute.
+    The row's own child is not the activity either.
     """
+    ignored = set(skip or ())
     words = re.findall(r"[a-z0-9']+", str(phrase or '').lower())
     for word in reversed(words):
-        word = word.strip("'")
+        word = re.sub(r"'s$", '', word.strip("'"))
+        if word in ignored:
+            continue
         if len(word) >= 4 and word not in _NOT_THE_ACTIVITY:
             return word
     return ''
@@ -1050,18 +1054,25 @@ def _activity_thread(source, email, row):
     """A reply on a thread whose subject names this activity.
 
     "Wake Forest" on a newsletter is the school, not the concert. The
-    subject has to name the activity itself.
+    subject has to name the activity itself. The child's own name does
+    not have to be in the subject.
     """
     if source is None:
         return False
     if not _thread(source) or _thread(source) != _thread(email):
         return False
     phrase = _activity_phrase(row)
-    noun = _activity_noun(phrase)
+    child = _row_child_tokens(row)
+    noun = _activity_noun(phrase, child)
     if not noun or noun not in _subject_words(source.get('subject')):
         return False
-    named = _tokens(phrase)
-    return not named or set(named) <= _tokens(source.get('subject'))
+    named = set()
+    for token in _tokens(phrase):
+        token = re.sub(r"'s$", '', token)
+        if token in child:
+            continue
+        named.add(token)
+    return not named or named <= _tokens(source.get('subject'))
 
 
 def _conflicts(row, source, sentence, email):
