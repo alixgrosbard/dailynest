@@ -1878,3 +1878,51 @@ def test_the_zoo_and_the_museum_forms_of_one_type_stay_two():
                              'Museum field trip permission form')
     assert od._same_task('Zoo field trip permission form',
                          'Permission slip for the zoo')
+
+
+
+# --- round 8 (Astra, 2026-10-17) -------------------------------------------
+
+def test_a_shared_instruction_word_never_joins_two_outings():
+    q = ('Return the signed zoo medical form and the signed museum medical '
+         'form by October 6')
+    em = _email(1, subject='Trips', body=q + '.',
+                sent='Thu, 01 Oct 2026 09:00:00 -0400')
+    raw = {'missing': [
+        {'email': 1, 'what': 'Return signed zoo medical form', 'quote': q},
+        {'email': 1, 'what': 'Return signed museum medical form',
+         'quote': q}]}
+    g = od.grade_judged_letter(raw, [_row('Soccer')], _entries([em]), TODAY,
+                               0, KIDS)
+    assert len(g['missing']) == 2
+    museum = [_row('Return signed museum medical form', date='2026-10-06',
+                   kind='action')]
+    g = od.grade_judged_letter({'missing': raw['missing'][:1]}, museum,
+                               _entries([em]), TODAY, 0, KIDS)
+    assert len(g['missing']) == 1
+    assert not od._same_task('Zoo trip form, signed', 'Museum trip form, signed')
+    assert od._same_task('Zoo medical form', 'Bronx Zoo medical form')
+
+
+def test_a_row_naming_no_outing_covers_the_form_from_its_own_email():
+    raw = {'missing': [{'email': 1, 'what': 'Zoo permission form',
+                        'quote': ('Return the zoo permission form by October 6 '
+                                  'for the zoo field trip')}]}
+    same_email = [_row('Return permission slip', date='2026-10-06',
+                       kind='action', source_id='g1')]
+    g = od.grade_judged_letter(raw, same_email, _entries([ZOO_FORM]), TODAY,
+                               0, KIDS)
+    assert g['missing'] == []
+    # From another email (or none), the bare slip proves nothing.
+    for sid in ('g9', ''):
+        other = [_row('Return permission slip', date='2026-10-06',
+                      kind='action', source_id=sid)]
+        g = od.grade_judged_letter(raw, other, _entries([ZOO_FORM]), TODAY,
+                                   0, KIDS)
+        assert len(g['missing']) == 1, sid
+    # A row that names a different outing never covers it.
+    museum = [_row('Return museum permission slip', date='2026-10-06',
+                   kind='action', source_id='g1')]
+    g = od.grade_judged_letter(raw, museum, _entries([ZOO_FORM]), TODAY, 0,
+                               KIDS)
+    assert len(g['missing']) == 1

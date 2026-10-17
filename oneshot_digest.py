@@ -16852,7 +16852,7 @@ def _item_is_todo(what, quote=''):
     return False
 
 
-def _letter_has_item(what, quote, rows, children=None):
+def _letter_has_item(what, quote, rows, children=None, email_id=''):
     """Some row already says THIS item, judged on the item's own words and
     role, never on the words around it in the quote: a "Zoo field trip"
     event does not cover a missing "Return zoo permission form" to-do just
@@ -16885,10 +16885,16 @@ def _letter_has_item(what, quote, rows, children=None):
                     tasks, _task_identities(asks_text, children)):
                 continue
             # Which outing: the row's own words (an event's title says it)
-            # must share the item's subject when the item names one.
+            # must not name a different one. A row that names none ("Return
+            # permission slip") covers the item only when it comes from the
+            # same email the omission is quoted from.
             want_subject = _task_subject(what, children)
-            if want_subject and not want_subject & _task_subject(
-                    f'{title} {detail}', children):
+            row_subject = _task_subject(f'{title} {detail}', children)
+            if want_subject and not row_subject:
+                if not (email_id and str(r.get('source_id') or '')
+                        == str(email_id)):
+                    continue
+            elif not _subjects_agree(want_subject, row_subject):
                 continue
             return True
         if verbs and not verbs & _content_words(asks_text, children):
@@ -16913,7 +16919,8 @@ def _verify_missing(f, rows, entries, today_iso, children=None):
     if not _quote_states(what, quote, children):
         return None
     # The letter already has it: not missing, whatever the judge says.
-    if _letter_has_item(what, quote, rows, children):
+    if _letter_has_item(what, quote, rows, children,
+                        email_id=entries[e_no - 1].get('id') or ''):
         return None
     return {'email': e_no, 'quote': quote[:200], 'what': what[:160]}
 
@@ -17047,9 +17054,14 @@ _TASK_TYPES = frozenset((
     'vaccination physical photo picture media registration tuition rsvp '
     'lunch transportation bus technology device chromebook dietary '
     'medication contact').split())
-# Words that say an outing is an outing, not which one.
+# Words that say an outing is an outing, not which one, and the ordinary
+# instructions and modifiers a task carries ("signed", "completed",
+# "printed") that say nothing about whose task it is.
 _TASK_OUTING_WORDS = frozenset((
-    'field trip outing excursion visit tour form slip').split())
+    'field trip outing excursion visit tour form slip signed sign '
+    'completed complete filled printed attached original blank required due '
+    'back copy online paper updated final extra both one two second '
+    'returned paid submitted').split())
 _TASK_FILLER = frozenset(
     'the a an and or for to of at on in by with your our this that my '
     'please'.split())
@@ -17098,6 +17110,13 @@ def _task_subject(text, children=None):
             and w not in _JUDGE_TODO_VERBS}
 
 
+def _subjects_agree(sa, sb):
+    """Two subjects can be the same outing: either is unsaid, or one is
+    inside the other ("zoo" and "bronx zoo"). Each naming something the
+    other does not ("zoo" and "museum") is two outings."""
+    return not sa or not sb or sa <= sb or sb <= sa
+
+
 def _task_identity_match(ta, tb):
     """Some task in each set is the same kind with the same type; a task
     whose type is not named ('') matches any type of its kind."""
@@ -17115,8 +17134,8 @@ def _same_task(what_a, what_b, children=None):
         return True
     if not _task_identity_match(ta, tb):
         return False
-    sa, sb = _task_subject(what_a, children), _task_subject(what_b, children)
-    return not sa or not sb or bool(sa & sb)
+    return _subjects_agree(_task_subject(what_a, children),
+                           _task_subject(what_b, children))
 
 
 def _task_nouns(what):
