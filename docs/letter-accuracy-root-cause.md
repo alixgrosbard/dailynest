@@ -197,15 +197,19 @@ Keep one job for the model: decide which things in this account's mail matter th
 
 **One source of truth.** An item is one record for one account. A newer email that contradicts a stated fact replaces that fact by an explicit supersede: the new message id, the old item id, and the new spans. Confirmations, reschedules, and new prices are supersedes. A repeat announcement does not contradict, so it is not a supersede. Steps do not change a fact on the way past.
 
-**Same fact, more than one mention.** Two emails about the same tickets have different message ids and different spans. Matching the span does not make them one item, and neither email replaces the other. Identity does.
+**Same fact, more than one mention.** Two emails about the same tickets have different message ids and different spans. Matching the span does not make them one item, and neither email replaces the other. Identity does. Identity runs on this account's mentions only, before carry-forward, and the pre-send check runs it again.
 
-Identity runs on this account's mentions only. It runs before carry-forward, and the pre-send check runs it again. A mention is the fact slices copied from one span: the day, the clock, the place, the amount, the count, the kid, and the noun that names the thing (tickets, practice, closure).
+A merge needs positive evidence that both mentions are the same event or task. Details that merely do not contradict are not that evidence. The event identity is the copied words that say which event or task this is. The day, the clock, and the place are not an identity. A generic noun alone is not an identity either. These words do not count by themselves: practice, class, game, meeting, rehearsal, session, event, reminder, activity, appointment.
 
-Two mentions are one item when every fact both of them state agrees under the compare rule. A fact only one of them states is kept. It is not a contradiction. These are contradictions, and the mentions stay two items: a different day, a different clock, a different place, a different amount, a different count, a different kid, or a different noun. A missing clock, place, or amount is not a contradiction. "Ticket" and "tickets" agree.
+Both mentions must state an identity, and those identities must match under the compare rule. "Ticket" and "tickets" match. "Soccer" does not match "piano". A clause that both spans contain, beyond a generic noun, is an identity. "Two child tickets" plus "the name will be on the guest list" in both spans is an identity. "General admission" on only one span is a detail, not a second identity.
 
-The merged item keeps every supporting span, including spans from different emails, and keeps a detail that appears in only one span. "Two child tickets purchased" and "two child general admission tickets" are one item. Both spans stay. "General admission" and the venue stay. "Two child tickets" and "one adult ticket" stay two items, because the count and the person do not agree.
+If either mention has no identity, or the identities do not match, the match is unsure and the mentions stay two items. A clock, a place, an amount, or a count from one mention is never copied onto the other. After the identities match, every schedule fact both mentions state still has to agree. A different day, clock, place, amount, count, or kid blocks the merge.
 
-Carry-forward runs after that merge. It may attach a stored span that is not already on the item. It may not insert a second item for a fact identity already holds. If today has no new mention, it brings the one stored item, not a second wording. Title overlap is not this rule.
+"Soccer practice Monday at 10" and "piano practice Monday at Studio B" stay two items. Nothing joins 10 o'clock to Studio B. "Practice Monday at 10" and "practice Monday at Studio B", with no sport named, are unsure, so they stay two items too.
+
+When the identities match, the item keeps every supporting span, including spans from different emails, and keeps a detail that appears in only one span. "Two child tickets purchased" and "two child general admission tickets" match on "two child tickets" and on the guest-list clause, so they are one item. Both spans stay. "General admission" and the venue stay. "Two child tickets" and "one adult ticket" do not match, so they stay two items.
+
+Carry-forward runs after that. It may attach a stored span only when that stored item's identity matches. An unsure pair stays two rows, and their fields are not combined. If today has no mention of that identity, carry-forward brings the one stored item by itself. Title overlap is not this rule.
 
 **One compare rule, so cleanup cannot break a fact.** The substring check, and any dash or entity cleanup, use the same compare rules and no others:
 
@@ -235,7 +239,7 @@ If the only place words are after that cut, the item has no location. A location
 - a resolved relative date matches the date recomputed from the email's sent date and the span; if it does not, the date is dropped and the row stays undated
 - a location span ends before the footer cut. A location span that starts at or after the cut is dropped. The place is not taken from a signature or an unsubscribe block
 - an open to-do has no newer email in the supersede list that says it is confirmed, paid, closed, or replaced
-- identity has already run. A second item whose stated facts all agree with the first is dropped, and its spans move onto the survivor, even when the message ids differ. A second item that contradicts on day, clock, place, amount, count, kid, or noun stays. "Two child tickets" and "one adult ticket" stay two.
+- identity has already run. A second item is dropped, and its spans move onto the survivor, only when both state the same event identity. A pair that is only compatible on day, clock, or place stays two items. "Soccer practice Monday at 10" and "piano practice Monday at Studio B" stay two. "Two child tickets" and "one adult ticket" stay two.
 
 If any check fails, that item is dropped, except the relative-date mismatch, which drops the date and keeps the row undated. If the account id does not match, the send fails closed: drop, raise, alert, do not send.
 
@@ -251,8 +255,8 @@ This check is a deterministic substring test. The morning fact-check is still a 
 | `source_quote` of 5 to 12 words | The span (message id + start + end) into the full stored body. The quote is the slice, not a sample. |
 | Shortening a body before facts are chosen | Removed for fact selection. A shortened copy may frame. It may not be the text a span indexes. |
 | Date proof that moves or erases, and the model second read that rewrites dates | Deleted once the span check is the only date writer. Until then, date proof stays watch-only. Do not turn it back on. |
-| Paraphrase fold, `are_duplicates`, the same-fact judge, `item_identity` | Identity above. Agreeing mentions in one account become one item before carry-forward and before send. Every span and every distinct detail stays. Title overlap is not how we decide. |
-| Carry-forward of yesterday's sentence | Carry-forward of the item record, after identity. It attaches a missing span. It does not add a second row. |
+| Paraphrase fold, `are_duplicates`, the same-fact judge, `item_identity` | Identity above. Mentions merge only when both state the same event identity. Compatible details are not enough. An unsure pair stays separate, before carry-forward and before send. A matched item keeps every span and every distinct detail. |
+| Carry-forward of yesterday's sentence | Carry-forward of the item record, after identity. It attaches a span only when the identity matches. An unsure pair stays two rows. |
 | `todo_cap` and the three-day stale grace (on today's letter) | They may order and cap. They may not change a date, a condition, or a price. A closed window is dropped or labeled with its real past day. It is never shown as the letter's day. |
 | `todo_promotion`, `todo_hygiene`, `todo_reasoner`, `digest_autofix` | Not on today's letter. Leave them off it. If any is wired back, it may not edit a fact, and autofix uses the compare rule above. |
 | Shared `school_calendars` row, `school_key` lookup across accounts, `find_calendar`, `merge_stored_school_days` reading another account | Removed as cross-account reads. The list that replaces them holds official public calendar URLs only. See the privacy rule. |
@@ -321,7 +325,9 @@ Today, on the days a report was found: 34 to 46 families, and at least one cross
 - Body names a hall. The footer has a street, after a sign-off or an unsubscribe line. One item, location is the hall, the street is absent. A location span that starts at or after that cut is dropped.
 - The email names a sidewalk. The location is that sidewalk, not the school name.
 - Drop-off at one place and pick-up at another. Both stay, drop-off first.
-- "Two child tickets purchased; the name will be on the guest list." and "Two child general admission tickets. The name will be on the guest list at the venue." The emails have different message ids. Identity, before carry-forward, makes one item. Both spans stay, and both "general admission" and the venue stay. "Two child tickets" and "one adult ticket" stay two items. Yesterday's letter already had the first line, and today's email is the second line: still one item.
+- "Two child tickets purchased; the name will be on the guest list." and "Two child general admission tickets. The name will be on the guest list at the venue." The emails have different message ids. Both state the same identity, so identity, before carry-forward, makes one item. Both spans stay, and both "general admission" and the venue stay. "Two child tickets" and "one adult ticket" stay two items. Yesterday's letter already had the first line, and today's email is the second line: still one item.
+- "Soccer practice Monday at 10." and "Piano practice Monday at Studio B." Two items. The letter does not put 10 o'clock at Studio B, and it does not put the piano practice at 10.
+- "Practice Monday at 10." and "Practice Monday at Studio B." with no sport named. Two items. The clock and the place are not combined.
 - Account A has a calendar built from A's mail. Account B types the same school name. B's letter and dashboard have none of A's events. The shared registry fixture is a list of official public calendar URLs and nothing else: no school name, no parsing instructions, no events, no account ids. A row that pairs a URL with a school name, or with parsing instructions, fails. B does not receive the copy A fetched.
 - An item whose `account_id` is not the recipient is injected. The builder drops it and does not send.
 - An item whose date is not a substring of its span is dropped.
