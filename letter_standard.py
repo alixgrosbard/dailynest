@@ -631,6 +631,17 @@ def _html_twins(a, b, kid_names, org_names) -> bool:
     return False
 
 
+def _same_printed_fact(a, b, kind, kid_names, org_names) -> bool:
+    """The grader and the renderer share this. A detail that states the
+    same confirmation, or the same school's day off, is one fact even when
+    the titles are not close enough for the title comparator."""
+    import row_hygiene as rh
+    if rh.detail_same_fact(a, b, kind, kid_names, org_names):
+        return True
+    return (rh.are_duplicates(a, b, kind, kid_names, org_names)
+            and _html_twins(a, b, kid_names, org_names))
+
+
 def check_one_fact_one_row(letter, roster) -> list:
     import row_hygiene as rh
     kid_names = _kid_names_for(roster, letter)
@@ -647,8 +658,7 @@ def check_one_fact_one_row(letter, roster) -> list:
             if a['nested'] and b['nested'] and a['parent'] != b['parent']:
                 pass
             try:
-                dup = (rh.are_duplicates(a, b, a['kind'], kid_names, org_names)
-                       and _html_twins(a, b, kid_names, org_names))
+                dup = _same_printed_fact(a, b, a['kind'], kid_names, org_names)
             except Exception:  # noqa: BLE001
                 dup = False
             if dup:
@@ -1700,8 +1710,7 @@ def fold_same_fact(rows, kind, kid_names=(), org_names=()):
             if id(b) in dropped_ids or id(a) in dropped_ids:
                 continue
             try:
-                same = (rh.are_duplicates(a, b, kind, kid_names, org_names)
-                        and _html_twins(a, b, kid_names, org_names))
+                same = _same_printed_fact(a, b, kind, kid_names, org_names)
             except Exception:  # noqa: BLE001
                 same = False
             if not same:

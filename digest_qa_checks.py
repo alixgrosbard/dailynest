@@ -584,6 +584,7 @@ _QA_DATE_RE = re.compile(r'<div class="dn-row-date">(.*?)</div>', re.S)
 _QA_TITLE_RE = re.compile(r'<div class="dn-row-title">(.*?)</div>', re.S)
 _QA_KID_RE = re.compile(r'<td class="dn-kid-cell">(.*?)(?:</td>|\Z)', re.S)
 _QA_TIME_RE = re.compile(r'<span class="dn-row-time">(.*?)</span>', re.S)
+_QA_DETAIL_RE = re.compile(r'<div class="dn-row-detail">(.*?)</div>', re.S)
 _QA_TAG_RE = re.compile(r'<[^>]+>')
 _MIDDOT = '·'
 
@@ -640,6 +641,7 @@ def parse_rendered_rows(html):
                     parent = earlier
                     break
         kid_match = _QA_KID_RE.search(body)
+        detail_match = _QA_DETAIL_RE.search(body)
         rows.append({
             'title': title,
             'task': title,
@@ -647,6 +649,7 @@ def parse_rendered_rows(html):
             'deadline': day_ids.get(day_label, ''),
             'time': clock,
             'child': _qa_text(kid_match.group(1)) if kid_match else '',
+            'description': _qa_text(detail_match.group(1)) if detail_match else '',
             'day_label': day_label,
             '_nested': nested,
             '_parent': parent,
@@ -760,6 +763,8 @@ def check_repeated_rows(html, user="", children=None):
             try:
                 if (_rh.are_duplicates(first, second, 'event',
                                        kid_names, org_names)
+                        or _rh.detail_same_fact(
+                            first, second, 'event', kid_names, org_names)
                         # A live event next to its own cancellation is one
                         # fact said twice, the older half wrong (Alix,
                         # delivered 2026-09-26: "ECFS Homecoming" above

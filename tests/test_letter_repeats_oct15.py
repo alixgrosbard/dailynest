@@ -1,0 +1,177 @@
+"""The same fact was still printing twice after the title fold.
+
+A confirmation can say "purchased" in one line and "general admission" at
+the venue in the next, and a school's day off can be named on the calendar
+row and only in the detail of the email row. Those are one fact. A
+different count, a different audience, a different place, a different
+school, or a different day stays two. No family is compared with another.
+"""
+
+import row_hygiene as rh
+from letter_standard import one_fact_one_row
+
+
+KIDS = ['Ava', 'Ben']
+ORGS = ['Riverside School', 'North Day School']
+
+PURCHASED = ('Two child tickets purchased; name will be on the guest list')
+ADMISSION = ('Two child general admission tickets. '
+             'Name will be on the guest list at Hempstead House.')
+
+
+def _event(title, description='', date='', child='', time='', gmail_id=''):
+    row = {'title': title, 'description': description, 'date': date,
+           'child': child, 'time': time}
+    if gmail_id:
+        row['gmail_id'] = gmail_id
+    return row
+
+
+def _shown(rows):
+    return ' '.join(
+        (r.get('title') or '') + ' ' + (r.get('description') or '')
+        for r in rows)
+
+
+class TestTicketConfirmationFolds:
+    def test_two_undated_wordings_become_one_row(self):
+        rows = [_event(PURCHASED), _event(ADMISSION)]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        folded, _pairs = rh.fold_duplicates(rows, 'event', KIDS, ORGS)
+        assert len(kept) == 1
+        assert len(folded) == 1
+        shown = _shown(kept)
+        assert 'general admission' in shown
+        assert 'Hempstead' in shown
+
+    def test_the_same_facts_under_different_short_titles_fold(self):
+        rows = [
+            _event('Castle day', PURCHASED),
+            _event('Princess day', ADMISSION),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 1
+        assert 'general admission' in _shown(kept)
+        assert 'Hempstead' in _shown(kept)
+
+    def test_a_short_emailed_title_keeps_the_venue_wording(self):
+        rows = [
+            _event('Castle day', PURCHASED, gmail_id='m-1'),
+            _event('Princess day', ADMISSION),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 1
+        assert kept[0]['title'] == 'Castle day'
+        shown = _shown(kept)
+        assert 'general admission' in shown
+        assert 'Hempstead' in shown
+
+    def test_one_detail_says_the_purchase_once(self):
+        detail = (
+            'Hempstead House, Sands Point Preserve Conservancy, '
+            '127 Middle Neck Road. '
+            + PURCHASED + '. '
+            + ADMISSION + ' '
+            'Print the confirmation and bring it.'
+        )
+        collapsed = rh.collapse_repeated_facts(detail)
+        assert 'general admission' in collapsed
+        assert 'Hempstead' in collapsed
+        assert 'Print the confirmation' in collapsed
+        assert '127 Middle Neck Road' in collapsed
+        assert 'purchased' not in collapsed.lower()
+
+    def test_an_unchanged_detail_is_the_same_text(self):
+        detail = 'Bring a water bottle. Wear sneakers.'
+        assert rh.collapse_repeated_facts(detail) == detail
+
+
+class TestTicketConfirmationStaysTwo:
+    def test_two_tickets_and_one_ticket_stay_two(self):
+        rows = [
+            _event(PURCHASED),
+            _event('One child ticket purchased; name will be on the guest list'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+
+    def test_child_tickets_and_adult_tickets_stay_two(self):
+        rows = [
+            _event(PURCHASED),
+            _event('Two adult tickets purchased; name will be on the guest list'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+
+    def test_the_same_words_at_two_venues_stay_two(self):
+        rows = [
+            _event('Two child tickets purchased; name will be on the '
+                   'guest list at Hempstead House.'),
+            _event('Two child tickets purchased; name will be on the '
+                   'guest list at the Museum.'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+
+    def test_clocks_hours_apart_stay_two(self):
+        rows = [
+            _event(PURCHASED, time='9:00 AM'),
+            _event(ADMISSION, time='6:00 PM'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+
+
+class TestSchoolDayOffFoldsOnce:
+    def test_the_calendar_row_and_the_email_row_are_one_day(self):
+        rows = [
+            _event('Riverside School: Election Day (no school)',
+                   'Riverside School · Riverside schools closed.',
+                   date='2026-11-03'),
+            _event("North Day School: Professional Development Day (No School)",
+                   'North Day School is closed.',
+                   date='2026-11-03', child='Ben'),
+            _event('Election Day - schools closed',
+                   'Riverside School (Greenwich Public Schools)',
+                   date='2026-11-03', child='Ava'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        titles = [r['title'] for r in kept]
+        assert any('North Day School' in title for title in titles)
+        election = [title for title in titles if 'Election' in title
+                    or 'election' in title]
+        assert len(election) == 1
+        assert len(rh.fold_duplicates(rows, 'event', KIDS, ORGS)[0]) == 2
+
+    def test_two_schools_on_election_day_stay_two(self):
+        rows = [
+            _event('Lincoln Elementary School: Election Day (no school)',
+                   date='2026-11-03'),
+            _event('Lincoln High School: Election Day (no school)',
+                   date='2026-11-03'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+
+    def test_the_same_closure_on_two_dates_stays_two(self):
+        rows = [
+            _event('Riverside School: Election Day (no school)',
+                   date='2026-11-03'),
+            _event('Election Day - schools closed',
+                   'Riverside School',
+                   date='2026-11-04'),
+        ]
+        kept, _actions, _dropped = one_fact_one_row(rows, [], KIDS, ORGS)
+        assert len(kept) == 2
+
+    def test_a_one_day_note_stays_beside_a_longer_break(self):
+        day = _event('Riverside School: Election Day (no school)',
+                     'The after-school center stays open.',
+                     date='2026-11-03')
+        span = _event('Election Day - schools closed',
+                      'Riverside School',
+                      date='2026-11-03')
+        span['end_date'] = '2026-11-04'
+        kept, _actions, _dropped = one_fact_one_row([day, span], [], KIDS, ORGS)
+        assert len(kept) == 2

@@ -15182,6 +15182,15 @@ class DigestSender:
                 why = dedup_repeated_sentences(why)
             except Exception:
                 pass
+            # The same confirmation written two ways inside one detail
+            # ("purchased" and "general admission", both "on the guest
+            # list"). Exact-sentence dedup keeps both. Fail-open.
+            if why:
+                try:
+                    from row_hygiene import collapse_repeated_facts
+                    why = collapse_repeated_facts(why)
+                except Exception:
+                    pass
         # STALE_DATE_TEXT_STRIP (default OFF, read at call time, fail-open). A
         # future event's description can reference a deadline that already
         # passed ("RSVP by June 28" on a July 26 event) — the parent reads a
