@@ -1776,3 +1776,61 @@ def test_astras_lunch_order_and_trip_fee_cases():
                                TODAY, 0, KIDS)
     assert [m['what'] for m in g['missing']] == [
         'Return zoo permission form', 'Pay zoo trip fee']
+
+
+
+# --- round 5 (Astra, 2026-10-17) -------------------------------------------
+
+TWO_FORMS = _email(1, subject='Zoo trip', body=(
+    'Return the zoo permission form and the zoo medical form by October 6.'),
+    sent='Thu, 01 Oct 2026 09:00:00 -0400')
+TWO_FORMS_Q = ('Return the zoo permission form and the zoo medical form by '
+               'October 6')
+
+
+def test_a_medical_form_does_not_cover_the_missing_permission_form():
+    raw = {'missing': [{'email': 1,
+                        'what': 'Return zoo field trip permission form',
+                        'quote': TWO_FORMS_Q}]}
+    med = [_row('Return zoo field trip medical form', date='2026-10-06',
+                kind='action')]
+    g = od.grade_judged_letter(raw, med, _entries([TWO_FORMS]), TODAY, 0,
+                               KIDS)
+    assert len(g['missing']) == 1
+    # Still covered: a permission slip, and an event whose detail asks.
+    for rows in ([_row('Zoo permission slip', date='2026-10-06',
+                       kind='action')],
+                 [_row('Zoo field trip', date='2026-10-10',
+                       detail='Return the permission form by Oct 6')]):
+        g = od.grade_judged_letter(raw, rows, _entries([TWO_FORMS]), TODAY,
+                                   0, KIDS)
+        assert g['missing'] == [], rows[0]['title']
+
+
+def test_two_different_forms_from_one_email_are_two_omissions():
+    raw = {'missing': [
+        {'email': 1, 'what': 'Return zoo permission form',
+         'quote': TWO_FORMS_Q},
+        {'email': 1, 'what': 'Return zoo medical form', 'quote': TWO_FORMS_Q},
+        # The same permission form said again counts once.
+        {'email': 1, 'what': 'Permission slip for the zoo trip',
+         'quote': TWO_FORMS_Q}]}
+    g = od.grade_judged_letter(raw, [_row('Soccer')], _entries([TWO_FORMS]),
+                               TODAY, 0, KIDS)
+    assert [m['what'] for m in g['missing']] == [
+        'Return zoo permission form', 'Return zoo medical form']
+
+
+def test_task_identity_reads_kind_and_which_one():
+    ti = od._task_identities
+    assert ti('Return zoo field trip permission form') == {
+        ('form', 'permission')}
+    assert ti('Zoo permission slip') == {('form', 'permission')}
+    assert ti('Return zoo field trip medical form') == {('form', 'medical')}
+    assert ti('Pay the zoo trip fee') == {('money', 'trip')}
+    assert ti('Soccer registration form') == {('form', 'registration')}
+    assert not od._same_task('Zoo permission form', 'Zoo medical form')
+    assert od._same_task('Zoo permission form', 'Permission slip')
+    assert not od._same_missing(
+        {'what': 'Zoo permission form', 'quote': ''},
+        {'what': 'Museum permission form', 'quote': ''})

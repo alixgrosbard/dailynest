@@ -16861,26 +16861,29 @@ def _letter_has_item(what, quote, rows, children=None):
     want = _content_words(what, children)
     core = {w for w in want if w not in _JUDGE_TODO_VERBS}
     todo = _item_is_todo(what, quote)
-    # For a to-do, the words that say WHICH task. When the item names a
-    # task word (the form, the payment) the covering row must name that
-    # same task: a shared verb ("return") plus the trip's name is not the
-    # same task. With no task word, the action itself has to match.
-    nouns = core & _JUDGE_TASK_NOUNS
-    task = ((nouns or (want & _JUDGE_TODO_VERBS)) if todo else set())
+    # For a to-do, WHICH task: when the item names one (the permission
+    # form, the trip fee) the covering row must name that same task, kind
+    # and which-one alike; a shared verb, the trip's name or another form
+    # is not it. With no task named, the action itself has to match.
+    tasks = _task_identities(what, children) if todo else set()
+    verbs = (want & _JUDGE_TODO_VERBS) if todo and not tasks else set()
     for r in rows:
         title = r.get('title') or ''
         detail = r.get('detail') or ''
         row_todo = r.get('role') == 'todo' or r.get('kind') == 'action'
         # An event covers a to-do only when its own detail line asks for
-        # the task (the form, the payment, the action); its title alone
-        # never does. Once the detail asks, the title still counts toward
-        # which item it is ("Zoo field trip" + "return the permission
-        # form" covers the zoo trip permission form).
+        # the task; its title alone never does. Once the detail asks, the
+        # title still counts toward which item it is ("Zoo field trip" +
+        # "return the permission form" covers the zoo trip permission
+        # form).
         mine = _content_words(f'{title} {detail}', children)
-        if task:
-            asks = mine if row_todo else _content_words(detail, children)
-            if not task & asks:
-                continue
+        asks_text = f'{title} {detail}' if row_todo else detail
+        if todo and not row_todo and not detail:
+            continue
+        if tasks and not tasks & _task_identities(asks_text, children):
+            continue
+        if verbs and not verbs & _content_words(asks_text, children):
+            continue
         if (not todo or row_todo) and _bakeoff_same(what, title):
             return True
         if core and (core <= mine or (
@@ -17011,19 +17014,85 @@ def _verify_junk(f, rows, entries, today_iso, children=None):
             'why': str(f.get('why') or '')[:160], 'proof': str(proof)[:60]}
 
 
+# A task is its KIND (a form, a payment, a sign-up, a survey) and the word
+# that says WHICH one ("permission form", "medical form", "trip fee"). A
+# permission form and a permission slip are one task; a permission form and
+# a medical form are two, whatever trip they are for.
+_TASK_KIND = {
+    'form': 'form', 'slip': 'form', 'paperwork': 'form', 'waiver': 'form',
+    'packet': 'form',
+    'payment': 'money', 'fee': 'money', 'deposit': 'money',
+    'tuition': 'money', 'invoice': 'money',
+    'application': 'signup', 'signup': 'signup', 'registration': 'signup',
+    'rsvp': 'signup',
+    'survey': 'survey', 'questionnaire': 'survey', 'checklist': 'survey',
+}
+# Words that name the task by themselves ("permission" means a permission
+# form even when the email never says "form").
+_TASK_ALONE = {'permission': 'form', 'consent': 'form'}
+_TASK_FILLER = frozenset(
+    'the a an and or for to of at on in by with your our this that my '
+    'please'.split())
+
+
+def _task_tokens(text):
+    return [_stem_word(w) for w in re.findall(r'[a-z]+', (text or '').lower())]
+
+
+def _task_qualifier(words, i, children=None):
+    """The word that says which task the noun at `i` is: the content word
+    right before it, else the first one after it."""
+    kids = _kid_name_words(children)
+
+    def usable(w):
+        return (w not in _TASK_FILLER and w not in _JUDGE_GENERIC_WORDS
+                and w not in _JUDGE_TODO_VERBS and w not in kids
+                and w not in _TASK_KIND and not w.isdigit() and len(w) > 1)
+
+    if i > 0 and usable(words[i - 1]):
+        return words[i - 1]
+    if i > 0 and (words[i - 1] in _TASK_ALONE or words[i - 1] in (
+            'registration', 'rsvp', 'signup', 'tuition')):
+        return words[i - 1]               # "permission form", "tuition fee"
+    for w in words[i + 1:i + 5]:
+        if usable(w):
+            return w
+    return ''
+
+
+def _task_identities(text, children=None):
+    """{(kind, which)} for every task the text names."""
+    words = _task_tokens(text)
+    out = set()
+    for i, w in enumerate(words):
+        nxt = words[i + 1] if i + 1 < len(words) else ''
+        if w in _TASK_ALONE:
+            if nxt not in _TASK_KIND:
+                out.add((_TASK_ALONE[w], w))
+            continue
+        if w in _TASK_KIND:
+            if w in ('registration', 'rsvp', 'signup', 'tuition') and (
+                    nxt in _TASK_KIND):
+                continue              # "registration form": the form
+            out.add((_TASK_KIND[w], _task_qualifier(words, i, children)))
+    return out
+
+
+def _same_task(what_a, what_b, children=None):
+    """Two texts name the same task: the same kind of task and the same
+    word saying which one. Two texts naming no task at all also agree."""
+    ta = _task_identities(what_a, children)
+    tb = _task_identities(what_b, children)
+    if not ta and not tb:
+        return True
+    return bool(ta & tb)
+
+
 def _task_nouns(what):
     """The task words an item names ("permission form" -> permission,
     form; "trip payment" -> payment)."""
     return {_stem_word(w) for w in re.findall(r'[a-z]+', (what or '').lower())
             } & _JUDGE_TASK_NOUNS
-
-
-def _same_task(what_a, what_b):
-    """Two items name the same task: when either names a task word, they
-    share one ("permission form" and "permission slip" do; "permission
-    form" and "trip payment" do not, whatever trip they are for)."""
-    ta, tb = _task_nouns(what_a), _task_nouns(what_b)
-    return not (ta or tb) or bool(ta & tb)
 
 
 def _same_missing(a, b):
@@ -17036,6 +17105,15 @@ def _same_missing(a, b):
         return False
     if not _same_task(a['what'], b['what']):
         return False
+    if _task_identities(a['what']) and _task_identities(b['what']):
+        # The same named task said twice ("zoo permission form" and
+        # "permission slip for the zoo trip"), unless the rest says it is
+        # for something else (the zoo's form, the museum's form).
+        def rest(w):
+            return {x for x in _content_words(w) if x not in _TASK_KIND
+                    and x not in _TASK_ALONE and x not in _JUDGE_TODO_VERBS}
+        ra, rb = rest(a['what']), rest(b['what'])
+        return not ra or not rb or bool(ra & rb)
     return _bakeoff_same(a['what'], b['what'])
 
 
