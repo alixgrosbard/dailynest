@@ -96,6 +96,27 @@ def test_two_clocks_and_no_newer_email_stays_to_confirm():
     assert got['time'] == 'time to confirm'
 
 
+def test_a_shared_sentence_does_not_give_this_event_the_other_clock():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        'Class party is Saturday and the dance starts at 6 PM.',
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == 'time to confirm'
+    assert '6' not in got['time']
+
+
+def test_a_shared_sentence_keeps_this_events_own_clock():
+    row = _row('Class party', source_subject='Class party')
+    email = _email(
+        'The class party is Saturday from 3:30–5:00 PM and the dance starts at 6 PM.',
+        'Class party',
+        'Fri, 02 Oct 2026 12:00:00 -0400')
+    got = _repair(row, [email])
+    assert got['time'] == '3:30–5:00 PM'
+
+
 def test_a_different_event_in_the_same_email_does_not_lend_its_time():
     row = _row('Walkathon', source_subject='October dates')
     email = _email(

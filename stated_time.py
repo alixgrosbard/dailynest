@@ -160,11 +160,13 @@ def _readings(row, emails):
         if not _about(email, row, text):
             continue
         when = _received(email)
-        # A clock counts only in text about this event. "Walkathon
-        # Saturday" plus "Dance at 6 PM" must not give the walkathon
-        # the dance's time.
-        tied = [u for u in dsr._units(text) if _tied_to_row(u, row, text)]
-        kind, stmt = _collect(tied, text, when)
+        # A clock counts only in the clause about this event. A later
+        # event in the same sentence does not lend its time.
+        clauses = []
+        for unit in dsr._units(text):
+            clauses.extend(_same_event_clauses(unit))
+        tied = [c for c in clauses if _tied_to_row(c, row, text)]
+        kind, stmt = _collect(tied, text, when, row)
         if kind == 'tie':
             out.append(('tie', when, None))
         elif kind == 'one':
@@ -172,20 +174,61 @@ def _readings(row, emails):
     return out
 
 
-def _tied_to_row(unit, row, email_text):
-    """This stretch of the email is about this event, not the one beside it."""
-    if dsr._binds_row(unit, row, 'event', email_text):
+# "and the dance starts at 6 PM": a second event, not a second clock
+# for the first. "or 11:00 a.m." stays, because that is still one event.
+_EVENT_JOIN_RE = re.compile(
+    r'(?i)\s+\b(and|but|while|whereas|or)\b\s+')
+
+
+def _same_event_clauses(unit):
+    """Split off a later event joined in the same sentence."""
+    text = str(unit or '').strip()
+    if not text:
+        return []
+    bits = _EVENT_JOIN_RE.split(text)
+    current = bits[0].strip()
+    clauses = []
+    i = 1
+    while i + 1 < len(bits):
+        conj, rest = bits[i], bits[i + 1]
+        i += 2
+        if _names_another_event(rest):
+            if current:
+                clauses.append(current)
+            current = rest.strip()
+        else:
+            current = f'{current} {conj} {rest}'.strip()
+    if current:
+        clauses.append(current)
+    return clauses
+
+
+def _names_another_event(clause):
+    """True when this joined piece names something, not just another clock."""
+    stripped = _CLOCK_SPAN_RE.sub(' ', clause or '')
+    stripped = _ZONE_PHRASE.sub(' ', stripped)
+    words = {w for w in dsr._words(stripped) if not w.isdigit()}
+    return bool(words)
+
+
+def _tied_to_row(clause, row, email_text):
+    """This one clause is about this event. A sentence that continues
+    into a different event is not this event's clause."""
+    if len(_same_event_clauses(clause)) != 1:
+        return False
+    if dsr._binds_row(clause, row, 'event', email_text):
         return True
     # "Class party" is stripped as generic before binding, so the title
-    # itself has to be written in the same stretch as the clock.
+    # itself has to be written in this clause. Not in the sentence that
+    # merely contains it and then a different event's clock.
     title = dsr._norm(row.get('title') or '')
-    return len(title) >= 3 and title in dsr._norm(unit)
+    return len(title) >= 3 and title in dsr._norm(clause)
 
 
-def _collect(units, email_text, when):
+def _collect(units, email_text, when, row):
     found = []
     for unit in units:
-        got = _unit_statement(unit, email_text, when)
+        got = _unit_statement(unit, email_text, when, row)
         if got == 'tie':
             return 'tie', None
         if got:
@@ -226,7 +269,26 @@ def _with_zone(text, start, end):
     return text[start:end].strip()
 
 
-def _unit_statement(unit, email_text, when):
+def _unit_statement(unit, email_text, when, row):
+    """A clock counts only inside the clause that names this event."""
+    clauses = [c for c in _same_event_clauses(unit)
+               if _tied_to_row(c, row, email_text)]
+    found = []
+    for clause in clauses:
+        got = _clocks_of_clause(clause, email_text, when)
+        if got == 'tie':
+            return 'tie'
+        if got:
+            found.append(got)
+    clocks = {s['hhmm'] for s in found}
+    if len(clocks) > 1:
+        return 'tie'
+    if len(clocks) == 1:
+        return _best(found)
+    return None
+
+
+def _clocks_of_clause(unit, email_text, when):
     text = unit or ''
     starts = []
     spans = {}
