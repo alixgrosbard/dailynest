@@ -92,6 +92,29 @@ def test_a_reused_newsletter_does_not_close_the_registration():
     assert calls == []
 
 
+def test_the_childs_own_name_is_not_another_activity():
+    """Emma on her own row is not a different topic. Swim still is."""
+    ask = _email(
+        'ask', 'Wake Forest session',
+        'Please register for the Wake Forest session.',
+        '2026-10-10', thread_id='th-wake')
+    kids = [{'name': 'Emma'}, {'name': 'Sam'}]
+    task = 'Register for the Wake Forest session'
+    parsed = {'action_items': [_todo(
+        task, child='Emma', source_email_id='ask')]}
+    confirmed = _email(
+        'yes', 'Re: Wake Forest session',
+        'Registration confirmed for Emma.',
+        '2026-10-13', thread_id='th-wake')
+    assert _tasks(tc.apply(parsed, [ask, confirmed], kids)) == []
+
+    other = _email(
+        'swim', 'Re: Wake Forest session',
+        'Registration confirmed for Emma for the swim team.',
+        '2026-10-13', thread_id='th-wake')
+    assert _tasks(tc.apply(parsed, [ask, other], kids)) == [task]
+
+
 def test_a_confirmation_in_another_passage_does_not_close_the_registration():
     """The confirmation itself has to name the activity."""
     emails = [
@@ -182,6 +205,23 @@ def test_an_unrelated_email_with_the_same_price_does_not_change_it():
     parsed = {'action_items': [_todo(task, source_email_id='concert')]}
     fixed = tc.apply(parsed, emails, SAM)
     assert _tasks(fixed) == [task]
+
+
+def test_a_field_trip_does_not_replace_the_concert_price():
+    """Wake Forest is the school. The concert and the field trip are different."""
+    emails = [
+        _email('old', 'Wake Forest concert',
+               'Buy Wake Forest concert tickets, $12 for adults.',
+               '2026-10-10'),
+        _email('trip', 'Wake Forest field trip',
+               'Wake Forest field trip is $20 for adults.',
+               '2026-10-14'),
+    ]
+    task = 'Buy Wake Forest concert tickets, $12 for adults.'
+    parsed = {'action_items': [_todo(task, source_email_id='old')]}
+    fixed = tc.apply(parsed, emails, SAM)
+    assert _tasks(fixed) == [task]
+    assert '$20' not in _tasks(fixed)[0]
 
 
 def test_a_rehearsal_mention_does_not_take_the_neighboring_price():
@@ -308,6 +348,51 @@ def test_bring_and_an_unpaid_fee_keep_the_row():
     assert 'bring' in left and 'permission' in left
     assert 'pay' not in left and '$20' not in left
     assert still.get('_currency_closed') == []
+
+
+def test_a_registration_does_not_finish_the_call():
+    """A confirmation closes register. Call, contact, email, and sign stay."""
+    for extra in ('call the office', 'contact the office',
+                  'email the teacher', 'sign the form',
+                  'pick up the form'):
+        task = f'Register for the Wake Forest session, then {extra}'
+        emails = [
+            _email('ask', 'Wake Forest session',
+                   f'Please {task[0].lower()}{task[1:]}',
+                   '2026-10-10', thread_id='th-wake'),
+            _email('yes', 'Re: Wake Forest session',
+                   'Registration confirmed for Sam.',
+                   '2026-10-13', thread_id='th-wake'),
+        ]
+        parsed = {'action_items': [_todo(
+            task, source_email_id='ask', _state_item_id='step')]}
+        fixed = tc.apply(parsed, emails, SAM)
+        kept = _tasks(fixed)[0].lower()
+        assert extra in kept
+        assert 'register' not in kept
+        assert fixed.get('_currency_closed') == []
+
+        calls = []
+
+        class Db:
+            def get_action_item(self, item_id):
+                if item_id == 'step':
+                    return {'user_id': 'family-b', 'item_id': item_id}
+                return None
+
+            def mark_action_done(self, item_id):
+                calls.append(('done', item_id))
+
+            def update_action_item_task(self, user_id, item_id, new_task):
+                calls.append(('task', new_task))
+                return True
+
+            def get_open_action_items(self, user_id):
+                return []
+
+        result = tc.commit_stored(Db(), 'family-b', fixed)
+        assert result['closed'] == []
+        assert calls == [('task', extra)]
 
 
 def test_then_pay_stays_when_only_the_registration_is_confirmed():

@@ -763,17 +763,45 @@ def _body_passages(email):
 
 
 def _about_activity(text, activity):
-    """The passage names this activity. A shared subject does not."""
+    """The passage names this activity, including its own noun.
+
+    "Wake Forest" is not enough for the Wake Forest concert. The concert
+    has to be named, and a field trip is a different activity.
+    """
     if not activity or not text:
         return False
-    return len(activity & _tokens(text)) >= min(2, len(activity))
+    return set(activity) <= _tokens(text)
 
 
-def _other_topic(text, activity):
-    """The passage names something this activity does not."""
-    if not activity:
-        return bool(_tokens(text))
-    return bool(_tokens(text) - set(activity))
+def _other_topic(text, activity, ignore=()):
+    """The passage names something this activity does not.
+
+    The row's own child is not a different activity.
+    """
+    skip = set(activity or ()) | set(ignore or ())
+    extra = set()
+    for token in _tokens(text):
+        token = re.sub(r"'s$", '', token)
+        if len(token) < 4 or token in _STOP or token in skip:
+            continue
+        extra.add(token)
+    return bool(extra)
+
+
+def _row_child_tokens(row):
+    """This to-do's own child. A sibling's name is not included."""
+    if not isinstance(row, dict):
+        return set()
+    tokens = set()
+    for key in ('child', 'child_name'):
+        name = str(row.get(key) or '').strip()
+        if not name or name.lower() in _GENERIC_CHILD:
+            continue
+        for part in re.findall(r"[a-z']+", name.lower()):
+            part = part.strip("'")
+            if len(part) >= 4 and part not in _STOP:
+                tokens.add(part)
+    return tokens
 
 
 def _closed_by_later_mail(row, rows, emails, children):
@@ -839,14 +867,17 @@ def _ask_steps(task):
 
 
 def _ask_spans(text):
-    """Every required action, including bring, wear, and return."""
+    """Every required action. A call is its own step, not part of register."""
     found = []
     for kind, pattern in _ASK_RE.items():
         for match in pattern.finditer(text or ''):
             found.append((match.start(), match.end(), kind))
+    for match in _VERB_RE.finditer(text or ''):
+        found.append((match.start(), match.end(), 'keep'))
     for match in _NEVER_CLOSE_RE.finditer(text or ''):
         found.append((match.start(), match.end(), 'keep'))
-    found.sort()
+    # The longer phrase wins, so "sign up" is not split into "sign".
+    found.sort(key=lambda item: (item[0], item[0] - item[1]))
     spans = []
     last_end = -1
     for start, end, kind in found:
@@ -858,12 +889,33 @@ def _ask_spans(text):
 
 
 def _step_done(step, row, emails, children):
-    """Every action in this step is confirmed for this same activity."""
+    """Every closable action in this step is confirmed.
+
+    A receipt can close register, pay, rsvp, submit, or book. Any other
+    verb (call, email, bring, sign) keeps the step.
+    """
+    if _open_verb(step):
+        return False
     kinds = _ask_kinds(step)
-    if not kinds or _NEVER_CLOSE_RE.search(step):
+    if not kinds:
         return False
     return all(_kind_confirmed(kind, step, row, emails, children)
                for kind in kinds)
+
+
+def _open_verb(step):
+    """A verb in this step that a confirmation is not allowed to finish."""
+    for match in _VERB_RE.finditer(step or ''):
+        word = match.group(1).lower()
+        if word in ('register', 'pay', 'rsvp', 'reply', 'respond', 'submit',
+                    'book', 'reserve') or word.startswith('enrol'):
+            continue
+        if word == 'sign' and re.search(r'\bsign[\s-]?up\b', step or '', re.I):
+            continue
+        if word in ('fill', 'complete') and _ASK_RE['submit'].search(step or ''):
+            continue
+        return True
+    return bool(_NEVER_CLOSE_RE.search(step or ''))
 
 
 def _kind_confirmed(kind, step, row, emails, children):
@@ -941,7 +993,7 @@ def _same_thing(row, source, email, sentence):
     activity = _activity_tokens(row)
     if _about_activity(sentence, activity):
         return True
-    if _other_topic(sentence, activity):
+    if _other_topic(sentence, activity, _row_child_tokens(row)):
         return False
     return _activity_thread(source, email, activity)
 
