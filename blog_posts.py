@@ -18,6 +18,49 @@ SLUG_REDIRECTS = {
 
 BLOG_POSTS = [
     {
+        "slug": "dailynest-vs-sense-which-one-fits-your-family",
+        "title": "DailyNest vs Sense: Which One Fits Your Family?",
+        "date": "2026-10-18",
+        "meta_description": "Sense is a family app for calendars, chores and rewards. DailyNest is one daily email from your school inbox. An honest comparison. Sense is the newest...",
+        "content": """
+<p>Sense is a family app for calendars, chores and rewards. DailyNest is one daily email from your school inbox. An honest comparison. Sense is the newest thing in the family logistics category, and it's the most direct comparison anyone's going to make to DailyNest. So let's make it first. Sense is an AI family calendar. You forward an email, it extracts the event. There are chores and routines for the kids. There's a dashboard. There's a rewards program. There's a free tier at getsense.ai/pricing. The team is thoughtful. The product is real. If you finish reading this and sign up for Sense, we mean it: go.</p>
+
+<h2>What Sense is actually building</h2>
+
+<p>Sense wants to be the app your family lives in. Calendar, chores, rewards, dashboards, kid logins, parent logins, the whole family running on one shared surface. It processes school emails. It syncs. It gamifies. The bet is that if the tool is central enough, everyone opens it, and the household runs through it. That's a real product with a real audience. Families who want a system, who like dashboards, whose kids will actually chase a reward, will get value out of Sense.</p>
+
+<h2>What DailyNest is building</h2>
+
+<p>DailyNest is a briefing. Not a destination. You connect Gmail. You approve the senders: Ethan's school, Lily's coach, the pediatrician, the class parent. Once a day, at the time you pick, you get one email. Picture day Thursday, order form due Tuesday, nut-free snack Wednesday, speech therapy moved to 3:15. You read it with coffee. You close it. There is nothing else to open. No app to check. No chore chart. If DailyNest is doing its job, you forget it exists between briefings.</p>
+
+<h2>The philosophy, plainly</h2>
+
+<p>Sense: your family needs a new operating system, and this is it. DailyNest: your family already has an operating system, it's called your inbox, and the problem is that nobody has time to read it. Both are legitimate answers to different questions. If the question is "how do we run our household better," Sense is worth a look. If the question is "I have 47 unread school emails and I missed picture day again," that's us.</p>
+
+<h2>The free tier question</h2>
+
+<p>Sense has a free plan you can stay on forever. We don't. We have a two-week free trial, then you pay. We're not going to tell you what Sense does with data. We don't know, and we're not going to pretend we do. But when a product is free, it's worth asking what eventually gets sold, and what happens to family data along the way. Those are fair questions to ask any company, including ours. So ask us. Here's the answer. DailyNest is $9.99 a month, billed annually at $119 a year. That's the business model. There is no ad tier, no data tier, no upsell tier. Read-only access to Gmail, which means DailyNest cannot send, delete, or change anything in your inbox. It scans only the senders you approve. Everything else is invisible. Your data isn't sold or used to train AI models. Briefing history clears itself after 30 days. Delete your account and DailyNest deletes the rest. If Sense answers those questions the same way, that's great, and you should feel good using it. Ask them.</p>
+
+<h2>What Sense does that we don't</h2>
+
+<ul>
+<li>Shared family calendar with kid and partner logins</li><li>Chore tracking and a kid-facing rewards system</li><li>A dashboard where the whole household can see what's happening</li><li>A free plan you can stay on forever</li>
+</ul>
+
+<p>If any of those are on your list, Sense is the honest recommendation.</p>
+
+<h2>What we do that Sense doesn't</h2>
+
+<ul>
+<li>One briefing a day, at the time you pick. Nothing to open the rest of the day.</li><li>Read-only Gmail, approved senders only, everything else invisible.</li><li>Two weeks free, then $119 a year. Cancel from your dashboard.</li><li>No app. No login for the kids. No chore chart.</li>
+</ul>
+
+<h2>The test</h2>
+
+<p>If the sentence in your head is "my family needs a new system," try Sense. We mean that. If the sentence in your head is "I cannot read 47 school emails a week and I keep missing things," that's what DailyNest is for. Two different sentences. Two different products. Pick the one that matches yours.</p>
+""",
+    },
+    {
         "slug": "you-dont-need-another-app-you-need-the-three-things-you-already-have-to-actually-work",
         "title": "You don't need another app. You need the three things you already have to actually work.",
         "date": "2026-09-21",
