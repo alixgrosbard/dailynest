@@ -210,6 +210,46 @@ def _fold_ws(text):
     return '\n'.join(lines)
 
 
+def _as_in_source(quote, email_text):
+    """The quote as the SOURCE writes it: the slice of the email whose
+    folded, lower-cased form is the quote, with the source's own line
+    boundaries, folded once. A reader may hand back "Book Fair Bake Sale:
+    October 19 at 7pm" for two lines of the email (Astra, PR 674 round
+    5); the clause reader must see the email's newline, not the reader's
+    space, or the Book Fair takes the bake sale's date and time. Returns
+    the quote itself when the slice cannot be placed."""
+    nq = _norm(quote)
+    raw = str(email_text or '')
+    if not nq or not raw:
+        return quote
+    # Build the normalised text one character at a time, remembering the
+    # raw index each emitted character came from.
+    swaps = {'\u2019': "'", '\u2018': "'", '\u201c': '"', '\u201d': '"',
+             '\u2013': '-', '\u2014': '-', '\u00a0': ' '}
+    out, idx, in_ws = [], [], False
+    for i, ch in enumerate(raw):
+        ch = swaps.get(ch, ch)
+        if ch.isspace():
+            if not in_ws and out:
+                out.append(' ')
+                idx.append(i)
+            in_ws = True
+            continue
+        in_ws = False
+        for low in ch.lower():
+            out.append(low)
+            idx.append(i)
+    built = ''.join(out)
+    at = built.find(nq)
+    if at < 0:
+        return quote
+    end = at + len(nq) - 1
+    try:
+        return _fold_ws(raw[idx[at]:idx[end] + 1]) or quote
+    except IndexError:
+        return quote
+
+
 def _quote_in(quote, haystack):
     q = _norm(quote)
     return bool(q) and len(q) >= 6 and q in _norm(haystack)
@@ -1106,6 +1146,9 @@ def _verify(item, kind, row, email, letter_day):
     quote = _fold_ws(item.get('quote'))
     if not quote or not _quote_in(quote, email_text):
         return 'unsure', None, 'quote not in the source'
+    # From here on the quote is the SOURCE's words with the source's line
+    # boundaries, never the reader's spacing (Astra, PR 674 round 5).
+    quote = _as_in_source(quote, email_text)
     # Only the clauses of the quote that name THIS row count: a date, a
     # deadline or a clock in a clause about something else proves nothing.
     bound = _bound_clauses(quote, row, kind, email_text)

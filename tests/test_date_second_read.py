@@ -1529,6 +1529,54 @@ def test_folding_whitespace_keeps_line_boundaries_between_events():
     assert dsr._fold_ws('Book  Fair\n\n\n  Bake   Sale \r\n x') == 'Book Fair\nBake Sale\nx'
 
 
+def test_a_reader_quote_that_drops_the_source_newline_is_read_as_the_source_writes_it():
+    # Astra, PR 674 round 5: the reader handed back the two lines as one,
+    # "Book Fair Bake Sale: October 19 at 7pm"; the quote matched the
+    # source (whitespace is folded for the match) and the clause reader
+    # then saw one clause. The quote is now re-read as the SOURCE's slice,
+    # with the source's own line boundary.
+    em = {'gmail_id': 'bf11', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
+          'subject': 'PTA news', 'sender': 'PTA <pta@ps102.org>',
+          'body': 'Book Fair\nBake Sale: October 19 at 7pm\n'}
+    quote = 'Book Fair Bake Sale: October 19 at 7pm'
+    row = {'title': 'PS. 102: Book Fair', 'date': '', 'gmail_id': 'bf11'}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-10-19', 'quote': quote}))
+    assert row['date'] == ''
+    assert out['changes'] == [] and out['applied'] == 0
+
+    class DB:
+        calls = []
+
+        def update_item_attribution_and_date(self, *a, **k):
+            self.calls.append((a, k))
+            return True
+    assert dsr.store_corrections(DB(), 'u1', parsed) == 0 and DB.calls == []
+
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf11',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '7pm', 'quote': quote}))
+    assert row['time'] == ''
+    assert out['changes'] == [] and out['applied'] == 0
+    # The same words on ONE source line still date the row.
+    em2 = dict(em, gmail_id='bf12', body='Book Fair Bake Sale: October 19 at 7pm\n')
+    row = {'title': 'PS. 102: Book Fair Bake Sale', 'date': '', 'gmail_id': 'bf12'}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em2], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-10-19', 'quote': quote}))
+    assert row['date'] == '2026-10-19'
+    assert out['applied'] == 1
+    # The slice is the source's own, curly quote and all (a non-breaking
+    # space folds like any space).
+    src = 'Hi!\n\nThe  Book\u00a0Fair\u2019s   night\nBake Sale: Oct 19'
+    assert dsr._as_in_source("the book fair's night bake sale: oct 19", src) == \
+        'The Book Fair\u2019s night\nBake Sale: Oct 19'
+    assert dsr._as_in_source('not in it', src) == 'not in it'
+
+
 def test_a_bare_clock_with_no_am_or_pm_never_sets_a_start_time():
     em = {'gmail_id': 'bf2', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
           'subject': 'Book Fair', 'sender': 'PTA <pta@ps102.org>',
