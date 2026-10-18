@@ -1506,13 +1506,11 @@ def _with_note_is_other_act(text, inst):
 _AMBIGUOUS_DAY = frozenset({'open', 'opens', 'opening'})
 _VISIT_LEAD_RE = re.compile(
     r'(?i)^(?:please\s+)?(?:bring|come|pack|arrive|join|attend|wait)\b')
-# Words that are a sign-up on their own. "Schedule" is one.
-# "Choose" and "provide" are not: a book fair can ask her to choose
-# titles or provide a bag.
+# A sign-up named on its own. "Request" is not one: a book fair can
+# request donations. "Schedule" still is.
 _BOOKING_BARE_RE = re.compile(
     r'(?i)(?:'
     r'\b(?:'
-    r'request(?:s|ed|ing)?|'
     r'reserv(?:e|es|ed|ing|ation|ations)|'
     r'regist(?:er|ers|ered|ering)|'
     r'releas(?:e|ed|ing)|'
@@ -1528,25 +1526,23 @@ _BOOKING_BARE_RE = re.compile(
     r'\bbooks?\s+(?:(?:a|an|the|your|their|his|her|our)\s+)?'
     r'(?:appointments?|slots?|times?|meetings?|conferences?|visits?)'
     r')')
-# "Choose a slot" is a booking step. "Choose from 500 titles" is not.
-# "Provide a time" is a booking step. "Provide a shopping bag" is not.
-_BOOKING_ACT_RE = re.compile(
-    r'(?i)\b(?:'
-    r'choos(?:e|es|ing)|'
-    r'pick(?:s|ing)?|'
-    r'select(?:s|ed|ing)?|'
-    r'provid(?:e|es|ed|ing)|'
-    r'complet(?:e|es|ed|ing)|'
-    r'fill(?:s|ed|ing)?|'
-    r'submit(?:s|ted|ting)?|'
-    r'claim(?:s|ed|ing)?'
-    r')\b')
-_BOOKING_OBJECT_RE = re.compile(
-    r'(?i)\b(?:'
-    r'slots?|times?|appointments?|meetings?|conferences?|visits?|'
-    r'preferences?|preferred|choices?|reservations?|'
-    r'conversations?|sign[\s-]?ups?'
-    r')\b')
+# The thing she would be taking. "An appointment" and "a meeting time"
+# count whoever the verb is. "Appointments are in the classroom" does
+# not. "During their class visit" does not.
+_SIGNUP_TAKEN_RE = re.compile(
+    r'(?i)(?:'
+    r'\b(?:an|a|the|their|your|his|her|our|one|any|open)\s+appointments?\b'
+    r'|\bappointments?\b.{0,40}\b(?:requested|released|posted)\b'
+    r'|\bslots?\b'
+    r'|\b(?:meeting|conference|classroom|preferred)\s+times?\b'
+    r'|\b(?:an|a|the|their|your|one|any)\s+times?\b'
+    r'|\b(?:an|a|the|their|your|his|her|our|one|any|open)\s+'
+    r'(?:\w+\s+)?meetings?\b'
+    r'|\b(?:an|a|the|their|your|one)\s+conferences?\b'
+    r'|\b(?:an|a|the|their|your|one|first|second)\s+choices?\b'
+    r'|\bsecond\s+choices?\b'
+    r'|\bconversations?\b'
+    r')')
 
 
 def _main_plainly_states_the_day(before, inst):
@@ -1597,14 +1593,28 @@ def _opening_names_the_event(before, inst):
             and _subject_is_event(before, at, inst))
 
 
+def _books_a_visit(raw):
+    """"Pick the classroom visit" is a booking step. "During their
+    class visit" is when the fair happens."""
+    for m in re.finditer(r'(?i)\bvisits?\b', raw or ''):
+        before = raw[:m.start()]
+        if re.search(r'(?i)\b(?:during|while|before|after)\b[^.]{0,50}$', before):
+            continue
+        if re.search(
+                r'(?i)\b(?:a|an|the|their|your|one|any)\s+'
+                r'(?:classroom\s+|class\s+)?$', before):
+            return True
+    return False
+
+
 def _later_clause_asks_to_arrange(rest):
-    """The next line is a booking step when she is claiming, scheduling,
-    choosing, or booking a time, whoever does it. Choosing titles at a
-    book fair, or being asked to provide a bag, is the event itself."""
+    """The next line is a booking step when she is taking a time, a
+    slot, or an appointment, whatever the verb is. Choosing books
+    during a class visit, or requesting donations, is the event."""
     raw = str(rest or '')
-    if _BOOKING_BARE_RE.search(raw):
+    if _BOOKING_BARE_RE.search(raw) or _SIGNUP_TAKEN_RE.search(raw):
         return True
-    return bool(_BOOKING_ACT_RE.search(raw) and _BOOKING_OBJECT_RE.search(raw))
+    return _books_a_visit(raw)
 
 
 def _later_clause_is_uncertain(rest, inst, before, for_fill=False):
