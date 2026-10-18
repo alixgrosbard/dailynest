@@ -1519,7 +1519,7 @@ _BOOKING_BARE_RE = re.compile(
     r'preferences?|'
     r'preferred|'
     r'availability|'
-    r'booking|'
+    r'bookings?|'
     r'booked|'
     r'sign[\s-]?ups?'
     r')\b'
@@ -1529,8 +1529,9 @@ _BOOKING_BARE_RE = re.compile(
     r'|'
     r'\bbooks?\s+(?:through|via|using|online|here|now)\b'
     r'|'
-    r'(?:^|\bplease\s+)book\s+(?:in|by|into|at|on|with|before|from|'
-    r'through|via|using|online|here|now)\b'
+    r'(?:^|\b(?:please|can|could|may|should|must|will|lets?)\s+)'
+    r'book\s+(?:in|by|into|at|on|with|before|from|through|via|using|'
+    r'online|here|now)\b'
     r')')
 # A real thing she signs up for. "Time" and "choice" are not in
 # here: "time to browse" and "a book of their choice" are the event.
@@ -1638,7 +1639,9 @@ def _describes_the_meeting(raw):
             r'|\bspots?\s+are\s+(?:behind|beside|near|along)\b'
             r'|\bspots?\s+(?:remain|remains|left)\b', text):
         return True
-    if re.search(r'(?i)\bregistration\s+is\s+not\b', text):
+    if re.search(
+            r'(?i)\b(?:registration|reservations?|sign[\s-]?ups?)\s+'
+            r'(?:is|are)\s+(?:not|optional)\b', text):
         return True
     if re.search(
             r'(?i)\bholds?\s+(?:a|an|the|their|your|our)\s+meetings?\b'
@@ -1692,6 +1695,15 @@ def _later_clause_asks_to_arrange(rest):
     the appointment lasts, the meeting room, time to browse, and a
     book of her choice are the event."""
     raw = str(rest or '')
+    # An instruction to book wins even when another line says spots
+    # remain. "Reservations are not required" is not that instruction.
+    if re.search(
+            r'(?i)(?:^|\b(?:please|can|could|may|should|must|will|lets?)\s+)'
+            r'book\s+(?:in|by|into|at|on|with|before|from|through|via|'
+            r'using|online|here|now)\b'
+            r'|\bbookings?\s+(?:open|opens|begin|begins|start|starts)\b',
+            raw):
+        return True
     if _describes_the_meeting(raw):
         return False
     if _BOOKING_BARE_RE.search(raw) or _offers_a_sign_up(raw):
