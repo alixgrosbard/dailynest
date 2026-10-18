@@ -530,7 +530,9 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
     Day names and clock times are tokens in written order. Days listed
     together before a clock, with no clock between them, share that
     clock. A day written directly after a clock, with or without "on",
-    belongs to that clock when no earlier day is still waiting. Further
+    belongs to that clock when no earlier day is still waiting. A clock
+    written right after a waiting day stays with that day ("Thursday
+    at 5:30, Friday at 6"). Further
     days listed with it, and no clock of their own, share that clock
     ("at 4 on Tuesday and Thursday"). Another clock before the next day
     stays with those same days ("4 or 5"). A day that already has a
@@ -574,6 +576,25 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
             pending.append(payload)
             continue
         follow = _following_day(text, payload, days)
+        sitting = [
+            day for day in pending if _clock_sits_on(text, payload, day)]
+        if sitting:
+            # "Thursday at 5:30, Friday at 6": the 5:30 sits on Thursday.
+            # A comma makes Friday look like this clock's day, but Thursday
+            # already has the clock. Days still waiting from the earlier
+            # list, with no clock of their own, keep that earlier time.
+            head = sitting[0]
+            before = [day for day in pending if day['start'] < head['start']]
+            if before and last and _listed_together(text, last[-1], before[0]):
+                before = _share_listed(text, before, last, grouped, _give)
+            owners = before + sitting
+            for day in owners:
+                _give(day, payload)
+            last = list(owners)
+            pending = [
+                day for day in pending
+                if day['start'] > sitting[-1]['start']]
+            continue
         if follow is not None and not pending:
             _give(follow, payload)
             opened.add(follow['start'])
@@ -608,6 +629,18 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
     for session in sessions:
         session['clocks'] = _one_clock_each(session['clocks'])
     return sessions
+
+
+def _clock_sits_on(text, clock, day):
+    """True when this clock is written right after this day.
+
+    "Thursday at 5:30" and "Thursday, 5:30" count. "Thursday and at
+    5:30" does not: that clock belongs to the day after it.
+    """
+    if int(clock.get('start') or 0) < int(day['end']):
+        return False
+    gap = text[int(day['end']):int(clock.get('start') or 0)]
+    return bool(re.match(r'(?i)^[\s,]*(?:at\s+)?$', gap))
 
 
 def _share_listed(text, pending, last, grouped, give):
