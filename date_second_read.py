@@ -1532,9 +1532,10 @@ def _main_plainly_states_the_day(before, inst):
 
 
 def _later_is_meeting(rest, inst):
-    """The clause after the date is still about the meeting itself.
-    Where it is, how long it lasts, what to bring, or when to arrive.
-    A schedule starting, or times becoming available, is not."""
+    """A place, a teacher, when the doors open, or what to bring.
+    A clause that only starts with "appointments" is not this.
+    Requesting them, or releasing them, is not the meeting."""
+    del inst
     raw = str(rest or '').strip()
     if not raw:
         return False
@@ -1542,29 +1543,26 @@ def _later_is_meeting(rest, inst):
         return True
     if re.search(r'(?i)\bavailable\b', raw) or _ADMIN_NOUN_RE.search(raw):
         return False
-    if _VISIT_LEAD_RE.match(raw):
-        return True
-    skip = set(_STOP_TOKENS) | set(_ADVERBS) | {'each', 'every', 'please'}
-    for w in re.findall(r"[a-z0-9]+", raw.lower()):
-        if w in skip or len(w) < 3:
-            continue
-        return w in {'appointment', 'appointments'}
-    return False
+    return bool(_VISIT_LEAD_RE.match(raw))
 
 
-def _later_clause_is_uncertain(rest, inst, before):
-    """A later clause leaves the date alone unless the sentence already
-    says the event is that day, or the clause is still the meeting."""
+def _later_clause_is_uncertain(rest, inst, before, for_fill=False):
+    """A later clause leaves an existing day alone unless the sentence
+    already says the event is that day, or the clause is still the
+    meeting. Filling a blank day is different: "opens on November 5"
+    is the event, and a following detail does not take that day away."""
     if not str(rest or '').strip():
         return False
-    if _later_is_meeting(rest, inst):
-        return False
     if _main_plainly_states_the_day(before, inst):
+        return False
+    if for_fill:
+        return False
+    if _later_is_meeting(rest, inst):
         return False
     return True
 
 
-def _trailing_is_other_act(after, inst, before=''):
+def _trailing_is_other_act(after, inst, before='', for_fill=False):
     """True when the words after the date are not the event happening.
     A clock, a short place, a room, a teacher, or when the doors open
     can follow the date. A later clause that is not plainly the meeting
@@ -1573,7 +1571,7 @@ def _trailing_is_other_act(after, inst, before=''):
     if not raw:
         return False
     if raw[:1] == ';':
-        return _later_clause_is_uncertain(raw[1:].strip(), inst, before)
+        return _later_clause_is_uncertain(raw[1:].strip(), inst, before, for_fill)
     if raw[:1] == ',':
         return False
     if re.match(r'(?i)^(?:with|without|including|plus)\b', raw):
@@ -1584,7 +1582,7 @@ def _trailing_is_other_act(after, inst, before=''):
     if not left or left[:1] == ',':
         return False
     if left[:1] == ';':
-        return _later_clause_is_uncertain(left[1:].strip(), inst, before)
+        return _later_clause_is_uncertain(left[1:].strip(), inst, before, for_fill)
     if re.match(r'(?i)^(?:with|without|including|plus)\b', left):
         return _with_note_is_other_act(left, inst)
     if _starts_with_event(left, inst):
@@ -1646,7 +1644,7 @@ def _purpose_hides_the_event(after, inst, before=''):
     return False
 
 
-def _after_renames_away(after, inst, before=''):
+def _after_renames_away(after, inst, before='', for_fill=False):
     """True when the words after the date say it is something other than
     the event. A purpose counts wherever it sits ("for booking", "in the
     portal for booking", "from 9 AM to 5 PM for booking", "- for
@@ -1657,13 +1655,13 @@ def _after_renames_away(after, inst, before=''):
     teams" names the event before the "for", so it is not this. A later
     clause that is not the meeting makes "open on" uncertain."""
     raw = str(after or '').strip()
-    if _trailing_is_other_act(raw, inst, before):
+    if _trailing_is_other_act(raw, inst, before, for_fill):
         return True
     if _purpose_hides_the_event(raw, inst, before):
         return True
     skipped = _skip_date_furniture(raw)
     if skipped != raw:
-        return _after_renames_away(skipped, inst, before) if skipped else False
+        return _after_renames_away(skipped, inst, before, for_fill) if skipped else False
     raw = str(after or '')
     if re.match(r'(?i)^\s*(?:with|without|including|plus)\b', raw):
         return False
@@ -1806,13 +1804,14 @@ def _event_named_on_date(before, inst):
     return _head_is_event(_head_word(phrase), inst)
 
 
-def _describes_event(before, after, row, kind):
+def _describes_event(before, after, row, kind, for_fill=False):
     """True only when this date attaches to the event. A window word, a
-    booking verb, or a date we cannot place does not, so the row stays."""
+    booking verb, or a date we cannot place does not, so the row stays.
+    Filling a blank day still accepts "opens on" when a detail follows."""
     inst = _instance_tokens(row, kind)
     if not inst:
         return False
-    if _after_renames_away(after, inst, before):
+    if _after_renames_away(after, inst, before, for_fill):
         return False
     # "start accepting reservations on November 2": a sign-up noun sits
     # in front of the date, so the date is that act, not the event.
@@ -1840,11 +1839,11 @@ def _describes_event(before, after, row, kind):
     return False
 
 
-def _span_is_signup(before, after, owns_after, row, kind):
+def _span_is_signup(before, after, owns_after, row, kind, for_fill=False):
     """True when this date is not the day the event happens. Unsure counts,
     so the date is not moved and not stored."""
     del owns_after
-    return not _describes_event(before, after, row, kind)
+    return not _describes_event(before, after, row, kind, for_fill)
 
 
 def _extend_after(wider, clause, hit, after, anchor=None):
@@ -1891,11 +1890,11 @@ def _extend_after(wider, clause, hit, after, anchor=None):
     return rest
 
 
-def _cue_marks_admin(clause, hit, anchor, row, kind, wider=''):
+def _cue_marks_admin(clause, hit, anchor, row, kind, wider='', for_fill=False):
     """The date does not describe the event, or a deadline cue sits on it."""
     before, after, owns_after = _date_span(clause, hit, anchor)
     after = _extend_after(wider, clause, hit, after, anchor)
-    if _span_is_signup(before, after, owns_after, row, kind):
+    if _span_is_signup(before, after, owns_after, row, kind, for_fill):
         return True
     start = hit.get('start', 0) or 0
     want = _day_of(hit.get('date'))
@@ -1905,8 +1904,8 @@ def _cue_marks_admin(clause, hit, anchor, row, kind, wider=''):
     return False
 
 
-def _hit_is_admin(clause, hit, anchor, row, kind, wider=''):
-    if _cue_marks_admin(clause, hit, anchor, row, kind, wider):
+def _hit_is_admin(clause, hit, anchor, row, kind, wider='', for_fill=False):
+    if _cue_marks_admin(clause, hit, anchor, row, kind, wider, for_fill):
         return True
     # "opens November 2-3": the second day is the same window.
     start = hit.get('start', 0) or 0
@@ -1922,17 +1921,17 @@ def _hit_is_admin(clause, hit, anchor, row, kind, wider=''):
     gap = clause[(prev.get('start', 0) or 0) + len(str(prev.get('raw') or '')):start]
     if not _RANGE_JOIN_RE.match(gap):
         return False
-    return _cue_marks_admin(clause, prev, anchor, row, kind, wider)
+    return _cue_marks_admin(clause, prev, anchor, row, kind, wider, for_fill)
 
 
-def _day_only_admin(clause, day, anchor, row, kind, wider=''):
+def _day_only_admin(clause, day, anchor, row, kind, wider='', for_fill=False):
     """True when every time this clause states `day`, it is not the day
     the event happens. `wider` is the sentence the clause was cut from,
     so a booking line after a semicolon still counts."""
     hits = [h for h in find_dates(clause, anchor=anchor)
             if _day_of(h.get('date')) == day]
     return bool(hits) and all(
-        _hit_is_admin(clause, h, anchor, row, kind, wider) for h in hits)
+        _hit_is_admin(clause, h, anchor, row, kind, wider, for_fill) for h in hits)
 
 
 def _clauses_around_quote(quote, email_text):
@@ -1946,7 +1945,7 @@ def _clauses_around_quote(quote, email_text):
 
 
 def _only_admin_date(clauses, want, anchor, quote='', email_text='',
-                     row=None, kind=None):
+                     row=None, kind=None, for_fill=False):
     """True when every time the source states `want` next to this quote,
     it is not the day the event happens."""
     source = _clauses_around_quote(quote, email_text) or list(clauses)
@@ -1959,7 +1958,8 @@ def _only_admin_date(clauses, want, anchor, quote='', email_text='',
         # The email sentence, never the shortened quote by itself. A quote
         # that stops on the date still has to see the booking line after it.
         if not _day_only_admin(
-                clause, want, anchor, row, kind, email_text or quote or ''):
+                clause, want, anchor, row, kind, email_text or quote or '',
+                for_fill):
             return False
     return saw
 
@@ -2062,7 +2062,7 @@ def _verify(item, kind, row, email, letter_day):
             return 'unsure', None, 'date not in the quote'
         if kind == 'event' and _only_admin_date(
                 bound, want, anchor, quote=quote, email_text=email_text,
-                row=row, kind=kind):
+                row=row, kind=kind, for_fill=(verdict == 'missing_date')):
             # "Conference sign-ups open Monday, November 2" is not the
             # conference. The row keeps its day and nothing is stored.
             return 'unsure', None, 'that date is a sign-up or reminder, not the event'
