@@ -1528,6 +1528,9 @@ _BOOKING_BARE_RE = re.compile(
     r'(?:appointments?|slots?|times?|meetings?|conferences?|visits?)'
     r'|'
     r'\bbooks?\s+(?:through|via|using|online|here|now)\b'
+    r'|'
+    r'(?:^|\bplease\s+)book\s+(?:in|by|into|at|on|with|before|from|'
+    r'through|via|using|online|here|now)\b'
     r')')
 # A real thing she signs up for. "Time" and "choice" are not in
 # here: "time to browse" and "a book of their choice" are the event.
@@ -1626,12 +1629,16 @@ def _describes_the_meeting(raw):
     # happen are the event. Choosing a session or holding a spot
     # is not.
     if re.search(
-            r'(?i)\bsessions?\s+on\b|\bthere\s+will\s+be\s+sessions?\b',
+            r'(?i)\bsessions?\s+on\b'
+            r'|\bthere\s+will\s+be\s+(?:[\w-]+\s+){0,2}sessions?\b',
             text):
         return True
     if re.search(
             r'(?i)\bparking\s+spots?\s+are\b'
-            r'|\bspots?\s+are\s+(?:behind|beside|near|along)\b', text):
+            r'|\bspots?\s+are\s+(?:behind|beside|near|along)\b'
+            r'|\bspots?\s+(?:remain|remains|left)\b', text):
+        return True
+    if re.search(r'(?i)\bregistration\s+is\s+not\b', text):
         return True
     if re.search(
             r'(?i)\bholds?\s+(?:a|an|the|their|your|our)\s+meetings?\b'
