@@ -94,6 +94,21 @@ STALE_RELATIVE_DAYS = 2
 # rows changed, nothing is applied.
 MAX_CHANGE_SHARE = 0.34
 MAX_CHANGE_FREE = 3
+# Oct 18, 2026 (issue 672, the first full day acting): the read dropped
+# detail sentences that were RIGHT on the letter day ("No class this
+# Sunday" in a Sunday letter: the email's age said stale, the letter day
+# said true) and moved one conference off a sign-up date written beside
+# it. Both are WATCHED until proven on real letters: verified, logged and
+# reported as "would have", never applied and never stored. Last days,
+# missing dates and times keep acting (every one of those on Oct 18 was
+# right). Flip a name out of this set only with a replay of delivered
+# letters showing zero wrong changes.
+WATCH_ONLY_ACTIONS = frozenset({'drop_detail', 'correct_date'})
+# A clock copied off a reply or forward header ("On Thu, Oct 15, 2026 at
+# 9:05 AM PTA wrote:") is when somebody pressed send, never a start time.
+_HEADER_LINE_RE = re.compile(
+    r'(?i)^\s*(?:>+\s*)*(?:on\s.{3,160}?\bwrote:|from:|sent:|date:|to:|'
+    r'cc:|subject:|-{2,}\s*(?:original|forwarded)\s+message)')
 
 _OFF = ('0', 'false', 'no', 'off')
 _LOCAL_PREFIXES = ('sms-', 'fwd-', 'upload-')
@@ -773,12 +788,42 @@ def _shared_meridiem_ranges(quote):
     return out
 
 
+def _quote_on_header_line(quote, email_text):
+    """Does the quote sit on a reply or forward header line of the email?
+    Issue 672: "PS. 102: Book Fair" took 9:05 from a line that was most
+    likely "On Thu, Oct 15, 2026 at 9:05 AM ... wrote:"."""
+    nq = _norm(quote)
+    if not nq:
+        return False
+    for line in str(email_text or '').splitlines():
+        if not _HEADER_LINE_RE.match(line):
+            continue
+        nl = _norm(line)
+        if nq in nl or (len(nl) >= 12 and nl in nq):
+            return True
+    return False
+
+
+def _bare_morning_clock(raw):
+    """'9:05' with no AM or PM and an hour below 13 says nothing about
+    which half of the day it means; only a clock with its marker, noon,
+    midnight or a 24-hour reading ('14:30') can set a start time."""
+    t = str(raw or '').strip().lower()
+    if re.search(r'[ap]\.?m|noon|midnight', t):
+        return False
+    try:
+        return int(t.split(':')[0]) < 13
+    except ValueError:
+        return True
+
+
 def _quote_clocks(quote):
     """(starts, ends): every clock the quote states, as HH:MM, split into
     the ones that can be a start and the ones that are plainly an end (the
     right side of "6:00 PM to 9:00 PM" or "6 to 9 PM", a clock after
     "until" / "ends" / "pickup"). An end is never offered as a start
-    (Astra, PR 647)."""
+    (Astra, PR 647). A bare '9:05' with no AM or PM is never offered at
+    all (issue 672)."""
     starts, ends = [], []
     ranges = _shared_meridiem_ranges(quote)
     for _, start, end in ranges:
@@ -790,6 +835,8 @@ def _quote_clocks(quote):
     prev_end = None
     for m in _CLOCK_RE.finditer(quote or ''):
         if any(a <= m.start() < b for a, b in covered):
+            continue
+        if _bare_morning_clock(m.group(1)):
             continue
         hh = _clock_of(m.group(1))
         if not hh:
@@ -995,6 +1042,8 @@ def _verify(item, kind, row, email, letter_day):
             return 'unsure', None, 'the quote names a timezone'
         if _timezone_near(quote, email_text):
             return 'unsure', None, 'the email names a timezone'
+        if _quote_on_header_line(quote, email_text):
+            return 'unsure', None, 'the quote is a reply or forward header'
         starts, ends = _bound_clocks(bound)
         # The clock as it sits in the EMAIL: a quote cut to "9 PM for the
         # tailgate" hides the "6 to" in front of it (Astra, PR 647 round 3).
@@ -1193,7 +1242,7 @@ def read_letter(parsed, emails, *, letter_day=None, originals=None,
     if isinstance(letter_day, str):
         letter_day = _day_of(letter_day) or date.today()
     summary = {'mode': mode, 'rows': 0, 'asked': 0, 'changes': [],
-               'verdicts': [], 'applied': 0, 'withheld': 0}
+               'verdicts': [], 'applied': 0, 'withheld': 0, 'watched': []}
     if mode == 'off':
         return summary
     try:
@@ -1270,17 +1319,36 @@ def read_letter(parsed, emails, *, letter_day=None, originals=None,
             'date': str(row.get(_date_key(kind)) or '')[:10],
             'verdict': verdict, 'action': action, 'reason': reason,
             'quote': str(item.get('quote') or item.get('sentence') or '')[:160]})
+        if action in WATCH_ONLY_ACTIONS:
+            # Proven by the same rules, but not trusted to act yet (issue
+            # 672). The row stays exactly as written; the log and the
+            # alarm's "would have" line are the evidence for flipping it.
+            row['_second_read_watched'] = action
+            was = (str(row.get(_date_key(kind)) or '')[:10] or None)
+            if action == 'drop_detail':
+                was = str(row.get('description') or '')[:60] or None
+                now = '(detail would drop)'
+            else:
+                now = str((payload or {}).get('date') or '')
+            summary['watched'].append(
+                (kind, _title(row, kind)[:60], was, now, f'{action}: {reason}'))
+            continue
         if action not in ('ok', 'unsure'):
             planned.append((idx, kind, row, action, payload, reason, gid))
         elif verdict not in ('ok', '', 'unsure'):
             summary['withheld'] += 1
 
-    if planned and len(planned) > MAX_CHANGE_FREE and \
-            len(planned) > MAX_CHANGE_SHARE * len(rows):
-        print(f'[date-second-read] {len(planned)} of {len(rows)} rows would '
+    wanted = len(planned) + len(summary['watched'])
+    if wanted > MAX_CHANGE_FREE and wanted > MAX_CHANGE_SHARE * len(rows):
+        # Watched changes count too: a reader that wants to rewrite the
+        # letter is not evidence for anything, applied or not.
+        print(f'[date-second-read] {wanted} of {len(rows)} rows would '
               'change: reader not trusted this morning, nothing applied')
-        summary['distrusted'] = len(planned)
+        summary['distrusted'] = wanted
         planned = []
+        summary['watched'] = []
+        for _k, _row, _g, _e in work:
+            _row.pop('_second_read_watched', None)
 
     for idx, kind, row, action, payload, reason, gid in planned:
         title = _title(row, kind)[:60]
@@ -1299,9 +1367,12 @@ def read_letter(parsed, emails, *, letter_day=None, originals=None,
 
     label = 'act' if mode == 'act' else 'SHADOW'
     print(f"[date-second-read] {label} rows={summary['rows']} asked={summary['asked']} "
-          f"changed={len(summary['changes'])} withheld={summary['withheld']}")
+          f"changed={len(summary['changes'])} withheld={summary['withheld']} "
+          f"watched={len(summary['watched'])}")
     for kind, title, was, now, reason, where in summary['changes']:
         print(f"[date-second-read] {label} {kind} {title!r} {was} -> {now} ({reason}; {where})")
+    for kind, title, was, now, reason in summary['watched']:
+        print(f"[date-second-read] WATCH {kind} {title!r} {was} -> {now} ({reason}; not applied)")
     return summary
 
 

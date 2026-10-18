@@ -32359,6 +32359,80 @@ def admin_last_digest_html():
     return chrome, 200, {'Content-Type': 'text/html; charset=utf-8'}
 
 
+@app.route('/admin/correct-event-date')
+def admin_correct_event_date():
+    """Put a stored event's day back after an automatic step moved it
+    wrongly. Issue 672 (Oct 18, 2026): the date second read moved "PS9:
+    Parent/Teacher Conferences" from Nov 5 to Nov 2 off a sign-up date and
+    wrote it to the stored row, so it would ride into every later letter.
+
+      ?key=ADMIN_KEY&user=EMAIL&title=WORDS           -> list that family's
+                                                        matching rows (dry)
+      ?key=ADMIN_KEY&user=EMAIL&event_id=ID&date=YYYY-MM-DD
+                                                      -> show before/after (dry)
+      ...&execute=1                                   -> write it
+
+    Scoped to the named family's own rows. Keeps the row's clock. Writes
+    through the same method the Fix It links use, never raw SQL.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip()
+    if not email:
+        return {'error': 'missing user'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': 'user not found'}, 404
+    user_id = user['id']
+    event_id = (request.args.get('event_id') or '').strip()
+    new_day = (request.args.get('date') or '').strip()
+    title = (request.args.get('title') or '').strip()
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+
+    import re as _re
+    import sqlite3 as _sqlite3
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        if event_id:
+            cur.execute(
+                "SELECT event_id, title, child_name, start_time, end_time "
+                "FROM pending_events WHERE user_id = ? AND event_id = ?",
+                (user_id, event_id))
+        else:
+            cur.execute(
+                "SELECT event_id, title, child_name, start_time, end_time "
+                "FROM pending_events WHERE user_id = ? AND lower(title) LIKE ? "
+                "ORDER BY start_time LIMIT 50",
+                (user_id, f'%{title.lower()}%'))
+        rows = [dict(r) for r in cur.fetchall()]
+    if not event_id:
+        return {'user': email, 'matches': rows,
+                'next': 'pass event_id=... and date=YYYY-MM-DD to fix one'}
+    if not rows:
+        return {'error': 'event not found for that family'}, 404
+    row = rows[0]
+    if not _re.match(r'^\d{4}-\d{2}-\d{2}$', new_day):
+        return {'error': 'date must be YYYY-MM-DD', 'row': row}, 400
+    old = str(row.get('start_time') or '')
+    clock = old[11:16] if len(old) > 10 and _re.match(r'^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}', old) else ''
+    new_value = f'{new_day} {clock}' if clock else new_day
+    out = {'user': email, 'row': row, 'before': old, 'after': new_value,
+           'execute': execute}
+    if not execute:
+        out['note'] = 'dry run; add &execute=1 to write'
+        return out
+    ok = db.update_item_attribution_and_date(user_id, 'event', event_id,
+                                             new_date=new_value)
+    out['written'] = bool(ok)
+    print(f'[admin] correct-event-date user={user_id} event={event_id} '
+          f'{old!r} -> {new_value!r} written={bool(ok)}')
+    return out
+
+
 @app.route('/admin/event-search')
 def admin_event_search():
     """Diagnostic: find every place a query string appears in this user's

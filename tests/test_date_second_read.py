@@ -103,6 +103,13 @@ def _run(parsed, emails, answer, **kw):
     return out, reader
 
 
+def _would_move(out, day):
+    """A date MOVE proven by the rules is watched, not applied (issue 672,
+    Oct 18): the move shows up in the watched list with its target day."""
+    return any(w[3] == day and w[4].startswith('correct_date')
+               for w in out['watched'])
+
+
 # ------------------------------------------------------------ the examples
 
 def test_erb_testing_gains_its_last_day():
@@ -129,7 +136,9 @@ def test_camp_mikell_two_day_trip_written_as_nov_5_6():
     assert row['date'] == '2026-11-05'
 
 
-def test_elite_bootcamp_copy_on_nov_3_moves_to_oct_24():
+def test_elite_bootcamp_copy_on_nov_3_is_a_proven_move_but_only_watched():
+    # Issue 672 (Oct 18): a date MOVE is verified and logged, never applied,
+    # until a replay of delivered letters shows zero wrong moves.
     row = {'title': 'Tsunami Cobb: 13U-14U Elite bootcamp', 'date': '2026-11-03',
            'gmail_id': 'tsu1', 'description': '13U-14U Elite bootcamp.',
            '_carried_id': 'ev-9'}
@@ -137,11 +146,12 @@ def test_elite_bootcamp_copy_on_nov_3_moves_to_oct_24():
     out, _ = _run(parsed, [TSUNAMI], _rows(
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-24',
          'quote': 'October 24 Bootcamp for 13U-14U Elite teams'}))
-    assert row['date'] == '2026-10-24'
-    assert row['_second_read'] == 'correct_date'
-    assert row['_second_read_was'] == '2026-11-03'
-    assert row['_second_read_prior_ids'] == ['ev-9']
-    assert out['changes'][0][2:4] == ('2026-11-03', '2026-10-24')
+    assert row['date'] == '2026-11-03'
+    assert '_second_read' not in row
+    assert row['_second_read_watched'] == 'correct_date'
+    assert out['changes'] == [] and out['applied'] == 0
+    assert out['watched'][0][2:4] == ('2026-11-03', '2026-10-24')
+    assert out['watched'][0][4].startswith('correct_date: date stated')
 
 
 def test_detail_line_naming_a_day_the_email_never_gave_is_dropped():
@@ -149,13 +159,16 @@ def test_detail_line_naming_a_day_the_email_never_gave_is_dropped():
            'gmail_id': 'tsu1',
            'description': '14U-and-under Sunday teams; non-Sunday teams start Oct 19 or 20.'}
     parsed = {'events': [row], 'action_items': []}
-    _run(parsed, [TSUNAMI], _rows(
+    out, _ = _run(parsed, [TSUNAMI], _rows(
         {'idx': 1, 'verdict': 'unsupported_detail',
          'sentence': 'non-Sunday teams start Oct 19 or 20.'}))
+    # Proven (the email says Oct 18-19, never 20) but WATCHED, not applied
+    # (issue 672): the detail stays exactly as written.
     assert row['date'] == '2026-10-18'
     assert row['title'] == 'Tsunami Cobb: first official practice'
-    assert 'Oct 19 or 20' not in row['description']
-    assert '14U-and-under Sunday teams' in row['description']
+    assert 'Oct 19 or 20' in row['description']
+    assert row['_second_read_watched'] == 'drop_detail'
+    assert out['watched'][0][4] == 'drop_detail: day the email never gave'
 
 
 def test_stale_this_week_from_a_two_week_old_email_is_dropped():
@@ -163,12 +176,13 @@ def test_stale_this_week_from_a_two_week_old_email_is_dropped():
            'gmail_id': 'fh1', 'child': 'Lily',
            'description': "Next contest after this week's single game."}
     parsed = {'events': [row], 'action_items': []}
-    _run(parsed, [HOCKEY], _rows(
+    out, _ = _run(parsed, [HOCKEY], _rows(
         {'idx': 1, 'verdict': 'unsupported_detail',
          'sentence': "Next contest after this week's single game."}))
     assert row['date'] == '2026-10-22'
-    assert row['description'] == ''
-    assert row['_second_read_detail_was'].startswith('Next contest')
+    assert row['description'] == "Next contest after this week's single game."
+    assert out['watched'][0][4] == 'drop_detail: stale relative phrase'
+    assert out['changes'] == []
 
 
 def test_this_week_in_a_fresh_email_stays():
@@ -364,8 +378,9 @@ def test_shadow_logs_and_changes_nothing(monkeypatch):
          'quote': 'October 24 Bootcamp for 13U-14U Elite teams'}))
     assert row['date'] == '2026-11-03'
     assert out['mode'] == 'shadow'
-    assert out['changes'][0][3] == '2026-10-24'
-    assert row['_second_read_would'] == 'correct_date'
+    assert out['changes'] == []
+    assert out['watched'][0][3] == '2026-10-24'
+    assert row['_second_read_watched'] == 'correct_date'
 
 
 def test_off_makes_no_model_call(monkeypatch):
@@ -396,8 +411,8 @@ def test_originals_fetched_for_store_rows_are_read_too():
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-24',
          'quote': 'October 24 Bootcamp for 13U-14U Elite teams'}),
         originals={('u1', 'tsu1'): TSUNAMI})
-    assert row['date'] == '2026-10-24'
-    assert out['changes'][0][5] == 'original'
+    assert row['date'] == '2026-11-03'
+    assert _would_move(out, '2026-10-24')
     assert 'SOURCE tsu1' in reader.prompts[0]
 
 
@@ -476,10 +491,10 @@ def test_a_to_do_takes_only_a_day_written_as_its_deadline():
     row = {'task': 'Sign the Camp Mikell permission slip', 'deadline': '2026-10-23',
            'gmail_id': 'pace1'}
     parsed = {'events': [], 'action_items': [row]}
-    _run(parsed, [em], _rows(
+    out, _ = _run(parsed, [em], _rows(
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
          'quote': 'sign the Camp Mikell permission slip and return it by Friday, Oct. 30'}))
-    assert row['deadline'] == '2026-10-30'
+    assert row['deadline'] == '2026-10-23' and _would_move(out, '2026-10-30')
 
 
 def test_two_performances_never_collapse_even_when_only_one_is_quoted():
@@ -695,10 +710,10 @@ def test_the_girls_own_clause_still_moves_the_girls_row():
     row = {'title': 'Girls varsity soccer practice', 'date': '2026-10-19',
            'gmail_id': 'soc1'}
     parsed = {'events': [row], 'action_items': []}
-    _run(parsed, [em], _rows(
+    out, _ = _run(parsed, [em], _rows(
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-21',
          'quote': 'Girls varsity soccer practice is Wednesday, Oct 21 at 4pm'}))
-    assert row['date'] == '2026-10-21'
+    assert row['date'] == '2026-10-19' and _would_move(out, '2026-10-21')
 
 
 def test_another_tasks_deadline_in_the_same_quote_is_not_this_to_dos():
@@ -728,13 +743,13 @@ def test_a_deadline_cued_on_other_words_in_one_sentence_is_not_this_to_dos():
     parsed = {'events': [], 'action_items': [row]}
     quote = ('Return the Camp Mikell permission slip by Oct 23, and bake sale '
              'orders are due October 30')
-    _run(parsed, [em], _rows(
+    out, _ = _run(parsed, [em], _rows(
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30', 'quote': quote}))
-    assert row['deadline'] == '2026-10-20'
+    assert row['deadline'] == '2026-10-20' and not out['watched']
     row['_second_read_seen'] = False
-    _run(parsed, [em], _rows(
+    out, _ = _run(parsed, [em], _rows(
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-23', 'quote': quote}))
-    assert row['deadline'] == '2026-10-23'
+    assert row['deadline'] == '2026-10-20' and _would_move(out, '2026-10-23')
 
 
 def test_a_second_clause_tying_the_row_to_another_day_refuses_the_move():
@@ -859,10 +874,10 @@ def test_a_bare_and_in_one_ask_still_binds_its_deadline():
     row = {'task': 'Sign the Camp Mikell permission slip', 'deadline': '2026-10-23',
            'gmail_id': 'pace1'}
     parsed = {'events': [], 'action_items': [row]}
-    _run(parsed, [em], _rows(
+    out, _ = _run(parsed, [em], _rows(
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
          'quote': 'Please sign the Camp Mikell permission slip and return it by Friday, Oct. 30'}))
-    assert row['deadline'] == '2026-10-30'
+    assert row['deadline'] == '2026-10-23' and _would_move(out, '2026-10-30')
 
 
 def test_a_quote_cut_after_a_ranges_end_still_reads_it_as_the_end():
@@ -933,19 +948,19 @@ def test_an_and_inside_the_rows_own_name_does_not_split_it():
     row = {'title': 'Pace Academy: Pops and PJs', 'date': '2026-10-20',
            'gmail_id': 'pace1'}
     parsed = {'events': [row], 'action_items': []}
-    _run(parsed, [PACE], _rows(
+    out, _ = _run(parsed, [PACE], _rows(
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-21',
          'quote': 'Wednesday, Oct. 21 - Pops and PJs'}))
-    assert row['date'] == '2026-10-21'
+    assert row['date'] == '2026-10-20' and _would_move(out, '2026-10-21')
     em = dict(PACE, body=PACE['body'] +
               '\nSign and return the Camp Mikell permission slip by Friday, Oct. 30.\n')
     todo = {'task': 'Sign and return the Camp Mikell permission slip',
             'deadline': '2026-10-23', 'gmail_id': 'pace1'}
     parsed = {'events': [], 'action_items': [todo]}
-    _run(parsed, [em], _rows(
+    out, _ = _run(parsed, [em], _rows(
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
          'quote': 'Sign and return the Camp Mikell permission slip by Friday, Oct. 30'}))
-    assert todo['deadline'] == '2026-10-30'
+    assert todo['deadline'] == '2026-10-23' and _would_move(out, '2026-10-30')
 
 
 def test_a_bare_weekday_elsewhere_in_a_newsletter_does_not_block_a_move():
@@ -1108,10 +1123,10 @@ def test_an_abbreviated_weekday_about_something_else_does_not_block_a_move():
     row = {'title': 'Pace Academy: Pops and PJs', 'date': '2026-10-20',
            'gmail_id': 'pace1'}
     parsed = {'events': [row], 'action_items': []}
-    _run(parsed, [em], _rows(
+    out, _ = _run(parsed, [em], _rows(
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-21',
          'quote': 'Wednesday, Oct. 21 - Pops and PJs'}))
-    assert row['date'] == '2026-10-21'
+    assert row['date'] == '2026-10-20' and _would_move(out, '2026-10-21')
 
 
 def test_a_bare_and_continuing_the_same_ask_still_binds_its_deadline():
@@ -1123,11 +1138,11 @@ def test_a_bare_and_continuing_the_same_ask_still_binds_its_deadline():
     row = {'task': 'Sign the Camp Mikell Blue Ridge permission slip',
            'deadline': '2026-10-23', 'gmail_id': 'pace1'}
     parsed = {'events': [], 'action_items': [row]}
-    _run(parsed, [em], _rows(
+    out, _ = _run(parsed, [em], _rows(
         {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-30',
          'quote': 'Please sign the Camp Mikell Blue Ridge permission slip and return it '
                   'to the front office by Friday, Oct. 30'}))
-    assert row['deadline'] == '2026-10-30'
+    assert row['deadline'] == '2026-10-23' and _would_move(out, '2026-10-30')
 
 
 def test_a_bare_and_joining_two_events_keeps_the_other_events_date_off_this_one():
@@ -1221,3 +1236,147 @@ def test_the_complete_live_build_reads_the_writers_rows_and_the_rows_added_later
     assert asked == [['Picture day'], ['Added after the finalizer']]
     titles = [r['title'] for r in out['events']]
     assert 'Picture day' in titles and 'Added after the finalizer' in titles
+
+
+# ------------------------------------------- issue 672 (Oct 18, first day)
+# The second read's first full morning acting: 18 changes in 13 letters.
+# Six last days and one filled date were right. Nine dropped detail
+# sentences were wrong in at least three cases, one event date moved off a
+# sign-up date and was stored, and one 9:05 start time came from a reply
+# header. Drops and moves are watched now; fills, last days and times act,
+# and a time needs its AM or PM and never comes from a header line.
+
+SUNDAY = date(2026, 10, 18)
+
+
+def _run_on(letter_day, parsed, emails, answer):
+    reader = FakeReader(answer)
+    return dsr.read_letter(parsed, emails, letter_day=letter_day,
+                           client=reader, model='fake')
+
+
+def test_no_class_this_sunday_in_a_sunday_letter_is_kept():
+    em = {'gmail_id': 'sss1', 'date': 'Thu, 15 Oct 2026 10:00:00 -0400',
+          'subject': 'No class this Sunday', 'sender': 'Super Soccer Stars <hi@sss.com>',
+          'body': 'Super Soccer Stars: no class this Sunday. See you the following week.'}
+    row = {'title': 'Super Soccer Stars: no class', 'date': '2026-10-18',
+           'gmail_id': 'sss1', 'description': 'No class this Sunday.'}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': 'No class this Sunday.'}))
+    assert row['description'] == 'No class this Sunday.'
+    assert out['changes'] == [] and out['applied'] == 0
+
+
+def test_a_to_dos_this_monday_and_todays_game_are_kept():
+    em = {'gmail_id': 'insp1', 'date': 'Wed, 14 Oct 2026 09:00:00 -0400',
+          'subject': 'Mold & dust inspection Tuesday', 'sender': 'Building <b@x.org>',
+          'body': 'The mold & dust inspection is Tuesday, October 20. Please close '
+                  'windows the day before.'}
+    game = {'gmail_id': 'snap1', 'date': 'Wed, 14 Oct 2026 09:00:00 -0400',
+            'subject': 'Sting game Sunday', 'sender': 'TeamSnap <no@teamsnap.com>',
+            'body': "Log William's availability for the league game vs. Sting Brave "
+                    "on Sunday, October 18."}
+    todo = {'task': 'Close windows the day before the mold & dust inspection',
+            'deadline': '2026-10-19', 'gmail_id': 'insp1',
+            'description': "Do this Monday, the day before Tuesday's inspection."}
+    todo2 = {'task': "Add William's Sting game availability in TeamSnap",
+             'deadline': '2026-10-18', 'gmail_id': 'snap1',
+             'description': "Log availability for today's league game vs. Sting Brave."}
+    parsed = {'events': [], 'action_items': [todo, todo2]}
+    out = _run_on(SUNDAY, parsed, [em, game], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail',
+         'sentence': "Do this Monday, the day before Tuesday's inspection."},
+        {'idx': 2, 'verdict': 'unsupported_detail',
+         'sentence': "Log availability for today's league game vs. Sting Brave."}))
+    assert todo['description'].startswith('Do this Monday')
+    assert todo2['description'].startswith('Log availability for today')
+    assert out['changes'] == []
+
+
+def test_a_sign_up_date_beside_the_conference_never_moves_it():
+    em = {'gmail_id': 'ps9', 'date': 'Wed, 14 Oct 2026 09:00:00 -0400',
+          'subject': 'Parent/Teacher Conferences', 'sender': 'PS9 <pta@ps9.org>',
+          'body': 'Parent/Teacher Conferences sign-ups open Monday, November 2. '
+                  'Conferences are Thursday, November 5, afternoon and evening.'}
+    row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+           'gmail_id': 'ps9', 'event_id': 'ev-ps9'}
+    parsed = {'events': [row], 'action_items': []}
+
+    class DB:
+        calls = []
+
+        def update_item_attribution_and_date(self, *a, **k):
+            self.calls.append((a, k))
+            return True
+
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+         'quote': 'Parent/Teacher Conferences sign-ups open Monday, November 2'}))
+    assert row['date'] == '2026-11-05'
+    assert out['changes'] == []
+    assert dsr.store_corrections(DB(), 'u1', parsed) == 0
+    assert DB.calls == []
+
+
+def test_a_send_time_on_a_reply_header_never_becomes_a_start_time():
+    em = {'gmail_id': 'bf1', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
+          'subject': 'Re: Book Fair', 'sender': 'PTA <pta@ps102.org>',
+          'body': 'Reminder that the Book Fair runs all week in the library.\n\n'
+                  'On Thu, Oct 15, 2026 at 9:05 AM PS. 102 Book Fair <pta@ps102.org> wrote:\n'
+                  '> The Book Fair is coming.'}
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf1',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05 AM',
+         'quote': 'On Thu, Oct 15, 2026 at 9:05 AM PS. 102 Book Fair <pta@ps102.org> wrote:'}))
+    assert row['time'] == ''
+    assert out['changes'] == []
+    assert 'reply or forward header' in out['verdicts'][0]['reason']
+
+
+def test_a_bare_clock_with_no_am_or_pm_never_sets_a_start_time():
+    em = {'gmail_id': 'bf2', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
+          'subject': 'Book Fair', 'sender': 'PTA <pta@ps102.org>',
+          'body': 'The Book Fair opens at 9:05 in the library on Monday, October 19.'}
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf2',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05',
+         'quote': 'The Book Fair opens at 9:05 in the library on Monday, October 19'}))
+    assert row['time'] == ''
+    assert out['changes'] == []
+    # With its marker, the same sentence sets the time.
+    em2 = dict(em, body=em['body'].replace('9:05', '9:05 AM'))
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf2',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em2], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05 AM',
+         'quote': 'The Book Fair opens at 9:05 AM in the library on Monday, October 19'}))
+    assert row['time'] == '9:05 AM'
+
+
+def test_last_days_and_missing_dates_still_act():
+    row = {'title': 'Pace Academy: ERB Testing for Grades 2-5', 'date': '2026-10-26',
+           'gmail_id': 'pace1'}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [PACE], _rows(
+        {'idx': 1, 'verdict': 'missing_end', 'end_date': '2026-10-29',
+         'quote': 'Monday, Oct. 26 - Thursday, Oct. 29 - ERB Testing for Grades 2-5'}))
+    assert row['end_date'] == '2026-10-29' and out['applied'] == 1
+
+
+def test_watched_changes_are_logged_as_not_applied(capsys):
+    row = {'title': 'Tsunami Cobb: 13U-14U Elite bootcamp', 'date': '2026-11-03',
+           'gmail_id': 'tsu1'}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [TSUNAMI], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-10-24',
+         'quote': 'October 24 Bootcamp for 13U-14U Elite teams'}))
+    text = capsys.readouterr().out
+    assert 'watched=1' in text
+    assert "WATCH event 'Tsunami Cobb: 13U-14U Elite bootcamp' 2026-11-03 -> 2026-10-24" in text
+    assert 'not applied' in text
