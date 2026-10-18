@@ -14,9 +14,10 @@ that names a different account is ignored.
 
 A clock applies only to the day it was stated for. A newer email about
 another day's session does not lend its time. A bare weekday is the next
-such day on or after that email's own date. "Tuesdays" is that weekday.
-A short form such as "sat" counts only when it is capitalized, or followed
-by a period or a date. A clock with no day still counts.
+such day on or after that email's own date, in the family's time zone.
+"Tuesdays" is that weekday. A short form such as "sat" counts only when
+it is capitalized, or followed by a period or a date. The same clock
+written on two days stays on both. A clock with no day still counts.
 
 A real clock the writer already chose is left alone, unless it is the
 same clock with the zone dropped. An empty time stays empty. A true tie
@@ -130,7 +131,7 @@ def repair_stated_times(parsed, emails, family_timezone=None):
         have = '' if phrase else (dsr._clock_of(row.get('time')) or '')
         if not phrase and not have:
             continue
-        chosen = _choose(_readings(row, email_list))
+        chosen = _choose(_readings(row, email_list, family_tz))
         if not chosen:
             continue
         event_day = _event_day(row)
@@ -159,7 +160,7 @@ def repair_stated_times(parsed, emails, family_timezone=None):
 # ----------------------------------------------------------------- reading
 
 
-def _readings(row, emails):
+def _readings(row, emails, family_tz=''):
     out = []
     for email in emails:
         text = dsr._email_text(email)
@@ -172,7 +173,8 @@ def _readings(row, emails):
         for unit in dsr._units(text):
             clauses.extend(_same_event_clauses(unit))
         tied = [c for c in clauses if _tied_to_row(c, row, text)]
-        kind, stmt = _for_this_day(tied, text, when, row, _event_day(row))
+        kind, stmt = _for_this_day(
+            tied, text, when, row, _event_day(row), family_tz)
         if kind == 'tie':
             out.append(('tie', when, None))
         elif kind == 'one':
@@ -401,22 +403,22 @@ def _clock_belongs(text, clock_start, clock_end, row):
 def _clocks_of_clause(unit, email_text, when, row):
     # Two events in one string have no single clock. The caller passes
     # one event's clause. A clock counts only when no other event is
-    # named between this row and that clock.
+    # named between this row and that clock. The same time on a later
+    # day is a second clock, so this keeps every position. A session
+    # folds repeats of one time after the days are assigned.
     if len(_same_event_clauses(unit)) != 1:
         return []
     text = unit or ''
-    starts = []
-    spans = {}
+    pieces = []
     covered = []
     for (a, b), start, _end in dsr._shared_meridiem_ranges(text):
         b = _abbr_period(text, b, text[a:b])
         covered.append((a, b))
         if not _clock_belongs(text, a, b, row):
             continue
-        if start not in spans:
-            starts.append(start)
-            spans[start] = (a, b)
+        pieces.append((a, b, start))
     prev_end = None
+    last_plain = None
     for match in _CLOCK_SPAN_RE.finditer(text):
         if any(a <= match.start() < b for a, b in covered):
             continue
@@ -436,22 +438,17 @@ def _clocks_of_clause(unit, email_text, when, row):
         if not _clock_belongs(text, match.start(), end, row):
             prev_end = None
             continue
-        prev_end = end
         if is_end:
-            if starts:
-                left, _right = spans[starts[-1]]
-                spans[starts[-1]] = (left, end)
+            if last_plain is not None:
+                left, _right, start_hhmm = pieces[last_plain]
+                pieces[last_plain] = (left, end, start_hhmm)
+            prev_end = end
             continue
-        if hhmm not in spans:
-            starts.append(hhmm)
-            spans[hhmm] = (match.start(), end)
-        else:
-            left, right = spans[hhmm]
-            if end - match.start() > right - left:
-                spans[hhmm] = (match.start(), end)
+        pieces.append((match.start(), end, hhmm))
+        last_plain = len(pieces) - 1
+        prev_end = end
     found = []
-    for hhmm in starts:
-        left, right = spans[hhmm]
+    for left, right, hhmm in pieces:
         verbatim = _with_zone(text, left, right)
         if not verbatim:
             continue
@@ -461,16 +458,16 @@ def _clocks_of_clause(unit, email_text, when, row):
     return found
 
 
-def _for_this_day(clauses, email_text, when, row, event_day):
+def _for_this_day(clauses, email_text, when, row, event_day, family_tz=''):
     """Clocks in this email that were stated for this row's day.
 
     A written date has to be that exact day. A bare weekday is the next
-    such day on or after this email's own date, so a later week does not
-    fit an earlier row. A clock with no day still counts, unless this
-    email states the event only on other days. Nothing is stored, and the
-    caller has already dropped every other account's mail.
+    such day on or after this email's own date in the family's time zone,
+    so a later week does not fit an earlier row. A clock with no day still
+    counts, unless this email states the event only on other days. Nothing
+    is stored, and the caller has already dropped every other account's mail.
     """
-    email_day = when.date() if when is not None else None
+    email_day = _local_day(when, family_tz)
     anchor = email_day or event_day
     kept = []
     saw_tie = False
@@ -545,7 +542,41 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
             current['clocks'].append(payload)
     if current['days'] or current['clocks']:
         sessions.append(current)
+    for session in sessions:
+        session['clocks'] = _one_clock_each(session['clocks'])
     return sessions
+
+
+def _one_clock_each(clocks):
+    """One copy of each time inside a session. The same time on another
+    day is a different session and stays."""
+    grouped = {}
+    order = []
+    for clock in clocks or []:
+        hhmm = clock.get('hhmm')
+        if hhmm not in grouped:
+            order.append(hhmm)
+            grouped[hhmm] = []
+        grouped[hhmm].append(clock)
+    return [_best(grouped[hhmm]) for hhmm in order]
+
+
+def _local_day(when, family_tz):
+    """The calendar day of this email where the family lives.
+
+    A receipt stamp is UTC, so Tuesday evening in New York is already
+    Wednesday there. Weekdays use this day. Which email is newer still
+    uses the original stamp.
+    """
+    if when is None:
+        return None
+    zone = str(family_tz or '').strip()
+    if zone and when.tzinfo is not None:
+        try:
+            return when.astimezone(ZoneInfo(zone)).date()
+        except Exception:
+            pass
+    return when.date()
 
 
 def _fits(days, event_day):

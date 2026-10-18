@@ -7,7 +7,7 @@ PM in an Eastern family's letter. These are the same shapes, with no
 real inboxes. Nothing is remembered between calls.
 """
 import inspect
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -206,6 +206,38 @@ def test_sat_and_sun_as_ordinary_words_are_not_days():
         'Fri, 16 Oct 2026 09:00:00 -0400')
     kept = _row('Soccer', date='2026-10-17', source_subject='Soccer')
     assert _repair(kept, [after])['time'] == '5:00 PM'
+
+
+def test_the_same_clock_on_two_days_stays_on_both():
+    email = _email(
+        'Soccer Tuesday at 4:00 PM and Thursday at 4:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '4:00 PM'
+
+
+def test_a_weekday_uses_the_familys_evening_not_utc():
+    """Tuesday 9pm in New York is already Wednesday in UTC."""
+    morning = _email(
+        'Soccer on Tuesday at 4:00 PM.',
+        'Soccer',
+        'Tue, 13 Oct 2026 10:00:00 -0400', gmail_id='msg-am')
+    morning['received_at'] = str(int(
+        datetime(2026, 10, 13, 14, tzinfo=timezone.utc).timestamp() * 1000))
+    evening = _email(
+        'Soccer Tuesday at 6:00 PM.',
+        'Soccer',
+        'Wed, 14 Oct 2026 01:00:00 +0000', gmail_id='msg-pm')
+    evening['received_at'] = str(int(
+        datetime(2026, 10, 14, 1, tzinfo=timezone.utc).timestamp() * 1000))
+    emails = [morning, evening]
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), emails)
+    following = _repair(_row('Soccer', date='2026-10-20'), emails)
+    assert tuesday['time'] == '6:00 PM'
+    assert following['time'] == 'time to confirm'
 
 
 def test_next_week_does_not_fill_this_week():
