@@ -2094,3 +2094,91 @@ def test_replay_keeps_each_sunday_letter_on_its_own_email(tmp_path):
          'quote': 'On Thu, Oct 15, 2026 at 9:05 AM PTA wrote:'}),
         letter_day=fair_day)
     assert not fair['events'][0].get('time')
+
+
+def test_a_date_moves_only_when_the_sentence_says_the_event_is_that_day():
+    """"Open for appointment selection" is the booking day, not the
+    conference. The row stays on November 5 and that day is not saved.
+    "Open on November 5" is the conference itself and still fills."""
+
+    class DB:
+        def __init__(self):
+            self.calls = []
+
+        def update_item_attribution_and_date(self, uid, kind, item_id,
+                                             new_child=None, new_date=None):
+            self.calls.append((uid, kind, item_id, new_date))
+            return True
+
+    db = DB()
+    booking = (
+        'Parent/Teacher Conferences open for appointment selection on November 2.',
+        'Parent/Teacher Conferences will open for parents to choose a time on November 2.',
+        'Parent/Teacher Conferences open for families to pick a slot on November 2.',
+        'Parent/Teacher Conferences will open so parents can select a time on November 2.',
+    )
+    for body in booking:
+        em = _note('ps9open', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+               'gmail_id': 'ps9open', '_carried_id': 'ev-ps9open'}
+        parsed = {'events': [row], 'action_items': []}
+        out, _ = _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert out['applied'] == 0, body
+        assert out['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event'), body
+        before = len(db.calls)
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 0, body
+        assert len(db.calls) == before, body
+
+    for body in (
+            'Parent/Teacher Conferences open on November 5.',
+            'Parent/Teacher Conferences will start on November 5.',
+            'Please attend Parent/Teacher Conferences on November 5.',
+    ):
+        em = _note('ps9real', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+               'gmail_id': 'ps9real', '_carried_id': 'ev-ps9real'}
+        parsed = {'events': [row], 'action_items': []}
+        _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 1, body
+        assert db.calls[-1][3] == '2026-11-05', body
+
+
+def test_a_stale_phrase_stays_when_useful_words_come_before_it():
+    """The old words are at the end. The portal instructions in front
+    of them stay. A line that is only the old claim still goes."""
+    em = _note('pix2', 'Thu, 01 Oct 2026 09:00:00 -0400',
+               'Picture retake day is Thursday, October 22.')
+    kept = (
+        'Use the portal code printed on the proofs that came home last week.',
+        'View extra images via the portal using the proofs sent home last week.',
+        'The class photos stay on the portal from the packet sent home last week.',
+        'Order prints from the portal with the code on the sheet from last week.',
+        'View the class photos from last week.',
+        'See the extra photos from last week.',
+    )
+    for detail in kept:
+        row = {'title': 'Riverside School: Picture Retake Day',
+               'date': '2026-10-22', 'gmail_id': 'pix2',
+               'description': detail}
+        out, _ = _run(
+            {'events': [row], 'action_items': []}, [em], _rows(
+                {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': detail}),
+            letter_day=SUNDAY)
+        assert row['description'] == detail, detail
+        assert out['applied'] == 0, detail
+
+    gone = "Next contest after this week's single game."
+    row = {'title': 'ECFS 7th Grade Field Hockey game', 'date': '2026-10-06',
+           'gmail_id': 'fh1', 'description': gone}
+    _run({'events': [row], 'action_items': []}, [HOCKEY], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': gone}))
+    assert row['description'] == ''

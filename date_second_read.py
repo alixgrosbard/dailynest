@@ -1383,6 +1383,22 @@ def _copula_names_the_date(before, verb_at):
     return not any(w not in skip for w in words)
 
 
+def _occurrence_is_plain(before, verb_at, inst, verb):
+    """The date is the day the event happens, not the day of some other
+    act tucked in front of it. "opens November 5" and "open on November 5"
+    and "taking place on November 5" and "scheduled for November 5" are
+    plain. "open for appointment selection on November 2" and "open for
+    parents to choose a time on November 2" are not."""
+    words = _phrase_words(_governing_before(before))[verb_at + 1:]
+    skip = (set(_STOP_TOKENS) | set(_WEEKDAY_WORDS) | set(_MONTH_WORDS)
+            | set(_ADVERBS) | set(_AUX_BREAK) | set(_GENERIC_ROW_TOKENS)
+            | {'on', 'at', 'us', 'you', 'we'})
+    if verb in {'take', 'takes', 'taking'}:
+        skip.add('place')
+    return not any(
+        w not in skip and not _head_is_event(w, inst) for w in words)
+
+
 def _date_labels_event(before, after, inst):
     """The date is written on the event's name: "October 24 Bootcamp",
     "Oct. 21 - Pops and PJs"."""
@@ -1435,14 +1451,15 @@ def _describes_event(before, after, row, kind):
         return False
     if verb in _BOOKING_VERBS or verb == 'sign':
         return False
-    if verb in _APPOINT_VERBS and _subject_is_event(before, at, inst):
+    plain = bool(verb) and _occurrence_is_plain(before, at, inst, verb)
+    if verb in _APPOINT_VERBS and plain and _subject_is_event(before, at, inst):
         return True
-    if verb in _HAPPENING and _subject_is_event(before, at, inst):
+    if verb in _HAPPENING and plain and _subject_is_event(before, at, inst):
         return True
     if (verb in _COPULA and _copula_names_the_date(before, at)
             and _subject_is_event(before, at, inst)):
         return True
-    if verb in _INVITE_VERBS and _object_is_event(before, at, inst):
+    if verb in _INVITE_VERBS and plain and _object_is_event(before, at, inst):
         return True
     if _date_labels_event(before, after, inst):
         return True
@@ -1779,15 +1796,27 @@ def _unseparated_tail(part):
     if re.search(r'[\u2014\u2013]', text) or re.search(
             r'(?i)[a-z]{4,}-[a-z]{4,}', text):
         return True
-    # Words after the stale phrase that are their own claim ("for you to
-    # review", "extra images are online"). "this week's single game" is
-    # only the stale phrase, so it still goes.
+    # Useful words on either side of the stale phrase. "Use the portal
+    # code ... last week" has them in front. "this week's single game"
+    # is only that phrase, so it still goes.
+    head = ''
     tail = ''
     for hit in _RELATIVE_RE.finditer(text):
+        head = text[:hit.start()]
         tail = text[hit.end():]
-    leftover = [w for w in re.findall(r"[a-z]+", tail.lower())
-                if len(w) > 2 and w not in _STOP_TOKENS]
-    if len(leftover) >= 4 or re.search(
+
+    def _useful(words):
+        return [w for w in words if len(w) > 2 and w not in _STOP_TOKENS]
+
+    # The three words touching the stale phrase are the old claim itself
+    # ("proofs came home", "next contest after"). A word further in
+    # front is a separate instruction, so the line stays whole.
+    head_words = re.findall(r"[a-z]+", head.lower())
+    earlier = head_words[:-3] if len(head_words) > 3 else []
+    tail_words = re.findall(r"[a-z]+", tail.lower())
+    if _useful(earlier) or len(_useful(tail_words)) >= 4:
+        return True
+    if re.search(
             r'(?i)\b(?:to\s+[a-z]+|are|is|can|could|order(?:ing)?)\b', tail):
         return True
     raw = _GLUED_TAIL_RE.split(text)
