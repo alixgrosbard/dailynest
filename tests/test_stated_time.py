@@ -519,10 +519,13 @@ def test_pass_stops_when_the_time_budget_is_spent():
 
 def test_email_words_are_read_once_per_email():
     import date_second_read as dsr
-    dsr._email_words.cache_clear()
     text = 'Soccer practice at the field on Saturday. ' * 50
     row = {'title': 'Soccer practice', 'date': '2026-10-17'}
-    for _ in range(20):
-        dsr._binds_row('Soccer practice at 9 AM', row, 'event', text)
-    info = dsr._email_words.cache_info()
-    assert info.misses == 1 and info.hits == 19
+    with dsr.letter_words():
+        for _ in range(20):
+            dsr._binds_row('Soccer practice at 9 AM', row, 'event', text)
+        cache = dsr._letter_words.get()
+        assert list(cache) == [text]
+    assert dsr._letter_words.get() is None
+    st.repair_stated_times({'events': []}, [], 'America/New_York')
+    assert dsr._letter_words.get() is None

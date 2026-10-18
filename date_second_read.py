@@ -78,6 +78,7 @@ two clean fleet weeks with no wrong date in the morning note's fact-check
 and no wrongly moved date in the change alarm; keep the read.
 """
 
+import contextvars
 import functools
 import json
 import os
@@ -370,13 +371,49 @@ def _siblings(text):
             if w in _SIBLING_WORDS}
 
 
-@functools.lru_cache(maxsize=512)
+# One letter's word cache. It is not on the process: two letters running
+# at the same time each get their own, and it is gone when that letter's
+# pass returns. Re-reading a whole email once per clause pinned the web
+# worker for hours on Oct 17, so a letter still computes each email once.
+_letter_words = contextvars.ContextVar('dailynest_letter_words', default=None)
+
+
+class letter_words:
+    """The cache for the letter pass currently running in this context.
+    A pass already inside one reuses it, so a nested call cannot wipe the
+    outer letter or see a different family's words."""
+
+    def __enter__(self):
+        self._token = None
+        if _letter_words.get() is None:
+            self._token = _letter_words.set({})
+        return _letter_words.get()
+
+    def __exit__(self, *_exc):
+        if self._token is not None:
+            _letter_words.reset(self._token)
+        return False
+
+
+def _with_letter_words(fn):
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        with letter_words():
+            return fn(*args, **kwargs)
+    return wrapped
+
+
 def _email_words(text):
-    """`_words` of a whole email, read once. `_binds_row` is called once
-    per clause, and the stated-time repair calls it for every clause of
-    every email about every row: re-reading the whole email each time was
-    quadratic and pinned the web worker for hours on Oct 17."""
-    return frozenset(_words(text))
+    """`_words` of one email. Cached only while a letter pass is open."""
+    text = str(text or '')
+    cache = _letter_words.get()
+    if cache is None:
+        return frozenset(_words(text))
+    hit = cache.get(text)
+    if hit is None:
+        hit = frozenset(_words(text))
+        cache[text] = hit
+    return hit
 
 
 def _binds_row(clause, row, kind, email_text=None):
@@ -673,6 +710,10 @@ def _competing_days(email_text, row, kind, want, rng, anchor):
             if crng and crng[0] <= want <= crng[1] and crng[0] <= d <= crng[1]:
                 continue
             if kind == 'event' and d in cued:
+                continue
+            # A sign-up or reminder day is not another day the event happens,
+            # so it must not block filling the real day.
+            if kind == 'event' and _day_only_admin(c, d, anchor):
                 continue
             other.add(d)
     return other
@@ -1103,44 +1144,106 @@ def _unsupported_part(part, email_text, anchor, letter_day, row_day):
 
 
 # A date that is when you sign up, register, get a reminder, or hit a
-# deadline. It is not the day the event happens. The cue has to sit with
-# the date itself ("sign-ups open Monday, November 2"), not somewhere
-# else in the email ("conferences are November 5; sign-ups open November 2"
-# still has November 5 as the event).
+# deadline. It is not the day the event happens. Words may sit between
+# the noun and the verb ("Registration for Parent/Teacher Conferences
+# opens November 2"). The cue belongs to the date it sits against, so
+# "conferences are November 5 and registration opens November 2" still
+# has November 5 as the event. A cue after the date counts when no later
+# date owns it ("November 2 is when registration opens").
+_ADMIN_NOUN = (
+    r'sign[\s-]?ups?|registration|register|enrol(?:l(?:ment)?)?|rsvp|reminder')
+_ADMIN_VERB = (
+    r'open|opens|opening|opened|close|closes|closing|closed|'
+    r'begin|begins|start|starts|due|by')
 _NOT_THE_EVENT_RE = re.compile(
     r'(?i)(?:'
-    r'\bsign[\s-]?ups?\s+(?:open|opens|opening|close|closes|begin|begins|start|starts)\b|'
-    r'\b(?:registration|register|enrol(?:lment)?|rsvp|sign[\s-]?up)\s+'
-    r'(?:open|opens|opening|closes|close|by|due)\b|'
+    rf'\b(?:{_ADMIN_NOUN})\b(?:[\s/.,\'’-]+\w+){{0,10}}?\s+\b(?:{_ADMIN_VERB})\b|'
+    rf'\b(?:{_ADMIN_VERB})\b(?:[\s/.,\'’-]+\w+){{0,8}}?\s+\b(?:{_ADMIN_NOUN})\b|'
     r'\b(?:schedule|sign[\s-]?up|register|rsvp)\s+by\b|'
-    r'\breminder\s+(?:on|for|set|goes|will|sent)\b|'
+    r'\breminder\s+(?:on|for|set|goes|will|sent|out)\b|'
     r'\b(?:due|deadline|no\s+later\s+than)\b'
     r')')
 
 
-def _hit_is_admin(clause, hit, anchor):
+def _cue_marks_admin(clause, hit, anchor):
+    """The words that belong to this date, not to the date before it or
+    the date after it, say it is a sign-up, reminder or deadline."""
     start = hit.get('start', 0) or 0
-    before = clause[max(0, start - 90):start]
+    end = start + len(str(hit.get('raw') or ''))
+    want = _day_of(hit.get('date'))
+    prev_end = 0
+    next_start = len(clause)
+    for other in find_dates(clause, anchor=anchor):
+        os_ = other.get('start', 0) or 0
+        oe = os_ + len(str(other.get('raw') or ''))
+        other_day = _day_of(other.get('date'))
+        if oe <= start and other_day != want and oe > prev_end:
+            prev_end = oe
+        if os_ >= end and other_day != want and os_ < next_start:
+            next_start = os_
+    before = clause[prev_end:start]
     if _NOT_THE_EVENT_RE.search(before):
         return True
-    want = _day_of(hit.get('date'))
+    # "November 2 is when registration opens": the cue follows the date,
+    # and there is no later date in this clause for it to belong to.
+    if next_start >= len(clause) and _NOT_THE_EVENT_RE.search(clause[end:]):
+        return True
     for day, hstart, _hend, cue in _abs_hits(clause, anchor):
-        if cue and day == want and abs(hstart - start) < 5:
+        if cue and day == want and abs(hstart - start) < 8:
             return True
     return False
 
 
-def _only_admin_date(clauses, want, anchor):
-    """True when every time these clauses state `want`, it is a sign-up,
-    reminder or deadline, never the day the event happens."""
+def _hit_is_admin(clause, hit, anchor):
+    if _cue_marks_admin(clause, hit, anchor):
+        return True
+    # "opens November 2-3": the second day is the same sign-up window.
+    start = hit.get('start', 0) or 0
+    prev = None
+    for other in find_dates(clause, anchor=anchor):
+        oe = (other.get('start', 0) or 0) + len(str(other.get('raw') or ''))
+        if oe <= start:
+            prev = other
+        else:
+            break
+    if prev is None:
+        return False
+    gap = clause[(prev.get('start', 0) or 0) + len(str(prev.get('raw') or '')):start]
+    if not _RANGE_JOIN_RE.match(gap):
+        return False
+    return _cue_marks_admin(clause, prev, anchor)
+
+
+def _day_only_admin(clause, day, anchor):
+    """True when every time this clause states `day`, it is a sign-up,
+    reminder or deadline."""
+    hits = [h for h in find_dates(clause, anchor=anchor)
+            if _day_of(h.get('date')) == day]
+    return bool(hits) and all(_hit_is_admin(clause, h, anchor) for h in hits)
+
+
+def _clauses_around_quote(quote, email_text):
+    """The email's own clauses that contain this quote. A quote cut short
+    of its cue is read inside the sentence it was cut from."""
+    nq = _norm(quote)
+    if not nq:
+        return []
+    return [unit for unit in _units(email_text)
+            if nq in _norm(unit) or _quote_in(quote, unit)]
+
+
+def _only_admin_date(clauses, want, anchor, quote='', email_text=''):
+    """True when every time the source states `want` next to this quote,
+    it is a sign-up, reminder or deadline, never the day the event happens."""
+    source = _clauses_around_quote(quote, email_text) or list(clauses)
     saw = False
-    for clause in clauses:
-        for hit in find_dates(clause, anchor=anchor):
-            if _day_of(hit.get('date')) != want:
-                continue
-            saw = True
-            if not _hit_is_admin(clause, hit, anchor):
-                return False
+    for clause in source:
+        if not any(_day_of(h.get('date')) == want
+                   for h in find_dates(clause, anchor=anchor)):
+            continue
+        saw = True
+        if not _day_only_admin(clause, want, anchor):
+            return False
     return saw
 
 
@@ -1162,15 +1265,26 @@ def _verify(item, kind, row, email, letter_day):
         if not sentence or not _quote_in(sentence, desc):
             return 'unsure', None, 'sentence not in the detail'
         # The detail is the letter's own words for the letter day. Drop
-        # only the clause that is actually wrong. "Proofs came home last
-        # week; extra images are online via the portal" keeps the portal.
-        parts = _sentences(sentence) or [sentence]
+        # only the clause that is actually wrong. A semicolon or a
+        # comma-and ("last week, and extra images are online") keeps the
+        # other clause. A cut that would leave "which you can view..."
+        # is refused and the line stays whole.
+        parts = _units(sentence) or [sentence]
         bad, reasons = [], []
         for part in parts:
             why = _unsupported_part(part, email_text, anchor, letter_day, row_day)
             if why:
                 bad.append(part)
                 reasons.append(why)
+        if bad:
+            remaining = _without_bad_clauses(desc, bad)
+            if remaining is None:
+                return 'unsure', None, 'removing it would leave a fragment'
+            if _norm(remaining) == _norm(desc):
+                return 'unsure', None, 'sentence carries no day'
+            return 'drop_detail', {
+                'sentence': bad[0], 'sentences': bad, 'remaining': remaining,
+            }, reasons[0]
         if not bad:
             if _RELATIVE_RE.search(sentence):
                 if anchor and (letter_day - anchor).days < STALE_RELATIVE_DAYS:
@@ -1180,7 +1294,6 @@ def _verify(item, kind, row, email, letter_day):
             if days and all(_states_day(email_text, d, anchor) for d in days):
                 return 'unsure', None, 'the email states that day'
             return 'unsure', None, 'sentence carries no day'
-        return 'drop_detail', {'sentence': bad[0], 'sentences': bad}, reasons[0]
 
     quote = str(item.get('quote') or '').strip()
     if not quote or not _quote_in(quote, email_text):
@@ -1227,7 +1340,8 @@ def _verify(item, kind, row, email, letter_day):
             return 'unsure', None, 'no readable date'
         if want not in days:
             return 'unsure', None, 'date not in the quote'
-        if kind == 'event' and _only_admin_date(bound, want, anchor):
+        if kind == 'event' and _only_admin_date(
+                bound, want, anchor, quote=quote, email_text=email_text):
             # "Conference sign-ups open Monday, November 2" is not the
             # conference. The row keeps its day and nothing is stored.
             return 'unsure', None, 'that date is a sign-up or reminder, not the event'
@@ -1294,6 +1408,44 @@ def _verify(item, kind, row, email, letter_day):
 
 # ---------------------------------------------------------------- applying
 
+_DANGLING_RE = re.compile(
+    r'(?i)^(?:which|that|who|whom|whose|when|where|because|although|though|'
+    r'if|unless|until|so)\b')
+
+
+def _misleading_remainder(text):
+    """True when what is left cannot stand as its own line ("which you
+    can view via the portal")."""
+    raw = str(text or '').strip()
+    if not re.search(r'[A-Za-z]', raw):
+        return False
+    for unit in _units(raw) or [raw]:
+        if _DANGLING_RE.match(unit.strip(' \t;,.')):
+            return True
+    return False
+
+
+def _without_bad_clauses(desc, bad_parts):
+    """The detail with the bad clauses removed. None when the only cut
+    would leave a fragment, so the caller keeps the line whole."""
+    bad_keys = {_norm(b).strip(' ;,.') for b in bad_parts if _norm(b).strip(' ;,.')}
+    units = _units(desc) or ([desc] if str(desc or '').strip() else [])
+    kept = [u for u in units if _norm(u).strip(' ;,.') not in bad_keys]
+    if len(kept) != len(units):
+        if any(_DANGLING_RE.match(u.strip(' \t;,.')) for u in kept):
+            return None
+        return ' '.join(u.strip(' ;,') for u in kept).strip(' ;,')
+    new = desc
+    for sentence in bad_parts:
+        if sentence:
+            new = _drop_one_sentence(new, sentence)
+    if _norm(new) == _norm(desc):
+        return desc
+    if _misleading_remainder(new):
+        return None
+    return new.strip(' ;,')
+
+
 def _drop_one_sentence(desc, sentence):
     """Remove one clause from a detail line. The rest of the line stays."""
     parts = _sentences(desc)
@@ -1345,11 +1497,13 @@ def _apply(row, kind, action, payload):
         return (was, payload['time'])
     if action == 'drop_detail':
         desc = str(row.get('description') or '')
-        sentences = payload.get('sentences') or [payload.get('sentence') or '']
-        new = desc
-        for sentence in sentences:
-            if sentence:
-                new = _drop_one_sentence(new, sentence)
+        if 'remaining' in payload:
+            new = payload.get('remaining') or ''
+        else:
+            sentences = payload.get('sentences') or [payload.get('sentence') or '']
+            new = _without_bad_clauses(desc, sentences)
+            if new is None:
+                new = desc
         row['_second_read_detail_was'] = desc
         row['description'] = new
         return (desc[:60] or None, new[:60] or '(dropped)')
@@ -1395,21 +1549,7 @@ def _collect(parsed, emails, originals, parent_fixed_ids):
     return work
 
 
-def _clear_letter_word_cache(fn):
-    """The word cache speeds one letter. It is emptied before and after
-    that letter, so one family's words are never still sitting there
-    when the next family's letter is read."""
-    @functools.wraps(fn)
-    def wrapped(*args, **kwargs):
-        _email_words.cache_clear()
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            _email_words.cache_clear()
-    return wrapped
-
-
-@_clear_letter_word_cache
+@_with_letter_words
 def read_letter(parsed, emails, *, letter_day=None, originals=None,
                 parent_fixed_ids=None, client=None, model=None,
                 act=None, user_id=None):

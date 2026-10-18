@@ -585,6 +585,13 @@ def _repair_event(row, em, letter_day, counts):
 
 def repair_letter_dates(parsed, emails, letter_day, originals=None,
                         parent_fixed_ids=None) -> dict:
+    with dsr.letter_words():
+        return _repair_letter_dates(
+            parsed, emails, letter_day, originals, parent_fixed_ids)
+
+
+def _repair_letter_dates(parsed, emails, letter_day, originals,
+                         parent_fixed_ids) -> dict:
     counts = {'closed': 0, 'redated': 0, 'ranges': 0, 'through': 0}
     letter_day = _as_day(letter_day)
     if letter_day is None or parent_fixed_ids is None or not isinstance(parsed, dict):

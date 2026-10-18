@@ -1312,6 +1312,34 @@ def test_only_the_stale_clause_goes_and_the_portal_stays():
     assert row['date'] == '2026-10-22'
     assert row['title'] == 'Riverside School: Picture Retake Day'
 
+    # The same line joined with a comma, which the sentence splitter misses.
+    detail_and = ('Proofs came home last week, and extra images are '
+                  'online via the portal.')
+    row_and = {'title': 'Riverside School: Picture Retake Day',
+               'date': '2026-10-22', 'gmail_id': 'pix1',
+               'description': detail_and}
+    _run({'events': [row_and], 'action_items': []}, [em], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': detail_and}),
+        letter_day=SUNDAY)
+    assert 'extra images are online via the portal' in row_and['description']
+    assert 'last week' not in row_and['description'].lower()
+
+    # Cutting the stale words out of a "which" clause would leave a
+    # fragment. The line stays whole.
+    detail_which = ('Proofs came home last week, which you can view '
+                    'via the portal.')
+    row_which = {'title': 'Riverside School: Picture Retake Day',
+                 'date': '2026-10-22', 'gmail_id': 'pix1',
+                 'description': detail_which}
+    out_which, _ = _run(
+        {'events': [row_which], 'action_items': []}, [em], _rows(
+            {'idx': 1, 'verdict': 'unsupported_detail',
+             'sentence': 'Proofs came home last week'}),
+        letter_day=SUNDAY)
+    assert row_which['description'] == detail_which
+    assert out_which['verdicts'][0]['reason'] == (
+        'removing it would leave a fragment')
+
 
 def test_a_signup_date_does_not_move_the_conference_or_get_stored():
     # The quote has to name the conference. A subject that says "teacher"
@@ -1380,6 +1408,70 @@ def test_a_signup_date_does_not_move_the_conference_or_get_stored():
     assert dsr.store_corrections(db, 'family-ps9', parsed3) == 0
     assert db.calls == []
 
+    # "Registration for … opens November 2" is the same kind of date,
+    # including when the quote is cut short of the word Registration,
+    # and when the cue comes after the date. The real day still fills.
+    body = ('Registration for Parent/Teacher Conferences opens November 2. '
+            'Parent/Teacher Conferences are Thursday, November 5.')
+    em4 = _note('ps9d', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+    row4 = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+            'gmail_id': 'ps9d', '_carried_id': 'ev-ps9d'}
+    parsed4 = {'events': [row4], 'action_items': []}
+    short = 'Parent/Teacher Conferences opens November 2'
+    out4, _ = _run(parsed4, [em4], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+         'quote': short}),
+        letter_day=SUNDAY)
+    assert row4['date'] == '2026-11-05'
+    assert out4['applied'] == 0
+    assert out4['verdicts'][0]['reason'] == (
+        'that date is a sign-up or reminder, not the event')
+    assert dsr.store_corrections(db, 'family-ps9', parsed4) == 0
+
+    after = 'November 2 is when registration for the teacher conference opens.'
+    em5 = _note('ps9e', 'Thu, 01 Oct 2026 09:00:00 -0400', after)
+    row5 = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+            'gmail_id': 'ps9e'}
+    parsed5 = {'events': [row5], 'action_items': []}
+    out5, _ = _run(parsed5, [em5], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+         'quote': after}),
+        letter_day=SUNDAY)
+    assert row5['date'] == '2026-11-05'
+    assert out5['verdicts'][0]['reason'] == (
+        'that date is a sign-up or reminder, not the event')
+
+    undated = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+               'gmail_id': 'ps9d'}
+    parsed6 = {'events': [undated], 'action_items': []}
+    out6, _ = _run(parsed6, [em4], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+         'quote': 'Parent/Teacher Conferences are Thursday, November 5.'}),
+        letter_day=SUNDAY)
+    assert undated['date'] == '2026-11-05'
+    assert out6['applied'] == 1
+    signup_only = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+                   'gmail_id': 'ps9d'}
+    parsed7 = {'events': [signup_only], 'action_items': []}
+    out7, _ = _run(parsed7, [em4], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-02',
+         'quote': 'Registration for Parent/Teacher Conferences opens November 2.'}),
+        letter_day=SUNDAY)
+    assert not signup_only.get('date')
+    assert out7['applied'] == 0
+
+    # "opens" on the conference itself is still the event day.
+    opens = 'The teacher conference opens November 5.'
+    em8 = _note('ps9f', 'Thu, 01 Oct 2026 09:00:00 -0400', opens)
+    real = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+            'gmail_id': 'ps9f'}
+    parsed8 = {'events': [real], 'action_items': []}
+    _run(parsed8, [em8], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+         'quote': opens}),
+        letter_day=SUNDAY)
+    assert real['date'] == '2026-11-05'
+
 
 def test_a_quoted_reply_clock_does_not_time_the_book_fair():
     em = _note('bf1', 'Thu, 15 Oct 2026 09:05:00 -0400',
@@ -1447,7 +1539,31 @@ def test_the_word_cache_is_empty_after_each_letter():
            'gmail_id': 'soccer1', 'description': 'No class this Sunday.'}
     _run({'events': [row], 'action_items': []}, [em], _rows(
         {'idx': 1, 'verdict': 'ok'}), letter_day=SUNDAY)
-    assert dsr._email_words.cache_info().currsize == 0
+    assert dsr._letter_words.get() is None
+
+
+def test_overlapping_letters_do_not_share_a_word_cache():
+    import threading
+    ready = threading.Barrier(2)
+    family_a = 'Family A secret practice at the north field on Monday'
+    family_b = 'Family B secret recital at the south hall on Friday'
+    seen = {}
+
+    def work(name, text):
+        with dsr.letter_words():
+            dsr._email_words(text)
+            ready.wait(timeout=5)
+            seen[name] = set(dsr._letter_words.get())
+
+    threads = [threading.Thread(target=work, args=('a', family_a)),
+               threading.Thread(target=work, args=('b', family_b))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert seen['a'] == {family_a}
+    assert seen['b'] == {family_b}
+    assert dsr._letter_words.get() is None
 
 
 def test_one_familys_email_cannot_change_anothers_letter():

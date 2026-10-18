@@ -127,22 +127,24 @@ def repair_stated_times(parsed, emails, family_timezone=None,
     the time budget is spent; rows already repaired keep their repair."""
     if not isinstance(parsed, dict):
         return parsed
-    budget = TIME_BUDGET_SECONDS if budget_seconds is None else budget_seconds
-    deadline = time.monotonic() + max(0.0, float(budget))
-    family_tz = str(family_timezone or '').strip()
-    email_list = emails_for_this_letter(emails)
-    restored = labeled = 0
-    try:
-        restored, labeled = _repair_rows(parsed, email_list, family_tz,
-                                         deadline)
-    except _OutOfTime as stop:
-        restored, labeled = stop.args
-        print(f'[stated-time] stopped: time budget spent '
-              f'({budget:.0f}s); restored={restored} labeled={labeled}')
+    # This letter's word cache only. It is not kept for the next family.
+    with dsr.letter_words():
+        budget = TIME_BUDGET_SECONDS if budget_seconds is None else budget_seconds
+        deadline = time.monotonic() + max(0.0, float(budget))
+        family_tz = str(family_timezone or '').strip()
+        email_list = emails_for_this_letter(emails)
+        restored = labeled = 0
+        try:
+            restored, labeled = _repair_rows(parsed, email_list, family_tz,
+                                             deadline)
+        except _OutOfTime as stop:
+            restored, labeled = stop.args
+            print(f'[stated-time] stopped: time budget spent '
+                  f'({budget:.0f}s); restored={restored} labeled={labeled}')
+            return parsed
+        if restored or labeled:
+            print(f'[stated-time] restored={restored} labeled={labeled}')
         return parsed
-    if restored or labeled:
-        print(f'[stated-time] restored={restored} labeled={labeled}')
-    return parsed
 
 
 def _repair_rows(parsed, email_list, family_tz, deadline):
