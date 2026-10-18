@@ -515,8 +515,8 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
 
     Days written before the clock share that clock ("Saturday, Sunday at
     10"). A later clock stays on the day already named ("Tuesday at 4 or
-    5") until another day starts. A clock written before its day still
-    opens the next one ("4 on Tuesday or 5 on Thursday").
+    5") unless that clock introduces the next day ("and at 5:30 on
+    Thursday"). A clock written before its day still opens that day.
     """
     marks = []
     for start, kind, value in _day_marks(clause, anchor, email_day):
@@ -531,7 +531,8 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
     def _both():
         return bool(current['days']) and bool(current['clocks'])
 
-    for _pos, _order, kind, payload in sorted(marks):
+    ordered = sorted(marks)
+    for index, (_pos, _order, kind, payload) in enumerate(ordered):
         if kind == 'day':
             if _both() and payload not in current['days']:
                 sessions.append(current)
@@ -541,7 +542,7 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
                 if not current['clocks']:
                     day_led = True
                 current['days'].append(payload)
-        elif _both() and not day_led:
+        elif _both() and (not day_led or _clock_introduces_day(ordered, index)):
             sessions.append(current)
             current = {'days': [], 'clocks': [payload]}
             day_led = False
@@ -552,6 +553,21 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
     for session in sessions:
         session['clocks'] = _one_clock_each(session['clocks'])
     return sessions
+
+
+def _clock_introduces_day(ordered, index):
+    """True when this clock is followed by a day that has no clock of its own.
+
+    "at 5:30 PM on Thursday" opens Thursday. "4 or 5" does not, and neither
+    does "5:00 PM. Thursday at 6:00 PM", because Thursday already has 6:00.
+    """
+    saw_day = False
+    for _pos, _order, kind, _payload in ordered[index + 1:]:
+        if kind == 'clock':
+            return False
+        if kind == 'day':
+            saw_day = True
+    return saw_day
 
 
 def _one_clock_each(clocks):
