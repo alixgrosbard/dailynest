@@ -332,6 +332,80 @@ def test_an_uploaded_day_stays_when_the_words_match(tmp_path):
     assert 'Thanksgiving break, campus closed' in left
 
 
+def _blank_copy_marks(db):
+    """Old rows have no per-day record. That is the cleanup's hard case."""
+    with db._connection() as conn:
+        conn.execute("UPDATE school_calendar_events SET event_origin = NULL")
+        conn.commit()
+
+
+def test_one_added_day_stays_when_the_words_match_and_nothing_marks_it(tmp_path):
+    """A matching title is not proof the day was copied off the screenshot."""
+    db = _db(str(tmp_path))
+    uid = db.create_user('added@example.com', 'g-added', 'Added')
+    db.add_child(uid, 'Bo', school='Avenues The World School')
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-25', 'title': 'Thanksgiving break, campus closed',
+          'kind': 'no_school'}],
+        source='web', user_id=uid)
+    _blank_copy_marks(db)
+    with db._connection() as conn:
+        conn.execute("ALTER TABLE school_calendar_events DROP COLUMN event_origin")
+        removed = sc.purge_copied_shared_dates_sqlite(conn)
+        conn.commit()
+    assert removed['events'] == 0
+    with db._connection() as conn:
+        left = conn.execute(
+            "SELECT title FROM school_calendar_events").fetchall()
+    assert left and left[0][0] == 'Thanksgiving break, campus closed'
+
+
+def test_a_dumped_list_still_comes_off_without_a_copy_mark(tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('dump@example.com', 'g-dump', 'Dump')
+    db.add_child(uid, 'Bo', school='Avenues The World School')
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        list(sc.AVENUES_NY_FAMILY_CALENDAR_2026_27),
+        source='web', user_id=uid)
+    _blank_copy_marks(db)
+    with db._connection() as conn:
+        removed = sc.purge_copied_shared_dates_sqlite(conn)
+        conn.commit()
+    assert removed['events'] >= 3
+    assert db.get_school_calendar_events_for_user(uid) == []
+
+
+def test_a_url_does_not_keep_an_unmarked_copy(tmp_path):
+    """Only the day the feed actually wrote stays. The merged day does not."""
+    db = _db(str(tmp_path))
+    uid = db.create_user('mix2@example.com', 'g-mix2', 'Mix')
+    db.add_child(uid, 'Bo', school='Avenues The World School')
+    url = 'https://avenues.example/calendar'
+    fetched = 'Thanksgiving break, campus closed'
+    copied = 'ELC, LD, & UD virtual conferences, no classes for students'
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-25', 'title': fetched, 'kind': 'no_school'}],
+        source='web', feed_url=url, user_id=uid)
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-23', 'title': copied, 'kind': 'conference'}],
+        source='web', merge=True, user_id=uid)
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE school_calendar_events SET event_origin = NULL, "
+            "raw_uid = CASE WHEN title = ? THEN 'feed-1' ELSE '' END",
+            (fetched,))
+        removed = sc.purge_copied_shared_dates_sqlite(conn)
+        conn.commit()
+    assert removed['events'] == 1
+    left = {r['title'] for r in db.get_school_calendar_events_for_user(uid)}
+    assert fetched in left
+    assert copied not in left
+
+
 def test_a_fetched_calendar_keeps_a_matching_title(tmp_path):
     db = _db(str(tmp_path))
     uid = db.create_user('fetched@example.com', 'g-fetched', 'Fetched')
