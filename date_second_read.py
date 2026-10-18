@@ -1277,10 +1277,11 @@ _BOOKING_VERBS = frozenset({
     'enroll', 'enrolled', 'enrolling'})
 _APPOINT_VERBS = frozenset({'scheduled', 'set'})
 _HAPPENING = frozenset({
-    'open', 'opens', 'happen', 'happens', 'take', 'takes',
-    'begin', 'begins', 'start', 'starts', 'run', 'runs',
-    'hold', 'holds', 'held', 'meet', 'meets', 'play', 'plays',
-    'go', 'goes'})
+    'open', 'opens', 'opening', 'happen', 'happens', 'happening',
+    'take', 'takes', 'taking', 'begin', 'begins', 'start', 'starts',
+    'run', 'runs', 'running', 'hold', 'holds', 'held', 'holding',
+    'meet', 'meets', 'meeting', 'play', 'plays', 'playing',
+    'go', 'goes', 'going'})
 _COPULA = frozenset({'is', 'are', 'was', 'were', 'be', 'been'})
 _INVITE_VERBS = frozenset({
     'attend', 'attends', 'attending', 'join', 'joins', 'joining',
@@ -1289,7 +1290,8 @@ _WINDOW_WORDS = frozenset({'starting', 'beginning'})
 _DATE_PREPS = frozenset({'on', 'at', 'for'})
 _ADMIN_NOUN_RE = re.compile(
     r'(?i)\b(?:registration|signup|sign[\s-]?ups?|deadline|deadlines|'
-    r'reminder|reminders|booking|scheduling)\b')
+    r'reminder|reminders|booking|bookings|scheduling|'
+    r'reservations?|enrollment)\b')
 
 
 def _governing_before(before):
@@ -1314,6 +1316,12 @@ def _after_renames_away(after, inst):
         rest = m.group(1).strip()
         if re.match(r'(?i)(?:with|without|including|plus)\b', rest):
             return False
+        # "November 2, when registration opens" defines the date as that
+        # act. A "when" that is the event itself does not.
+        if re.match(r'(?i)when\b', rest):
+            if _ADMIN_NOUN_RE.search(rest):
+                return True
+            return not _head_is_event(_head_word(rest), inst)
         named = re.match(
             r'(?i)(?:which|that|who|whom|whose)\s+(?:is|are|was|were)\b(.*)$',
             rest)
@@ -1392,6 +1400,24 @@ def _date_labels_event(before, after, inst):
     return False
 
 
+def _event_named_on_date(before, inst):
+    """The event's name, then "on" or "at", then the date, and nothing
+    else. "Parent/Teacher Conferences on November 5." """
+    words = _phrase_words(_governing_before(before))
+    while words and words[-1] in ('on', 'at'):
+        words.pop()
+    if not words:
+        return False
+    phrase = ' '.join(words)
+    if _ADMIN_NOUN_RE.search(phrase):
+        return False
+    verbs = (_HAPPENING | _BOOKING_VERBS | _COPULA | _INVITE_VERBS
+             | _APPOINT_VERBS | {'sign'})
+    if any(w in verbs for w in words):
+        return False
+    return _head_is_event(_head_word(phrase), inst)
+
+
 def _describes_event(before, after, row, kind):
     """True only when this date attaches to the event. A window word, a
     booking verb, or a date we cannot place does not, so the row stays."""
@@ -1399,6 +1425,10 @@ def _describes_event(before, after, row, kind):
     if not inst:
         return False
     if _after_renames_away(after, inst):
+        return False
+    # "start accepting reservations on November 2": a sign-up noun sits
+    # in front of the date, so the date is that act, not the event.
+    if _ADMIN_NOUN_RE.search(_governing_before(before)):
         return False
     verb, window, at = _date_governor(before)
     if window:
@@ -1415,6 +1445,8 @@ def _describes_event(before, after, row, kind):
     if verb in _INVITE_VERBS and _object_is_event(before, at, inst):
         return True
     if _date_labels_event(before, after, inst):
+        return True
+    if _event_named_on_date(before, inst):
         return True
     return False
 
@@ -1734,12 +1766,29 @@ def _unseparated_tail(part):
     """True when this clause still has a second fact glued on. The real
     splitter did not peel it off, so the line stays whole. A tail that
     merely continues a date ("Monday, November 2") is not a second fact.
-    A parenthesis, or a bare "and", "but", "so", or "with", is not a
+    A parenthesis, a bare "and", "but", "so", "with", or "for", a dash
+    used as a join, or any real claim after the stale words, is not a
     clean cut either."""
     text = str(part or '').strip()
     if re.search(r'\([^)]*[A-Za-z][^)]*\)', text):
         return True
-    if re.search(r'(?i)(?<![,;:])\s+(?:and|but|so|with)\s+\S', text):
+    if re.search(r'(?i)(?<![,;:])\s+(?:and|but|so|with|for)\s+\S', text):
+        return True
+    # A dash used as a join, with or without spaces. A hyphen inside one
+    # word ("non-Sunday") is not a join.
+    if re.search(r'[\u2014\u2013]', text) or re.search(
+            r'(?i)[a-z]{4,}-[a-z]{4,}', text):
+        return True
+    # Words after the stale phrase that are their own claim ("for you to
+    # review", "extra images are online"). "this week's single game" is
+    # only the stale phrase, so it still goes.
+    tail = ''
+    for hit in _RELATIVE_RE.finditer(text):
+        tail = text[hit.end():]
+    leftover = [w for w in re.findall(r"[a-z]+", tail.lower())
+                if len(w) > 2 and w not in _STOP_TOKENS]
+    if len(leftover) >= 4 or re.search(
+            r'(?i)\b(?:to\s+[a-z]+|are|is|can|could|order(?:ing)?)\b', tail):
         return True
     raw = _GLUED_TAIL_RE.split(text)
     if len(raw) <= 1:
