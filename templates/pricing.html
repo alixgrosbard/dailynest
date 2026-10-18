@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 
-{% block title %}Pricing - DailyNest{% endblock %}
+{% block title %}School email summary pricing | DailyNest{% endblock %}
 
-{% block meta_description %}DailyNest is $9.99/month when billed annually ($119 a year), or $12.99 billed monthly. 2 weeks free.{% endblock %}
+{% block meta_description %}One daily summary of your school emails. $9.99 a month billed annually ($119 a year), or $12.99 a month. Two weeks free.{% endblock %}
 
 {% block canonical_url %}https://dailynest.io/pricing{% endblock %}
 
-{% block og_title %}Pricing | DailyNest{% endblock %}
-{% block og_description %}2 weeks free, then $9.99/month when billed annually.{% endblock %}
+{% block og_title %}School email summary pricing | DailyNest{% endblock %}
+{% block og_description %}One daily summary of your school emails. $9.99 a month billed annually ($119 a year), or $12.99 a month. Two weeks free.{% endblock %}
 {% block og_url %}https://dailynest.io/pricing{% endblock %}
 
-{% block twitter_title %}Pricing | DailyNest{% endblock %}
-{% block twitter_description %}2 weeks free, then $9.99/month when billed annually.{% endblock %}
+{% block twitter_title %}School email summary pricing | DailyNest{% endblock %}
+{% block twitter_description %}One daily summary of your school emails. $9.99 a month billed annually ($119 a year), or $12.99 a month. Two weeks free.{% endblock %}
 
 {% block structured_data %}
 <script type="application/ld+json">
@@ -28,7 +28,36 @@
     "priceCurrency": "USD",
     "price": "9.99",
     "availability": "https://schema.org/InStock",
-    "description": "$9.99/month when billed annually. 14-day free trial."
+    "description": "$9.99 a month billed annually ($119 a year). 14-day free trial.",
+    "priceSpecification": [
+      {
+        "@type": "UnitPriceSpecification",
+        "price": "9.99",
+        "priceCurrency": "USD",
+        "unitText": "month",
+        "referenceQuantity": {
+          "@type": "QuantitativeValue",
+          "value": 1,
+          "unitCode": "MON"
+        },
+        "billingDuration": {
+          "@type": "QuantitativeValue",
+          "value": 12,
+          "unitCode": "MON"
+        }
+      },
+      {
+        "@type": "UnitPriceSpecification",
+        "price": "119",
+        "priceCurrency": "USD",
+        "unitText": "year",
+        "referenceQuantity": {
+          "@type": "QuantitativeValue",
+          "value": 1,
+          "unitCode": "ANN"
+        }
+      }
+    ]
   }
 }
 </script>

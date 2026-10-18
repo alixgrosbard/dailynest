@@ -12,11 +12,11 @@
 {
     "@context": "https://schema.org",
     "@type": "BlogPosting",
-    "headline": "{{ post.title }}",
-    "description": "{{ post.meta_description }}",
-    "image": "{{ post.og_image | default('https://dailynest.io/static/og-image-v2.png', true) }}",
-    "datePublished": "{{ post.date }}",
-    "dateModified": "{{ post.modified | default(post.date, true) }}",
+    "headline": {{ post.title|tojson }},
+    "description": {{ post.meta_description|tojson }},
+    "image": {{ (post.og_image|default('https://dailynest.io/static/og-image-v2.png', true))|tojson }},
+    "datePublished": {{ post.date|tojson }},
+    "dateModified": {{ (post.modified|default(post.date, true))|tojson }},
     "author": {
         "@type": "Organization",
         "name": "The DailyNest Team"
@@ -28,7 +28,7 @@
     },
     "mainEntityOfPage": {
         "@type": "WebPage",
-        "@id": "https://dailynest.io/blog/{{ post.slug }}"
+        "@id": {{ ('https://dailynest.io/blog/' ~ post.slug)|tojson }}
     }
 }
 </script>

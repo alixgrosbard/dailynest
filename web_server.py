@@ -42,7 +42,9 @@ from auth import (
 )
 from token_manager import TokenManager
 from calendar_client import CalendarClient
-from blog_posts import get_all_posts, get_post_by_slug, get_reading_time, get_preview
+from blog_posts import (
+    SLUG_REDIRECTS, get_all_posts, get_post_by_slug, get_reading_time, get_preview,
+)
 
 
 # Initialize Flask app
@@ -325,12 +327,13 @@ def _restore_session_from_remember_cookie():
     return None
 
 
-# join.dailynest.io was the pre-launch waitlist host. Now that we're
-# live, every request to that host 301-redirects to the same path on
-# dailynest.io so the waitlist concept goes away cleanly. Exception:
-# the cross-origin /waitlist POST stays alive on the join host so any
-# in-flight signup pages still work — we don't want to bounce a POST
-# (which would lose the body).
+# join.dailynest.io was the pre-launch waitlist host. parentos-kyxr.onrender.com
+# is the old Render hostname. Both 301 to the same path on dailynest.io.
+# Exception: a POST stays put so a form body is not dropped, and /health
+# is never redirected.
+_LEGACY_PUBLIC_HOSTS = ('join.dailynest.io', 'parentos-kyxr.onrender.com')
+
+
 @app.before_request
 def _redirect_join_subdomain():
     # 2026-07-31 incident: Render's own health prober was getting 301'd by
@@ -343,7 +346,7 @@ def _redirect_join_subdomain():
     if request.path == '/health':
         return None
     host = (request.host or '').lower()
-    if 'join.dailynest.io' not in host:
+    if not any(name in host for name in _LEGACY_PUBLIC_HOSTS):
         return None
     if request.method != 'GET':
         return None
@@ -355,7 +358,10 @@ def _redirect_join_subdomain():
 
 # Routes whose responses are safe to cache publicly.
 _CACHEABLE_PATH_PREFIXES = ('/static/',)
-_CACHEABLE_EXACT_PATHS = {'/sitemap.xml', '/robots.txt', '/favicon.ico'}
+_CACHEABLE_EXACT_PATHS = {'/sitemap.xml', '/robots.txt', '/llms.txt', '/favicon.ico'}
+# A year. Static files are the images, CSS, and fonts. Public text routes
+# above stay on the one-day default.
+_STATIC_CACHE_CONTROL = 'public, max-age=31536000'
 
 
 @app.after_request
@@ -380,11 +386,11 @@ def _apply_security_headers(resp):
     # else gets a no-store directive so secret-bearing HTML never lands in a
     # shared cache.
     path = request.path or ''
-    is_cacheable = (
-        path in _CACHEABLE_EXACT_PATHS
-        or any(path.startswith(p) for p in _CACHEABLE_PATH_PREFIXES)
-    )
-    if is_cacheable:
+    is_static = any(path.startswith(p) for p in _CACHEABLE_PATH_PREFIXES)
+    is_cacheable = path in _CACHEABLE_EXACT_PATHS or is_static
+    if is_static and resp.status_code == 200:
+        resp.headers['Cache-Control'] = _STATIC_CACHE_CONTROL
+    elif is_cacheable:
         resp.headers.setdefault('Cache-Control', 'public, max-age=86400')
     else:
         resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, private'
@@ -434,8 +440,9 @@ def proxy_fonts_css():
     css = _FONTS_CSS_CACHE['css'] or '/* fonts unavailable; system fallback in use */'
     resp = make_response(css)
     resp.headers['Content-Type'] = 'text/css; charset=utf-8'
-    # Override the default no-store so the browser caches the font CSS.
-    resp.headers['Cache-Control'] = 'public, max-age=86400'
+    # after_request sets the long /static cache on a 200. This is the
+    # fallback if that hook is skipped.
+    resp.headers['Cache-Control'] = _STATIC_CACHE_CONTROL
     return resp
 
 
@@ -15747,6 +15754,29 @@ def sitemap():
 def robots():
     """Serve robots.txt for search engines."""
     return app.send_static_file('robots.txt'), 200, {'Content-Type': 'text/plain'}
+
+
+_LLMS_TXT = """# DailyNest
+
+DailyNest reads a parent's school emails and sends one daily summary with the events, deadlines, and to-dos. It is for working parents.
+
+## Pages
+
+- Home: https://dailynest.io/
+- Pricing: https://dailynest.io/pricing
+- FAQ: https://dailynest.io/faq
+- About: https://dailynest.io/about
+- Blog: https://dailynest.io/blog
+- Sample briefing: https://dailynest.io/sample-digest
+- For busy parents: https://dailynest.io/for-busy-parents
+- Privacy: https://dailynest.io/privacy
+"""
+
+
+@app.route('/llms.txt')
+def llms_txt():
+    """Short plain description for tools that read a site the way robots.txt is read."""
+    return Response(_LLMS_TXT, mimetype='text/plain')
 
 
 @app.route('/favicon.ico')
@@ -47779,6 +47809,9 @@ def blog_index():
 @app.route('/blog/<slug>')
 def blog_post(slug):
     """Individual blog post page."""
+    new_slug = SLUG_REDIRECTS.get(slug)
+    if new_slug:
+        return redirect(url_for('blog_post', slug=new_slug), code=301)
     post = get_post_by_slug(slug)
     if not post:
         abort(404)
