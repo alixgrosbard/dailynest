@@ -339,8 +339,8 @@ def _blank_copy_marks(db):
         conn.commit()
 
 
-def test_one_copied_day_with_no_address_comes_off(tmp_path):
-    """One screenshot day, with no address and no record, is still a copy."""
+def test_one_unclear_copied_day_stays_stored_and_off_the_letter(tmp_path):
+    """An unclear older day stays stored, and it does not reach a letter."""
     db = _db(str(tmp_path))
     uid = db.create_user('added@example.com', 'g-added', 'Added')
     db.add_child(uid, 'Bo', school='Avenues The World School')
@@ -350,9 +350,9 @@ def test_one_copied_day_with_no_address_comes_off(tmp_path):
         [{'date': '2026-11-25', 'title': title, 'kind': 'no_school'}],
         source='web', user_id=uid)
     _blank_copy_marks(db)
+    kids = [{'name': 'Bo', 'school': 'Avenues The World School'}]
     hidden = sc.merge_stored_school_days(
-        db, uid, {'events': []},
-        [{'name': 'Bo', 'school': 'Avenues The World School'}], '2026-10-17')
+        db, uid, {'events': []}, kids, '2026-10-17')
     assert title not in [event.get('title') for event in hidden['events']]
     with db._connection() as conn:
         conn.execute(
@@ -370,9 +370,9 @@ def test_one_copied_day_with_no_address_comes_off(tmp_path):
         pending = conn.execute(
             "SELECT title FROM pending_events WHERE event_id = 'copied-day'"
         ).fetchall()
-    assert removed['events'] == 1
+    assert removed['events'] == 0
     assert removed['pending'] == 1
-    assert left == []
+    assert left and left[0][0] == title
     assert pending == []
 
 
@@ -393,6 +393,10 @@ def test_an_old_fetched_day_stays_when_nothing_marks_it(tmp_path):
         removed = sc.purge_copied_shared_dates_sqlite(conn)
         conn.commit()
     assert removed['events'] == 0
+    kids = [{'name': 'Bo', 'school': 'Avenues The World School'}]
+    held = sc.merge_stored_school_days(
+        db, uid, {'events': []}, kids, '2026-10-17')
+    assert title not in [event.get('title') for event in held['events']]
     sc.apply_dates(
         db, 'avenues-the-world', 'Avenues The World School',
         [{'date': '2026-10-02', 'title': 'Picture day', 'kind': 'event'}],
@@ -400,6 +404,9 @@ def test_an_old_fetched_day_stays_when_nothing_marks_it(tmp_path):
     left = {r['title'] for r in db.get_school_calendar_events_for_user(uid)}
     assert title in left
     assert 'Picture day' in left
+    after = sc.merge_stored_school_days(
+        db, uid, {'events': []}, kids, '2026-10-17')
+    assert title not in [event.get('title') for event in after['events']]
 
 
 def test_a_refresh_marks_days_from_a_feed_with_no_ids(tmp_path):

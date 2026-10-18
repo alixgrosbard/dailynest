@@ -1134,11 +1134,6 @@ def _origin_for_save(source, feed_url, source_url):
     return 'copied'
 
 
-# One matching title is not proof a day was copied. A dumped list is
-# several of those titles on a calendar this account did not fetch.
-_COPY_LIST_MIN = 3
-
-
 def _shared_fingerprint_hit(date, title, email, school_key_value=''):
     """True when this date and title are on a shared list for this school.
 
@@ -1169,24 +1164,38 @@ def copied_shared_date(date, title, email, fetched=False, school_key_value='',
                        origin='', raw_uid='', calendar_source='',
                        calendar_fetched=False, copy_count=0,
                        from_published_copy=False):
-    """A day copied from a shared list, not fetched by this account.
+    """A shared-list day this account has not confirmed.
 
-    The parent who sent the screenshot keeps those days. A day this
-    account fetched, uploaded, or added stays, including a title that
-    matches. A calendar this account fetched can hold its own copy of
-    a matching day from before we recorded where it came from. A
-    matching day on a calendar with no address was not fetched by this
-    account. A matching title on a different school stays.
+    Used to hold the day out of a letter. The parent who sent the
+    screenshot keeps those days. A day this account fetched, uploaded,
+    or added is confirmed, including a title that matches. A web
+    address on the calendar does not confirm a day. An unclear older
+    row stays in storage. A matching title on a different school stays.
     """
-    del fetched, copy_count
+    del fetched, calendar_fetched, copy_count
     if _kept_origin(origin, raw_uid, calendar_source):
         return False
     if not _shared_fingerprint_hit(date, title, email, school_key_value):
         return False
-    mark = (origin or '').strip().lower()
-    if mark == 'copied' or from_published_copy:
+    return True
+
+
+def _stored_copy_to_delete(origin, date, title, email, school_key_value='',
+                           raw_uid='', calendar_source='',
+                           from_published_copy=False):
+    """Only a day marked as a copy is removed from storage.
+
+    An unclear older row stays, so a real closure is never deleted
+    just because nothing recorded where it came from.
+    """
+    if not copied_shared_date(
+            date, title, email, False, school_key_value,
+            origin=origin, raw_uid=raw_uid, calendar_source=calendar_source,
+            from_published_copy=from_published_copy):
+        return False
+    if from_published_copy:
         return True
-    return not bool(calendar_fetched)
+    return (origin or '').strip().lower() == 'copied'
 
 
 def _viewer_email(db, user_id):
@@ -1248,17 +1257,13 @@ def _strip_shared_copies(db, cal, email):
     keep = []
     dropped = 0
     source = cal.get('source') or ''
-    fetched = calendar_was_fetched(cal)
-    copies = _untagged_copy_count(rows, email, cal.get('school_key') or '', source)
     for row in rows:
-        if copied_shared_date(
-                row.get('date'), row.get('title'), email, False,
+        if _stored_copy_to_delete(
+                row.get('event_origin') or '',
+                row.get('date'), row.get('title'), email,
                 cal.get('school_key') or '',
-                origin=row.get('event_origin') or '',
                 raw_uid=row.get('raw_uid') or '',
-                calendar_source=source,
-                calendar_fetched=fetched,
-                copy_count=copies):
+                calendar_source=source):
             dropped += 1
             continue
         keep.append(row)
@@ -1298,11 +1303,10 @@ def _needs_own_fetch(db, cal, email):
 def _purge_decisions(calendars, events, pending):
     """Which stored copies and saved briefing rows to delete.
 
-    A day this account fetched or uploaded stays, even when the words
-    match a screenshot. A web address on the calendar does not keep
-    the other days under it. The account that sent the screenshot
-    keeps those days. A saved briefing copy stays only when a kept
-    day with the same date and title is still on that account.
+    A day this account fetched or uploaded stays. An unclear older
+    day stays in storage too, and it does not count as proof, so its
+    saved briefing copy does not stay. A day marked as a copy is
+    removed. The account that sent the screenshot keeps those days.
     """
     by_cal = {}
     for cal in calendars or []:
@@ -1327,14 +1331,16 @@ def _purge_decisions(calendars, events, pending):
         email, cal_key, source, uid, fetched = by_cal.get(
             row.get('calendar_id'), ('', '', '', '', False))
         pair = _date_title_pair(row.get('date'), row.get('title'))
+        origin = row.get('event_origin') or ''
+        if _stored_copy_to_delete(
+                origin, row.get('date'), row.get('title'), email, cal_key,
+                raw_uid=row.get('raw_uid') or '', calendar_source=source):
+            drop_events.append(row.get('id'))
+            continue
         if copied_shared_date(
                 row.get('date'), row.get('title'), email, False, cal_key,
-                origin=row.get('event_origin') or '',
-                raw_uid=row.get('raw_uid') or '',
-                calendar_source=source,
-                calendar_fetched=fetched,
-                copy_count=counts.get(row.get('calendar_id'), 0)):
-            drop_events.append(row.get('id'))
+                origin=origin, raw_uid=row.get('raw_uid') or '',
+                calendar_source=source, calendar_fetched=fetched):
             continue
         if uid and pair:
             kept_pairs.add((uid, pair))
