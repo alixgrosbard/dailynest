@@ -1108,19 +1108,17 @@ _OWN_ORIGINS = frozenset({
 
 
 def _kept_origin(origin, raw_uid='', calendar_source=''):
-    """True when this row records a day this account fetched or added.
+    """True when this row itself records a day this account fetched or added.
 
-    A web address on the calendar is not that record. An empty origin
-    with a feed id is: the feed wrote the row. An upload of the whole
-    calendar is this account's, even when one title matches a screenshot.
+    A web address on the calendar is not that record. Neither is a
+    later change to the calendar's source. Only this row's own mark,
+    or a feed id the fetch wrote on this row, confirms it.
     """
+    del calendar_source
     text = (origin or '').strip().lower()
     if text in _OWN_ORIGINS:
         return True
     if not text and (raw_uid or '').strip():
-        return True
-    source = (calendar_source or '').strip().lower()
-    if not text and source in ('upload', 'user_upload', 'manual'):
         return True
     return False
 
