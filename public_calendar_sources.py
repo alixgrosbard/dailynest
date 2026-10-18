@@ -123,20 +123,38 @@ def _from_this_inbox(school_name, sender_domains):
     return _entry(row[0], row[1])
 
 
+def _host_matches(site, mapped):
+    mapped = _host('https://' + (mapped or '').lstrip('.'))
+    if not site or not mapped:
+        return False
+    return site == mapped or site.endswith('.' + mapped)
+
+
 def guessed_host_needs_proof(school_name, host):
-    """A guessed site for a listed school needs this account's own proof.
+    """A guessed site needs this account's own proof.
 
     Typing that school is proof. A longer lookalike name is not, even
     when the guess folded "Elementary" off and landed on this site.
+    That covers the public list and the older name-to-site map.
+    A site we do not know stays usable: nothing here is being shared.
     """
     if _exact(school_name):
         return False
     site = _host('https://' + (host or '').lstrip('.'))
     if not site:
         return False
-    return any(
-        _domain_is_school_site(site, _host(row['url']))
-        for row in entries().values())
+    if any(_host_matches(site, _host(row['url'])) for row in entries().values()):
+        return True
+    from school_calendar import SCHOOL_DOMAINS, school_key
+    typed = school_key(school_name, fold=False)
+    matched = False
+    for map_key, domain in SCHOOL_DOMAINS.items():
+        if not _host_matches(site, domain):
+            continue
+        matched = True
+        if typed and typed == map_key:
+            return False
+    return matched
 
 
 def inbox_has_site(sender_domains, host):

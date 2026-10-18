@@ -212,6 +212,94 @@ def test_avenues_screenshot_stays_with_the_account_that_sent_it(tmp_path):
     assert 'Eid al Fitr, campus closed' not in stored_titles
 
 
+def test_an_old_screenshot_copy_comes_off_another_account(tmp_path):
+    """A copy already saved on the wrong account does not print or stay."""
+    db = _db(str(tmp_path))
+    other = db.create_user('other@example.com', 'g-old', 'Other')
+    grace = db.create_user('grace.b.ormond@gmail.com', 'g-grace-old', 'Grace')
+    db.add_child(other, 'Bo', school='Avenues The World School')
+    db.add_child(grace, 'Riley', school='Avenues The World School')
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        list(sc.AVENUES_NY_FAMILY_CALENDAR_2026_27),
+        source='web', user_id=other)
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-20', 'title': 'Their own closure - school closed',
+          'kind': 'no_school'}],
+        source='web', merge=True, user_id=other)
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        list(sc.AVENUES_NY_FAMILY_CALENDAR_2026_27),
+        source='web', user_id=grace)
+    kids = [{'name': 'Bo', 'school': 'Avenues The World School'}]
+    letter = sc.merge_stored_school_days(
+        db, other, {'events': []}, kids, '2026-10-17')
+    titles = [e.get('title') for e in letter['events']]
+    assert 'Their own closure - school closed' in titles
+    assert 'Labor Day, campus closed' not in titles
+    assert 'Thanksgiving break, campus closed' not in titles
+    grace_letter = sc.merge_stored_school_days(
+        db, grace, {'events': []},
+        [{'name': 'Riley', 'school': 'Avenues The World School'}], '2026-10-17')
+    grace_titles = [e.get('title') for e in grace_letter['events']]
+    assert 'Thanksgiving break, campus closed' in grace_titles
+    db.add_pending_event(
+        'old-copy', 'Labor Day, campus closed', '2026-09-07T00:00:00',
+        user_id=other, child_name='Bo',
+        source_subject='published school calendar',
+        school_calendar_key='avenues-the-world')
+    with db._connection() as conn:
+        removed = sc.purge_copied_shared_dates_sqlite(conn)
+        conn.commit()
+    assert removed['events'] >= 1
+    assert removed['pending'] == 1
+    left = db.get_school_calendar_events_for_user(other)
+    left_titles = {r['title'] for r in left}
+    assert 'Their own closure - school closed' in left_titles
+    assert 'Labor Day, campus closed' not in left_titles
+    grace_left = {r['title'] for r in db.get_school_calendar_events_for_user(grace)}
+    assert 'Labor Day, campus closed' in grace_left
+    assert db.get_pending_event('old-copy') is None
+
+
+def test_a_fetched_calendar_keeps_a_matching_title(tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('fetched@example.com', 'g-fetched', 'Fetched')
+    db.add_child(uid, 'Bo', school='Avenues The World School')
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        list(sc.AVENUES_NY_FAMILY_CALENDAR_2026_27),
+        source='web', feed_url='https://avenues.example/calendar',
+        user_id=uid)
+    letter = sc.merge_stored_school_days(
+        db, uid, {'events': []},
+        [{'name': 'Bo', 'school': 'Avenues The World School'}], '2026-10-17')
+    titles = [e.get('title') for e in letter['events']]
+    assert 'Thanksgiving break, campus closed' in titles
+
+
+def test_two_fieldston_accounts_are_not_handed_shared_dates(tmp_path):
+    db = _db(str(tmp_path))
+    ada = db.create_user('ada-fieldston@example.com', 'g-ada-f', 'Ada')
+    bea = db.create_user('bea-fieldston@example.com', 'g-bea-f', 'Bea')
+    kids_a = [{'name': 'Ari', 'school': 'Ethical Culture Fieldston School'}]
+    kids_b = [{'name': 'Bo', 'school': 'Fieldston'}]
+    db.add_child(ada, 'Ari', school='Ethical Culture Fieldston School')
+    db.add_child(bea, 'Bo', school='Fieldston')
+    assert sc.seed_presets_for_user(db, ada, kids_a) == 0
+    assert sc.seed_presets_for_user(db, bea, kids_b) == 0
+    for uid, kids in ((ada, kids_a), (bea, kids_b)):
+        letter = sc.merge_published_school_days(
+            {'events': []}, kids, '2026-08-23',
+            user_ctx=sc.user_context(db, uid))
+        titles = ' '.join(e.get('title') or '' for e in letter['events'])
+        assert 'Yom Kippur' not in titles
+        stored = sc.merge_stored_school_days(
+            db, uid, {'events': []}, kids, '2026-08-23')
+        assert stored['events'] == []
+
+
 def test_waverly_park_and_eisenhower_presets_match_roster():
     # Generic names: the family's inbox has to carry the school's mail.
     w = sc.preset_for_school(
@@ -311,6 +399,7 @@ def _ecfs_kids():
 
 
 def test_merge_adds_yom_kippur_skips_first_day():
+    """A shared date list is not copied. The letter keeps the day it already has."""
     parsed = {
         'events': [{
             'title': 'ECFS: first day of school',
@@ -322,19 +411,9 @@ def test_merge_adds_yom_kippur_skips_first_day():
     out = sc.merge_published_school_days(parsed, _ecfs_kids(), '2026-08-23')
     titles = {(e.get('date') or '')[:10]: e.get('title') for e in out['events']}
     assert titles['2026-09-10'] == 'ECFS: first day of school'
-    assert 'Yom Kippur' in (titles.get('2026-09-21') or '')
-    assert "Indigenous Peoples" in (titles.get('2026-10-12') or '')
-    assert '2026-11-25' not in titles
-    yom = [e for e in out['events'] if 'Yom Kippur' in (e.get('title') or '')]
-    assert len(yom) == 1
-    assert yom[0]['child'] == 'Family'
-    assert yom[0].get('_school_calendar') is True
-    assert yom[0].get('source') == 'school_calendar'
-    firsts = [e for e in out['events']
-              if 'first day' in (e.get('title') or '').lower()]
-    assert len(firsts) == 1
-    assert firsts[0].get('_school_calendar') is True
-    assert firsts[0].get('_school_calendar_kind') == 'first_last_day'
+    assert '2026-09-21' not in titles
+    assert len(out['events']) == 1
+    assert out['events'][0].get('_school_calendar') is not True
 
 
 def test_named_kid_covers_schoolwide_day_when_siblings_also_attend():
@@ -355,7 +434,7 @@ def test_named_kid_covers_schoolwide_day_when_siblings_also_attend():
     yom = [e for e in out['events'] if 'Yom Kippur' in (e.get('title') or '')]
     assert len(yom) == 1
     assert yom[0]['title'] == writer['title']
-    assert yom[0].get('_school_calendar') is True
+    assert yom[0].get('_school_calendar') is not True
 
 
 def test_unknown_row_covers_published_fall_break():
@@ -449,9 +528,7 @@ def test_merge_stamps_surviving_newsletter_closed_day():
     out = sc.merge_published_school_days(parsed, _ecfs_kids(), '2026-08-23')
     yom = [e for e in out['events'] if 'Yom Kippur' in (e.get('title') or '')]
     assert len(yom) == 1
-    assert yom[0].get('_school_calendar') is True
-    assert yom[0].get('source') == 'school_calendar'
-    assert yom[0].get('_school_calendar_kind') == 'no_school'
+    assert yom[0].get('_school_calendar') is not True
 
 
 def test_merge_noop_unknown_school():
@@ -465,8 +542,7 @@ def test_merge_single_kid_gets_that_child():
     parsed = {'events': []}
     kids = [{'name': 'Jack', 'school': 'ECFS'}]
     out = sc.merge_published_school_days(parsed, kids, '2026-08-23')
-    yom = [e for e in out['events'] if 'Yom Kippur' in (e.get('title') or '')]
-    assert yom and yom[0]['child'] == 'Jack'
+    assert out['events'] == []
 
 
 def test_merge_leaves_error_parsed_alone():
@@ -488,6 +564,9 @@ def test_html_shows_yom_kippur_from_school_name():
     try:
         db = Database(db_path=os.path.join(d, 'cal.db'))
         uid = db.create_user('alixgrosbard@gmail.com', 'g-cal-html', 'Alix')
+        db.add_child(uid, 'Jack', school='ECFS', grade='1st')
+        db.add_child(uid, 'Lucie', school='Ethical Culture Fieldston School',
+                     grade='Pre-K')
         parsed = {
             'summary': 'First day is Thursday. Vivi is Saturday.',
             'events': [{
@@ -509,8 +588,14 @@ def test_html_shows_yom_kippur_from_school_name():
             'items_to_bring': [],
             'coming_up': [],
         }
-        parsed = sc.merge_published_school_days(
-            parsed, _ecfs_kids(), '2026-08-23')
+        sc.apply_dates(
+            db, 'ECFS', 'Ethical Culture Fieldston School',
+            [{'date': '2026-09-21', 'title': 'Yom Kippur - school closed',
+              'kind': 'no_school'}],
+            source='web', feed_url='https://www.ecfs.org/ecfs-short-calendar/',
+            user_id=uid)
+        parsed = sc.merge_stored_school_days(
+            db, uid, parsed, _ecfs_kids(), '2026-08-23')
         html, _text, _subj = oneshot_digest.render_oneshot_html(
             db, uid, parsed, now=now)
         later_at = html.lower().find('>later<')
@@ -532,7 +617,8 @@ def test_remember_golden_flag_on(tmp_path, monkeypatch):
     db.add_child(uid, 'Jack', school='ECFS')
     sc.apply_dates(
         db, 'ecfs.org', 'Ethical Culture Fieldston School',
-        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web',
+        feed_url='https://www.ecfs.org/ecfs-short-calendar/', user_id=uid)
     block = oneshot_digest.build_remember_block(
         db, uid, 'alixgrosbard@gmail.com', '2026-08-15')
     assert 'SCHOOL CALENDAR' in block

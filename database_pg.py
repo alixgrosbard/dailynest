@@ -8783,6 +8783,7 @@ class PostgresDatabase:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
+                r['calendar_fetched'] = _sc.calendar_was_fetched(cal)
                 # One resolver for both engines (the verified source_url
                 # column, then the feed / source fallbacks).
                 r['source_url'] = _sc.published_source_url(cal, r)

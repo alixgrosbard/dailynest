@@ -1045,6 +1045,268 @@ def published_source_url(cal, event_row):
     return ''
 
 
+def calendar_was_fetched(cal):
+    """True when this account saved a page it fetched.
+
+    A borrowed preset address is not a fetch. The calendar's own feed
+    or source link is.
+    """
+    if not isinstance(cal, dict):
+        return False
+    for key in ('feed_url', 'source_url'):
+        url = str(cal.get(key) or '').strip().lower()
+        if url.startswith(('http://', 'https://', 'webcal://')):
+            return True
+    return False
+
+
+def _date_title_pair(date, title):
+    when = (date or '')[:10]
+    text = re.sub(r'\s+', ' ', (title or '').strip().lower())
+    if not when or not text:
+        return None
+    return (when, text)
+
+
+def _pairs_for_dates(dates):
+    pairs = set()
+    for row in dates or ():
+        if not isinstance(row, dict):
+            continue
+        pair = _date_title_pair(row.get('date'), row.get('title'))
+        if pair:
+            pairs.add(pair)
+    return pairs
+
+
+def shared_date_sets():
+    """Screenshot pairs, public-preset pairs, and the accounts that sent screenshots."""
+    shot = set()
+    shared = set()
+    keepers = set()
+    for preset in PRESETS.values():
+        pairs = _pairs_for_dates(preset.get('dates'))
+        if _screenshot_preset(preset):
+            shot |= pairs
+            for fam in preset.get('families') or ():
+                text = (fam or '').strip().lower()
+                if text:
+                    keepers.add(text)
+        else:
+            shared |= pairs
+    return shot, shared, keepers
+
+
+def _preset_key_for(preset):
+    return (school_key(preset.get('school_key') or '')
+            or school_key(preset.get('school_name') or ''))
+
+
+def copied_shared_date(date, title, email, fetched, school_key_value=''):
+    """A day copied from a shared list, not fetched by this account.
+
+    The parent who sent the screenshot keeps those days. A fetched
+    calendar keeps every day on it, including a title that happens to
+    match. A matching title on a different school stays. Everyone
+    else's unfetched copy of that school's shared list is dropped.
+    """
+    if fetched:
+        return False
+    pair = _date_title_pair(date, title)
+    if not pair:
+        return False
+    typed = school_key(school_key_value) if school_key_value else ''
+    _shot, _shared, keepers = shared_date_sets()
+    fam = (email or '').strip().lower()
+    for preset in PRESETS.values():
+        if pair not in _pairs_for_dates(preset.get('dates')):
+            continue
+        preset_key = _preset_key_for(preset)
+        if typed and preset_key and typed != preset_key:
+            continue
+        if not typed and not _screenshot_preset(preset):
+            continue
+        if _screenshot_preset(preset):
+            if fam in keepers:
+                continue
+            return True
+        return True
+    return False
+
+
+def _viewer_email(db, user_id):
+    try:
+        return ((db.get_user(user_id) or {}).get('email') or '').strip().lower()
+    except Exception:
+        return ''
+
+
+def _strip_shared_copies(db, cal, email):
+    """Delete copied shared days before a real fetch can make them look official."""
+    if not cal or not cal.get('id'):
+        return 0
+    try:
+        rows = db.get_school_calendar_events(cal['id']) or []
+    except Exception:
+        return 0
+    keep = []
+    dropped = 0
+    for row in rows:
+        if copied_shared_date(
+                row.get('date'), row.get('title'), email, False,
+                cal.get('school_key') or ''):
+            dropped += 1
+            continue
+        keep.append(row)
+    if not dropped:
+        return 0
+    db.replace_school_calendar_events(cal['id'], keep, merge=False)
+    return dropped
+
+
+def _needs_own_fetch(db, cal, email):
+    """An unfetched copy of a shared list must not count as this account's calendar."""
+    if not cal or not cal.get('id') or calendar_was_fetched(cal):
+        return False
+    try:
+        rows = db.get_school_calendar_events(cal['id']) or []
+    except Exception:
+        return False
+    return any(
+        copied_shared_date(
+            row.get('date'), row.get('title'), email, False,
+            cal.get('school_key') or '')
+        for row in rows)
+
+
+def _purge_decisions(calendars, events, pending):
+    """Which stored copies and saved briefing rows to delete.
+
+    A fetched calendar stays, including titles that match a shared list.
+    The account that sent the screenshot keeps those days. A saved
+    briefing copy of a public list stays only when that account already
+    fetched that school.
+    """
+    by_cal = {}
+    fetched_keys = set()
+    for cal in calendars or []:
+        cal_id = cal.get('id')
+        email = (cal.get('email') or '').strip().lower()
+        fetched = calendar_was_fetched(cal)
+        by_cal[cal_id] = (email, fetched, cal.get('school_key') or '')
+        if fetched:
+            uid = str(cal.get('user_id') or '').strip()
+            key = (cal.get('school_key') or '').strip()
+            if uid and key:
+                fetched_keys.add((uid, key))
+    drop_events = []
+    for row in events or []:
+        email, fetched, cal_key = by_cal.get(
+            row.get('calendar_id'), ('', False, ''))
+        if copied_shared_date(
+                row.get('date'), row.get('title'), email, fetched, cal_key):
+            drop_events.append(row.get('id'))
+    drop_pending = []
+    for row in pending or []:
+        subject = (row.get('source_subject') or '').strip().lower()
+        if subject != 'published school calendar':
+            continue
+        pair = _date_title_pair(row.get('start_time'), row.get('title'))
+        if not pair:
+            continue
+        uid = str(row.get('user_id') or '').strip()
+        email = (row.get('email') or '').strip().lower()
+        key = (row.get('school_calendar_key') or '').strip()
+        folded = school_key(key) if key else ''
+        if (uid, key) in fetched_keys or (uid, folded) in fetched_keys:
+            continue
+        if copied_shared_date(
+                row.get('start_time'), row.get('title'), email, False, key):
+            drop_pending.append(row.get('event_id'))
+    return drop_events, drop_pending
+
+
+def purge_copied_shared_dates_sqlite(conn):
+    """Remove copied shared days already stored on the wrong accounts."""
+    cur = conn.cursor()
+    calendars = [dict(zip(
+        ('id', 'user_id', 'feed_url', 'source_url', 'school_key', 'email'), row))
+        for row in cur.execute(
+            """SELECT c.id, c.user_id, c.feed_url, c.source_url, c.school_key,
+                      u.email
+                 FROM school_calendars c
+                 LEFT JOIN users u ON u.id = c.user_id""").fetchall()]
+    events = [dict(zip(('id', 'calendar_id', 'date', 'title'), row))
+              for row in cur.execute(
+                  "SELECT id, calendar_id, date, title FROM school_calendar_events"
+              ).fetchall()]
+    pending = [dict(zip(
+        ('event_id', 'user_id', 'title', 'start_time', 'source_subject',
+         'school_calendar_key', 'email'), row))
+        for row in cur.execute(
+            """SELECT p.event_id, p.user_id, p.title, p.start_time,
+                      p.source_subject, p.school_calendar_key, u.email
+                 FROM pending_events p
+                 LEFT JOIN users u ON u.id = p.user_id""").fetchall()]
+    drop_events, drop_pending = _purge_decisions(calendars, events, pending)
+    for event_id in drop_events:
+        if event_id is None:
+            continue
+        cur.execute(
+            "DELETE FROM school_calendar_events WHERE id = ?", (event_id,))
+    for event_id in drop_pending:
+        if not event_id:
+            continue
+        cur.execute(
+            "DELETE FROM pending_events WHERE event_id = ?", (event_id,))
+    if drop_events or drop_pending:
+        print('[school-calendar] removed %s copied school day(s) '
+              'and %s saved briefing cop%s' % (
+                  len(drop_events), len(drop_pending),
+                  'y' if len(drop_pending) == 1 else 'ies'))
+    return {'events': len(drop_events), 'pending': len(drop_pending)}
+
+
+def purge_copied_shared_dates_postgres(bind):
+    """Same cleanup on Postgres. Does not copy a day onto another account."""
+    from sqlalchemy import text
+
+    def _all(sql):
+        return [dict(row) for row in bind.execute(text(sql)).mappings().all()]
+
+    calendars = _all(
+        """SELECT c.id, c.user_id, c.feed_url, c.source_url, c.school_key,
+                  u.email
+             FROM school_calendars c
+             LEFT JOIN users u ON u.id = c.user_id""")
+    events = _all(
+        "SELECT id, calendar_id, date, title FROM school_calendar_events")
+    pending = _all(
+        """SELECT p.event_id, p.user_id, p.title, p.start_time,
+                  p.source_subject, p.school_calendar_key, u.email
+             FROM pending_events p
+             LEFT JOIN users u ON u.id = p.user_id""")
+    drop_events, drop_pending = _purge_decisions(calendars, events, pending)
+    for event_id in drop_events:
+        if event_id is None:
+            continue
+        bind.execute(text(
+            "DELETE FROM school_calendar_events WHERE id = :id"),
+            {'id': event_id})
+    for event_id in drop_pending:
+        if not event_id:
+            continue
+        bind.execute(text(
+            "DELETE FROM pending_events WHERE event_id = :id"),
+            {'id': event_id})
+    if drop_events or drop_pending:
+        print('[school-calendar] removed %s copied school day(s) '
+              'and %s saved briefing cop%s' % (
+                  len(drop_events), len(drop_pending),
+                  'y' if len(drop_pending) == 1 else 'ies'))
+    return {'events': len(drop_events), 'pending': len(drop_pending)}
+
+
 def _row_allowed(cal, typed_name, user_ctx):
     """A stored row seeded from a generic preset needs preset_applies.
 
@@ -1265,6 +1527,20 @@ def _call_for_account(method, *args):
     if isinstance(result, dict) and not _keep(result):
         return None
     return result
+
+
+def _official_preset_urls(school, sender_domains, timezone, email):
+    """The public page for a preset this account may use. No dates."""
+    ctx = {
+        'sender_domains': set(sender_domains or ()),
+        'timezone': timezone or '',
+        'email': (email or '').strip().lower(),
+    }
+    preset = preset_for_school(school, user_ctx=ctx)
+    if not preset or _screenshot_preset(preset):
+        return []
+    url = valid_published_source_url(preset.get('source_url'))
+    return [url] if url else []
 
 
 def public_calendar_source(school_name, school_key='', sender_domains=()):
@@ -1817,11 +2093,17 @@ def remember_lines(db, user_id, today_iso, school_label=None):
         return []
     if not rows:
         return []
+    email = _viewer_email(db, user_id)
     lines = [
         'SCHOOL CALENDAR (published by the school — authoritative for',
         'closures and school-day structure):',
     ]
     for row in rows:
+        if copied_shared_date(
+                row.get('date'), row.get('title'), email,
+                bool(row.get('calendar_fetched')),
+                row.get('school_key') or ''):
+            continue
         date = (row.get('date') or '')[:10]
         end_d = (row.get('end_date') or '')[:10]
         title = (row.get('title') or '').strip()
@@ -1835,6 +2117,8 @@ def remember_lines(db, user_id, today_iso, school_label=None):
         if school and school.lower() not in title.lower():
             label = '%s (%s)' % (title, school)
         lines.append('- %s: %s [%s]' % (when, label, kind))
+    if len(lines) <= 2:
+        return []
     lines.append(
         'Every no-school / half day / PD day / conference in the next '
         '%s days belongs in Coming Up. One entering that window for the '
@@ -1939,6 +2223,9 @@ def apply_dates(db, school_key_raw, school_name, dates, source='web',
         raise ValueError('missing school_key')
     prev = _calendar_for_write(
         db, school_key_raw or school_name, key, user_id=user_id)
+    if (calendar_was_fetched({'feed_url': feed_url, 'source_url': source_url})
+            and prev and prev.get('id')):
+        _strip_shared_copies(db, prev, _viewer_email(db, user_id))
     prev_status = (prev or {}).get('status')
     cal_id = db.upsert_school_calendar(
         school_key=key,
@@ -1984,6 +2271,11 @@ def _seed_one_preset(db, preset, log_uid='', user_id=None):
            or school_key(preset.get('school_name')))
     dates = list(preset.get('dates') or [])
     if not user_id or not key or not dates:
+        return False
+    # A public list of days is not copied. Each account fetches the
+    # official page and stores what it read. Only a screenshot stays,
+    # and only on the account that sent it.
+    if not _screenshot_preset(preset):
         return False
     if _screenshot_preset(preset):
         try:
@@ -2503,6 +2795,7 @@ def stamp_stored_school_days(db, user_id, parsed, today_iso):
         return parsed
     if not rows:
         return parsed
+    email = _viewer_email(db, user_id)
     events = parsed.get('events') or []
     stamped = 0
     for row in rows:
@@ -2512,6 +2805,10 @@ def stamp_stored_school_days(db, user_id, parsed, today_iso):
         date = (row.get('date') or '')[:10]
         title = (row.get('title') or '').strip()
         if not date or not title:
+            continue
+        if copied_shared_date(
+                date, title, email, bool(row.get('calendar_fetched')),
+                row.get('school_key') or ''):
             continue
         existing = _existing_covers_published_day(events, date, title)
         if existing is None:
@@ -2552,7 +2849,7 @@ def merge_published_school_days(parsed, children, today_iso, user_ctx=None):
     for child in children or []:
         school_raw = (child or {}).get('school')
         preset = preset_for_school(school_raw, user_ctx=user_ctx)
-        if not preset:
+        if not preset or not _screenshot_preset(preset):
             continue
         key = (school_key(preset.get('school_key'))
                or school_key(preset.get('school_name')))
@@ -3969,10 +4266,16 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                 continue
             seen.add(key)
             cal = find_calendar(db, school, stored=stored, user_ctx=ctx)
-            if cal and (cal.get('status') or '') == 'active' and _calendar_has_events(db, cal):
+            email = (ctx.get('email') or user_email or '').strip().lower()
+            needs_fetch = bool(cal and _needs_own_fetch(db, cal, email))
+            if needs_fetch:
+                _strip_shared_copies(db, cal, email)
+            if (cal and (cal.get('status') or '') == 'active'
+                    and _calendar_has_events(db, cal)
+                    and not _needs_own_fetch(db, cal, email)):
                 summary['skipped'] += 1
                 continue
-            if cal and _tried_recently(cal, now):
+            if cal and _tried_recently(cal, now) and not needs_fetch:
                 summary['skipped'] += 1
                 continue
             if deadline.expired():
@@ -3986,6 +4289,8 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                 if http_get is None and pdf_http_get is None and claude_call is None and clock is None:
                     payload = dict(school=school, domain=domain,
                                    sender_domains=inbox_domains,
+                                   family_timezone=ctx.get('timezone') or '',
+                                   family_email=ctx.get('email') or user_email or '',
                                    email_blobs=_email_blobs_for_user(db, user_id),
                                    as_of=as_of, budget_seconds=deadline.remaining())
                     result = _run_discovery_process(payload, deadline.remaining())
@@ -3995,6 +4300,8 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                     result = discover_school(
                         db, school, domain=domain, user_id=user_id,
                         sender_domains=inbox_domains,
+                        family_timezone=ctx.get('timezone') or '',
+                        family_email=ctx.get('email') or user_email or '',
                         execute=False, include_candidate=True,
                         http_get=deadline.http_get, pdf_http_get=deadline.pdf_http_get,
                         claude_call=deadline.claude_call, as_of=as_of)
@@ -4070,6 +4377,7 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
     if not rows:
         return parsed
     kids_by_key = {}
+    ctx = {}
     try:
         ctx = user_context(db, user_id)
         if not isinstance(ctx, dict) or not ctx.get('user_id'):
@@ -4087,6 +4395,7 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
         print('[school-calendar] stored-day kid map skipped: %s' % e)
     events = list(parsed.get('events') or [])
     added = stamped = 0
+    email = (ctx.get('email') or _viewer_email(db, user_id) or '').strip().lower()
     for row in rows:
         row_owner = str(row.get('user_id') or '').strip()
         if row_owner != str(user_id):
@@ -4095,6 +4404,10 @@ def merge_stored_school_days(db, user_id, parsed, children, today_iso):
         title = (row.get('title') or '').strip()
         kind = row.get('kind') or classify(title)
         if not date or not title or kind not in STRUCTURE_KINDS:
+            continue
+        if copied_shared_date(
+                date, title, email, bool(row.get('calendar_fetched')),
+                row.get('school_key') or ''):
             continue
         end_d = (row.get('end_date') or date)[:10]
         if end_d < start or date > end:
@@ -4166,7 +4479,8 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                     execute=False, http_get=None, claude_call=None,
                     scan_pdfs=True, as_of=None, pdf_http_get=None,
                     apply_pages=False, email_blobs=None, include_candidate=False,
-                    extra_pages=None, read_images=False, sender_domains=None):
+                    extra_pages=None, read_images=False, sender_domains=None,
+                    family_timezone='', family_email=''):
     """Email ICS/webcal + HTML follow, then site-probe, then PDFs.
 
     execute=True stores an ICS that has structure kinds as active
@@ -4275,6 +4589,8 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                     and parser in ('html', 'ics', 'pdf')):
                 pages.append(public_url)
                 registry_url = public_url
+        pages.extend(_official_preset_urls(
+            school, seen, family_timezone, family_email))
         if domain:
             pages.extend(list(extra_pages or ()))
             pages.extend(SCHOOL_CALENDAR_PAGES.get(domain, ()))
@@ -4502,11 +4818,14 @@ def sweep_uncovered(db, execute=False, limit=40, http_get=None,
             if len(results) >= cap:
                 break
             try:
-                seen = sorted(sender_domains_for_user(db, user_id))
+                ctx = user_context(db, user_id)
+                seen = sorted(ctx.get('sender_domains') or [])
                 domain = proven_lookup_domain(school, guessed, seen) or None
                 result = discover_school(
                     db, school, domain=domain,
                     user_id=user_id, sender_domains=seen,
+                    family_timezone=ctx.get('timezone') or '',
+                    family_email=ctx.get('email') or '',
                     execute=execute, http_get=http_get,
                     claude_call=claude_call, as_of=as_of,
                     pdf_http_get=pdf_http_get)

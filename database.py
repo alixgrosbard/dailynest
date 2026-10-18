@@ -5396,6 +5396,13 @@ class Database:
                 print('[school-calendar] ownership migration failed: %s'
                       % _own_err)
                 raise
+            try:
+                import school_calendar as _sc
+                _sc.purge_copied_shared_dates_sqlite(conn)
+            except Exception as _purge_err:
+                print('[school-calendar] copied-day cleanup failed: %s'
+                      % _purge_err)
+                raise
 
             conn.commit()
 
@@ -23235,6 +23242,7 @@ class Database:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
+                r['calendar_fetched'] = _sc.calendar_was_fetched(cal)
                 r['source_url'] = _sc.published_source_url(cal, r)
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))

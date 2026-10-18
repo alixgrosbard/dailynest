@@ -297,3 +297,88 @@ def test_worker_shaped_discover_honors_passed_proof(tmp_path):
         sender_domains=('brownstoneschool.org',),
         http_get=fake_get, scan_pdfs=True)
     assert BROWN_PDF in seen
+
+
+def test_older_name_map_needs_this_accounts_proof():
+    """Folding Elementary off must not fetch another school's site."""
+    assert pcs.guessed_host_needs_proof('Dalton Elementary', 'dalton.org') is True
+    assert pcs.guessed_host_needs_proof('The Dalton School', 'dalton.org') is False
+    assert pcs.guessed_host_needs_proof('Dalton', 'dalton.org') is False
+    assert pcs.guessed_host_needs_proof(
+        'Trinity Elementary', 'trinityschoolnyc.org') is True
+    assert pcs.guessed_host_needs_proof(
+        'Trinity School', 'trinityschoolnyc.org') is False
+    assert pcs.guessed_host_needs_proof(
+        'Keewaydin Elementary', 'mpls.k12.mn.us') is False
+    assert pcs.guessed_host_needs_proof(
+        'Riverside Elementary', 'ada-only.example') is False
+
+
+def _family(tmp_path, name, school, sender=None):
+    db = Database(db_path=os.path.join(str(tmp_path), name + '.db'))
+    uid = db.create_user(name + '@example.com', 'g-' + name, name)
+    db.add_child(uid, 'Sam', school=school)
+    if sender:
+        with db._connection() as conn:
+            conn.execute(
+                "INSERT INTO processed_emails "
+                "(user_id, email_id, subject, sender) "
+                "VALUES (?, 'msg1', 'newsletter', ?)",
+                (uid, sender))
+            conn.commit()
+    return db, uid
+
+
+def test_ensure_does_not_fetch_a_lookalike_elementary(tmp_path, monkeypatch):
+    _lookup_on(monkeypatch)
+
+    def check(school, host):
+        db, uid = _family(tmp_path, school.split()[0].lower(), school)
+        seen = []
+
+        def fake_get(url, *a, **k):
+            seen.append(url)
+            return '<html></html>', 'text/html', None
+
+        sc.ensure_calendars_for_user(
+            db, uid, uid + '@example.com',
+            [{'name': 'Sam', 'school': school}],
+            http_get=fake_get)
+        assert not any(host in (u or '') for u in seen)
+
+    check('Dalton Elementary', 'dalton.org')
+    check('Trinity Elementary', 'trinityschoolnyc.org')
+
+
+def test_ensure_fetches_the_school_the_parent_typed(tmp_path, monkeypatch):
+    _lookup_on(monkeypatch)
+    db, uid = _family(tmp_path, 'dalton', 'The Dalton School')
+    seen = []
+
+    def fake_get(url, *a, **k):
+        seen.append(url)
+        return '<html></html>', 'text/html', None
+
+    sc.ensure_calendars_for_user(
+        db, uid, 'dalton@example.com',
+        [{'name': 'Sam', 'school': 'The Dalton School'}],
+        http_get=fake_get)
+    assert any('dalton.org' in (u or '') for u in seen)
+
+
+def test_mail_from_the_site_lets_a_lookalike_name_fetch(tmp_path, monkeypatch):
+    _lookup_on(monkeypatch)
+    db, uid = _family(
+        tmp_path, 'dalton-mail', 'Dalton Elementary',
+        sender='office@dalton.org')
+    seen = []
+
+    def fake_get(url, *a, **k):
+        seen.append(url)
+        return '<html></html>', 'text/html', None
+
+    sc.ensure_calendars_for_user(
+        db, uid, 'dalton-mail@example.com',
+        [{'name': 'Sam', 'school': 'Dalton Elementary'}],
+        http_get=fake_get)
+    assert any('dalton.org' in (u or '') for u in seen)
