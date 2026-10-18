@@ -1036,6 +1036,38 @@ def test_received_order_uses_the_inbox_clock_not_the_sender_date():
 # CPU from 2:12pm ET and held every evening letter. It must stop on time
 # and leave the letter as written.
 
+def test_an_unsplit_long_email_stops_on_time_and_leaves_the_row():
+    """One clause and thousands of clocks, with no comma to split on.
+
+    That note used to run past the stopwatch and still change the row.
+    The deadline was only checked between emails and between clauses,
+    and one unsplit email is a single clause.
+    """
+    import time as _time
+
+    body = 'Soccer practice at 9 AM ' * 3000
+    email = _email(body, 'Soccer practice', 'Thu, 15 Oct 2026 09:00:00 -0400')
+    row = _row('Soccer practice', date='2026-10-17')
+    parsed = {'events': [row]}
+    t0 = _time.monotonic()
+    st.repair_stated_times(
+        parsed, [email], 'America/New_York', budget_seconds=0.05)
+    assert _time.monotonic() - t0 < 5
+    assert row['time'] == 'time to confirm'
+
+
+def test_an_unsplit_long_email_keeps_the_time_when_there_is_time():
+    import time as _time
+
+    body = 'Soccer practice at 9 AM ' * 3000
+    email = _email(body, 'Soccer practice', 'Thu, 15 Oct 2026 09:00:00 -0400')
+    row = _row('Soccer practice', date='2026-10-17')
+    t0 = _time.monotonic()
+    got = _repair(row, [email])
+    assert _time.monotonic() - t0 < 5
+    assert got['time'] == '9 AM'
+
+
 def test_pass_stops_when_the_time_budget_is_spent():
     import time as _time
 
