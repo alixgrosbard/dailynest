@@ -106,8 +106,11 @@ MAX_CHANGE_FREE = 3
 WATCH_ONLY_ACTIONS = frozenset({'drop_detail', 'correct_date'})
 # A clock copied off a reply or forward header ("On Thu, Oct 15, 2026 at
 # 9:05 AM PTA wrote:") is when somebody pressed send, never a start time.
+# The quote-mark prefix is ONE character class, never nested repetition:
+# `(?:>+\s*)*` backtracked exponentially on a line of thirty ">" and could
+# stall a build (Astra, PR 674 round 2).
 _HEADER_LINE_RE = re.compile(
-    r'(?i)^\s*(?:>+\s*)*(?:on\s.{3,160}?\bwrote:|from:|sent:|date:|to:|'
+    r'(?i)^[\s>]*(?:on\s.{3,160}?\bwrote:|from:|sent:|date:|to:|'
     r'cc:|subject:|-{2,}\s*(?:original|forwarded)\s+message)')
 # The same headers found by their SHAPE in the whitespace-folded email, so
 # a header that wraps before "wrote:" or a quote that straddles the header

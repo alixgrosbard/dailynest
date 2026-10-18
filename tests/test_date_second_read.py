@@ -1425,6 +1425,31 @@ def test_the_closing_clock_of_a_range_is_never_a_start_when_the_opening_one_is_b
     assert dsr._quote_clocks('Doors open 9:30 until 11:00') == ([], ['11:00'])
 
 
+def test_a_deeply_quoted_line_does_not_stall_the_read():
+    # Astra, PR 674 round 2: the header-line test backtracked exponentially
+    # on a line of thirty ">" and ran past two seconds through read_letter.
+    import time
+    em = {'gmail_id': 'bf8', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
+          'subject': 'Book Fair', 'sender': 'PTA <pta@ps102.org>',
+          'body': 'The Book Fair opens at 9:05 AM on Monday, October 19.\n'
+                  + ('>' * 30) + ' Old quoted text.\n'
+                  + ('> ' * 40) + 'More old quoted text.\n'}
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf8',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    started = time.monotonic()
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05 AM',
+         'quote': 'The Book Fair opens at 9:05 AM on Monday, October 19'}))
+    assert time.monotonic() - started < 2.0
+    assert row['time'] == '9:05 AM'
+    assert out['applied'] == 1
+    # The header shapes still match with the linear prefix.
+    assert dsr._HEADER_LINE_RE.match('> > On Thu, Oct 15, 2026 at 9:05 AM PTA wrote:')
+    assert dsr._HEADER_LINE_RE.match('>>> From: PTA')
+    assert not dsr._HEADER_LINE_RE.match('>' * 30 + ' Old quoted text.')
+
+
 def test_a_bare_clock_with_no_am_or_pm_never_sets_a_start_time():
     em = {'gmail_id': 'bf2', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
           'subject': 'Book Fair', 'sender': 'PTA <pta@ps102.org>',
