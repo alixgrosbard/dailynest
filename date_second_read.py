@@ -95,6 +95,38 @@ STALE_RELATIVE_DAYS = 2
 # rows changed, nothing is applied.
 MAX_CHANGE_SHARE = 0.34
 MAX_CHANGE_FREE = 3
+# Oct 18, 2026 (issue 672, the first full day acting): the read dropped
+# detail sentences that were RIGHT on the letter day ("No class this
+# Sunday" in a Sunday letter: the email's age said stale, the letter day
+# said true) and moved one conference off a sign-up date written beside
+# it. Both are WATCHED until proven on real letters: verified, logged and
+# reported as "would have", never applied and never stored. Last days,
+# missing dates and times keep acting (every one of those on Oct 18 was
+# right). Flip a name out of this set only with a replay of delivered
+# letters showing zero wrong changes.
+WATCH_ONLY_ACTIONS = frozenset({'drop_detail', 'correct_date'})
+# A clock copied off a reply or forward header ("On Thu, Oct 15, 2026 at
+# 9:05 AM PTA wrote:") is when somebody pressed send, never a start time.
+# The quote-mark prefix is ONE character class, never nested repetition:
+# `(?:>+\s*)*` backtracked exponentially on a line of thirty ">" and could
+# stall a build (Astra, PR 674 round 2).
+_HEADER_LINE_RE = re.compile(
+    r'(?i)^[\s>]*(?:on\s.{3,160}?\bwrote:|from:|sent:|date:|to:|'
+    r'cc:|subject:|-{2,}\s*(?:original|forwarded)\s+message)')
+# The same headers found by their SHAPE in the whitespace-folded email, so
+# a header that wraps before "wrote:" or a quote that straddles the header
+# and the next line is still a header (Astra, PR 674). Gmail: "On Thu, Oct
+# 15, 2026 at 9:05 AM Name <addr> wrote:". Outlook: "Sent: Thursday,
+# October 15, 2026 9:05 AM" / "Date: Thu, Oct 15, 2026 at 9:05 AM".
+_WDAY = r'(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s*'
+_MDAY = (r'(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+'
+         r'\d{1,2}(?:st|nd|rd|th)?,?|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|'
+         r'sep|oct|nov|dec)[a-z]*\.?,?|\d{1,2}/\d{1,2}/\d{2,4},?)')
+_HEADER_SPAN_RES = (
+    re.compile(r'\bon\s+(?:' + _WDAY + r')?' + _MDAY + r'.{0,220}?\bwrote:'),
+    re.compile(r'\b(?:sent|date):\s*(?:' + _WDAY + r')?' + _MDAY +
+               r'\s*(?:\d{4},?)?\s*(?:at\s+)?\d{1,2}:\d{2}(?:\s*[ap]\.?m\.?)?'),
+)
 
 _OFF = ('0', 'false', 'no', 'off')
 _LOCAL_PREFIXES = ('sms-', 'fwd-', 'upload-')
@@ -114,9 +146,12 @@ _TZ_NAME_RE = re.compile(
     r'\b(?:pacific|eastern|central|mountain|alaska|hawaii)\s+time\b|'
     r'\b(?:PST|PDT|MST|MDT|CST|CDT|EST|EDT|AKST|AKDT|HST|UTC|GMT)\b|'
     r'\b(?:America|Pacific|Europe|Asia)/[A-Z][A-Za-z_]+\b')
+# `\s*\(?\s*` let two whitespace runs compete for the same spaces and went
+# quadratic on a long run (Astra, PR 674 round 3); the bracket now owns
+# any space after it, so each space is matched once.
 _TZ_NEAR_CLOCK_RE = re.compile(
     r'(?i)(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?|\d{1,2}:\d{2}|noon|midnight)'
-    r'\s*\(?\s*(?:[PMCE]T|[PMCE][SD]T|UTC|GMT|[+-]\d{2}:?\d{2}|'
+    r'\s*(?:\(\s*)?(?:[PMCE]T|[PMCE][SD]T|UTC|GMT|[+-]\d{2}:?\d{2}|'
     r'(?:pacific|eastern|central|mountain))\b')
 _CLOCK_RE = re.compile(
     r'(?i)\b(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|noon|midnight|\d{1,2}:\d{2})\b')
@@ -127,7 +162,7 @@ _END_CUE_RE = re.compile(
     r'(?i)(?:until|till|ends?|ending|through|thru|pick[\s-]?up|dismissal|'
     r'wraps?\s+up|closes?|finish(?:es)?)\s*(?:at|by|is)?\s*$')
 # ", 10", " or 20", " and 17": a bare day number riding on a dated one.
-_DAY_TAIL_RE = re.compile(r'(?i)\s*(?:,|or|and|&|/)\s*(?:(?:,|or|and|&)\s*)?(\d{1,2})(?:st|nd|rd|th)?\b')
+_DAY_TAIL_RE = re.compile(r'(?i)\s*(?:,|or|and|&|/)(?:\s*(?:,|or|and|&))?\s*(\d{1,2})(?:st|nd|rd|th)?\b')
 
 
 # ------------------------------------------------------------------ switch
@@ -157,6 +192,63 @@ def _norm(text):
           .replace('–', '-').replace('—', '-')
           .replace(' ', ' '))
     return re.sub(r'\s+', ' ', t).strip().lower()
+
+
+def _fold_ws(text):
+    """The reader's own text with every run of spaces folded to one space
+    and every run of blank lines to one newline; case, punctuation and
+    LINE BOUNDARIES kept. Every pattern below runs on a quote or a
+    sentence, and a model can write eight thousand spaces into one (Astra,
+    PR 674 round 3), so no pattern may ever see a long run; but a newline
+    is where the clause reader separates "Book Fair" from "Bake Sale:
+    October 19 at 7pm", so folding it away handed the Book Fair the bake
+    sale's date and time (Astra, round 4)."""
+    lines = []
+    for line in str(text or '').replace('\r', '\n').split('\n'):
+        line = re.sub(r'[^\S\n]+', ' ', line).strip()
+        if line:
+            lines.append(line)
+    return '\n'.join(lines)
+
+
+def _as_in_source(quote, email_text):
+    """The quote as the SOURCE writes it: the slice of the email whose
+    folded, lower-cased form is the quote, with the source's own line
+    boundaries, folded once. A reader may hand back "Book Fair Bake Sale:
+    October 19 at 7pm" for two lines of the email (Astra, PR 674 round
+    5); the clause reader must see the email's newline, not the reader's
+    space, or the Book Fair takes the bake sale's date and time. Returns
+    the quote itself when the slice cannot be placed."""
+    nq = _norm(quote)
+    raw = str(email_text or '')
+    if not nq or not raw:
+        return quote
+    # Build the normalised text one character at a time, remembering the
+    # raw index each emitted character came from.
+    swaps = {'\u2019': "'", '\u2018': "'", '\u201c': '"', '\u201d': '"',
+             '\u2013': '-', '\u2014': '-', '\u00a0': ' '}
+    out, idx, in_ws = [], [], False
+    for i, ch in enumerate(raw):
+        ch = swaps.get(ch, ch)
+        if ch.isspace():
+            if not in_ws and out:
+                out.append(' ')
+                idx.append(i)
+            in_ws = True
+            continue
+        in_ws = False
+        for low in ch.lower():
+            out.append(low)
+            idx.append(i)
+    built = ''.join(out)
+    at = built.find(nq)
+    if at < 0:
+        return quote
+    end = at + len(nq) - 1
+    try:
+        return _fold_ws(raw[idx[at]:idx[end] + 1]) or quote
+    except IndexError:
+        return quote
 
 
 def _quote_in(quote, haystack):
@@ -526,7 +618,9 @@ def _cued_days(quote, anchor):
 # must name the row, or be a continuation of the row's own ask ("sign the
 # slip and return it by Oct 30": nothing new is named after the "and").
 # Astra, PR 647 round 4.
-_BARE_COORD_RE = re.compile(r'(?i)\s+(?:and|&|or|plus|then)\s+')
+# `\s+word\s+` re-scanned every space of a long run from every start
+# position (quadratic); a lookbehind and lookahead see the same word once.
+_BARE_COORD_RE = re.compile(r'(?i)(?<=\s)(?:and|&|or|plus|then)(?=\s)')
 _CONTINUATION_WORDS = frozenset({
     'return', 'returns', 'returned', 'submit', 'submits', 'submitted', 'send',
     'sends', 'sent', 'sign', 'signs', 'signed', 'hand', 'turn', 'bring',
@@ -783,12 +877,79 @@ def _shared_meridiem_ranges(quote):
     return out
 
 
+def _quote_on_header_line(quote, email_text):
+    """Does the quote sit on a reply or forward header line of the email?
+    Issue 672: "PS. 102: Book Fair" took 9:05 from a line that was most
+    likely "On Thu, Oct 15, 2026 at 9:05 AM ... wrote:"."""
+    nq = _norm(quote)
+    if not nq:
+        return False
+    for line in str(email_text or '').splitlines():
+        if not _HEADER_LINE_RE.match(line):
+            continue
+        nl = _norm(line)
+        if nq in nl or (len(nl) >= 12 and nl in nq):
+            return True
+    return False
+
+
+def _header_spans(folded_text):
+    """[(start, end)] of every reply or forward header in the whitespace-
+    folded email, whatever lines it wrapped across."""
+    spans = []
+    for rx in _HEADER_SPAN_RES:
+        for m in rx.finditer(folded_text or ''):
+            spans.append((m.start(), m.end()))
+    return spans
+
+
+def _clock_only_on_header(want, quote, email_text):
+    """True when every place the wanted clock sits in the quote, as the
+    quote sits in the email, is inside a reply or forward header (Astra,
+    PR 674: a header wrapped before "wrote:", or a quote carrying the end
+    of the header plus the next line, slipped past the line test and a
+    Book Fair took 9:05 AM from when somebody pressed send). A clock the
+    body states as well, outside any header, still counts."""
+    nq, nt = _norm(quote), _norm(email_text)
+    if not nq or not want:
+        return False
+    i = nt.find(nq)
+    if i < 0:
+        return False
+    spans = _header_spans(nt)
+    if not spans:
+        return False
+    found = False
+    for m in _CLOCK_RE.finditer(nq):
+        if _clock_of(m.group(1)) != want:
+            continue
+        found = True
+        pos = i + m.start()
+        if not any(a <= pos < b for a, b in spans):
+            return False
+    return found
+
+
+def _bare_morning_clock(raw):
+    """'9:05' with no AM or PM and an hour below 13 says nothing about
+    which half of the day it means; only a clock with its marker, noon,
+    midnight or a 24-hour reading ('14:30') can set a start time."""
+    t = str(raw or '').strip().lower()
+    if re.search(r'[ap]\.?m|noon|midnight', t):
+        return False
+    try:
+        return int(t.split(':')[0]) < 13
+    except ValueError:
+        return True
+
+
 def _quote_clocks(quote):
     """(starts, ends): every clock the quote states, as HH:MM, split into
     the ones that can be a start and the ones that are plainly an end (the
     right side of "6:00 PM to 9:00 PM" or "6 to 9 PM", a clock after
     "until" / "ends" / "pickup"). An end is never offered as a start
-    (Astra, PR 647)."""
+    (Astra, PR 647). A bare '9:05' with no AM or PM is never offered at
+    all (issue 672)."""
     starts, ends = [], []
     ranges = _shared_meridiem_ranges(quote)
     for _, start, end in ranges:
@@ -810,7 +971,12 @@ def _quote_clocks(quote):
             is_end = True
         elif _END_CUE_RE.search(before[-24:]):
             is_end = True
+        # A bare clock still opens a range: "runs 09:00 to 17:00" offers
+        # neither 09:00 (no AM or PM) nor 17:00 (the end). Skipping it
+        # before the range test made 17:00 a start (Astra, PR 674).
         prev_end = m.end()
+        if _bare_morning_clock(m.group(1)) and not is_end:
+            continue
         bucket = ends if is_end else starts
         if hh not in bucket:
             bucket.append(hh)
@@ -972,7 +1138,7 @@ def _verify(item, kind, row, email, letter_day):
     row_day = _day_of(row.get(_date_key(kind)))
 
     if verdict == 'unsupported_detail':
-        sentence = str(item.get('sentence') or '').strip()
+        sentence = _fold_ws(item.get('sentence'))
         desc = str(row.get('description') or '')
         if not sentence or not _quote_in(sentence, desc):
             return 'unsure', None, 'sentence not in the detail'
@@ -987,9 +1153,12 @@ def _verify(item, kind, row, email, letter_day):
             return 'drop_detail', {'sentence': sentence}, 'stale relative phrase'
         return 'unsure', None, 'sentence carries no day'
 
-    quote = str(item.get('quote') or '').strip()
+    quote = _fold_ws(item.get('quote'))
     if not quote or not _quote_in(quote, email_text):
         return 'unsure', None, 'quote not in the source'
+    # From here on the quote is the SOURCE's words with the source's line
+    # boundaries, never the reader's spacing (Astra, PR 674 round 5).
+    quote = _as_in_source(quote, email_text)
     # Only the clauses of the quote that name THIS row count: a date, a
     # deadline or a clock in a clause about something else proves nothing.
     bound = _bound_clauses(quote, row, kind, email_text)
@@ -1005,6 +1174,8 @@ def _verify(item, kind, row, email, letter_day):
             return 'unsure', None, 'the quote names a timezone'
         if _timezone_near(quote, email_text):
             return 'unsure', None, 'the email names a timezone'
+        if _quote_on_header_line(quote, email_text) or _clock_only_on_header(want, quote, email_text):
+            return 'unsure', None, 'the quote is a reply or forward header'
         starts, ends = _bound_clocks(bound)
         # The clock as it sits in the EMAIL: a quote cut to "9 PM for the
         # tailgate" hides the "6 to" in front of it (Astra, PR 647 round 3).
@@ -1203,7 +1374,7 @@ def read_letter(parsed, emails, *, letter_day=None, originals=None,
     if isinstance(letter_day, str):
         letter_day = _day_of(letter_day) or date.today()
     summary = {'mode': mode, 'rows': 0, 'asked': 0, 'changes': [],
-               'verdicts': [], 'applied': 0, 'withheld': 0}
+               'verdicts': [], 'applied': 0, 'withheld': 0, 'watched': []}
     if mode == 'off':
         return summary
     try:
@@ -1280,17 +1451,36 @@ def read_letter(parsed, emails, *, letter_day=None, originals=None,
             'date': str(row.get(_date_key(kind)) or '')[:10],
             'verdict': verdict, 'action': action, 'reason': reason,
             'quote': str(item.get('quote') or item.get('sentence') or '')[:160]})
+        if action in WATCH_ONLY_ACTIONS:
+            # Proven by the same rules, but not trusted to act yet (issue
+            # 672). The row stays exactly as written; the log and the
+            # alarm's "would have" line are the evidence for flipping it.
+            row['_second_read_watched'] = action
+            was = (str(row.get(_date_key(kind)) or '')[:10] or None)
+            if action == 'drop_detail':
+                was = str(row.get('description') or '')[:60] or None
+                now = '(detail would drop)'
+            else:
+                now = str((payload or {}).get('date') or '')
+            summary['watched'].append(
+                (kind, _title(row, kind)[:60], was, now, f'{action}: {reason}'))
+            continue
         if action not in ('ok', 'unsure'):
             planned.append((idx, kind, row, action, payload, reason, gid))
         elif verdict not in ('ok', '', 'unsure'):
             summary['withheld'] += 1
 
-    if planned and len(planned) > MAX_CHANGE_FREE and \
-            len(planned) > MAX_CHANGE_SHARE * len(rows):
-        print(f'[date-second-read] {len(planned)} of {len(rows)} rows would '
+    wanted = len(planned) + len(summary['watched'])
+    if wanted > MAX_CHANGE_FREE and wanted > MAX_CHANGE_SHARE * len(rows):
+        # Watched changes count too: a reader that wants to rewrite the
+        # letter is not evidence for anything, applied or not.
+        print(f'[date-second-read] {wanted} of {len(rows)} rows would '
               'change: reader not trusted this morning, nothing applied')
-        summary['distrusted'] = len(planned)
+        summary['distrusted'] = wanted
         planned = []
+        summary['watched'] = []
+        for _k, _row, _g, _e in work:
+            _row.pop('_second_read_watched', None)
 
     for idx, kind, row, action, payload, reason, gid in planned:
         title = _title(row, kind)[:60]
@@ -1309,9 +1499,12 @@ def read_letter(parsed, emails, *, letter_day=None, originals=None,
 
     label = 'act' if mode == 'act' else 'SHADOW'
     print(f"[date-second-read] {label} rows={summary['rows']} asked={summary['asked']} "
-          f"changed={len(summary['changes'])} withheld={summary['withheld']}")
+          f"changed={len(summary['changes'])} withheld={summary['withheld']} "
+          f"watched={len(summary['watched'])}")
     for kind, title, was, now, reason, where in summary['changes']:
         print(f"[date-second-read] {label} {kind} {title!r} {was} -> {now} ({reason}; {where})")
+    for kind, title, was, now, reason in summary['watched']:
+        print(f"[date-second-read] WATCH {kind} {title!r} {was} -> {now} ({reason}; not applied)")
     return summary
 
 
