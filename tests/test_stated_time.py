@@ -147,6 +147,67 @@ def test_a_weekday_with_no_calendar_date_stays_on_that_weekday():
     assert _repair(thursday, emails)['time'] == '5:30 PM'
 
 
+def test_a_bare_weekday_is_the_next_one_on_or_after_the_email():
+    """Wed Oct 14 saying "Tuesday" means Oct 20, so Oct 13 keeps 4:00 PM."""
+    earlier = _row('Soccer', date='2026-10-13', gmail_id='msg-tue',
+                   source_subject='Soccer')
+    later = _row('Soccer', date='2026-10-20', gmail_id='msg-next',
+                 source_subject='Soccer')
+    dated = _email(
+        'Soccer on Tuesday, October 13 at 4:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400', gmail_id='msg-tue')
+    bare = _email(
+        'Soccer Tuesday at 6:00 PM.',
+        'Soccer',
+        'Wed, 14 Oct 2026 09:00:00 -0400', gmail_id='msg-next')
+    emails = [dated, bare]
+    assert _repair(earlier, emails)['time'] == '4:00 PM'
+    assert _repair(later, emails)['time'] == '6:00 PM'
+
+
+def test_plural_weekdays_keep_each_day():
+    email = _email(
+        'Practice is Tuesdays at 4:00 PM and Thursdays at 5:30 PM.',
+        'Practice',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Practice', date='2026-10-13'), [email])
+    thursday = _repair(_row('Practice', date='2026-10-15'), [email])
+    later = _repair(_row('Practice', date='2026-10-20'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
+    assert later['time'] == 'time to confirm'
+
+
+def test_sat_and_sun_as_ordinary_words_are_not_days():
+    """'sat' and 'sun' in a sentence are not Saturday and Sunday."""
+    saturday = _row('Soccer', date='2026-10-17', gmail_id='msg-sat',
+                    source_subject='Soccer')
+    following = _row('Soccer', date='2026-10-24', gmail_id='msg-next',
+                     source_subject='Soccer')
+    sunday = _row('Soccer', date='2026-10-18', gmail_id='msg-sun',
+                  source_subject='Soccer')
+    short = _email(
+        'Soccer on Sat. at 5:00 PM.',
+        'Soccer',
+        'Fri, 16 Oct 2026 09:00:00 -0400', gmail_id='msg-sat')
+    ordinary = _email(
+        'Soccer parents sat in the sun at 4:00 PM.',
+        'Soccer',
+        'Fri, 16 Oct 2026 18:00:00 -0400', gmail_id='msg-words')
+    assert _repair(saturday, [short, ordinary])['time'] == '5:00 PM'
+    assert _repair(following, [short, ordinary])['time'] == 'time to confirm'
+    assert _repair(sunday, [ordinary])['time'] == 'time to confirm'
+    alone = _row('Soccer', date='2026-10-17', source_subject='Soccer')
+    assert _repair(alone, [ordinary])['time'] == 'time to confirm'
+    after = _email(
+        'Soccer at 5:00 PM and parents sat in the gym.',
+        'Soccer',
+        'Fri, 16 Oct 2026 09:00:00 -0400')
+    kept = _row('Soccer', date='2026-10-17', source_subject='Soccer')
+    assert _repair(kept, [after])['time'] == '5:00 PM'
+
+
 def test_next_week_does_not_fill_this_week():
     this_week = _row('Soccer', date='2026-10-15', gmail_id='msg-this',
                      source_subject='Soccer this Thursday')
@@ -208,7 +269,7 @@ def test_a_semicolon_does_not_give_this_event_the_other_clock():
 
 
 def test_a_comma_keeps_this_events_own_clock():
-    row = _row('Class party', source_subject='Class party')
+    row = _row('Class party', date='2026-10-03', source_subject='Class party')
     email = _email(
         'The class party is Saturday from 3:30–5:00 PM, dance at 6 PM.',
         'Class party',
@@ -283,7 +344,7 @@ def test_another_event_between_the_name_and_the_clock_is_not_ours():
 
 
 def test_this_events_own_clock_stays_beside_a_later_event():
-    row = _row('Class party', source_subject='Class party')
+    row = _row('Class party', date='2026-10-03', source_subject='Class party')
     email = _email(
         "The class party is Saturday at 2:00 PM, Sunday's dance starts at 6 PM.",
         'Class party',
@@ -293,7 +354,7 @@ def test_this_events_own_clock_stays_beside_a_later_event():
 
 
 def test_a_later_weekday_without_another_event_keeps_the_clock():
-    row = _row('Walkathon', source_subject='Walkathon')
+    row = _row('Walkathon', date='2026-10-03', source_subject='Walkathon')
     email = _email(
         'The Walkathon is Saturday, Sunday at 10:00 a.m.',
         'Walkathon',
@@ -323,7 +384,7 @@ def test_a_room_between_the_name_and_the_clock_is_not_another_event():
 
 
 def test_a_shared_sentence_keeps_this_events_own_clock():
-    row = _row('Class party', source_subject='Class party')
+    row = _row('Class party', date='2026-10-03', source_subject='Class party')
     email = _email(
         'The class party is Saturday from 3:30–5:00 PM and the dance starts at 6 PM.',
         'Class party',

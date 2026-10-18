@@ -13,8 +13,10 @@ these rows in this same call). It keeps nothing afterward, and an email
 that names a different account is ignored.
 
 A clock applies only to the day it was stated for. A newer email about
-another day's session does not lend its time. A clock with no day still
-counts.
+another day's session does not lend its time. A bare weekday is the next
+such day on or after that email's own date. "Tuesdays" is that weekday.
+A short form such as "sat" counts only when it is capitalized, or followed
+by a period or a date. A clock with no day still counts.
 
 A real clock the writer already chose is left alone, unless it is the
 same clock with the zone dropped. An empty time stays empty. A true tie
@@ -187,12 +189,16 @@ def _readings(row, emails):
 _EVENT_SEP_RE = re.compile(
     r'(?i)(;|,|\b(?:and|but|while|whereas|or)\b)')
 _ORDINAL_RE = re.compile(r'(?i)\b\d{1,2}(?:st|nd|rd|th)\b')
-_WEEKDAY_ALT = (
+_WEEKDAY_WORD = (
     r'monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
     r'mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun')
+# A plural ("Tuesdays") is that same weekday.
+_WEEKDAY_ALT = r'(?:' + _WEEKDAY_WORD + r')s?'
+_SHORT_WEEKDAYS = frozenset({
+    'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun'})
 _BARE_WEEKDAY_RE = re.compile(r'(?i)\b(' + _WEEKDAY_ALT + r')\b')
 _QUALIFIED_DAY_RE = re.compile(
-    r'(?i)\b(?:this|next|coming)\s+(?:' + _WEEKDAY_ALT + r')\b')
+    r'(?i)\b(?:this|next|coming)\s+' + _WEEKDAY_ALT + r'\b')
 # Opens with a date or a clock. That alone does not keep the piece:
 # "Sunday's dance starts at 6 PM" opens with a day and names a dance.
 _CONTINUATION_RE = re.compile(
@@ -385,6 +391,8 @@ def _clock_belongs(text, clock_start, clock_end, row):
             gap = text[clock_end:a_start]
         else:
             continue
+        if _false_short_day_in(gap):
+            continue
         if not _foreign_event_between(gap, row):
             return True
     return False
@@ -456,12 +464,14 @@ def _clocks_of_clause(unit, email_text, when, row):
 def _for_this_day(clauses, email_text, when, row, event_day):
     """Clocks in this email that were stated for this row's day.
 
-    A written date has to be that exact day. A bare weekday matches when
-    the row falls on that weekday. A clock with no day still counts, unless
-    this email states the event only on other days. Nothing is stored, and
-    the caller has already dropped every other account's mail.
+    A written date has to be that exact day. A bare weekday is the next
+    such day on or after this email's own date, so a later week does not
+    fit an earlier row. A clock with no day still counts, unless this
+    email states the event only on other days. Nothing is stored, and the
+    caller has already dropped every other account's mail.
     """
-    anchor = when.date() if when is not None else event_day
+    email_day = when.date() if when is not None else None
+    anchor = email_day or event_day
     kept = []
     saw_tie = False
     saw_this = False
@@ -469,7 +479,7 @@ def _for_this_day(clauses, email_text, when, row, event_day):
     undated = []
     undated_tie = False
     for clause in clauses:
-        for session in _sessions(clause, email_text, when, row, anchor):
+        for session in _sessions(clause, email_text, when, row, anchor, email_day):
             clocks = session['clocks']
             fit = _fits(session['days'], event_day)
             distinct = {c['hhmm'] for c in clocks}
@@ -503,7 +513,7 @@ def _for_this_day(clauses, email_text, when, row, event_day):
     return None, None
 
 
-def _sessions(clause, email_text, when, row, anchor):
+def _sessions(clause, email_text, when, row, anchor, email_day):
     """One session per stated day that already has its own clock.
 
     Days written before the clock share that clock ("Saturday, Sunday at
@@ -511,7 +521,7 @@ def _sessions(clause, email_text, when, row, anchor):
     starts the next one ("Tuesday at 4 and Thursday at 5:30").
     """
     marks = []
-    for start, kind, value in _day_marks(clause, anchor):
+    for start, kind, value in _day_marks(clause, anchor, email_day):
         marks.append((start, 0, 'day', (kind, value)))
     for clock in _clocks_of_clause(clause, email_text, when, row):
         marks.append((clock.get('start', 0), 1, 'clock', clock))
@@ -552,12 +562,54 @@ def _fits(days, event_day):
     return event_day.weekday() in [value for kind, value in days if kind == 'weekday']
 
 
-def _day_marks(clause, anchor):
+def _weekday_stem(word):
+    text = str(word or '').lower()
+    if text.endswith('s') and text[:-1] in dsr._READER_WEEKDAYS:
+        text = text[:-1]
+    return text if text in dsr._READER_WEEKDAYS else ''
+
+
+def _next_weekday(email_day, week_index):
+    """The next such weekday on or after this email's own date."""
+    return email_day + timedelta(days=(week_index - email_day.weekday()) % 7)
+
+
+def _date_follows(text, end, date_at):
+    """True when only space, a comma, or a period sits before that date."""
+    return bool(re.match(r'^[\s,.]*$', text[end:date_at]))
+
+
+def _followed_by_date(text, end):
+    rest = text[end:]
+    gap = re.match(r'^[\s,.]*', rest)
+    skip = gap.end() if gap else 0
+    hits = dsr.find_dates(rest[skip:], anchor=datetime(2000, 1, 1).date())
+    return bool(hits) and int(hits[0].get('start') or 0) == 0
+
+
+def _false_short_day_in(text):
+    """'sat' and 'sun' inside a sentence are not Saturday and Sunday."""
+    for match in _BARE_WEEKDAY_RE.finditer(text or ''):
+        stem = _weekday_stem(match.group(1))
+        if stem not in _SHORT_WEEKDAYS:
+            continue
+        if match.group(0)[:1].isupper():
+            continue
+        if text[match.end():match.end() + 1] == '.':
+            continue
+        if _followed_by_date(text, match.end()):
+            continue
+        return True
+    return False
+
+
+def _day_marks(clause, anchor, email_day):
     """(position, 'date'|'weekday', value) for days this clause states.
 
     A weekday that only labels the date after it ("Saturday, October 17")
-    is not a second day. "this Thursday" / "next Thursday" is that exact
-    day, resolved from this email's own date.
+    is not a second day. A bare weekday, including a plural, is the next
+    such day on or after this email's own date. "this Thursday" and
+    "next Thursday" are that exact day.
     """
     text = str(clause or '')
     explicit = []
@@ -587,15 +639,27 @@ def _day_marks(clause, anchor):
         # "Sunday's dance" names the event. It is not a session on Sunday.
         if re.match(r"(?i)^['\u2019]s\b", text[end:]):
             continue
+        stem = _weekday_stem(match.group(1))
+        week = dsr._READER_WEEKDAYS.get(stem)
+        if week is None:
+            continue
+        followed = False
         later = [item for item in explicit if item[0] >= end]
         if later:
             nxt = min(later)
-            if re.match(r'^[\s,]*$', text[end:nxt[0]]):
-                continue
-        week = dsr._READER_WEEKDAYS.get(match.group(1).lower())
-        if week is None:
+            followed = _date_follows(text, end, nxt[0])
+        # "sat" inside a sentence is not Saturday. A capital, a period
+        # ("Sat."), or a written date after it is.
+        if stem in _SHORT_WEEKDAYS and not (
+                match.group(0)[:1].isupper()
+                or text[end:end + 1] == '.'
+                or followed):
             continue
-        marks.append((start, 'weekday', week))
+        if followed:
+            continue
+        if email_day is None:
+            continue
+        marks.append((start, 'date', _next_weekday(email_day, week)))
     marks.sort(key=lambda item: item[0])
     return marks
 
