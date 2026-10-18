@@ -1495,6 +1495,40 @@ def test_a_quote_padded_with_thousands_of_spaces_does_not_stall_the_read():
     assert not dsr._TZ_NEAR_CLOCK_RE.search('at 1:00 PM in the gym')
 
 
+def test_folding_whitespace_keeps_line_boundaries_between_events():
+    # Astra, PR 674 round 4: folding newlines away merged "Book Fair" with
+    # the next line, "Bake Sale: October 19 at 7pm", so an undated Book
+    # Fair took October 19 and a dated one took 7:00 PM.
+    em = {'gmail_id': 'bf10', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
+          'subject': 'PTA news', 'sender': 'PTA <pta@ps102.org>',
+          'body': 'Book Fair\nBake Sale: October 19 at 7pm\n'}
+    quote = 'Book Fair\nBake Sale: October 19 at 7pm'
+    row = {'title': 'PS. 102: Book Fair', 'date': '', 'gmail_id': 'bf10'}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-10-19', 'quote': quote}))
+    assert row['date'] == ''
+    assert out['changes'] == [] and out['applied'] == 0
+
+    class DB:
+        calls = []
+
+        def update_item_attribution_and_date(self, *a, **k):
+            self.calls.append((a, k))
+            return True
+    assert dsr.store_corrections(DB(), 'u1', parsed) == 0 and DB.calls == []
+
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf10',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '7pm', 'quote': quote}))
+    assert row['time'] == ''
+    assert out['changes'] == [] and out['applied'] == 0
+    # The fold itself: spaces collapse, blank lines collapse, newlines stay.
+    assert dsr._fold_ws('Book  Fair\n\n\n  Bake   Sale \r\n x') == 'Book Fair\nBake Sale\nx'
+
+
 def test_a_bare_clock_with_no_am_or_pm_never_sets_a_start_time():
     em = {'gmail_id': 'bf2', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
           'subject': 'Book Fair', 'sender': 'PTA <pta@ps102.org>',

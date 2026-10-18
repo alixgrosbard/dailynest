@@ -194,11 +194,20 @@ def _norm(text):
 
 
 def _fold_ws(text):
-    """The reader's own text with every run of whitespace folded to one
-    space, case and punctuation kept. Every pattern below runs on a quote
-    or a sentence, and a model can write eight thousand spaces into one
-    (Astra, PR 674 round 3), so no pattern may ever see a long run."""
-    return re.sub(r'\s+', ' ', str(text or '')).strip()
+    """The reader's own text with every run of spaces folded to one space
+    and every run of blank lines to one newline; case, punctuation and
+    LINE BOUNDARIES kept. Every pattern below runs on a quote or a
+    sentence, and a model can write eight thousand spaces into one (Astra,
+    PR 674 round 3), so no pattern may ever see a long run; but a newline
+    is where the clause reader separates "Book Fair" from "Bake Sale:
+    October 19 at 7pm", so folding it away handed the Book Fair the bake
+    sale's date and time (Astra, round 4)."""
+    lines = []
+    for line in str(text or '').replace('\r', '\n').split('\n'):
+        line = re.sub(r'[^\S\n]+', ' ', line).strip()
+        if line:
+            lines.append(line)
+    return '\n'.join(lines)
 
 
 def _quote_in(quote, haystack):
