@@ -8704,11 +8704,12 @@ class PostgresDatabase:
                 if not date or not title:
                     continue
                 origin = (ev.get('event_origin') or '').strip().lower()[:40]
+                own_fetch = 1 if origin == 'fetched' else 0
                 cursor.execute(
                     """INSERT INTO school_calendar_events
                            (user_id, calendar_id, date, end_date, title, kind,
-                            raw_uid, event_origin)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                            raw_uid, event_origin, own_fetch)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (calendar_id, date, title) DO UPDATE SET
                            end_date = EXCLUDED.end_date,
                            kind = EXCLUDED.kind,
@@ -8730,10 +8731,19 @@ class PostgresDatabase:
                                  THEN EXCLUDED.event_origin
                                ELSE school_calendar_events.event_origin
                            END,
+                           own_fetch = CASE
+                               WHEN EXCLUDED.event_origin = 'copied' THEN 0
+                               WHEN EXCLUDED.own_fetch = 1
+                                 OR school_calendar_events.own_fetch = 1
+                                 OR EXCLUDED.event_origin = 'fetched'
+                                 OR school_calendar_events.event_origin = 'fetched'
+                                 THEN 1
+                               ELSE COALESCE(school_calendar_events.own_fetch, 0)
+                           END,
                            user_id = EXCLUDED.user_id""",
                     (owner_id, calendar_id, date, ev.get('end_date') or None, title,
                      ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200],
-                     origin))
+                     origin, own_fetch))
                 n += 1
             return n
 

@@ -5353,6 +5353,7 @@ class Database:
                     kind TEXT,
                     raw_uid TEXT,
                     event_origin TEXT,
+                    own_fetch INTEGER NOT NULL DEFAULT 0,
                     UNIQUE(calendar_id, date, title)
                 )
             """)
@@ -5419,6 +5420,15 @@ class Database:
                 cursor.execute(
                     "ALTER TABLE school_calendar_events "
                     "ADD COLUMN event_origin TEXT")
+            if 'own_fetch' not in event_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendar_events "
+                    "ADD COLUMN own_fetch INTEGER NOT NULL DEFAULT 0")
+            cursor.execute(
+                """UPDATE school_calendar_events
+                      SET own_fetch = 1
+                    WHERE LOWER(TRIM(COALESCE(event_origin, ''))) = 'fetched'
+                      AND COALESCE(own_fetch, 0) = 0""")
             try:
                 import school_calendar as _sc
                 _sc.purge_copied_shared_dates_sqlite(conn)
@@ -23187,11 +23197,12 @@ class Database:
                 if not date or not title:
                     continue
                 origin = (ev.get('event_origin') or '').strip().lower()[:40]
+                own_fetch = 1 if origin == 'fetched' else 0
                 cur.execute(
                     """INSERT INTO school_calendar_events
                            (user_id, calendar_id, date, end_date, title, kind,
-                            raw_uid, event_origin)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            raw_uid, event_origin, own_fetch)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(calendar_id, date, title) DO UPDATE SET
                            end_date = excluded.end_date,
                            kind = excluded.kind,
@@ -23213,10 +23224,19 @@ class Database:
                                  THEN excluded.event_origin
                                ELSE school_calendar_events.event_origin
                            END,
+                           own_fetch = CASE
+                               WHEN excluded.event_origin = 'copied' THEN 0
+                               WHEN excluded.own_fetch = 1
+                                 OR school_calendar_events.own_fetch = 1
+                                 OR excluded.event_origin = 'fetched'
+                                 OR school_calendar_events.event_origin = 'fetched'
+                                 THEN 1
+                               ELSE COALESCE(school_calendar_events.own_fetch, 0)
+                           END,
                            user_id = excluded.user_id""",
                     (owner_id, calendar_id, date, ev.get('end_date') or None, title,
                      ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200],
-                     origin))
+                     origin, own_fetch))
                 n += 1
             return n
 
