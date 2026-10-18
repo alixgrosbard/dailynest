@@ -318,11 +318,14 @@ def _abbr_period(text, end, matched):
     return end
 
 
-def _with_zone(text, start, end):
+def _clock_end(text, end):
+    """A clock token runs through its zone label ("5:30 PM Pacific")."""
     zone = _ZONE_TAIL.match(text[end:])
-    if zone:
-        end += zone.end()
-    return text[start:end].strip()
+    return end + zone.end() if zone else end
+
+
+def _with_zone(text, start, end):
+    return text[start:_clock_end(text, end)].strip()
 
 
 # A name that sits in front of a clock belongs to whatever event that
@@ -461,7 +464,7 @@ def _clocks_of_clause(unit, email_text, when, row):
             continue
         stmt = _decorate(verbatim, email_text, when, hhmm)
         stmt['start'] = left
-        stmt['end'] = right
+        stmt['end'] = _clock_end(text, right)
         found.append(stmt)
     return found
 

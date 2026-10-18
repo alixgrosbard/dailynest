@@ -454,6 +454,27 @@ def test_a_clock_stays_with_the_day_written_just_before_it():
     assert sunday['time'] == '10:00 a.m.'
 
 
+def test_a_zone_label_stays_with_the_day_it_was_written_for():
+    """Pacific sits on the clock, not between the clock and its day."""
+    email = _email(
+        'Soccer Tuesday at 4:00 PM Pacific and at 5:30 PM Pacific '
+        'on Thursday and Friday at 6:00 PM Pacific.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    friday = _repair(_row('Soccer', date='2026-10-16'), [email])
+    assert tuesday['time'] == '4:00 PM Pacific (7:00 PM ET)'
+    assert thursday['time'] == '5:30 PM Pacific (8:30 PM ET)'
+    assert friday['time'] == '6:00 PM Pacific (9:00 PM ET)'
+    unsure = _email(
+        'Soccer Tuesday at 4:00 PM Pacific or 5:00 PM Pacific.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    got = _repair(_row('Soccer', date='2026-10-13'), [unsure])
+    assert got['time'] == 'time to confirm'
+
+
 @pytest.mark.parametrize('body,expect', [
     (
         'Soccer Tuesday at 4:00 PM and Thursday at 4:00 PM.',
