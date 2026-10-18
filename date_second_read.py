@@ -1386,11 +1386,56 @@ def _only_place_or_room(text):
     return not re.search(r'[a-z0-9]', left or '', re.I)
 
 
+def _is_person_note(text):
+    """A teacher or a coach named after the day. "with Ms. Lee" is who
+    is there, not a different act."""
+    body = re.sub(
+        r'(?i)^(?:with|without|including|plus)\b', '', str(text or '')).strip()
+    body = body.strip(' .')
+    if re.fullmatch(
+            r'(?:(?:Mr|Mrs|Ms|Miss|Dr|Mx|Coach|Teacher)\.?\s+)'
+            r"[A-Z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+)?",
+            body):
+        return True
+    return bool(re.fullmatch(
+        r'(?i)(?:the|her|his|their|our|a|an)\s+'
+        r'(?:teacher|coach|nurse|counselor|principal)',
+        body))
+
+
+def _is_arrival_time(text):
+    """"doors open at 8 AM" is when you walk in, on the event's own day."""
+    s = str(text or '').strip().strip('.')
+    clock = re.compile(
+        r'(?i)(?:\s+at)?\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\.?\s*$')
+    if not clock.search(s):
+        return False
+    left = clock.sub('', s).strip(' ,')
+    return bool(re.fullmatch(
+        r'(?i)(?:the\s+|our\s+)?'
+        r'(?:doors?|gates?|building|lobby|gym|office|auditorium|'
+        r'cafeteria|hall|hallway)'
+        r'\s+(?:will\s+|also\s+)?(?:open|opens|opening|close|closes)',
+        left))
+
+
+def _plain_event_detail(text, inst):
+    """A room, a place, a clock, a teacher, or when the doors open.
+    These belong to the event's own day."""
+    del inst
+    s = str(text or '').strip()
+    if not s or _only_place_or_room(s):
+        return True
+    return _is_person_note(s) or _is_arrival_time(s)
+
+
 def _with_note_is_other_act(text, inst):
     """A "with" note is a different act when it names something besides
     the event. "with appointment selection in ParentSquare" is the
-    booking. "with advance registration required" and "with sign-ups
-    already closed" are conditions on the event, so the date stays."""
+    booking. "with Ms. Lee", "with advance registration required", and
+    "with sign-ups already closed" stay with the event."""
+    if _is_person_note(text):
+        return False
     body = re.sub(
         r'(?i)^(?:with|without|including|plus)\b', '', str(text or '')).strip()
     condition = {
@@ -1411,15 +1456,15 @@ def _with_note_is_other_act(text, inst):
 
 def _trailing_is_other_act(after, inst):
     """True when the words after the date are not the event happening.
-    A clock, a short place, a room, or the event's own name can follow
-    the date. A semicolon clause, a "with" note that names another act,
-    or a booking instruction cannot."""
+    A clock, a short place, a room, a teacher, or when the doors open
+    can follow the date. A booking line after a semicolon, a "with"
+    note that names another act, or a booking instruction cannot."""
     raw = str(after or '').strip()
     if not raw:
         return False
     if raw[:1] == ';':
         rest = raw[1:].strip()
-        if not rest or _only_place_or_room(rest):
+        if not rest or _plain_event_detail(rest, inst):
             return False
         return True
     if raw[:1] == ',':
@@ -1433,7 +1478,7 @@ def _trailing_is_other_act(after, inst):
         return False
     if left[:1] == ';':
         rest = left[1:].strip()
-        if not rest or _only_place_or_room(rest):
+        if not rest or _plain_event_detail(rest, inst):
             return False
         return True
     if re.match(r'(?i)^(?:with|without|including|plus)\b', left):
@@ -1493,7 +1538,7 @@ def _after_renames_away(after, inst):
         rest = m.group(1).strip()
         if re.match(r'(?i)(?:with|without|including|plus)\b', rest):
             return _with_note_is_other_act(rest, inst)
-        if _only_place_or_room(rest):
+        if _plain_event_detail(rest, inst):
             return False
         # "November 2, when registration opens" defines the date as that
         # act. A "when" that is the event itself does not.
@@ -1506,8 +1551,18 @@ def _after_renames_away(after, inst):
             rest)
         if named:
             return not _head_is_event(_head_word(named.group(1)), inst)
-        if _RELATIVE_WORD_RE.match(rest) or _APPOS_FINITE_RE.search(rest):
+        if _RELATIVE_WORD_RE.match(rest):
             return False
+        # "registration is required" is a condition on the event.
+        # "appointment booking is available" is a different act. A finite
+        # verb by itself does not decide.
+        if _APPOS_FINITE_RE.search(rest):
+            head = _head_word(rest)
+            if _head_is_event(head, inst):
+                return False
+            if head in _ADMIN_HEADS or head in _GENERIC_ROW_TOKENS:
+                return False
+            return True
         return not _head_is_event(_head_word(rest), inst)
     if re.match(r'(?i)^\s*(?:is|are|was|were)\b', raw):
         comp = re.sub(r'(?i)^\s*(?:is|are|was|were)\b', '', raw)
@@ -1655,12 +1710,11 @@ def _span_is_signup(before, after, owns_after, row, kind):
 
 
 def _extend_after(wider, clause, hit, after):
-    """Words after the date through the end of the sentence, keeping a
-    semicolon the clause split cut off. "open on November 2; choose a
-    slot" is one statement. The next sentence is not part of it."""
-    if not wider or not clause or ';' not in str(wider):
-        return after
-    if ';' in str(after or ''):
+    """The rest of the email sentence after this date. A shortened quote
+    or a comma split must not hide a booking line in that same sentence.
+    The next sentence is not part of it. A tail the clause already carries
+    stays as the clause read it."""
+    if not wider or not clause:
         return after
     pos = str(wider).find(clause)
     if pos < 0:
@@ -1668,19 +1722,26 @@ def _extend_after(wider, clause, hit, after):
     end = pos + (hit.get('start', 0) or 0) + len(str(hit.get('raw') or ''))
     if end > len(wider):
         return after
-    rest = wider[end:]
-    cut = len(rest)
-    for i, ch in enumerate(rest):
+    rest_full = wider[end:]
+    cut = len(rest_full)
+    for i, ch in enumerate(rest_full):
         if ch in '!\n?':
             cut = i
             break
-        if ch == '.' and not _ABBREV_BEFORE_PERIOD_RE.search(rest[:i + 1]):
+        if ch == '.' and not _ABBREV_BEFORE_PERIOD_RE.search(rest_full[:i + 1]):
             cut = i
             break
-    rest = rest[:cut]
-    if ';' not in rest:
+    rest = rest_full[:cut]
+    local = str(after or '')
+    if not rest.strip():
         return after
-    return rest
+    if _norm(local).rstrip('.') == _norm(rest).rstrip('.'):
+        return after
+    # The split dropped this tail, or the quote stopped before a semicolon
+    # the email still has.
+    if not local.strip() or (';' in rest and ';' not in local):
+        return rest
+    return after
 
 
 def _cue_marks_admin(clause, hit, anchor, row, kind, wider=''):
@@ -1748,8 +1809,10 @@ def _only_admin_date(clauses, want, anchor, quote='', email_text='',
                    for h in find_dates(clause, anchor=anchor)):
             continue
         saw = True
+        # The email sentence, never the shortened quote by itself. A quote
+        # that stops on the date still has to see the booking line after it.
         if not _day_only_admin(
-                clause, want, anchor, row, kind, quote or email_text or ''):
+                clause, want, anchor, row, kind, email_text or quote or ''):
             return False
     return saw
 
