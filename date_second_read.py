@@ -1715,19 +1715,219 @@ def _asks_her_to_book(raw):
     return False
 
 
-def _later_clause_asks_to_arrange(rest):
-    """The next line is a booking step when she is offered a time,
-    a spot, or a session, with or without a helping word. How long
-    the appointment lasts, the meeting room, time to browse, and a
-    book of her choice are the event."""
-    raw = str(rest or '')
-    if _asks_her_to_book(raw):
+# A sign-up word the blank-day test has to see. "A book" is not one.
+# Tickets count when the line says they are not needed.
+_SIGNUP_NOUN_RE = re.compile(
+    r'(?i)\b(?:registration|reservations?|sign-ups?|signups?|sign\s+ups|'
+    r'bookings?|tickets?|enrollments?)\b')
+_SIGNUP_VERB_RE = re.compile(
+    r'(?i)\b(?:register(?:s|ed|ing)?|reserv(?:e|es|ed|ing)|'
+    r'schedul(?:e|es|ed|ing)|enroll(?:s|ed|ing)?|sign\s+up)\b')
+_BOOK_MENTION_RE = re.compile(
+    r'(?i)\bbook(?:s|ed|ing)?\s+(?:'
+    r'(?:in|by|into|at|on|with|before|from|through|via|using|online|here|now)\b'
+    r'|(?:(?:a|an|the|your|their|his|her|our)\s+)?'
+    r'(?:appointments?|slots?|times?|meetings?|conferences?|visits?)\b)')
+# "Are unnecessary" and "will not be required" say it is not needed.
+# "Is not optional" says the opposite, so "not" has to land on a
+# requirement word. Extra ordinary words may sit in between.
+_COPULA_UNNEEDED_RE = re.compile(
+    r"(?i)^\s*(?:"
+    r"(?:is|are|was|were)\s+(?:(?!not\b|no\b)\w+\s+){0,2}?"
+    r"(?:unnecessary|unneeded|needless|optional)\b"
+    r"|(?:is|are|was|were)\s+(?:(?!not\b|no\b)\w+\s+){0,2}?"
+    r"not\s+(?:(?!not\b)\w+\s+){0,2}?"
+    r"(?:needed|required|necessary|mandatory|requirement)\b"
+    r"|(?:isn'?t|aren'?t|wasn'?t|weren'?t)\s+"
+    r"(?:(?!not\b)\w+\s+){0,2}?"
+    r"(?:needed|required|necessary|mandatory|requirement)\b"
+    r"|(?:will|would|should|may|must)\s+not\s+"
+    r"(?:(?!not\b)\w+\s+){0,2}?"
+    r"(?:needed|required|necessary|mandatory|requirement)\b"
+    r"|won'?t\s+(?:(?!not\b)\w+\s+){0,2}?"
+    r"(?:needed|required|necessary|mandatory|requirement)\b"
+    r"|unnecessary\b|unneeded\b|needless\b|optional\b"
+    r"|not\s+(?:(?!not\b)\w+\s+){0,2}?"
+    r"(?:needed|required|necessary|mandatory|requirement)\b"
+    r")")
+_FILLER_WORDS = frozenset({
+    'a', 'an', 'the', 'for', 'to', 'of', 'and', 'or', 'with', 'is', 'are',
+    'was', 'were', 'be', 'been', 'being', 'any', 'need', 'needs', 'needed',
+    'needing', 'your', 'their', 'our', 'her', 'his', 'its', 'this', 'that',
+    'in', 'on', 'at', 'by', 'from', 'who', 'can', 'will', 'just', 'also',
+    'still', 'very', 'do', 'does', 'did',
+})
+_SIGNUP_MODIFIERS = frozenset({
+    'advance', 'advanced', 'prior', 'early', 'online', 'extra', 'family',
+    'volunteer', 'guest', 'student', 'sibling', 'siblings', 'paid', 'free',
+    'special', 'pre', 'further', 'additional', 'separate', 'formal',
+    'official', 'parent', 'teacher', 'admission',
+})
+_NEED_WORDS = frozenset({
+    'need', 'needs', 'needed', 'needing', 'necessary', 'required', 'mandatory',
+})
+
+
+def _norm_word(word):
+    return word.lower().replace('\u2019', "'")
+
+
+def _is_polarity(word):
+    if word in ('no', 'not', 'without', 'unnecessary', 'unneeded',
+                'needless', 'optional'):
         return True
-    if _describes_the_meeting(raw):
+    return word.endswith("n't")
+
+
+def _word_rows(text):
+    return [(_norm_word(m.group(0)), m.start(), m.end())
+            for m in re.finditer(
+                r"[A-Za-z0-9]+(?:['\u2019][A-Za-z]+)?", text or '')]
+
+
+def _word_index(words, pos):
+    for i, (_w, start, end) in enumerate(words):
+        if start <= pos < end:
+            return i
+    return None
+
+
+def _only_fillers(words, start, end):
+    return all(words[i][0] in _FILLER_WORDS or words[i][0] in _SIGNUP_MODIFIERS
+               for i in range(start, end))
+
+
+def _noun_polarity_before(words, idx):
+    """'No advance registration' and 'do not need a reservation'.
+    The words between the 'no' and the sign-up word are ordinary."""
+    begin = max(0, idx - 6)
+    window = words[begin:idx]
+    for k, (word, _s, _e) in enumerate(window):
+        if not _is_polarity(word):
+            continue
+        if _only_fillers(window, k + 1, len(window)):
+            return True
+    return False
+
+
+def _verb_polarity_before(words, idx):
+    """'No sign up' and 'don't need to register'. 'Do not register'
+    is still an instruction."""
+    begin = max(0, idx - 6)
+    window = words[begin:idx]
+    for k, (word, _s, _e) in enumerate(window):
+        if word in _NEED_WORDS:
+            before = window[max(0, k - 3):k]
+            if any(_is_polarity(prev) for prev, _s2, _e2 in before):
+                return True
+        if word not in ('no', 'without', 'unnecessary', 'unneeded',
+                        'needless', 'optional'):
+            continue
+        if _only_fillers(window, k + 1, len(window)):
+            return True
+    return False
+
+
+def _mention_is_unneeded(text, start, end, kind, words):
+    if _COPULA_UNNEEDED_RE.match(text[end:]):
+        return True
+    idx = _word_index(words, start)
+    if idx is None:
         return False
-    if _BOOKING_BARE_RE.search(raw) or _offers_a_sign_up(raw):
+    if kind == 'noun':
+        return _noun_polarity_before(words, idx)
+    return _verb_polarity_before(words, idx)
+
+
+def _signup_mentions(text):
+    """Each sign-up word, and whether this mention only says it is
+    not needed. A meeting detail and a spot count are not mentions."""
+    raw = str(text or '')
+    words = _word_rows(raw)
+    found = []
+    occupied = []
+
+    def _keep(start, end, kind):
+        for left, right in occupied:
+            if start < right and end > left:
+                return
+        occupied.append((start, end))
+        found.append((start, end, _mention_is_unneeded(
+            raw, start, end, kind, words)))
+
+    for m in _SIGNUP_NOUN_RE.finditer(raw):
+        _keep(m.start(), m.end(), 'noun')
+    for m in _SIGNUP_VERB_RE.finditer(raw):
+        _keep(m.start(), m.end(), 'verb')
+    for m in _BOOK_MENTION_RE.finditer(raw):
+        before = raw[:m.start()]
+        if re.search(
+                r'(?i)\b(?:a|an|the|your|their|his|her|our|its|this|that|'
+                r'guest|reading|picture)\s+$', before):
+            continue
+        _keep(m.start(), m.end(), 'verb')
+    return found
+
+
+def _signup_is_only_unneeded(text):
+    mentions = _signup_mentions(text)
+    return bool(mentions) and all(unneeded for _s, _e, unneeded in mentions)
+
+
+def _blank_unneeded_mentions(text):
+    """Take out a sign-up word when the line says it is not needed,
+    however the words are arranged. An instruction stays."""
+    raw = str(text or '')
+    spans = [(s, e) for s, e, unneeded in _signup_mentions(raw) if unneeded]
+    if not spans:
+        return raw, False
+    chars = list(raw)
+    for start, end in spans:
+        for i in range(start, end):
+            chars[i] = ' '
+    return ''.join(chars), True
+
+
+def _strip_event_phrases(text):
+    """Drop the part that is the meeting itself, and leave any
+    sign-up instruction sitting beside it. 'Spots remain' is not
+    that instruction."""
+    raw = str(text or '')
+    patterns = (
+        r'\bparking\s+spots?\s+are\b',
+        r'\bspots?\s+are\s+(?:behind|beside|near|along)\b',
+        r'\b(?:only\s+)?(?:a\s+few\s+|some\s+)?spots?\s+(?:remain|remains|left)\b',
+        r'\bsessions?\s+on\s+[A-Za-z0-9-]+',
+        r'\bthere\s+will\s+be\s+(?:[\w-]+\s+){0,2}sessions?\b',
+        r'\bholds?\s+(?:a|an|the|their|your|our)\s+meetings?\b(?!\s+times?\b)',
+        r'\b(?:appointments?|meetings?|visits?|sessions?)\b'
+        r'[^\n;]{0,40}?\b(?:lasts?|runs?|includes?)\b',
+    )
+    out = raw
+    for pattern in patterns:
+        out = re.sub(pattern, ' ', out, flags=re.I)
+    if not _SIGNUP_LIST_RE.search(raw):
+        out = re.sub(
+            r'(?i)\b(?:appointments?|meetings?|visits?|sessions?)\b'
+            r'[^\n;]{0,40}?\b(?:is|are)\b', ' ', out)
+    return out
+
+
+def _later_clause_asks_to_arrange(rest):
+    """A blank day stays blank when a sign-up, registration,
+    reservation, or booking instruction is near the date. 'Spots
+    remain' does not cancel that instruction. A line that only says
+    registration, a reservation, a sign-up, or tickets are not needed
+    is the event, however it is worded."""
+    raw = str(rest or '')
+    judging, hid_unneeded = _blank_unneeded_mentions(raw)
+    judging = _strip_event_phrases(judging)
+    if (_asks_her_to_book(judging) or _BOOKING_BARE_RE.search(judging)
+            or _offers_a_sign_up(judging) or _books_a_visit(judging)):
         return True
-    return _books_a_visit(raw)
+    if hid_unneeded or _describes_the_meeting(raw):
+        return False
+    return False
 
 
 def _later_clause_is_uncertain(rest, inst, before, for_fill=False):
@@ -1800,8 +2000,11 @@ def _purpose_hides_the_event(after, inst, before=''):
     the event. "Bootcamp for teams" names the event first, so that "for"
     belongs to the event. Once the sentence already says the meetings
     are that day, "for your child" and "to stay" stay with the meeting.
-    "for booking" and "to select" still do not."""
+    "for booking" and "to select" still do not. A line that only says
+    the sign-up is not needed stays with the event."""
     text = str(after or '')
+    if _signup_is_only_unneeded(text):
+        return False
     plainly = (_main_plainly_states_the_day(before, inst)
                or _opening_names_the_event(before, inst))
     for m in re.finditer(r'(?i)\b(?:for|so)\b', text):
