@@ -15,6 +15,10 @@ DELETE FROM learned_marketing_senders
 UPDATE learned_marketing_senders
    SET sample_subjects = ''
  WHERE COALESCE(sample_subjects, '') <> '';
+ALTER TABLE learned_marketing_senders ALTER COLUMN user_id SET NOT NULL;
+ALTER TABLE learned_marketing_senders DROP CONSTRAINT IF EXISTS learned_marketing_senders_domain_key;
+ALTER TABLE learned_marketing_senders DROP CONSTRAINT IF EXISTS learned_marketing_senders_pkey;
+ALTER TABLE learned_marketing_senders ADD PRIMARY KEY (user_id, domain);
 
 ALTER TABLE briefing_checkpoints ADD COLUMN IF NOT EXISTS owner_id TEXT;
 UPDATE briefing_checkpoints AS c
