@@ -1153,29 +1153,20 @@ def _unsupported_part(part, email_text, anchor, letter_day, row_day):
     return ''
 
 
-# A date belongs to a sign-up when THAT date's own words are the sign-up,
-# not when a sign-up word sits earlier in the sentence. "Register for
-# conferences on November 2" and "registration is available November 2"
-# are the sign-up. "Registration is required, which open November 5"
-# is the conference: the date belongs to "which open", and the comma
-# cuts the registration words off from it.
+# A date is a sign-up when the words that belong to THAT date say so.
+# Belonging is the clause, not a list of sentences: "you can register",
+# "please remember to register" and "registration:" are the same fact as
+# "sign-ups open". A later clause ("November 5, registration is required")
+# does not belong to the date. When those words are not clearly the event,
+# the date is not moved and not stored.
 _RELATIVE_CUT_RE = re.compile(
     r'(?i),\s*(?:which|that|who|whom|whose)\b')
-_SIGNUP_LEAD_RE = re.compile(
-    r'(?i)(?:^|[.!;]\s+)(?:please\s+)?(?:register|sign[\s-]?up|enrol|rsvp)\b')
-_SIGNUP_SUBJECT_RE = re.compile(
-    r'(?i)\b(?:registration|sign[\s-]?ups?|enrol(?:lment)?|rsvp)\b'
-    r'(?:[\s/.,\'’-]+\w+){0,6}?\s+'
-    r'\b(?:is|are|was|were|opens?|open|available|required|due|begins?|starts?|closes?)\b')
-_DEADLINE_RE = re.compile(
-    r'(?i)\b(?:due|deadline|no\s+later\s+than)\b|'
-    r'\breminder\s+(?:on|for|set|goes|will|sent|out)\b|'
-    r'\b(?:schedule|sign[\s-]?up|register|rsvp)\s+by\b|'
-    r'\bsign[\s-]?ups?\s+(?:open|opens|opening|close|closes|begin|begins|start|starts)\b')
-_AFTER_SIGNUP_RE = re.compile(
-    r'(?i)\b(?:is|are)\s+when\b(?:\s+\w+){0,8}?\s+'
-    r'\b(?:registration|sign[\s-]?ups?|enrol(?:lment)?|rsvp)\b|'
-    r'\bwhen\s+(?:registration|sign[\s-]?ups?|enrol(?:lment)?|rsvp)\b')
+_ADMIN_WORD_RE = re.compile(
+    r'(?i)\b(?:register(?:ing|ed)?|registration|sign[\s-]?ups?|signups?|'
+    r'enrol(?:l(?:ing|ed|ment))?|rsvps?|reminders?|deadlines?)\b')
+_ATTACHED_AFTER_RE = re.compile(
+    r'(?i)^,?\s*(?:which|that|when|where|who|whom|whose)\b')
+_AFTER_CLAUSE_RE = re.compile(r'(?i),\s*|\s+(?:and|but|or)\s+')
 
 
 def _date_span(clause, hit, anchor):
@@ -1202,19 +1193,27 @@ def _date_span(clause, hit, anchor):
     return clause[left:start], clause[end:right], right >= len(clause)
 
 
+def _about_this_date(before, after):
+    """The words this date belongs to. Everything in front stays, so a
+    sign-up verb with ordinary words around it ("you can register",
+    "remember to register", "registration:") is still this date's.
+    After the date, a new clause is not this date's: a comma, or
+    "and" / "but" / "or", unless the comma introduces a relative clause
+    about the date (", when registration opens")."""
+    tail = after or ''
+    for m in _AFTER_CLAUSE_RE.finditer(tail):
+        if _ATTACHED_AFTER_RE.match(tail[m.start():]):
+            continue
+        tail = tail[:m.start()]
+        break
+    return f'{before or ''} {tail}'
+
+
 def _span_is_signup(before, after, owns_after):
-    """The date belongs to a sign-up, reminder or deadline."""
-    if _SIGNUP_LEAD_RE.search(before or ''):
-        return True
-    if _SIGNUP_SUBJECT_RE.search(before or ''):
-        return True
-    if _DEADLINE_RE.search(before or ''):
-        return True
-    if owns_after and (_AFTER_SIGNUP_RE.search(after or '')
-                       or _SIGNUP_SUBJECT_RE.search(after or '')
-                       or _DEADLINE_RE.search(after or '')):
-        return True
-    return False
+    """The date belongs to a sign-up, reminder or deadline. Unsure counts
+    as a sign-up: a date we cannot place is not moved and not stored."""
+    del owns_after
+    return bool(_ADMIN_WORD_RE.search(_about_this_date(before, after)))
 
 
 def _cue_marks_admin(clause, hit, anchor):
@@ -1302,10 +1301,8 @@ def _verify(item, kind, row, email, letter_day):
         if not sentence or not _quote_in(sentence, desc):
             return 'unsure', None, 'sentence not in the detail'
         # The detail is the letter's own words for the letter day. Drop
-        # only the clause that is actually wrong. A comma keeps the next
-        # clause when that clause can stand on its own ("extra images are
-        # online"). A cut that would leave "can be viewed" or "which you
-        # can view" is refused and the line stays whole.
+        # only a clause that is actually wrong, and only when what remains
+        # is its own line. A cut that is not clean keeps the whole line.
         parts = _detail_pieces(sentence) or [sentence]
         bad, reasons = [], []
         for part in parts:
@@ -1314,6 +1311,11 @@ def _verify(item, kind, row, email, letter_day):
                 bad.append(part)
                 reasons.append(why)
         if bad:
+            # A comma we could not confidently call its own clause may be
+            # hiding a useful fact ("extra images remain online"). Deleting
+            # the whole line is the wrong guess. Keep it.
+            if any(_unseparated_tail(part) for part in bad):
+                return 'unsure', None, 'removing it would leave a fragment'
             remaining = _without_bad_clauses(desc, bad)
             if remaining is None:
                 return 'unsure', None, 'removing it would leave a fragment'
@@ -1445,10 +1447,15 @@ def _verify(item, kind, row, email, letter_day):
 
 # ---------------------------------------------------------------- applying
 
+# Closed class only: a kept piece that starts here has no subject of its
+# own ("are available", "can be viewed", "which you can view"). Content
+# words ("remain", "view", "extra") are not listed. If a piece is not
+# clearly its own line, the whole detail stays.
 _FRAGMENT_START_RE = re.compile(
     r'(?i)^(?:which|that|who|whom|whose|when|where|because|although|though|'
     r'if|unless|until|so|and|but|or|nor|can|could|should|would|may|might|'
-    r'must|to)\b')
+    r'must|will|shall|to|am|is|are|was|were|be|been|being|do|does|did|'
+    r'have|has|had)\b')
 _DATE_CONT_RE = re.compile(
     r'(?i)^(?:\d|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|'
     r'jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|'
@@ -1498,11 +1505,33 @@ def _detail_pieces(text):
 
 def _stands_alone(piece):
     """A clause a parent can read with the stale half gone. "extra images
-    are online" can. "can be viewed" and "which you can view" cannot."""
+    are online" can. "are available", "can be viewed" and "which you can
+    view" cannot. Unsure means it does not stand."""
     s = str(piece or '').strip(' \t;,.')
     if not s or _FRAGMENT_START_RE.match(s):
         return False
     return True
+
+
+# A second fact glued on by a comma, a colon, or a dash. Not a date
+# continued onto the next word ("Monday, November 2").
+_GLUED_TAIL_RE = re.compile(r',\s+|[:\u2014\u2013]\s+|\s+-\s+')
+
+
+def _unseparated_tail(part):
+    """True when this clause still has a second fact glued on. Those
+    words may be useful. The line stays whole."""
+    raw = _GLUED_TAIL_RE.split(str(part or '').strip())
+    if len(raw) <= 1:
+        return False
+    for tail in raw[1:]:
+        tail = tail.strip()
+        if not tail or _DATE_CONT_RE.match(tail):
+            continue
+        if _comma_piece_splits(tail):
+            continue
+        return True
+    return False
 
 
 def _misleading_remainder(text):

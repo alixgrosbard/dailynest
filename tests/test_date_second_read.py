@@ -1367,6 +1367,43 @@ def test_only_the_stale_clause_goes_and_the_portal_stays():
     assert out_which['verdicts'][0]['reason'] == (
         'removing it would leave a fragment')
 
+    # A verb the splitter does not name ("remain", "view") is not a reason
+    # to delete the portal line. If the comma cannot be split cleanly, the
+    # whole line stays.
+    for detail_keep in (
+            'Proofs came home last week, extra images remain online via the portal.',
+            'Proofs came home last week, view extra images via the portal.',
+            'Proofs came home last week — extra images remain online via the portal.',
+            'Proofs came home last week: extra images remain online via the portal.',
+    ):
+        row_keep = {'title': 'Riverside School: Picture Retake Day',
+                    'date': '2026-10-22', 'gmail_id': 'pix1',
+                    'description': detail_keep}
+        out_keep, _ = _run(
+            {'events': [row_keep], 'action_items': []}, [em], _rows(
+                {'idx': 1, 'verdict': 'unsupported_detail',
+                 'sentence': detail_keep}),
+            letter_day=SUNDAY)
+        assert 'portal' in row_keep['description'].lower(), detail_keep
+        assert row_keep['description'] == detail_keep, detail_keep
+        assert out_keep['applied'] == 0
+
+    # "and are available" has no subject. It must not be left behind as
+    # its own line.
+    detail_are = ('Proofs came home last week, and are available '
+                  'via the portal.')
+    row_are = {'title': 'Riverside School: Picture Retake Day',
+               'date': '2026-10-22', 'gmail_id': 'pix1',
+               'description': detail_are}
+    out_are, _ = _run(
+        {'events': [row_are], 'action_items': []}, [em], _rows(
+            {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': detail_are}),
+        letter_day=SUNDAY)
+    assert row_are['description'] == detail_are
+    assert 'are available via the portal.' != row_are['description']
+    assert out_are['verdicts'][0]['reason'] == (
+        'removing it would leave a fragment')
+
 
 def test_a_signup_date_does_not_move_the_conference_or_get_stored():
     # The quote has to name the conference. A subject that says "teacher"
@@ -1531,6 +1568,44 @@ def test_a_signup_date_does_not_move_the_conference_or_get_stored():
          'quote': which_open}),
         letter_day=SUNDAY)
     assert opens_real['date'] == '2026-11-05'
+
+    # Ordinary words around "register", and a colon, are still the sign-up.
+    # The date is not moved and not saved. A trailing "registration is
+    # required" does not take the conference's own day.
+    for body in (
+            'You can register for Parent/Teacher Conferences on November 2.',
+            'Please remember to register for Parent/Teacher Conferences on November 2.',
+            'Parent/Teacher Conferences registration: November 2.',
+            'Families may register for the Parent/Teacher Conferences on November 2.',
+    ):
+        em11 = _note('ps9i', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row11 = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+                 'gmail_id': 'ps9i', '_carried_id': 'ev-ps9i'}
+        parsed11 = {'events': [row11], 'action_items': []}
+        out11, _ = _run(parsed11, [em11], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row11['date'] == '2026-11-05', body
+        assert out11['applied'] == 0, body
+        assert out11['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event'), body
+        assert dsr.store_corrections(db, 'family-ps9', parsed11) == 0, body
+        assert db.calls == [], body
+
+    real_day = ('Parent/Teacher Conferences are November 5, '
+                'registration is required.')
+    em12 = _note('ps9j', 'Thu, 01 Oct 2026 09:00:00 -0400', real_day)
+    filled = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+              'gmail_id': 'ps9j', '_carried_id': 'ev-ps9j'}
+    parsed12 = {'events': [filled], 'action_items': []}
+    _run(parsed12, [em12], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+         'quote': real_day}),
+        letter_day=SUNDAY)
+    assert filled['date'] == '2026-11-05'
+    assert dsr.store_corrections(db, 'family-ps9', parsed12) == 1
+    assert db.calls[-1][3] == '2026-11-05'
 
 
 def test_a_quoted_reply_clock_does_not_time_the_book_fair():
