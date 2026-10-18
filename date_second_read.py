@@ -1526,25 +1526,16 @@ _BOOKING_BARE_RE = re.compile(
     r'\bbooks?\s+(?:(?:a|an|the|your|their|his|her|our)\s+)?'
     r'(?:appointments?|slots?|times?|meetings?|conferences?|visits?)'
     r')')
-# She is being offered a time: "can claim appointments", "choose
-# times", "claim a spot", "a 15-minute block", "select sessions".
-# The noun can be plural, and words can sit in front of it.
-_TIME_OFFER_NOUN = (
-    r'appointments?|times?|spots?|blocks?|sessions?|slots?|'
-    r'meetings?|conferences?|conversations?|choices?|reservations?'
-)
-_OFFERED_TIME_RE = re.compile(
-    r'(?i)(?:'
-    r'\b(?:can|may|should|must|will|to|please|lets?)\s+\w+\s+'
-    r'(?:[\w-]+\s+){0,6}(?:' + _TIME_OFFER_NOUN + r')\b'
-    r'|^(?:please\s+)?(?!(?:the|a|an|your|their|his|her|our|its|this|'
-    r'that|these|those|families|parents|children|child|volunteers|'
-    r'teachers|students|guardians|caregivers|shoppers|kids|each|every)\b)'
-    r'\w+\s+(?:[\w-]+\s+){0,6}(?:' + _TIME_OFFER_NOUN + r')\b'
-    r'|\bappointments?\b.{0,40}\b(?:requested|released|posted)\b'
-    r'|\brequests?\s+for\b'
-    r'|\b(?:appointments?|conferences?|sessions?|times?)\b.{0,50}\bare due\b'
-    r')')
+# A real thing she signs up for. "Time" and "choice" are not in
+# here: "time to browse" and "a book of their choice" are the event.
+_SCHEDULING_OBJECT_RE = re.compile(
+    r'(?i)\b(?:appointments?|spots?|blocks?|sessions?|slots?|'
+    r'reservations?|conversations?)\b'
+    r'|\b(?:meetings?|conferences?)\b(?!\s+rooms?\b)')
+# "Are released" opens the sign-up list. "Are in the gym" does not.
+_SIGNUP_LIST_RE = re.compile(
+    r'(?i)\b(?:released|posted|requested|listed|ready|available|due)\b'
+    r'|\bbecomes?\s+available\b')
 
 
 def _main_plainly_states_the_day(before, inst):
@@ -1611,31 +1602,74 @@ def _books_a_visit(raw):
 
 def _describes_the_meeting(raw):
     """The line is about the event itself. How long her appointment
-    lasts, which room the meeting uses, or a choice of books."""
-    if re.search(
-            r'(?i)\b(?:meeting|conference)\s+rooms?\b', raw or ''):
+    lasts, which room the meeting uses, or a choice of books.
+    Opening the sign-up list is not that."""
+    text = raw or ''
+    if re.search(r'(?i)\b(?:meeting|conference)\s+rooms?\b', text):
         return True
     if re.search(
             r'(?i)\bchoice\s+of\s+(?:the\s+)?(?:paperback|hardcover|'
-            r'books?|titles?|comics?|paperbacks?|hardcovers?)\b', raw or ''):
+            r'books?|titles?|comics?|paperbacks?|hardcovers?)\b', text):
         return True
     if re.search(
             r'(?i)\b(?:appointments?|meetings?|visits?|sessions?)\b'
-            r'.{0,40}\b(?:lasts?|runs?|includes?|is|are)\b', raw or ''):
+            r'.{0,40}\b(?:lasts?|runs?|includes?)\b', text):
         return True
+    if re.search(
+            r'(?i)\b(?:appointments?|meetings?|visits?|sessions?)\b'
+            r'.{0,40}\b(?:is|are)\b', text):
+        return not _SIGNUP_LIST_RE.search(text)
     return False
+
+
+def _time_word_is_a_slot(raw):
+    """"Choose times" and "a classroom time" are a sign-up.
+    "Have time to browse" and "any time" are not."""
+    text = raw or ''
+    if re.search(
+            r'(?i)\b(?:any|some|spare|free|extra)\s+times?\b'
+            r'|\bon\s+time\b|\btime\s+to\s+\w+|\bhave\s+time\b', text):
+        return False
+    if re.search(r'(?i)\btimes\b', text):
+        return True
+    return bool(re.search(
+        r'(?i)\b(?:a|an|the|their|your|one|classroom|conference|meeting|'
+        r'preferred|open)\s+time\b', text))
+
+
+def _choice_is_a_preference(raw):
+    """"First and second choice" is a sign-up. "A book of their
+    choice" and "a choice of books" are the event."""
+    text = raw or ''
+    if re.search(
+            r'(?i)\bof\s+(?:their|her|his|your|our|its)\s+choice\b'
+            r'|\bchoice\s+of\b', text):
+        return False
+    return bool(re.search(r'(?i)\bchoices?\b', text))
+
+
+def _offers_a_sign_up(raw):
+    """She is taking a meeting time, or that list is opening.
+    The verb can sit after families or parents. Spare time and a
+    book of her choice are not this."""
+    text = raw or ''
+    if _SCHEDULING_OBJECT_RE.search(text):
+        return True
+    if _time_word_is_a_slot(text) or _choice_is_a_preference(text):
+        return True
+    return bool(re.search(r'(?i)\brequests?\s+for\b', text))
 
 
 def _later_clause_asks_to_arrange(rest):
     """The next line is a booking step when she is offered a time,
-    a spot, or a session, whatever the verb is. How long the
-    appointment lasts, the meeting room, and a choice of books are
-    the event."""
+    a spot, or a session, with or without a helping word. How long
+    the appointment lasts, the meeting room, time to browse, and a
+    book of her choice are the event."""
     raw = str(rest or '')
-    if _BOOKING_BARE_RE.search(raw) or _OFFERED_TIME_RE.search(raw):
-        return True
     if _describes_the_meeting(raw):
         return False
+    if _BOOKING_BARE_RE.search(raw) or _offers_a_sign_up(raw):
+        return True
     return _books_a_visit(raw)
 
 
