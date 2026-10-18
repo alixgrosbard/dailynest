@@ -359,9 +359,25 @@ def _redirect_join_subdomain():
 # Routes whose responses are safe to cache publicly.
 _CACHEABLE_PATH_PREFIXES = ('/static/',)
 _CACHEABLE_EXACT_PATHS = {'/sitemap.xml', '/robots.txt', '/llms.txt', '/favicon.ico'}
-# A year. Static files are the images, CSS, and fonts. Public text routes
-# above stay on the one-day default.
-_STATIC_CACHE_CONTROL = 'public, max-age=31536000'
+# A year, and immutable, only when the URL itself changes with the file
+# (a ?v= query or a content hash in the filename). Unversioned files such
+# as /static/logo.svg keep a short life and must be checked again after it,
+# so a deploy is not stuck in a browser for a year.
+_STATIC_LONG_CACHE = 'public, max-age=31536000, immutable'
+_STATIC_SHORT_CACHE = 'public, max-age=3600, must-revalidate'
+_STATIC_FINGERPRINT_RE = re.compile(r'(?:^|[.-])[0-9a-f]{8,}(?:[.-]|$)', re.I)
+
+
+def _static_asset_is_versioned(path, version) -> bool:
+    """True when the URL will change if the file changes.
+
+    A non-empty ``v`` query (``?v=<build hash>``) or a content hash in the
+    filename counts. Plain names such as logo.svg do not.
+    """
+    if str(version or '').strip():
+        return True
+    name = (path or '').rsplit('/', 1)[-1]
+    return _STATIC_FINGERPRINT_RE.search(name) is not None
 
 
 @app.after_request
@@ -389,7 +405,14 @@ def _apply_security_headers(resp):
     is_static = any(path.startswith(p) for p in _CACHEABLE_PATH_PREFIXES)
     is_cacheable = path in _CACHEABLE_EXACT_PATHS or is_static
     if is_static and resp.status_code == 200:
-        resp.headers['Cache-Control'] = _STATIC_CACHE_CONTROL
+        # A route may mark a failed response no-store (the font fallback).
+        # Do not replace that with a cacheable header.
+        existing = (resp.headers.get('Cache-Control') or '').lower()
+        if 'no-store' not in existing:
+            versioned = _static_asset_is_versioned(path, request.args.get('v'))
+            resp.headers['Cache-Control'] = (
+                _STATIC_LONG_CACHE if versioned else _STATIC_SHORT_CACHE
+            )
     elif is_cacheable:
         resp.headers.setdefault('Cache-Control', 'public, max-age=86400')
     else:
@@ -437,12 +460,18 @@ def proxy_fonts_css():
     """Serve Google Fonts CSS through our origin (CASA SRI fix)."""
     if not _FONTS_CSS_CACHE['css']:
         _FONTS_CSS_CACHE['css'] = _fetch_google_fonts_css()
-    css = _FONTS_CSS_CACHE['css'] or '/* fonts unavailable; system fallback in use */'
+    fallback = '/* fonts unavailable; system fallback in use */'
+    css = _FONTS_CSS_CACHE['css'] or fallback
     resp = make_response(css)
     resp.headers['Content-Type'] = 'text/css; charset=utf-8'
-    # after_request sets the long /static cache on a 200. This is the
-    # fallback if that hook is skipped.
-    resp.headers['Cache-Control'] = _STATIC_CACHE_CONTROL
+    if css == fallback:
+        # A failed fetch must not stick in the browser. no-store is kept
+        # by after_request, which otherwise caches /static/ responses.
+        resp.headers['Cache-Control'] = 'no-store'
+    else:
+        # Unversioned URL. after_request applies the same short policy,
+        # and upgrades it if the link carries ?v=.
+        resp.headers['Cache-Control'] = _STATIC_SHORT_CACHE
     return resp
 
 

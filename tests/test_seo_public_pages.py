@@ -200,10 +200,42 @@ def test_llms_txt_is_plain_and_links_key_pages(client):
     assert '/mothers-day' not in body
 
 
-def test_static_files_get_a_long_cache(client):
+def test_unversioned_static_files_revalidate_soon(client):
     resp = client.get('/static/brand/logo-horizontal.svg')
     assert resp.status_code == 200
-    assert resp.headers['Cache-Control'] == 'public, max-age=31536000'
+    cache = resp.headers['Cache-Control']
+    assert cache == 'public, max-age=3600, must-revalidate'
+    assert 'immutable' not in cache
+    logo = client.get('/static/logo.svg')
+    assert logo.status_code == 200
+    assert logo.headers['Cache-Control'] == 'public, max-age=3600, must-revalidate'
+
+
+def test_versioned_static_files_cache_for_a_year(client):
+    import web_server
+
+    resp = client.get('/static/brand/logo-horizontal.svg?v=abc123')
+    assert resp.status_code == 200
+    assert resp.headers['Cache-Control'] == 'public, max-age=31536000, immutable'
+    assert web_server._static_asset_is_versioned(
+        '/static/app.a1b2c3d4e5.css', '')
+    assert not web_server._static_asset_is_versioned('/static/logo.svg', '')
+    assert not web_server._static_asset_is_versioned(
+        '/static/logo-horizontal-336.png', '')
+
+
+def test_font_fallback_is_not_cached(client, monkeypatch):
+    import web_server
+
+    monkeypatch.setattr(web_server, '_FONTS_CSS_CACHE', {'css': None})
+    monkeypatch.setattr(web_server, '_fetch_google_fonts_css', lambda: '')
+    resp = client.get('/static/fonts.css')
+    assert resp.status_code == 200
+    assert b'fonts unavailable' in resp.data
+    cache = resp.headers['Cache-Control']
+    assert 'no-store' in cache
+    assert '31536000' not in cache
+    assert 'immutable' not in cache
 
 
 def test_sitemap_lists_full_slugs_only(client):
