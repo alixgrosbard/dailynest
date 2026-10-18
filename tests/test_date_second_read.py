@@ -1375,6 +1375,9 @@ def test_only_the_stale_clause_goes_and_the_portal_stays():
             'Proofs came home last week, view extra images via the portal.',
             'Proofs came home last week — extra images remain online via the portal.',
             'Proofs came home last week: extra images remain online via the portal.',
+            'Proofs came home last week: extra images are online via the portal.',
+            'Proofs came home last week - extra images are online via the portal.',
+            'Proofs came home last week — extra images are online via the portal.',
     ):
         row_keep = {'title': 'Riverside School: Picture Retake Day',
                     'date': '2026-10-22', 'gmail_id': 'pix1',
@@ -1605,6 +1608,45 @@ def test_a_signup_date_does_not_move_the_conference_or_get_stored():
         letter_day=SUNDAY)
     assert filled['date'] == '2026-11-05'
     assert dsr.store_corrections(db, 'family-ps9', parsed12) == 1
+    assert db.calls[-1][3] == '2026-11-05'
+
+    # The date is whatever it describes. A deadline appositive and a
+    # different subject ("scheduling", "booking") are not the conference.
+    # "will take place ... with registration required" still is.
+    for body in (
+            'Parent/Teacher Conferences: November 2, the deadline to sign up.',
+            'Parent/Teacher Conferences: scheduling opens November 2.',
+            'Parent/Teacher Conferences — November 2, the last day to book a time.',
+            'Booking for Parent/Teacher Conferences opens November 2.',
+    ):
+        em13 = _note('ps9k', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row13 = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+                 'gmail_id': 'ps9k', '_carried_id': 'ev-ps9k'}
+        parsed13 = {'events': [row13], 'action_items': []}
+        out13, _ = _run(parsed13, [em13], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row13['date'] == '2026-11-05', body
+        assert out13['applied'] == 0, body
+        assert out13['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event'), body
+        before = len(db.calls)
+        assert dsr.store_corrections(db, 'family-ps9', parsed13) == 0, body
+        assert len(db.calls) == before, body
+
+    takes_place = ('Parent/Teacher Conferences will take place November 5 '
+                   'with advance registration required.')
+    em14 = _note('ps9m', 'Thu, 01 Oct 2026 09:00:00 -0400', takes_place)
+    held = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+            'gmail_id': 'ps9m', '_carried_id': 'ev-ps9m'}
+    parsed14 = {'events': [held], 'action_items': []}
+    _run(parsed14, [em14], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+         'quote': takes_place}),
+        letter_day=SUNDAY)
+    assert held['date'] == '2026-11-05'
+    assert dsr.store_corrections(db, 'family-ps9', parsed14) == 1
     assert db.calls[-1][3] == '2026-11-05'
 
 

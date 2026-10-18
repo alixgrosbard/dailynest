@@ -723,7 +723,7 @@ def _competing_days(email_text, row, kind, want, rng, anchor):
                 continue
             # A sign-up or reminder day is not another day the event happens,
             # so it must not block filling the real day.
-            if kind == 'event' and _day_only_admin(c, d, anchor):
+            if kind == 'event' and _day_only_admin(c, d, anchor, row, kind):
                 continue
             other.add(d)
     return other
@@ -1153,27 +1153,51 @@ def _unsupported_part(part, email_text, anchor, letter_day, row_day):
     return ''
 
 
-# A date is a sign-up when the words that belong to THAT date say so.
-# Belonging is the clause, not a list of sentences: "you can register",
-# "please remember to register" and "registration:" are the same fact as
-# "sign-ups open". A later clause ("November 5, registration is required")
-# does not belong to the date. When those words are not clearly the event,
+# A date is the event's day only when it describes the event. The head of
+# the words attached to the date has to be the event itself ("the teacher
+# conference opens November 5", "conferences will take place November 5").
+# A different head is not the event, whatever that head is called
+# ("scheduling opens", "the deadline to sign up", "registration for ...").
+# An appositive renames the date. A later finite clause ("registration is
+# required") and a "with ..." hanger do not. Unsure is not the event day:
 # the date is not moved and not stored.
 _RELATIVE_CUT_RE = re.compile(
     r'(?i),\s*(?:which|that|who|whom|whose)\b')
-_ADMIN_WORD_RE = re.compile(
-    r'(?i)\b(?:register(?:ing|ed)?|registration|sign[\s-]?ups?|signups?|'
-    r'enrol(?:l(?:ing|ed|ment))?|rsvps?|reminders?|deadlines?)\b')
-_ATTACHED_AFTER_RE = re.compile(
-    r'(?i)^,?\s*(?:which|that|when|where|who|whom|whose)\b')
-_AFTER_CLAUSE_RE = re.compile(r'(?i),\s*|\s+(?:and|but|or)\s+')
+_RELATIVE_WORD_RE = re.compile(
+    r'(?i)^\s*(?:which|that|who|whom|whose)\b')
+_APPOS_FINITE_RE = re.compile(
+    r'(?i)\b(?:is|are|was|were|am|be|been|has|have|had|'
+    r'opens?|goes?|takes?|runs?|begins?|starts?|holds?|happens?|plays?)\b')
+_PREP_BREAK = frozenset({
+    'for', 'of', 'about', 'regarding', 'to', 'from', 'by', 'per',
+    'with', 'without', 'including', 'on', 'at', 'in'})
+_AUX_BREAK = frozenset({
+    'is', 'are', 'was', 'were', 'am', 'be', 'been', 'being',
+    'will', 'would', 'can', 'could', 'may', 'might', 'must', 'shall',
+    'should', 'do', 'does', 'did', 'has', 'have', 'had', 'please'})
+_CLAUSE_VERBS = frozenset({
+    'open', 'opens', 'opening', 'happen', 'happens', 'take', 'takes',
+    'begin', 'begins', 'start', 'starts', 'run', 'runs', 'hold', 'holds',
+    'held', 'meet', 'meets', 'play', 'plays', 'go', 'goes', 'going',
+    'move', 'moved', 'come', 'comes', 'fall', 'falls'})
+# Words that sit between a subject and its verb. They are not what the
+# date describes ("club also meets").
+_ADVERBS = frozenset({
+    'also', 'just', 'still', 'only', 'again', 'too', 'even', 'already',
+    'now', 'then', 'there', 'both', 'not', 'very', 'today', 'tonight'})
+# Already treated as generic row words. When one of these is the noun,
+# the phrase is about that process, not the event named in front of it
+# ("conference registration", "a reminder for the conference").
+_ADMIN_HEADS = frozenset({
+    'registration', 'register', 'signup', 'signups', 'deadline', 'deadlines',
+    'reminder', 'reminders', 'form', 'forms', 'update', 'updates'})
 
 
 def _date_span(clause, hit, anchor):
     """(before, after, owns_after) for the words this date belongs to.
-    A relative clause (", which open November 5") does not inherit the
-    sign-up words in front of the comma. `owns_after` is true when no
-    later date in the clause should get those following words instead."""
+    A relative clause keeps its pronoun ("which open November 5") and does
+    not inherit the words in front of the comma. `owns_after` is true when
+    no later date in the clause should get those following words instead."""
     start = hit.get('start', 0) or 0
     end = start + len(str(hit.get('raw') or ''))
     want = _day_of(hit.get('date'))
@@ -1188,39 +1212,106 @@ def _date_span(clause, hit, anchor):
         if os_ >= end and other_day != want and os_ < right:
             right = os_
     for m in _RELATIVE_CUT_RE.finditer(clause[:start]):
-        if m.end() >= left:
-            left = m.end()
+        pronoun = re.search(
+            r'(?i)(?:which|that|who|whom|whose)\b', m.group(0))
+        pos = m.start() + pronoun.start() if pronoun else m.end()
+        if pos >= left:
+            left = pos
     return clause[left:start], clause[end:right], right >= len(clause)
 
 
-def _about_this_date(before, after):
-    """The words this date belongs to. Everything in front stays, so a
-    sign-up verb with ordinary words around it ("you can register",
-    "remember to register", "registration:") is still this date's.
-    After the date, a new clause is not this date's: a comma, or
-    "and" / "but" / "or", unless the comma introduces a relative clause
-    about the date (", when registration opens")."""
-    tail = after or ''
-    for m in _AFTER_CLAUSE_RE.finditer(tail):
-        if _ATTACHED_AFTER_RE.match(tail[m.start():]):
+def _head_word(phrase):
+    """The noun this phrase is about: the last specific word of the subject,
+    before a verb or a preposition that introduces something else.
+    "registration for the conferences" is registration. "the teacher
+    conference opens" is conference. A generic word ("reminder", "club")
+    still stops the scan at the preposition, so "reminder for the
+    conference" does not become the conference."""
+    head = None
+    armed = False
+    for raw in re.findall(r"[a-z0-9]+", str(phrase or '').lower()):
+        if raw in _PREP_BREAK and armed:
+            break
+        if raw in _AUX_BREAK or raw in _CLAUSE_VERBS:
+            if armed:
+                break
             continue
-        tail = tail[:m.start()]
-        break
-    return f'{before or ''} {tail}'
+        if (raw in _STOP_TOKENS or raw in _WEEKDAY_WORDS or raw in _MONTH_WORDS
+                or raw in _ADVERBS):
+            continue
+        if len(raw) < 3 and not any(ch.isdigit() for ch in raw):
+            continue
+        armed = True
+        if raw in _ADMIN_HEADS:
+            head = raw
+            continue
+        if raw in _GENERIC_ROW_TOKENS:
+            continue
+        head = raw
+    return head
 
 
-def _span_is_signup(before, after, owns_after):
-    """The date belongs to a sign-up, reminder or deadline. Unsure counts
-    as a sign-up: a date we cannot place is not moved and not stored."""
+def _head_is_event(head, inst):
+    if not head or not inst:
+        return False
+    got = {head}
+    return any(_covered(tok, got) or _covered(head, {tok}) for tok in inst)
+
+
+def _attached_after(after):
+    """Words after the date that rename it. A new finite clause and a
+    "with ..." hanger do not rename it, so they come back empty."""
+    text = str(after or '')
+    if re.match(r'(?i)^\s*(?:with|without|including|plus)\b', text):
+        return ''
+    m = re.match(r',\s*(.*)$', text, re.S)
+    if not m:
+        return text
+    rest = m.group(1).strip()
+    if _RELATIVE_WORD_RE.match(rest):
+        return rest
+    if _APPOS_FINITE_RE.search(rest):
+        return ''
+    return rest
+
+
+def _governing_phrase(before, after):
+    """The words that say what this date is."""
+    renamed = _attached_after(after)
+    raw_after = str(after or '')
+    comma = re.match(r',\s*\S', raw_after) and not re.match(
+        r'(?i)^\s*(?:with|without|including|plus)\b', raw_after)
+    if comma and renamed.strip():
+        return renamed
+    _label, sep, value = (before or '').rpartition(':')
+    left = value if sep and value.strip() else (before or '')
+    if _head_word(left) or _RELATIVE_WORD_RE.match(left or ''):
+        return left
+    return renamed or raw_after or left
+
+
+def _describes_event(before, after, row, kind):
+    """True when this date is the day the event happens."""
+    inst = _instance_tokens(row, kind)
+    if not inst:
+        return False
+    phrase = _governing_phrase(before, after)
+    if _RELATIVE_WORD_RE.match(phrase or ''):
+        return True
+    return _head_is_event(_head_word(phrase), inst)
+
+
+def _span_is_signup(before, after, owns_after, row, kind):
+    """True when this date is not the day the event happens. Unsure counts,
+    so the date is not moved and not stored."""
     del owns_after
-    return bool(_ADMIN_WORD_RE.search(_about_this_date(before, after)))
+    return not _describes_event(before, after, row, kind)
 
 
-def _cue_marks_admin(clause, hit, anchor):
-    """The words that belong to this date, not to the date before it or
-    the date after it, say it is a sign-up, reminder or deadline."""
+def _cue_marks_admin(clause, hit, anchor, row, kind):
+    """The date does not describe the event, or a deadline cue sits on it."""
     before, after, owns_after = _date_span(clause, hit, anchor)
-    if _span_is_signup(before, after, owns_after):
+    if _span_is_signup(before, after, owns_after, row, kind):
         return True
     start = hit.get('start', 0) or 0
     want = _day_of(hit.get('date'))
@@ -1230,10 +1321,10 @@ def _cue_marks_admin(clause, hit, anchor):
     return False
 
 
-def _hit_is_admin(clause, hit, anchor):
-    if _cue_marks_admin(clause, hit, anchor):
+def _hit_is_admin(clause, hit, anchor, row, kind):
+    if _cue_marks_admin(clause, hit, anchor, row, kind):
         return True
-    # "opens November 2-3": the second day is the same sign-up window.
+    # "opens November 2-3": the second day is the same window.
     start = hit.get('start', 0) or 0
     prev = None
     for other in find_dates(clause, anchor=anchor):
@@ -1247,15 +1338,16 @@ def _hit_is_admin(clause, hit, anchor):
     gap = clause[(prev.get('start', 0) or 0) + len(str(prev.get('raw') or '')):start]
     if not _RANGE_JOIN_RE.match(gap):
         return False
-    return _cue_marks_admin(clause, prev, anchor)
+    return _cue_marks_admin(clause, prev, anchor, row, kind)
 
 
-def _day_only_admin(clause, day, anchor):
-    """True when every time this clause states `day`, it is a sign-up,
-    reminder or deadline."""
+def _day_only_admin(clause, day, anchor, row, kind):
+    """True when every time this clause states `day`, it is not the day
+    the event happens."""
     hits = [h for h in find_dates(clause, anchor=anchor)
             if _day_of(h.get('date')) == day]
-    return bool(hits) and all(_hit_is_admin(clause, h, anchor) for h in hits)
+    return bool(hits) and all(
+        _hit_is_admin(clause, h, anchor, row, kind) for h in hits)
 
 
 def _clauses_around_quote(quote, email_text):
@@ -1268,9 +1360,10 @@ def _clauses_around_quote(quote, email_text):
             if nq in _norm(unit) or _quote_in(quote, unit)]
 
 
-def _only_admin_date(clauses, want, anchor, quote='', email_text=''):
+def _only_admin_date(clauses, want, anchor, quote='', email_text='',
+                     row=None, kind=None):
     """True when every time the source states `want` next to this quote,
-    it is a sign-up, reminder or deadline, never the day the event happens."""
+    it is not the day the event happens."""
     source = _clauses_around_quote(quote, email_text) or list(clauses)
     saw = False
     for clause in source:
@@ -1278,7 +1371,7 @@ def _only_admin_date(clauses, want, anchor, quote='', email_text=''):
                    for h in find_dates(clause, anchor=anchor)):
             continue
         saw = True
-        if not _day_only_admin(clause, want, anchor):
+        if not _day_only_admin(clause, want, anchor, row, kind):
             return False
     return saw
 
@@ -1380,7 +1473,8 @@ def _verify(item, kind, row, email, letter_day):
         if want not in days:
             return 'unsure', None, 'date not in the quote'
         if kind == 'event' and _only_admin_date(
-                bound, want, anchor, quote=quote, email_text=email_text):
+                bound, want, anchor, quote=quote, email_text=email_text,
+                row=row, kind=kind):
             # "Conference sign-ups open Monday, November 2" is not the
             # conference. The row keeps its day and nothing is stored.
             return 'unsure', None, 'that date is a sign-up or reminder, not the event'
@@ -1519,16 +1613,15 @@ _GLUED_TAIL_RE = re.compile(r',\s+|[:\u2014\u2013]\s+|\s+-\s+')
 
 
 def _unseparated_tail(part):
-    """True when this clause still has a second fact glued on. Those
-    words may be useful. The line stays whole."""
+    """True when this clause still has a second fact glued on. The real
+    splitter did not peel it off, so the line stays whole. A tail that
+    merely continues a date ("Monday, November 2") is not a second fact."""
     raw = _GLUED_TAIL_RE.split(str(part or '').strip())
     if len(raw) <= 1:
         return False
     for tail in raw[1:]:
         tail = tail.strip()
         if not tail or _DATE_CONT_RE.match(tail):
-            continue
-        if _comma_piece_splits(tail):
             continue
         return True
     return False
