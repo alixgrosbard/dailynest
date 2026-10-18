@@ -761,7 +761,7 @@ def _store_replacements_postgres(conn, calendars):
         'ADD COLUMN IF NOT EXISTS event_origin TEXT'))
     conn.execute(text(
         'ALTER TABLE school_calendar_events '
-        'ADD COLUMN IF NOT EXISTS own_fetch INTEGER NOT NULL DEFAULT 0'))
+        'ADD COLUMN IF NOT EXISTS own_fetch INTEGER'))
     stored = 0
     for cal, events in _replacement_events(calendars):
         cid = cal.get('_inserted_id') or cal.get('id')

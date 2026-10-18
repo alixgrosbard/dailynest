@@ -5353,7 +5353,7 @@ class Database:
                     kind TEXT,
                     raw_uid TEXT,
                     event_origin TEXT,
-                    own_fetch INTEGER NOT NULL DEFAULT 0,
+                    own_fetch INTEGER,
                     UNIQUE(calendar_id, date, title)
                 )
             """)
@@ -5420,17 +5420,18 @@ class Database:
                 cursor.execute(
                     "ALTER TABLE school_calendar_events "
                     "ADD COLUMN event_origin TEXT")
-            if 'own_fetch' not in event_columns:
+            own_fetch_added = 'own_fetch' not in event_columns
+            if own_fetch_added:
+                # No default. Rows from before this column stay empty
+                # (NULL) so they can be told apart from a day this code
+                # saved as not fetched (0).
                 cursor.execute(
                     "ALTER TABLE school_calendar_events "
-                    "ADD COLUMN own_fetch INTEGER NOT NULL DEFAULT 0")
-            cursor.execute(
-                """UPDATE school_calendar_events
-                      SET own_fetch = 1
-                    WHERE LOWER(TRIM(COALESCE(event_origin, ''))) = 'fetched'
-                      AND COALESCE(own_fetch, 0) = 0""")
+                    "ADD COLUMN own_fetch INTEGER")
             try:
                 import school_calendar as _sc
+                if own_fetch_added:
+                    _sc.recover_historical_own_fetches(conn)
                 _sc.purge_copied_shared_dates_sqlite(conn)
             except Exception as _purge_err:
                 print('[school-calendar] copied-day cleanup failed: %s'

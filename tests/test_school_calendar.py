@@ -389,6 +389,7 @@ def test_a_second_account_does_not_receive_one_untagged_copied_day(tmp_path):
                VALUES ('other-copy', ?, ?, '2026-11-25T00:00:00',
                        'published school calendar', '')""",
             (other, title))
+        sc.recover_historical_own_fetches(conn)
         removed = sc.purge_copied_shared_dates_sqlite(conn)
         conn.commit()
         left = conn.execute(
@@ -547,23 +548,38 @@ def test_one_unclear_copied_day_stays_stored_and_off_the_letter(tmp_path):
 
 
 def test_an_old_fetched_day_stays_when_nothing_marks_it(tmp_path):
-    """A fetched day keeps its own proof after the origin mark is cleared.
+    """A day fetched before per-day records existed stays on the letter.
 
-    A later short update that leaves that day out does not drop the
-    proof. The calendar address is not the proof.
+    The row is inserted the old way: no origin, no feed id, and no
+    fetch record. The calendar already has this account's address and
+    a fetch time. Recovery fills the record. A later short update that
+    leaves the day out does not clear it. A copied day is not filled in.
     """
     db = _db(str(tmp_path))
     uid = db.create_user('oldfetch@example.com', 'g-oldfetch', 'Old')
     db.add_child(uid, 'Bo', school='Avenues The World School')
     url = 'https://avenues.example/calendar'
     title = 'Thanksgiving break, campus closed'
-    sc.apply_dates(
-        db, 'avenues-the-world', 'Avenues The World School',
-        [{'date': '2026-11-25', 'title': title, 'kind': 'no_school'}],
-        source='web', feed_url=url, user_id=uid)
+    key = sc.school_key('avenues-the-world') or sc.school_key(
+        'Avenues The World School')
+    cal_id = db.upsert_school_calendar(
+        school_key=key, school_name='Avenues The World School',
+        feed_url=url, source='web', status='active', user_id=uid)
+    db.touch_school_calendar(cal_id, fetched=True)
     with db._connection() as conn:
         conn.execute(
-            "UPDATE school_calendar_events SET event_origin = NULL, raw_uid = ''")
+            """INSERT INTO school_calendar_events
+                   (user_id, calendar_id, date, title, kind, raw_uid,
+                    event_origin, own_fetch)
+               VALUES (?, ?, '2026-11-25', ?, 'no_school', '', NULL, NULL)""",
+            (uid, cal_id, title))
+        blank = conn.execute(
+            "SELECT own_fetch, event_origin, raw_uid FROM school_calendar_events"
+        ).fetchone()
+        assert blank[0] is None
+        assert blank[1] is None
+        assert (blank[2] or '') == ''
+        sc.recover_historical_own_fetches(conn)
         conn.execute(
             """INSERT INTO pending_events
                    (event_id, user_id, title, start_time, source_subject,
