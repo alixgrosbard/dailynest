@@ -16174,12 +16174,17 @@ def run_writer_bakeoff(db, user_id, user_email, models=None, days=2,
 # same way). A finding that fails the check is dropped and counted, never
 # held against a letter.
 WRITER_JUDGE_MODEL = 'claude-opus-4-7'
-# auto | anthropic | openai. auto tries Claude, and when that account is
-# disabled or its key is missing or rejected, asks ChatGPT instead. The
-# Claude account was switched off on 2026-10-05, so the judge may need to
-# come from another house; the verdict says which one it was and whether
-# it also wrote a letter.
+# auto | anthropic | openai | off. auto tries Claude first. When that
+# account is disabled or its key is missing or rejected, the letters are
+# split: ChatGPT grades the Grok letters, and grok-4.7 grades the Sol
+# letters. A judge is never shown a letter from its own company.
+# grok-4.7 also writes a bake-off letter, so it never grades a Grok letter.
+# The Claude account was switched off on 2026-10-05.
 WRITER_JUDGE_VENDOR = 'auto'
+# Sol's grader while Claude is down. A constant, not an env var (Render
+# is at its variable cap). SUNSET: delete with the bake-off, together
+# with WRITER_TRIAL_REASONING, once a writer is picked.
+WRITER_CROSS_JUDGE_MODEL = 'grok-4.7'
 # Same window the writers read, capped in total so one judge call fits.
 _JUDGE_WINDOW_CHARS = 300000
 JUDGE_CARRIED_MAX_FETCHES = 20
@@ -16504,11 +16509,29 @@ def _judge_client():
     return anthropic.Anthropic(api_key=key, timeout=600.0, max_retries=1)
 
 
+def _judge_xai_client():
+    """Grok as a grader. Uses the Grok key the writers already use.
+
+    Not the live-writer client: that one follows the writer switch and
+    would send a Grok model name to Claude when the switch is off.
+    One retry at most, same as the other graders."""
+    import anthropic
+    from llm_client import anthropic_base_url
+    key = (os.environ.get('XAI_API_KEY') or '').strip()
+    if not key:
+        raise RuntimeError('no Grok key')
+    return anthropic.Anthropic(
+        api_key=key, base_url=anthropic_base_url(),
+        timeout=600.0, max_retries=1)
+
+
 def _judge_client_for(vendor):
     if vendor == 'openai':
         from llm_client import make_openai_check_client
         # One retry at most: a stuck call must not wait 3 x 600s.
         return make_openai_check_client(timeout=600.0, max_retries=1)
+    if vendor == 'xai':
+        return _judge_xai_client()
     return _judge_client()
 
 
@@ -16516,6 +16539,8 @@ def _judge_model_for(vendor):
     if vendor == 'openai':
         from llm_client import check_openai_model
         return check_openai_model()
+    if vendor == 'xai':
+        return WRITER_CROSS_JUDGE_MODEL
     return WRITER_JUDGE_MODEL
 
 
@@ -16531,8 +16556,13 @@ def _judge_vendor_unavailable(err):
 
 
 def _judge_vendor_order(vendor):
-    return {'anthropic': ['anthropic'], 'openai': ['openai']}.get(
-        vendor, ['anthropic', 'openai'])
+    """One grader, no hop to a second company inside the same call.
+
+    Auto is not a grader. The bake-off tries Claude, and if that account
+    is down it splits the letters instead of handing every letter,
+    including Sol, to ChatGPT."""
+    return {'anthropic': ['anthropic'], 'openai': ['openai'],
+            'xai': ['xai']}.get(vendor, ['anthropic'])
 
 
 def _judge_call(prompt, order, client_for=None, user_id=None):
@@ -17407,12 +17437,111 @@ def bakeoff_pass_rule(family_verdicts):
             for n, d in bakeoff_pass_detail(family_verdicts).items()}
 
 
+def _plain_why_not(row):
+    """One sentence a person can read. Empty when the model passed."""
+    row = row or {}
+    reason = (row.get('reason') or '').strip()
+    excluded = row.get('excluded')
+    families = int(row.get('families') or 0)
+    bits = []
+    if excluded == 'judge_same_company':
+        if families:
+            bits.append(
+                'Some nights were left out because the grader works '
+                'for the same company.')
+        else:
+            bits.append(
+                'Left out because the grader works for the same company.')
+        reason = reason.replace('judge_same_company', '').strip(' ;')
+    if reason:
+        if reason[0].islower():
+            reason = reason[0].upper() + reason[1:]
+        if not reason.endswith('.'):
+            reason += '.'
+        bits.append(reason)
+    return ' '.join(bits) or 'Has not passed.'
+
+
+def bakeoff_model_verdict(detail):
+    """Plain verdict per model, from the finished letter only.
+
+    The draft is graded apart and does not decide the model. A parent
+    would get the finished letter, so that is the one that passes or
+    not. Returns {'models': [...], 'verdict': one sentence}."""
+    finals = {}
+    for name, row in (detail or {}).items():
+        model, sep, part = str(name).partition(':')
+        if sep and part != 'final':
+            continue
+        finals[model or str(name)] = row or {}
+    order = [m for m in WRITER_BAKEOFF_MODELS if m in finals]
+    order += [m for m in sorted(finals) if m not in order]
+    models = []
+    for model in order:
+        row = finals[model]
+        passed = bool(row.get('passes'))
+        models.append({
+            'model': model,
+            'passes': passed,
+            'why_not': '' if passed else _plain_why_not(row),
+            'families': int(row.get('families') or 0),
+            'nights': int(row.get('nights') or 0),
+            'excluded': None if passed else row.get('excluded'),
+        })
+    passed_names = [m['model'] for m in models if m['passes']]
+    if not models:
+        headline = 'No grades yet.'
+    elif not passed_names:
+        headline = 'No model has passed yet.'
+    elif len(passed_names) == 1:
+        headline = f'{passed_names[0]} has passed.'
+    else:
+        headline = 'Passed: ' + ', '.join(passed_names) + '.'
+    return {'models': models, 'verdict': headline}
+
+
 def _judge_same_company(vendor, letter_name):
-    """Did the judge's company write this letter (gpt-* when OpenAI
-    judged, claude-* when Anthropic did)?"""
-    house = {'anthropic': 'anthropic', 'openai': 'openai'}.get(vendor)
+    """Did this grader's company write this letter?
+
+    gpt-* when OpenAI graded, claude-* when Anthropic did, grok-* when
+    Grok did. A grader from that company must not score the letter."""
+    house = {'anthropic': 'anthropic', 'openai': 'openai',
+             'xai': 'xai'}.get(vendor)
     return bool(house) and _model_vendor(
         str(letter_name).split(':')[0]) == house
+
+
+def _letters_for_judge(vendor, names):
+    """Letters this grader may see. Never its own company's."""
+    return [n for n in names if not _judge_same_company(vendor, n)]
+
+
+def _cross_company_panels(names):
+    """Who grades which letters when Claude is out.
+
+    ChatGPT grades every Grok letter (today's writer and grok-4.7).
+    grok-4.7 grades every Sol letter. grok-4.7 is also a contestant,
+    so a Grok letter is never in its pile. A letter from any other
+    company goes to ChatGPT when that is a different company, else to
+    Grok. A letter neither may see is left out.
+    Returns [(vendor, [letter names])] in a stable order."""
+    openai_letters, xai_letters = [], []
+    for name in names:
+        house = _model_vendor(str(name).split(':')[0])
+        if house == 'xai':
+            openai_letters.append(name)
+        elif house == 'openai':
+            xai_letters.append(name)
+        elif not _judge_same_company('openai', name):
+            openai_letters.append(name)
+        elif not _judge_same_company('xai', name):
+            xai_letters.append(name)
+    panels = []
+    if openai_letters:
+        panels.append(('openai', openai_letters))
+    if xai_letters:
+        panels.append(('xai', xai_letters))
+    return panels
 
 
 def _judge_is_contestant(vendor, letter_names):
@@ -17437,14 +17566,122 @@ def _shuffle_orders(names, seeds):
     return out
 
 
+def _grade_panel(names, letters, entries, today_iso, repeats, children,
+                 numbers, vendor, client_for, user_id, seeds):
+    """Two blind shuffles of these letters only, one grader, no fallback.
+
+    A letter from the grader's own company is dropped before the prompt
+    is built, so the grader never sees it. Returns a panel dict. `error`
+    is set only when the first shuffle graded nothing."""
+    labels = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    allowed = _letters_for_judge(vendor, list(names))
+    panel = {'vendor': vendor, 'model': None, 'shuffles': [],
+             'error': None, 'shuffle_errors': [], 'letters': allowed}
+    if not allowed:
+        panel['error'] = 'no letters this judge may grade'
+        return panel
+    if len(allowed) > len(labels):
+        panel['error'] = 'too many letters'
+        return panel
+    order = _judge_vendor_order(vendor)
+    for seed, shuffled in _shuffle_orders(allowed, seeds):
+        key = {labels[i]: n for i, n in enumerate(shuffled)}
+        try:
+            prompt = bakeoff_judge_prompt(
+                entries, children,
+                [(labels[i], letters[n]) for i, n in enumerate(shuffled)],
+                today_iso, numbers)
+            text, used, model = _judge_call(
+                prompt, order, client_for, user_id)
+            data = _parse_judge_json(text)
+        except Exception as e:
+            msg = f'{type(e).__name__}: {e}'[:300]
+            if not panel['shuffles']:
+                panel['error'] = msg
+                return panel
+            panel['shuffle_errors'].append(msg)
+            break
+        # The call is one company only. If it somehow answered as another,
+        # later shuffles stay with whoever actually answered, and the
+        # same-company check below uses that company.
+        order = [used]
+        panel['vendor'], panel['model'] = used, model
+        raw_letters = data.get('letters') if isinstance(data, dict) else None
+        missing = judge_reply_incomplete(raw_letters, list(key))
+        if missing:
+            msg = f'incomplete grade: {missing}'
+            if not panel['shuffles']:
+                panel['error'] = msg
+                return panel
+            panel['shuffle_errors'].append(msg)
+            break
+        grades = {}
+        for label, name in key.items():
+            if _judge_same_company(used, name):
+                continue
+            grades[name] = grade_judged_letter(
+                raw_letters.get(label), letters[name], entries, today_iso,
+                repeats[name], children)
+        kept = {label: name for label, name in key.items() if name in grades}
+        panel['shuffles'].append({'seed': seed, 'key': kept, 'grades': grades})
+    return panel
+
+
+def _merge_judge_panels(panels, baseline):
+    """One grades dict per shuffle round, across graders.
+
+    A round that lost the baseline letter is dropped, because every
+    comparison is against that letter. A run that never included the
+    baseline keeps the rounds it did grade. Label letters are not merged
+    across graders (each grader starts at A); the grades themselves are
+    keyed by letter name."""
+    has_baseline = any(baseline in (p.get('letters') or []) for p in panels)
+    longest = max((len(p['shuffles']) for p in panels), default=0)
+    merged = []
+    for i in range(longest):
+        grades = {}
+        seed = None
+        for panel in panels:
+            if i >= len(panel['shuffles']):
+                continue
+            shuffle = panel['shuffles'][i]
+            grades.update(shuffle['grades'])
+            seed = shuffle['seed']
+        if has_baseline and baseline not in grades:
+            continue
+        merged.append({'seed': seed, 'key': {n: n for n in grades},
+                       'grades': grades})
+    return merged
+
+
+def _judge_panels_for(names, vendor, grade):
+    """The panels for this night.
+
+    Claude, when asked and available, grades every letter (none of the
+    bake-off writers are Claude). When Claude is down, or the caller
+    asked for ChatGPT, the letters are split across companies. `grade`
+    is called as grade(vendor, names) and returns a panel dict."""
+    if vendor in ('anthropic', 'auto'):
+        panel = grade('anthropic', list(names))
+        down = (bool(panel.get('error')) and not panel.get('shuffles')
+                and _judge_vendor_unavailable(RuntimeError(panel['error'])))
+        if vendor == 'anthropic' or not down:
+            return [panel]
+    return [grade(judge_vendor, panel_names)
+            for judge_vendor, panel_names in _cross_company_panels(names)]
+
+
 def bakeoff_judge(user_email, emails, children, letters, today_iso='',
                   vendor=None, client_for=None, fetch_original=None,
                   user_id=None, seeds=None):
     """Blind, verified grade of every letter against the writers' emails.
 
     `letters` is {name: rows} (a writer's `<model>:draft` and
-    `<model>:final`; never the delivered letter). The judge reads the
-    letters twice, shuffled two different ways. Never raises."""
+    `<model>:final`; never the delivered letter). Each grader reads its
+    letters twice, shuffled two different ways. When Claude is available
+    it grades every letter. When it is not, ChatGPT grades the Grok
+    letters and grok-4.7 grades the Sol letters. A grader never sees a
+    letter from its own company. Never raises."""
     import random
     local = (user_email or '').split('@')[0]
     vendor = _norm_judge_vendor(vendor)
@@ -17472,68 +17709,78 @@ def bakeoff_judge(user_email, emails, children, letters, today_iso='',
         out['window'] = window
         seeds = list(seeds or [random.SystemRandom().randrange(1 << 30)
                                for _ in range(JUDGE_SHUFFLES)])
-        order = _judge_vendor_order(vendor)
     except Exception as e:
         out['error'] = f'{type(e).__name__}: {e}'[:300]
         return out
-    labels = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-    shuffles = []
-    for seed, shuffled in _shuffle_orders(names, seeds):
-        key = {labels[i]: n for i, n in enumerate(shuffled)}
-        try:
-            prompt = bakeoff_judge_prompt(
-                entries, children,
-                [(labels[i], letters[n]) for i, n in enumerate(shuffled)],
-                today_iso, numbers)
-            text, used, model = _judge_call(
-                prompt, order, client_for, user_id)
-            data = _parse_judge_json(text)
-        except Exception as e:
-            msg = f'{type(e).__name__}: {e}'[:300]
-            if not shuffles:
-                out['error'] = msg
-                return out
-            out.setdefault('shuffle_errors', []).append(msg)
-            break
-        order = [used]
-        out['judge_vendor'], out['judge_model'] = used, model
-        raw_letters = data.get('letters') if isinstance(
-            data, dict) else None
-        missing = judge_reply_incomplete(raw_letters, list(key))
-        if missing:
-            msg = f'incomplete grade: {missing}'
-            if not shuffles:
-                out['error'] = msg
-                return out
-            out.setdefault('shuffle_errors', []).append(msg)
-            break
-        grades = {n: grade_judged_letter(
-            raw_letters.get(label), letters[n], entries, today_iso,
-            repeats[n], children) for label, n in key.items()}
-        shuffles.append({'seed': seed, 'key': key, 'grades': grades})
-    out['judge_is_contestant'] = _judge_is_contestant(
-        out['judge_vendor'], names)
-    # The judge cannot vote for its own company: those letters are graded
-    # for the record but never win, and never count as passing.
-    excluded = {n: 'judge_same_company' for n in names
-                if _judge_same_company(out['judge_vendor'], n)}
-    for s in shuffles:
-        s['winner'] = bakeoff_gate_winner(s['grades'], exclude=excluded)
+
+    def _grade(judge_vendor, panel_names):
+        return _grade_panel(
+            panel_names, letters, entries, today_iso, repeats, children,
+            numbers, judge_vendor, client_for, user_id, seeds)
+
+    panels = _judge_panels_for(names, vendor, _grade)
+    if not any(p.get('shuffles') for p in panels):
+        out['error'] = next(
+            (p['error'] for p in panels if p.get('error')),
+            'no judge could grade')
+        return out
+    if len(panels) == 1:
+        shuffles = panels[0]['shuffles']
+        out['judge_vendor'] = panels[0]['vendor']
+        out['judge_model'] = panels[0]['model']
+    else:
+        shuffles = _merge_judge_panels(panels, WRITER_JUDGE_BASELINE)
+        out['judge_vendor'] = 'cross'
+        out['judge_model'] = None
+    out['judges'] = [
+        {'vendor': p['vendor'], 'model': p['model'],
+         'letters': list(p.get('letters') or [])}
+        for p in panels if p.get('letters') or p.get('shuffles')]
+    out['judge_is_contestant'] = any(
+        _judge_is_contestant(p.get('vendor'), names)
+        for p in panels if p.get('vendor'))
+    shuffle_errors = [err for p in panels
+                      for err in (p.get('shuffle_errors') or [])]
+    panel_errors = [p['error'] for p in panels if p.get('error')]
+    if shuffle_errors:
+        out['shuffle_errors'] = shuffle_errors
+    if panel_errors:
+        out['panel_errors'] = panel_errors
+    # A grader that shares a company with a letter cannot vote for it,
+    # even if a grade slipped through. Those letters never win and never
+    # count as passing.
+    graded_by = {}
+    for panel in panels:
+        for name in panel.get('letters') or []:
+            graded_by[name] = panel.get('vendor')
+    excluded = {name: 'judge_same_company' for name, who in graded_by.items()
+                if _judge_same_company(who, name)}
+    for shuffle in shuffles:
+        for name in list(shuffle.get('grades') or []):
+            if name in excluded or _judge_same_company(
+                    graded_by.get(name), name):
+                excluded[name] = 'judge_same_company'
+                shuffle['grades'].pop(name, None)
+    for shuffle in shuffles:
+        shuffle['winner'] = bakeoff_gate_winner(
+            shuffle['grades'], exclude=excluded)
     out['shuffles'] = shuffles
     out['excluded'] = excluded
     out['gates'] = bakeoff_gate_compare([s['grades'] for s in shuffles])
-    for n in excluded:
-        out['gates'][n] = {'passes_vs_baseline': None,
-                           'first_failed_gate': None,
-                           'excluded': 'judge_same_company'}
+    for name in excluded:
+        out['gates'][name] = {'passes_vs_baseline': None,
+                              'first_failed_gate': None,
+                              'excluded': 'judge_same_company'}
     # A pass counts only when every shuffle was graded: one read alone is
     # not the blind double check, so the night is kept for the record and
-    # never counts toward the pass rule.
+    # never counts toward the pass rule. A letter the baseline's grader
+    # finished, whose own grader did not, is left out of `passes` (neither
+    # a pass nor a fail) and the finished letters still count.
     out['countable'] = len(shuffles) == JUDGE_SHUFFLES
-    out['passes'] = ({n: g['passes_vs_baseline']
-                      for n, g in out['gates'].items()
-                      if n not in excluded
-                      and g['passes_vs_baseline'] is not None}
+    out['passes'] = ({name: gate['passes_vs_baseline']
+                      for name, gate in out['gates'].items()
+                      if name not in excluded
+                      and gate['passes_vs_baseline'] is not None}
                      if out['countable'] else {})
     out['shuffle_agree'] = (
         len({s['winner'] for s in shuffles}) == 1
@@ -17548,8 +17795,8 @@ def bakeoff_verdict_log(verdict):
     v = verdict or {}
     line = {k: v.get(k) for k in (
         'user', 'night', 'judge_vendor', 'judge_model', 'judge_is_contestant',
-        'shuffle_agree', 'excluded', 'window', 'error',
-        'shuffle_errors') if k in v}
+        'judges', 'shuffle_agree', 'excluded', 'window', 'error',
+        'shuffle_errors', 'panel_errors') if k in v}
     letters, findings = {}, []
     for s in (v.get('shuffles') or [])[:1]:
         for name, g in sorted((s.get('grades') or {}).items()):
@@ -17644,12 +17891,16 @@ _bakeoff_report_state = {'result': None, 'computed_at': None,
 def _build_bakeoff_report():
     try:
         verdicts = load_bakeoff_verdicts()
+        writers = bakeoff_pass_detail(verdicts)
+        plain = bakeoff_model_verdict(writers)
         result = {
             'verdicts': len(verdicts),
             'rule': {'families': JUDGE_PASS_MIN_FAMILIES,
                      'nights': JUDGE_PASS_MIN_NIGHTS,
                      'nights_per_family': 2},
-            'writers': bakeoff_pass_detail(verdicts)}
+            'verdict': plain['verdict'],
+            'models': plain['models'],
+            'writers': writers}
         with _bakeoff_report_lock:
             _bakeoff_report_state.update(
                 result=result, computed_at=time.time(), error=None)

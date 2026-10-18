@@ -654,20 +654,34 @@ def test_repeats_are_counted_by_code_not_by_the_judge():
 
 # --- the judge is a setting, and it goes on the books --------------------
 
-def test_auto_falls_back_to_chatgpt_when_the_claude_account_is_disabled():
-    letters = {'grok-4.6:final': [_row('a')], 'gpt-6.1-sol:final': [_row('b')]}
+def test_auto_falls_back_to_cross_company_judges_when_claude_is_down():
+    letters = {'grok-4.6:final': [_row('Grok soccer Saturday')],
+               'gpt-6.1-sol:final': [_row('Sol picnic Sunday')]}
     claude = _FakeJudge(RuntimeError(
         'Error code: 400 - {"message": "This organization has been disabled."}'))
     chatgpt = _FakeJudge(_empty_reply())
-    clients = {'anthropic': claude, 'openai': chatgpt}
+    grok = _FakeJudge(_empty_reply())
+    clients = {'anthropic': claude, 'openai': chatgpt, 'xai': grok}
     out = od.bakeoff_judge(
         'a@b.com', [], KIDS, letters, today_iso=TODAY, vendor='auto',
         client_for=lambda v: clients[v], seeds=[1, 2])
-    assert out['judge_vendor'] == 'openai'
+    assert out['judge_vendor'] == 'cross'
     assert len(claude.prompts) == 1               # asked once, then never
-    assert len(chatgpt.prompts) == 2              # both shuffles
+    assert len(chatgpt.prompts) == 2              # both shuffles, Grok only
+    assert len(grok.prompts) == 2                 # both shuffles, Sol only
+    assert all('Sol picnic Sunday' not in p for p in chatgpt.prompts)
+    assert all('Grok soccer Saturday' not in p for p in grok.prompts)
+    assert all('Grok soccer Saturday' in p for p in chatgpt.prompts)
+    assert all('Sol picnic Sunday' in p for p in grok.prompts)
     assert chatgpt.models[0] == __import__('llm_client').check_openai_model()
-    assert out['judge_is_contestant'] is True     # gpt-6.1-sol also wrote
+    assert grok.models[0] == 'grok-4.7'
+    assert out['judge_is_contestant'] is True     # grok-4.7 also wrote
+    assert out['excluded'] == {}
+    assert out['passes']['gpt-6.1-sol:final'] is True
+    assert out['passes']['grok-4.6:final'] is True
+    sol = next(j for j in out['judges'] if j['vendor'] == 'xai')
+    assert sol['letters'] == ['gpt-6.1-sol:final']
+    assert sol['model'] == 'grok-4.7'
 
 
 def test_a_missing_claude_key_also_falls_back_and_claude_judging_is_clean():
@@ -680,7 +694,7 @@ def test_a_missing_claude_key_also_falls_back_and_claude_judging_is_clean():
 
     out = od.bakeoff_judge('a@b.com', [], KIDS, letters, today_iso=TODAY,
                            vendor='auto', client_for=clients)
-    assert out['judge_vendor'] == 'openai'
+    assert out['judge_vendor'] == 'cross'
     ok = _FakeJudge(_empty_reply())
     out = od.bakeoff_judge('a@b.com', [], KIDS, letters, today_iso=TODAY,
                            vendor='auto', client_for=lambda v: ok)
@@ -861,37 +875,47 @@ def test_the_judges_own_company_never_counts_as_passing():
     assert d['passes'] is False and d['nights'] == 1
 
 
-def test_an_openai_judge_leaves_gpt_writers_out_of_the_vote():
-    letters = {'grok-4.6:final': [_row('Soccer game')],
-               'gpt-6.1-sol:final': [_row('Soccer game')],
-               'grok-4.7:final': [_row('Soccer game'),
+def test_openai_grades_grok_and_grok_grades_sol_and_neither_crosses():
+    letters = {'grok-4.6:final': [_row('Grok soccer Saturday')],
+               'gpt-6.1-sol:final': [_row('Sol picnic Sunday')],
+               'grok-4.7:final': [_row('Grok soccer Saturday'),
                                   _row('Hotel concierge')]}
-    (_a, o1), (_b, o2) = od._shuffle_orders(list(letters), [1, 2])
+    grok_names = ['grok-4.6:final', 'grok-4.7:final']
+    (_a, o1), (_b, o2) = od._shuffle_orders(grok_names, [1, 2])
 
     def reply(order):
-        # The judge faults grok-4.7 only; the gpt letter would "win".
+        # ChatGPT faults the newest Grok only. Sol is not in this prompt.
         label = 'ABC'[order.index('grok-4.7:final')]
         return _reply({label: {'junk': [_junk(2)]}})
 
-    judge = _FakeJudge(reply(o1), reply(o2))
+    chatgpt = _FakeJudge(reply(o1), reply(o2))
+    grok = _FakeJudge(_empty_reply())
+    clients = {'openai': chatgpt, 'xai': grok}
     out = od.bakeoff_judge(
         'a@b.com', [HOTEL_EMAIL], KIDS, letters, today_iso=TODAY,
-        vendor='openai', client_for=lambda v: judge, seeds=[1, 2])
+        vendor='openai', client_for=lambda v: clients[v], seeds=[1, 2])
+    assert out['judge_vendor'] == 'cross'
     assert out['judge_is_contestant'] is True
-    assert out['excluded'] == {'gpt-6.1-sol:final': 'judge_same_company'}
-    assert 'gpt-6.1-sol:final' not in out['passes']
-    assert out['gates']['gpt-6.1-sol:final']['excluded'] == (
-        'judge_same_company')
-    assert out['gates']['gpt-6.1-sol:final']['passes_vs_baseline'] is None
-    assert all(s['winner'] != 'gpt-6.1-sol:final' for s in out['shuffles'])
+    assert out['excluded'] == {}
+    assert all('Sol picnic Sunday' not in p for p in chatgpt.prompts)
+    assert all('Hotel concierge' not in p for p in grok.prompts)
+    assert all('Sol picnic Sunday' in p for p in grok.prompts)
+    assert grok.models[0] == od.WRITER_CROSS_JUDGE_MODEL
+    assert out['passes']['gpt-6.1-sol:final'] is True
     assert out['passes']['grok-4.7:final'] is False
-    # Claude judging leaves every non-Claude writer in.
+    assert all(s['winner'] != 'grok-4.7:final' for s in out['shuffles'])
+    # Claude judging still reads every letter in one sitting.
     judge = _FakeJudge(reply(o1), reply(o2))
     out = od.bakeoff_judge(
         'a@b.com', [HOTEL_EMAIL], KIDS, letters, today_iso=TODAY,
         vendor='anthropic', client_for=lambda v: judge, seeds=[1, 2])
+    assert out['judge_vendor'] == 'anthropic'
     assert out['excluded'] == {} and 'gpt-6.1-sol:final' in out['passes']
+    assert all('Sol picnic Sunday' in p and 'Hotel concierge' in p
+               for p in judge.prompts)
     assert od._judge_same_company('anthropic', 'claude-opus-4-7:final')
+    assert od._judge_same_company('xai', 'grok-4.7:final')
+    assert not od._judge_same_company('xai', 'gpt-6.1-sol:final')
 
 
 # --- Jen Himmel's ski booking (RECONSTRUCTION) ---------------------------
@@ -1312,6 +1336,16 @@ def test_the_report_route_is_gated_read_only_and_runs_the_pass_rule(
     assert grok['passes'] is True and grok['families'] == 3
     sol = d['writers']['gpt-6.1-sol:final']
     assert sol['passes'] is False and sol['excluded'] == 'judge_same_company'
+    by_model = {m['model']: m for m in d['models']}
+    assert by_model['grok-4.7']['passes'] is True
+    assert by_model['grok-4.7']['why_not'] == ''
+    assert by_model['grok-4.7']['families'] == 3
+    assert by_model['grok-4.7']['nights'] == 3
+    assert by_model['grok-4.7']['excluded'] is None
+    assert by_model['gpt-6.1-sol']['passes'] is False
+    assert by_model['gpt-6.1-sol']['excluded'] == 'judge_same_company'
+    assert 'same company' in by_model['gpt-6.1-sol']['why_not'].lower()
+    assert d['verdict'] == 'grok-4.7 has passed.'
     assert len(threads) == 1                      # fresh: no rebuild
     client.get(url + '&refresh=1')
     assert len(threads) == 2                      # asked for: one rebuild
@@ -1933,3 +1967,114 @@ def test_a_row_naming_no_outing_covers_the_form_from_its_own_email():
     g = od.grade_judged_letter(raw, museum, _entries([ZOO_FORM]), TODAY, 0,
                                KIDS)
     assert len(g['missing']) == 1
+
+
+# --- cross-company graders (Alix, 2026-10-18) -----------------------------
+
+def test_the_cross_company_plan_never_hands_a_judge_its_own_letters():
+    names = ['grok-4.6:draft', 'grok-4.6:final', 'grok-4.7:final',
+             'gpt-6.1-sol:draft', 'gpt-6.1-sol:final',
+             'claude-opus-4-7:final']
+    panels = dict(od._cross_company_panels(names))
+    assert panels['openai'] == [
+        'grok-4.6:draft', 'grok-4.6:final', 'grok-4.7:final',
+        'claude-opus-4-7:final']
+    assert panels['xai'] == ['gpt-6.1-sol:draft', 'gpt-6.1-sol:final']
+    # Grok may grade a Claude letter (different company) but the plan
+    # keeps Grok's pile to Sol only. Claude's letter goes to ChatGPT.
+    assert set(panels['xai']).issubset(od._letters_for_judge('xai', names))
+    assert 'claude-opus-4-7:final' not in panels['xai']
+    assert all(not n.startswith('grok') for n in panels['xai'])
+    assert all(not n.startswith('gpt') for n in panels['openai'])
+
+
+def test_grok_is_not_asked_to_grade_a_grok_letter():
+    panel = od._grade_panel(
+        ['grok-4.7:final', 'grok-4.6:final'],
+        {'grok-4.7:final': [_row('Soccer game')],
+         'grok-4.6:final': [_row('Soccer game')]},
+        [], TODAY, {'grok-4.7:final': 0, 'grok-4.6:final': 0}, KIDS, {},
+        'xai', lambda v: (_ for _ in ()).throw(AssertionError('called')),
+        None, [1, 2])
+    assert panel['letters'] == []
+    assert panel['shuffles'] == []
+    assert panel['error'] == 'no letters this judge may grade'
+
+
+def test_a_down_sol_grader_does_not_throw_away_the_grok_grades():
+    letters = {'grok-4.6:final': [_row('Grok soccer Saturday')],
+               'grok-4.7:final': [_row('Grok soccer Saturday')],
+               'gpt-6.1-sol:final': [_row('Sol picnic Sunday')]}
+    chatgpt = _FakeJudge(_empty_reply())
+    grok = _FakeJudge(RuntimeError('no Grok key'))
+    out = od.bakeoff_judge(
+        'a@b.com', [], KIDS, letters, today_iso=TODAY, vendor='openai',
+        client_for=lambda v: {'openai': chatgpt, 'xai': grok}[v],
+        seeds=[1, 2])
+    assert not out.get('error')
+    assert out['countable'] is True
+    assert out['passes']['grok-4.6:final'] is True
+    assert out['passes']['grok-4.7:final'] is True
+    assert 'gpt-6.1-sol:final' not in out['passes']
+    assert all('Sol picnic Sunday' not in p for p in chatgpt.prompts)
+    assert grok.prompts == [] or all(
+        'Grok soccer Saturday' not in p for p in grok.prompts)
+
+
+def test_the_grok_judge_client_uses_the_existing_grok_key(monkeypatch):
+    import anthropic
+    monkeypatch.delenv('XAI_API_KEY', raising=False)
+    with pytest.raises(RuntimeError, match='no Grok key'):
+        od._judge_client_for('xai')
+    monkeypatch.setenv('XAI_API_KEY', 'xai-test-key')
+    seen = {}
+
+    class _FakeAnthropic:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+    monkeypatch.setattr(anthropic, 'Anthropic', _FakeAnthropic)
+    od._judge_client_for('xai')
+    assert seen['api_key'] == 'xai-test-key'
+    assert seen['max_retries'] == 1 and seen['timeout'] == 600.0
+    assert 'x.ai' in seen['base_url']
+    assert od._judge_model_for('xai') == 'grok-4.7'
+
+
+def test_plain_verdict_uses_the_finished_letter_only():
+    detail = {
+        'grok-4.7:final': {
+            'passes': True, 'excluded': None, 'families': 3,
+            'nights': 3, 'reason': ''},
+        'grok-4.7:draft': {
+            'passes': False, 'excluded': None, 'families': 3,
+            'nights': 3, 'reason': 'did not pass: pat 2026-10-08'},
+        'gpt-6.1-sol:final': {
+            'passes': False, 'excluded': 'judge_same_company',
+            'families': 0, 'nights': 0, 'reason': 'judge_same_company'},
+        'grok-4.6:final': {
+            'passes': False, 'excluded': None, 'families': 2,
+            'nights': 3, 'reason': 'needs 3 families, has 2'},
+    }
+    plain = od.bakeoff_model_verdict(detail)
+    by = {m['model']: m for m in plain['models']}
+    assert [m['model'] for m in plain['models']] == [
+        'grok-4.6', 'grok-4.7', 'gpt-6.1-sol']
+    assert by['grok-4.7'] == {
+        'model': 'grok-4.7', 'passes': True, 'why_not': '',
+        'families': 3, 'nights': 3, 'excluded': None}
+    assert by['gpt-6.1-sol']['passes'] is False
+    assert by['gpt-6.1-sol']['excluded'] == 'judge_same_company'
+    assert by['gpt-6.1-sol']['families'] == 0
+    assert 'same company' in by['gpt-6.1-sol']['why_not'].lower()
+    assert 'judge_same_company' not in by['gpt-6.1-sol']['why_not']
+    assert by['grok-4.6']['passes'] is False
+    assert by['grok-4.6']['nights'] == 3
+    assert '3 families' in by['grok-4.6']['why_not']
+    assert plain['verdict'] == 'grok-4.7 has passed.'
+    nobody = od.bakeoff_model_verdict({
+        'grok-4.7:final': {
+            'passes': False, 'excluded': None, 'families': 1,
+            'nights': 1, 'reason': 'needs 3 families, has 1'}})
+    assert nobody['verdict'] == 'No model has passed yet.'
+    assert nobody['models'][0]['why_not'].startswith('Needs 3 families')

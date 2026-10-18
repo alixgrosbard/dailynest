@@ -25258,8 +25258,11 @@ def admin_writer_bakeoff():
       Grok, ChatGPT Sol)
       user=all runs every shadow-allowlist family, one after another;
       user=a@x.com,b@y.com runs just those.
-      &judge=auto|anthropic|openai|off picks who grades the letters
-      (auto = Claude, then ChatGPT if the Claude account is unavailable).
+      &judge=auto|anthropic|openai|off picks who grades the letters.
+      auto tries Claude. If that account is down, ChatGPT grades the
+      Grok letters and grok-4.7 grades the Sol letters. A grader is
+      never shown a letter from its own company. grok-4.7 also writes
+      a letter, so it never grades a Grok letter.
       Only one runs at a time, only 1pm-6pm or 10pm-6am ET, and never
       while a real letter is being written.
 
@@ -25368,7 +25371,10 @@ def admin_writer_bakeoff_report():
     Runs the pass rule over every saved family verdict: at least 3
     families and 3 nights, each family on at least 2 nights, passing in
     every verdict that counts, and never counting a night the judge's own
-    company wrote the letter. Answers at once from the last report built
+    company wrote the letter. `verdict` is one plain sentence. `models`
+    is one line per writer (passed or not, why not, families, nights,
+    and whether it was left out). The finished letter decides; the draft
+    does not. Answers at once from the last report built
     in the background (status `building` the first time); `&refresh=1`
     asks for a fresh build. Never reads storage on the request thread,
     writes nothing, starts no bake-off run."""
