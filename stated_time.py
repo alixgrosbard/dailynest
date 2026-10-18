@@ -579,6 +579,17 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
             opened.add(follow['start'])
             last = [follow]
             continue
+        if follow is not None and pending and last:
+            # "at 4 on Tuesday and Thursday and at 5:30 on Friday":
+            # Thursday is still in the earlier list. Finish that list
+            # before this clock opens Friday. A day that is still
+            # waiting for its own clock keeps this one instead.
+            pending = _share_listed(text, pending, last, grouped, _give)
+            if not pending:
+                _give(follow, payload)
+                opened.add(follow['start'])
+                last = [follow]
+                continue
         if pending:
             for day in pending:
                 _give(day, payload)
@@ -590,20 +601,31 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
                 _give(day, payload)
             continue
         undated.append(payload)
-    prev = last[-1] if last else None
-    for day in pending:
-        if prev is None or not _listed_together(text, prev, day):
-            break
-        key = (prev['kind'], prev['value'])
-        for clock in list(grouped.get(key, {}).get('clocks') or []):
-            _give(day, clock)
-        prev = day
+    _share_listed(text, pending, last, grouped, _give)
     sessions = [grouped[key] for key in order]
     if undated:
         sessions.append({'days': [], 'clocks': undated})
     for session in sessions:
         session['clocks'] = _one_clock_each(session['clocks'])
     return sessions
+
+
+def _share_listed(text, pending, last, grouped, give):
+    """A waiting day only a comma or "and" away from the day that just
+    took a clock shares that clock. The rest stay waiting."""
+    prev = last[-1] if last else None
+    rest = []
+    sharing = True
+    for day in pending:
+        if sharing and prev is not None and _listed_together(text, prev, day):
+            key = (prev['kind'], prev['value'])
+            for clock in list(grouped.get(key, {}).get('clocks') or []):
+                give(day, clock)
+            prev = day
+        else:
+            sharing = False
+            rest.append(day)
+    return rest
 
 
 def _listed_together(text, earlier, later):

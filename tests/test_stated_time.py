@@ -547,6 +547,37 @@ _MON = 'Mon, 12 Oct 2026 09:00:00 -0400'
         'Soccer', _MON,
     ),
     (
+        'Soccer at 4:00 PM on Tuesday and Thursday and at 5:30 PM on Friday.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '4:00 PM',
+            '2026-10-16': '5:30 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday and Thursday and Friday '
+        'and at 5:30 PM on Saturday.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '4:00 PM',
+            '2026-10-16': '4:00 PM',
+            '2026-10-17': '5:30 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday and Thursday and at 5:30 PM '
+        'on Friday and Saturday.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '4:00 PM',
+            '2026-10-16': '5:30 PM',
+            '2026-10-17': '5:30 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
         'Soccer at 4:00 PM Tuesday and Thursday.',
         {'2026-10-13': '4:00 PM', '2026-10-15': '4:00 PM'},
         'Soccer', _MON,
