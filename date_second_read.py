@@ -1429,82 +1429,49 @@ def _plain_event_detail(text, inst):
     return _is_person_note(s) or _is_arrival_time(s)
 
 
-# Picking a time, signing up, or a registration window that is open.
-# "registration is required" and "sign-ups already closed" are not this:
-# those are conditions on the event's own day.
-_BOOKING_TAIL_RE = re.compile(
+# Registering, booking, choosing a time, or picking a slot. The
+# conference's own appointments are not in this list: where they are,
+# how long they last, what they cover, and when to arrive stay with
+# the event. Word order does not matter.
+_SIGNUP_MATTER_RE = re.compile(
     r'(?i)\b(?:'
-    r'pick(?:s|ing)?|choos(?:e|es|ing)|select(?:s|ing)?|'
+    r'pick(?:s|ing)?|choos(?:e|es|ing)|select(?:s|ed|ing|ion)?|'
     r'book(?:s|ed|ing)?|reserv(?:e|es|ed|ing|ation|ations)|'
-    r'enroll(?:s|ed|ing|ment)?|rsvps?|'
-    r'appointments?|slots?|'
+    r'enroll(?:s|ed|ing|ment)?|rsvps?|slots?|'
     r'regist(?:er|ers|ered|ering|ration|rations)|'
-    r'sign[\s-]?ups?'
+    r'sign[\s-]?ups?|preferences?|preferred\s+times?|'
+    r'time\s+preferences?|availability'
     r')\b')
-_STATUS_ONLY_RE = re.compile(
-    r'(?i)\b(?:required|closed|needed|mandatory|optional|'
-    r'complete|completed|finished)\b')
-_AVAIL_RE = re.compile(r'(?i)\b(?:available|opens?|opening)\b')
-_ACT_VERB_RE = re.compile(
-    r'(?i)\b(?:pick(?:s|ing)?|choos(?:e|es|ing)|select(?:s|ing)?|'
-    r'book(?:s|ed|ing)?|reserv(?:e|es|ed|ing)|slots?|appointments?)\b')
-
-
-# "complete your registration" is a command. "registration is complete"
-# is only a condition, so the leading word has to be the command.
-_ARRANGE_LEAD_RE = re.compile(
-    r'(?i)^(?:please\s+)?(?:complete|submit|send|provide|share|fill|finish|'
-    r'confirm|choose|pick|select|book|reserve|register)\b')
-_ARRANGE_OBJECT_RE = re.compile(
-    r'(?i)\b(?:registrations?|sign[\s-]?ups?|slots?|bookings?|reservations?|'
-    r'preferences?|preferred\s+times?|time\s+preferences?|availability|'
-    r'appointments?)\b')
-# How long the meeting lasts, or when to show up for it. Choosing one
-# ("appointment selection", "book your appointment") is not this.
-_MEETING_DETAIL_RE = re.compile(
-    r'(?i)\b(?:last|lasts|lasting|minutes?|arrive|arriving|arrival)\b')
-_CHOOSING_RE = re.compile(
-    r'(?i)\b(?:select(?:s|ing|ion)?|choos(?:e|es|ing)|pick(?:s|ing)?|'
-    r'book(?:s|ed|ing)?|reserv(?:e|es|ed|ing|ation|ations)|'
-    r'schedul(?:e|es|ed|ing))\b')
-
-
-def _meeting_detail(text):
-    """The conference's own appointments: how long, or when to arrive."""
-    if _CHOOSING_RE.search(text or ''):
-        return False
-    return bool(_MEETING_DETAIL_RE.search(text or ''))
-
-
-def _arrange_command(text):
-    """An ask to register, submit times, or send preferences. "Enter
-    through the front doors" is not this."""
-    s = str(text or '').strip()
-    if not _ARRANGE_LEAD_RE.match(s):
-        return False
-    return bool(_ARRANGE_OBJECT_RE.search(s) or _BOOKING_TAIL_RE.search(s))
+# A condition on the event's own day: "registration is required",
+# "sign-ups already closed", "advance registration required".
+# "complete their registration" is not this, because the noun is the
+# thing she is asked to do, not a finished state.
+_STATUS_CONDITION_RE = re.compile(
+    r'(?i)\b(?:advance\s+|advanced\s+|prior\s+)?'
+    r'(?:registrations?|sign[\s-]?ups?|enrollments?)'
+    r'(?:'
+    r'(?:\s+(?:is|are|was|were|remains?|remain|already|still|now))+'
+    r'\s*(?:required|closed|needed|mandatory|optional|complete|completed|finished)'
+    r'|'
+    r'\s+(?:required|closed|needed|mandatory|optional)'
+    r')\b')
 
 
 def _tail_is_booking(text, inst):
-    """True when this tail is about booking, signing up, or picking a slot.
-    "complete your registration" and "submit your time preferences" are
-    that. "registration is required", "appointments last fifteen minutes",
-    and "please arrive at your appointment" are not."""
+    """True when this tail is about registering, booking, choosing a
+    time, or picking a slot. A clock, a parenthesis, or the word
+    "minutes" does not change that. The conference's own appointments
+    are not a sign-up. "registration is required" is only a condition."""
     del inst
     raw = str(text or '')
     if not raw.strip():
         return False
     if _is_person_note(raw) or _is_arrival_time(raw) or _only_place_or_room(raw):
         return False
-    if _meeting_detail(raw):
+    if not _SIGNUP_MATTER_RE.search(raw):
         return False
-    if _arrange_command(raw):
-        return True
-    if (_STATUS_ONLY_RE.search(raw) and not _AVAIL_RE.search(raw)
-            and not _ACT_VERB_RE.search(raw)
-            and not _ARRANGE_LEAD_RE.match(raw.strip())):
-        return False
-    return bool(_BOOKING_TAIL_RE.search(raw))
+    left = _STATUS_CONDITION_RE.sub(' ', raw)
+    return bool(_SIGNUP_MATTER_RE.search(left))
 
 
 def _with_note_is_other_act(text, inst):
