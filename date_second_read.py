@@ -1331,6 +1331,75 @@ def _event_named_in(text, inst):
         for w in re.findall(r"[a-z0-9]+", str(text or '').lower()))
 
 
+def _starts_with_event(text, inst):
+    for w in re.findall(r"[a-z0-9]+", str(text or '').lower()):
+        if w in _STOP_TOKENS or len(w) < 3:
+            continue
+        return _head_is_event(w, inst)
+    return False
+
+
+def _peel_date_aside(text):
+    """Drop a clock, a short place, or a parenthesis so the words that
+    name a different act are what's left. "in the gym" and "at 9 AM"
+    peel away. "appointment selection" and "book your appointment" do not."""
+    s = str(text or '').strip()
+    clock = re.compile(
+        r'(?i)(?:from\s+)?(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)'
+        r'(?:\s*(?:to|through|[-–—])\s*\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?)?'
+    )
+    place = re.compile(
+        r'(?i)^(?:in|at|inside|within)\s+(?:the\s+|a\s+|an\s+)?'
+        r'(?:(?!(?:for|so|to)\b)[a-z]+)'
+        r'(?:\s+(?!(?:for|so|to)\b)[a-z]+){0,3}\.?'
+    )
+    for _ in range(8):
+        nxt = re.sub(r'^[\s\-–—:.,]+', '', s.strip())
+        nxt = re.sub(r'[\s.,]+$', '', nxt)
+        m = re.match(r'^\(([^)]*)\)\s*(.*)$', nxt, re.S)
+        if m:
+            inner, rest = m.group(1).strip(), m.group(2).strip()
+            nxt = (inner + (' ' + rest if rest else '')).strip()
+        else:
+            m = clock.match(nxt)
+            if m and m.end() > 0:
+                nxt = nxt[m.end():].strip()
+            else:
+                m = place.match(nxt)
+                if m and m.end() > 0:
+                    nxt = nxt[m.end():].strip()
+        if nxt == s:
+            break
+        s = nxt
+    return s.strip()
+
+
+def _trailing_is_other_act(after, inst):
+    """True when the words after the date are not the event happening.
+    A clock, a short place, a "with" note, or the event's own name can
+    follow the date. A parenthesis note or a booking instruction cannot."""
+    raw = str(after or '').strip()
+    if not raw:
+        return False
+    if re.match(r'(?i)^(?:with|without|including|plus)\b', raw):
+        return False
+    if raw[:1] in ',;':
+        return False
+    if _starts_with_event(raw, inst):
+        return False
+    left = _peel_date_aside(raw)
+    if not left or left[:1] in ',;':
+        return False
+    if re.match(r'(?i)^(?:with|without|including|plus)\b', left):
+        return False
+    if _starts_with_event(left, inst):
+        return False
+    skip = set(_STOP_TOKENS) | set(_ADVERBS) | set(_GENERIC_ROW_TOKENS)
+    return any(
+        len(w) > 2 and w not in skip and not _head_is_event(w, inst)
+        for w in re.findall(r"[a-z0-9]+", left.lower()))
+
+
 def _purpose_hides_the_event(after, inst):
     """The date is some other act when a purpose follows it. A place, a
     dash, a clock, or a time range in between does not make that purpose
@@ -1361,6 +1430,8 @@ def _after_renames_away(after, inst):
     required") and a "with ..." hanger do not. "Bootcamp for teams"
     names the event before the "for", so it is not this."""
     raw = str(after or '').strip()
+    if _trailing_is_other_act(raw, inst):
+        return True
     if _purpose_hides_the_event(raw, inst):
         return True
     skipped = _skip_date_furniture(raw)
@@ -1876,7 +1947,9 @@ def _unseparated_tail(part):
     head_words = re.findall(r"[a-z]+", head.lower())
     earlier = head_words[:-3] if len(head_words) > 3 else []
     tail_words = re.findall(r"[a-z]+", tail.lower())
-    head_content = _useful(head_words)
+    # "Always" and "never" are the instruction, not a separate claim.
+    lead_in = set(_ADVERBS) | {'always', 'never', 'please', 'just'}
+    head_content = [w for w in _useful(head_words) if w not in lead_in]
     if _useful(earlier) or len(_useful(tail_words)) >= 4:
         return True
     if len(head_content) <= 2 and _useful(tail_words):

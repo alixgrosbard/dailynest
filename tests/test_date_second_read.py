@@ -2418,3 +2418,81 @@ def test_an_ordinary_photo_sentence_stays():
             letter_day=SUNDAY)
         assert row['description'] == detail, detail
         assert out['applied'] == 0, detail
+
+
+def test_a_note_or_a_booking_instruction_does_not_move_the_conference():
+    """A parenthesis or a colon can carry the booking note without the
+    word "for". The conference stays. A place in parentheses, or a
+    place on its own, still fills."""
+
+    class DB:
+        def __init__(self):
+            self.calls = []
+
+        def update_item_attribution_and_date(self, uid, kind, item_id,
+                                             new_child=None, new_date=None):
+            self.calls.append((uid, kind, item_id, new_date))
+            return True
+
+    db = DB()
+    booking = (
+        'Parent/Teacher Conferences open on November 2 (appointment selection only).',
+        'Parent/Teacher Conferences open on November 2: book your appointment through ParentSquare.',
+        'Parent/Teacher Conferences open on November 2 (sign-up window).',
+        'Parent/Teacher Conferences open on November 2 — choose a time online.',
+    )
+    for body in booking:
+        em = _note('ps9note', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+               'gmail_id': 'ps9note', '_carried_id': 'ev-ps9note'}
+        parsed = {'events': [row], 'action_items': []}
+        out, _ = _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert out['applied'] == 0, body
+        assert out['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event'), body
+        before = len(db.calls)
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 0, body
+        assert len(db.calls) == before, body
+
+    for body in (
+            'Parent/Teacher Conferences open on November 5 (in the gym).',
+            'Parent/Teacher Conferences open on November 5 at the school.',
+    ):
+        em = _note('ps9where', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+               'gmail_id': 'ps9where', '_carried_id': 'ev-ps9where'}
+        parsed = {'events': [row], 'action_items': []}
+        _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 1, body
+        assert db.calls[-1][3] == '2026-11-05', body
+
+
+def test_a_longer_photo_instruction_stays():
+    """Always / never in front of the instruction are still the
+    instruction. The line stays."""
+    em = _note('pix6', 'Thu, 01 Oct 2026 09:00:00 -0400',
+               'Picture retake day is Thursday, October 22.')
+    kept = (
+        "Always keep using last week's portal code.",
+        "Never throw away last week's photo code.",
+        "Just hold onto last week's snack note.",
+        "Always save last week's class code.",
+    )
+    for detail in kept:
+        row = {'title': 'Riverside School: Picture Retake Day',
+               'date': '2026-10-22', 'gmail_id': 'pix6',
+               'description': detail}
+        out, _ = _run(
+            {'events': [row], 'action_items': []}, [em], _rows(
+                {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': detail}),
+            letter_day=SUNDAY)
+        assert row['description'] == detail, detail
+        assert out['applied'] == 0, detail
