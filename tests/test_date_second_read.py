@@ -3159,3 +3159,142 @@ def test_an_opening_day_stays_when_the_next_line_is_not_the_event():
         assert row['date'] == '2026-11-05', (body, quote)
         assert dsr.store_corrections(db, 'family-ps9', parsed) == 1, (body, quote)
         assert db.calls[-1][3] == '2026-11-05', (body, quote)
+
+
+def test_a_written_day_stays_and_a_blank_day_needs_the_event():
+    """A conference that already has its day never moves because a
+    later line follows "open on". A blank day stays blank when that
+    line asks her to set a time, and takes the day when the line only
+    describes the event, including an ordinary "for". A short quote
+    still sees the rest of the email."""
+
+    class DB:
+        def __init__(self):
+            self.calls = []
+
+        def update_item_attribution_and_date(self, uid, kind, item_id,
+                                             new_child=None, new_date=None):
+            self.calls.append((uid, kind, item_id, new_date))
+            return True
+
+    db = DB()
+    booking = (
+        'Parent/Teacher Conferences open on November 2; use ParentSquare and request a meeting time.',
+        'Parent/Teacher Conferences open on November 2; enter your preferred meeting time in ParentSquare.',
+        'Parent/Teacher Conferences open on November 2; appointments can be requested in ParentSquare.',
+        'Parent/Teacher Conferences open on November 2; appointments are released in ParentSquare that morning.',
+        'Parent/Teacher Conferences open on November 2; please submit a meeting request before Friday.',
+        'Parent/Teacher Conferences open on November 2; choose the conversation that suits your family.',
+        'Parent/Teacher Conferences open on November 2; pick the classroom visit you want.',
+        'Parent/Teacher Conferences open on November 2; select the teacher meeting on the school site.',
+        'Parent/Teacher Conferences open on November 2; reserve a conversation with your child\'s teacher.',
+        'Parent/Teacher Conferences open on November 2; register for your classroom visit online.',
+        'Parent/Teacher Conferences open on November 2; complete a short form for your meeting.',
+        'Parent/Teacher Conferences open on November 2; the school will release meeting times at breakfast.',
+        'Parent/Teacher Conferences open on November 2; send your preferred classroom time to the office.',
+        'Parent/Teacher Conferences open on November 2; provide your first and second choice that morning.',
+    )
+    assert len(booking) >= 14
+
+    def _stay(body, quote, stored, want, title='PS9: Parent/Teacher Conferences'):
+        em = _note('ps9stay', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': title, 'date': stored,
+               'gmail_id': 'ps9stay', '_carried_id': 'ev-ps9stay'}
+        parsed = {'events': [row], 'action_items': []}
+        verdict = 'missing_date' if stored == '' else 'wrong_date'
+        out, _ = _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': verdict, 'date': want, 'quote': quote}),
+            letter_day=SUNDAY)
+        assert row['date'] == stored, (body, quote, stored)
+        assert out['applied'] == 0, (body, quote, stored)
+        assert out['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event'), (body, quote)
+        before = len(db.calls)
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 0, (body, quote)
+        assert len(db.calls) == before, (body, quote)
+
+    for body in booking:
+        _stay(body, body, '2026-11-05', '2026-11-02')
+        _stay(body, body, '', '2026-11-02')
+
+    for body, quote in (
+            ('Parent/Teacher Conferences open on November 2; use ParentSquare and request a meeting time.',
+             'Parent/Teacher Conferences open on November 2'),
+            ('Parent/Teacher Conferences open on November 2; enter your preferred meeting time in ParentSquare.',
+             'Parent/Teacher Conferences open on November 2'),
+            ('Good morning. Parent/Teacher Conferences open on November 2; appointments can be requested in ParentSquare.',
+             'Parent/Teacher Conferences open on November 2'),
+            ('Hello families. Parent/Teacher Conferences open on November 2; appointments are released in ParentSquare that morning.',
+             'Parent/Teacher Conferences open on November 2'),
+    ):
+        _stay(body, quote, '2026-11-05', '2026-11-02')
+        _stay(body, quote, '', '2026-11-02')
+
+    opening = (
+        ('The Book Fair opens on November 5; all proceeds support the school library.',
+         'PS9: Book Fair'),
+        ('Parent/Teacher Conferences open on November 5; teachers will meet families in their classrooms.',
+         'PS9: Parent/Teacher Conferences'),
+        ('The Book Fair opens on November 5; purchases help pay for new library shelves.',
+         'PS9: Book Fair'),
+        ('The Art Show opens on November 5; admission is free for families.',
+         'PS9: Art Show'),
+        ('The Science Fair opens on November 5; projects line the hallway all morning.',
+         'PS9: Science Fair'),
+        ('The Winter Concert opens on November 5; the band plays two pieces.',
+         'PS9: Winter Concert'),
+        ('Picture Day opens on November 5; photos are taken in the gym.',
+         'PS9: Picture Day'),
+        ('The Bake Sale opens on November 5; muffins are sold beside the office.',
+         'PS9: Bake Sale'),
+        ('Field Day opens on November 5; races happen on the blacktop.',
+         'PS9: Field Day'),
+        ('The Art Show opens on November 5; drawings cover the lobby wall.',
+         'PS9: Art Show'),
+        ('Parent/Teacher Conferences open on November 5; each visit is fifteen minutes.',
+         'PS9: Parent/Teacher Conferences'),
+        ('The Book Fair opens on November 5; volunteers wrap gifts at the table.',
+         'PS9: Book Fair'),
+        ('The Science Fair opens on November 5; judges walk the room after lunch.',
+         'PS9: Science Fair'),
+        ('Picture Day opens on November 5; class groups stand on the stage.',
+         'PS9: Picture Day'),
+    )
+    assert len(opening) >= 14
+    for body, title in opening:
+        _stay(body, body, '2026-11-03', '2026-11-05', title)
+        em = _note('ps9fill20', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': title, 'date': '',
+               'gmail_id': 'ps9fill20', '_carried_id': 'ev-ps9fill20'}
+        parsed = {'events': [row], 'action_items': []}
+        _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 1, body
+        assert db.calls[-1][3] == '2026-11-05', body
+
+    for body, quote, title in (
+            ('The Book Fair opens on November 5; purchases help pay for new library shelves.',
+             'The Book Fair opens on November 5', 'PS9: Book Fair'),
+            ('The Art Show opens on November 5; admission is free for families.',
+             'The Art Show opens on November 5', 'PS9: Art Show'),
+            ('Good morning. The Book Fair opens on November 5; all proceeds support the school library.',
+             'The Book Fair opens on November 5', 'PS9: Book Fair'),
+            ('Hello families. Parent/Teacher Conferences open on November 5; teachers will meet families in their classrooms.',
+             'Parent/Teacher Conferences open on November 5',
+             'PS9: Parent/Teacher Conferences'),
+    ):
+        _stay(body, quote, '2026-11-03', '2026-11-05', title)
+        em = _note('ps9fill20c', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': title, 'date': '',
+               'gmail_id': 'ps9fill20c', '_carried_id': 'ev-ps9fill20c'}
+        parsed = {'events': [row], 'action_items': []}
+        _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+             'quote': quote}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', (body, quote)
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 1, (body, quote)
+        assert db.calls[-1][3] == '2026-11-05', (body, quote)

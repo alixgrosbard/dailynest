@@ -1505,7 +1505,14 @@ def _with_note_is_other_act(text, inst):
 # November 5" already says the meetings are that day.
 _AMBIGUOUS_DAY = frozenset({'open', 'opens', 'opening'})
 _VISIT_LEAD_RE = re.compile(
-    r'(?i)^(?:please\s+)?(?:bring|come|enter|use|pack|arrive|join|attend|wait)\b')
+    r'(?i)^(?:please\s+)?(?:bring|come|pack|arrive|join|attend|wait)\b')
+# A later line that asks her to set a time. "Use the side door" is not
+# this when the sentence already says the meetings are that day.
+_ARRANGE_LINE_RE = re.compile(
+    r'(?i)^(?:please\s+)?(?:use|enter|request|submit|send|choose|pick|'
+    r'select|book|reserve|register|complete|fill|provide)\b')
+_ARRANGE_BODY_RE = re.compile(
+    r'(?i)\b(?:request(?:ed|ing|s)?|releas(?:e|ed|ing)|preferred|preferences)\b')
 
 
 def _main_plainly_states_the_day(before, inst):
@@ -1546,19 +1553,35 @@ def _later_is_meeting(rest, inst):
     return bool(_VISIT_LEAD_RE.match(raw))
 
 
+def _opening_names_the_event(before, inst):
+    """The event is what opens on this date. "The Book Fair opens on
+    November 5" is that. "Open for booking on November 2" is not."""
+    verb, window, at = _date_governor(before)
+    if window or verb not in _AMBIGUOUS_DAY:
+        return False
+    return (_occurrence_is_plain(before, at, inst, verb)
+            and _subject_is_event(before, at, inst))
+
+
+def _later_clause_asks_to_arrange(rest):
+    """The next line tells her to set a time. A description of the
+    event (where the money goes, where teachers meet) is not this."""
+    raw = str(rest or '').strip()
+    if _ARRANGE_LINE_RE.match(raw):
+        return True
+    return bool(_ARRANGE_BODY_RE.search(raw))
+
+
 def _later_clause_is_uncertain(rest, inst, before, for_fill=False):
-    """A later clause leaves an existing day alone unless the sentence
-    already says the event is that day, or the clause is still the
-    meeting. Filling a blank day is different: "opens on November 5"
-    is the event, and a following detail does not take that day away."""
+    """A day already on the row never moves because of a later line.
+    A blank day takes an opening day when the next line only describes
+    the event, and stays blank when that line asks her to set a time."""
     if not str(rest or '').strip():
         return False
     if _main_plainly_states_the_day(before, inst):
         return False
     if for_fill:
-        return False
-    if _later_is_meeting(rest, inst):
-        return False
+        return _later_clause_asks_to_arrange(rest)
     return True
 
 
@@ -1621,7 +1644,8 @@ def _purpose_hides_the_event(after, inst, before=''):
     are that day, "for your child" and "to stay" stay with the meeting.
     "for booking" and "to select" still do not."""
     text = str(after or '')
-    plainly = _main_plainly_states_the_day(before, inst)
+    plainly = (_main_plainly_states_the_day(before, inst)
+               or _opening_names_the_event(before, inst))
     for m in re.finditer(r'(?i)\b(?:for|so)\b', text):
         if _event_named_in(text[:m.start()], inst):
             continue
