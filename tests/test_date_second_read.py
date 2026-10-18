@@ -2914,3 +2914,109 @@ def test_a_signup_anywhere_in_the_sentence_does_not_move_the_conference():
         assert row['date'] == '2026-11-05', body
         assert dsr.store_corrections(db, 'family-ps9', parsed) == 1, body
         assert db.calls[-1][3] == '2026-11-05', body
+
+
+def test_an_uncertain_later_line_does_not_move_the_conference():
+    """"Open on" plus a later line is not the meetings, unless that
+    line is still about the meeting. A sentence that already says the
+    meetings are that day still fills, including what to bring and what
+    teachers will share. A short quote still sees the rest."""
+
+    class DB:
+        def __init__(self):
+            self.calls = []
+
+        def update_item_attribution_and_date(self, uid, kind, item_id,
+                                             new_child=None, new_date=None):
+            self.calls.append((uid, kind, item_id, new_date))
+            return True
+
+    db = DB()
+    booking = (
+        'Parent/Teacher Conferences open on November 2; scheduling begins in ParentSquare.',
+        'Parent/Teacher Conferences open on November 2; appointment times become available in ParentSquare.',
+        'Parent/Teacher Conferences open on November 2; the schedule goes live that morning.',
+        'Parent/Teacher Conferences open on November 2; families hear when times are posted.',
+        'Parent/Teacher Conferences open on November 2; a link to the scheduler arrives by email.',
+        'Parent/Teacher Conferences open on November 2; the portal starts taking requests then.',
+        'Parent/Teacher Conferences open on November 2; conference slots are posted for parents.',
+        'Parent/Teacher Conferences open on November 2; you will get a note when times are ready.',
+        'Parent/Teacher Conferences open on November 2; the office posts the meeting grid online.',
+        'Parent/Teacher Conferences open on November 2; parents are notified once times are listed.',
+        'Parent/Teacher Conferences open on November 2; calendars for choosing a meeting open then.',
+        'Parent/Teacher Conferences open on November 2; the only change that day is the online list.',
+    )
+    assert len(booking) >= 12
+    for body in booking:
+        em = _note('ps9unc', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+               'gmail_id': 'ps9unc', '_carried_id': 'ev-ps9unc'}
+        parsed = {'events': [row], 'action_items': []}
+        out, _ = _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert out['applied'] == 0, body
+        assert out['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event'), body
+        before = len(db.calls)
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 0, body
+        assert len(db.calls) == before, body
+
+    cut = (
+        ('Parent/Teacher Conferences open on November 2; scheduling begins in ParentSquare.',
+         'Parent/Teacher Conferences open on November 2'),
+        ('Parent/Teacher Conferences open on November 2; appointment times become available in ParentSquare.',
+         'Parent/Teacher Conferences open on November 2'),
+        ('Good morning. Parent/Teacher Conferences open on November 2; the schedule goes live that morning.',
+         'Parent/Teacher Conferences open on November 2'),
+        ('Hello families. Parent/Teacher Conferences open on November 2; the office posts the meeting grid online.',
+         'Parent/Teacher Conferences open on November 2'),
+    )
+    for body, quote in cut:
+        em = _note('ps9unccut', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+               'gmail_id': 'ps9unccut', '_carried_id': 'ev-ps9unccut'}
+        parsed = {'events': [row], 'action_items': []}
+        out, _ = _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+             'quote': quote}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', (body, quote)
+        assert out['applied'] == 0, (body, quote)
+        assert out['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event'), (body, quote)
+        before = len(db.calls)
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 0, (body, quote)
+        assert len(db.calls) == before, (body, quote)
+
+    fills = (
+        "Parent/Teacher Conferences are on November 5; please bring your child's reading book.",
+        'Parent/Teacher Conferences are on November 5; teachers will share a selection of student work.',
+        'Parent/Teacher Conferences are on November 5; please bring a pencil and a notebook.',
+        'Parent/Teacher Conferences are on November 5; teachers will show recent writing samples.',
+        'Parent/Teacher Conferences are on November 5; pack a snack for your child.',
+        'Parent/Teacher Conferences are on November 5; the nurse will be in the hallway.',
+        'Parent/Teacher Conferences are on November 5; siblings can read in the library.',
+        'Parent/Teacher Conferences are on November 5; plan to stay about twenty minutes.',
+        'Parent/Teacher Conferences are on November 5; photos of class projects will be on the table.',
+        'Parent/Teacher Conferences are on November 5; you may ask about homework habits.',
+        'Parent/Teacher Conferences are on November 5; the counselor sits in on the first meeting.',
+        'Parent/Teacher Conferences are on November 5; a folder of work comes home that afternoon.',
+        "Parent/Teacher Conferences open on November 5; please bring your child's reading book.",
+        "Parent/Teacher Conferences open on November 5; appointments are in your child's classroom.",
+    )
+    assert len(fills) >= 12
+    for body in fills:
+        em = _note('ps9bring2', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+               'gmail_id': 'ps9bring2', '_carried_id': 'ev-ps9bring2'}
+        parsed = {'events': [row], 'action_items': []}
+        _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 1, body
+        assert db.calls[-1][3] == '2026-11-05', body

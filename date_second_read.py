@@ -1499,19 +1499,81 @@ def _with_note_is_other_act(text, inst):
         for w in re.findall(r"[a-z0-9]+", body.lower()))
 
 
-def _trailing_is_other_act(after, inst):
+# "Open on November 2" can be the meetings or only the sign-up window.
+# A later clause makes it uncertain unless that clause is still the
+# meeting (where, how long, what to bring, who is there). "Are on
+# November 5" already says the meetings are that day.
+_AMBIGUOUS_DAY = frozenset({'open', 'opens', 'opening'})
+_VISIT_LEAD_RE = re.compile(
+    r'(?i)^(?:please\s+)?(?:bring|come|enter|use|pack|arrive|join|attend|wait)\b')
+
+
+def _main_plainly_states_the_day(before, inst):
+    """The words in front already say the event happens on this date.
+    "Are on", "take place", "happen", "scheduled for", and "please
+    attend" do. "Open on" does not, until the rest of the sentence
+    agrees."""
+    verb, window, at = _date_governor(before)
+    if window or not verb or verb in _AMBIGUOUS_DAY:
+        return False
+    if verb in _BOOKING_VERBS or verb == 'sign':
+        return False
+    plain = _occurrence_is_plain(before, at, inst, verb)
+    if verb in _APPOINT_VERBS and plain and _subject_is_event(before, at, inst):
+        return True
+    if verb in _HAPPENING and plain and _subject_is_event(before, at, inst):
+        return True
+    if (verb in _COPULA and _copula_names_the_date(before, at)
+            and _subject_is_event(before, at, inst)):
+        return True
+    if verb in _INVITE_VERBS and plain and _object_is_event(before, at, inst):
+        return True
+    return False
+
+
+def _later_is_meeting(rest, inst):
+    """The clause after the date is still about the meeting itself.
+    Where it is, how long it lasts, what to bring, or when to arrive.
+    A schedule starting, or times becoming available, is not."""
+    raw = str(rest or '').strip()
+    if not raw:
+        return False
+    if _is_person_note(raw) or _is_arrival_time(raw) or _only_place_or_room(raw):
+        return True
+    if re.search(r'(?i)\bavailable\b', raw) or _ADMIN_NOUN_RE.search(raw):
+        return False
+    if _VISIT_LEAD_RE.match(raw):
+        return True
+    skip = set(_STOP_TOKENS) | set(_ADVERBS) | {'each', 'every', 'please'}
+    for w in re.findall(r"[a-z0-9]+", raw.lower()):
+        if w in skip or len(w) < 3:
+            continue
+        return w in {'appointment', 'appointments'}
+    return False
+
+
+def _later_clause_is_uncertain(rest, inst, before):
+    """A later clause leaves the date alone unless the sentence already
+    says the event is that day, or the clause is still the meeting."""
+    if not str(rest or '').strip():
+        return False
+    if _later_is_meeting(rest, inst):
+        return False
+    if _main_plainly_states_the_day(before, inst):
+        return False
+    return True
+
+
+def _trailing_is_other_act(after, inst, before=''):
     """True when the words after the date are not the event happening.
     A clock, a short place, a room, a teacher, or when the doors open
-    can follow the date. A booking line after a semicolon, a "with"
-    note that names another act, or a booking instruction cannot."""
+    can follow the date. A later clause that is not plainly the meeting
+    makes an "open on" day uncertain, so the row stays."""
     raw = str(after or '').strip()
     if not raw:
         return False
     if raw[:1] == ';':
-        rest = raw[1:].strip()
-        # Directions and what to bring are the event's own day.
-        # A booking or sign-up line is not.
-        return bool(rest) and _tail_is_booking(rest, inst)
+        return _later_clause_is_uncertain(raw[1:].strip(), inst, before)
     if raw[:1] == ',':
         return False
     if re.match(r'(?i)^(?:with|without|including|plus)\b', raw):
@@ -1522,8 +1584,7 @@ def _trailing_is_other_act(after, inst):
     if not left or left[:1] == ',':
         return False
     if left[:1] == ';':
-        rest = left[1:].strip()
-        return bool(rest) and _tail_is_booking(rest, inst)
+        return _later_clause_is_uncertain(left[1:].strip(), inst, before)
     if re.match(r'(?i)^(?:with|without|including|plus)\b', left):
         return _with_note_is_other_act(left, inst)
     if _starts_with_event(left, inst):
@@ -1534,29 +1595,58 @@ def _trailing_is_other_act(after, inst):
         for w in re.findall(r"[a-z0-9]+", left.lower()))
 
 
-def _purpose_hides_the_event(after, inst):
+# "for booking" and "to select" name another act. "for your child"
+# and "to stay" do not, once the sentence already says the event
+# is that day.
+_PURPOSE_ACTS = frozenset({
+    'book', 'books', 'booked', 'booking', 'register', 'registered',
+    'signup', 'signups', 'select', 'selects', 'selected', 'selecting',
+    'selection', 'choose', 'chooses', 'choosing', 'pick', 'picks',
+    'picking', 'reserve', 'reserved', 'reserving', 'reservation',
+    'enroll', 'enrolled', 'enrolling', 'enrollment', 'rsvp', 'rsvps',
+    'slot', 'slots',
+})
+
+
+def _purpose_is_other_act(text):
+    words = re.findall(r"[a-z0-9]+", str(text or '').lower())
+    if any(w in _PURPOSE_ACTS for w in words):
+        return True
+    return bool(_ADMIN_NOUN_RE.search(text or '') or _SIGNUP_MATTER_RE.search(text or ''))
+
+
+def _purpose_hides_the_event(after, inst, before=''):
     """The date is some other act when a purpose follows it. A place, a
     dash, a clock, or a time range in between does not make that purpose
     the event. "Bootcamp for teams" names the event first, so that "for"
-    belongs to the event."""
+    belongs to the event. Once the sentence already says the meetings
+    are that day, "for your child" and "to stay" stay with the meeting.
+    "for booking" and "to select" still do not."""
     text = str(after or '')
+    plainly = _main_plainly_states_the_day(before, inst)
     for m in re.finditer(r'(?i)\b(?:for|so)\b', text):
         if _event_named_in(text[:m.start()], inst):
             continue
-        if not _head_is_event(_head_word(text[m.end():]), inst):
-            return True
+        if _head_is_event(_head_word(text[m.end():]), inst):
+            continue
+        if plainly and not _purpose_is_other_act(text[m.end():]):
+            continue
+        return True
     for m in re.finditer(r'(?i)\bto\s+([a-z]+)\b', text):
         word = m.group(1)
         if word in _MONTH_WORDS or word in _WEEKDAY_WORDS or word in _STOP_TOKENS:
             continue
         if _event_named_in(text[:m.start()], inst):
             continue
-        if not _head_is_event(word, inst):
-            return True
+        if _head_is_event(word, inst):
+            continue
+        if plainly and word not in _PURPOSE_ACTS and not _purpose_is_other_act(text[m.end():]):
+            continue
+        return True
     return False
 
 
-def _after_renames_away(after, inst):
+def _after_renames_away(after, inst, before=''):
     """True when the words after the date say it is something other than
     the event. A purpose counts wherever it sits ("for booking", "in the
     portal for booking", "from 9 AM to 5 PM for booking", "- for
@@ -1564,15 +1654,16 @@ def _after_renames_away(after, inst):
     required") does not. A "with" note does when it names another act
     ("with appointment selection"), and does not when it is only a
     condition ("with advance registration required"). "Bootcamp for
-    teams" names the event before the "for", so it is not this."""
+    teams" names the event before the "for", so it is not this. A later
+    clause that is not the meeting makes "open on" uncertain."""
     raw = str(after or '').strip()
-    if _trailing_is_other_act(raw, inst):
+    if _trailing_is_other_act(raw, inst, before):
         return True
-    if _purpose_hides_the_event(raw, inst):
+    if _purpose_hides_the_event(raw, inst, before):
         return True
     skipped = _skip_date_furniture(raw)
     if skipped != raw:
-        return _after_renames_away(skipped, inst) if skipped else False
+        return _after_renames_away(skipped, inst, before) if skipped else False
     raw = str(after or '')
     if re.match(r'(?i)^\s*(?:with|without|including|plus)\b', raw):
         return False
@@ -1721,7 +1812,7 @@ def _describes_event(before, after, row, kind):
     inst = _instance_tokens(row, kind)
     if not inst:
         return False
-    if _after_renames_away(after, inst):
+    if _after_renames_away(after, inst, before):
         return False
     # "start accepting reservations on November 2": a sign-up noun sits
     # in front of the date, so the date is that act, not the event.
