@@ -844,6 +844,21 @@ def _shared_meridiem_ranges(quote):
     return out
 
 
+def _unmarked_daytime_clock(raw):
+    """True for "9:05" with no AM or PM and an hour of 1-12. "14:30",
+    "9:05 AM", noon, and midnight are real clocks. The later time repair
+    uses this same check, so a bare clock the second read refuses cannot
+    come back as "time to confirm"."""
+    text = str(raw or '')
+    if re.search(r'(?i)(?:a\.?m\.?|p\.?m\.?|noon|midnight)\b', text):
+        return False
+    try:
+        hour = int(text.split(':')[0].strip())
+    except ValueError:
+        return True
+    return hour < 13
+
+
 def _quote_clocks(quote):
     """(starts, ends): every clock the quote states, as HH:MM, split into
     the ones that can be a start and the ones that are plainly an end (the
@@ -869,14 +884,9 @@ def _quote_clocks(quote):
         # "9:05" with no AM or PM is not a start time. A send-time in a
         # header often looks like that, and so does a bare clock copied
         # from one. 24-hour times (14:30) stay, and so do noon and midnight.
-        if not re.search(r'(?i)(?:a\.?m\.?|p\.?m\.?|noon|midnight)\b', raw):
-            try:
-                bare_hour = int(str(raw).split(':')[0])
-            except ValueError:
-                bare_hour = 0
-            if bare_hour < 13:
-                prev_end = m.end()
-                continue
+        if _unmarked_daytime_clock(raw):
+            prev_end = m.end()
+            continue
         before = (quote or '')[:m.start()]
         is_end = False
         if prev_end is not None and _RANGE_JOIN_RE.match((quote or '')[prev_end:m.start()]):
@@ -1153,15 +1163,12 @@ def _unsupported_part(part, email_text, anchor, letter_day, row_day):
     return ''
 
 
-# A date is the event's day only when the words clearly say so. The safe
-# guess is that it is not: a sign-up, a deadline, a booking, or anything
-# we cannot place stays off the row and out of the database. Clear yeses:
-# the event is the subject of a happening verb ("conferences take place
-# November 5", "which open November 5", "please join us for the
-# conferences on November 5"), or the date sits right on the event's name
-# ("October 24 Bootcamp"). "is the deadline", "can be booked", and "which
-# you can sign up for" are not that. A "with ..." hanger does not change
-# the day.
+# A date is the event's day only when it attaches to the event itself.
+# The verb closest to the date has to be the event happening ("take
+# place", "opens", "are November 5", "are scheduled for", "please attend
+# … on"). A booking or a window ("to book on", "reserved starting",
+# "which is the deadline") does not attach, so the row and the stored
+# date stay. Anything that is not clearly attached stays too.
 _RELATIVE_CUT_RE = re.compile(
     r'(?i),\s*(?:which|that|who|whom|whose)\b')
 _RELATIVE_WORD_RE = re.compile(
@@ -1259,20 +1266,27 @@ def _head_is_event(head, inst):
     return any(_covered(tok, got) or _covered(head, {tok}) for tok in inst)
 
 
-# Booking and sign-up actions. A bare "book" is not here: "Book Fair" is
-# an event. "booked", "booking", "sign up" and "scheduling" are actions.
-_ADMIN_VERB_RE = re.compile(
-    r'(?i)\b(?:booked|booking|register(?:ed|ing)?|sign[\s-]?ups?|'
-    r'schedul(?:e|ed|ing)|rsvps?|enroll(?:ed|ing)?|enrol(?:led|ling)?)\b')
-_AUX_ONLY = frozenset({
-    'will', 'would', 'can', 'could', 'may', 'might', 'must', 'shall',
-    'should', 'do', 'does', 'did', 'please'})
+# The verb the date attaches to. Booking verbs and "sign up" are the
+# action, not the day the event happens. "scheduled for" and "set for"
+# are the event being placed on that day. A bare "book" is a verb only
+# when it is the one next to the date, so "Book Fair is November 5"
+# still reads "is".
+_BOOKING_VERBS = frozenset({
+    'book', 'booked', 'booking', 'reserve', 'reserved', 'reserving',
+    'register', 'registered', 'registering', 'signup', 'rsvp', 'rsvps',
+    'enroll', 'enrolled', 'enrolling'})
+_APPOINT_VERBS = frozenset({'scheduled', 'set'})
 _HAPPENING = frozenset({
-    'is', 'are', 'was', 'were', 'be', 'been',
     'open', 'opens', 'happen', 'happens', 'take', 'takes',
     'begin', 'begins', 'start', 'starts', 'run', 'runs',
     'hold', 'holds', 'held', 'meet', 'meets', 'play', 'plays',
     'go', 'goes'})
+_COPULA = frozenset({'is', 'are', 'was', 'were', 'be', 'been'})
+_INVITE_VERBS = frozenset({
+    'attend', 'attends', 'attending', 'join', 'joins', 'joining',
+    'come', 'comes', 'coming'})
+_WINDOW_WORDS = frozenset({'starting', 'beginning'})
+_DATE_PREPS = frozenset({'on', 'at', 'for'})
 _ADMIN_NOUN_RE = re.compile(
     r'(?i)\b(?:registration|signup|sign[\s-]?ups?|deadline|deadlines|'
     r'reminder|reminders|booking|scheduling)\b')
@@ -1289,8 +1303,9 @@ def _governing_before(before):
 
 def _after_renames_away(after, inst):
     """True when the words after the date say it is something other than
-    the event: "is the deadline", "is when sign-ups begin", ", the last
-    day to book". A new finite clause and a "with ..." hanger do not."""
+    the event: "is the deadline", "which is the deadline to sign up",
+    ", the last day to book". A new finite clause ("registration is
+    required") and a "with ..." hanger do not."""
     raw = str(after or '')
     if re.match(r'(?i)^\s*(?:with|without|including|plus)\b', raw):
         return False
@@ -1299,6 +1314,11 @@ def _after_renames_away(after, inst):
         rest = m.group(1).strip()
         if re.match(r'(?i)(?:with|without|including|plus)\b', rest):
             return False
+        named = re.match(
+            r'(?i)(?:which|that|who|whom|whose)\s+(?:is|are|was|were)\b(.*)$',
+            rest)
+        if named:
+            return not _head_is_event(_head_word(named.group(1)), inst)
         if _RELATIVE_WORD_RE.match(rest) or _APPOS_FINITE_RE.search(rest):
             return False
         return not _head_is_event(_head_word(rest), inst)
@@ -1308,51 +1328,51 @@ def _after_renames_away(after, inst):
     return False
 
 
-def _predicate(phrase):
-    """(verb, subject) of the clause in front of the date. Auxiliaries
-    are skipped, and so is the "be" in "can be booked"."""
-    words = re.findall(r"[a-z0-9]+", str(phrase or '').lower())
-    start = None
-    for i, w in enumerate(words):
-        if w in _AUX_ONLY or w in _HAPPENING:
-            start = i
-            break
-    if start is None:
-        return None, ''
-    i = start
-    while i < len(words) and words[i] in _AUX_ONLY:
-        i += 1
-    while i < len(words) and words[i] in {'be', 'been', 'being'}:
-        nxt = words[i + 1] if i + 1 < len(words) else ''
-        if nxt in _HAPPENING or _ADMIN_VERB_RE.match(nxt):
-            i += 1
+def _phrase_words(phrase):
+    return re.findall(r"[a-z0-9]+", str(phrase or '').lower())
+
+
+def _date_governor(before):
+    """The verb closest to the date, whether a window word ("starting",
+    "beginning") sits between them, and that verb's index. Nouns are
+    walked past, so "available to book on" attaches to book, not to are."""
+    words = _phrase_words(_governing_before(before))
+    window = False
+    verbs = (_BOOKING_VERBS | _APPOINT_VERBS | _HAPPENING | _COPULA
+             | _INVITE_VERBS | {'sign'})
+    for i in range(len(words) - 1, -1, -1):
+        w = words[i]
+        if w in _WINDOW_WORDS:
+            window = True
             continue
-        break
-    verb = words[i] if i < len(words) else None
-    return verb, ' '.join(words[:start])
+        if w == 'up' and i > 0 and words[i - 1] == 'sign':
+            return 'sign', window, i - 1
+        if w in verbs:
+            return w, window, i
+        # Prepositions, auxiliaries, and other nouns sit between the
+        # verb and the date ("available to book on", "will take place").
+    return None, window, None
 
 
-def _happening_subject_is_event(before, inst):
-    verb, subject = _predicate(_governing_before(before))
-    if verb not in _HAPPENING:
-        return False
+def _subject_is_event(before, verb_at, inst):
+    words = _phrase_words(_governing_before(before))[:verb_at]
+    subject = ' '.join(words)
     if _RELATIVE_WORD_RE.match(subject or ''):
-        # "which open" is the event. "which registration opens" is not.
         return not bool(_ADMIN_NOUN_RE.search(subject or ''))
     return _head_is_event(_head_word(subject), inst)
 
 
-def _invitation_to_event(before, inst):
-    """Please join us for the conferences on November 5."""
-    phrase = _governing_before(before)
-    if _ADMIN_NOUN_RE.search(phrase) or _ADMIN_VERB_RE.search(phrase):
-        return False
-    if not re.search(r'(?i)\b(?:join|come|attend|attending)\b', phrase):
-        return False
-    found = re.search(r'(?i)\b(?:for|at)\b(.+)$', phrase)
-    if not found:
-        return False
-    return _head_is_event(_head_word(found.group(1)), inst)
+def _object_is_event(before, verb_at, inst):
+    words = _phrase_words(_governing_before(before))[verb_at + 1:]
+    return _head_is_event(_head_word(' '.join(words)), inst)
+
+
+def _copula_names_the_date(before, verb_at):
+    """Are / is, and the next thing is the date itself ("are November 5",
+    "are Thursday"). "are available" is not that."""
+    words = _phrase_words(_governing_before(before))[verb_at + 1:]
+    skip = _STOP_TOKENS | _WEEKDAY_WORDS | _MONTH_WORDS | _ADVERBS | _AUX_BREAK
+    return not any(w not in skip for w in words)
 
 
 def _date_labels_event(before, after, inst):
@@ -1373,18 +1393,26 @@ def _date_labels_event(before, after, inst):
 
 
 def _describes_event(before, after, row, kind):
-    """True only when this date is clearly the day the event happens.
-    Anything less clear is not, so the row and the stored date stay."""
+    """True only when this date attaches to the event. A window word, a
+    booking verb, or a date we cannot place does not, so the row stays."""
     inst = _instance_tokens(row, kind)
     if not inst:
         return False
     if _after_renames_away(after, inst):
         return False
-    if _ADMIN_VERB_RE.search(_governing_before(before)):
+    verb, window, at = _date_governor(before)
+    if window:
         return False
-    if _happening_subject_is_event(before, inst):
+    if verb in _BOOKING_VERBS or verb == 'sign':
+        return False
+    if verb in _APPOINT_VERBS and _subject_is_event(before, at, inst):
         return True
-    if _invitation_to_event(before, inst):
+    if verb in _HAPPENING and _subject_is_event(before, at, inst):
+        return True
+    if (verb in _COPULA and _copula_names_the_date(before, at)
+            and _subject_is_event(before, at, inst)):
+        return True
+    if verb in _INVITE_VERBS and _object_is_event(before, at, inst):
         return True
     if _date_labels_event(before, after, inst):
         return True
@@ -1706,11 +1734,12 @@ def _unseparated_tail(part):
     """True when this clause still has a second fact glued on. The real
     splitter did not peel it off, so the line stays whole. A tail that
     merely continues a date ("Monday, November 2") is not a second fact.
-    A parenthesis or a bare "and" / "but" is not a clean cut either."""
+    A parenthesis, or a bare "and", "but", "so", or "with", is not a
+    clean cut either."""
     text = str(part or '').strip()
     if re.search(r'\([^)]*[A-Za-z][^)]*\)', text):
         return True
-    if re.search(r'(?i)(?<![,;:])\s+(?:and|but)\s+\S', text):
+    if re.search(r'(?i)(?<![,;:])\s+(?:and|but|so|with)\s+\S', text):
         return True
     raw = _GLUED_TAIL_RE.split(text)
     if len(raw) <= 1:

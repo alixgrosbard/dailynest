@@ -486,8 +486,12 @@ def _clocks_of_clause(unit, email_text, when, row):
         if any(a <= match.start() < b for a, b in covered):
             continue
         end = _abbr_period(text, match.end(), match.group(1))
-        hhmm = dsr._clock_of(match.group(1))
-        if not hhmm:
+        raw_clock = match.group(1)
+        hhmm = dsr._clock_of(raw_clock)
+        # The same bare-clock rule as the second read: "9:05" with no
+        # AM or PM is not a start time, so a refused clock cannot be
+        # written back here.
+        if not hhmm or dsr._unmarked_daytime_clock(raw_clock):
             prev_end = end
             continue
         before = text[:match.start()]

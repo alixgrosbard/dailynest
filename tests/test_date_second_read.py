@@ -1381,6 +1381,9 @@ def test_only_the_stale_clause_goes_and_the_portal_stays():
             'Proofs came home last week and can be viewed via the portal.',
             'Proofs came home last week (extra images are online via the portal).',
             'Proofs came home last week but extra images are online via the portal.',
+            'Proofs came home last week so you can now order extra images via the portal.',
+            'Proofs came home last week with instructions for ordering extra images via the portal.',
+            'Proofs came home last week so extra images are online via the portal.',
     ):
         row_keep = {'title': 'Riverside School: Picture Retake Day',
                     'date': '2026-10-22', 'gmail_id': 'pix1',
@@ -1698,6 +1701,50 @@ def test_a_signup_date_does_not_move_the_conference_or_get_stored():
         assert dsr.store_corrections(db, 'family-ps9', parsed16) == 1, body
         assert db.calls[-1][3] == '2026-11-05', body
 
+    # The date attaches to a booking or a deadline, not to the conference.
+    for body in (
+            'Parent/Teacher Conferences are available to book on November 2.',
+            'Parent/Teacher Conferences can be reserved starting November 2.',
+            'Parent/Teacher Conferences: November 2, which is the deadline to sign up.',
+            'Parent/Teacher Conferences can be scheduled starting November 2.',
+            'Parent/Teacher Conferences are open for booking on November 2.',
+    ):
+        em17 = _note('ps9q', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row17 = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+                 'gmail_id': 'ps9q', '_carried_id': 'ev-ps9q'}
+        parsed17 = {'events': [row17], 'action_items': []}
+        out17, _ = _run(parsed17, [em17], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row17['date'] == '2026-11-05', body
+        assert out17['applied'] == 0, body
+        assert out17['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event'), body
+        before = len(db.calls)
+        assert dsr.store_corrections(db, 'family-ps9', parsed17) == 0, body
+        assert len(db.calls) == before, body
+
+    # A plain "attend" or "scheduled for" is the conference's own day.
+    for body in (
+            'Please attend Parent/Teacher Conferences on November 5.',
+            'Parent/Teacher Conferences are scheduled for November 5.',
+            'Parents should attend Parent/Teacher Conferences on November 5.',
+            'Parent/Teacher Conferences are set for November 5.',
+    ):
+        em18 = _note('ps9r', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row18 = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+                 'gmail_id': 'ps9r', '_carried_id': 'ev-ps9r'}
+        parsed18 = {'events': [row18], 'action_items': []}
+        out18, _ = _run(parsed18, [em18], _rows(
+            {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row18['date'] == '2026-11-05', body
+        assert out18['applied'] == 1, body
+        assert dsr.store_corrections(db, 'family-ps9', parsed18) == 1, body
+        assert db.calls[-1][3] == '2026-11-05', body
+
 
 def test_a_quoted_reply_clock_does_not_time_the_book_fair():
     em = _note('bf1', 'Thu, 15 Oct 2026 09:05:00 -0400',
@@ -1723,6 +1770,31 @@ def test_a_quoted_reply_clock_does_not_time_the_book_fair():
          'quote': 'The Book Fair starts at 9:05 in the library'}),
         letter_day=SUNDAY)
     assert not row2.get('time')
+
+    # The later time repair must not put that bare clock back. "9:05 AM"
+    # still can, because the morning or evening is written down.
+    import stated_time as st
+    row3 = {'title': 'PS. 102: Book Fair', 'date': '2026-10-22',
+            'time': 'time to confirm', 'gmail_id': 'bf2'}
+    parsed3 = {'events': [row3], 'action_items': []}
+    _run(parsed3, [bare], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05',
+         'quote': 'The Book Fair starts at 9:05 in the library'}),
+        letter_day=SUNDAY)
+    st.repair_stated_times(parsed3, [bare], family_timezone='America/New_York')
+    assert row3['time'] == 'time to confirm'
+    assert '09:05' not in str(row3.get('date') or '')
+
+    named = _note('bf3', 'Thu, 15 Oct 2026 09:05:00 -0400',
+                  'The Book Fair starts at 9:05 AM in the library.')
+    row4 = {'title': 'PS. 102: Book Fair', 'date': '2026-10-22',
+            'time': 'time to confirm', 'gmail_id': 'bf3',
+            'source_subject': 'Book Fair'}
+    st.repair_stated_times(
+        {'events': [row4], 'action_items': []}, [named],
+        family_timezone='America/New_York')
+    assert '9:05' in row4['time']
+    assert 'AM' in row4['time'].upper() or 'a.m' in row4['time'].lower()
 
 
 # The seven last days the second read added on Oct 17 and Oct 18, and
