@@ -339,6 +339,102 @@ def _blank_copy_marks(db):
         conn.commit()
 
 
+def test_a_second_account_does_not_receive_one_untagged_copied_day(tmp_path):
+    """One unclear day stays stored and off the other family's letter."""
+    db = _db(str(tmp_path))
+    grace = db.create_user('grace.b.ormond@gmail.com', 'g-grace-two', 'Grace')
+    other = db.create_user('other-avenues@example.com', 'g-other-two', 'Other')
+    db.add_child(grace, 'Riley', school='Avenues The World School')
+    db.add_child(other, 'Bo', school='Avenues The World School')
+    title = 'Thanksgiving break, campus closed'
+    day = {'date': '2026-11-25', 'title': title, 'kind': 'no_school'}
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School', [day],
+        source='web', user_id=grace)
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School', [day],
+        source='web', user_id=other)
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE school_calendar_events SET event_origin = NULL, raw_uid = '' "
+            "WHERE user_id = ?",
+            (other,))
+        conn.commit()
+    kids = [{'name': 'Bo', 'school': 'Avenues The World School'}]
+    hidden = sc.merge_stored_school_days(
+        db, other, {'events': []}, kids, '2026-10-17')
+    assert title not in [event.get('title') for event in hidden['events']]
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE school_calendars SET feed_url = 'https://avenues.example/calendar' "
+            "WHERE user_id = ?",
+            (other,))
+        conn.execute(
+            """INSERT INTO pending_events
+                   (event_id, user_id, title, start_time, source_subject,
+                    source_email_id)
+               VALUES ('other-copy', ?, ?, '2026-11-25T00:00:00',
+                       'published school calendar', '')""",
+            (other, title))
+        conn.commit()
+    kids = [{'name': 'Bo', 'school': 'Avenues The World School'}]
+    hidden = sc.merge_stored_school_days(
+        db, other, {'events': []}, kids, '2026-10-17')
+    assert title not in [event.get('title') for event in hidden['events']]
+    grace_letter = sc.merge_stored_school_days(
+        db, grace, {'events': []},
+        [{'name': 'Riley', 'school': 'Avenues The World School'}], '2026-10-17')
+    assert title in [event.get('title') for event in grace_letter['events']]
+    with db._connection() as conn:
+        removed = sc.purge_copied_shared_dates_sqlite(conn)
+        conn.commit()
+        left = conn.execute(
+            "SELECT title FROM school_calendar_events WHERE user_id = ?",
+            (other,)).fetchall()
+        pending = conn.execute(
+            "SELECT event_id FROM pending_events WHERE event_id = 'other-copy'"
+        ).fetchall()
+    assert removed['events'] == 0
+    assert removed['pending'] == 1
+    assert left and left[0][0] == title
+    assert pending == []
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School', [day],
+        source='manual', user_id=other)
+    shown = sc.merge_stored_school_days(
+        db, other, {'events': []}, kids, '2026-10-17')
+    assert title in [event.get('title') for event in shown['events']]
+    with db._connection() as conn:
+        removed_again = sc.purge_copied_shared_dates_sqlite(conn)
+        conn.commit()
+    assert removed_again['events'] == 0
+    still = {row['title'] for row in db.get_school_calendar_events_for_user(other)}
+    assert title in still
+
+
+def test_a_date_the_family_enters_is_not_treated_as_a_copy(tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('typed@example.com', 'g-typed', 'Typed')
+    db.add_child(uid, 'Bo', school='Avenues The World School')
+    title = 'Thanksgiving break, campus closed'
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-25', 'title': title, 'kind': 'no_school'}],
+        source='manual', user_id=uid)
+    rows = db.get_school_calendar_events_for_user(uid)
+    assert rows and (rows[0].get('event_origin') or '') == 'manual'
+    letter = sc.merge_stored_school_days(
+        db, uid, {'events': []},
+        [{'name': 'Bo', 'school': 'Avenues The World School'}], '2026-10-17')
+    assert title in [event.get('title') for event in letter['events']]
+    with db._connection() as conn:
+        removed = sc.purge_copied_shared_dates_sqlite(conn)
+        conn.commit()
+    assert removed['events'] == 0
+    left = {row['title'] for row in db.get_school_calendar_events_for_user(uid)}
+    assert title in left
+
+
 def test_one_unclear_copied_day_stays_stored_and_off_the_letter(tmp_path):
     """An unclear older day stays stored, and it does not reach a letter."""
     db = _db(str(tmp_path))

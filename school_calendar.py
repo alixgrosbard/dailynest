@@ -1126,11 +1126,18 @@ def _kept_origin(origin, raw_uid='', calendar_source=''):
 
 
 def _origin_for_save(source, feed_url, source_url):
-    """How this save should mark the days it writes."""
+    """How this save should mark the days it writes.
+
+    A missing address is not proof the day was copied. A family who
+    types the day in passes source manual, and that mark stays.
+    """
     if calendar_was_fetched({'feed_url': feed_url, 'source_url': source_url}):
         return 'fetched'
-    if (source or '').strip().lower() in ('upload', 'user_upload', 'manual'):
+    kind = (source or '').strip().lower()
+    if kind in ('upload', 'user_upload'):
         return 'upload'
+    if kind in ('manual', 'added'):
+        return 'manual'
     return 'copied'
 
 

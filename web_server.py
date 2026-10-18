@@ -25672,8 +25672,11 @@ def admin_school_calendar_set_dates():
         payload['stored'] = False
         payload['error'] = 'name the account with &user='
         return jsonify(payload), 400
+    # A preset is the shared list. Dates this account types in are its own.
+    entered = body is not None
     cal = _sc.apply_dates(
-        db, school, school_name, dates, source='web', user_id=account['id'])
+        db, school, school_name, dates,
+        source='manual' if entered else 'web', user_id=account['id'])
     payload['stored'] = True
     payload['calendar'] = cal
     return jsonify(payload)
