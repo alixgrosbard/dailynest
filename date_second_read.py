@@ -1526,22 +1526,24 @@ _BOOKING_BARE_RE = re.compile(
     r'\bbooks?\s+(?:(?:a|an|the|your|their|his|her|our)\s+)?'
     r'(?:appointments?|slots?|times?|meetings?|conferences?|visits?)'
     r')')
-# The thing she would be taking. "An appointment" and "a meeting time"
-# count whoever the verb is. "Appointments are in the classroom" does
-# not. "During their class visit" does not.
-_SIGNUP_TAKEN_RE = re.compile(
+# She is being offered a time: "can claim appointments", "choose
+# times", "claim a spot", "a 15-minute block", "select sessions".
+# The noun can be plural, and words can sit in front of it.
+_TIME_OFFER_NOUN = (
+    r'appointments?|times?|spots?|blocks?|sessions?|slots?|'
+    r'meetings?|conferences?|conversations?|choices?|reservations?'
+)
+_OFFERED_TIME_RE = re.compile(
     r'(?i)(?:'
-    r'\b(?:an|a|the|their|your|his|her|our|one|any|open)\s+appointments?\b'
+    r'\b(?:can|may|should|must|will|to|please|lets?)\s+\w+\s+'
+    r'(?:[\w-]+\s+){0,6}(?:' + _TIME_OFFER_NOUN + r')\b'
+    r'|^(?:please\s+)?(?!(?:the|a|an|your|their|his|her|our|its|this|'
+    r'that|these|those|families|parents|children|child|volunteers|'
+    r'teachers|students|guardians|caregivers|shoppers|kids|each|every)\b)'
+    r'\w+\s+(?:[\w-]+\s+){0,6}(?:' + _TIME_OFFER_NOUN + r')\b'
     r'|\bappointments?\b.{0,40}\b(?:requested|released|posted)\b'
-    r'|\bslots?\b'
-    r'|\b(?:meeting|conference|classroom|preferred)\s+times?\b'
-    r'|\b(?:an|a|the|their|your|one|any)\s+times?\b'
-    r'|\b(?:an|a|the|their|your|his|her|our|one|any|open)\s+'
-    r'(?:\w+\s+)?meetings?\b'
-    r'|\b(?:an|a|the|their|your|one)\s+conferences?\b'
-    r'|\b(?:an|a|the|their|your|one|first|second)\s+choices?\b'
-    r'|\bsecond\s+choices?\b'
-    r'|\bconversations?\b'
+    r'|\brequests?\s+for\b'
+    r'|\b(?:appointments?|conferences?|sessions?|times?)\b.{0,50}\bare due\b'
     r')')
 
 
@@ -1607,13 +1609,33 @@ def _books_a_visit(raw):
     return False
 
 
-def _later_clause_asks_to_arrange(rest):
-    """The next line is a booking step when she is taking a time, a
-    slot, or an appointment, whatever the verb is. Choosing books
-    during a class visit, or requesting donations, is the event."""
-    raw = str(rest or '')
-    if _BOOKING_BARE_RE.search(raw) or _SIGNUP_TAKEN_RE.search(raw):
+def _describes_the_meeting(raw):
+    """The line is about the event itself. How long her appointment
+    lasts, which room the meeting uses, or a choice of books."""
+    if re.search(
+            r'(?i)\b(?:meeting|conference)\s+rooms?\b', raw or ''):
         return True
+    if re.search(
+            r'(?i)\bchoice\s+of\s+(?:the\s+)?(?:paperback|hardcover|'
+            r'books?|titles?|comics?|paperbacks?|hardcovers?)\b', raw or ''):
+        return True
+    if re.search(
+            r'(?i)\b(?:appointments?|meetings?|visits?|sessions?)\b'
+            r'.{0,40}\b(?:lasts?|runs?|includes?|is|are)\b', raw or ''):
+        return True
+    return False
+
+
+def _later_clause_asks_to_arrange(rest):
+    """The next line is a booking step when she is offered a time,
+    a spot, or a session, whatever the verb is. How long the
+    appointment lasts, the meeting room, and a choice of books are
+    the event."""
+    raw = str(rest or '')
+    if _BOOKING_BARE_RE.search(raw) or _OFFERED_TIME_RE.search(raw):
+        return True
+    if _describes_the_meeting(raw):
+        return False
     return _books_a_visit(raw)
 
 
