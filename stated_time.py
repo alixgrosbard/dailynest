@@ -34,6 +34,7 @@ stays "time to confirm".
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
@@ -123,13 +124,42 @@ def emails_for_this_letter(emails, originals=None):
     return pool
 
 
-def repair_stated_times(parsed, emails, family_timezone=None):
+# The whole pass gets this long per letter, then stops and the letter goes
+# out as written. On Oct 17 this pass ran for hours on long emails and
+# held every evening letter (CPU pinned from 2:12pm ET).
+TIME_BUDGET_SECONDS = 20.0
+
+
+class _OutOfTime(Exception):
+    pass
+
+
+def repair_stated_times(parsed, emails, family_timezone=None,
+                        budget_seconds=None):
     """Fill "time to confirm" from this call's emails, and put a dropped
-    zone back on the same clock. Returns the same parsed dict."""
+    zone back on the same clock. Returns the same parsed dict. Stops when
+    the time budget is spent; rows already repaired keep their repair."""
     if not isinstance(parsed, dict):
         return parsed
+    budget = TIME_BUDGET_SECONDS if budget_seconds is None else budget_seconds
+    deadline = time.monotonic() + max(0.0, float(budget))
     family_tz = str(family_timezone or '').strip()
     email_list = emails_for_this_letter(emails)
+    restored = labeled = 0
+    try:
+        restored, labeled = _repair_rows(parsed, email_list, family_tz,
+                                         deadline)
+    except _OutOfTime as stop:
+        restored, labeled = stop.args
+        print(f'[stated-time] stopped: time budget spent '
+              f'({budget:.0f}s); restored={restored} labeled={labeled}')
+        return parsed
+    if restored or labeled:
+        print(f'[stated-time] restored={restored} labeled={labeled}')
+    return parsed
+
+
+def _repair_rows(parsed, email_list, family_tz, deadline):
     restored = labeled = 0
     for row in parsed.get('events') or []:
         if _skip(row):
@@ -138,7 +168,11 @@ def repair_stated_times(parsed, emails, family_timezone=None):
         have = '' if phrase else (dsr._clock_of(row.get('time')) or '')
         if not phrase and not have:
             continue
-        chosen = _choose(_readings(row, email_list, family_tz))
+        try:
+            readings = _readings(row, email_list, family_tz, deadline)
+        except _OutOfTime:
+            raise _OutOfTime(restored, labeled)
+        chosen = _choose(readings)
         if not chosen:
             continue
         event_day = _event_day(row)
@@ -159,17 +193,21 @@ def repair_stated_times(parsed, emails, family_timezone=None):
             continue
         _write(row, shown, local_day, date_hhmm)
         labeled += 1
-    if restored or labeled:
-        print(f'[stated-time] restored={restored} labeled={labeled}')
-    return parsed
+    return restored, labeled
 
 
 # ----------------------------------------------------------------- reading
 
 
-def _readings(row, emails, family_tz=''):
+def _check(deadline):
+    if deadline is not None and time.monotonic() > deadline:
+        raise _OutOfTime()
+
+
+def _readings(row, emails, family_tz='', deadline=None):
     out = []
     for email in emails:
+        _check(deadline)
         text = dsr._email_text(email)
         if not _about(email, row, text):
             continue
@@ -182,7 +220,12 @@ def _readings(row, emails, family_tz=''):
         clauses = []
         for unit in dsr._clauses(text):
             clauses.extend(_same_event_clauses(unit))
-        tied = [c for c in clauses if _tied_to_row(c, row, text)]
+        tied = []
+        for n, c in enumerate(clauses):
+            if n % 50 == 0:
+                _check(deadline)
+            if _tied_to_row(c, row, text):
+                tied.append(c)
         kind, stmt = _for_this_day(
             tied, text, when, row, _event_day(row), family_tz)
         if kind == 'tie':

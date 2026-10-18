@@ -38,6 +38,7 @@ NOT COVERED HERE, on purpose:
     them.
 """
 
+import json
 import os
 import re
 
@@ -362,10 +363,35 @@ def test_blog_copy_leads_with_the_monthly_frame():
 
 
 def test_structured_data_offer_is_the_monthly_price():
-    """The schema.org Offer is what Google can surface in a rich result, so it
-    is a customer-facing price. It read 20.75 until this sweep, a twelfth of a
-    $249 annual price nobody is on."""
+    """The schema.org Offer price is what Google shows when a price and a
+    price specification are both present. It stays the monthly figure. It
+    read 20.75 until this sweep, a twelfth of a $249 annual price nobody is
+    on. The year total of 119 is allowed only on the year unit, because
+    9.99 times 12 is not 119."""
     src = _strip_comments(_read('templates/base.html'))
-    prices = re.findall(r'"price":\s*"([\d.]+)"', src)
-    assert prices == ['9.99'], prices
-    assert '"priceCurrency": "USD"' in src
+    blocks = re.findall(
+        r'<script type="application/ld\+json">\s*(.*?)\s*</script>',
+        src,
+        re.S,
+    )
+    offers = []
+    for raw in blocks:
+        data = json.loads(raw)
+        offer = data.get('offers')
+        if isinstance(offer, dict) and 'price' in offer:
+            offers.append(offer)
+    assert offers, 'expected an offer with a price'
+    for offer in offers:
+        assert offer['price'] == '9.99'
+        assert offer['priceCurrency'] == 'USD'
+        specs = offer.get('priceSpecification') or []
+        monthly = [
+            spec for spec in specs
+            if (spec.get('referenceQuantity') or {}).get('unitCode') == 'MON'
+        ]
+        yearly = [
+            spec for spec in specs
+            if (spec.get('referenceQuantity') or {}).get('unitCode') == 'ANN'
+        ]
+        assert [spec['price'] for spec in monthly] == ['9.99']
+        assert [spec['price'] for spec in yearly] == ['119']
