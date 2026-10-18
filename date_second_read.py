@@ -1429,6 +1429,43 @@ def _plain_event_detail(text, inst):
     return _is_person_note(s) or _is_arrival_time(s)
 
 
+# Picking a time, signing up, or a registration window that is open.
+# "registration is required" and "sign-ups already closed" are not this:
+# those are conditions on the event's own day.
+_BOOKING_TAIL_RE = re.compile(
+    r'(?i)\b(?:'
+    r'pick(?:s|ing)?|choos(?:e|es|ing)|select(?:s|ing)?|'
+    r'book(?:s|ed|ing)?|reserv(?:e|es|ed|ing|ation|ations)|'
+    r'enroll(?:s|ed|ing|ment)?|rsvps?|'
+    r'appointments?|slots?|'
+    r'regist(?:er|ers|ered|ering|ration|rations)|'
+    r'sign[\s-]?ups?'
+    r')\b')
+_STATUS_ONLY_RE = re.compile(
+    r'(?i)\b(?:required|closed|needed|mandatory|optional|'
+    r'complete|completed|finished)\b')
+_AVAIL_RE = re.compile(r'(?i)\b(?:available|opens?|opening)\b')
+_ACT_VERB_RE = re.compile(
+    r'(?i)\b(?:pick(?:s|ing)?|choos(?:e|es|ing)|select(?:s|ing)?|'
+    r'book(?:s|ed|ing)?|reserv(?:e|es|ed|ing)|slots?|appointments?)\b')
+
+
+def _tail_is_booking(text, inst):
+    """True when this tail is about booking, signing up, or picking a slot.
+    "registration is available" is that. "registration is required" and
+    "please enter through the front doors" are not."""
+    del inst
+    raw = str(text or '')
+    if not raw.strip():
+        return False
+    if _is_person_note(raw) or _is_arrival_time(raw) or _only_place_or_room(raw):
+        return False
+    if (_STATUS_ONLY_RE.search(raw) and not _AVAIL_RE.search(raw)
+            and not _ACT_VERB_RE.search(raw)):
+        return False
+    return bool(_BOOKING_TAIL_RE.search(raw))
+
+
 def _with_note_is_other_act(text, inst):
     """A "with" note is a different act when it names something besides
     the event. "with appointment selection in ParentSquare" is the
@@ -1464,9 +1501,9 @@ def _trailing_is_other_act(after, inst):
         return False
     if raw[:1] == ';':
         rest = raw[1:].strip()
-        if not rest or _plain_event_detail(rest, inst):
-            return False
-        return True
+        # Directions and what to bring are the event's own day.
+        # A booking or sign-up line is not.
+        return bool(rest) and _tail_is_booking(rest, inst)
     if raw[:1] == ',':
         return False
     if re.match(r'(?i)^(?:with|without|including|plus)\b', raw):
@@ -1478,9 +1515,7 @@ def _trailing_is_other_act(after, inst):
         return False
     if left[:1] == ';':
         rest = left[1:].strip()
-        if not rest or _plain_event_detail(rest, inst):
-            return False
-        return True
+        return bool(rest) and _tail_is_booking(rest, inst)
     if re.match(r'(?i)^(?:with|without|including|plus)\b', left):
         return _with_note_is_other_act(left, inst)
     if _starts_with_event(left, inst):
@@ -1557,6 +1592,10 @@ def _after_renames_away(after, inst):
         # "appointment booking is available" is a different act. A finite
         # verb by itself does not decide.
         if _APPOS_FINITE_RE.search(rest):
+            # "registration is available" is the sign-up window.
+            # "registration is required" is only a condition.
+            if _tail_is_booking(rest, inst):
+                return True
             head = _head_word(rest)
             if _head_is_event(head, inst):
                 return False
@@ -1709,11 +1748,10 @@ def _span_is_signup(before, after, owns_after, row, kind):
     return not _describes_event(before, after, row, kind)
 
 
-def _extend_after(wider, clause, hit, after):
-    """The rest of the email sentence after this date. A shortened quote
-    or a comma split must not hide a booking line in that same sentence.
-    The next sentence is not part of it. A tail the clause already carries
-    stays as the clause read it."""
+def _extend_after(wider, clause, hit, after, anchor=None):
+    """The rest of the email sentence after this date, even when a clock
+    already follows the date. A comma split or a short quote must not hide
+    the booking line. The next sentence, and a later date, stay out."""
     if not wider or not clause:
         return after
     pos = str(wider).find(clause)
@@ -1735,19 +1773,29 @@ def _extend_after(wider, clause, hit, after):
     local = str(after or '')
     if not rest.strip():
         return after
-    if _norm(local).rstrip('.') == _norm(rest).rstrip('.'):
+    local_n = _norm(local).rstrip('.')
+    rest_n = _norm(rest).rstrip('.')
+    if local_n == rest_n:
         return after
-    # The split dropped this tail, or the quote stopped before a semicolon
-    # the email still has.
-    if not local.strip() or (';' in rest and ';' not in local):
-        return rest
-    return after
+    if local_n and not rest_n.startswith(local_n) and not (
+            ';' in rest and ';' not in local):
+        return after
+    raw_loc = local.strip().rstrip('.')
+    raw_rest = rest.strip()
+    if raw_loc and raw_rest.lower().startswith(raw_loc.lower()):
+        suffix = raw_rest[len(raw_loc):]
+    else:
+        suffix = rest
+    # A later date belongs to its own words. Don't pull it onto this one.
+    if suffix.strip() and find_dates(suffix, anchor=anchor):
+        return after
+    return rest
 
 
 def _cue_marks_admin(clause, hit, anchor, row, kind, wider=''):
     """The date does not describe the event, or a deadline cue sits on it."""
     before, after, owns_after = _date_span(clause, hit, anchor)
-    after = _extend_after(wider, clause, hit, after)
+    after = _extend_after(wider, clause, hit, after, anchor)
     if _span_is_signup(before, after, owns_after, row, kind):
         return True
     start = hit.get('start', 0) or 0
