@@ -379,15 +379,22 @@ _letter_words = contextvars.ContextVar('dailynest_letter_words', default=None)
 
 
 class letter_words:
-    """The cache for the letter pass currently running in this context.
-    A pass already inside one reuses it, so a nested call cannot wipe the
-    outer letter or see a different family's words."""
+    """The cache for one letter owner. A nested pass reuses it only when
+    the owner is the same letter. A different family gets its own cache
+    and puts the outer one back when it returns, so neither side keeps
+    the other's words."""
+
+    def __init__(self, owner=None):
+        self.owner = owner
 
     def __enter__(self):
+        current = _letter_words.get()
         self._token = None
-        if _letter_words.get() is None:
-            self._token = _letter_words.set({})
-        return _letter_words.get()
+        if current is not None and current.get('owner') == self.owner:
+            return current['words']
+        frame = {'owner': self.owner, 'words': {}}
+        self._token = _letter_words.set(frame)
+        return frame['words']
 
     def __exit__(self, *_exc):
         if self._token is not None:
@@ -398,7 +405,9 @@ class letter_words:
 def _with_letter_words(fn):
     @functools.wraps(fn)
     def wrapped(*args, **kwargs):
-        with letter_words():
+        parsed = args[0] if args else kwargs.get('parsed')
+        owner = kwargs.get('user_id') or id(parsed)
+        with letter_words(owner):
             return fn(*args, **kwargs)
     return wrapped
 
@@ -406,7 +415,8 @@ def _with_letter_words(fn):
 def _email_words(text):
     """`_words` of one email. Cached only while a letter pass is open."""
     text = str(text or '')
-    cache = _letter_words.get()
+    frame = _letter_words.get()
+    cache = None if frame is None else frame.get('words')
     if cache is None:
         return frozenset(_words(text))
     hit = cache.get(text)
@@ -1143,51 +1153,78 @@ def _unsupported_part(part, email_text, anchor, letter_day, row_day):
     return ''
 
 
-# A date that is when you sign up, register, get a reminder, or hit a
-# deadline. It is not the day the event happens. Words may sit between
-# the noun and the verb ("Registration for Parent/Teacher Conferences
-# opens November 2"). The cue belongs to the date it sits against, so
-# "conferences are November 5 and registration opens November 2" still
-# has November 5 as the event. A cue after the date counts when no later
-# date owns it ("November 2 is when registration opens").
-_ADMIN_NOUN = (
-    r'sign[\s-]?ups?|registration|register|enrol(?:l(?:ment)?)?|rsvp|reminder')
-_ADMIN_VERB = (
-    r'open|opens|opening|opened|close|closes|closing|closed|'
-    r'begin|begins|start|starts|due|by')
-_NOT_THE_EVENT_RE = re.compile(
-    r'(?i)(?:'
-    rf'\b(?:{_ADMIN_NOUN})\b(?:[\s/.,\'’-]+\w+){{0,10}}?\s+\b(?:{_ADMIN_VERB})\b|'
-    rf'\b(?:{_ADMIN_VERB})\b(?:[\s/.,\'’-]+\w+){{0,8}}?\s+\b(?:{_ADMIN_NOUN})\b|'
-    r'\b(?:schedule|sign[\s-]?up|register|rsvp)\s+by\b|'
+# A date belongs to a sign-up when THAT date's own words are the sign-up,
+# not when a sign-up word sits earlier in the sentence. "Register for
+# conferences on November 2" and "registration is available November 2"
+# are the sign-up. "Registration is required, which open November 5"
+# is the conference: the date belongs to "which open", and the comma
+# cuts the registration words off from it.
+_RELATIVE_CUT_RE = re.compile(
+    r'(?i),\s*(?:which|that|who|whom|whose)\b')
+_SIGNUP_LEAD_RE = re.compile(
+    r'(?i)(?:^|[.!;]\s+)(?:please\s+)?(?:register|sign[\s-]?up|enrol|rsvp)\b')
+_SIGNUP_SUBJECT_RE = re.compile(
+    r'(?i)\b(?:registration|sign[\s-]?ups?|enrol(?:lment)?|rsvp)\b'
+    r'(?:[\s/.,\'’-]+\w+){0,6}?\s+'
+    r'\b(?:is|are|was|were|opens?|open|available|required|due|begins?|starts?|closes?)\b')
+_DEADLINE_RE = re.compile(
+    r'(?i)\b(?:due|deadline|no\s+later\s+than)\b|'
     r'\breminder\s+(?:on|for|set|goes|will|sent|out)\b|'
-    r'\b(?:due|deadline|no\s+later\s+than)\b'
-    r')')
+    r'\b(?:schedule|sign[\s-]?up|register|rsvp)\s+by\b|'
+    r'\bsign[\s-]?ups?\s+(?:open|opens|opening|close|closes|begin|begins|start|starts)\b')
+_AFTER_SIGNUP_RE = re.compile(
+    r'(?i)\b(?:is|are)\s+when\b(?:\s+\w+){0,8}?\s+'
+    r'\b(?:registration|sign[\s-]?ups?|enrol(?:lment)?|rsvp)\b|'
+    r'\bwhen\s+(?:registration|sign[\s-]?ups?|enrol(?:lment)?|rsvp)\b')
+
+
+def _date_span(clause, hit, anchor):
+    """(before, after, owns_after) for the words this date belongs to.
+    A relative clause (", which open November 5") does not inherit the
+    sign-up words in front of the comma. `owns_after` is true when no
+    later date in the clause should get those following words instead."""
+    start = hit.get('start', 0) or 0
+    end = start + len(str(hit.get('raw') or ''))
+    want = _day_of(hit.get('date'))
+    left = 0
+    right = len(clause)
+    for other in find_dates(clause, anchor=anchor):
+        os_ = other.get('start', 0) or 0
+        oe = os_ + len(str(other.get('raw') or ''))
+        other_day = _day_of(other.get('date'))
+        if oe <= start and other_day != want and oe > left:
+            left = oe
+        if os_ >= end and other_day != want and os_ < right:
+            right = os_
+    for m in _RELATIVE_CUT_RE.finditer(clause[:start]):
+        if m.end() >= left:
+            left = m.end()
+    return clause[left:start], clause[end:right], right >= len(clause)
+
+
+def _span_is_signup(before, after, owns_after):
+    """The date belongs to a sign-up, reminder or deadline."""
+    if _SIGNUP_LEAD_RE.search(before or ''):
+        return True
+    if _SIGNUP_SUBJECT_RE.search(before or ''):
+        return True
+    if _DEADLINE_RE.search(before or ''):
+        return True
+    if owns_after and (_AFTER_SIGNUP_RE.search(after or '')
+                       or _SIGNUP_SUBJECT_RE.search(after or '')
+                       or _DEADLINE_RE.search(after or '')):
+        return True
+    return False
 
 
 def _cue_marks_admin(clause, hit, anchor):
     """The words that belong to this date, not to the date before it or
     the date after it, say it is a sign-up, reminder or deadline."""
+    before, after, owns_after = _date_span(clause, hit, anchor)
+    if _span_is_signup(before, after, owns_after):
+        return True
     start = hit.get('start', 0) or 0
-    end = start + len(str(hit.get('raw') or ''))
     want = _day_of(hit.get('date'))
-    prev_end = 0
-    next_start = len(clause)
-    for other in find_dates(clause, anchor=anchor):
-        os_ = other.get('start', 0) or 0
-        oe = os_ + len(str(other.get('raw') or ''))
-        other_day = _day_of(other.get('date'))
-        if oe <= start and other_day != want and oe > prev_end:
-            prev_end = oe
-        if os_ >= end and other_day != want and os_ < next_start:
-            next_start = os_
-    before = clause[prev_end:start]
-    if _NOT_THE_EVENT_RE.search(before):
-        return True
-    # "November 2 is when registration opens": the cue follows the date,
-    # and there is no later date in this clause for it to belong to.
-    if next_start >= len(clause) and _NOT_THE_EVENT_RE.search(clause[end:]):
-        return True
     for day, hstart, _hend, cue in _abs_hits(clause, anchor):
         if cue and day == want and abs(hstart - start) < 8:
             return True
@@ -1265,11 +1302,11 @@ def _verify(item, kind, row, email, letter_day):
         if not sentence or not _quote_in(sentence, desc):
             return 'unsure', None, 'sentence not in the detail'
         # The detail is the letter's own words for the letter day. Drop
-        # only the clause that is actually wrong. A semicolon or a
-        # comma-and ("last week, and extra images are online") keeps the
-        # other clause. A cut that would leave "which you can view..."
-        # is refused and the line stays whole.
-        parts = _units(sentence) or [sentence]
+        # only the clause that is actually wrong. A comma keeps the next
+        # clause when that clause can stand on its own ("extra images are
+        # online"). A cut that would leave "can be viewed" or "which you
+        # can view" is refused and the line stays whole.
+        parts = _detail_pieces(sentence) or [sentence]
         bad, reasons = [], []
         for part in parts:
             why = _unsupported_part(part, email_text, anchor, letter_day, row_day)
@@ -1408,33 +1445,93 @@ def _verify(item, kind, row, email, letter_day):
 
 # ---------------------------------------------------------------- applying
 
-_DANGLING_RE = re.compile(
+_FRAGMENT_START_RE = re.compile(
     r'(?i)^(?:which|that|who|whom|whose|when|where|because|although|though|'
-    r'if|unless|until|so)\b')
+    r'if|unless|until|so|and|but|or|nor|can|could|should|would|may|might|'
+    r'must|to)\b')
+_DATE_CONT_RE = re.compile(
+    r'(?i)^(?:\d|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|'
+    r'jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|'
+    r'nov(?:ember)?|dec(?:ember)?|mon(?:day)?|tue(?:s(?:day)?)?|'
+    r'wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|'
+    r'sun(?:day)?)\b')
+_FINITE_CLAUSE_RE = re.compile(
+    r'(?i)\b(?:is|are|was|were|am|have|has|had|do|does|did|'
+    r'can|could|will|would|shall|should|may|might|must)\b')
+
+
+def _comma_piece_splits(part):
+    """A bare comma starts a new clause when the next words are their own
+    sentence ("extra images are online") or a fragment we must not leave
+    behind ("which you can view"). "the day before Tuesday's inspection"
+    stays with the clause it explains."""
+    s = str(part or '').strip()
+    if not s or _DATE_CONT_RE.match(s):
+        return False
+    if _FRAGMENT_START_RE.match(s):
+        return True
+    return bool(_FINITE_CLAUSE_RE.search(s))
+
+
+def _split_commas(unit):
+    """Split a comma-joined line, but keep "Monday, November 2" together."""
+    raw = re.split(r',\s+', str(unit or ''))
+    if len(raw) <= 1:
+        return [unit] if str(unit or '').strip() else []
+    pieces = [raw[0]]
+    for part in raw[1:]:
+        if _comma_piece_splits(part):
+            pieces.append(part)
+        else:
+            pieces[-1] = pieces[-1] + ', ' + part
+    return [p.strip() for p in pieces if p.strip()]
+
+
+def _detail_pieces(text):
+    """Clauses of a detail line, including a bare comma between two
+    independent clauses ("last week, extra images are online")."""
+    out = []
+    for unit in _units(text) or ([text] if str(text or '').strip() else []):
+        out.extend(_split_commas(unit))
+    return out
+
+
+def _stands_alone(piece):
+    """A clause a parent can read with the stale half gone. "extra images
+    are online" can. "can be viewed" and "which you can view" cannot."""
+    s = str(piece or '').strip(' \t;,.')
+    if not s or _FRAGMENT_START_RE.match(s):
+        return False
+    return True
 
 
 def _misleading_remainder(text):
-    """True when what is left cannot stand as its own line ("which you
-    can view via the portal")."""
+    """True when what is left cannot stand as its own line."""
     raw = str(text or '').strip()
     if not re.search(r'[A-Za-z]', raw):
         return False
-    for unit in _units(raw) or [raw]:
-        if _DANGLING_RE.match(unit.strip(' \t;,.')):
-            return True
-    return False
+    pieces = _detail_pieces(raw) or [raw]
+    return not all(_stands_alone(p) for p in pieces)
 
 
 def _without_bad_clauses(desc, bad_parts):
     """The detail with the bad clauses removed. None when the only cut
     would leave a fragment, so the caller keeps the line whole."""
     bad_keys = {_norm(b).strip(' ;,.') for b in bad_parts if _norm(b).strip(' ;,.')}
-    units = _units(desc) or ([desc] if str(desc or '').strip() else [])
-    kept = [u for u in units if _norm(u).strip(' ;,.') not in bad_keys]
-    if len(kept) != len(units):
-        if any(_DANGLING_RE.match(u.strip(' \t;,.')) for u in kept):
+    pieces = _detail_pieces(desc)
+    kept = []
+    removed = False
+    for piece in pieces:
+        if _norm(piece).strip(' ;,.') in bad_keys:
+            removed = True
+            continue
+        kept.append(piece)
+    if removed:
+        if not kept:
+            return ''
+        if not all(_stands_alone(p) for p in kept):
             return None
-        return ' '.join(u.strip(' ;,') for u in kept).strip(' ;,')
+        return ' '.join(p.strip(' ;,') for p in kept).strip(' ;,')
     new = desc
     for sentence in bad_parts:
         if sentence:

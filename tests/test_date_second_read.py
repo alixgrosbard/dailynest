@@ -1324,8 +1324,35 @@ def test_only_the_stale_clause_goes_and_the_portal_stays():
     assert 'extra images are online via the portal' in row_and['description']
     assert 'last week' not in row_and['description'].lower()
 
-    # Cutting the stale words out of a "which" clause would leave a
-    # fragment. The line stays whole.
+    # A bare comma, with no "and", is still two clauses.
+    detail_comma = ('Proofs came home last week, extra images are '
+                    'online via the portal')
+    row_comma = {'title': 'Riverside School: Picture Retake Day',
+                 'date': '2026-10-22', 'gmail_id': 'pix1',
+                 'description': detail_comma}
+    _run({'events': [row_comma], 'action_items': []}, [em], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': detail_comma}),
+        letter_day=SUNDAY)
+    assert 'extra images are online via the portal' in row_comma['description']
+    assert 'last week' not in row_comma['description'].lower()
+
+    # "and can be viewed" has no subject. Cutting the first half would
+    # leave a fragment, so the line stays whole.
+    detail_can = ('Proofs came home last week, and can be viewed '
+                  'via the portal.')
+    row_can = {'title': 'Riverside School: Picture Retake Day',
+               'date': '2026-10-22', 'gmail_id': 'pix1',
+               'description': detail_can}
+    out_can, _ = _run(
+        {'events': [row_can], 'action_items': []}, [em], _rows(
+            {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': detail_can}),
+        letter_day=SUNDAY)
+    assert row_can['description'] == detail_can
+    assert out_can['verdicts'][0]['reason'] == (
+        'removing it would leave a fragment')
+
+    # The whole "which" sentence, not just its opening clause. The portal
+    # words cannot stand alone, so nothing is deleted.
     detail_which = ('Proofs came home last week, which you can view '
                     'via the portal.')
     row_which = {'title': 'Riverside School: Picture Retake Day',
@@ -1334,7 +1361,7 @@ def test_only_the_stale_clause_goes_and_the_portal_stays():
     out_which, _ = _run(
         {'events': [row_which], 'action_items': []}, [em], _rows(
             {'idx': 1, 'verdict': 'unsupported_detail',
-             'sentence': 'Proofs came home last week'}),
+             'sentence': detail_which}),
         letter_day=SUNDAY)
     assert row_which['description'] == detail_which
     assert out_which['verdicts'][0]['reason'] == (
@@ -1472,6 +1499,39 @@ def test_a_signup_date_does_not_move_the_conference_or_get_stored():
         letter_day=SUNDAY)
     assert real['date'] == '2026-11-05'
 
+    # Ordinary sign-up wording, with no "opens" next to the noun.
+    for body in (
+            'Register for Parent/Teacher Conferences on November 2.',
+            'Parent/Teacher Conference registration is available November 2.',
+    ):
+        em9 = _note('ps9g', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row9 = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+                'gmail_id': 'ps9g', '_carried_id': 'ev-ps9g'}
+        parsed9 = {'events': [row9], 'action_items': []}
+        out9, _ = _run(parsed9, [em9], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row9['date'] == '2026-11-05', body
+        assert out9['applied'] == 0
+        assert out9['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event')
+        assert dsr.store_corrections(db, 'family-ps9', parsed9) == 0
+
+    # The date belongs to "which open", not to the registration words
+    # in front of the comma. An undated row still takes November 5.
+    which_open = ('Registration is required for Parent/Teacher Conferences, '
+                  'which open November 5.')
+    em10 = _note('ps9h', 'Thu, 01 Oct 2026 09:00:00 -0400', which_open)
+    opens_real = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+                  'gmail_id': 'ps9h'}
+    parsed10 = {'events': [opens_real], 'action_items': []}
+    _run(parsed10, [em10], _rows(
+        {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+         'quote': which_open}),
+        letter_day=SUNDAY)
+    assert opens_real['date'] == '2026-11-05'
+
 
 def test_a_quoted_reply_clock_does_not_time_the_book_fair():
     em = _note('bf1', 'Thu, 15 Oct 2026 09:05:00 -0400',
@@ -1550,10 +1610,10 @@ def test_overlapping_letters_do_not_share_a_word_cache():
     seen = {}
 
     def work(name, text):
-        with dsr.letter_words():
+        with dsr.letter_words(name):
             dsr._email_words(text)
             ready.wait(timeout=5)
-            seen[name] = set(dsr._letter_words.get())
+            seen[name] = set(dsr._letter_words.get()['words'])
 
     threads = [threading.Thread(target=work, args=('a', family_a)),
                threading.Thread(target=work, args=('b', family_b))]
@@ -1563,6 +1623,51 @@ def test_overlapping_letters_do_not_share_a_word_cache():
         t.join()
     assert seen['a'] == {family_a}
     assert seen['b'] == {family_b}
+    assert dsr._letter_words.get() is None
+
+
+def test_a_nested_family_does_not_share_the_word_cache():
+    a_body = 'Family A secret practice at the north field on Sunday October 18.'
+    b_body = 'Family B secret recital at the south hall on Friday November 6.'
+    seen = {}
+
+    class SpyB(FakeReader):
+        def create(self, **kwargs):
+            frame = dsr._letter_words.get()
+            seen['b_owner'] = frame['owner']
+            seen['b_keys'] = set(frame['words'])
+            return super().create(**kwargs)
+
+    class Nested(FakeReader):
+        def __init__(self):
+            super().__init__(_rows({'idx': 1, 'verdict': 'ok'}))
+
+        def create(self, **kwargs):
+            dsr._email_words(a_body)
+            b_parsed = {'events': [{
+                'title': 'PS. 102: Recital', 'date': '2026-11-06',
+                'gmail_id': 'b1'}], 'action_items': []}
+            b_email = _note('b1', 'Thu, 01 Oct 2026 09:00:00 -0400', b_body)
+            dsr.read_letter(
+                b_parsed, [b_email], letter_day=SUNDAY,
+                client=SpyB(_rows({'idx': 1, 'verdict': 'ok'})),
+                model='fake', user_id='family-b')
+            after = dsr._letter_words.get()
+            seen['owner_after'] = after['owner']
+            seen['keys_after'] = set(after['words'])
+            return super().create(**kwargs)
+
+    a_row = {'title': 'Super Soccer Stars: no class', 'date': '2026-10-18',
+             'gmail_id': 'a1', 'description': 'No class this Sunday.'}
+    a_email = _note('a1', 'Thu, 15 Oct 2026 09:00:00 -0400', a_body)
+    dsr.read_letter(
+        {'events': [a_row], 'action_items': []}, [a_email],
+        letter_day=SUNDAY, client=Nested(), model='fake', user_id='family-a')
+    assert seen['b_owner'] == 'family-b'
+    assert not any('north field' in key for key in seen['b_keys'])
+    assert seen['owner_after'] == 'family-a'
+    assert a_body in seen['keys_after']
+    assert not any('south hall' in key for key in seen['keys_after'])
     assert dsr._letter_words.get() is None
 
 

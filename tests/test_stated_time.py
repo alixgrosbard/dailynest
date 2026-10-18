@@ -521,10 +521,10 @@ def test_email_words_are_read_once_per_email():
     import date_second_read as dsr
     text = 'Soccer practice at the field on Saturday. ' * 50
     row = {'title': 'Soccer practice', 'date': '2026-10-17'}
-    with dsr.letter_words():
+    with dsr.letter_words('soccer'):
         for _ in range(20):
             dsr._binds_row('Soccer practice at 9 AM', row, 'event', text)
-        cache = dsr._letter_words.get()
+        cache = dsr._letter_words.get()['words']
         assert list(cache) == [text]
     assert dsr._letter_words.get() is None
     st.repair_stated_times({'events': []}, [], 'America/New_York')

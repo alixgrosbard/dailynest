@@ -585,7 +585,7 @@ def _repair_event(row, em, letter_day, counts):
 
 def repair_letter_dates(parsed, emails, letter_day, originals=None,
                         parent_fixed_ids=None) -> dict:
-    with dsr.letter_words():
+    with dsr.letter_words(id(parsed)):
         return _repair_letter_dates(
             parsed, emails, letter_day, originals, parent_fixed_ids)
 

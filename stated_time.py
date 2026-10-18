@@ -128,7 +128,7 @@ def repair_stated_times(parsed, emails, family_timezone=None,
     if not isinstance(parsed, dict):
         return parsed
     # This letter's word cache only. It is not kept for the next family.
-    with dsr.letter_words():
+    with dsr.letter_words(id(parsed)):
         budget = TIME_BUDGET_SECONDS if budget_seconds is None else budget_seconds
         deadline = time.monotonic() + max(0.0, float(budget))
         family_tz = str(family_timezone or '').strip()
