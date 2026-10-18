@@ -1521,7 +1521,8 @@ _BOOKING_BARE_RE = re.compile(
     r'availability|'
     r'bookings?|'
     r'booked|'
-    r'sign[\s-]?ups?'
+    r'sign[\s-]?ups?|'
+    r'rsvps?'
     r')\b'
     r'|'
     r'\bbooks?\s+(?:(?:a|an|the|your|their|his|her|our)\s+)?'
@@ -1611,7 +1612,7 @@ def _describes_the_meeting(raw):
     """The line is about the event itself. How long her appointment
     lasts, which room the meeting uses, or a choice of books.
     Opening the sign-up list is not that."""
-    text = raw or ''
+    text = _norm_keep_case(raw)
     if re.search(r'(?i)\b(?:meeting|conference)\s+rooms?\b', text):
         return True
     if re.search(
@@ -1722,7 +1723,7 @@ _SIGNUP_NOUN_RE = re.compile(
     r'bookings?|tickets?|enrollments?)\b')
 _SIGNUP_VERB_RE = re.compile(
     r'(?i)\b(?:register(?:s|ed|ing)?|reserv(?:e|es|ed|ing)|'
-    r'schedul(?:e|es|ed|ing)|enroll(?:s|ed|ing)?|sign\s+up)\b')
+    r'schedul(?:e|es|ed|ing)|enroll(?:s|ed|ing)?|sign\s+up|rsvps?)\b')
 _BOOK_MENTION_RE = re.compile(
     r'(?i)\bbook(?:s|ed|ing)?\s+(?:'
     r'(?:in|by|into|at|on|with|before|from|through|via|using|online|here|now)\b'
@@ -1812,13 +1813,15 @@ def _noun_polarity_before(words, idx):
 
 def _verb_polarity_before(words, idx):
     """'No sign up' and 'don't need to register'. 'Do not register'
-    is still an instruction."""
+    is still an instruction. 'No need to call' covers only 'call',
+    not a later 'register'."""
     begin = max(0, idx - 6)
     window = words[begin:idx]
     for k, (word, _s, _e) in enumerate(window):
         if word in _NEED_WORDS:
             before = window[max(0, k - 3):k]
-            if any(_is_polarity(prev) for prev, _s2, _e2 in before):
+            if (any(_is_polarity(prev) for prev, _s2, _e2 in before)
+                    and _only_fillers(window, k + 1, len(window))):
                 return True
         if word not in ('no', 'without', 'unnecessary', 'unneeded',
                         'needless', 'optional'):
@@ -1841,8 +1844,9 @@ def _mention_is_unneeded(text, start, end, kind, words):
 
 def _signup_mentions(text):
     """Each sign-up word, and whether this mention only says it is
-    not needed. A meeting detail and a spot count are not mentions."""
-    raw = str(text or '')
+    not needed. A meeting detail and a spot count are not mentions.
+    Curly and straight apostrophes count the same."""
+    raw = _norm_keep_case(text)
     words = _word_rows(raw)
     found = []
     occupied = []
@@ -1877,7 +1881,7 @@ def _signup_is_only_unneeded(text):
 def _blank_unneeded_mentions(text):
     """Take out a sign-up word when the line says it is not needed,
     however the words are arranged. An instruction stays."""
-    raw = str(text or '')
+    raw = _norm_keep_case(text)
     spans = [(s, e) for s, e, unneeded in _signup_mentions(raw) if unneeded]
     if not spans:
         return raw, False
@@ -1913,21 +1917,31 @@ def _strip_event_phrases(text):
     return out
 
 
+def _one_clause_asks_to_arrange(clause):
+    """One clause. A 'no need' in this clause does not cover the next.
+    Once this clause only says a sign-up is not needed, a leftover
+    'session' does not turn it back into a booking line."""
+    if _signup_is_only_unneeded(clause):
+        return False
+    judging, _hid = _blank_unneeded_mentions(clause)
+    judging = _strip_event_phrases(judging)
+    return bool(
+        _asks_her_to_book(judging) or _BOOKING_BARE_RE.search(judging)
+        or _offers_a_sign_up(judging) or _books_a_visit(judging))
+
+
 def _later_clause_asks_to_arrange(rest):
     """A blank day stays blank when a sign-up, registration,
-    reservation, or booking instruction is near the date. 'Spots
-    remain' does not cancel that instruction. A line that only says
-    registration, a reservation, a sign-up, or tickets are not needed
-    is the event, however it is worded."""
-    raw = str(rest or '')
-    judging, hid_unneeded = _blank_unneeded_mentions(raw)
-    judging = _strip_event_phrases(judging)
-    if (_asks_her_to_book(judging) or _BOOKING_BARE_RE.search(judging)
-            or _offers_a_sign_up(judging) or _books_a_visit(judging)):
-        return True
-    if hid_unneeded or _describes_the_meeting(raw):
-        return False
-    return False
+    reservation, booking, or RSVP instruction is near the date.
+    'Spots remain' does not cancel that instruction. A negation
+    covers only its own clause. A line that only says registration,
+    a reservation, a sign-up, tickets, or an RSVP are not needed is
+    the event, however it is worded."""
+    raw = _norm_keep_case(rest)
+    clauses = _clauses(raw)
+    if not clauses and raw.strip():
+        clauses = [raw.strip()]
+    return any(_one_clause_asks_to_arrange(clause) for clause in clauses)
 
 
 def _later_clause_is_uncertain(rest, inst, before, for_fill=False):
