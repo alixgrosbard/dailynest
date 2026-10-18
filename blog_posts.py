@@ -7,9 +7,18 @@ Posts are ordered newest-first.
 import math
 import re
 
+# Old public URLs that were cut off mid-word. The route 301s these to the
+# full slug so a shared link or a search result still lands on the post.
+SLUG_REDIRECTS = {
+    "you-dont-need-another-app-you-need-the-three-things-you-already-have-t":
+        "you-dont-need-another-app-you-need-the-three-things-you-already-have-to-actually-work",
+    "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-includi":
+        "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-including-ours",
+}
+
 BLOG_POSTS = [
     {
-        "slug": "you-dont-need-another-app-you-need-the-three-things-you-already-have-t",
+        "slug": "you-dont-need-another-app-you-need-the-three-things-you-already-have-to-actually-work",
         "title": "You don't need another app. You need the three things you already have to actually work.",
         "date": "2026-09-21",
         "meta_description": "You've already tried the apps. The shared calendar that nobody updated. The family organizer with the cheerful onboarding. The one with the bear. They...",
@@ -122,7 +131,7 @@ BLOG_POSTS = [
 """,
     },
     {
-        "slug": "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-includi",
+        "slug": "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-including-ours",
         "title": "Best Back-to-School Apps for Parents in 2026, Reviewed Honestly (Including Ours)",
         "date": "2026-08-26",
         "meta_description": "Working headline: The Best Back-to-School Apps for Parents in 2026, Reviewed Honestly (Including Ours, Which We Put First) Every August, a new crop of...",
@@ -535,7 +544,9 @@ BLOG_POSTS = [
     {
         "slug": "too-many-school-emails",
         "title": "What 47 Emails a Week From My Kids' Schools Actually Looks Like",
-        "date": "2026-03-11",
+        # First committed 2026-04-05 with the blog launch. The old March 11
+        # stamp was before that, and before the May launch.
+        "date": "2026-04-05",
         "meta_description": "A real breakdown of one parent's weekly school email volume. 47 messages, 12 that mattered, and how the rest buried them.",
         "content": """
 <p>Last week I decided to count. Not estimate, not guess. Actually count every email I received that was related to my kids, their schools, their activities, or their schedules. I have two children: a third grader and a sixth grader. Between the two of them, the total was 47 emails in seven days.</p>
