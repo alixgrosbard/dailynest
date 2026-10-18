@@ -29,7 +29,7 @@ def _alembic_config(url=None):
 
 # The newest revision.  Bump this when a migration is added; the chain test
 # below then proves it hangs off the repaired 0051 in a straight line.
-HEAD = "0068"
+HEAD = "0069"
 
 
 def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
@@ -79,6 +79,8 @@ def test_repaired_revision_graph_has_one_head_and_preserves_stamps():
     assert script.get_revision("0067").down_revision == "0066"
     # Each stored day records whether this account fetched it.
     assert script.get_revision("0068").down_revision == "0067"
+    # A blank older day stays blank. A calendar address does not fill it.
+    assert script.get_revision("0069").down_revision == "0068"
 
 
 def test_rehearsal_reset_paste_expects_the_real_head():

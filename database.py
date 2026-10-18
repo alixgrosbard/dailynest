@@ -20,6 +20,19 @@ import complimentary
 import job_liveness as _job_liveness
 
 
+def sqlite_column_names(conn, table):
+    """Column names on one SQLite table, or an empty set when it is missing.
+
+    Lives here because reading table_info is SQLite-only. Callers that
+    must work on both databases ask this instead of embedding that SQL.
+    """
+    try:
+        return {row[1] for row in conn.execute(
+            'PRAGMA table_info(%s)' % table).fetchall()}
+    except Exception:
+        return set()
+
+
 def sqlite_table_create_sql(conn, table):
     """CREATE statement for one SQLite table, or '' when it is missing.
 

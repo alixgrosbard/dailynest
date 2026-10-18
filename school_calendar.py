@@ -1422,11 +1422,8 @@ def _purge_decisions(calendars, events, pending):
 
 
 def _sqlite_columns(conn, table):
-    try:
-        return {row[1] for row in conn.execute(
-            'PRAGMA table_info(%s)' % table).fetchall()}
-    except Exception:
-        return set()
+    import database
+    return database.sqlite_column_names(conn, table)
 
 
 # A day already marked fetched keeps that mark on the day itself.
