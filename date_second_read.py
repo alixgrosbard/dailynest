@@ -1325,30 +1325,47 @@ def _skip_date_furniture(text):
     return s
 
 
+def _event_named_in(text, inst):
+    return any(
+        _head_is_event(w, inst)
+        for w in re.findall(r"[a-z0-9]+", str(text or '').lower()))
+
+
+def _purpose_hides_the_event(after, inst):
+    """The date is some other act when a purpose follows it. A place, a
+    dash, a clock, or a time range in between does not make that purpose
+    the event. "Bootcamp for teams" names the event first, so that "for"
+    belongs to the event."""
+    text = str(after or '')
+    for m in re.finditer(r'(?i)\b(?:for|so)\b', text):
+        if _event_named_in(text[:m.start()], inst):
+            continue
+        if not _head_is_event(_head_word(text[m.end():]), inst):
+            return True
+    for m in re.finditer(r'(?i)\bto\s+([a-z]+)\b', text):
+        word = m.group(1)
+        if word in _MONTH_WORDS or word in _WEEKDAY_WORDS or word in _STOP_TOKENS:
+            continue
+        if _event_named_in(text[:m.start()], inst):
+            continue
+        if not _head_is_event(word, inst):
+            return True
+    return False
+
+
 def _after_renames_away(after, inst):
     """True when the words after the date say it is something other than
-    the event: "is the deadline", "which is the deadline to sign up",
-    ", the last day to book", "for booking", "for families to select
-    appointments", "to choose a time", "at 9 AM for appointment
-    selection", "(for booking)". A new finite clause ("registration is
+    the event. A purpose counts wherever it sits ("for booking", "in the
+    portal for booking", "from 9 AM to 5 PM for booking", "- for
+    appointment selection"). A new finite clause ("registration is
     required") and a "with ..." hanger do not. "Bootcamp for teams"
     names the event before the "for", so it is not this."""
     raw = str(after or '').strip()
+    if _purpose_hides_the_event(raw, inst):
+        return True
     skipped = _skip_date_furniture(raw)
     if skipped != raw:
         return _after_renames_away(skipped, inst) if skipped else False
-    # A purpose glued to the date. The words in front can still say
-    # "open on November 2"; the words after say that opening is a
-    # different act. Leave the row alone unless those words are the event.
-    purpose = re.match(r'(?i)^(for|so)\b(.*)$', raw)
-    if purpose and not _head_is_event(_head_word(purpose.group(2)), inst):
-        return True
-    infinitive = re.match(r'(?i)^to\s+([a-z]+)\b', raw)
-    if infinitive:
-        word = infinitive.group(1)
-        if (word not in _MONTH_WORDS and word not in _WEEKDAY_WORDS
-                and not _head_is_event(word, inst)):
-            return True
     raw = str(after or '')
     if re.match(r'(?i)^\s*(?:with|without|including|plus)\b', raw):
         return False
@@ -1863,6 +1880,11 @@ def _unseparated_tail(part):
     if _useful(earlier) or len(_useful(tail_words)) >= 4:
         return True
     if len(head_content) <= 2 and _useful(tail_words):
+        return True
+    # "You can use last week's portal code" and "Parents should keep
+    # last week's photo code" still say something once the old words
+    # are gone. "Next contest after this week's single game" does not.
+    if _FINITE_CLAUSE_RE.search(f'{head} {tail}'):
         return True
     if re.search(
             r'(?i)\b(?:to\s+[a-z]+|are|is|can|could|order(?:ing)?)\b', tail):
