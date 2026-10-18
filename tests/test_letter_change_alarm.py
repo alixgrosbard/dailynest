@@ -136,6 +136,35 @@ def test_the_date_check_records_what_it_changed(monkeypatch):
     assert s['removed'] == 3 and s['letters'] == 1
 
 
+def test_a_dropped_detail_is_not_counted_as_a_moved_date(monkeypatch):
+    db = _db()
+    lca.record(db, 'u1', 'u1@x.com', 'second_read', 'act', [
+        ('event', 'Super Soccer Stars: no class', 'No class this Sunday.',
+         '(dropped)', 'drop_detail: stale relative phrase', 'window')])
+    r = lca.evaluate(db, DAY, NOW + timedelta(hours=1))
+    s = r['summary'][('second_read', 'act')]
+    assert s['moved'] == 0
+    assert s['removed'] == 0
+    assert s['dropped'] == 1
+    text = '\n'.join(lca.lines(r))
+    assert '0 moved, 0 erased, 1 detail dropped' in text
+    assert '1 moved' not in text
+
+    # Five dropped details in one letter cross the alarm line. The email
+    # tells her how to stop the second read.
+    lca.record(db, 'u1', 'u1@x.com', 'second_read', 'act', [
+        ('event', f'Row {i}', 'some detail', '(dropped)',
+         'drop_detail: stale relative phrase', 'window') for i in range(5)])
+    sent = []
+    import notifications
+    monkeypatch.setattr(notifications, 'send_alert_email',
+                        lambda subj, body, **k: sent.append((subj, body)))
+    assert lca.run_alarm_tick(db, now=datetime.now(timezone.utc))['status'] == 'sent'
+    assert len(sent) == 1
+    assert 'DATE_SECOND_READ' in sent[0][1]
+    assert 'LETTER_DATE_PROOF' in sent[0][1]
+
+
 def test_the_business_report_leads_with_the_alarm():
     import business_report
     db = _db()

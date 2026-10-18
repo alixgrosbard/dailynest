@@ -96,9 +96,9 @@ HOCKEY = {
 }
 
 
-def _run(parsed, emails, answer, **kw):
+def _run(parsed, emails, answer, letter_day=LETTER_DAY, **kw):
     reader = FakeReader(answer)
-    out = dsr.read_letter(parsed, emails, letter_day=LETTER_DAY,
+    out = dsr.read_letter(parsed, emails, letter_day=letter_day,
                           client=reader, model='fake', **kw)
     return out, reader
 
@@ -1221,3 +1221,369 @@ def test_the_complete_live_build_reads_the_writers_rows_and_the_rows_added_later
     assert asked == [['Picture day'], ['Added after the finalizer']]
     titles = [r['title'] for r in out['events']]
     assert 'Picture day' in titles and 'Added after the finalizer' in titles
+
+
+# ------------------------------------------------ Sunday Oct 18 regression
+# Issue 672. The second read deleted correct day words and saved a
+# conference on the sign-up day. Each case below is one family's own
+# email. Nothing in one case is visible to the next.
+
+SUNDAY = date(2026, 10, 18)
+
+
+def _note(gid, sent, body, subject='School note'):
+    return {'gmail_id': gid, 'date': sent,
+            'sender': 'School office <office@school.test>',
+            'subject': subject, 'body': body}
+
+
+def test_this_sunday_on_a_sunday_letter_stays():
+    # Letter day Sun Oct 18, email from Thu Oct 15. The old check dropped
+    # this because the email was three days old.
+    em = _note('soccer1', 'Thu, 15 Oct 2026 09:00:00 -0400',
+               'Super Soccer Stars: there is no class this Sunday.')
+    row = {'title': 'Super Soccer Stars: no class', 'date': '2026-10-18',
+           'gmail_id': 'soccer1', 'description': 'No class this Sunday.'}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail',
+         'sentence': 'No class this Sunday.'}), letter_day=SUNDAY)
+    assert row['description'] == 'No class this Sunday.'
+    assert row['date'] == '2026-10-18'
+    assert out['applied'] == 0
+
+
+def test_this_monday_before_tuesdays_inspection_stays():
+    em = _note('mold1', 'Wed, 14 Oct 2026 11:00:00 -0400',
+               'The mold and dust inspection is Tuesday, October 20.')
+    row = {'task': 'Close windows the day before the mold and dust inspection',
+           'deadline': '2026-10-20', 'gmail_id': 'mold1',
+           'description': "Do this Monday, the day before Tuesday's inspection."}
+    parsed = {'events': [], 'action_items': [row]}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail',
+         'sentence': "Do this Monday, the day before Tuesday's inspection."}),
+        letter_day=SUNDAY)
+    assert row['description'] == "Do this Monday, the day before Tuesday's inspection."
+    assert row['deadline'] == '2026-10-20'
+    assert out['applied'] == 0
+
+
+def test_todays_league_game_on_the_letter_day_stays():
+    em = _note('league1', 'Wed, 14 Oct 2026 08:00:00 -0400',
+               'Sunday league game versus the Hawks, October 18. Please log availability.')
+    row = {'task': 'Log availability for the league game',
+           'deadline': '2026-10-18', 'gmail_id': 'league1',
+           'description': "Log availability for today's league game vs. the Hawks."}
+    parsed = {'events': [], 'action_items': [row]}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail',
+         'sentence': "Log availability for today's league game vs. the Hawks."}),
+        letter_day=SUNDAY)
+    assert "today's league game" in row['description']
+    assert out['applied'] == 0
+
+
+def test_an_oct_6_game_still_loses_this_week_from_an_oct_2_email():
+    # The Oct 14 case the second read was built for. Still dropped.
+    row = {'title': 'ECFS 7th Grade Field Hockey game', 'date': '2026-10-06',
+           'gmail_id': 'fh1',
+           'description': "Next contest after this week's single game."}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [HOCKEY], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail',
+         'sentence': "Next contest after this week's single game."}))
+    assert row['description'] == ''
+    assert row['date'] == '2026-10-06'
+
+
+def test_only_the_stale_clause_goes_and_the_portal_stays():
+    em = _note('pix1', 'Thu, 01 Oct 2026 09:00:00 -0400',
+               'Picture retake day is Thursday, October 22.')
+    detail = 'Proofs came home last week; extra images are online via the portal.'
+    row = {'title': 'Riverside School: Picture Retake Day', 'date': '2026-10-22',
+           'gmail_id': 'pix1', 'description': detail}
+    parsed = {'events': [row], 'action_items': []}
+    _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': detail}),
+        letter_day=SUNDAY)
+    assert 'extra images are online via the portal' in row['description']
+    assert 'last week' not in row['description'].lower()
+    assert row['date'] == '2026-10-22'
+    assert row['title'] == 'Riverside School: Picture Retake Day'
+
+
+def test_a_signup_date_does_not_move_the_conference_or_get_stored():
+    # The quote has to name the conference. A subject that says "teacher"
+    # while the quote does not used to fail earlier ("quote does not name
+    # this row") and never reached the sign-up check.
+    named = 'Parent/Teacher Conference sign-ups open Monday, November 2.'
+    em = _note('ps9', 'Thu, 01 Oct 2026 09:00:00 -0400', named,
+               subject='Parent teacher conferences')
+    row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+           'gmail_id': 'ps9', '_carried_id': 'ev-ps9'}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+         'quote': named}),
+        letter_day=SUNDAY)
+    assert row['date'] == '2026-11-05'
+    assert row.get('_second_read') != 'correct_date'
+    assert out['applied'] == 0
+    assert out['verdicts'][0]['reason'] == (
+        'that date is a sign-up or reminder, not the event')
+
+    # The sentence from the Sunday letter, with no extra words in the
+    # subject. Same refusal, and a blank row cannot be filled with it.
+    plain = 'Conference sign-ups open Monday, November 2.'
+    em2 = _note('ps9b', 'Thu, 01 Oct 2026 09:00:00 -0400', plain)
+    row2 = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+            'gmail_id': 'ps9b'}
+    blank = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+             'gmail_id': 'ps9b', '_carried_id': 'ev-ps9b'}
+    parsed2 = {'events': [row2, blank], 'action_items': []}
+    out2, _ = _run(parsed2, [em2], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02', 'quote': plain},
+        {'idx': 2, 'verdict': 'missing_date', 'date': '2026-11-02', 'quote': plain}),
+        letter_day=SUNDAY)
+    assert row2['date'] == '2026-11-05'
+    assert not blank.get('date')
+    assert out2['applied'] == 0
+    assert {v['reason'] for v in out2['verdicts']} == {
+        'that date is a sign-up or reminder, not the event'}
+
+    reminded = 'A reminder for the teacher conference goes out November 2.'
+    em3 = _note('ps9c', 'Thu, 01 Oct 2026 09:00:00 -0400', reminded)
+    row3 = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+            'gmail_id': 'ps9c'}
+    parsed3 = {'events': [row3], 'action_items': []}
+    out3, _ = _run(parsed3, [em3], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+         'quote': reminded}),
+        letter_day=SUNDAY)
+    assert row3['date'] == '2026-11-05'
+    assert out3['verdicts'][0]['reason'] == (
+        'that date is a sign-up or reminder, not the event')
+
+    class DB:
+        def __init__(self):
+            self.calls = []
+
+        def update_item_attribution_and_date(self, uid, kind, item_id,
+                                             new_child=None, new_date=None):
+            self.calls.append((uid, kind, item_id, new_date))
+            return True
+
+    db = DB()
+    assert dsr.store_corrections(db, 'family-ps9', parsed) == 0
+    assert dsr.store_corrections(db, 'family-ps9', parsed2) == 0
+    assert dsr.store_corrections(db, 'family-ps9', parsed3) == 0
+    assert db.calls == []
+
+
+def test_a_quoted_reply_clock_does_not_time_the_book_fair():
+    em = _note('bf1', 'Thu, 15 Oct 2026 09:05:00 -0400',
+               'On Thu, Oct 15, 2026 at 9:05 AM PTA wrote:\n'
+               'PS. 102 Book Fair is in the library.\n')
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-22',
+           'time': '', 'gmail_id': 'bf1'}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05 AM',
+         'quote': 'On Thu, Oct 15, 2026 at 9:05 AM PTA wrote:'}),
+        letter_day=SUNDAY)
+    assert not row.get('time')
+    assert out['applied'] == 0
+
+    bare = _note('bf2', 'Thu, 15 Oct 2026 09:05:00 -0400',
+                 'The Book Fair starts at 9:05 in the library.')
+    row2 = {'title': 'PS. 102: Book Fair', 'date': '2026-10-22',
+            'time': '', 'gmail_id': 'bf2'}
+    parsed2 = {'events': [row2], 'action_items': []}
+    _run(parsed2, [bare], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05',
+         'quote': 'The Book Fair starts at 9:05 in the library'}),
+        letter_day=SUNDAY)
+    assert not row2.get('time')
+
+
+# The seven last days the second read added on Oct 17 and Oct 18, and
+# should still add. The end dates are the ones it wrote. Each quote is
+# that row's own span, and each letter is read on its own.
+
+@pytest.mark.parametrize('title,start,end,quote,gid', [
+    ('Broadway Dance Center: Halloween Week', '2026-10-26', '2026-10-31',
+     'Monday, Oct. 26 - Saturday, Oct. 31 - Halloween Week', 'hw1'),
+    ('Unity Week at Salem', '2026-10-19', '2026-10-23',
+     'Monday, Oct. 19 - Friday, Oct. 23 - Unity Week at Salem', 'uw1'),
+    ('Walnut Acres: Red Ribbon Week', '2026-10-26', '2026-10-30',
+     'Monday, Oct. 26 - Friday, Oct. 30 - Red Ribbon Week', 'rr1'),
+    ('Donald Elementary: Red Ribbon Week', '2026-10-26', '2026-10-30',
+     'Monday, Oct. 26 - Friday, Oct. 30 - Red Ribbon Week', 'rr2'),
+    ('Pace Academy: ERB Testing for Grades 2-5', '2026-10-26', '2026-10-29',
+     'Monday, Oct. 26 - Thursday, Oct. 29 - ERB Testing for Grades 2-5', 'erb1'),
+    ('Pace Academy: Camp Mikell Field Trip', '2026-11-05', '2026-11-06',
+     'Thursday-Friday, Nov. 5-6 - Camp Mikell Overnight Trip', 'mik1'),
+    ('Pace Academy: Thanksgiving Holidays (no school)', '2026-11-25', '2026-11-27',
+     'Wednesday, Nov. 25 - Friday, Nov. 27 - Thanksgiving Holidays, no school', 'tg1'),
+])
+def test_the_end_days_the_second_read_got_right_still_land(title, start, end, quote, gid):
+    em = _note(gid, 'Fri, 09 Oct 2026 16:00:00 -0400', quote)
+    row = {'title': title, 'date': start, 'gmail_id': gid}
+    parsed = {'events': [row], 'action_items': []}
+    out, _ = _run(parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'missing_end', 'end_date': end, 'quote': quote}),
+        letter_day=SUNDAY)
+    assert row['date'] == start
+    assert row['end_date'] == end
+    assert out['applied'] == 1
+    assert out['changes'][0][4].startswith('set_end')
+
+
+def test_the_word_cache_is_empty_after_each_letter():
+    em = _note('soccer1', 'Thu, 15 Oct 2026 09:00:00 -0400',
+               'Super Soccer Stars has no class this Sunday.')
+    row = {'title': 'Super Soccer Stars: no class', 'date': '2026-10-18',
+           'gmail_id': 'soccer1', 'description': 'No class this Sunday.'}
+    _run({'events': [row], 'action_items': []}, [em], _rows(
+        {'idx': 1, 'verdict': 'ok'}), letter_day=SUNDAY)
+    assert dsr._email_words.cache_info().currsize == 0
+
+
+def test_one_familys_email_cannot_change_anothers_letter():
+    """Same message id on purpose. Family B is read after family A, in the
+    same process, and A's sign-up sentence is offered as B's quote. B's
+    row does not move. There is no shared table of dates."""
+    family_a = _note('same-id', 'Thu, 01 Oct 2026 09:00:00 -0400',
+                     'Conference sign-ups open Monday, November 2. '
+                     'Conferences are Thursday, November 5.')
+    family_b = _note('same-id', 'Thu, 01 Oct 2026 09:00:00 -0400',
+                     'The Book Fair is in the library on Friday, November 6.')
+    row_a = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+             'gmail_id': 'same-id'}
+    row_b = {'title': 'PS. 102: Book Fair', 'date': '2026-11-06',
+             'gmail_id': 'same-id'}
+    parsed_a = {'events': [row_a], 'action_items': []}
+    _run(parsed_a, [family_a], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+         'quote': 'Conference sign-ups open Monday, November 2.'}),
+        letter_day=SUNDAY)
+    assert row_a['date'] == '2026-11-05'
+
+    parsed_b = {'events': [row_b], 'action_items': []}
+    out_b, _ = _run(parsed_b, [family_b], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+         'quote': 'Conference sign-ups open Monday, November 2.'}),
+        letter_day=SUNDAY)
+    assert row_b['date'] == '2026-11-06'
+    assert out_b['applied'] == 0
+    # Reading A again after B still cannot see B's Friday.
+    _run(parsed_a, [family_a], _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-06',
+         'quote': 'The Book Fair is in the library on Friday, November 6.'}),
+        letter_day=SUNDAY)
+    assert row_a['date'] == '2026-11-05'
+
+
+def test_replay_keeps_each_sunday_letter_on_its_own_email(tmp_path):
+    """The replay script reads one saved letter at a time. The end days
+    still apply. The three correct day words, the conference move and
+    the 9:05 time do not. Family A's capture never supplies family B."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'date_second_read_replay', 'scripts/date_second_read_replay.py')
+    replay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(replay)
+
+    def capture(gid, title, day, body, kind='event', date_value='2026-10-26',
+                description=''):
+        row = {'title': title, 'gmail_id': gid, 'description': description}
+        if kind == 'event':
+            row['date'] = date_value
+            bucket = 'events'
+        else:
+            row['task'] = title
+            row['deadline'] = date_value
+            bucket = 'action_items'
+        return {
+            'letter_day': day,
+            'letter_rows': {'events': [row] if bucket == 'events' else [],
+                            'action_items': [row] if bucket == 'action_items' else []},
+            'emails': [{'id': gid, 'date': 'Fri, 09 Oct 2026 16:00:00 -0400',
+                        'sender': 'School <office@school.test>',
+                        'subject': 'School note', 'writer_text': body}],
+        }
+
+    end_days = [
+        ('hw', 'Broadway Dance Center: Halloween Week', '2026-10-26', '2026-10-31',
+         'Monday, Oct. 26 - Saturday, Oct. 31 - Halloween Week'),
+        ('uw', 'Unity Week at Salem', '2026-10-19', '2026-10-23',
+         'Monday, Oct. 19 - Friday, Oct. 23 - Unity Week at Salem'),
+        ('rr', 'Walnut Acres: Red Ribbon Week', '2026-10-26', '2026-10-30',
+         'Monday, Oct. 26 - Friday, Oct. 30 - Red Ribbon Week'),
+        ('de', 'Donald Elementary: Red Ribbon Week', '2026-10-26', '2026-10-30',
+         'Monday, Oct. 26 - Friday, Oct. 30 - Red Ribbon Week'),
+        ('erb', 'Pace Academy: ERB Testing for Grades 2-5', '2026-10-26', '2026-10-29',
+         'Monday, Oct. 26 - Thursday, Oct. 29 - ERB Testing for Grades 2-5'),
+        ('mik', 'Pace Academy: Camp Mikell Field Trip', '2026-11-05', '2026-11-06',
+         'Thursday-Friday, Nov. 5-6 - Camp Mikell Overnight Trip'),
+        ('tg', 'Pace Academy: Thanksgiving Holidays (no school)', '2026-11-25', '2026-11-27',
+         'Wednesday, Nov. 25 - Friday, Nov. 27 - Thanksgiving Holidays, no school'),
+    ]
+    for gid, title, start, end, quote in end_days:
+        parsed, emails, day = replay._from_capture(
+            capture(gid, title, '2026-10-18', quote, date_value=start))
+        assert [e['gmail_id'] for e in emails] == [gid]
+        out, _ = _run(parsed, emails, _rows(
+            {'idx': 1, 'verdict': 'missing_end', 'end_date': end, 'quote': quote}),
+            letter_day=day)
+        assert parsed['events'][0]['end_date'] == end
+        assert out['applied'] == 1
+
+    keeps = [
+        ('soccer', 'Super Soccer Stars: no class', '2026-10-18',
+         'No class this Sunday.', 'event',
+         'Super Soccer Stars: there is no class this Sunday.'),
+        ('mold', 'Close windows the day before the mold and dust inspection',
+         '2026-10-20', "Do this Monday, the day before Tuesday's inspection.",
+         'action', 'The mold and dust inspection is Tuesday, October 20.'),
+        ('league', 'Log availability for the league game', '2026-10-18',
+         "Log availability for today's league game vs. the Hawks.", 'action',
+         'Sunday league game versus the Hawks, October 18.'),
+    ]
+    for gid, title, when, detail, kind, body in keeps:
+        parsed, emails, day = replay._from_capture(
+            capture(gid, title, '2026-10-18', body, kind=kind,
+                    date_value=when, description=detail))
+        _run(parsed, emails, _rows(
+            {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': detail}),
+            letter_day=day)
+        row = parsed['events'][0] if kind == 'event' else parsed['action_items'][0]
+        assert row['description'] == detail
+
+    signup = 'Parent/Teacher Conference sign-ups open Monday, November 2.'
+    conf, conf_emails, conf_day = replay._from_capture(capture(
+        'ps9', 'PS9: Parent/Teacher Conferences', '2026-10-18',
+        signup, date_value='2026-11-05'))
+    conf_out, _ = _run(conf, conf_emails, _rows(
+        {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+         'quote': signup}),
+        letter_day=conf_day)
+    assert conf['events'][0]['date'] == '2026-11-05'
+    assert conf_out['verdicts'][0]['reason'] == (
+        'that date is a sign-up or reminder, not the event')
+    assert dsr.store_corrections(type('DB', (), {
+        'update_item_attribution_and_date': lambda *a, **k: False})(), 'ps9', conf) == 0
+
+    fair, fair_emails, fair_day = replay._from_capture(capture(
+        'bf', 'PS. 102: Book Fair', '2026-10-18',
+        'On Thu, Oct 15, 2026 at 9:05 AM PTA wrote:\n'
+        'PS. 102 Book Fair is in the library.\n',
+        date_value='2026-10-22'))
+    # The other family's sign-up sentence is not in this capture.
+    assert 'November 2' not in fair_emails[0]['body']
+    _run(fair, fair_emails, _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05 AM',
+         'quote': 'On Thu, Oct 15, 2026 at 9:05 AM PTA wrote:'}),
+        letter_day=fair_day)
+    assert not fair['events'][0].get('time')

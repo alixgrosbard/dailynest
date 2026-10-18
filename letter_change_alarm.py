@@ -46,20 +46,36 @@ def alarm_enabled():
     return raw not in ('0', 'false', 'no', 'off')
 
 
+def _bucket(change):
+    """A dropped detail is not a moved date. ``now`` empty means a date
+    was erased. Anything else that changed a date or a time is a move."""
+    reason = str(change[4] or '')
+    now = change[3]
+    if reason.startswith('drop_detail') or now in ('(dropped)', '(detail dropped)'):
+        return 'dropped'
+    if now:
+        return 'moved'
+    return 'removed'
+
+
 def record(db, user_id, user_email, changer, mode, changes, live=True):
     """Write what one letter build changed. ``changes`` is a list of
     (kind, title, was, now, reason, where); ``now`` None means the date was
-    erased. Writes nothing when nothing changed. Fail-open."""
+    erased. A dropped detail sentence is counted on its own, not as a
+    moved date. Writes nothing when nothing changed. Fail-open."""
     changes = [c for c in (changes or []) if c]
     if not changes or db is None or not hasattr(db, 'log_quality_event'):
         return False
-    moved = sum(1 for c in changes if c[3])
+    moved = sum(1 for c in changes if _bucket(c) == 'moved')
+    dropped = sum(1 for c in changes if _bucket(c) == 'dropped')
+    removed = len(changes) - moved - dropped
     payload = {
         'changer': changer,
         'mode': 'act' if mode == 'act' else 'shadow',
         'live': bool(live),
         'moved': moved,
-        'removed': len(changes) - moved,
+        'removed': removed,
+        'dropped': dropped,
         'examples': [{'title': str(c[1])[:60], 'was': c[2], 'now': c[3]}
                      for c in changes[:EXAMPLES_PER_LETTER]],
     }
@@ -110,12 +126,14 @@ def summarize(rows):
     out = {}
     for r in rows:
         key = (r.get('changer') or 'unknown', r.get('mode') or 'act')
-        s = out.setdefault(key, {'moved': 0, 'removed': 0, 'letters': 0,
-                                 'families': set(), 'worst': None,
+        s = out.setdefault(key, {'moved': 0, 'removed': 0, 'dropped': 0,
+                                 'letters': 0, 'families': set(), 'worst': None,
                                  'examples': []})
-        n = int(r.get('moved') or 0) + int(r.get('removed') or 0)
+        n = (int(r.get('moved') or 0) + int(r.get('removed') or 0)
+             + int(r.get('dropped') or 0))
         s['moved'] += int(r.get('moved') or 0)
         s['removed'] += int(r.get('removed') or 0)
+        s['dropped'] += int(r.get('dropped') or 0)
         s['letters'] += 1
         s['families'].add(r.get('user_id'))
         if s['worst'] is None or n > s['worst'][0]:
@@ -141,9 +159,10 @@ def evaluate(db, start, end):
     for (changer, mode), s in sorted(today.items()):
         if mode != 'act':
             continue
-        total = s['moved'] + s['removed']
+        total = s['moved'] + s['removed'] + s.get('dropped', 0)
         b = base.get((changer, mode)) or {}
-        usual = (int(b.get('moved') or 0) + int(b.get('removed') or 0)) / BASELINE_DAYS
+        usual = (int(b.get('moved') or 0) + int(b.get('removed') or 0)
+                 + int(b.get('dropped') or 0)) / BASELINE_DAYS
         worst_n, worst_who = s['worst'] or (0, '')
         name = _NAMES.get(changer, changer)
         if worst_n >= PER_LETTER_ALARM:
@@ -167,9 +186,12 @@ def lines(result):
     for (changer, mode), s in sorted(summary.items()):
         name = _NAMES.get(changer, changer).capitalize()
         verb = 'changed' if mode == 'act' else 'would have changed (watch-only, letters untouched)'
-        out.append(f'{name} {verb} {s["moved"] + s["removed"]} dates in '
+        dropped = int(s.get('dropped') or 0)
+        detail = (f', {dropped} detail{"s" if dropped != 1 else ""} dropped'
+                  if dropped else '')
+        out.append(f'{name} {verb} {s["moved"] + s["removed"] + dropped} dates in '
                    f'{s["letters"]} letters for {len(s["families"])} families: '
-                   f'{s["moved"]} moved, {s["removed"]} erased.')
+                   f'{s["moved"]} moved, {s["removed"]} erased{detail}.')
         for ex in s['examples'][:3]:
             out.append(f'  e.g. "{ex.get("title")}" {ex.get("was")} -> '
                        f'{ex.get("now") or "no date"}')
@@ -196,8 +218,9 @@ def run_alarm_tick(db, now=None):
     body = '\n'.join(
         ['An automatic step is changing a lot of dates in letters today.', '']
         + lines(result)
-        + ['', 'If this is wrong, turn the date check back to watch-only '
-           '(unset LETTER_DATE_PROOF) and read the delivered letters.'])
+        + ['', 'If this is wrong, stop the second read from changing letters '
+           '(set DATE_SECOND_READ to shadow) and turn the date check back to '
+           'watch-only (unset LETTER_DATE_PROOF), then read the delivered letters.'])
     try:
         from notifications import send_alert_email
         send_alert_email('[DailyNest] Letters are having dates changed or erased',
