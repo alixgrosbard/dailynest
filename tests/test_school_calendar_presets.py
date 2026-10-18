@@ -11,8 +11,9 @@ One rule, `preset_applies(user_ctx, preset)`, used by BOTH lookups: a
 generic preset applies only when (1) the family's inbox already carries
 mail from the school's own sender domain, or (2) their stored timezone
 matches the school's AND the typed name is the full name. Otherwise no
-preset applies and nothing renders. Distinctive names (ECFS, Avenues)
-keep today's behaviour.
+preset applies and nothing renders. Distinctive public names (ECFS) keep today's
+behaviour. Avenues dates came from one parent's screenshot and stay
+on that account.
 """
 import os
 import sys
@@ -115,7 +116,11 @@ def test_ecfs_and_avenues_are_unchanged():
     assert sc.preset_for_school('Ethical Culture Fieldston School') is ECFS
     assert sc.preset_for_school('ecfs.org') is ECFS
     assert sc.preset_for_school('ECFS', user_ctx=NY_NO_MAIL) is ECFS
-    assert sc.preset_for_school('Avenues The World School') is sc.PRESETS['avenues-ny-2026-27']
+    assert sc.preset_for_school('Avenues The World School') is None
+    assert sc.preset_for_school(
+        'Avenues The World School',
+        user_ctx={'email': 'grace.b.ormond@gmail.com',
+                  'sender_domains': set()}) is sc.PRESETS['avenues-ny-2026-27']
     assert sc.preset_for_school('PS 87') is None
 
 

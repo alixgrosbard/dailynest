@@ -130,15 +130,15 @@ def test_two_accounts_at_riverside_do_not_share_days(tmp_path):
 
 def test_preset_and_discovery_stay_on_the_account(tmp_path):
     db = _db(tmp_path, 'preset.db')
-    ada = db.create_user('ada-preset@example.com', 'g-ada-p', 'Ada')
+    ada = db.create_user('grace.b.ormond@gmail.com', 'g-ada-p', 'Grace')
     bea = db.create_user('bea-preset@example.com', 'g-bea-p', 'Bea')
     db.add_child(ada, 'Ari', school='Avenues The World School')
     db.add_child(bea, 'Bo', school='Avenues The World School')
     assert sc.seed_all_presets(db) >= 1
     ada_ids = {row['id'] for row in db.list_school_calendars(ada)}
     bea_ids = {row['id'] for row in db.list_school_calendars(bea)}
-    assert ada_ids and bea_ids
-    assert ada_ids.isdisjoint(bea_ids)
+    assert ada_ids
+    assert not bea_ids
     assert sc.seed_all_presets(Database(db_path=os.path.join(str(tmp_path), 'empty.db'))) == 0
 
     sc.apply_dates(

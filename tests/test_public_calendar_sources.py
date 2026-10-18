@@ -189,3 +189,111 @@ def test_mail_from_the_school_site_fetches_that_calendar(tmp_path):
         tmp_path, 'Brownstone Elementary',
         sender='office@brownstoneschool.org', name='proved')
     assert BROWN_PDF in seen
+
+
+def _lookup_on(monkeypatch):
+    for key in ('SCHOOL_CALENDAR_SPINE', 'SCHOOL_CALENDAR_FLEET',
+                'SCHOOL_CALENDAR_LOOKUP', 'SCHOOL_CALENDAR_ACCOUNTS',
+                'SCHOOL_CALENDAR_LOOKUP_SECONDS'):
+        monkeypatch.delenv(key, raising=False)
+
+
+def _brown_family(tmp_path, name, sender=None):
+    db = Database(db_path=os.path.join(str(tmp_path), name + '.db'))
+    uid = db.create_user(name + '@example.com', 'g-' + name, name)
+    db.add_child(uid, 'Sam', school='Brownstone Elementary')
+    if sender:
+        with db._connection() as conn:
+            conn.execute(
+                "INSERT INTO processed_emails "
+                "(user_id, email_id, subject, sender) "
+                "VALUES (?, 'msg1', 'newsletter', ?)",
+                (uid, sender))
+            conn.commit()
+    return db, uid
+
+
+def test_ensure_does_not_use_a_guessed_listed_school(tmp_path, monkeypatch):
+    """The live lookup used to pass the guess and skip the proof check."""
+    _lookup_on(monkeypatch)
+    db, uid = _brown_family(tmp_path, 'guess')
+    seen = []
+
+    def fake_get(url, *a, **k):
+        seen.append(url)
+        return '<html></html>', 'text/html', None
+
+    summary = sc.ensure_calendars_for_user(
+        db, uid, 'guess@example.com',
+        [{'name': 'Sam', 'school': 'Brownstone Elementary'}],
+        http_get=fake_get)
+    assert summary['enabled'] is True
+    assert summary['looked'] == 1
+    assert not any('brownstoneschool.org' in (u or '') for u in seen)
+    stored = db.list_school_calendars(uid) or []
+    assert not any(
+        'brownstoneschool.org' in (
+            (row.get('feed_url') or '') + (row.get('source_url') or ''))
+        for row in stored)
+
+
+def test_ensure_fetches_when_this_inbox_has_the_school(tmp_path, monkeypatch):
+    _lookup_on(monkeypatch)
+    db, uid = _brown_family(
+        tmp_path, 'inbox', sender='office@brownstoneschool.org')
+    seen = []
+
+    def fake_get(url, *a, **k):
+        seen.append(url)
+        return '<html></html>', 'text/html', None
+
+    sc.ensure_calendars_for_user(
+        db, uid, 'inbox@example.com',
+        [{'name': 'Sam', 'school': 'Brownstone Elementary'}],
+        http_get=fake_get)
+    assert BROWN_PDF in seen
+
+
+def test_worker_gets_proof_and_not_the_guess(tmp_path, monkeypatch):
+    _lookup_on(monkeypatch)
+    captured = []
+
+    def capture(payload, seconds):
+        captured.append(payload)
+        return {'outcome': 'nothing', 'stored': False}
+
+    monkeypatch.setattr(sc, '_run_discovery_process', capture)
+    db, uid = _brown_family(tmp_path, 'worker')
+    sc.ensure_calendars_for_user(
+        db, uid, 'worker@example.com',
+        [{'name': 'Sam', 'school': 'Brownstone Elementary'}])
+    assert captured[0]['domain'] is None
+    assert captured[0]['sender_domains'] == []
+
+    captured.clear()
+    proved, proved_id = _brown_family(
+        tmp_path, 'worker-mail', sender='office@brownstoneschool.org')
+    sc.ensure_calendars_for_user(
+        proved, proved_id, 'worker-mail@example.com',
+        [{'name': 'Sam', 'school': 'Brownstone Elementary'}])
+    assert captured[0]['domain'] == 'brownstoneschool.org'
+    assert 'brownstoneschool.org' in captured[0]['sender_domains']
+
+
+def test_worker_shaped_discover_honors_passed_proof(tmp_path):
+    seen = []
+
+    def fake_get(url, *a, **k):
+        seen.append(url)
+        return '<html></html>', 'text/html', None
+
+    sc.discover_school(
+        None, 'Brownstone Elementary', domain='brownstoneschool.org',
+        sender_domains=(), http_get=fake_get, scan_pdfs=True)
+    assert not any('brownstoneschool.org' in (u or '') for u in seen)
+    seen.clear()
+    sc.discover_school(
+        None, 'Brownstone Elementary', domain=None,
+        sender_domains=('brownstoneschool.org',),
+        http_get=fake_get, scan_pdfs=True)
+    assert BROWN_PDF in seen

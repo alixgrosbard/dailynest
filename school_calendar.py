@@ -117,6 +117,8 @@ MDS_BROOKLYN_2026_27 = (
 # Avenues New York Family Calendar 2026-27. Grace Ormond emailed the
 # screenshot 2026-08-31; dates in red (Eid, May conferences) are stored
 # as published and still subject to the school's own change note.
+# These dates stay on her account. Another family types the same school
+# and fetches its own public source.
 AVENUES_NY_FAMILY_CALENDAR_2026_27 = (
     {'date': '2026-09-07', 'title': 'Labor Day, campus closed',
      'kind': 'no_school'},
@@ -434,6 +436,10 @@ PRESETS = {
         'school_name': 'Avenues The World School',
         'domains': ('avenues.org',),
         'timezone': 'America/New_York',
+        # One parent's emailed screenshot. Not a public source, so mail
+        # from avenues.org and a New York timezone are not enough.
+        'from_account': True,
+        'families': ('grace.b.ormond@gmail.com',),
         'dates': AVENUES_NY_FAMILY_CALENDAR_2026_27,
     },
     'hopkins-eisenhower-2026-27': {
@@ -821,18 +827,31 @@ def _domain_hit(have, wanted):
     return False
 
 
+def _screenshot_preset(preset):
+    """Dates copied from one parent's email, not a public school page."""
+    return bool(isinstance(preset, dict) and preset.get('from_account'))
+
+
 def preset_applies(user_ctx, preset):
     """May this preset's dates be shown to THIS family?
 
-    Distinctive preset → always. Generic preset (one common word) →
+    A screenshot preset stays with the account that sent it. Mail from
+    the school and a matching timezone do not copy those dates.
+    Distinctive public preset → always. Generic preset (one common word) →
     only when (1) the family's inbox carries mail from the school's own
     sender domain, or (2) the family's stored timezone matches the
     school's AND the typed school name is the full name (carries one of
     the preset's place words). No context, or neither test → False, and
     nothing renders. Used by BOTH preset_for_school and find_calendar.
     ANY_FAMILY is the one non-family caller escape (seeder, admin
-    inventory).
+    inventory) and it does not unlock a screenshot.
     """
+    if _screenshot_preset(preset):
+        ctx = user_ctx if isinstance(user_ctx, dict) else None
+        fam = ((ctx or {}).get('email') or '').strip().lower()
+        allowed = {(f or '').strip().lower()
+                   for f in (preset.get('families') or ())}
+        return bool(fam and fam in allowed)
     if not preset_is_generic(preset):
         return True
     ctx = user_ctx if isinstance(user_ctx, dict) else None
@@ -1027,9 +1046,16 @@ def published_source_url(cal, event_row):
 
 
 def _row_allowed(cal, typed_name, user_ctx):
-    """A stored row seeded from a generic preset needs preset_applies."""
+    """A stored row seeded from a generic preset needs preset_applies.
+
+    A screenshot preset's dates are not copied onto anyone else. A row
+    already stored on this account is this account's copy, including a
+    public calendar that account fetched for itself.
+    """
     preset = preset_for_calendar_row(cal)
     if preset is None:
+        return True
+    if _screenshot_preset(preset):
         return True
     return preset_applies(_with_typed(user_ctx, typed_name), preset)
 
@@ -1959,6 +1985,15 @@ def _seed_one_preset(db, preset, log_uid='', user_id=None):
     dates = list(preset.get('dates') or [])
     if not user_id or not key or not dates:
         return False
+    if _screenshot_preset(preset):
+        try:
+            email = ((db.get_user(user_id) or {}).get('email') or '').strip().lower()
+        except Exception:
+            email = ''
+        allowed = {(f or '').strip().lower()
+                   for f in (preset.get('families') or ())}
+        if not email or email not in allowed:
+            return False
     try:
         existing = db.get_school_calendar_by_key(key, user_id)
     except Exception:
@@ -3877,6 +3912,24 @@ def _notify_calendar_found(notify, user_email, school, result):
         print('[school-calendar] found-note skipped (non-fatal): %s' % e)
 
 
+def proven_lookup_domain(school, domain, sender_domains):
+    """A guessed listed-school site is not used unless this account proved it.
+
+    Typing that school's own name is proof. Mail from that site is proof.
+    A longer lookalike name, with no mail from the site, is not.
+    """
+    from public_calendar_sources import guessed_host_needs_proof, inbox_has_site
+    domain = (domain or '').strip()
+    if domain.lower().startswith('www.'):
+        domain = domain[4:]
+    if not domain:
+        return ''
+    if (guessed_host_needs_proof(school, domain)
+            and not inbox_has_site(sender_domains, domain)):
+        return ''
+    return domain
+
+
 def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                               http_get=None, pdf_http_get=None,
                               claude_call=None, notify=None,
@@ -3925,11 +3978,14 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
             if deadline.expired():
                 summary['budget_hit'] = True
                 break
-            domain = guess_domain(school) or inbox_school_domain(
+            inbox_domains = sorted(ctx.get('sender_domains') or [])
+            guessed = guess_domain(school) or inbox_school_domain(
                 ctx.get('sender_domains') or (), school)
+            domain = proven_lookup_domain(school, guessed, inbox_domains) or None
             try:
                 if http_get is None and pdf_http_get is None and claude_call is None and clock is None:
-                    payload = dict(school=school, domain=domain or None,
+                    payload = dict(school=school, domain=domain,
+                                   sender_domains=inbox_domains,
                                    email_blobs=_email_blobs_for_user(db, user_id),
                                    as_of=as_of, budget_seconds=deadline.remaining())
                     result = _run_discovery_process(payload, deadline.remaining())
@@ -3937,7 +3993,8 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                     # Dependency-injected offline runs retain their deterministic
                     # clock, but use the identical read-only/apply boundary.
                     result = discover_school(
-                        db, school, domain=domain or None, user_id=user_id,
+                        db, school, domain=domain, user_id=user_id,
+                        sender_domains=inbox_domains,
                         execute=False, include_candidate=True,
                         http_get=deadline.http_get, pdf_http_get=deadline.pdf_http_get,
                         claude_call=deadline.claude_call, as_of=as_of)
@@ -4109,7 +4166,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                     execute=False, http_get=None, claude_call=None,
                     scan_pdfs=True, as_of=None, pdf_http_get=None,
                     apply_pages=False, email_blobs=None, include_candidate=False,
-                    extra_pages=None, read_images=False):
+                    extra_pages=None, read_images=False, sender_domains=None):
     """Email ICS/webcal + HTML follow, then site-probe, then PDFs.
 
     execute=True stores an ICS that has structure kinds as active
@@ -4136,15 +4193,18 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         domain = (urlparse(domain).hostname or domain)
     if domain.lower().startswith('www.'):
         domain = domain[4:]
-    # A folded name can guess a listed school's site. Do not probe it
-    # unless this account typed that school or has mail from that site.
-    if domain and not given_domain:
+    # A folded name can guess a listed school's site. A caller that
+    # passes that guess still has to prove this account, because the
+    # live lookup used to hand the guess in and skip this check.
+    if sender_domains is None:
+        seen = sender_domains_for_user(db, user_id) if user_id else ()
+    else:
+        seen = tuple(sender_domains or ())
+    if domain:
         from public_calendar_sources import (
             guessed_host_needs_proof, inbox_has_site)
-        if guessed_host_needs_proof(school, domain):
-            seen = sender_domains_for_user(db, user_id) if user_id else ()
-            if not inbox_has_site(seen, domain):
-                domain = ''
+        if guessed_host_needs_proof(school, domain) and not inbox_has_site(seen, domain):
+            domain = ''
     key = school_key(school or domain)
     follow_kw = _follow_kwargs(
         http_get, pdf_http_get, claude_call, school, as_of, domain)
@@ -4205,8 +4265,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     if scan_pdfs and not email_feed and not structure:
         pages = []
         try:
-            domains = sender_domains_for_user(db, user_id) if user_id else ()
-            public = public_calendar_source(school, sender_domains=domains)
+            public = public_calendar_source(school, sender_domains=seen)
         except Exception:
             public = None
         if isinstance(public, dict) and set(public) <= {'url', 'parser'}:
@@ -4426,7 +4485,7 @@ def sweep_uncovered(db, execute=False, limit=40, http_get=None,
         if len(results) >= cap:
             break
         school = row.get('school') or ''
-        domain = guess_domain(school, row.get('school_key'))
+        guessed = guess_domain(school, row.get('school_key'))
         try:
             owners = list(db.user_ids_for_exact_school(school) or [])
         except Exception:
@@ -4443,9 +4502,12 @@ def sweep_uncovered(db, execute=False, limit=40, http_get=None,
             if len(results) >= cap:
                 break
             try:
+                seen = sorted(sender_domains_for_user(db, user_id))
+                domain = proven_lookup_domain(school, guessed, seen) or None
                 result = discover_school(
                     db, school, domain=domain,
-                    user_id=user_id, execute=execute, http_get=http_get,
+                    user_id=user_id, sender_domains=seen,
+                    execute=execute, http_get=http_get,
                     claude_call=claude_call, as_of=as_of,
                     pdf_http_get=pdf_http_get)
             except Exception as e:

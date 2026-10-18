@@ -142,8 +142,10 @@ def test_preset_for_school_aliases():
 
 
 def test_avenues_preset_matches_grace_roster():
-    p = sc.preset_for_school('Avenues The World School')
+    grace = {'email': 'grace.b.ormond@gmail.com'}
+    p = sc.preset_for_school('Avenues The World School', user_ctx=grace)
     assert p is sc.PRESETS['avenues-ny-2026-27']
+    assert sc.preset_for_school('Avenues The World School') is None
     assert sc.preset_for_school('Avenues') is None
     by_date = {d['date']: d for d in p['dates']}
     assert by_date['2026-09-09']['kind'] == 'first_last_day'
@@ -153,6 +155,61 @@ def test_avenues_preset_matches_grace_roster():
     # Classes-resume days are the end of the break, not their own rows.
     assert '2027-01-04' not in by_date
     assert '2027-03-29' not in by_date
+
+
+def test_avenues_screenshot_stays_with_the_account_that_sent_it(tmp_path):
+    """Another family typing the same school does not receive Grace's dates."""
+    grace = {
+        'email': 'grace.b.ormond@gmail.com',
+        'timezone': 'America/New_York',
+        'sender_domains': {'avenues.org'},
+        'user_id': 'grace',
+    }
+    other = {
+        'email': 'other@example.com',
+        'timezone': 'America/New_York',
+        'sender_domains': {'avenues.org'},
+        'user_id': 'other',
+    }
+    kids = [{'name': 'Riley', 'school': 'Avenues The World School'}]
+    assert sc.preset_for_school('Avenues The World School', user_ctx=grace) is (
+        sc.PRESETS['avenues-ny-2026-27'])
+    assert sc.preset_for_school('Avenues The World School', user_ctx=other) is None
+    assert sc.preset_for_school(
+        'Avenues The World School', user_ctx=sc.ANY_FAMILY) is None
+    other_letter = sc.merge_published_school_days(
+        {'events': []}, kids, '2026-09-01', user_ctx=other)
+    other_titles = ' '.join(e.get('title') or '' for e in other_letter['events'])
+    assert 'Labor Day, campus closed' not in other_titles
+    assert 'Eid al Fitr' not in other_titles
+    grace_letter = sc.merge_published_school_days(
+        {'events': []}, kids, '2026-09-01', user_ctx=grace)
+    grace_titles = [e.get('title') for e in grace_letter['events']]
+    assert 'Labor Day, campus closed' in grace_titles
+
+    db = _db(str(tmp_path))
+    stranger = db.create_user('other@example.com', 'g-other', 'Other')
+    db.add_child(stranger, 'Bo', school='Avenues The World School')
+    assert sc._seed_one_preset(
+        db, sc.PRESETS['avenues-ny-2026-27'], user_id=stranger) is False
+    assert sc.seed_presets_for_user(db, stranger, [
+        {'name': 'Bo', 'school': 'Avenues The World School'}]) == 0
+    assert db.list_school_calendars(stranger) == []
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-20', 'title': 'Their own closure - school closed',
+          'kind': 'no_school'}],
+        source='web', user_id=stranger)
+    found = sc.find_calendar(
+        db, 'Avenues The World School', user_ctx=sc.user_context(db, stranger))
+    assert found and found['user_id'] == stranger
+    stored = sc.merge_stored_school_days(
+        db, stranger, {'events': []},
+        [{'name': 'Bo', 'school': 'Avenues The World School'}], '2026-10-17')
+    stored_titles = [e.get('title') for e in stored['events']]
+    assert 'Their own closure - school closed' in stored_titles
+    assert 'Labor Day, campus closed' not in stored_titles
+    assert 'Eid al Fitr, campus closed' not in stored_titles
 
 
 def test_waverly_park_and_eisenhower_presets_match_roster():
