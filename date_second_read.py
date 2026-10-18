@@ -1641,7 +1641,11 @@ def _describes_the_meeting(raw):
         return True
     if re.search(
             r'(?i)\b(?:registration|reservations?|sign[\s-]?ups?)\s+'
-            r'(?:is|are)\s+(?:not|optional)\b', text):
+            r"(?:is|are)\s+(?:not|optional)\b"
+            r"|\b(?:registration|reservations?|sign[\s-]?ups?)\s+"
+            r"(?:isn'?t|aren'?t)\b"
+            r'|\bno\s+(?:registration|reservations?|sign[\s-]?ups?)\s+'
+            r'(?:is\s+)?(?:needed|required|necessary)\b', text):
         return True
     if re.search(
             r'(?i)\bholds?\s+(?:a|an|the|their|your|our)\s+meetings?\b'
@@ -1689,20 +1693,35 @@ def _offers_a_sign_up(raw):
     return bool(re.search(r'(?i)\brequests?\s+for\b', text))
 
 
+def _asks_her_to_book(raw):
+    """She is told to book or sign up. "A book in the library" is not
+    that. Words may sit between "can" and "book". An instruction still
+    counts when another line says spots remain."""
+    text = str(raw or '')
+    for m in re.finditer(
+            r'(?i)\bbook\s+(?:in|by|into|at|on|with|before|from|through|'
+            r'via|using|online|here|now)\b', text):
+        before = text[:m.start()]
+        if re.search(
+                r'(?i)\b(?:a|an|the|your|their|his|her|our|its|this|that|'
+                r'guest|reading|picture)\s+$', before):
+            continue
+        return True
+    if re.search(
+            r'(?i)\bbookings?\s+(?:open|opens|begin|begins|start|starts)\b'
+            r'|\bsign[\s-]?ups?\s+(?:through|via|using|in|on|at|online|'
+            r'here|now)\b', text):
+        return True
+    return False
+
+
 def _later_clause_asks_to_arrange(rest):
     """The next line is a booking step when she is offered a time,
     a spot, or a session, with or without a helping word. How long
     the appointment lasts, the meeting room, time to browse, and a
     book of her choice are the event."""
     raw = str(rest or '')
-    # An instruction to book wins even when another line says spots
-    # remain. "Reservations are not required" is not that instruction.
-    if re.search(
-            r'(?i)(?:^|\b(?:please|can|could|may|should|must|will|lets?)\s+)'
-            r'book\s+(?:in|by|into|at|on|with|before|from|through|via|'
-            r'using|online|here|now)\b'
-            r'|\bbookings?\s+(?:open|opens|begin|begins|start|starts)\b',
-            raw):
+    if _asks_her_to_book(raw):
         return True
     if _describes_the_meeting(raw):
         return False
