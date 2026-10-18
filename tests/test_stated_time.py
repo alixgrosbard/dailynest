@@ -208,6 +208,20 @@ def test_sat_and_sun_as_ordinary_words_are_not_days():
     assert _repair(kept, [after])['time'] == '5:00 PM'
 
 
+def test_a_later_timed_day_does_not_steal_the_day_after_a_clock():
+    email = _email(
+        'Soccer Tuesday at 4:00 PM and at 5:30 PM on Thursday '
+        'and Friday at 6:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    friday = _repair(_row('Soccer', date='2026-10-16'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
+    assert friday['time'] == '6:00 PM'
+
+
 def test_a_later_clock_can_introduce_the_next_day():
     email = _email(
         'Soccer Tuesday at 4:00 PM and at 5:30 PM on Thursday.',

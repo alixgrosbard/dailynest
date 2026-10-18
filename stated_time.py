@@ -454,6 +454,7 @@ def _clocks_of_clause(unit, email_text, when, row):
             continue
         stmt = _decorate(verbatim, email_text, when, hhmm)
         stmt['start'] = left
+        stmt['end'] = right
         found.append(stmt)
     return found
 
@@ -542,7 +543,7 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
                 if not current['clocks']:
                     day_led = True
                 current['days'].append(payload)
-        elif _both() and (not day_led or _clock_introduces_day(ordered, index)):
+        elif _both() and (not day_led or _clock_introduces_day(clause, ordered, index)):
             sessions.append(current)
             current = {'days': [], 'clocks': [payload]}
             day_led = False
@@ -555,19 +556,26 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
     return sessions
 
 
-def _clock_introduces_day(ordered, index):
-    """True when this clock is followed by a day that has no clock of its own.
+_INTRODUCED_DAY_GAP = re.compile(
+    r'(?i)^[\s,]*(?:(?:on|this|next|coming)\b[\s,]*)?$')
 
-    "at 5:30 PM on Thursday" opens Thursday. "4 or 5" does not, and neither
-    does "5:00 PM. Thursday at 6:00 PM", because Thursday already has 6:00.
+
+def _clock_introduces_day(clause, ordered, index):
+    """True when the next day is this clock's own day.
+
+    "at 5:30 PM on Thursday" opens Thursday, even if Friday has a later
+    time. "4 or 5" does not open a day. "5:00 PM. Thursday at 6" does not
+    either: a new sentence sits between that clock and Thursday.
     """
-    saw_day = False
-    for _pos, _order, kind, _payload in ordered[index + 1:]:
-        if kind == 'clock':
-            return False
-        if kind == 'day':
-            saw_day = True
-    return saw_day
+    later = ordered[index + 1:]
+    if not later or later[0][2] != 'day':
+        return False
+    payload = ordered[index][3]
+    clock_end = int(payload.get('end') if isinstance(payload, dict) else 0)
+    day_at = int(later[0][0])
+    if day_at < clock_end:
+        return False
+    return bool(_INTRODUCED_DAY_GAP.match(str(clause or '')[clock_end:day_at]))
 
 
 def _one_clock_each(clocks):
