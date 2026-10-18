@@ -181,6 +181,47 @@ END:VCALENDAR
     assert 'Ada only discovered closure' not in dashboard
 
 
+def test_rebuilding_an_old_calendar_keeps_the_address_list_version(tmp_path):
+    """Startup must not drop the column that remembers which address list was used."""
+    path = os.path.join(str(tmp_path), 'version.db')
+    first = Database(db_path=path)
+    uid = first.create_user('ada-ver@example.com', 'g-ada-ver', 'Ada')
+    del first
+    Database._initialized_dbs.discard(str(Path(path).resolve()))
+    conn = sqlite3.connect(path)
+    conn.execute('DROP TABLE school_calendars')
+    conn.execute("""
+        CREATE TABLE school_calendars (
+            id INTEGER PRIMARY KEY,
+            school_key TEXT UNIQUE,
+            school_name TEXT,
+            feed_url TEXT,
+            source_url TEXT,
+            source TEXT,
+            status TEXT,
+            registry_version INTEGER
+        )
+    """)
+    conn.execute(
+        "INSERT INTO school_calendars "
+        "(id, school_key, school_name, feed_url, source, status, registry_version) "
+        "VALUES (3, 'riverside', 'Riverside', "
+        "'https://riverside.example/calendar.ics', 'web', 'active', 1)")
+    conn.commit()
+    conn.close()
+    db = Database(db_path=path)
+    db.upsert_school_calendar(
+        school_key='riverside', school_name='Riverside',
+        feed_url='https://riverside.example/calendar.ics',
+        source='web', user_id=uid, registry_version=1)
+    with db._connection() as conn:
+        columns = {row[1] for row in conn.execute(
+            'PRAGMA table_info(school_calendars)')}
+    assert 'registry_version' in columns
+    saved = db.get_school_calendar_by_key('riverside', uid)
+    assert saved['registry_version'] == 1
+
+
 def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
     path = os.path.join(str(tmp_path), 'old.db')
     first = Database(db_path=path)

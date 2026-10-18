@@ -366,6 +366,59 @@ def test_ensure_fetches_the_school_the_parent_typed(tmp_path, monkeypatch):
     assert any('dalton.org' in (u or '') for u in seen)
 
 
+def test_a_lookalike_does_not_fetch_a_listed_schools_page(tmp_path, monkeypatch):
+    """Folding Elementary off a preset school must not fetch its page."""
+    _lookup_on(monkeypatch)
+    school = 'Ethical Culture Fieldston Elementary'
+    db, uid = _family(tmp_path, 'fieldston-elem', school)
+    seen = []
+
+    def fake_get(url, *a, **k):
+        seen.append(url)
+        return '<html></html>', 'text/html', None
+
+    sc.ensure_calendars_for_user(
+        db, uid, 'fieldston-elem@example.com',
+        [{'name': 'Sam', 'school': school}],
+        http_get=fake_get)
+    assert not any('ecfs.org' in (u or '') for u in seen)
+
+
+def test_typing_the_school_fetches_its_page(tmp_path, monkeypatch):
+    _lookup_on(monkeypatch)
+    school = 'Ethical Culture Fieldston School'
+    db, uid = _family(tmp_path, 'fieldston', school)
+    seen = []
+
+    def fake_get(url, *a, **k):
+        seen.append(url)
+        return '<html></html>', 'text/html', None
+
+    sc.ensure_calendars_for_user(
+        db, uid, 'fieldston@example.com',
+        [{'name': 'Sam', 'school': school}],
+        http_get=fake_get)
+    assert any('ecfs.org' in (u or '') for u in seen)
+
+
+def test_mail_from_the_site_lets_a_preset_lookalike_fetch(tmp_path, monkeypatch):
+    _lookup_on(monkeypatch)
+    school = 'Ethical Culture Fieldston Elementary'
+    db, uid = _family(
+        tmp_path, 'fieldston-mail', school, sender='office@ecfs.org')
+    seen = []
+
+    def fake_get(url, *a, **k):
+        seen.append(url)
+        return '<html></html>', 'text/html', None
+
+    sc.ensure_calendars_for_user(
+        db, uid, 'fieldston-mail@example.com',
+        [{'name': 'Sam', 'school': school}],
+        http_get=fake_get)
+    assert any('ecfs.org' in (u or '') for u in seen)
+
+
 def test_mail_from_the_site_lets_a_lookalike_name_fetch(tmp_path, monkeypatch):
     _lookup_on(monkeypatch)
     db, uid = _family(

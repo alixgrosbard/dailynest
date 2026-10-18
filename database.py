@@ -5352,6 +5352,7 @@ class Database:
                     title TEXT NOT NULL,
                     kind TEXT,
                     raw_uid TEXT,
+                    event_origin TEXT,
                     UNIQUE(calendar_id, date, title)
                 )
             """)
@@ -5396,6 +5397,28 @@ class Database:
                 print('[school-calendar] ownership migration failed: %s'
                       % _own_err)
                 raise
+            # The ownership rebuild used to drop registry_version after
+            # startup had just added it. Put both columns back if the
+            # rebuilt table does not have them.
+            calendar_columns = {
+                row[1] for row in cursor.execute(
+                    "PRAGMA table_info(school_calendars)").fetchall()
+            }
+            if 'source_url' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars ADD COLUMN source_url TEXT")
+            if 'registry_version' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars "
+                    "ADD COLUMN registry_version INTEGER")
+            event_columns = {
+                row[1] for row in cursor.execute(
+                    "PRAGMA table_info(school_calendar_events)").fetchall()
+            }
+            if 'event_origin' not in event_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendar_events "
+                    "ADD COLUMN event_origin TEXT")
             try:
                 import school_calendar as _sc
                 _sc.purge_copied_shared_dates_sqlite(conn)
@@ -23163,17 +23186,37 @@ class Database:
                 title = (ev.get('title') or '').strip()
                 if not date or not title:
                     continue
+                origin = (ev.get('event_origin') or '').strip().lower()[:40]
                 cur.execute(
                     """INSERT INTO school_calendar_events
-                           (user_id, calendar_id, date, end_date, title, kind, raw_uid)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                           (user_id, calendar_id, date, end_date, title, kind,
+                            raw_uid, event_origin)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(calendar_id, date, title) DO UPDATE SET
                            end_date = excluded.end_date,
                            kind = excluded.kind,
-                           raw_uid = excluded.raw_uid,
+                           raw_uid = CASE
+                               WHEN excluded.raw_uid != '' THEN excluded.raw_uid
+                               ELSE school_calendar_events.raw_uid
+                           END,
+                           event_origin = CASE
+                               WHEN excluded.event_origin = 'fetched'
+                                 OR school_calendar_events.event_origin = 'fetched'
+                                 THEN 'fetched'
+                               WHEN excluded.event_origin IN
+                                    ('upload', 'user_upload', 'manual', 'added')
+                                 THEN excluded.event_origin
+                               WHEN school_calendar_events.event_origin IN
+                                    ('upload', 'user_upload', 'manual', 'added')
+                                 THEN school_calendar_events.event_origin
+                               WHEN excluded.event_origin != ''
+                                 THEN excluded.event_origin
+                               ELSE school_calendar_events.event_origin
+                           END,
                            user_id = excluded.user_id""",
                     (owner_id, calendar_id, date, ev.get('end_date') or None, title,
-                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200]))
+                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200],
+                     origin))
                 n += 1
             return n
 
@@ -23243,6 +23286,7 @@ class Database:
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
                 r['calendar_fetched'] = _sc.calendar_was_fetched(cal)
+                r['calendar_source'] = cal.get('source') or ''
                 r['source_url'] = _sc.published_source_url(cal, r)
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))

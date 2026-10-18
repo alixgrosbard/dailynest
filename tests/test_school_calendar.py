@@ -263,6 +263,75 @@ def test_an_old_screenshot_copy_comes_off_another_account(tmp_path):
     assert db.get_pending_event('old-copy') is None
 
 
+def test_a_calendar_address_does_not_keep_copied_days(tmp_path):
+    """Days merged in after a fetch are copies. The fetched days stay."""
+    db = _db(str(tmp_path))
+    uid = db.create_user('mixed@example.com', 'g-mixed', 'Mixed')
+    db.add_child(uid, 'Bo', school='Avenues The World School')
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-25', 'title': 'Thanksgiving break, campus closed',
+          'kind': 'no_school'}],
+        source='web', feed_url='https://avenues.example/calendar',
+        user_id=uid)
+    copied = 'ELC, LD, & UD virtual conferences, no classes for students'
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-23', 'title': copied, 'kind': 'conference'}],
+        source='web', merge=True, user_id=uid)
+    letter = sc.merge_stored_school_days(
+        db, uid, {'events': []},
+        [{'name': 'Bo', 'school': 'Avenues The World School'}], '2026-10-17')
+    titles = [e.get('title') for e in letter['events']]
+    assert 'Thanksgiving break, campus closed' in titles
+    assert copied not in titles
+    with db._connection() as conn:
+        sc.purge_copied_shared_dates_sqlite(conn)
+        conn.commit()
+    left = {r['title'] for r in db.get_school_calendar_events_for_user(uid)}
+    assert 'Thanksgiving break, campus closed' in left
+    assert copied not in left
+
+
+def test_a_later_fetch_keeps_days_this_account_already_fetched(tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('partial@example.com', 'g-partial', 'Partial')
+    db.add_child(uid, 'Bo', school='Avenues The World School')
+    url = 'https://avenues.example/calendar'
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-25', 'title': 'Thanksgiving break, campus closed',
+          'kind': 'no_school'},
+         {'date': '2026-12-21', 'title': 'Winter break, campus closed',
+          'kind': 'no_school'}],
+        source='web', feed_url=url, user_id=uid)
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-10-02', 'title': 'Picture day', 'kind': 'event'}],
+        source='web', feed_url=url, merge=True, user_id=uid)
+    left = {r['title'] for r in db.get_school_calendar_events_for_user(uid)}
+    assert 'Thanksgiving break, campus closed' in left
+    assert 'Winter break, campus closed' in left
+    assert 'Picture day' in left
+
+
+def test_an_uploaded_day_stays_when_the_words_match(tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('upload@example.com', 'g-upload', 'Upload')
+    db.add_child(uid, 'Bo', school='Avenues The World School')
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-25', 'title': 'Thanksgiving break, campus closed',
+          'kind': 'no_school'}],
+        source='user_upload', user_id=uid)
+    with db._connection() as conn:
+        removed = sc.purge_copied_shared_dates_sqlite(conn)
+        conn.commit()
+    assert removed['events'] == 0
+    left = {r['title'] for r in db.get_school_calendar_events_for_user(uid)}
+    assert 'Thanksgiving break, campus closed' in left
+
+
 def test_a_fetched_calendar_keeps_a_matching_title(tmp_path):
     db = _db(str(tmp_path))
     uid = db.create_user('fetched@example.com', 'g-fetched', 'Fetched')

@@ -8703,17 +8703,37 @@ class PostgresDatabase:
                 title = (ev.get('title') or '').strip()
                 if not date or not title:
                     continue
+                origin = (ev.get('event_origin') or '').strip().lower()[:40]
                 cursor.execute(
                     """INSERT INTO school_calendar_events
-                           (user_id, calendar_id, date, end_date, title, kind, raw_uid)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s)
+                           (user_id, calendar_id, date, end_date, title, kind,
+                            raw_uid, event_origin)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (calendar_id, date, title) DO UPDATE SET
                            end_date = EXCLUDED.end_date,
                            kind = EXCLUDED.kind,
-                           raw_uid = EXCLUDED.raw_uid,
+                           raw_uid = CASE
+                               WHEN EXCLUDED.raw_uid <> '' THEN EXCLUDED.raw_uid
+                               ELSE school_calendar_events.raw_uid
+                           END,
+                           event_origin = CASE
+                               WHEN EXCLUDED.event_origin = 'fetched'
+                                 OR school_calendar_events.event_origin = 'fetched'
+                                 THEN 'fetched'
+                               WHEN EXCLUDED.event_origin IN
+                                    ('upload', 'user_upload', 'manual', 'added')
+                                 THEN EXCLUDED.event_origin
+                               WHEN school_calendar_events.event_origin IN
+                                    ('upload', 'user_upload', 'manual', 'added')
+                                 THEN school_calendar_events.event_origin
+                               WHEN EXCLUDED.event_origin <> ''
+                                 THEN EXCLUDED.event_origin
+                               ELSE school_calendar_events.event_origin
+                           END,
                            user_id = EXCLUDED.user_id""",
                     (owner_id, calendar_id, date, ev.get('end_date') or None, title,
-                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200]))
+                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200],
+                     origin))
                 n += 1
             return n
 
@@ -8784,6 +8804,7 @@ class PostgresDatabase:
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
                 r['calendar_fetched'] = _sc.calendar_was_fetched(cal)
+                r['calendar_source'] = cal.get('source') or ''
                 # One resolver for both engines (the verified source_url
                 # column, then the feed / source fallbacks).
                 r['source_url'] = _sc.published_source_url(cal, r)

@@ -23,6 +23,7 @@ _PRIVATE_SOURCES = frozenset({
 _CALENDAR_COPY_FIELDS = (
     'school_key', 'school_name', 'feed_url', 'source_url', 'source',
     'status', 'last_fetched_at', 'last_error', 'created_at',
+    'registry_version',
 )
 
 
@@ -318,6 +319,7 @@ def _swap_sqlite(conn, planned):
             last_fetched_at TIMESTAMP,
             last_error TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            registry_version INTEGER,
             UNIQUE(user_id, school_key)
         )
     """)
@@ -331,6 +333,7 @@ def _swap_sqlite(conn, planned):
             title TEXT NOT NULL,
             kind TEXT,
             raw_uid TEXT,
+            event_origin TEXT,
             UNIQUE(calendar_id, date, title)
         )
     """)
@@ -359,22 +362,25 @@ def _swap_sqlite(conn, planned):
         conn.execute(
             """INSERT INTO school_calendars_owned
                    (id, user_id, school_key, school_name, feed_url, source_url,
-                    source, status, last_fetched_at, last_error, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source, status, last_fetched_at, last_error, created_at,
+                    registry_version)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (cal.get('id'), cal.get('user_id'), cal.get('school_key'),
              cal.get('school_name'), cal.get('feed_url'), cal.get('source_url'),
              cal.get('source'), cal.get('status'), cal.get('last_fetched_at'),
-             cal.get('last_error'), cal.get('created_at')))
+             cal.get('last_error'), cal.get('created_at'),
+             cal.get('registry_version')))
     _assign_fresh_ids(planned['events'])
     _assign_fresh_ids(planned['changes'])
     for ev in planned['events']:
         conn.execute(
             """INSERT INTO school_calendar_events_owned
-                   (id, user_id, calendar_id, date, end_date, title, kind, raw_uid)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (id, user_id, calendar_id, date, end_date, title, kind,
+                    raw_uid, event_origin)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ev.get('id'), ev.get('user_id'), ev.get('calendar_id'),
              ev.get('date'), ev.get('end_date'), ev.get('title'),
-             ev.get('kind'), ev.get('raw_uid')))
+             ev.get('kind'), ev.get('raw_uid'), ev.get('event_origin')))
     for ch in planned['changes']:
         conn.execute(
             """INSERT INTO school_calendar_changes_owned
@@ -474,8 +480,9 @@ def _store_replacements_sqlite(conn, calendars):
         for ev in events:
             conn.execute(
                 """INSERT INTO school_calendar_events
-                       (user_id, calendar_id, date, end_date, title, kind, raw_uid)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                       (user_id, calendar_id, date, end_date, title, kind,
+                        raw_uid, event_origin)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'fetched')
                    ON CONFLICT(calendar_id, date, title) DO NOTHING""",
                 (uid, cid, ev.get('date'), ev.get('end_date'), ev.get('title'),
                  ev.get('kind'), ev.get('raw_uid')))
