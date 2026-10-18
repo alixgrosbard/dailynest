@@ -497,22 +497,29 @@ def test_a_zone_label_stays_with_the_day_it_was_written_for():
     assert got['time'] == 'time to confirm'
 
 
-@pytest.mark.parametrize('body,expect', [
+_MON = 'Mon, 12 Oct 2026 09:00:00 -0400'
+
+
+@pytest.mark.parametrize('body,expect,title,when', [
     (
         'Soccer Tuesday at 4:00 PM and Thursday at 4:00 PM.',
         {'2026-10-13': '4:00 PM', '2026-10-15': '4:00 PM'},
+        'Soccer', _MON,
     ),
     (
         'Soccer Tuesday at 4:00 PM or 5:00 PM. Soccer Thursday at 6:00 PM.',
         {'2026-10-13': 'time to confirm', '2026-10-15': '6:00 PM'},
+        'Soccer', _MON,
     ),
     (
         'Soccer Tuesday at 4:00 PM and at 5:30 PM on Thursday.',
         {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+        'Soccer', _MON,
     ),
     (
         'Soccer Tuesday at 4:00 PM or 5:00 PM.',
         {'2026-10-13': 'time to confirm'},
+        'Soccer', _MON,
     ),
     (
         'Soccer Tuesday at 4:00 PM and at 5:30 PM on Thursday '
@@ -522,14 +529,55 @@ def test_a_zone_label_stays_with_the_day_it_was_written_for():
             '2026-10-15': '5:30 PM',
             '2026-10-16': '6:00 PM',
         },
+        'Soccer', _MON,
     ),
     (
         'Soccer at 4:00 PM on Tuesday or at 5:30 PM on Thursday.',
         {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Tuesday and Thursday at 4:00 PM.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '4:00 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM Tuesday and at 5:30 PM Thursday.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM Pacific and at 5:30 PM Pacific '
+        'on Thursday and Friday at 6:00 PM Pacific.',
+        {
+            '2026-10-13': '4:00 PM Pacific (7:00 PM ET)',
+            '2026-10-15': '5:30 PM Pacific (8:30 PM ET)',
+            '2026-10-16': '6:00 PM Pacific (9:00 PM ET)',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer at 4:00 PM Pacific Tuesday and at 5:30 PM Pacific Thursday.',
+        {
+            '2026-10-13': '4:00 PM Pacific (7:00 PM ET)',
+            '2026-10-15': '5:30 PM Pacific (8:30 PM ET)',
+        },
+        'Soccer', _MON,
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM Pacific or 5:00 PM Pacific.',
+        {'2026-10-13': 'time to confirm'},
+        'Soccer', _MON,
+    ),
+    (
+        'The Walkathon is Saturday, Sunday at 10:00 a.m.',
+        {'2026-10-03': '10:00 a.m.', '2026-10-04': '10:00 a.m.'},
+        'Walkathon', 'Thu, 01 Oct 2026 09:00:00 -0400',
     ),
     (
         'Soccer at 4:00 PM on Tuesday and Friday at 6:00 PM.',
         {'2026-10-13': '4:00 PM', '2026-10-16': '6:00 PM'},
+        'Soccer', _MON,
     ),
     (
         'Soccer is Monday at 3:00 PM, Wednesday at 4:00 PM, and Friday at 5:00 PM.',
@@ -538,14 +586,17 @@ def test_a_zone_label_stays_with_the_day_it_was_written_for():
             '2026-10-14': '4:00 PM',
             '2026-10-16': '5:00 PM',
         },
+        'Soccer', _MON,
     ),
     (
         'Soccer on Tuesday at 4:00 PM and on Thursday at 5:30 PM.',
         {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+        'Soccer', _MON,
     ),
     (
         'Soccer at 4:00 PM or 5:00 PM on Tuesday.',
         {'2026-10-13': 'time to confirm'},
+        'Soccer', _MON,
     ),
     (
         'Soccer Friday at 6:00 PM, Thursday at 5:30 PM, and Tuesday at 4:00 PM.',
@@ -554,12 +605,13 @@ def test_a_zone_label_stays_with_the_day_it_was_written_for():
             '2026-10-15': '5:30 PM',
             '2026-10-13': '4:00 PM',
         },
+        'Soccer', _MON,
     ),
 ])
-def test_each_clock_follows_the_day_nearest_to_it(body, expect):
-    email = _email(body, 'Soccer', 'Mon, 12 Oct 2026 09:00:00 -0400')
+def test_each_clock_follows_the_day_nearest_to_it(body, expect, title, when):
+    email = _email(body, title, when)
     for day, time in expect.items():
-        got = _repair(_row('Soccer', date=day), [email])
+        got = _repair(_row(title, date=day), [email])
         assert got['time'] == time
 
 
