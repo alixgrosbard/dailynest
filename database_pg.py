@@ -8510,7 +8510,8 @@ class PostgresDatabase:
     def upsert_school_calendar(self, school_key: str, school_name: str = '',
                                feed_url: str = '', source: str = 'manual',
                                status: str = 'active', source_url: str = '',
-                               user_id: str = None) -> int:
+                               user_id: str = None,
+                               registry_version=None) -> int:
         """Insert or update one school-scoped calendar. Returns id.
 
         Ported 2026-09-19 (Postgres-twin restore session) from the
@@ -8524,6 +8525,11 @@ class PostgresDatabase:
         if not user_id:
             raise ValueError('a school calendar can only be saved for one account')
         verified_source_url = _sc.valid_published_source_url(source_url)
+        try:
+            stored_version = (None if registry_version in (None, '')
+                              else int(registry_version))
+        except (TypeError, ValueError):
+            stored_version = None
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
@@ -8549,21 +8555,23 @@ class PostgresDatabase:
                                   ELSE source_url
                               END,
                               source = COALESCE(NULLIF(%s, ''), source),
-                              status = COALESCE(NULLIF(%s, ''), status)
+                              status = COALESCE(NULLIF(%s, ''), status),
+                              registry_version = COALESCE(%s, registry_version)
                         WHERE id = %s""",
                     (school_name or '', incoming_feed_url, incoming_feed_url,
                      verified_source_url, verified_source_url,
                      clear_stale_source_url,
-                     source or '', status or '', cal_id))
+                     source or '', status or '', stored_version, cal_id))
                 return cal_id
             cursor.execute(
                 """INSERT INTO school_calendars
                        (user_id, school_key, school_name, feed_url, source_url,
-                        source, status)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        source, status, registry_version)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                    RETURNING id""",
                 (user_id, school_key, school_name or school_key, feed_url or '',
-                 verified_source_url, source or 'manual', status or 'active'))
+                 verified_source_url, source or 'manual', status or 'active',
+                 stored_version))
             return int(cursor.fetchone()['id'])
 
     def get_school_calendar_by_key(self, school_key: str, user_id: str = None):

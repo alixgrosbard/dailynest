@@ -5319,6 +5319,7 @@ class Database:
                     school_name TEXT,
                     feed_url TEXT,
                     source_url TEXT,
+                    registry_version INTEGER,
                     source TEXT,
                     status TEXT,
                     last_fetched_at TIMESTAMP,
@@ -5337,6 +5338,10 @@ class Database:
             if 'source_url' not in calendar_columns:
                 cursor.execute(
                     "ALTER TABLE school_calendars ADD COLUMN source_url TEXT")
+            if 'registry_version' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars "
+                    "ADD COLUMN registry_version INTEGER")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendar_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -22965,13 +22970,19 @@ class Database:
     def upsert_school_calendar(self, school_key: str, school_name: str = '',
                                feed_url: str = '', source: str = 'manual',
                                status: str = 'active', source_url: str = '',
-                               user_id: str = None) -> int:
+                               user_id: str = None,
+                               registry_version=None) -> int:
         """Insert or update one account's calendar. Returns id."""
         import school_calendar as _sc
         user_id = str(user_id or '').strip()
         if not user_id:
             raise ValueError('a school calendar can only be saved for one account')
         verified_source_url = _sc.valid_published_source_url(source_url)
+        try:
+            stored_version = (None if registry_version in (None, '')
+                              else int(registry_version))
+        except (TypeError, ValueError):
+            stored_version = None
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
@@ -22998,20 +23009,22 @@ class Database:
                                   ELSE source_url
                               END,
                               source = COALESCE(NULLIF(?, ''), source),
-                              status = COALESCE(NULLIF(?, ''), status)
+                              status = COALESCE(NULLIF(?, ''), status),
+                              registry_version = COALESCE(?, registry_version)
                         WHERE id = ?""",
                     (school_name or '', incoming_feed_url, incoming_feed_url,
                      verified_source_url, verified_source_url,
                      int(clear_stale_source_url),
-                     source or '', status or '', cal_id))
+                     source or '', status or '', stored_version, cal_id))
                 return cal_id
             cur.execute(
                 """INSERT INTO school_calendars
                        (user_id, school_key, school_name, feed_url, source_url,
-                        source, status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        source, status, registry_version)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (user_id, school_key, school_name or school_key, feed_url or '',
-                 verified_source_url, source or 'manual', status or 'active'))
+                 verified_source_url, source or 'manual', status or 'active',
+                 stored_version))
             return int(cur.lastrowid)
 
     def get_school_calendar_by_key(self, school_key: str, user_id: str = None):

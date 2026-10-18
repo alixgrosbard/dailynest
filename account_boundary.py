@@ -107,11 +107,18 @@ def note_source_owner(row, source_user_id):
     return row
 
 
+# How many rows were left off a letter because they claimed another mailbox.
+# The log line carries the count and the account handle, never the row text.
+DROPPED_FOREIGN_MAILBOX = 0
+
+
 def _unverified_foreign_claim(row, recipient) -> bool:
     """True when a row has no verified mailbox but claims another account's."""
     if not isinstance(row, dict):
         return False
     recipient = str(recipient or '').strip()
+    if not recipient:
+        return False
     verified = str(row.get('source_mailbox_user_id') or '').strip()
     claim = str(row.get('_source_mailbox_user_id_claim') or '').strip()
     return bool(not verified and claim and claim != recipient)
@@ -122,10 +129,13 @@ def carry_source_owner(source_user_id, parsed):
 
     Called by the letter pipeline after that account's mail and store
     have been turned into rows. Rows that already name someone are not
-    touched. The send check does not call this.
+    touched. A row that claims another account's mailbox is left off,
+    and that drop is counted. The send check does not call this.
     """
+    global DROPPED_FOREIGN_MAILBOX
     if not isinstance(parsed, dict):
         return parsed
+    dropped = 0
     for key in ITEM_BINS:
         rows = parsed.get(key)
         if not isinstance(rows, list):
@@ -133,11 +143,16 @@ def carry_source_owner(source_user_id, parsed):
         kept = []
         for row in rows:
             if _unverified_foreign_claim(row, source_user_id):
+                dropped += 1
                 continue
             note_source_owner(row, source_user_id)
             kept.append(row)
         if len(kept) != len(rows):
             rows[:] = kept
+    if dropped:
+        DROPPED_FOREIGN_MAILBOX += dropped
+        print('[account-boundary] dropped %s row(s) recipient=%s'
+              % (dropped, str(source_user_id or '').strip()))
     return parsed
 
 

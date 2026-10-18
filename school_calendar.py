@@ -1241,15 +1241,15 @@ def _call_for_account(method, *args):
     return result
 
 
-def public_calendar_source(school_name, school_key=''):
+def public_calendar_source(school_name, school_key='', sender_domains=()):
     """Official public calendar URL for this school, or None.
 
     The dict is only {'url', 'parser'}. No events, no account, no
-    school name. Lookup is the folded school key, never a domain,
-    city, or district match.
+    school name. A folded key is not enough. The parent typed this
+    school's name, or this account has mail from that school's site.
     """
     from public_calendar_sources import lookup
-    return lookup(school_name, school_key)
+    return lookup(school_name, school_key, sender_domains=sender_domains)
 
 
 def find_calendar(db, name, stored=None, user_ctx=None):
@@ -1896,7 +1896,8 @@ def refresh_for_user(db, user_id, http_get=None, as_of=None):
 
 
 def apply_dates(db, school_key_raw, school_name, dates, source='web',
-                feed_url='', merge=True, user_id=None):
+                feed_url='', merge=True, user_id=None, source_url='',
+                registry_version=None):
     """Upsert one account's calendar and its dated events.
 
     Records change rows against the prior stored set (added / moved;
@@ -1919,7 +1920,9 @@ def apply_dates(db, school_key_raw, school_name, dates, source='web',
         feed_url=feed_url or '',
         source=source if source in VALID_SOURCES else 'web',
         status='active',
+        source_url=source_url or '',
         user_id=user_id,
+        registry_version=registry_version,
     )
     if prev_status and prev_status != 'active':
         try:
@@ -4127,11 +4130,21 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     True, because every result there waits for Alix's confirmation.
     """
     school = (school or '').strip()
-    domain = (domain or guess_domain(school) or '').strip()
+    given_domain = (domain or '').strip()
+    domain = (given_domain or guess_domain(school) or '').strip()
     if domain.startswith('http'):
         domain = (urlparse(domain).hostname or domain)
     if domain.lower().startswith('www.'):
         domain = domain[4:]
+    # A folded name can guess a listed school's site. Do not probe it
+    # unless this account typed that school or has mail from that site.
+    if domain and not given_domain:
+        from public_calendar_sources import (
+            guessed_host_needs_proof, inbox_has_site)
+        if guessed_host_needs_proof(school, domain):
+            seen = sender_domains_for_user(db, user_id) if user_id else ()
+            if not inbox_has_site(seen, domain):
+                domain = ''
     key = school_key(school or domain)
     follow_kw = _follow_kwargs(
         http_get, pdf_http_get, claude_call, school, as_of, domain)
@@ -4186,10 +4199,14 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                      if e.get('kind') in STRUCTURE_KINDS]
 
     # Known concierge pages + /calendar HTML. Skip when a feed already won.
+    # The public list is used only when this account named that school,
+    # or this account's inbox has mail from that school's own site.
+    registry_url = ''
     if scan_pdfs and not email_feed and not structure:
         pages = []
         try:
-            public = public_calendar_source(school, key)
+            domains = sender_domains_for_user(db, user_id) if user_id else ()
+            public = public_calendar_source(school, sender_domains=domains)
         except Exception:
             public = None
         if isinstance(public, dict) and set(public) <= {'url', 'parser'}:
@@ -4198,6 +4215,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
             if (public_url.startswith('https://')
                     and parser in ('html', 'ics', 'pdf')):
                 pages.append(public_url)
+                registry_url = public_url
         if domain:
             pages.extend(list(extra_pages or ()))
             pages.extend(SCHOOL_CALENDAR_PAGES.get(domain, ()))
@@ -4259,6 +4277,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         'winner': _hit_summary(winner) if winner else None,
         'execute': execute,
         'user_id': str(user_id or '').strip(),
+        'registry_url': registry_url,
         'stored': False,
         'reason': '',
         'calendar': None,
@@ -4269,6 +4288,21 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     if not include_candidate:
         result.pop('_candidate', None)
     return result
+
+
+def _same_public_url(left, right):
+    return ((left or '').strip().rstrip('/').lower()
+            == (right or '').strip().rstrip('/').lower())
+
+
+def _registry_save(result, winner):
+    """Version and official URL when this fetch used the public list."""
+    official = str((result or {}).get('registry_url') or '').strip()
+    fetched = str((winner or {}).get('url') or '').strip()
+    if not official or not _same_public_url(official, fetched):
+        return '', None
+    from public_calendar_sources import REGISTRY_VERSION
+    return official, REGISTRY_VERSION
 
 
 def _apply_discovery_candidate(db, result, apply_pages=False, as_of=None):
@@ -4285,10 +4319,12 @@ def _apply_discovery_candidate(db, result, apply_pages=False, as_of=None):
         return result
     if outcome == 'found_feed' and winner:
         source = 'email_link' if winner.get('origin') == 'email' else 'web'
+        official, version = _registry_save(result, winner)
         cal = apply_dates(
             db, school or domain, school or domain,
             winner.get('dates') or [], source=source,
-            feed_url=winner.get('url') or '', user_id=user_id)
+            feed_url=winner.get('url') or '', user_id=user_id,
+            source_url=official, registry_version=version)
         stored = True
     elif (apply_pages and outcome in ('found_pdf', 'found_html')
             and winner and page_dates_trustworthy(
@@ -4296,16 +4332,18 @@ def _apply_discovery_candidate(db, result, apply_pages=False, as_of=None):
         src = 'pdf' if outcome == 'found_pdf' else (
             'email_link' if winner.get('origin') == 'email' else 'web')
         cleaned = clean_page_dates(winner.get('dates'))
+        official, version = _registry_save(result, winner)
         cal = apply_dates(
             db, school or domain, school or domain,
             cleaned, source=src, feed_url=winner.get('url') or '',
-            user_id=user_id)
+            user_id=user_id, source_url=official, registry_version=version)
         winner = dict(winner, dates=cleaned, n_structure=_n_structure(cleaned))
         stored = True
         reason = 'applied_page'
     elif outcome in ('found_pdf', 'found_html') and winner:
         src = 'pdf' if outcome == 'found_pdf' else (
             'email_link' if winner.get('origin') == 'email' else 'web')
+        official, version = _registry_save(result, winner)
         _calendar_for_write(db, school or domain, key, user_id=user_id)
         cal_id = db.upsert_school_calendar(
             school_key=key,
@@ -4313,7 +4351,9 @@ def _apply_discovery_candidate(db, result, apply_pages=False, as_of=None):
             feed_url=winner.get('url') or '',
             source=src if src in VALID_SOURCES else 'web',
             status='needs_user',
+            source_url=official,
             user_id=user_id,
+            registry_version=version,
         )
         db.touch_school_calendar(
             cal_id, status='needs_user',

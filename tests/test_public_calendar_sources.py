@@ -63,17 +63,58 @@ def test_ps87_is_the_school_page_not_a_district_or_handbook():
     assert '7eea00_25fce2d4a1914e56b1e60aeeb50298e7.pdf' not in url
 
 
-def test_lookup_folds_names_to_the_right_school():
+def test_a_typed_school_name_is_that_school_only():
     acres = pcs.entries()['walnut-acres']
     kids = pcs.entries()['walnut-acres-childrens-center']
+    brown = pcs.entries()['brownstone']
     assert pcs.lookup('Walnut Acres') == acres
-    assert pcs.lookup('Walnut Acres Elementary School') == acres
     assert pcs.lookup("Walnut Acres Children's Center") == kids
-    assert pcs.lookup('Little Acres') == kids
+    assert pcs.lookup('The Brownstone School') == brown
     assert kids['url'] != acres['url']
     assert pcs.lookup('Pace Academy Atlanta') is None
     assert pcs.lookup('P.S. 87') is None
     assert pcs.lookup('PS 87') == pcs.entries()['ps-87']
+
+
+def test_a_lookalike_name_is_not_enough():
+    """Dropping Elementary used to hand one school another school's days."""
+    assert pcs.lookup('Brownstone Elementary') is None
+    assert pcs.lookup('Riverside Elementary') is None
+    assert pcs.lookup('Little Acres') is None
+    assert pcs.lookup('Walnut Acres Elementary School') is None
+    assert pcs.lookup('Scarsdale High School') is None
+    assert pcs.lookup('Brownstone Elementary', 'brownstone') is None
+    assert pcs.lookup(
+        'Riverside Elementary', 'ethical-culture-fieldston') is None
+    assert pcs.lookup(
+        'Riverside Elementary', sender_domains=('riverside.org',)) is None
+
+
+def test_mail_from_that_schools_own_site_is_the_second_proof():
+    brown = pcs.entries()['brownstone']
+    kids = pcs.entries()['walnut-acres-childrens-center']
+    scars = pcs.entries()['scarsdale']
+    assert pcs.lookup(
+        'Brownstone Elementary',
+        sender_domains=('brownstoneschool.org',)) == brown
+    assert pcs.lookup(
+        'Brownstone Elementary',
+        sender_domains=('www.brownstoneschool.org',)) == brown
+    assert pcs.lookup(
+        'Brownstone Elementary',
+        sender_domains=('mail.brownstoneschool.org',)) == brown
+    assert pcs.lookup(
+        'Brownstone Elementary',
+        sender_domains=('mdusd.org', 'schools.nyc.gov')) is None
+    assert pcs.lookup(
+        'Little Acres',
+        sender_domains=('walnutacreschildrenscenter.org',)) == kids
+    assert pcs.lookup(
+        'Little Acres',
+        sender_domains=('walnutacres.mdusd.org',)) is None
+    assert pcs.lookup(
+        'Scarsdale High School',
+        sender_domains=('scarsdaleschools.org',)) == scars
 
 
 def test_school_calendar_delegates_to_the_registry():
@@ -103,3 +144,48 @@ def test_discover_rejects_a_dict_that_carries_data(tmp_path, monkeypatch):
         'url': 'https://example.com/cal', 'parser': 'html',
         'events': [{'title': 'leaked'}], 'user_id': 'other'})
     assert 'https://example.com/cal' not in _discover(tmp_path)
+
+
+BROWN_PDF = (
+    'https://www.brownstoneschool.org/_files/ugd/'
+    'd1c2a7_10440bdaf50b48b3ae453d0a70a22e31.pdf')
+KIDS_PAGE = 'https://walnutacreschildrenscenter.org/parents/important-dates'
+
+
+def _seen_for(tmp_path, school, sender=None, name='look'):
+    db = Database(db_path=os.path.join(str(tmp_path), name + '.db'))
+    uid = None
+    if sender:
+        uid = db.create_user(name + '@example.com', 'g-' + name, name)
+        with db._connection() as conn:
+            conn.execute(
+                "INSERT INTO processed_emails "
+                "(user_id, email_id, subject, sender) "
+                "VALUES (?, 'msg1', 'newsletter', ?)",
+                (uid, sender))
+            conn.commit()
+    seen = []
+
+    def fake_get(url, *a, **k):
+        seen.append(url)
+        return '<html></html>', 'text/html', None
+
+    sc.discover_school(
+        db, school, user_id=uid, execute=False,
+        http_get=fake_get, scan_pdfs=True)
+    return seen
+
+
+def test_a_lookalike_name_does_not_fetch_another_schools_calendar(tmp_path):
+    brown = _seen_for(tmp_path, 'Brownstone Elementary', name='brown')
+    assert not any('brownstoneschool.org' in u for u in brown)
+    little = _seen_for(tmp_path, 'Little Acres', name='little')
+    assert KIDS_PAGE not in little
+    assert not any('walnutacreschildrenscenter.org' in u for u in little)
+
+
+def test_mail_from_the_school_site_fetches_that_calendar(tmp_path):
+    seen = _seen_for(
+        tmp_path, 'Brownstone Elementary',
+        sender='office@brownstoneschool.org', name='proved')
+    assert BROWN_PDF in seen

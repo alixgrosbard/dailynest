@@ -2,6 +2,8 @@
 -- belongs to one account. Rows that name nobody are deleted. They are
 -- not copied onto other accounts.
 
+ALTER TABLE school_calendars ADD COLUMN IF NOT EXISTS registry_version INTEGER;
+
 DELETE FROM judge_verdict_cache
  WHERE user_id IS NULL OR TRIM(user_id) = '';
 ALTER TABLE judge_verdict_cache DROP CONSTRAINT IF EXISTS judge_verdict_cache_pkey;

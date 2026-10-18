@@ -14873,6 +14873,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed, children, today_iso=today_iso,
                     judge_ctx=(None if strict_shadow else
                                {'emails': emails or [], 'user_id': user_id}))
+                from account_boundary import carry_source_owner
+                parsed = carry_source_owner(user_id, parsed)
                 if persist:
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=True)
@@ -14936,6 +14938,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed['_check_flags'] = hide_flags
             except Exception as _cg_e:
                 print(f'[curated-guard] skipped (non-fatal): {_cg_e}')
+            from account_boundary import carry_source_owner
+            parsed = carry_source_owner(user_id, parsed)
             if persist:
                 parsed = apply_unsure_family_blank(parsed, children)
                 parsed = apply_writer_state_updates(
@@ -15446,6 +15450,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 _one_brain_audit_kid_pills(parsed, children)
             except Exception as _kt_e:
                 print(f'[one-brain] kid tag audit skipped (non-fatal): {_kt_e}')
+            # Leave off a row that claims another account's mailbox before
+            # this letter is saved or drawn. A second pass drops nothing new.
+            from account_boundary import carry_source_owner
+            parsed = carry_source_owner(user_id, parsed)
             if persist:
                 if checkpoint_context is not None:
                     checkpoint_context.save(
@@ -15755,6 +15763,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 print(f'[oneshot] miss-repair skipped (non-fatal): {_cb_e}')
                 return parsed_in
 
+        from account_boundary import carry_source_owner
+        parsed = carry_source_owner(user_id, parsed)
         if persist:
             parsed = _copy_back_saved_kid_lines(parsed)
             parsed = apply_foreign_org_prefix_strip(parsed, children)
@@ -15826,6 +15836,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # Blob headlines ("Setup steps") still sit on conserved 1.0
         # cards. Lift the real sentence now that persist has the IDs.
         parsed = _promote_blob_titles(parsed, include_store_floor=True)
+        # A row that claims another account's mailbox is left off before
+        # the letter is drawn. The send path calls this again; a second
+        # pass drops nothing new.
+        from account_boundary import carry_source_owner
+        parsed = carry_source_owner(user_id, parsed)
 
         return parsed
     except Exception as e:

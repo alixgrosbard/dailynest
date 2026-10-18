@@ -675,6 +675,10 @@ def test_two_fieldston_accounts_fetch_the_same_public_url_and_keep_their_own_day
     assert ada_cal['id'] != bea_cal['id']
     assert ada_cal['user_id'] == ada and bea_cal['user_id'] == bea
     assert ada != bea
+    assert ada_cal['registry_version'] == 1
+    assert bea_cal['registry_version'] == 1
+    assert ada_cal['source_url'].rstrip('/') == target.rstrip('/')
+    assert bea_cal['source_url'].rstrip('/') == target.rstrip('/')
 
     only = 'Ada only fieldston upload'
     sc.apply_dates(
@@ -696,8 +700,10 @@ def test_two_fieldston_accounts_fetch_the_same_public_url_and_keep_their_own_day
         assert 'title' not in row and 'date' not in row
 
 
-def test_carry_source_owner_drops_only_unverified_foreign_claims():
+def test_carry_source_owner_drops_only_unverified_foreign_claims(capsys):
+    import account_boundary
     from account_boundary import carry_source_owner
+    before = account_boundary.DROPPED_FOREIGN_MAILBOX
     parsed = {'events': [
         {'title': 'spelling test'},
         {'title': 'grandparents', 'source_mailbox_user_id': '',
@@ -711,3 +717,15 @@ def test_carry_source_owner_drops_only_unverified_foreign_claims():
     assert titles == ['spelling test', 'mine', 'partner']
     spelling = parsed['events'][0]
     assert spelling['user_id'] == spelling['account_id'] == spelling['owner_id'] == 'me'
+    assert account_boundary.DROPPED_FOREIGN_MAILBOX == before + 1
+    logged = capsys.readouterr().out
+    assert '[account-boundary] dropped 1 row(s) recipient=me' in logged
+    assert 'grandparents' not in logged
+    assert 'someone-else-entirely' not in logged
+    quiet = {'events': [
+        {'title': 'kept', '_source_mailbox_user_id_claim': 'someone-else-entirely'},
+    ]}
+    carry_source_owner('', quiet)
+    assert [r['title'] for r in quiet['events']] == ['kept']
+    assert account_boundary.DROPPED_FOREIGN_MAILBOX == before + 1
+    assert 'kept' not in capsys.readouterr().out
