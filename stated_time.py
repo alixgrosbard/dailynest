@@ -274,9 +274,20 @@ def _before_clock(piece):
     return piece[:match.start()] if match else (piece or '')
 
 
+# Words that only introduce a clock. They are not a second event.
+# "Thursday beginning at 5:30" is still Thursday. "Sunday's dance" is not.
+_CLOCK_INTRO_WORDS = frozenset({
+    'about', 'approximately', 'approx', 'around',
+    'begin', 'beginning', 'begins',
+    'start', 'starting', 'starts',
+    'from', 'will', 'is',
+})
+
+
 def _names_another_event(clause):
-    """True when this piece names an event. A date or a clock does not."""
-    return bool(_event_nouns(clause))
+    """True when this piece names an event. A date, a clock, or a word
+    that only introduces a clock does not."""
+    return bool(set(_event_nouns(clause)) - _CLOCK_INTRO_WORDS)
 
 
 def _event_nouns(clause):
@@ -469,7 +480,48 @@ def _clocks_of_clause(unit, email_text, when, row):
         stmt['start'] = left
         stmt['end'] = _clock_end(text, right)
         found.append(stmt)
+    found.extend(_bare_hours(text, found, when, row))
     return found
+
+
+# "at 4" and "Friday at 6" are clocks even with no minutes and no AM/PM.
+# A date ("October 17") and a minutes clock ("4:00") are not this.
+_BARE_HOUR_RE = re.compile(
+    r'(?i)(?:\b(?:at|from|around|about|approximately)|[@:])\s*'
+    r'(\d{1,2})\b(?!\s*[:.]\d)(?!\s*[ap]\.?\s*m\b)')
+
+
+def _bare_hours(text, found, when, row):
+    """Bare hours keep their place so a later clock cannot move onto them.
+
+    With no AM or PM the hour is not a time we can show. It still belongs
+    to the day it follows.
+    """
+    covered = [(int(c.get('start') or 0), int(c.get('end') or 0)) for c in found]
+    out = []
+    for match in _BARE_HOUR_RE.finditer(text or ''):
+        start, end = match.start(1), match.end(1)
+        if any(a <= start < b for a, b in covered):
+            continue
+        try:
+            hour = int(match.group(1))
+        except ValueError:
+            continue
+        if not 1 <= hour <= 12:
+            continue
+        if not _clock_belongs(text, start, end, row):
+            continue
+        out.append({
+            'hhmm': '',
+            'verbatim': match.group(1),
+            'zone': '',
+            'spec': None,
+            'when': when,
+            'start': start,
+            'end': end,
+            'unclear': True,
+        })
+    return out
 
 
 def _for_this_day(clauses, email_text, when, row, event_day, family_tz=''):
@@ -495,6 +547,8 @@ def _for_this_day(clauses, email_text, when, row, event_day, family_tz=''):
             fit = _fits(session['days'], event_day)
             distinct = {c['hhmm'] for c in clocks}
             if fit is None:
+                if clocks and all(c.get('unclear') for c in clocks):
+                    continue
                 if len(distinct) > 1:
                     undated_tie = True
                 elif clocks:
@@ -502,6 +556,11 @@ def _for_this_day(clauses, email_text, when, row, event_day, family_tz=''):
                 continue
             if not fit:
                 saw_other = True
+                continue
+            if clocks and all(c.get('unclear') for c in clocks):
+                # "Tuesday at 4" with no AM/PM. The day keeps the blank
+                # rather than a clock that was written for another day.
+                saw_this = True
                 continue
             saw_this = True
             if len(distinct) > 1:
@@ -632,16 +691,20 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
 
 
 def _clock_sits_on(text, clock, day):
-    """True when this clock is written right after this day.
+    """True when this clock follows this day, before the next day.
 
-    "Thursday at 5:30", "Thursday, 5:30", and "Thursday from 5:30 to
-    6:30" count. "Thursday and at 5:30" does not: that clock belongs
-    to the day after it.
+    The words between them ("at", "from", "starting", "around", a colon,
+    a dash) only introduce the time. "and" or "or", or another day,
+    means the clock was written for what comes after.
     """
     if int(clock.get('start') or 0) < int(day['end']):
         return False
     gap = text[int(day['end']):int(clock.get('start') or 0)]
-    return bool(re.match(r'(?i)^[\s,]*(?:(?:at|from)\s+)?$', gap))
+    if _BARE_WEEKDAY_RE.search(gap):
+        return False
+    if re.search(r'(?i)\b(?:and|or)\b', gap):
+        return False
+    return True
 
 
 def _share_listed(text, pending, last, grouped, give):

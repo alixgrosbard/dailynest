@@ -676,6 +676,96 @@ def test_each_clock_follows_the_day_nearest_to_it(body, expect, title, when):
         assert got['time'] == time
 
 
+# Every realistic way a clock is written right after Thursday.
+# Tuesday keeps 4:00, Thursday keeps 5:30, Friday keeps 6:00.
+_THURSDAY_INTROS = [
+    ': 5:30 PM',
+    ' @ 5:30 PM',
+    ' - 5:30 PM',
+    ' starting at 5:30 PM',
+    ' starting 5:30 PM',
+    ' starts at 5:30 PM',
+    ' begins at 5:30 PM',
+    ' is at 5:30 PM',
+    ' will be at 5:30 PM',
+    ', starting at 5:30 PM',
+    ' beginning at 5:30 PM',
+    ' beginning 5:30 PM',
+    ' around 5:30 PM',
+    ' at about 5:30 PM',
+    ' at approximately 5:30 PM',
+]
+
+
+@pytest.mark.parametrize('intro', _THURSDAY_INTROS)
+def test_a_clock_written_after_a_day_stays_with_that_day(intro):
+    body = (
+        'Soccer at 4:00 PM on Tuesday and Thursday'
+        + intro
+        + ', Friday at 6:00 PM.')
+    email = _email(body, 'Soccer', _MON)
+    expect = {
+        '2026-10-13': '4:00 PM',
+        '2026-10-15': '5:30 PM',
+        '2026-10-16': '6:00 PM',
+    }
+    for day, time in expect.items():
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == time
+
+
+def test_a_range_written_after_a_day_stays_with_that_day():
+    email = _email(
+        'Soccer at 4:00 PM on Tuesday and Thursday: 5:30-6:30 PM, '
+        'Friday at 6:00 PM.',
+        'Soccer', _MON)
+    expect = {
+        '2026-10-13': '4:00 PM',
+        '2026-10-15': '5:30-6:30 PM',
+        '2026-10-16': '6:00 PM',
+    }
+    for day, time in expect.items():
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == time
+
+
+def test_a_bare_hour_does_not_borrow_the_next_days_clock():
+    email = _email(
+        'Soccer Tuesday at 4, 5:30 on Thursday, Friday at 6.',
+        'Soccer', _MON)
+    expect = {
+        '2026-10-13': 'time to confirm',
+        '2026-10-15': '5:30',
+        '2026-10-16': 'time to confirm',
+    }
+    for day, time in expect.items():
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == time
+
+
+def test_bare_hours_with_no_am_pm_stay_unconfirmed():
+    email = _email(
+        'Soccer is Monday at 3, Wednesday at 4, and Friday at 5.',
+        'Soccer', _MON)
+    for day in ('2026-10-12', '2026-10-14', '2026-10-16'):
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == 'time to confirm'
+
+
+def test_a_bare_hour_does_not_take_a_later_days_stated_time():
+    email = _email(
+        'Soccer is Monday at 3, Wednesday at 4, and Friday at 5:30 PM.',
+        'Soccer', _MON)
+    expect = {
+        '2026-10-12': 'time to confirm',
+        '2026-10-14': 'time to confirm',
+        '2026-10-16': '5:30 PM',
+    }
+    for day, time in expect.items():
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == time
+
+
 def test_the_named_event_keeps_the_clock_written_beside_it():
     row = _row('Dance', source_subject='Class party')
     email = _email(
