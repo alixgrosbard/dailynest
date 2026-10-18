@@ -74,12 +74,25 @@ def test_blog_jsonld_keeps_apostrophes(client):
 
 
 def test_pricing_jsonld_names_the_billing_period(client):
+    from datetime import date
+
     body = client.get('/pricing').get_data(as_text=True)
     parsed = _parsed(body)
     product = next(b for b in parsed if b.get('@type') == 'Product')
+    assert product['name'] == 'DailyNest'
+    assert product['description']
+    assert product['category'] == 'Digital subscription'
+    assert product['image'] == 'https://dailynest.io/static/og-image-v2.png'
+    assert product['brand'] == {'@type': 'Brand', 'name': 'DailyNest'}
     offer = product['offers']
     assert offer['price'] == '9.99'
     assert offer['priceCurrency'] == 'USD'
+    assert offer['availability'] == 'https://schema.org/OnlineOnly'
+    assert offer['url'] == 'https://dailynest.io/pricing'
+    until = date.fromisoformat(offer['priceValidUntil'])
+    assert until > date.today()
+    assert 'shippingDetails' not in offer
+    assert 'hasMerchantReturnPolicy' not in offer
     specs = offer['priceSpecification']
     assert isinstance(specs, list) and len(specs) == 2
     monthly, yearly = specs

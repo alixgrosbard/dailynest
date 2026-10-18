@@ -47672,6 +47672,18 @@ def faq():
     return render_template('faq.html')
 
 
+def _price_valid_until():
+    """A year from today. Google drops a price once priceValidUntil is past,
+    and a standing subscription has no sale end date to name."""
+    from datetime import date
+    today = date.today()
+    try:
+        until = today.replace(year=today.year + 1)
+    except ValueError:
+        until = today.replace(year=today.year + 1, day=28)
+    return until.isoformat()
+
+
 @app.route('/pricing')
 def pricing():
     """Public pricing page. Same offer as the homepage card.
@@ -47680,7 +47692,7 @@ def pricing():
     required unless CARD_FREE_TRIAL_ENABLED is on; copy tracks that flag
     the same way FAQ does.
     """
-    return render_template('pricing.html')
+    return render_template('pricing.html', price_valid_until=_price_valid_until())
 
 
 @app.route('/about')

@@ -14,12 +14,19 @@
 {% block twitter_description %}One daily summary of your school emails. $9.99 a month billed annually ($119 a year), or $12.99 a month. Two weeks free.{% endblock %}
 
 {% block structured_data %}
+{# Online subscription. Nothing is shipped and nothing is returned, so the
+   physical-goods fields (shipping and a return policy) stay off. OnlineOnly
+   is what tells Google this is not a store item. The price Google can show
+   stays the monthly figure. price_valid_until is one year out, refreshed
+   on each page load, so it never becomes a past date. #}
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "Product",
   "name": "DailyNest",
-  "description": "A daily email briefing of school, camp, and activity emails for parents.",
+  "description": "An online subscription. One daily summary of school, camp, and activity emails for parents. Nothing is shipped.",
+  "category": "Digital subscription",
+  "image": "https://dailynest.io/static/og-image-v2.png",
   "brand": {"@type": "Brand", "name": "DailyNest"},
   "url": "https://dailynest.io/pricing",
   "offers": {
@@ -27,7 +34,8 @@
     "url": "https://dailynest.io/pricing",
     "priceCurrency": "USD",
     "price": "9.99",
-    "availability": "https://schema.org/InStock",
+    "priceValidUntil": {{ price_valid_until|tojson }},
+    "availability": "https://schema.org/OnlineOnly",
     "description": "$9.99 a month billed annually ($119 a year). 14-day free trial.",
     "priceSpecification": [
       {
