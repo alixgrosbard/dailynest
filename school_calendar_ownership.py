@@ -756,6 +756,9 @@ def _delete_leaked_pending_postgres(conn):
 
 def _store_replacements_postgres(conn, calendars):
     from sqlalchemy import text
+    conn.execute(text(
+        'ALTER TABLE school_calendar_events '
+        'ADD COLUMN IF NOT EXISTS event_origin TEXT'))
     stored = 0
     for cal, events in _replacement_events(calendars):
         cid = cal.get('_inserted_id') or cal.get('id')
@@ -763,9 +766,10 @@ def _store_replacements_postgres(conn, calendars):
         for ev in events:
             conn.execute(text(
                 """INSERT INTO school_calendar_events
-                       (user_id, calendar_id, date, end_date, title, kind, raw_uid)
+                       (user_id, calendar_id, date, end_date, title, kind,
+                        raw_uid, event_origin)
                    VALUES (:user_id, :calendar_id, :date, :end_date, :title,
-                           :kind, :raw_uid)
+                           :kind, :raw_uid, 'fetched')
                 """), {
                     'user_id': uid,
                     'calendar_id': cid,

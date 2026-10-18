@@ -254,6 +254,36 @@ def test_a_lookalike_does_not_inherit_a_shared_calendar_address():
     assert ada.get('url_proven') is True
 
 
+def test_postgres_replacement_marks_the_day_this_account_fetched(monkeypatch):
+    from school_calendar_ownership import _store_replacements_postgres
+    seen = []
+
+    class Conn:
+        def execute(self, stmt, params=None):
+            seen.append((str(stmt), params))
+
+    def fake_fetch(url, http_get=None):
+        return sc.FetchResult(True, events=[{
+            'date': '2026-11-25',
+            'end_date': None,
+            'title': 'Thanksgiving break, campus closed',
+            'kind': 'no_school',
+            'raw_uid': '',
+        }])
+
+    monkeypatch.setattr(sc, 'fetch_ics', fake_fetch)
+    stored = _store_replacements_postgres(Conn(), [{
+        'id': 9,
+        'user_id': 'ada',
+        'feed_url': 'https://avenues.example/calendar.ics',
+        'url_proven': True,
+    }])
+    assert stored == 1
+    sql = '\n'.join(text for text, _params in seen)
+    assert 'ADD COLUMN IF NOT EXISTS event_origin' in sql
+    assert "'fetched'" in sql
+
+
 def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
     path = os.path.join(str(tmp_path), 'old.db')
     first = Database(db_path=path)

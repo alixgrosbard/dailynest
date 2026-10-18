@@ -1348,6 +1348,11 @@ def _purge_decisions(calendars, events, pending):
                 row.get('date'), row.get('title'), email, False, cal_key,
                 origin=origin, raw_uid=row.get('raw_uid') or '',
                 calendar_source=source, calendar_fetched=fetched):
+            # Still stored, and still off the letter. A calendar this
+            # account fetched keeps the saved briefing copy until a
+            # later fetch of that same day can mark it.
+            if fetched and uid and pair:
+                kept_pairs.add((uid, pair))
             continue
         if uid and pair:
             kept_pairs.add((uid, pair))
