@@ -1450,18 +1450,59 @@ _ACT_VERB_RE = re.compile(
     r'book(?:s|ed|ing)?|reserv(?:e|es|ed|ing)|slots?|appointments?)\b')
 
 
+# "complete your registration" is a command. "registration is complete"
+# is only a condition, so the leading word has to be the command.
+_ARRANGE_LEAD_RE = re.compile(
+    r'(?i)^(?:please\s+)?(?:complete|submit|send|provide|share|fill|finish|'
+    r'confirm|choose|pick|select|book|reserve|register)\b')
+_ARRANGE_OBJECT_RE = re.compile(
+    r'(?i)\b(?:registrations?|sign[\s-]?ups?|slots?|bookings?|reservations?|'
+    r'preferences?|preferred\s+times?|time\s+preferences?|availability|'
+    r'appointments?)\b')
+# How long the meeting lasts, or when to show up for it. Choosing one
+# ("appointment selection", "book your appointment") is not this.
+_MEETING_DETAIL_RE = re.compile(
+    r'(?i)\b(?:last|lasts|lasting|minutes?|arrive|arriving|arrival)\b')
+_CHOOSING_RE = re.compile(
+    r'(?i)\b(?:select(?:s|ing|ion)?|choos(?:e|es|ing)|pick(?:s|ing)?|'
+    r'book(?:s|ed|ing)?|reserv(?:e|es|ed|ing|ation|ations)|'
+    r'schedul(?:e|es|ed|ing))\b')
+
+
+def _meeting_detail(text):
+    """The conference's own appointments: how long, or when to arrive."""
+    if _CHOOSING_RE.search(text or ''):
+        return False
+    return bool(_MEETING_DETAIL_RE.search(text or ''))
+
+
+def _arrange_command(text):
+    """An ask to register, submit times, or send preferences. "Enter
+    through the front doors" is not this."""
+    s = str(text or '').strip()
+    if not _ARRANGE_LEAD_RE.match(s):
+        return False
+    return bool(_ARRANGE_OBJECT_RE.search(s) or _BOOKING_TAIL_RE.search(s))
+
+
 def _tail_is_booking(text, inst):
     """True when this tail is about booking, signing up, or picking a slot.
-    "registration is available" is that. "registration is required" and
-    "please enter through the front doors" are not."""
+    "complete your registration" and "submit your time preferences" are
+    that. "registration is required", "appointments last fifteen minutes",
+    and "please arrive at your appointment" are not."""
     del inst
     raw = str(text or '')
     if not raw.strip():
         return False
     if _is_person_note(raw) or _is_arrival_time(raw) or _only_place_or_room(raw):
         return False
+    if _meeting_detail(raw):
+        return False
+    if _arrange_command(raw):
+        return True
     if (_STATUS_ONLY_RE.search(raw) and not _AVAIL_RE.search(raw)
-            and not _ACT_VERB_RE.search(raw)):
+            and not _ACT_VERB_RE.search(raw)
+            and not _ARRANGE_LEAD_RE.match(raw.strip())):
         return False
     return bool(_BOOKING_TAIL_RE.search(raw))
 
