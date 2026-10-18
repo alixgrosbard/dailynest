@@ -13,10 +13,12 @@ these rows in this same call). It keeps nothing afterward, and an email
 that names a different account is ignored.
 
 A clock applies only to the day it was stated for. The sentence is split
-into day names and clock times, in the order written. A clock directly
-before "on <day>", or directly after "on <day>", belongs to that day.
-Any other clock belongs to the day named most recently before it. Two
-different clocks for one day stay uncertain. A newer email about another
+into day names and clock times, in the order written. Days listed
+together with no clock between them share the clock that follows
+("Tuesday and Thursday at 4"). A day written directly after a clock
+belongs to that clock, with or without "on" ("at 4 Tuesday"). A clock
+with its own later day does not take the next day's time. Two different
+clocks for one day stay uncertain. A newer email about another
 day's session does not lend its time. A bare weekday is the next such
 day on or after that email's own date, in the family's time zone.
 "Tuesdays" is that weekday. A short form such as "sat" counts only when
@@ -524,26 +526,35 @@ def _for_this_day(clauses, email_text, when, row, event_day, family_tz=''):
 def _sessions(clause, email_text, when, row, anchor, email_day):
     """One session per day, with the clocks written for that day.
 
-    Day names and clock times are tokens in written order. Each clock
-    attaches to one day: the day in "on <day>" when the clock sits
-    directly before or after that phrase, otherwise the day named most
-    recently before the clock. Clocks with no day stay together. Two
-    different clocks on one day stay in that session so the caller can
-    leave the time unconfirmed.
+    Day names and clock times are tokens in written order. Days listed
+    together before a clock, with no clock between them, share that
+    clock. A day written directly after a clock, with or without "on",
+    belongs to that clock when no earlier day is still waiting. Another
+    clock before the next day stays with those same days ("4 or 5").
+    A day that already has a clock does not take the next one. Clocks with no
+    day stay together. Two different clocks on one day stay in that
+    session so the caller can leave the time unconfirmed.
     """
     text = str(clause or '')
     days = [
         {'start': start, 'end': end, 'kind': kind, 'value': value}
         for start, end, kind, value in _day_marks(clause, anchor, email_day)
     ]
+    clocks = _clocks_of_clause(clause, email_text, when, row)
+    tokens = [('day', day['start'], day) for day in days]
+    tokens.extend(
+        ('clock', int(clock.get('start') or 0), clock) for clock in clocks)
+    tokens.sort(key=lambda item: (item[1], 0 if item[0] == 'day' else 1))
     grouped = {}
     order = []
     undated = []
-    for clock in _clocks_of_clause(clause, email_text, when, row):
-        day = _day_for_clock(text, clock, days)
-        if day is None:
-            undated.append(clock)
-            continue
+    pending = []
+    opened = set()
+    # The days that took the previous clock. A later clock with no day
+    # of its own stays with them ("Tuesday at 4 or 5").
+    last = []
+
+    def _give(day, clock):
         key = (day['kind'], day['value'])
         if key not in grouped:
             grouped[key] = {
@@ -552,6 +563,30 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
             }
             order.append(key)
         grouped[key]['clocks'].append(clock)
+
+    for kind, _pos, payload in tokens:
+        if kind == 'day':
+            if payload['start'] in opened:
+                continue
+            pending.append(payload)
+            continue
+        follow = _following_day(text, payload, days)
+        if follow is not None and not pending:
+            _give(follow, payload)
+            opened.add(follow['start'])
+            last = [follow]
+            continue
+        if pending:
+            for day in pending:
+                _give(day, payload)
+            last = list(pending)
+            pending = []
+            continue
+        if last:
+            for day in last:
+                _give(day, payload)
+            continue
+        undated.append(payload)
     sessions = [grouped[key] for key in order]
     if undated:
         sessions.append({'days': [], 'clocks': undated})
@@ -560,54 +595,20 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
     return sessions
 
 
-def _day_for_clock(text, clock, days):
-    """The one day this clock was written for, or None when none was.
+def _following_day(text, clock, days):
+    """The day written directly after this clock, with or without "on".
 
-    "on <day>" on either side of the clock wins over a farther day.
-    When the clock sits directly after one "on <day>" and directly
-    before another, the closer of those two wins. Anything else uses
-    the day named most recently before the clock.
+    Only space, a comma, or "on" may sit between them. A timezone label
+    is already part of the clock. "and Thursday" is a later day, not
+    this clock's.
     """
-    start = int(clock.get('start') or 0)
     end = int(clock.get('end') or 0)
-    introduced = _day_at(text, days, _on_day_at(text, end))
-    preceded = _on_day_before(text, days, start)
-    if introduced is not None and preceded is not None:
-        back = start - int(preceded['end'])
-        forward = int(introduced['start']) - end
-        return preceded if back <= forward else introduced
-    if introduced is not None:
-        return introduced
-    if preceded is not None:
-        return preceded
-    earlier = [day for day in days if day['start'] < start]
-    if not earlier:
-        return None
-    return max(earlier, key=lambda day: day['start'])
-
-
-def _on_day_at(text, end):
-    """Where a day word starts, when the clock sits right before "on <day>"."""
     tail = _ZONE_TAIL.match(text[end:])
     at = end + tail.end() if tail else end
-    on = re.match(r'(?i)^\s*on\s+', text[at:])
-    if not on:
+    gap = re.match(r'(?i)^[\s,]*(?:on\s+)?', text[at:])
+    if not gap:
         return None
-    return at + on.end()
-
-
-def _on_day_before(text, days, clock_start):
-    """The day in "on <day>" when this clock sits directly after it."""
-    earlier = [day for day in days if day['end'] <= clock_start]
-    if not earlier:
-        return None
-    day = max(earlier, key=lambda item: item['end'])
-    gap = text[day['end']:clock_start]
-    if not re.match(r'(?i)^[\s,]*(?:at\s+)?$', gap):
-        return None
-    if not re.search(r'(?i)(?:^|\s)on\s+$', text[:day['start']]):
-        return None
-    return day
+    return _day_at(text, days, at + gap.end())
 
 
 def _day_at(text, days, at):

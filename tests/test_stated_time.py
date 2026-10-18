@@ -442,16 +442,38 @@ def test_this_events_own_clock_stays_beside_a_later_event():
     assert got['time'] == '2:00 PM'
 
 
-def test_a_clock_stays_with_the_day_written_just_before_it():
-    """Saturday, Sunday at 10 belongs to Sunday, the later day."""
+def test_days_listed_together_share_the_clock_that_follows():
+    """Saturday, Sunday at 10 is 10 for both days."""
     email = _email(
         'The Walkathon is Saturday, Sunday at 10:00 a.m.',
         'Walkathon',
         'Thu, 01 Oct 2026 09:00:00 -0400')
     saturday = _repair(_row('Walkathon', date='2026-10-03'), [email])
     sunday = _repair(_row('Walkathon', date='2026-10-04'), [email])
-    assert saturday['time'] == 'time to confirm'
+    assert saturday['time'] == '10:00 a.m.'
     assert sunday['time'] == '10:00 a.m.'
+
+
+def test_a_shared_clock_covers_every_day_in_the_list():
+    email = _email(
+        'Soccer Tuesday and Thursday at 4:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '4:00 PM'
+
+
+def test_a_day_written_after_the_clock_does_not_need_on():
+    email = _email(
+        'Soccer at 4:00 PM Tuesday and at 5:30 PM Thursday.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
 
 
 def test_a_zone_label_stays_with_the_day_it_was_written_for():
