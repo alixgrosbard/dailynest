@@ -1303,14 +1303,40 @@ def _governing_before(before):
     return before or ''
 
 
+def _skip_date_furniture(text):
+    """A clock or a parenthesis between the date and what it is for.
+    "at 9 AM for appointment selection" and "(for booking)" are the
+    purpose, not a time on the event."""
+    s = str(text or '').strip()
+    clock = re.compile(
+        r'(?i)^(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\b')
+    at_clock = re.compile(r'(?i)^at\s+\d{1,2}(?::\d{2})?\b')
+    for _ in range(6):
+        m = re.match(r'^\(([^)]*)\)\s*(.*)$', s, re.S)
+        if m:
+            inner, rest = m.group(1).strip(), m.group(2).strip()
+            s = (inner + (' ' + rest if rest else '')).strip()
+            continue
+        m = clock.match(s) or at_clock.match(s)
+        if m:
+            s = s[m.end():].strip(' ,')
+            continue
+        break
+    return s
+
+
 def _after_renames_away(after, inst):
     """True when the words after the date say it is something other than
     the event: "is the deadline", "which is the deadline to sign up",
     ", the last day to book", "for booking", "for families to select
-    appointments", "to choose a time". A new finite clause ("registration
-    is required") and a "with ..." hanger do not. "Bootcamp for teams"
+    appointments", "to choose a time", "at 9 AM for appointment
+    selection", "(for booking)". A new finite clause ("registration is
+    required") and a "with ..." hanger do not. "Bootcamp for teams"
     names the event before the "for", so it is not this."""
     raw = str(after or '').strip()
+    skipped = _skip_date_furniture(raw)
+    if skipped != raw:
+        return _after_renames_away(skipped, inst) if skipped else False
     # A purpose glued to the date. The words in front can still say
     # "open on November 2"; the words after say that opening is a
     # different act. Leave the row alone unless those words are the event.
@@ -1826,17 +1852,17 @@ def _unseparated_tail(part):
     # The three words touching the stale phrase are the old claim itself
     # ("proofs came home", "next contest after"). A word further in
     # front is a separate instruction, so the line stays whole.
-    # A one-word instruction in front, and the thing to do after:
-    # "Use last week's portal code." A longer noun phrase in front
-    # ("next contest after this week's single game") is still only
-    # the old claim.
+    # A short instruction in front, and the thing to do after:
+    # "Use last week's portal code", "Keep using last week's portal
+    # code." The three-word claim "next contest after this week's
+    # single game" is still only the old claim.
     head_words = re.findall(r"[a-z]+", head.lower())
     earlier = head_words[:-3] if len(head_words) > 3 else []
     tail_words = re.findall(r"[a-z]+", tail.lower())
     head_content = _useful(head_words)
     if _useful(earlier) or len(_useful(tail_words)) >= 4:
         return True
-    if len(head_content) == 1 and _useful(tail_words):
+    if len(head_content) <= 2 and _useful(tail_words):
         return True
     if re.search(
             r'(?i)\b(?:to\s+[a-z]+|are|is|can|could|order(?:ing)?)\b', tail):
