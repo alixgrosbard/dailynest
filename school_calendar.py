@@ -1177,20 +1177,17 @@ def copied_shared_date(date, title, email, fetched=False, school_key_value='',
     under it. One matching title with no copy mark is not proof this
     day was copied. A matching title on a different school stays.
     """
-    del fetched  # a calendar URL is not proof this day was fetched
+    # A web address, a missing record, and a matching title are not
+    # proof this day was copied. An older fetch often has none of
+    # those marks. Only a day this account stored as a copy, or a
+    # saved briefing that says it came from a shared list, comes off.
+    del fetched, calendar_fetched, copy_count
     if _kept_origin(origin, raw_uid, calendar_source):
         return False
     if not _shared_fingerprint_hit(date, title, email, school_key_value):
         return False
     mark = (origin or '').strip().lower()
-    if mark == 'copied' or from_published_copy:
-        return True
-    # No per-day record. A url means some other day was fetched, not
-    # this one. Several matching titles are a dumped list. One title
-    # is a day this family may have added.
-    if calendar_fetched:
-        return True
-    return int(copy_count or 0) >= _COPY_LIST_MIN
+    return mark == 'copied' or bool(from_published_copy)
 
 
 def _viewer_email(db, user_id):
@@ -2388,7 +2385,7 @@ def refresh_for_user(db, user_id, http_get=None, as_of=None):
         try:
             _commit_calendar_rows(
                 db, cal['id'], events, merge=False,
-                detect_removals=True)
+                detect_removals=True, mark_fetched=True)
             db.touch_school_calendar(
                 cal['id'], status='active', last_error='', fetched=True)
             refreshed += 1
@@ -3241,8 +3238,12 @@ def diff_calendar_events(old_rows, new_rows, detect_removals=True):
     return changes
 
 
-def _commit_calendar_rows(db, cal_id, rows, merge=True, detect_removals=False):
+def _commit_calendar_rows(db, cal_id, rows, merge=True, detect_removals=False,
+                          mark_fetched=False):
     rows = _normalize_event_rows(rows)
+    if mark_fetched:
+        for row in rows:
+            row['event_origin'] = 'fetched'
     old = []
     try:
         old = db.get_school_calendar_events(cal_id) or []

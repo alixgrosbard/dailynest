@@ -129,8 +129,46 @@ def _assign_fresh_ids(rows):
     return rows
 
 
+def _typed_name_is_exact(typed, calendar):
+    """True when the parent typed this school, not a folded lookalike."""
+    import school_calendar as sc
+    typed_key = sc.school_key(typed or '', fold=False)
+    if not typed_key or not isinstance(calendar, dict):
+        return False
+    exact = set()
+    for raw in (calendar.get('school_name') or '', calendar.get('school_key') or ''):
+        key = sc.school_key(raw, fold=False)
+        if key:
+            exact.add(key)
+    return typed_key in exact
+
+
+def _url_host(url):
+    from urllib.parse import urlparse
+    host = (urlparse(str(url or '')).hostname or '').lower()
+    if host.startswith('www.'):
+        host = host[4:]
+    return host
+
+
+def _owner_proved_calendar_url(owner, calendar, children, sender_domains_by_user):
+    """Exact typed name, or mail from that site, before a shared address is reused."""
+    uid = str(owner or '').strip()
+    names = [
+        (child.get('school') or '').strip()
+        for child in children or []
+        if str(child.get('user_id') or '').strip() == uid]
+    if any(_typed_name_is_exact(name, calendar) for name in names):
+        return True
+    from public_calendar_sources import inbox_has_site
+    domains = (sender_domains_by_user or {}).get(uid) or ()
+    feed, source_url = _public_urls(calendar)
+    hosts = [host for host in (_url_host(feed), _url_host(source_url)) if host]
+    return any(inbox_has_site(domains, host) for host in hosts)
+
+
 def plan_owned_copies(calendars, events, changes, announcements, children,
-                      pending_by_key):
+                      pending_by_key, sender_domains_by_user=None):
     """Quarantine shared days and give each matching account an empty shell.
 
     The old days and change notes stay on the original calendar id under
@@ -189,14 +227,17 @@ def plan_owned_copies(calendars, events, changes, announcements, children,
         for owner in owners:
             new_id = next_id
             next_id += 1
+            proved = _owner_proved_calendar_url(
+                owner, cal, children, sender_domains_by_user)
             shell = {field: cal.get(field) for field in _CALENDAR_COPY_FIELDS}
             shell['id'] = new_id
             shell['user_id'] = owner
-            shell['feed_url'] = feed
-            shell['source_url'] = source_url
+            shell['feed_url'] = feed if proved else ''
+            shell['source_url'] = source_url if proved else ''
             shell['last_fetched_at'] = None
             shell['last_error'] = None
-            if feed:
+            shell['url_proven'] = bool(proved and (feed or source_url))
+            if proved and feed:
                 shell['source'] = 'web'
                 shell['status'] = 'active'
             out_cals.append(shell)
@@ -274,7 +315,8 @@ def migrate_sqlite(conn):
                 row['user_id'])
 
     planned = plan_owned_copies(
-        calendars, events, changes, announcements, children, pending_by_key)
+        calendars, events, changes, announcements, children, pending_by_key,
+        _sender_domains_sqlite(conn))
     _swap_sqlite(conn, planned)
     removed = _delete_leaked_pending_sqlite(conn)
     fetched = _store_replacements_sqlite(conn, planned['calendars'])
@@ -289,6 +331,20 @@ def migrate_sqlite(conn):
         'pending_removed': removed,
         'fetched': fetched,
     }
+
+
+def _sender_domains_sqlite(conn):
+    """Domains already seen in this account's stored mail. No new fetch."""
+    if not _table_exists(conn, 'processed_emails'):
+        return {}
+    import school_calendar as sc
+    out = {}
+    for row in _rows(conn, 'SELECT user_id, sender FROM processed_emails'):
+        uid = str(row.get('user_id') or '').strip()
+        domain = sc._sender_domain(row.get('sender') or '')
+        if uid and domain:
+            out.setdefault(uid, set()).add(domain)
+    return out
 
 
 def _table_exists(conn, name):
@@ -454,6 +510,8 @@ def _replacement_events(calendars):
         uid = str(cal.get('user_id') or '')
         if uid in (QUARANTINE_OWNER, UNASSIGNED_OWNER, ''):
             continue
+        if cal.get('url_proven') is not True:
+            continue
         url = str(cal.get('feed_url') or '').strip()
         if not url:
             continue
@@ -493,6 +551,24 @@ def _store_replacements_sqlite(conn, calendars):
             (cid,))
         stored += 1
     return stored
+
+
+def _sender_domains_postgres(conn):
+    """Domains already seen in this account's stored mail. No new fetch."""
+    from sqlalchemy import text
+    import school_calendar as sc
+    try:
+        rows = conn.execute(text(
+            'SELECT user_id, sender FROM processed_emails')).mappings().all()
+    except Exception:
+        return {}
+    out = {}
+    for row in rows:
+        uid = str(row.get('user_id') or '').strip()
+        domain = sc._sender_domain(row.get('sender') or '')
+        if uid and domain:
+            out.setdefault(uid, set()).add(domain)
+    return out
 
 
 def migrate_postgres(conn):
@@ -545,7 +621,8 @@ def migrate_postgres(conn):
                 row['user_id'])
 
     planned = plan_owned_copies(
-        calendars, events, changes, announcements, children, pending_by_key)
+        calendars, events, changes, announcements, children, pending_by_key,
+        _sender_domains_postgres(conn))
     original_ids = {row.get('id') for row in calendars}
     for cal in planned['calendars']:
         if cal.get('id') in original_ids:

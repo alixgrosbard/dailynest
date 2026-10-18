@@ -222,6 +222,38 @@ def test_rebuilding_an_old_calendar_keeps_the_address_list_version(tmp_path):
     assert saved['registry_version'] == 1
 
 
+def test_a_lookalike_does_not_inherit_a_shared_calendar_address():
+    from school_calendar_ownership import QUARANTINE_OWNER, plan_owned_copies
+    calendar = {
+        'id': 1,
+        'school_key': 'ecfs.org',
+        'school_name': 'Ethical Culture Fieldston School',
+        'feed_url': 'https://www.ecfs.org/ecfs-short-calendar/',
+        'source_url': '',
+        'source': 'web',
+        'status': 'active',
+    }
+    children = [
+        {'user_id': 'ada', 'school': 'Ethical Culture Fieldston Elementary'},
+        {'user_id': 'bea', 'school': 'Ethical Culture Fieldston School'},
+    ]
+    planned = plan_owned_copies([calendar], [], [], [], children, {})
+    shells = {
+        row['user_id']: row for row in planned['calendars']
+        if row['user_id'] != QUARANTINE_OWNER}
+    assert not shells['ada'].get('feed_url')
+    assert shells['ada'].get('url_proven') is False
+    assert 'ecfs.org' in shells['bea']['feed_url']
+    assert shells['bea'].get('url_proven') is True
+    proved = plan_owned_copies(
+        [calendar], [], [], [], children, {},
+        sender_domains_by_user={'ada': {'ecfs.org'}})
+    ada = next(
+        row for row in proved['calendars'] if row['user_id'] == 'ada')
+    assert 'ecfs.org' in ada['feed_url']
+    assert ada.get('url_proven') is True
+
+
 def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
     path = os.path.join(str(tmp_path), 'old.db')
     first = Database(db_path=path)
@@ -328,8 +360,8 @@ def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
     assert 'Leaked picnic from the shared calendar' not in ada_titles
     assert 'Leaked picnic from the shared calendar' not in bea_titles
     assert 'Fetched for this family' in ada_titles
-    assert 'Fetched for this family' in bea_titles
-    assert len(calls) == 2
+    assert 'Fetched for this family' not in bea_titles
+    assert calls == ['https://calendars.example/riverside.ics']
     with db._connection() as conn:
         quarantined = conn.execute(
             "SELECT title FROM school_calendar_events WHERE user_id = ?",
@@ -348,7 +380,7 @@ def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
     dashboard = _dashboard(db, bea)
     page = _dashboard_page(db, bea, monkeypatch)
     assert 'Fetched for this family' in ada_letter
-    assert 'Fetched for this family' in bea_letter
+    assert 'Fetched for this family' not in bea_letter
     assert 'Leaked picnic from the shared calendar' not in ada_letter
     assert 'Leaked picnic from the shared calendar' not in bea_letter
     assert 'Leaked picnic from the shared calendar' not in dashboard
@@ -362,7 +394,7 @@ def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
         bea_ids = {row[0] for row in conn.execute(
             "SELECT id FROM school_calendar_events WHERE user_id = ?",
             (bea,))}
-    assert ada_ids and bea_ids
+    assert ada_ids
     assert ada_ids.isdisjoint(bea_ids)
 
 

@@ -361,49 +361,70 @@ def test_one_added_day_stays_when_the_words_match_and_nothing_marks_it(tmp_path)
     assert left and left[0][0] == 'Thanksgiving break, campus closed'
 
 
-def test_a_dumped_list_still_comes_off_without_a_copy_mark(tmp_path):
+def test_an_old_fetched_day_stays_when_nothing_marks_it(tmp_path):
+    """A day fetched before records existed is not deleted, and a short update keeps it."""
     db = _db(str(tmp_path))
-    uid = db.create_user('dump@example.com', 'g-dump', 'Dump')
-    db.add_child(uid, 'Bo', school='Avenues The World School')
-    sc.apply_dates(
-        db, 'avenues-the-world', 'Avenues The World School',
-        list(sc.AVENUES_NY_FAMILY_CALENDAR_2026_27),
-        source='web', user_id=uid)
-    _blank_copy_marks(db)
-    with db._connection() as conn:
-        removed = sc.purge_copied_shared_dates_sqlite(conn)
-        conn.commit()
-    assert removed['events'] >= 3
-    assert db.get_school_calendar_events_for_user(uid) == []
-
-
-def test_a_url_does_not_keep_an_unmarked_copy(tmp_path):
-    """Only the day the feed actually wrote stays. The merged day does not."""
-    db = _db(str(tmp_path))
-    uid = db.create_user('mix2@example.com', 'g-mix2', 'Mix')
+    uid = db.create_user('oldfetch@example.com', 'g-oldfetch', 'Old')
     db.add_child(uid, 'Bo', school='Avenues The World School')
     url = 'https://avenues.example/calendar'
-    fetched = 'Thanksgiving break, campus closed'
-    copied = 'ELC, LD, & UD virtual conferences, no classes for students'
+    title = 'Thanksgiving break, campus closed'
     sc.apply_dates(
         db, 'avenues-the-world', 'Avenues The World School',
-        [{'date': '2026-11-25', 'title': fetched, 'kind': 'no_school'}],
+        [{'date': '2026-11-25', 'title': title, 'kind': 'no_school'}],
         source='web', feed_url=url, user_id=uid)
-    sc.apply_dates(
-        db, 'avenues-the-world', 'Avenues The World School',
-        [{'date': '2026-11-23', 'title': copied, 'kind': 'conference'}],
-        source='web', merge=True, user_id=uid)
     with db._connection() as conn:
         conn.execute(
-            "UPDATE school_calendar_events SET event_origin = NULL, "
-            "raw_uid = CASE WHEN title = ? THEN 'feed-1' ELSE '' END",
-            (fetched,))
+            "UPDATE school_calendar_events SET event_origin = NULL, raw_uid = ''")
         removed = sc.purge_copied_shared_dates_sqlite(conn)
         conn.commit()
-    assert removed['events'] == 1
+    assert removed['events'] == 0
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-10-02', 'title': 'Picture day', 'kind': 'event'}],
+        source='web', feed_url=url, merge=True, user_id=uid)
     left = {r['title'] for r in db.get_school_calendar_events_for_user(uid)}
-    assert fetched in left
-    assert copied not in left
+    assert title in left
+    assert 'Picture day' in left
+
+
+def test_a_refresh_marks_days_from_a_feed_with_no_ids(tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('refresh-mark@example.com', 'g-refresh-mark', 'Pat')
+    db.add_child(uid, 'Bo', school='Avenues The World School')
+    url = 'https://avenues.example/calendar.ics'
+    title = 'Thanksgiving break, campus closed'
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-25', 'title': title, 'kind': 'no_school',
+          'raw_uid': 'old', 'event_origin': 'fetched'}],
+        source='web', feed_url=url, user_id=uid)
+    cal = db.get_school_calendar_by_key('avenues-the-world', uid)
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE school_calendars SET last_fetched_at = '2026-01-01 00:00:00' "
+            "WHERE id = ?",
+            (cal['id'],))
+
+    def fake_get(fetched_url, *args, **kwargs):
+        assert url in (fetched_url or '')
+        body = (
+            'BEGIN:VCALENDAR\nVERSION:2.0\n'
+            'BEGIN:VEVENT\nDTSTART;VALUE=DATE:20261125\n'
+            'SUMMARY:Thanksgiving break, campus closed\n'
+            'END:VEVENT\nEND:VCALENDAR\n')
+        return body, 'text/calendar', None
+
+    result = sc.refresh_for_user(db, uid, http_get=fake_get, as_of='2026-11-01')
+    assert result['refreshed'] == 1
+    rows = db.get_school_calendar_events(cal['id'])
+    assert len(rows) == 1
+    assert rows[0]['title'] == title
+    assert (rows[0].get('event_origin') or '') == 'fetched'
+    assert not (rows[0].get('raw_uid') or '').strip()
+    letter = sc.merge_stored_school_days(
+        db, uid, {'events': []},
+        [{'name': 'Bo', 'school': 'Avenues The World School'}], '2026-10-17')
+    assert title in [e.get('title') for e in letter['events']]
 
 
 def test_a_fetched_calendar_keeps_a_matching_title(tmp_path):
