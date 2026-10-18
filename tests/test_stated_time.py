@@ -442,14 +442,82 @@ def test_this_events_own_clock_stays_beside_a_later_event():
     assert got['time'] == '2:00 PM'
 
 
-def test_a_later_weekday_without_another_event_keeps_the_clock():
-    row = _row('Walkathon', date='2026-10-03', source_subject='Walkathon')
+def test_a_clock_stays_with_the_day_written_just_before_it():
+    """Saturday, Sunday at 10 belongs to Sunday, the later day."""
     email = _email(
         'The Walkathon is Saturday, Sunday at 10:00 a.m.',
         'Walkathon',
         'Thu, 01 Oct 2026 09:00:00 -0400')
-    got = _repair(row, [email])
-    assert got['time'] == '10:00 a.m.'
+    saturday = _repair(_row('Walkathon', date='2026-10-03'), [email])
+    sunday = _repair(_row('Walkathon', date='2026-10-04'), [email])
+    assert saturday['time'] == 'time to confirm'
+    assert sunday['time'] == '10:00 a.m.'
+
+
+@pytest.mark.parametrize('body,expect', [
+    (
+        'Soccer Tuesday at 4:00 PM and Thursday at 4:00 PM.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '4:00 PM'},
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM or 5:00 PM. Soccer Thursday at 6:00 PM.',
+        {'2026-10-13': 'time to confirm', '2026-10-15': '6:00 PM'},
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM and at 5:30 PM on Thursday.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM or 5:00 PM.',
+        {'2026-10-13': 'time to confirm'},
+    ),
+    (
+        'Soccer Tuesday at 4:00 PM and at 5:30 PM on Thursday '
+        'and Friday at 6:00 PM.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '5:30 PM',
+            '2026-10-16': '6:00 PM',
+        },
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday or at 5:30 PM on Thursday.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+    ),
+    (
+        'Soccer at 4:00 PM on Tuesday and Friday at 6:00 PM.',
+        {'2026-10-13': '4:00 PM', '2026-10-16': '6:00 PM'},
+    ),
+    (
+        'Soccer is Monday at 3:00 PM, Wednesday at 4:00 PM, and Friday at 5:00 PM.',
+        {
+            '2026-10-12': '3:00 PM',
+            '2026-10-14': '4:00 PM',
+            '2026-10-16': '5:00 PM',
+        },
+    ),
+    (
+        'Soccer on Tuesday at 4:00 PM and on Thursday at 5:30 PM.',
+        {'2026-10-13': '4:00 PM', '2026-10-15': '5:30 PM'},
+    ),
+    (
+        'Soccer at 4:00 PM or 5:00 PM on Tuesday.',
+        {'2026-10-13': 'time to confirm'},
+    ),
+    (
+        'Soccer Friday at 6:00 PM, Thursday at 5:30 PM, and Tuesday at 4:00 PM.',
+        {
+            '2026-10-16': '6:00 PM',
+            '2026-10-15': '5:30 PM',
+            '2026-10-13': '4:00 PM',
+        },
+    ),
+])
+def test_each_clock_follows_the_day_nearest_to_it(body, expect):
+    email = _email(body, 'Soccer', 'Mon, 12 Oct 2026 09:00:00 -0400')
+    for day, time in expect.items():
+        got = _repair(_row('Soccer', date=day), [email])
+        assert got['time'] == time
 
 
 def test_the_named_event_keeps_the_clock_written_beside_it():

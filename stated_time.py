@@ -12,9 +12,13 @@ handed to this call (this family's window, plus originals fetched for
 these rows in this same call). It keeps nothing afterward, and an email
 that names a different account is ignored.
 
-A clock applies only to the day it was stated for. A newer email about
-another day's session does not lend its time. A bare weekday is the next
-such day on or after that email's own date, in the family's time zone.
+A clock applies only to the day it was stated for. The sentence is split
+into day names and clock times, in the order written. A clock directly
+before "on <day>", or directly after "on <day>", belongs to that day.
+Any other clock belongs to the day named most recently before it. Two
+different clocks for one day stay uncertain. A newer email about another
+day's session does not lend its time. A bare weekday is the next such
+day on or after that email's own date, in the family's time zone.
 "Tuesdays" is that weekday. A short form such as "sat" counts only when
 it is capitalized, or followed by a period or a date. The same clock
 written on two days stays on both. A clock with no day still counts.
@@ -169,8 +173,11 @@ def _readings(row, emails, family_tz=''):
         when = _received(email)
         # A clock counts only beside the event it belongs to. A comma,
         # a semicolon, or a joining word can start the next event.
+        # The whole sentence, not the comma-and split. "Monday at 3,
+        # Wednesday at 4, and Friday at 5" is one list of days. A second
+        # event in that sentence still splits below.
         clauses = []
-        for unit in dsr._units(text):
+        for unit in dsr._clauses(text):
             clauses.extend(_same_event_clauses(unit))
         tied = [c for c in clauses if _tied_to_row(c, row, text)]
         kind, stmt = _for_this_day(
@@ -512,70 +519,110 @@ def _for_this_day(clauses, email_text, when, row, event_day, family_tz=''):
 
 
 def _sessions(clause, email_text, when, row, anchor, email_day):
-    """One session per stated day that already has its own clock.
+    """One session per day, with the clocks written for that day.
 
-    Days written before the clock share that clock ("Saturday, Sunday at
-    10"). A later clock stays on the day already named ("Tuesday at 4 or
-    5") unless that clock introduces the next day ("and at 5:30 on
-    Thursday"). A clock written before its day still opens that day.
+    Day names and clock times are tokens in written order. Each clock
+    attaches to one day: the day in "on <day>" when the clock sits
+    directly before or after that phrase, otherwise the day named most
+    recently before the clock. Clocks with no day stay together. Two
+    different clocks on one day stay in that session so the caller can
+    leave the time unconfirmed.
     """
-    marks = []
-    for start, kind, value in _day_marks(clause, anchor, email_day):
-        marks.append((start, 0, 'day', (kind, value)))
+    text = str(clause or '')
+    days = [
+        {'start': start, 'end': end, 'kind': kind, 'value': value}
+        for start, end, kind, value in _day_marks(clause, anchor, email_day)
+    ]
+    grouped = {}
+    order = []
+    undated = []
     for clock in _clocks_of_clause(clause, email_text, when, row):
-        marks.append((clock.get('start', 0), 1, 'clock', clock))
-    sessions = []
-    current = {'days': [], 'clocks': []}
-    # True once a day is named before this session's first clock.
-    day_led = False
-
-    def _both():
-        return bool(current['days']) and bool(current['clocks'])
-
-    ordered = sorted(marks)
-    for index, (_pos, _order, kind, payload) in enumerate(ordered):
-        if kind == 'day':
-            if _both() and payload not in current['days']:
-                sessions.append(current)
-                current = {'days': [payload], 'clocks': []}
-                day_led = True
-            elif payload not in current['days']:
-                if not current['clocks']:
-                    day_led = True
-                current['days'].append(payload)
-        elif _both() and (not day_led or _clock_introduces_day(clause, ordered, index)):
-            sessions.append(current)
-            current = {'days': [], 'clocks': [payload]}
-            day_led = False
-        else:
-            current['clocks'].append(payload)
-    if current['days'] or current['clocks']:
-        sessions.append(current)
+        day = _day_for_clock(text, clock, days)
+        if day is None:
+            undated.append(clock)
+            continue
+        key = (day['kind'], day['value'])
+        if key not in grouped:
+            grouped[key] = {
+                'days': [(day['kind'], day['value'])],
+                'clocks': [],
+            }
+            order.append(key)
+        grouped[key]['clocks'].append(clock)
+    sessions = [grouped[key] for key in order]
+    if undated:
+        sessions.append({'days': [], 'clocks': undated})
     for session in sessions:
         session['clocks'] = _one_clock_each(session['clocks'])
     return sessions
 
 
-_INTRODUCED_DAY_GAP = re.compile(
-    r'(?i)^[\s,]*(?:(?:on|this|next|coming)\b[\s,]*)?$')
+def _day_for_clock(text, clock, days):
+    """The one day this clock was written for, or None when none was.
 
-
-def _clock_introduces_day(clause, ordered, index):
-    """True when the next day is this clock's own day.
-
-    "at 5:30 PM on Thursday" opens Thursday, even if Friday has a later
-    time. "4 or 5" does not open a day. "5:00 PM. Thursday at 6" does not
-    either: a new sentence sits between that clock and Thursday.
+    "on <day>" on either side of the clock wins over a farther day.
+    When the clock sits directly after one "on <day>" and directly
+    before another, the closer of those two wins. Anything else uses
+    the day named most recently before the clock.
     """
-    later = ordered[index + 1:]
-    if not later or later[0][2] != 'day':
-        return False
-    payload = ordered[index][3]
-    clock_end = int(payload.get('end') if isinstance(payload, dict) else 0)
-    day_at = int(later[0][0])
-    if day_at < clock_end:
-        return False
-    return bool(_INTRODUCED_DAY_GAP.match(str(clause or '')[clock_end:day_at]))
+    start = int(clock.get('start') or 0)
+    end = int(clock.get('end') or 0)
+    introduced = _day_at(text, days, _on_day_at(text, end))
+    preceded = _on_day_before(text, days, start)
+    if introduced is not None and preceded is not None:
+        back = start - int(preceded['end'])
+        forward = int(introduced['start']) - end
+        return preceded if back <= forward else introduced
+    if introduced is not None:
+        return introduced
+    if preceded is not None:
+        return preceded
+    earlier = [day for day in days if day['start'] < start]
+    if not earlier:
+        return None
+    return max(earlier, key=lambda day: day['start'])
+
+
+def _on_day_at(text, end):
+    """Where a day word starts, when the clock sits right before "on <day>"."""
+    tail = _ZONE_TAIL.match(text[end:])
+    at = end + tail.end() if tail else end
+    on = re.match(r'(?i)^\s*on\s+', text[at:])
+    if not on:
+        return None
+    return at + on.end()
+
+
+def _on_day_before(text, days, clock_start):
+    """The day in "on <day>" when this clock sits directly after it."""
+    earlier = [day for day in days if day['end'] <= clock_start]
+    if not earlier:
+        return None
+    day = max(earlier, key=lambda item: item['end'])
+    gap = text[day['end']:clock_start]
+    if not re.match(r'(?i)^[\s,]*(?:at\s+)?$', gap):
+        return None
+    if not re.search(r'(?i)(?:^|\s)on\s+$', text[:day['start']]):
+        return None
+    return day
+
+
+def _day_at(text, days, at):
+    """The day token at this index. A weekday that only labels the date
+    after it ("on Thursday, October 15") resolves to that date."""
+    if at is None:
+        return None
+    for day in days:
+        if day['start'] == at:
+            return day
+    later = [day for day in days if day['start'] > at]
+    if not later:
+        return None
+    nxt = min(later, key=lambda day: day['start'])
+    gap = text[at:nxt['start']]
+    if re.match(r'(?i)^(?:' + _WEEKDAY_ALT + r')?[\s,.]*$', gap):
+        return nxt
+    return None
 
 
 def _one_clock_each(clocks):
@@ -666,7 +713,7 @@ def _false_short_day_in(text):
 
 
 def _day_marks(clause, anchor, email_day):
-    """(position, 'date'|'weekday', value) for days this clause states.
+    """(start, end, 'date'|'weekday', value) for days this clause states.
 
     A weekday that only labels the date after it ("Saturday, October 17")
     is not a second day. A bare weekday, including a plural, is the next
@@ -693,7 +740,7 @@ def _day_marks(clause, anchor, email_day):
                 continue
             explicit.append((match.start(), match.end(), day))
     covered = [(a, b) for a, b, _day in explicit]
-    marks = [(start, 'date', day) for start, _end, day in explicit]
+    marks = [(start, end, 'date', day) for start, end, day in explicit]
     for match in _BARE_WEEKDAY_RE.finditer(text):
         start, end = match.start(), match.end()
         if any(a <= start < b or a < end <= b for a, b in covered):
@@ -721,7 +768,7 @@ def _day_marks(clause, anchor, email_day):
             continue
         if email_day is None:
             continue
-        marks.append((start, 'date', _next_weekday(email_day, week)))
+        marks.append((start, end, 'date', _next_weekday(email_day, week)))
     marks.sort(key=lambda item: item[0])
     return marks
 
