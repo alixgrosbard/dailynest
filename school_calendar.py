@@ -1173,21 +1173,20 @@ def copied_shared_date(date, title, email, fetched=False, school_key_value='',
 
     The parent who sent the screenshot keeps those days. A day this
     account fetched, uploaded, or added stays, including a title that
-    matches. A web address on the calendar does not keep every day
-    under it. One matching title with no copy mark is not proof this
-    day was copied. A matching title on a different school stays.
+    matches. A calendar this account fetched can hold its own copy of
+    a matching day from before we recorded where it came from. A
+    matching day on a calendar with no address was not fetched by this
+    account. A matching title on a different school stays.
     """
-    # A web address, a missing record, and a matching title are not
-    # proof this day was copied. An older fetch often has none of
-    # those marks. Only a day this account stored as a copy, or a
-    # saved briefing that says it came from a shared list, comes off.
-    del fetched, calendar_fetched, copy_count
+    del fetched, copy_count
     if _kept_origin(origin, raw_uid, calendar_source):
         return False
     if not _shared_fingerprint_hit(date, title, email, school_key_value):
         return False
     mark = (origin or '').strip().lower()
-    return mark == 'copied' or bool(from_published_copy)
+    if mark == 'copied' or from_published_copy:
+        return True
+    return not bool(calendar_fetched)
 
 
 def _viewer_email(db, user_id):

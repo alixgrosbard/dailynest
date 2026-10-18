@@ -339,26 +339,41 @@ def _blank_copy_marks(db):
         conn.commit()
 
 
-def test_one_added_day_stays_when_the_words_match_and_nothing_marks_it(tmp_path):
-    """A matching title is not proof the day was copied off the screenshot."""
+def test_one_copied_day_with_no_address_comes_off(tmp_path):
+    """One screenshot day, with no address and no record, is still a copy."""
     db = _db(str(tmp_path))
     uid = db.create_user('added@example.com', 'g-added', 'Added')
     db.add_child(uid, 'Bo', school='Avenues The World School')
+    title = 'Thanksgiving break, campus closed'
     sc.apply_dates(
         db, 'avenues-the-world', 'Avenues The World School',
-        [{'date': '2026-11-25', 'title': 'Thanksgiving break, campus closed',
-          'kind': 'no_school'}],
+        [{'date': '2026-11-25', 'title': title, 'kind': 'no_school'}],
         source='web', user_id=uid)
     _blank_copy_marks(db)
+    hidden = sc.merge_stored_school_days(
+        db, uid, {'events': []},
+        [{'name': 'Bo', 'school': 'Avenues The World School'}], '2026-10-17')
+    assert title not in [event.get('title') for event in hidden['events']]
     with db._connection() as conn:
+        conn.execute(
+            """INSERT INTO pending_events
+                   (event_id, user_id, title, start_time, source_subject,
+                    source_email_id)
+               VALUES ('copied-day', ?, ?, '2026-11-25T00:00:00',
+                       'published school calendar', '')""",
+            (uid, title))
         conn.execute("ALTER TABLE school_calendar_events DROP COLUMN event_origin")
         removed = sc.purge_copied_shared_dates_sqlite(conn)
         conn.commit()
-    assert removed['events'] == 0
-    with db._connection() as conn:
         left = conn.execute(
             "SELECT title FROM school_calendar_events").fetchall()
-    assert left and left[0][0] == 'Thanksgiving break, campus closed'
+        pending = conn.execute(
+            "SELECT title FROM pending_events WHERE event_id = 'copied-day'"
+        ).fetchall()
+    assert removed['events'] == 1
+    assert removed['pending'] == 1
+    assert left == []
+    assert pending == []
 
 
 def test_an_old_fetched_day_stays_when_nothing_marks_it(tmp_path):
