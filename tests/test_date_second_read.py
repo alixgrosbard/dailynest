@@ -2182,3 +2182,82 @@ def test_a_stale_phrase_stays_when_useful_words_come_before_it():
     _run({'events': [row], 'action_items': []}, [HOCKEY], _rows(
         {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': gone}))
     assert row['description'] == ''
+
+
+def test_a_booking_note_after_the_date_does_not_move_the_conference():
+    """The words in front can say the conferences open on a day. The words
+    after say that opening is for booking. The conference stays November 5
+    and November 2 is not saved. A plain open, and a place, still fill."""
+
+    class DB:
+        def __init__(self):
+            self.calls = []
+
+        def update_item_attribution_and_date(self, uid, kind, item_id,
+                                             new_child=None, new_date=None):
+            self.calls.append((uid, kind, item_id, new_date))
+            return True
+
+    db = DB()
+    booking = (
+        'Parent/Teacher Conferences open on November 2 for booking.',
+        'Parent/Teacher Conferences open on November 2 for families to select appointments.',
+        'Parent/Teacher Conferences will open on November 2 to choose a time.',
+        'Parent/Teacher Conferences open on November 2 so parents can pick a slot.',
+    )
+    for body in booking:
+        em = _note('ps9after', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+               'gmail_id': 'ps9after', '_carried_id': 'ev-ps9after'}
+        parsed = {'events': [row], 'action_items': []}
+        out, _ = _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert out['applied'] == 0, body
+        assert out['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event'), body
+        before = len(db.calls)
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 0, body
+        assert len(db.calls) == before, body
+
+    for body in (
+            'Parent/Teacher Conferences open on November 5.',
+            'Parent/Teacher Conferences open on November 5 in the gym.',
+    ):
+        em = _note('ps9gym', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+               'gmail_id': 'ps9gym', '_carried_id': 'ev-ps9gym'}
+        parsed = {'events': [row], 'action_items': []}
+        _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 1, body
+        assert db.calls[-1][3] == '2026-11-05', body
+
+
+def test_a_short_photo_instruction_stays_when_the_old_words_sit_in_the_middle():
+    """The useful words are the instruction itself, not a long sentence
+    around the old phrase. The line stays. A line that is only the old
+    claim still goes."""
+    em = _note('pix3', 'Thu, 01 Oct 2026 09:00:00 -0400',
+               'Picture retake day is Thursday, October 22.')
+    kept = (
+        "Use last week's portal code.",
+        "Order last week's photos online.",
+        "Bring last week's signed form.",
+        "Check last week's snack list.",
+    )
+    for detail in kept:
+        row = {'title': 'Riverside School: Picture Retake Day',
+               'date': '2026-10-22', 'gmail_id': 'pix3',
+               'description': detail}
+        out, _ = _run(
+            {'events': [row], 'action_items': []}, [em], _rows(
+                {'idx': 1, 'verdict': 'unsupported_detail', 'sentence': detail}),
+            letter_day=SUNDAY)
+        assert row['description'] == detail, detail
+        assert out['applied'] == 0, detail
