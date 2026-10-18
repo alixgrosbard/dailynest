@@ -208,6 +208,29 @@ def test_sat_and_sun_as_ordinary_words_are_not_days():
     assert _repair(kept, [after])['time'] == '5:00 PM'
 
 
+def test_a_second_clock_stays_on_its_day():
+    """Tuesday's other time does not knock out Thursday's."""
+    email = _email(
+        'Soccer Tuesday at 4:00 PM or 5:00 PM. Soccer Thursday at 6:00 PM.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == 'time to confirm'
+    assert thursday['time'] == '6:00 PM'
+
+
+def test_a_clock_written_before_its_day_stays_with_that_day():
+    email = _email(
+        'Soccer at 4:00 PM on Tuesday or at 5:30 PM on Thursday.',
+        'Soccer',
+        'Mon, 12 Oct 2026 09:00:00 -0400')
+    tuesday = _repair(_row('Soccer', date='2026-10-13'), [email])
+    thursday = _repair(_row('Soccer', date='2026-10-15'), [email])
+    assert tuesday['time'] == '4:00 PM'
+    assert thursday['time'] == '5:30 PM'
+
+
 def test_the_same_clock_on_two_days_stays_on_both():
     email = _email(
         'Soccer Tuesday at 4:00 PM and Thursday at 4:00 PM.',

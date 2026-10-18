@@ -514,8 +514,9 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
     """One session per stated day that already has its own clock.
 
     Days written before the clock share that clock ("Saturday, Sunday at
-    10"). A new day or a new clock after a session that already has both
-    starts the next one ("Tuesday at 4 and Thursday at 5:30").
+    10"). A later clock stays on the day already named ("Tuesday at 4 or
+    5") until another day starts. A clock written before its day still
+    opens the next one ("4 on Tuesday or 5 on Thursday").
     """
     marks = []
     for start, kind, value in _day_marks(clause, anchor, email_day):
@@ -524,6 +525,8 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
         marks.append((clock.get('start', 0), 1, 'clock', clock))
     sessions = []
     current = {'days': [], 'clocks': []}
+    # True once a day is named before this session's first clock.
+    day_led = False
 
     def _both():
         return bool(current['days']) and bool(current['clocks'])
@@ -533,11 +536,15 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
             if _both() and payload not in current['days']:
                 sessions.append(current)
                 current = {'days': [payload], 'clocks': []}
+                day_led = True
             elif payload not in current['days']:
+                if not current['clocks']:
+                    day_led = True
                 current['days'].append(payload)
-        elif _both():
+        elif _both() and not day_led:
             sessions.append(current)
             current = {'days': [], 'clocks': [payload]}
+            day_led = False
         else:
             current['clocks'].append(payload)
     if current['days'] or current['clocks']:
