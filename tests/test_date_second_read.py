@@ -2496,3 +2496,62 @@ def test_a_longer_photo_instruction_stays():
             letter_day=SUNDAY)
         assert row['description'] == detail, detail
         assert out['applied'] == 0, detail
+
+
+def test_a_later_clause_or_a_with_note_does_not_move_the_conference():
+    """A booking line after a semicolon, or a "with" note that names
+    the booking, is not the conference day. The row stays November 5
+    and that day is not saved. A room is where it happens, so that
+    day still fills."""
+
+    class DB:
+        def __init__(self):
+            self.calls = []
+
+        def update_item_attribution_and_date(self, uid, kind, item_id,
+                                             new_child=None, new_date=None):
+            self.calls.append((uid, kind, item_id, new_date))
+            return True
+
+    db = DB()
+    booking = (
+        'Parent/Teacher Conferences open on November 2; choose a slot in ParentSquare.',
+        'Parent/Teacher Conferences open on November 2 with appointment selection in ParentSquare.',
+        'Parent/Teacher Conferences open on November 2; pick a time on the school site.',
+        'Parent/Teacher Conferences open on November 2 with slot choices in the family portal.',
+        'Parent/Teacher Conferences will open on November 2, with appointment times in the office portal.',
+    )
+    for body in booking:
+        em = _note('ps9semi', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '2026-11-05',
+               'gmail_id': 'ps9semi', '_carried_id': 'ev-ps9semi'}
+        parsed = {'events': [row], 'action_items': []}
+        out, _ = _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'wrong_date', 'date': '2026-11-02',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert out['applied'] == 0, body
+        assert out['verdicts'][0]['reason'] == (
+            'that date is a sign-up or reminder, not the event'), body
+        before = len(db.calls)
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 0, body
+        assert len(db.calls) == before, body
+
+    for body in (
+            'Parent/Teacher Conferences are on November 5 (Room 12).',
+            'Parent/Teacher Conferences are on November 5 (Classroom 4).',
+            'Parent/Teacher Conferences are on November 5 (Studio B).',
+            'Parent/Teacher Conferences are on November 5 at 9 AM (Room 12).',
+    ):
+        em = _note('ps9room', 'Thu, 01 Oct 2026 09:00:00 -0400', body)
+        row = {'title': 'PS9: Parent/Teacher Conferences', 'date': '',
+               'gmail_id': 'ps9room', '_carried_id': 'ev-ps9room'}
+        parsed = {'events': [row], 'action_items': []}
+        _run(parsed, [em], _rows(
+            {'idx': 1, 'verdict': 'missing_date', 'date': '2026-11-05',
+             'quote': body}),
+            letter_day=SUNDAY)
+        assert row['date'] == '2026-11-05', body
+        assert dsr.store_corrections(db, 'family-ps9', parsed) == 1, body
+        assert db.calls[-1][3] == '2026-11-05', body

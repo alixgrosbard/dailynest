@@ -723,7 +723,8 @@ def _competing_days(email_text, row, kind, want, rng, anchor):
                 continue
             # A sign-up or reminder day is not another day the event happens,
             # so it must not block filling the real day.
-            if kind == 'event' and _day_only_admin(c, d, anchor, row, kind):
+            if kind == 'event' and _day_only_admin(
+                    c, d, anchor, row, kind, email_text or ''):
                 continue
             other.add(d)
     return other
@@ -1353,6 +1354,11 @@ def _peel_date_aside(text):
         r'(?:(?!(?:for|so|to)\b)[a-z]+)'
         r'(?:\s+(?!(?:for|so|to)\b)[a-z]+){0,3}\.?'
     )
+    # "Room 12" / "Classroom 4" is where it happens, same as "in the gym".
+    room = re.compile(
+        r'(?i)^(?:room|rooms|classroom|classrooms|studio|studios)\s+'
+        r'[a-z0-9]+(?:\s+[a-z0-9]+){0,2}\.?'
+    )
     for _ in range(8):
         nxt = re.sub(r'^[\s\-–—:.,]+', '', s.strip())
         nxt = re.sub(r'[\s.,]+$', '', nxt)
@@ -1365,7 +1371,7 @@ def _peel_date_aside(text):
             if m and m.end() > 0:
                 nxt = nxt[m.end():].strip()
             else:
-                m = place.match(nxt)
+                m = place.match(nxt) or room.match(nxt)
                 if m and m.end() > 0:
                     nxt = nxt[m.end():].strip()
         if nxt == s:
@@ -1374,24 +1380,64 @@ def _peel_date_aside(text):
     return s.strip()
 
 
+def _only_place_or_room(text):
+    """True when nothing is left once a clock, a place, or a room is gone."""
+    left = _peel_date_aside(text)
+    return not re.search(r'[a-z0-9]', left or '', re.I)
+
+
+def _with_note_is_other_act(text, inst):
+    """A "with" note is a different act when it names something besides
+    the event. "with appointment selection in ParentSquare" is the
+    booking. "with advance registration required" and "with sign-ups
+    already closed" are conditions on the event, so the date stays."""
+    body = re.sub(
+        r'(?i)^(?:with|without|including|plus)\b', '', str(text or '')).strip()
+    condition = {
+        'required', 'closed', 'needed', 'mandatory', 'optional',
+        'complete', 'completed', 'finished', 'advance', 'advanced',
+        'prior', 'beforehand',
+    }
+    # "sign-ups" splits into sign + ups. Those pieces are the signup
+    # word, not a second act.
+    signup_bits = {'sign', 'up', 'ups', 'signups'}
+    skip = (set(_STOP_TOKENS) | set(_ADVERBS) | set(_GENERIC_ROW_TOKENS)
+            | set(_ADMIN_HEADS) | condition | signup_bits
+            | set(_MONTH_WORDS) | set(_WEEKDAY_WORDS))
+    return any(
+        len(w) > 2 and w not in skip and not _head_is_event(w, inst)
+        for w in re.findall(r"[a-z0-9]+", body.lower()))
+
+
 def _trailing_is_other_act(after, inst):
     """True when the words after the date are not the event happening.
-    A clock, a short place, a "with" note, or the event's own name can
-    follow the date. A parenthesis note or a booking instruction cannot."""
+    A clock, a short place, a room, or the event's own name can follow
+    the date. A semicolon clause, a "with" note that names another act,
+    or a booking instruction cannot."""
     raw = str(after or '').strip()
     if not raw:
         return False
+    if raw[:1] == ';':
+        rest = raw[1:].strip()
+        if not rest or _only_place_or_room(rest):
+            return False
+        return True
+    if raw[:1] == ',':
+        return False
     if re.match(r'(?i)^(?:with|without|including|plus)\b', raw):
-        return False
-    if raw[:1] in ',;':
-        return False
+        return _with_note_is_other_act(raw, inst)
     if _starts_with_event(raw, inst):
         return False
     left = _peel_date_aside(raw)
-    if not left or left[:1] in ',;':
+    if not left or left[:1] == ',':
         return False
+    if left[:1] == ';':
+        rest = left[1:].strip()
+        if not rest or _only_place_or_room(rest):
+            return False
+        return True
     if re.match(r'(?i)^(?:with|without|including|plus)\b', left):
-        return False
+        return _with_note_is_other_act(left, inst)
     if _starts_with_event(left, inst):
         return False
     skip = set(_STOP_TOKENS) | set(_ADVERBS) | set(_GENERIC_ROW_TOKENS)
@@ -1427,8 +1473,10 @@ def _after_renames_away(after, inst):
     the event. A purpose counts wherever it sits ("for booking", "in the
     portal for booking", "from 9 AM to 5 PM for booking", "- for
     appointment selection"). A new finite clause ("registration is
-    required") and a "with ..." hanger do not. "Bootcamp for teams"
-    names the event before the "for", so it is not this."""
+    required") does not. A "with" note does when it names another act
+    ("with appointment selection"), and does not when it is only a
+    condition ("with advance registration required"). "Bootcamp for
+    teams" names the event before the "for", so it is not this."""
     raw = str(after or '').strip()
     if _trailing_is_other_act(raw, inst):
         return True
@@ -1444,6 +1492,8 @@ def _after_renames_away(after, inst):
     if m:
         rest = m.group(1).strip()
         if re.match(r'(?i)(?:with|without|including|plus)\b', rest):
+            return _with_note_is_other_act(rest, inst)
+        if _only_place_or_room(rest):
             return False
         # "November 2, when registration opens" defines the date as that
         # act. A "when" that is the event itself does not.
@@ -1604,9 +1654,39 @@ def _span_is_signup(before, after, owns_after, row, kind):
     return not _describes_event(before, after, row, kind)
 
 
-def _cue_marks_admin(clause, hit, anchor, row, kind):
+def _extend_after(wider, clause, hit, after):
+    """Words after the date through the end of the sentence, keeping a
+    semicolon the clause split cut off. "open on November 2; choose a
+    slot" is one statement. The next sentence is not part of it."""
+    if not wider or not clause or ';' not in str(wider):
+        return after
+    if ';' in str(after or ''):
+        return after
+    pos = str(wider).find(clause)
+    if pos < 0:
+        return after
+    end = pos + (hit.get('start', 0) or 0) + len(str(hit.get('raw') or ''))
+    if end > len(wider):
+        return after
+    rest = wider[end:]
+    cut = len(rest)
+    for i, ch in enumerate(rest):
+        if ch in '!\n?':
+            cut = i
+            break
+        if ch == '.' and not _ABBREV_BEFORE_PERIOD_RE.search(rest[:i + 1]):
+            cut = i
+            break
+    rest = rest[:cut]
+    if ';' not in rest:
+        return after
+    return rest
+
+
+def _cue_marks_admin(clause, hit, anchor, row, kind, wider=''):
     """The date does not describe the event, or a deadline cue sits on it."""
     before, after, owns_after = _date_span(clause, hit, anchor)
+    after = _extend_after(wider, clause, hit, after)
     if _span_is_signup(before, after, owns_after, row, kind):
         return True
     start = hit.get('start', 0) or 0
@@ -1617,8 +1697,8 @@ def _cue_marks_admin(clause, hit, anchor, row, kind):
     return False
 
 
-def _hit_is_admin(clause, hit, anchor, row, kind):
-    if _cue_marks_admin(clause, hit, anchor, row, kind):
+def _hit_is_admin(clause, hit, anchor, row, kind, wider=''):
+    if _cue_marks_admin(clause, hit, anchor, row, kind, wider):
         return True
     # "opens November 2-3": the second day is the same window.
     start = hit.get('start', 0) or 0
@@ -1634,16 +1714,17 @@ def _hit_is_admin(clause, hit, anchor, row, kind):
     gap = clause[(prev.get('start', 0) or 0) + len(str(prev.get('raw') or '')):start]
     if not _RANGE_JOIN_RE.match(gap):
         return False
-    return _cue_marks_admin(clause, prev, anchor, row, kind)
+    return _cue_marks_admin(clause, prev, anchor, row, kind, wider)
 
 
-def _day_only_admin(clause, day, anchor, row, kind):
+def _day_only_admin(clause, day, anchor, row, kind, wider=''):
     """True when every time this clause states `day`, it is not the day
-    the event happens."""
+    the event happens. `wider` is the sentence the clause was cut from,
+    so a booking line after a semicolon still counts."""
     hits = [h for h in find_dates(clause, anchor=anchor)
             if _day_of(h.get('date')) == day]
     return bool(hits) and all(
-        _hit_is_admin(clause, h, anchor, row, kind) for h in hits)
+        _hit_is_admin(clause, h, anchor, row, kind, wider) for h in hits)
 
 
 def _clauses_around_quote(quote, email_text):
@@ -1667,7 +1748,8 @@ def _only_admin_date(clauses, want, anchor, quote='', email_text='',
                    for h in find_dates(clause, anchor=anchor)):
             continue
         saw = True
-        if not _day_only_admin(clause, want, anchor, row, kind):
+        if not _day_only_admin(
+                clause, want, anchor, row, kind, quote or email_text or ''):
             return False
     return saw
 
