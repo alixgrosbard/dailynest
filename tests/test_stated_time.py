@@ -547,6 +547,16 @@ _MON = 'Mon, 12 Oct 2026 09:00:00 -0400'
         'Soccer', _MON,
     ),
     (
+        'Soccer at 4:00 PM on Tuesday and Thursday from 5:30 PM to '
+        '6:30 PM, Friday at 6:00 PM.',
+        {
+            '2026-10-13': '4:00 PM',
+            '2026-10-15': '5:30 PM to 6:30 PM',
+            '2026-10-16': '6:00 PM',
+        },
+        'Soccer', _MON,
+    ),
+    (
         'Soccer at 4:00 PM on Tuesday and Thursday at 5:30 PM, '
         'Friday at 6:00 PM.',
         {

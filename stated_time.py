@@ -634,13 +634,14 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
 def _clock_sits_on(text, clock, day):
     """True when this clock is written right after this day.
 
-    "Thursday at 5:30" and "Thursday, 5:30" count. "Thursday and at
-    5:30" does not: that clock belongs to the day after it.
+    "Thursday at 5:30", "Thursday, 5:30", and "Thursday from 5:30 to
+    6:30" count. "Thursday and at 5:30" does not: that clock belongs
+    to the day after it.
     """
     if int(clock.get('start') or 0) < int(day['end']):
         return False
     gap = text[int(day['end']):int(clock.get('start') or 0)]
-    return bool(re.match(r'(?i)^[\s,]*(?:at\s+)?$', gap))
+    return bool(re.match(r'(?i)^[\s,]*(?:(?:at|from)\s+)?$', gap))
 
 
 def _share_listed(text, pending, last, grouped, give):
