@@ -68,6 +68,7 @@ two clean fleet weeks with no wrong date in the morning note's fact-check
 and no wrongly moved date in the change alarm; keep the read.
 """
 
+import functools
 import json
 import os
 import re
@@ -359,6 +360,15 @@ def _siblings(text):
             if w in _SIBLING_WORDS}
 
 
+@functools.lru_cache(maxsize=512)
+def _email_words(text):
+    """`_words` of a whole email, read once. `_binds_row` is called once
+    per clause, and the stated-time repair calls it for every clause of
+    every email about every row: re-reading the whole email each time was
+    quadratic and pinned the web worker for hours on Oct 17."""
+    return frozenset(_words(text))
+
+
 def _binds_row(clause, row, kind, email_text=None):
     """This CLAUSE is about this row and no sibling of it (Astra, PR 647,
     twice). Every word of the row's own instance must be in the clause,
@@ -371,7 +381,7 @@ def _binds_row(clause, row, kind, email_text=None):
     if not inst:
         return False
     got = _words(clause)
-    email_words = _words(email_text) if email_text else None
+    email_words = _email_words(str(email_text)) if email_text else None
     shared = 0
     for w in inst:
         if _covered(w, got):

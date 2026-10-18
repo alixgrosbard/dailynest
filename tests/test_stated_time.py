@@ -487,3 +487,42 @@ def test_received_order_uses_the_inbox_clock_not_the_sender_date():
     newer['received_at'] = str(int(datetime(2026, 10, 15, 13).timestamp() * 1000))
     got = _repair(row, [older, newer])
     assert got['time'] == '11:00 a.m.'
+
+
+# ---------------------------------------------------------------- budget
+# Oct 17: this pass ran for hours on long emails, pinned the web worker's
+# CPU from 2:12pm ET and held every evening letter. It must stop on time
+# and leave the letter as written.
+
+def test_pass_stops_when_the_time_budget_is_spent():
+    import time as _time
+
+    import stated_time as st
+    sentence = ('Soccer practice is on Saturday, October 17 at 9:00 a.m. '
+                'at the field, and the parade, the picnic and the dance '
+                'follow. ')
+    emails = [{'id': f'm{i}', 'gmail_id': f'm{i}',
+               'subject': 'Soccer practice news', 'sender': 'school@x.org',
+               'body': sentence * 400,
+               'received_at': '2026-10-15T12:00:00Z'} for i in range(30)]
+    rows = [{'title': 'Soccer practice', 'date': '2026-10-17',
+             'time': 'time to confirm', 'source_email_id': f'm{i}',
+             'gmail_id': f'm{i}', 'source_subject': 'Soccer practice news'}
+            for i in range(10)]
+    parsed = {'events': rows}
+    t0 = _time.monotonic()
+    out = st.repair_stated_times(parsed, emails, 'America/New_York',
+                                 budget_seconds=0.5)
+    assert _time.monotonic() - t0 < 5
+    assert out is parsed
+
+
+def test_email_words_are_read_once_per_email():
+    import date_second_read as dsr
+    dsr._email_words.cache_clear()
+    text = 'Soccer practice at the field on Saturday. ' * 50
+    row = {'title': 'Soccer practice', 'date': '2026-10-17'}
+    for _ in range(20):
+        dsr._binds_row('Soccer practice at 9 AM', row, 'event', text)
+    info = dsr._email_words.cache_info()
+    assert info.misses == 1 and info.hits == 19
