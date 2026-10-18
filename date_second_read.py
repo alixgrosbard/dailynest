@@ -1512,12 +1512,13 @@ _BOOKING_BARE_RE = re.compile(
     r'(?i)(?:'
     r'\b(?:'
     r'reserv(?:e|es|ed|ing|ation|ations)|'
-    r'regist(?:er|ers|ered|ering)|'
+    r'regist(?:er|ers|ered|ering|ration|rations)|'
     r'releas(?:e|ed|ing)|'
     r'schedul(?:e|es|ed|ing)|'
     r'enroll(?:s|ed|ing)?|'
     r'preferences?|'
     r'preferred|'
+    r'availability|'
     r'booking|'
     r'booked|'
     r'sign[\s-]?ups?'
@@ -1525,6 +1526,8 @@ _BOOKING_BARE_RE = re.compile(
     r'|'
     r'\bbooks?\s+(?:(?:a|an|the|your|their|his|her|our)\s+)?'
     r'(?:appointments?|slots?|times?|meetings?|conferences?|visits?)'
+    r'|'
+    r'\bbooks?\s+(?:through|via|using|online|here|now)\b'
     r')')
 # A real thing she signs up for. "Time" and "choice" are not in
 # here: "time to browse" and "a book of their choice" are the event.
@@ -1619,6 +1622,21 @@ def _describes_the_meeting(raw):
             r'(?i)\b(?:appointments?|meetings?|visits?|sessions?)\b'
             r'.{0,40}\b(?:is|are)\b', text):
         return not _SIGNUP_LIST_RE.search(text)
+    # Sessions of the program, parking, and a meeting that will
+    # happen are the event. Choosing a session or holding a spot
+    # is not.
+    if re.search(
+            r'(?i)\bsessions?\s+on\b|\bthere\s+will\s+be\s+sessions?\b',
+            text):
+        return True
+    if re.search(
+            r'(?i)\bparking\s+spots?\s+are\b'
+            r'|\bspots?\s+are\s+(?:behind|beside|near|along)\b', text):
+        return True
+    if re.search(
+            r'(?i)\bholds?\s+(?:a|an|the|their|your|our)\s+meetings?\b'
+            r'(?!\s+times?\b)', text):
+        return True
     return False
 
 
@@ -1628,7 +1646,8 @@ def _time_word_is_a_slot(raw):
     text = raw or ''
     if re.search(
             r'(?i)\b(?:any|some|spare|free|extra)\s+times?\b'
-            r'|\bon\s+time\b|\btime\s+to\s+\w+|\bhave\s+time\b', text):
+            r'|\bon\s+time\b|\btime\s+to\s+\w+|\bhave\s+time\b'
+            r'|\bsee\s+(?:the\s+)?times\b', text):
         return False
     if re.search(r'(?i)\btimes\b', text):
         return True
