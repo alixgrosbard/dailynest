@@ -1450,6 +1450,51 @@ def test_a_deeply_quoted_line_does_not_stall_the_read():
     assert not dsr._HEADER_LINE_RE.match('>' * 30 + ' Old quoted text.')
 
 
+def test_a_quote_padded_with_thousands_of_spaces_does_not_stall_the_read():
+    # Astra, PR 674 round 3: the timezone-near-clock pattern went quadratic
+    # on a long run of spaces inside the reader's quote and ran past two
+    # seconds through read_letter.
+    import time
+    em = {'gmail_id': 'bf9', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
+          'subject': 'Book Fair', 'sender': 'PTA <pta@ps102.org>',
+          'body': 'The Book Fair opens at 9:05 AM in the library on Monday, October 19.'}
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf9',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    started = time.monotonic()
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05 AM',
+         'quote': 'The Book Fair opens at 9:05 AM' + ' ' * 8000 + 'in the library'}))
+    assert time.monotonic() - started < 2.0
+    # The folded quote is still found in the email, so the time still sets.
+    assert row['time'] == '9:05 AM'
+    assert out['applied'] == 1
+    # A padded detail sentence takes the same door.
+    row2 = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf9',
+            'description': 'Opens at 9:05 AM.'}
+    parsed2 = {'events': [row2], 'action_items': []}
+    started = time.monotonic()
+    _run_on(SUNDAY, parsed2, [em], _rows(
+        {'idx': 1, 'verdict': 'unsupported_detail',
+         'sentence': 'Opens at' + ' ' * 8000 + '9:05 AM.'}))
+    assert time.monotonic() - started < 2.0
+    # Every pattern in the module stays fast on a long run of spaces.
+    import re
+    long_runs = ['The Book Fair opens at 9:05 AM' + ' ' * 8000 + 'in the library',
+                 '6:00 PM' + ' ' * 6000 + 'to 9:00 PM', ' ' * 8000 + 'x',
+                 'Oct 3' + (', 10' * 3000)]
+    for name, rx in vars(dsr).items():
+        if not isinstance(rx, re.Pattern):
+            continue
+        for probe in long_runs:
+            started = time.monotonic()
+            rx.match(probe)
+            assert time.monotonic() - started < 0.5, name
+    assert dsr._TZ_NEAR_CLOCK_RE.search('at 1:00 PM (PST)')
+    assert dsr._TZ_NEAR_CLOCK_RE.search('at 1:00 PM PST')
+    assert not dsr._TZ_NEAR_CLOCK_RE.search('at 1:00 PM in the gym')
+
+
 def test_a_bare_clock_with_no_am_or_pm_never_sets_a_start_time():
     em = {'gmail_id': 'bf2', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
           'subject': 'Book Fair', 'sender': 'PTA <pta@ps102.org>',

@@ -145,9 +145,12 @@ _TZ_NAME_RE = re.compile(
     r'\b(?:pacific|eastern|central|mountain|alaska|hawaii)\s+time\b|'
     r'\b(?:PST|PDT|MST|MDT|CST|CDT|EST|EDT|AKST|AKDT|HST|UTC|GMT)\b|'
     r'\b(?:America|Pacific|Europe|Asia)/[A-Z][A-Za-z_]+\b')
+# `\s*\(?\s*` let two whitespace runs compete for the same spaces and went
+# quadratic on a long run (Astra, PR 674 round 3); the bracket now owns
+# any space after it, so each space is matched once.
 _TZ_NEAR_CLOCK_RE = re.compile(
     r'(?i)(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?|\d{1,2}:\d{2}|noon|midnight)'
-    r'\s*\(?\s*(?:[PMCE]T|[PMCE][SD]T|UTC|GMT|[+-]\d{2}:?\d{2}|'
+    r'\s*(?:\(\s*)?(?:[PMCE]T|[PMCE][SD]T|UTC|GMT|[+-]\d{2}:?\d{2}|'
     r'(?:pacific|eastern|central|mountain))\b')
 _CLOCK_RE = re.compile(
     r'(?i)\b(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|noon|midnight|\d{1,2}:\d{2})\b')
@@ -158,7 +161,7 @@ _END_CUE_RE = re.compile(
     r'(?i)(?:until|till|ends?|ending|through|thru|pick[\s-]?up|dismissal|'
     r'wraps?\s+up|closes?|finish(?:es)?)\s*(?:at|by|is)?\s*$')
 # ", 10", " or 20", " and 17": a bare day number riding on a dated one.
-_DAY_TAIL_RE = re.compile(r'(?i)\s*(?:,|or|and|&|/)\s*(?:(?:,|or|and|&)\s*)?(\d{1,2})(?:st|nd|rd|th)?\b')
+_DAY_TAIL_RE = re.compile(r'(?i)\s*(?:,|or|and|&|/)(?:\s*(?:,|or|and|&))?\s*(\d{1,2})(?:st|nd|rd|th)?\b')
 
 
 # ------------------------------------------------------------------ switch
@@ -188,6 +191,14 @@ def _norm(text):
           .replace('–', '-').replace('—', '-')
           .replace(' ', ' '))
     return re.sub(r'\s+', ' ', t).strip().lower()
+
+
+def _fold_ws(text):
+    """The reader's own text with every run of whitespace folded to one
+    space, case and punctuation kept. Every pattern below runs on a quote
+    or a sentence, and a model can write eight thousand spaces into one
+    (Astra, PR 674 round 3), so no pattern may ever see a long run."""
+    return re.sub(r'\s+', ' ', str(text or '')).strip()
 
 
 def _quote_in(quote, haystack):
@@ -548,7 +559,9 @@ def _cued_days(quote, anchor):
 # must name the row, or be a continuation of the row's own ask ("sign the
 # slip and return it by Oct 30": nothing new is named after the "and").
 # Astra, PR 647 round 4.
-_BARE_COORD_RE = re.compile(r'(?i)\s+(?:and|&|or|plus|then)\s+')
+# `\s+word\s+` re-scanned every space of a long run from every start
+# position (quadratic); a lookbehind and lookahead see the same word once.
+_BARE_COORD_RE = re.compile(r'(?i)(?<=\s)(?:and|&|or|plus|then)(?=\s)')
 _CONTINUATION_WORDS = frozenset({
     'return', 'returns', 'returned', 'submit', 'submits', 'submitted', 'send',
     'sends', 'sent', 'sign', 'signs', 'signed', 'hand', 'turn', 'bring',
@@ -1066,7 +1079,7 @@ def _verify(item, kind, row, email, letter_day):
     row_day = _day_of(row.get(_date_key(kind)))
 
     if verdict == 'unsupported_detail':
-        sentence = str(item.get('sentence') or '').strip()
+        sentence = _fold_ws(item.get('sentence'))
         desc = str(row.get('description') or '')
         if not sentence or not _quote_in(sentence, desc):
             return 'unsure', None, 'sentence not in the detail'
@@ -1081,7 +1094,7 @@ def _verify(item, kind, row, email, letter_day):
             return 'drop_detail', {'sentence': sentence}, 'stale relative phrase'
         return 'unsure', None, 'sentence carries no day'
 
-    quote = str(item.get('quote') or '').strip()
+    quote = _fold_ws(item.get('quote'))
     if not quote or not _quote_in(quote, email_text):
         return 'unsure', None, 'quote not in the source'
     # Only the clauses of the quote that name THIS row count: a date, a
