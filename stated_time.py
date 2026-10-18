@@ -14,10 +14,11 @@ that names a different account is ignored.
 
 A clock applies only to the day it was stated for. The sentence is split
 into day names and clock times, in the order written. Days listed
-together with no clock between them share the clock that follows
-("Tuesday and Thursday at 4"). A day written directly after a clock
-belongs to that clock, with or without "on" ("at 4 Tuesday"). A clock
-with its own later day does not take the next day's time. Two different
+together share one clock, whether it is written after the list
+("Tuesday and Thursday at 4") or before it ("at 4 on Tuesday and
+Thursday"). A day that has its own clock does not take the next day's
+time. A day written directly after a clock belongs to that clock, with
+or without "on" ("at 4 Tuesday"). Two different
 clocks for one day stay uncertain. A newer email about another
 day's session does not lend its time. A bare weekday is the next such
 day on or after that email's own date, in the family's time zone.
@@ -529,9 +530,11 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
     Day names and clock times are tokens in written order. Days listed
     together before a clock, with no clock between them, share that
     clock. A day written directly after a clock, with or without "on",
-    belongs to that clock when no earlier day is still waiting. Another
-    clock before the next day stays with those same days ("4 or 5").
-    A day that already has a clock does not take the next one. Clocks with no
+    belongs to that clock when no earlier day is still waiting. Further
+    days listed with it, and no clock of their own, share that clock
+    ("at 4 on Tuesday and Thursday"). Another clock before the next day
+    stays with those same days ("4 or 5"). A day that already has a
+    clock does not take the next one. Clocks with no
     day stay together. Two different clocks on one day stay in that
     session so the caller can leave the time unconfirmed.
     """
@@ -587,12 +590,29 @@ def _sessions(clause, email_text, when, row, anchor, email_day):
                 _give(day, payload)
             continue
         undated.append(payload)
+    prev = last[-1] if last else None
+    for day in pending:
+        if prev is None or not _listed_together(text, prev, day):
+            break
+        key = (prev['kind'], prev['value'])
+        for clock in list(grouped.get(key, {}).get('clocks') or []):
+            _give(day, clock)
+        prev = day
     sessions = [grouped[key] for key in order]
     if undated:
         sessions.append({'days': [], 'clocks': undated})
     for session in sessions:
         session['clocks'] = _one_clock_each(session['clocks'])
     return sessions
+
+
+def _listed_together(text, earlier, later):
+    """True when only a comma, "and", "or", or "on" sits between two days."""
+    if int(later['start']) < int(earlier['end']):
+        return False
+    gap = text[int(earlier['end']):int(later['start'])]
+    return bool(re.match(
+        r'(?i)^[\s,]*(?:(?:and|or)\b\s*)?(?:on\s+)?$', gap))
 
 
 def _following_day(text, clock, days):
