@@ -1506,26 +1506,18 @@ def _with_note_is_other_act(text, inst):
 _AMBIGUOUS_DAY = frozenset({'open', 'opens', 'opening'})
 _VISIT_LEAD_RE = re.compile(
     r'(?i)^(?:please\s+)?(?:bring|come|pack|arrive|join|attend|wait)\b')
-# A booking step anywhere in the next line, whoever does it.
-# "families can choose" and "parents should book" count.
-# "Use cash" and "enter through the doors" do not: those words are
-# not a booking step on their own. "reading book" is a thing to bring.
-_BOOKING_STEP_RE = re.compile(
+# Words that are a sign-up on their own. "Schedule" is one.
+# "Choose" and "provide" are not: a book fair can ask her to choose
+# titles or provide a bag.
+_BOOKING_BARE_RE = re.compile(
     r'(?i)(?:'
     r'\b(?:'
-    r'choos(?:e|es|ing)|'
-    r'pick(?:s|ing)?|'
-    r'select(?:s|ed|ing)?|'
     r'request(?:s|ed|ing)?|'
     r'reserv(?:e|es|ed|ing|ation|ations)|'
     r'regist(?:er|ers|ered|ering)|'
     r'releas(?:e|ed|ing)|'
-    r'submit(?:s|ted|ting)?|'
-    r'complet(?:e|es|ed|ing)|'
-    r'provid(?:e|es|ed|ing)|'
-    r'fill(?:s|ed|ing)?|'
+    r'schedul(?:e|es|ed|ing)|'
     r'enroll(?:s|ed|ing)?|'
-    r'slots?|'
     r'preferences?|'
     r'preferred|'
     r'booking|'
@@ -1536,6 +1528,25 @@ _BOOKING_STEP_RE = re.compile(
     r'\bbooks?\s+(?:(?:a|an|the|your|their|his|her|our)\s+)?'
     r'(?:appointments?|slots?|times?|meetings?|conferences?|visits?)'
     r')')
+# "Choose a slot" is a booking step. "Choose from 500 titles" is not.
+# "Provide a time" is a booking step. "Provide a shopping bag" is not.
+_BOOKING_ACT_RE = re.compile(
+    r'(?i)\b(?:'
+    r'choos(?:e|es|ing)|'
+    r'pick(?:s|ing)?|'
+    r'select(?:s|ed|ing)?|'
+    r'provid(?:e|es|ed|ing)|'
+    r'complet(?:e|es|ed|ing)|'
+    r'fill(?:s|ed|ing)?|'
+    r'submit(?:s|ted|ting)?|'
+    r'claim(?:s|ed|ing)?'
+    r')\b')
+_BOOKING_OBJECT_RE = re.compile(
+    r'(?i)\b(?:'
+    r'slots?|times?|appointments?|meetings?|conferences?|visits?|'
+    r'preferences?|preferred|choices?|reservations?|'
+    r'conversations?|sign[\s-]?ups?'
+    r')\b')
 
 
 def _main_plainly_states_the_day(before, inst):
@@ -1587,11 +1598,13 @@ def _opening_names_the_event(before, inst):
 
 
 def _later_clause_asks_to_arrange(rest):
-    """The next line is a booking step: choosing, booking, requesting,
-    or reserving a slot or time. The subject can be anyone ("families
-    can", "parents should"). The first word does not decide. Paying at
-    a book fair, or walking in through the doors, is not this."""
-    return bool(_BOOKING_STEP_RE.search(str(rest or '')))
+    """The next line is a booking step when she is claiming, scheduling,
+    choosing, or booking a time, whoever does it. Choosing titles at a
+    book fair, or being asked to provide a bag, is the event itself."""
+    raw = str(rest or '')
+    if _BOOKING_BARE_RE.search(raw):
+        return True
+    return bool(_BOOKING_ACT_RE.search(raw) and _BOOKING_OBJECT_RE.search(raw))
 
 
 def _later_clause_is_uncertain(rest, inst, before, for_fill=False):
