@@ -356,8 +356,8 @@ def test_a_second_account_does_not_receive_one_untagged_copied_day(tmp_path):
         source='web', user_id=other)
     with db._connection() as conn:
         conn.execute(
-            "UPDATE school_calendar_events SET event_origin = NULL, raw_uid = '' "
-            "WHERE user_id = ?",
+            "UPDATE school_calendar_events SET event_origin = NULL, raw_uid = '', "
+            "own_fetch = NULL WHERE user_id = ?",
             (other,))
         conn.execute(
             "UPDATE school_calendars SET feed_url = 'https://avenues.example/calendar' "
@@ -547,87 +547,113 @@ def test_one_unclear_copied_day_stays_stored_and_off_the_letter(tmp_path):
     assert pending == []
 
 
-def test_an_old_fetched_day_stays_when_nothing_marks_it(tmp_path):
-    """A day fetched before per-day records existed stays on the letter.
+def test_an_old_untagged_day_stays_off_until_this_account_fetches_it(tmp_path):
+    """A blank older day stays off the letter even when the calendar was fetched.
 
-    The row is inserted the old way: no origin, no feed id, and no
-    fetch record. The calendar already has this account's address and
-    a fetch time. Recovery fills the record. A later short update that
-    leaves the day out does not clear it. A copied day is not filled in.
+    The address and the fetch time do not say where one day came from.
+    A copied screenshot and a former shared-calendar day, both with no
+    origin, no feed id, and no per-day record, stay stored and off the
+    letter. A later short fetch that skips them does not confirm them.
+    A fetch that returns one of those days confirms only that day.
     """
     db = _db(str(tmp_path))
-    uid = db.create_user('oldfetch@example.com', 'g-oldfetch', 'Old')
-    db.add_child(uid, 'Bo', school='Avenues The World School')
+    grace = db.create_user('grace.b.ormond@gmail.com', 'g-grace-old', 'Grace')
+    other = db.create_user('oldblank@example.com', 'g-oldblank', 'Old')
+    db.add_child(grace, 'Riley', school='Avenues The World School')
+    db.add_child(other, 'Bo', school='Avenues The World School')
     url = 'https://avenues.example/calendar'
-    title = 'Thanksgiving break, campus closed'
+    copied = 'Thanksgiving break, campus closed'
+    shared = 'ELC, LD, & UD virtual conferences, no classes for students'
     key = sc.school_key('avenues-the-world') or sc.school_key(
         'Avenues The World School')
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-25', 'title': copied, 'kind': 'no_school'}],
+        source='web', user_id=grace)
     cal_id = db.upsert_school_calendar(
         school_key=key, school_name='Avenues The World School',
-        feed_url=url, source='web', status='active', user_id=uid)
+        feed_url=url, source='web', status='active', user_id=other)
     db.touch_school_calendar(cal_id, fetched=True)
     with db._connection() as conn:
         conn.execute(
             """INSERT INTO school_calendar_events
                    (user_id, calendar_id, date, title, kind, raw_uid,
                     event_origin, own_fetch)
-               VALUES (?, ?, '2026-11-25', ?, 'no_school', '', NULL, NULL)""",
-            (uid, cal_id, title))
-        blank = conn.execute(
-            "SELECT own_fetch, event_origin, raw_uid FROM school_calendar_events"
-        ).fetchone()
-        assert blank[0] is None
-        assert blank[1] is None
-        assert (blank[2] or '') == ''
+               VALUES (?, ?, '2026-11-25', ?, 'no_school', '', NULL, NULL),
+                      (?, ?, '2026-11-23', ?, 'conference', '', NULL, NULL)""",
+            (other, cal_id, copied, other, cal_id, shared))
         sc.recover_historical_own_fetches(conn)
-        conn.execute(
-            """INSERT INTO pending_events
-                   (event_id, user_id, title, start_time, source_subject,
-                    source_email_id)
-               VALUES ('old-fetched', ?, ?, '2026-11-25T00:00:00',
-                       'published school calendar', '')""",
-            (uid, title))
+        conn.commit()
+        marks = conn.execute(
+            "SELECT title, own_fetch FROM school_calendar_events WHERE user_id = ?",
+            (other,)).fetchall()
+    assert {row[0]: row[1] for row in marks} == {copied: None, shared: None}
+    kids = [{'name': 'Bo', 'school': 'Avenues The World School'}]
+    briefing = []
+    for title, day in ((copied, '2026-11-25'), (shared, '2026-11-23')):
+        briefing.append({
+            'title': title,
+            'date': day,
+            'source_subject': 'published school calendar',
+            'gmail_id': '',
+            'source_email_id': '',
+            'user_id': other,
+            'account_id': other,
+            'owner_id': other,
+        })
+    hidden = sc.merge_stored_school_days(
+        db, other, {'events': briefing}, kids, '2026-10-17')
+    hidden_titles = [event.get('title') for event in hidden['events']]
+    assert copied not in hidden_titles
+    assert shared not in hidden_titles
+    from account_boundary import screen_parsed
+    screened = screen_parsed(other, hidden)
+    screened_titles = [event.get('title') for event in screened['events']]
+    assert copied not in screened_titles
+    assert shared not in screened_titles
+    with db._connection() as conn:
+        for event_id, title, day in (
+                ('old-copy', copied, '2026-11-25'),
+                ('old-shared', shared, '2026-11-23')):
+            conn.execute(
+                """INSERT INTO pending_events
+                       (event_id, user_id, title, start_time, source_subject,
+                        source_email_id)
+                   VALUES (?, ?, ?, ?, 'published school calendar', '')""",
+                (event_id, other, title, day + 'T00:00:00'))
         removed = sc.purge_copied_shared_dates_sqlite(conn)
         conn.commit()
-        still_pending = conn.execute(
-            "SELECT event_id FROM pending_events WHERE event_id = 'old-fetched'"
-        ).fetchall()
-        proof = conn.execute(
-            "SELECT COALESCE(own_fetch, 0) FROM school_calendar_events"
-        ).fetchone()
+        pending = conn.execute(
+            "SELECT event_id FROM pending_events WHERE user_id = ?",
+            (other,)).fetchall()
     assert removed['events'] == 0
-    assert removed['pending'] == 0
-    assert still_pending
-    assert proof[0] == 1
-    kids = [{'name': 'Bo', 'school': 'Avenues The World School'}]
-    shown = sc.merge_stored_school_days(
-        db, uid, {'events': []}, kids, '2026-10-17')
-    assert title in [event.get('title') for event in shown['events']]
+    assert removed['pending'] == 2
+    assert pending == []
     sc.apply_dates(
         db, 'avenues-the-world', 'Avenues The World School',
         [{'date': '2026-10-02', 'title': 'Picture day', 'kind': 'event'}],
-        source='web', feed_url=url, merge=True, user_id=uid)
-    with db._connection() as conn:
-        conn.execute(
-            "UPDATE school_calendar_events SET event_origin = NULL, raw_uid = '' "
-            "WHERE title = ?",
-            (title,))
-        conn.commit()
-    left = {r['title']: r for r in db.get_school_calendar_events_for_user(uid)}
-    assert left[title].get('own_fetch') == 1
-    assert not (left[title].get('event_origin') or '').strip()
-    assert 'Picture day' in left
-    after = sc.merge_stored_school_days(
-        db, uid, {'events': []}, kids, '2026-10-17')
-    assert title in [event.get('title') for event in after['events']]
-    with db._connection() as conn:
-        removed_again = sc.purge_copied_shared_dates_sqlite(conn)
-        conn.commit()
-        pending = conn.execute(
-            "SELECT event_id FROM pending_events WHERE event_id = 'old-fetched'"
-        ).fetchall()
-    assert removed_again['events'] == 0
-    assert pending
+        source='web', feed_url=url, merge=True, user_id=other)
+    left = {r['title']: r for r in db.get_school_calendar_events_for_user(other)}
+    assert left[copied].get('own_fetch') is None
+    assert left[shared].get('own_fetch') is None
+    skipped = sc.merge_stored_school_days(
+        db, other, {'events': []}, kids, '2026-10-17')
+    skipped_titles = [event.get('title') for event in skipped['events']]
+    assert copied not in skipped_titles
+    assert shared not in skipped_titles
+    sc.apply_dates(
+        db, 'avenues-the-world', 'Avenues The World School',
+        [{'date': '2026-11-25', 'title': copied, 'kind': 'no_school'}],
+        source='web', feed_url=url, merge=True, user_id=other)
+    shown = sc.merge_stored_school_days(
+        db, other, {'events': []}, kids, '2026-10-17')
+    shown_titles = [event.get('title') for event in shown['events']]
+    assert copied in shown_titles
+    assert shared not in shown_titles
+    grace_letter = sc.merge_stored_school_days(
+        db, grace, {'events': []},
+        [{'name': 'Riley', 'school': 'Avenues The World School'}], '2026-10-17')
+    assert copied in [event.get('title') for event in grace_letter['events']]
 
 
 def test_a_refresh_marks_days_from_a_feed_with_no_ids(tmp_path):

@@ -1429,9 +1429,9 @@ def _sqlite_columns(conn, table):
         return set()
 
 
-# A day saved before this record existed has no mark at all (NULL).
-# A day this code saved without a fetch is 0. Only NULL is filled in,
-# and only when that calendar was already this account's own fetch.
+# A day already marked fetched keeps that mark on the day itself.
+# A blank older day is not filled in from the calendar's address or
+# its fetch time. Those do not say where that one day came from.
 OWN_FETCH_FROM_ORIGIN_SQL = """
 UPDATE school_calendar_events
    SET own_fetch = 1
@@ -1439,38 +1439,15 @@ UPDATE school_calendar_events
    AND (own_fetch IS NULL OR own_fetch = 0)
 """
 
-HISTORICAL_OWN_FETCH_SQL = """
-UPDATE school_calendar_events
-   SET own_fetch = 1
- WHERE own_fetch IS NULL
-   AND TRIM(COALESCE(event_origin, '')) = ''
-   AND TRIM(COALESCE(raw_uid, '')) = ''
-   AND calendar_id IN (
-        SELECT id
-          FROM school_calendars
-         WHERE TRIM(COALESCE(user_id, '')) NOT IN
-               ('__quarantine__', '__unassigned__')
-           AND TRIM(COALESCE(last_fetched_at, '')) != ''
-           AND (
-                LOWER(TRIM(COALESCE(feed_url, ''))) LIKE 'http%'
-             OR LOWER(TRIM(COALESCE(feed_url, ''))) LIKE 'webcal%'
-             OR LOWER(TRIM(COALESCE(source_url, ''))) LIKE 'http%'
-             OR LOWER(TRIM(COALESCE(source_url, ''))) LIKE 'webcal%'
-           )
-   )
-"""
-
 
 def recover_historical_own_fetches(conn):
-    """Fill the per-day record for days this account already fetched.
+    """Fill the per-day record only where that day is already marked fetched.
 
-    Older rows never had the record, so it is empty. A calendar this
-    account fetched (its own address, and a fetch time) is the proof
-    for those blank days. A day saved as not fetched stays that way,
-    even if an address is added later. Quarantine copies are not proof.
+    A calendar address and a fetch time are not proof of each older day.
+    A blank day stays blank, so a copied screenshot or a former shared
+    day stays off the letter until this account fetches or adds that day.
     """
     conn.execute(OWN_FETCH_FROM_ORIGIN_SQL)
-    conn.execute(HISTORICAL_OWN_FETCH_SQL)
 
 
 def purge_copied_shared_dates_sqlite(conn):

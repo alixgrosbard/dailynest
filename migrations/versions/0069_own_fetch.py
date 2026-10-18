@@ -20,19 +20,17 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    """Add the per-day fetch record and fill it for days already fetched.
+    """Add the per-day fetch record and fill it only for days marked fetched.
 
-    The column is empty on older rows, not 0. 0 means this code saved
-    the day as not fetched. An older blank day on a calendar this
-    account already fetched gets the record. A copied day does not.
+    The column is empty on older rows, not 0. A calendar address does
+    not fill it. A blank older day stays off the letter until this
+    account fetches or adds that day.
     """
     op.execute(
         'ALTER TABLE school_calendar_events '
         'ADD COLUMN IF NOT EXISTS own_fetch INTEGER')
-    from school_calendar import (
-        HISTORICAL_OWN_FETCH_SQL, OWN_FETCH_FROM_ORIGIN_SQL)
+    from school_calendar import OWN_FETCH_FROM_ORIGIN_SQL
     op.execute(OWN_FETCH_FROM_ORIGIN_SQL)
-    op.execute(HISTORICAL_OWN_FETCH_SQL)
 
 
 def downgrade() -> None:
