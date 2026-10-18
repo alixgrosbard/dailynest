@@ -109,6 +109,20 @@ WATCH_ONLY_ACTIONS = frozenset({'drop_detail', 'correct_date'})
 _HEADER_LINE_RE = re.compile(
     r'(?i)^\s*(?:>+\s*)*(?:on\s.{3,160}?\bwrote:|from:|sent:|date:|to:|'
     r'cc:|subject:|-{2,}\s*(?:original|forwarded)\s+message)')
+# The same headers found by their SHAPE in the whitespace-folded email, so
+# a header that wraps before "wrote:" or a quote that straddles the header
+# and the next line is still a header (Astra, PR 674). Gmail: "On Thu, Oct
+# 15, 2026 at 9:05 AM Name <addr> wrote:". Outlook: "Sent: Thursday,
+# October 15, 2026 9:05 AM" / "Date: Thu, Oct 15, 2026 at 9:05 AM".
+_WDAY = r'(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s*'
+_MDAY = (r'(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+'
+         r'\d{1,2}(?:st|nd|rd|th)?,?|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|'
+         r'sep|oct|nov|dec)[a-z]*\.?,?|\d{1,2}/\d{1,2}/\d{2,4},?)')
+_HEADER_SPAN_RES = (
+    re.compile(r'\bon\s+(?:' + _WDAY + r')?' + _MDAY + r'.{0,220}?\bwrote:'),
+    re.compile(r'\b(?:sent|date):\s*(?:' + _WDAY + r')?' + _MDAY +
+               r'\s*(?:\d{4},?)?\s*(?:at\s+)?\d{1,2}:\d{2}(?:\s*[ap]\.?m\.?)?'),
+)
 
 _OFF = ('0', 'false', 'no', 'off')
 _LOCAL_PREFIXES = ('sms-', 'fwd-', 'upload-')
@@ -804,6 +818,43 @@ def _quote_on_header_line(quote, email_text):
     return False
 
 
+def _header_spans(folded_text):
+    """[(start, end)] of every reply or forward header in the whitespace-
+    folded email, whatever lines it wrapped across."""
+    spans = []
+    for rx in _HEADER_SPAN_RES:
+        for m in rx.finditer(folded_text or ''):
+            spans.append((m.start(), m.end()))
+    return spans
+
+
+def _clock_only_on_header(want, quote, email_text):
+    """True when every place the wanted clock sits in the quote, as the
+    quote sits in the email, is inside a reply or forward header (Astra,
+    PR 674: a header wrapped before "wrote:", or a quote carrying the end
+    of the header plus the next line, slipped past the line test and a
+    Book Fair took 9:05 AM from when somebody pressed send). A clock the
+    body states as well, outside any header, still counts."""
+    nq, nt = _norm(quote), _norm(email_text)
+    if not nq or not want:
+        return False
+    i = nt.find(nq)
+    if i < 0:
+        return False
+    spans = _header_spans(nt)
+    if not spans:
+        return False
+    found = False
+    for m in _CLOCK_RE.finditer(nq):
+        if _clock_of(m.group(1)) != want:
+            continue
+        found = True
+        pos = i + m.start()
+        if not any(a <= pos < b for a, b in spans):
+            return False
+    return found
+
+
 def _bare_morning_clock(raw):
     """'9:05' with no AM or PM and an hour below 13 says nothing about
     which half of the day it means; only a clock with its marker, noon,
@@ -836,8 +887,6 @@ def _quote_clocks(quote):
     for m in _CLOCK_RE.finditer(quote or ''):
         if any(a <= m.start() < b for a, b in covered):
             continue
-        if _bare_morning_clock(m.group(1)):
-            continue
         hh = _clock_of(m.group(1))
         if not hh:
             continue
@@ -847,7 +896,12 @@ def _quote_clocks(quote):
             is_end = True
         elif _END_CUE_RE.search(before[-24:]):
             is_end = True
+        # A bare clock still opens a range: "runs 09:00 to 17:00" offers
+        # neither 09:00 (no AM or PM) nor 17:00 (the end). Skipping it
+        # before the range test made 17:00 a start (Astra, PR 674).
         prev_end = m.end()
+        if _bare_morning_clock(m.group(1)) and not is_end:
+            continue
         bucket = ends if is_end else starts
         if hh not in bucket:
             bucket.append(hh)
@@ -1042,7 +1096,7 @@ def _verify(item, kind, row, email, letter_day):
             return 'unsure', None, 'the quote names a timezone'
         if _timezone_near(quote, email_text):
             return 'unsure', None, 'the email names a timezone'
-        if _quote_on_header_line(quote, email_text):
+        if _quote_on_header_line(quote, email_text) or _clock_only_on_header(want, quote, email_text):
             return 'unsure', None, 'the quote is a reply or forward header'
         starts, ends = _bound_clocks(bound)
         # The clock as it sits in the EMAIL: a quote cut to "9 PM for the

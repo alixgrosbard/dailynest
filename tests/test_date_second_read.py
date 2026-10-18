@@ -1336,6 +1336,95 @@ def test_a_send_time_on_a_reply_header_never_becomes_a_start_time():
     assert 'reply or forward header' in out['verdicts'][0]['reason']
 
 
+def test_a_wrapped_reply_header_never_sets_a_start_time():
+    # Astra, PR 674: the header broke before "wrote:", so no single line
+    # was a header, and the Book Fair took 9:05 AM from a send time.
+    em = {'gmail_id': 'bf3', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
+          'subject': 'Re: Book Fair', 'sender': 'PTA <pta@ps102.org>',
+          'body': 'Reminder that the Book Fair runs all week in the library.\n\n'
+                  'On Thu, Oct 15, 2026 at 9:05 AM PS. 102 Book Fair\n'
+                  '<pta@ps102.org> wrote:\n'
+                  '> The Book Fair is coming.'}
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf3',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05 AM',
+         'quote': 'On Thu, Oct 15, 2026 at 9:05 AM PS. 102 Book Fair'}))
+    assert row['time'] == ''
+    assert out['changes'] == [] and out['applied'] == 0
+    assert 'reply or forward header' in out['verdicts'][0]['reason']
+
+
+def test_a_quote_straddling_the_header_and_the_next_line_never_sets_a_start_time():
+    # Astra, PR 674: the quote carried the end of the header plus the
+    # quoted line under it, so it sat on no one header line.
+    em = {'gmail_id': 'bf4', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
+          'subject': 'Re: Book Fair', 'sender': 'PTA <pta@ps102.org>',
+          'body': 'Reminder that the Book Fair runs all week in the library.\n\n'
+                  'On Thu, Oct 15, 2026 at 9:05 AM PS. 102 Book Fair <pta@ps102.org> wrote:\n'
+                  '> The Book Fair is in the library all week.'}
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf4',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05 AM',
+         'quote': 'at 9:05 AM PS. 102 Book Fair <pta@ps102.org> wrote: '
+                  '> The Book Fair is in the library all week'}))
+    assert row['time'] == ''
+    assert out['changes'] == [] and out['applied'] == 0
+    assert 'reply or forward header' in out['verdicts'][0]['reason']
+    # An Outlook header reads the same way.
+    em2 = dict(em, gmail_id='bf5',
+               body='From: PTA\nSent: Thursday, October 15, 2026 9:05 AM\nTo: Parents\n'
+                    'Subject: Book Fair\n\nThe Book Fair is in the library all week.')
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf5',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em2], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05 AM',
+         'quote': 'October 15, 2026 9:05 AM To: Parents Subject: Book Fair '
+                  'The Book Fair is in the library all week'}))
+    assert row['time'] == ''
+    assert out['changes'] == [] and out['applied'] == 0
+
+
+def test_a_clock_the_body_states_outside_the_header_still_sets_the_time():
+    em = {'gmail_id': 'bf6', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
+          'subject': 'Re: Book Fair', 'sender': 'PTA <pta@ps102.org>',
+          'body': 'The Book Fair opens at 9:05 AM on Monday, October 19.\n\n'
+                  'On Thu, Oct 15, 2026 at 9:05 AM PS. 102 Book Fair\n'
+                  '<pta@ps102.org> wrote:\n'
+                  '> The Book Fair is coming.'}
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf6',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '9:05 AM',
+         'quote': 'The Book Fair opens at 9:05 AM on Monday, October 19'}))
+    assert row['time'] == '9:05 AM'
+    assert out['applied'] == 1
+
+
+def test_the_closing_clock_of_a_range_is_never_a_start_when_the_opening_one_is_bare():
+    # Astra, PR 674: skipping the bare 09:00 before the range test made
+    # 17:00 a start, and the Book Fair took 5:00 PM.
+    em = {'gmail_id': 'bf7', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
+          'subject': 'Book Fair', 'sender': 'PTA <pta@ps102.org>',
+          'body': 'The Book Fair runs 09:00 to 17:00 in the library on Monday, October 19.'}
+    row = {'title': 'PS. 102: Book Fair', 'date': '2026-10-19', 'gmail_id': 'bf7',
+           'time': ''}
+    parsed = {'events': [row], 'action_items': []}
+    out = _run_on(SUNDAY, parsed, [em], _rows(
+        {'idx': 1, 'verdict': 'wrong_time', 'time': '5:00 PM',
+         'quote': 'The Book Fair runs 09:00 to 17:00 in the library on Monday, October 19'}))
+    assert row['time'] == ''
+    assert out['changes'] == [] and out['applied'] == 0
+    assert 'ends' in out['verdicts'][0]['reason']
+    assert dsr._quote_clocks('The Book Fair runs 09:00 to 17:00') == ([], ['17:00'])
+    assert dsr._quote_clocks('Doors open 9:30 until 11:00') == ([], ['11:00'])
+
+
 def test_a_bare_clock_with_no_am_or_pm_never_sets_a_start_time():
     em = {'gmail_id': 'bf2', 'date': 'Fri, 16 Oct 2026 12:00:00 -0400',
           'subject': 'Book Fair', 'sender': 'PTA <pta@ps102.org>',
