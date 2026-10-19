@@ -27559,7 +27559,7 @@ class DigestSender:
                     if _reversed_end:
                         display_end_time = ''
                         display_end_day_label = ''
-                    if display_end_time and _end_day != display_date:
+                    if display_time and display_end_time and _end_day != display_date:
                         try:
                             _end_day_label = (display_end_day_label or datetime.strptime(
                                 _end_day[:10], '%Y-%m-%d').strftime('%b %-d'))
@@ -27586,6 +27586,11 @@ class DigestSender:
         detail_parts = ([state_status.capitalize()] if terminal_status else [])
         detail_parts.extend(
             value for value in (location, description) if value)
+        # An end clock with no known start is still useful, but putting it
+        # in the start-clock span would let checks mistake it for a start.
+        # Explicit all-day timestamps may be boundaries, not real clocks.
+        if not display_time and display_end_time and not item.get('all_day'):
+            detail_parts.append(f'Ends at {display_end_time}')
         # Typed by shared state as bool. Do not let a string like "false"
         # become a customer-visible change claim.
         if item.get('_changed_since_parent_edit') is True:

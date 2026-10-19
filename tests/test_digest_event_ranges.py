@@ -1,5 +1,6 @@
 """Known event ends survive every row layout, without filling missing facts."""
 
+from copy import deepcopy
 from datetime import date
 
 from bs4 import BeautifulSoup
@@ -163,4 +164,77 @@ def test_parser_preserves_the_existing_date_label_range_when_a_clock_also_has_a_
     html = event_html(time='10:00 AM', end_date='2026-10-23')
     html = html.replace('Wed, Oct 21', 'Wed, Oct 21 to Oct 22')
     row = letter_standard.parse(html, letter_day=date(2026, 10, 16))['rows'][0]
+    assert row['end_date'] == '2026-10-22'
+
+
+@pytest.mark.parametrize(('end', 'day', 'end_day', 'clock'), [
+    ({'end_time': '12:30 PM'}, 'Wed, Oct 21', '', '12:30 PM'),
+    ({'end_time': '9:00 AM'}, 'Wed, Oct 21', '', '9:00 AM'),
+    ({'end_time': '2026-10-21T12:30:00'}, 'Wed, Oct 21', '', '12:30 PM'),
+    ({'end_date': '2026-10-21T12:30:00'}, 'Wed, Oct 21', '', '12:30 PM'),
+    ({'end_time': '2026-10-22T12:30:00'},
+     'Wed, Oct 21 to Oct 22', '2026-10-22', '12:30 PM'),
+    ({'end_time': '2026-10-22T00:00:00'},
+     'Wed, Oct 21 to Oct 22', '2026-10-22', '12:00 AM'),
+])
+def test_end_clock_without_a_start_is_labelled_as_an_end_in_the_detail(
+        event_html, end, day, end_day, clock):
+    from digest_qa_checks import parse_rendered_rows
+
+    html = event_html(time='', **end)
+    soup = BeautifulSoup(html, 'html.parser')
+    assert soup.select_one('.dn-row-date').get_text(' ', strip=True) == day
+    detail = soup.select_one('.dn-row-detail')
+    assert detail is not None
+    assert detail.get_text(' ', strip=True) == 'Ends at ' + clock
+    assert not soup.select('.dn-row-time')
+    row = letter_standard.parse(html, letter_day=date(2026, 10, 16))['rows'][0]
+    assert row['title'] == 'School conference'
+    assert row['time'] == ''
+    assert row['end_date'] == end_day
+    qa_row = parse_rendered_rows(html)[0]
+    assert qa_row['title'] == 'School conference'
+    assert qa_row['time'] == ''
+
+
+@pytest.mark.parametrize('all_day', [True, 1])
+def test_explicit_all_day_midnight_boundary_does_not_become_an_end_clock(
+        event_html, all_day):
+    html = event_html(all_day=all_day, end_time='2026-10-22T00:00:00')
+    soup = BeautifulSoup(html, 'html.parser')
+    assert soup.select_one('.dn-row-date').get_text(' ', strip=True) == (
+        'Wed, Oct 21 to Oct 22')
+    assert 'Ends at' not in soup.get_text()
+    assert '12:00' not in soup.get_text()
+    assert not soup.select('.dn-row-time')
+
+
+@pytest.mark.parametrize('end', ['2026-10-20T12:30:00', '2026-10-22Tnot-a-time',
+                                '2026-02-30', 'after lunch'])
+def test_invalid_or_backwards_end_without_a_start_clock_stays_unprinted(event_html, end):
+    html = event_html(time='', end_time=end)
+    soup = BeautifulSoup(html, 'html.parser')
+    assert soup.select_one('.dn-row-date').get_text(' ', strip=True) == 'Wed, Oct 21'
+    assert 'Ends at' not in soup.get_text()
+    assert not soup.select('.dn-row-time')
+
+
+def test_rendering_end_only_fact_keeps_the_canonical_source_row_unchanged(monkeypatch):
+    sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                          database=None, user_id=None)
+    monkeypatch.setattr(sender, '_briefing_upgrades_enabled', lambda: False)
+    monkeypatch.setattr(sender, '_briefing_schedule_changes_enabled', lambda: False)
+    sender._v2_rendered_op_items = []
+    sender._v2_rendered_op_rows = []
+    source = {'title': 'School conference', 'event_id': 'conference-source',
+              'date': '2026-10-21', 'time': '', 'start_time': '2026-10-21',
+              'end_time': '2026-10-22T12:30:00', 'all_day': False,
+              'source_email_id': 'fixture-source', 'child': 'Avery'}
+    original = deepcopy(source)
+    html = sender._v2_one_brain_row(source, 'event')
+    assert 'Ends at 12:30 PM' in html
+    assert source == original
+    assert sender._v2_rendered_op_items == [('event', original)]
+    row = letter_standard.parse(html, letter_day=date(2026, 10, 16))['rows'][0]
+    assert row['time'] == ''
     assert row['end_date'] == '2026-10-22'

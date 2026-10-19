@@ -119,11 +119,52 @@ def test_untimed_multi_day_event_keeps_only_its_stored_last_day(carry, render):
     assert '12:00' not in visible
 
 
+def test_explicit_all_day_midnight_end_stays_date_only(carry, render):
+    stored = stored_event(start_time=DAY, end_time='2026-10-23T00:00:00',
+                          all_day=1)
+    before = deepcopy(stored)
+    rows = carry(stored)
+    assert len(rows) == 1
+    assert rows[0].get('all_day') == 1
+    assert rows[0]['end_time'] == stored['end_time']
+    assert stored == before
+    visible = render(rows[0])
+    assert 'Wed, Oct 21 to Oct 23' in visible
+    assert 'Ends at' not in visible
+    assert '12:00' not in visible
+
+
 def test_yesterdays_letter_keeps_its_existing_end_date_alias():
     row = carry_forward._letter_row(
         stored_event(end_time='2026-10-22T12:30:00'), 'event')
     assert row['end_date'] == '2026-10-22'
     assert row.get('end_time') == '2026-10-22T12:30:00'
+
+
+@pytest.mark.parametrize(('end', 'visible_day'), [
+    (DAY + 'T12:30:00', 'Wed, Oct 21'),
+    ('2026-10-22T12:30:00', 'Wed, Oct 21 to Oct 22'),
+])
+def test_coming_up_shows_known_end_without_restoring_start(
+        monkeypatch, render, end, visible_day):
+    monkeypatch.setenv('STORED_CLOCK_RESTORE', '0')
+    stored = stored_event(end_time=end)
+    before = deepcopy(stored)
+    parsed = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': []}, [stored],
+        children=CHILDREN, as_of=DAY)
+    assert len(parsed['coming_up']) == 1
+    carried = parsed['coming_up'][0]
+    assert carried['time'] == ''
+    assert carried['date'] == DAY
+    assert carried['start_time'] == DAY
+    assert carried['end_time'] == end
+    assert carried['source_email_id'] == stored['source_email_id']
+    assert stored == before
+    visible = render(carried)
+    assert visible_day in visible
+    assert 'Ends at 12:30 PM' in visible
+    assert '10:00' not in visible
 
 
 def test_same_title_in_another_account_cannot_supply_the_end(tmp_path, carry, render):
