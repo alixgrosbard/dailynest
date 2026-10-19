@@ -49,6 +49,11 @@ OWNS_DB = 'owns the database path'
 ALLOWLIST = {
     # -- the database itself ------------------------------------------------
     'database.py': OWNS_DB + ' (SQLite file); goes away at the Postgres cutover',
+    'letter_facts_eval.py':
+        'the letter facts check (a development harness, never run by the web '
+        'service): points each case\'s build at a temporary folder so nothing '
+        'it writes lands beside the real database (inventory: already covered '
+        'elsewhere)',
     'attachment_transcripts.py':
         'opens the SQLite file by path for a user-email lookup; goes with '
         'the Postgres cutover (inventory: the database itself)',

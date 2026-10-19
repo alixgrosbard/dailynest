@@ -42,7 +42,10 @@ from auth import (
 )
 from token_manager import TokenManager
 from calendar_client import CalendarClient
-from blog_posts import get_all_posts, get_post_by_slug, get_reading_time, get_preview
+from blog_posts import (
+    SLUG_REDIRECTS, get_all_posts, get_post_by_slug, get_reading_time, get_preview,
+    posts_for_public_listing,
+)
 
 
 # Initialize Flask app
@@ -325,12 +328,13 @@ def _restore_session_from_remember_cookie():
     return None
 
 
-# join.dailynest.io was the pre-launch waitlist host. Now that we're
-# live, every request to that host 301-redirects to the same path on
-# dailynest.io so the waitlist concept goes away cleanly. Exception:
-# the cross-origin /waitlist POST stays alive on the join host so any
-# in-flight signup pages still work — we don't want to bounce a POST
-# (which would lose the body).
+# join.dailynest.io was the pre-launch waitlist host. parentos-kyxr.onrender.com
+# is the old Render hostname. Both 301 to the same path on dailynest.io.
+# Exception: a POST stays put so a form body is not dropped, and /health
+# is never redirected.
+_LEGACY_PUBLIC_HOSTS = ('join.dailynest.io', 'parentos-kyxr.onrender.com')
+
+
 @app.before_request
 def _redirect_join_subdomain():
     # 2026-07-31 incident: Render's own health prober was getting 301'd by
@@ -343,7 +347,7 @@ def _redirect_join_subdomain():
     if request.path == '/health':
         return None
     host = (request.host or '').lower()
-    if 'join.dailynest.io' not in host:
+    if not any(name in host for name in _LEGACY_PUBLIC_HOSTS):
         return None
     if request.method != 'GET':
         return None
@@ -355,7 +359,26 @@ def _redirect_join_subdomain():
 
 # Routes whose responses are safe to cache publicly.
 _CACHEABLE_PATH_PREFIXES = ('/static/',)
-_CACHEABLE_EXACT_PATHS = {'/sitemap.xml', '/robots.txt', '/favicon.ico'}
+_CACHEABLE_EXACT_PATHS = {'/sitemap.xml', '/robots.txt', '/llms.txt', '/favicon.ico'}
+# A year, and immutable, only when the URL itself changes with the file
+# (a ?v= query or a content hash in the filename). Unversioned files such
+# as /static/logo.svg keep a short life and must be checked again after it,
+# so a deploy is not stuck in a browser for a year.
+_STATIC_LONG_CACHE = 'public, max-age=31536000, immutable'
+_STATIC_SHORT_CACHE = 'public, max-age=3600, must-revalidate'
+_STATIC_FINGERPRINT_RE = re.compile(r'(?:^|[.-])[0-9a-f]{8,}(?:[.-]|$)', re.I)
+
+
+def _static_asset_is_versioned(path, version) -> bool:
+    """True when the URL will change if the file changes.
+
+    A non-empty ``v`` query (``?v=<build hash>``) or a content hash in the
+    filename counts. Plain names such as logo.svg do not.
+    """
+    if str(version or '').strip():
+        return True
+    name = (path or '').rsplit('/', 1)[-1]
+    return _STATIC_FINGERPRINT_RE.search(name) is not None
 
 
 @app.after_request
@@ -380,11 +403,18 @@ def _apply_security_headers(resp):
     # else gets a no-store directive so secret-bearing HTML never lands in a
     # shared cache.
     path = request.path or ''
-    is_cacheable = (
-        path in _CACHEABLE_EXACT_PATHS
-        or any(path.startswith(p) for p in _CACHEABLE_PATH_PREFIXES)
-    )
-    if is_cacheable:
+    is_static = any(path.startswith(p) for p in _CACHEABLE_PATH_PREFIXES)
+    is_cacheable = path in _CACHEABLE_EXACT_PATHS or is_static
+    if is_static and resp.status_code == 200:
+        # A route may mark a failed response no-store (the font fallback).
+        # Do not replace that with a cacheable header.
+        existing = (resp.headers.get('Cache-Control') or '').lower()
+        if 'no-store' not in existing:
+            versioned = _static_asset_is_versioned(path, request.args.get('v'))
+            resp.headers['Cache-Control'] = (
+                _STATIC_LONG_CACHE if versioned else _STATIC_SHORT_CACHE
+            )
+    elif is_cacheable:
         resp.headers.setdefault('Cache-Control', 'public, max-age=86400')
     else:
         resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, private'
@@ -431,11 +461,18 @@ def proxy_fonts_css():
     """Serve Google Fonts CSS through our origin (CASA SRI fix)."""
     if not _FONTS_CSS_CACHE['css']:
         _FONTS_CSS_CACHE['css'] = _fetch_google_fonts_css()
-    css = _FONTS_CSS_CACHE['css'] or '/* fonts unavailable; system fallback in use */'
+    fallback = '/* fonts unavailable; system fallback in use */'
+    css = _FONTS_CSS_CACHE['css'] or fallback
     resp = make_response(css)
     resp.headers['Content-Type'] = 'text/css; charset=utf-8'
-    # Override the default no-store so the browser caches the font CSS.
-    resp.headers['Cache-Control'] = 'public, max-age=86400'
+    if css == fallback:
+        # A failed fetch must not stick in the browser. no-store is kept
+        # by after_request, which otherwise caches /static/ responses.
+        resp.headers['Cache-Control'] = 'no-store'
+    else:
+        # Unversioned URL. after_request applies the same short policy,
+        # and upgrades it if the link carries ?v=.
+        resp.headers['Cache-Control'] = _STATIC_SHORT_CACHE
     return resp
 
 
@@ -15732,7 +15769,7 @@ def sitemap():
         lines.append(f'  <url><loc>{base}{loc}</loc><priority>{priority}</priority>'
                      f'<changefreq>{changefreq}</changefreq></url>')
     try:
-        for post in get_all_posts():
+        for post in posts_for_public_listing():
             slug = post.get('slug')
             if slug:
                 lines.append(f'  <url><loc>{base}/blog/{slug}</loc>'
@@ -15747,6 +15784,29 @@ def sitemap():
 def robots():
     """Serve robots.txt for search engines."""
     return app.send_static_file('robots.txt'), 200, {'Content-Type': 'text/plain'}
+
+
+_LLMS_TXT = """# DailyNest
+
+DailyNest reads a parent's school emails and sends one daily summary with the events, deadlines, and to-dos. It is for working parents.
+
+## Pages
+
+- Home: https://dailynest.io/
+- Pricing: https://dailynest.io/pricing
+- FAQ: https://dailynest.io/faq
+- About: https://dailynest.io/about
+- Blog: https://dailynest.io/blog
+- Sample briefing: https://dailynest.io/sample-digest
+- For busy parents: https://dailynest.io/for-busy-parents
+- Privacy: https://dailynest.io/privacy
+"""
+
+
+@app.route('/llms.txt')
+def llms_txt():
+    """Short plain description for tools that read a site the way robots.txt is read."""
+    return Response(_LLMS_TXT, mimetype='text/plain')
 
 
 @app.route('/favicon.ico')
@@ -32303,6 +32363,80 @@ def admin_last_digest_html():
     return chrome, 200, {'Content-Type': 'text/html; charset=utf-8'}
 
 
+@app.route('/admin/correct-event-date')
+def admin_correct_event_date():
+    """Put a stored event's day back after an automatic step moved it
+    wrongly. Issue 672 (Oct 18, 2026): the date second read moved "PS9:
+    Parent/Teacher Conferences" from Nov 5 to Nov 2 off a sign-up date and
+    wrote it to the stored row, so it would ride into every later letter.
+
+      ?key=ADMIN_KEY&user=EMAIL&title=WORDS           -> list that family's
+                                                        matching rows (dry)
+      ?key=ADMIN_KEY&user=EMAIL&event_id=ID&date=YYYY-MM-DD
+                                                      -> show before/after (dry)
+      ...&execute=1                                   -> write it
+
+    Scoped to the named family's own rows. Keeps the row's clock. Writes
+    through the same method the Fix It links use, never raw SQL.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip()
+    if not email:
+        return {'error': 'missing user'}, 400
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': 'user not found'}, 404
+    user_id = user['id']
+    event_id = (request.args.get('event_id') or '').strip()
+    new_day = (request.args.get('date') or '').strip()
+    title = (request.args.get('title') or '').strip()
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+
+    import re as _re
+    import sqlite3 as _sqlite3
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        if event_id:
+            cur.execute(
+                "SELECT event_id, title, child_name, start_time, end_time "
+                "FROM pending_events WHERE user_id = ? AND event_id = ?",
+                (user_id, event_id))
+        else:
+            cur.execute(
+                "SELECT event_id, title, child_name, start_time, end_time "
+                "FROM pending_events WHERE user_id = ? AND lower(title) LIKE ? "
+                "ORDER BY start_time LIMIT 50",
+                (user_id, f'%{title.lower()}%'))
+        rows = [dict(r) for r in cur.fetchall()]
+    if not event_id:
+        return {'user': email, 'matches': rows,
+                'next': 'pass event_id=... and date=YYYY-MM-DD to fix one'}
+    if not rows:
+        return {'error': 'event not found for that family'}, 404
+    row = rows[0]
+    if not _re.match(r'^\d{4}-\d{2}-\d{2}$', new_day):
+        return {'error': 'date must be YYYY-MM-DD', 'row': row}, 400
+    old = str(row.get('start_time') or '')
+    clock = old[11:16] if len(old) > 10 and _re.match(r'^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}', old) else ''
+    new_value = f'{new_day} {clock}' if clock else new_day
+    out = {'user': email, 'row': row, 'before': old, 'after': new_value,
+           'execute': execute}
+    if not execute:
+        out['note'] = 'dry run; add &execute=1 to write'
+        return out
+    ok = db.update_item_attribution_and_date(user_id, 'event', event_id,
+                                             new_date=new_value)
+    out['written'] = bool(ok)
+    print(f'[admin] correct-event-date user={user_id} event={event_id} '
+          f'{old!r} -> {new_value!r} written={bool(ok)}')
+    return out
+
+
 @app.route('/admin/event-search')
 def admin_event_search():
     """Diagnostic: find every place a query string appears in this user's
@@ -47645,6 +47779,18 @@ def faq():
     return render_template('faq.html')
 
 
+def _price_valid_until():
+    """A year from today. Google drops a price once priceValidUntil is past,
+    and a standing subscription has no sale end date to name."""
+    from datetime import date
+    today = date.today()
+    try:
+        until = today.replace(year=today.year + 1)
+    except ValueError:
+        until = today.replace(year=today.year + 1, day=28)
+    return until.isoformat()
+
+
 @app.route('/pricing')
 def pricing():
     """Public pricing page. Same offer as the homepage card.
@@ -47653,7 +47799,7 @@ def pricing():
     required unless CARD_FREE_TRIAL_ENABLED is on; copy tracks that flag
     the same way FAQ does.
     """
-    return render_template('pricing.html')
+    return render_template('pricing.html', price_valid_until=_price_valid_until())
 
 
 @app.route('/about')
@@ -47771,7 +47917,7 @@ def sample_digest():
 @app.route('/blog')
 def blog_index():
     """Blog index page."""
-    posts = get_all_posts()
+    posts = posts_for_public_listing()
     for post in posts:
         post['preview'] = get_preview(post['content'])
         dt = datetime.strptime(post['date'], '%Y-%m-%d')
@@ -47782,6 +47928,11 @@ def blog_index():
 @app.route('/blog/<slug>')
 def blog_post(slug):
     """Individual blog post page."""
+    # Checked before get_post_by_slug so the 301 beats both the git entry and
+    # any blog_live overlay row that carries a retired slug.
+    new_slug = SLUG_REDIRECTS.get(slug)
+    if new_slug:
+        return redirect(url_for('blog_post', slug=new_slug), code=301)
     post = get_post_by_slug(slug)
     if not post:
         abort(404)

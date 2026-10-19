@@ -137,11 +137,54 @@
         "offers": {
             "@type": "Offer",
             "price": "9.99",
-            "priceCurrency": "USD"
+            "priceCurrency": "USD",
+            "priceSpecification": [
+                {
+                    "@type": "UnitPriceSpecification",
+                    "price": "9.99",
+                    "priceCurrency": "USD",
+                    "unitText": "month",
+                    "referenceQuantity": {
+                        "@type": "QuantitativeValue",
+                        "value": 1,
+                        "unitCode": "MON"
+                    },
+                    "billingDuration": {
+                        "@type": "QuantitativeValue",
+                        "value": 12,
+                        "unitCode": "MON"
+                    }
+                },
+                {
+                    "@type": "UnitPriceSpecification",
+                    "price": "119",
+                    "priceCurrency": "USD",
+                    "unitText": "year",
+                    "referenceQuantity": {
+                        "@type": "QuantitativeValue",
+                        "value": 1,
+                        "unitCode": "ANN"
+                    }
+                }
+            ]
         }
     }
     </script>
     {% endblock %}
+    {# Sitewide organization block. sameAs is only the profiles linked from the site. #}
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "Organization",
+        "name": "DailyNest",
+        "url": "https://dailynest.io",
+        "logo": "https://dailynest.io/static/brand/logo-horizontal.svg",
+        "sameAs": [
+            "https://www.instagram.com/dailynest_ai/",
+            "https://x.com/DailyNestDigest"
+        ]
+    }
+    </script>
     <style>
         :root {
             /* Brand v2 tokens — source of truth. See static/brand/BRAND.md. */

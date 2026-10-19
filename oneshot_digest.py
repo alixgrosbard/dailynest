@@ -13313,16 +13313,26 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
                     originals=originals,
                     parent_fixed_ids=fixed,
                     user_id=user_id)
-                if summary.get('changes'):
+                if summary.get('changes') or summary.get('watched'):
                     import letter_change_alarm
                     email = ''
                     try:
                         email = (db.get_user(user_id) or {}).get('email') or ''
                     except Exception:  # noqa: BLE001
                         pass
-                    letter_change_alarm.record(
-                        db, user_id, email, date_second_read.CHANGER,
-                        summary.get('mode'), summary['changes'], live=True)
+                    if summary.get('changes'):
+                        letter_change_alarm.record(
+                            db, user_id, email, date_second_read.CHANGER,
+                            summary.get('mode'), summary['changes'], live=True)
+                    if summary.get('watched'):
+                        # Watched (never applied) changes ride the report
+                        # as "would have", so the flip decision has
+                        # numbers (issue 672).
+                        letter_change_alarm.record(
+                            db, user_id, email, date_second_read.CHANGER,
+                            'shadow', [tuple(w) + ('watched',)
+                                       for w in summary['watched']],
+                            live=True)
         except Exception as exc:  # noqa: BLE001
             print(f'[date-second-read] skipped (fail-open): {exc}')
     if fixed is not None:

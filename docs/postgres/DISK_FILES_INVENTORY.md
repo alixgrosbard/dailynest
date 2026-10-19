@@ -87,6 +87,11 @@ where that is true.
 - **Modules that only open the database itself by path**, such as
   `attachment_transcripts.py` (a user-email lookup). They go with the
   database cutover and need nothing of their own.
+- **The letter facts check** (`letter_facts_eval.py`), a development harness
+  that runs on every pull request and never on the web service. It sets the
+  database location for each case's build to a temporary folder so the
+  pipeline's side files (shadow artifacts, parked rows, checkpoints) land
+  there and nothing is written beside the real database. Nothing to move.
 - **The scheduler lock** (`/tmp/dailynest_scheduler.lock` in `web_server.py`).
   **Done 2026-10-01:** the file lock still picks the worker on one box; a
   database lease (`scheduler_lease.py`, key `lease:scheduler`, 90s TTL,

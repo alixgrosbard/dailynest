@@ -169,7 +169,15 @@ def _slugify(title: str) -> str:
     s = title.lower().replace('’', '').replace("'", '')
     s = re.sub(r'[^a-z0-9]+', '-', s).strip('-')
     s = re.sub(r'-{2,}', '-', s)
-    return s[:70].rstrip('-')
+    # Cut on a word, not mid-word. A hard 70-character slice produced the
+    # public URLs that ended in "have-t" and "includi".
+    limit = 100
+    if len(s) <= limit:
+        return s
+    cut = s[:limit]
+    if '-' in cut:
+        cut = cut.rsplit('-', 1)[0]
+    return cut.rstrip('-')
 
 
 def build_post_entry(row_title: str, page_markdown: str, publish_date: str) -> Dict:
