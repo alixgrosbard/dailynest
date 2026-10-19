@@ -14,6 +14,7 @@ SLUG_REDIRECTS = {
         "you-dont-need-another-app-you-need-the-three-things-you-already-have-to-actually-work",
     "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-includi":
         "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-including-ours",
+    "too-many-school-emails": "too-many-school-emails-heres-what-actually-helps",
 }
 
 BLOG_POSTS = [
@@ -816,6 +817,48 @@ BLOG_POSTS = [
 ]
 
 
+_OLD_SCHOOL_EMAILS_SLUG = "too-many-school-emails"
+_NEW_SCHOOL_EMAILS_SLUG = SLUG_REDIRECTS[_OLD_SCHOOL_EMAILS_SLUG]
+
+# The old slug is a prefix of the new one, so the slug must end right there
+# (optional slash, then a quote, query or hash) to count as the old URL.
+_OLD_URL_PATTERN = (
+    r"(?P<origin>https?://(?:www\.)?dailynest\.io)?"
+    r"/blog/" + re.escape(_OLD_SCHOOL_EMAILS_SLUG) + r"/?"
+    r"(?P<tail>[?#][^\"'\s>]*)?"
+)
+_OLD_URL_ANCHOR_RE = re.compile(
+    r"<a\b(?P<before>[^>]*?)\bhref\s*=\s*(?P<q>[\"'])" + _OLD_URL_PATTERN +
+    r"(?P=q)(?P<after>[^>]*)>(?P<inner>.*?)</a\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_OLD_URL_HREF_RE = re.compile(
+    r"(?P<prefix>\bhref\s*=\s*(?P<q>[\"']))" + _OLD_URL_PATTERN + r"(?P=q)",
+    re.IGNORECASE,
+)
+
+
+def rewrite_old_school_emails_links(html, post_slug):
+    """Point links at the retired /blog/too-many-school-emails URL at the guide.
+
+    Inside the guide itself such a link is unwrapped (inner HTML kept) rather
+    than turned into a link to the page the reader is already on.
+    """
+    if not html or _OLD_SCHOOL_EMAILS_SLUG not in html:
+        return html
+    if post_slug == _NEW_SCHOOL_EMAILS_SLUG:
+        return _OLD_URL_ANCHOR_RE.sub(lambda m: m.group("inner"), html)
+
+    def _swap(m):
+        origin = m.group("origin") or ""
+        tail = m.group("tail") or ""
+        q = m.group("q")
+        return (f"{m.group('prefix')}{origin}/blog/{_NEW_SCHOOL_EMAILS_SLUG}"
+                f"{tail}{q}")
+
+    return _OLD_URL_HREF_RE.sub(_swap, html)
+
+
 def get_all_posts():
     """Return all blog posts, sorted by date descending.
 
@@ -829,7 +872,21 @@ def get_all_posts():
         posts = merge_overlay(posts)
     except Exception as e:
         print(f"[blog_posts] overlay merge skipped: {e}")
+    for post in posts:
+        content = post.get("content")
+        if content:
+            post["content"] = rewrite_old_school_emails_links(
+                content, post.get("slug"))
     return sorted(posts, key=lambda p: p["date"], reverse=True)
+
+
+def posts_for_public_listing():
+    """Posts that belong in the /blog index and sitemap.
+
+    get_all_posts() still includes retired slugs so the content engine knows
+    those articles existed; public listings must not link a URL that 301s.
+    """
+    return [p for p in get_all_posts() if p.get("slug") not in SLUG_REDIRECTS]
 
 
 def get_post_by_slug(slug):

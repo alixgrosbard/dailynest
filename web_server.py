@@ -44,6 +44,7 @@ from token_manager import TokenManager
 from calendar_client import CalendarClient
 from blog_posts import (
     SLUG_REDIRECTS, get_all_posts, get_post_by_slug, get_reading_time, get_preview,
+    posts_for_public_listing,
 )
 
 
@@ -15768,7 +15769,7 @@ def sitemap():
         lines.append(f'  <url><loc>{base}{loc}</loc><priority>{priority}</priority>'
                      f'<changefreq>{changefreq}</changefreq></url>')
     try:
-        for post in get_all_posts():
+        for post in posts_for_public_listing():
             slug = post.get('slug')
             if slug:
                 lines.append(f'  <url><loc>{base}/blog/{slug}</loc>'
@@ -47913,7 +47914,7 @@ def sample_digest():
 @app.route('/blog')
 def blog_index():
     """Blog index page."""
-    posts = get_all_posts()
+    posts = posts_for_public_listing()
     for post in posts:
         post['preview'] = get_preview(post['content'])
         dt = datetime.strptime(post['date'], '%Y-%m-%d')
@@ -47924,6 +47925,8 @@ def blog_index():
 @app.route('/blog/<slug>')
 def blog_post(slug):
     """Individual blog post page."""
+    # Checked before get_post_by_slug so the 301 beats both the git entry and
+    # any blog_live overlay row that carries a retired slug.
     new_slug = SLUG_REDIRECTS.get(slug)
     if new_slug:
         return redirect(url_for('blog_post', slug=new_slug), code=301)
