@@ -111,6 +111,10 @@ def note_source_owner(row, source_user_id):
 # The log line carries the count and the account handle, never the row text.
 DROPPED_FOREIGN_MAILBOX = 0
 
+# The only build error the letter-facts check treats as a pass: the letter
+# did not send because a row claimed another account. Must stay this string.
+ACCOUNT_ISOLATION_REFUSAL = 'account_isolation'
+
 
 def _unverified_foreign_claim(row, recipient) -> bool:
     """True when a row has no verified mailbox but claims another account's."""
@@ -130,7 +134,8 @@ def carry_source_owner(source_user_id, parsed):
     Called by the letter pipeline after that account's mail and store
     have been turned into rows. Rows that already name someone are not
     touched. A row that claims another account's mailbox is left off,
-    and that drop is counted. The send check does not call this.
+    and that drop is counted. This function still returns the remaining
+    rows. The send path reads the drop and refuses the letter.
     """
     global DROPPED_FOREIGN_MAILBOX
     if not isinstance(parsed, dict):
@@ -151,9 +156,31 @@ def carry_source_owner(source_user_id, parsed):
             rows[:] = kept
     if dropped:
         DROPPED_FOREIGN_MAILBOX += dropped
+        parsed['_foreign_mailbox_dropped'] = int(
+            parsed.get('_foreign_mailbox_dropped') or 0) + dropped
         print('[account-boundary] dropped %s row(s) recipient=%s'
               % (dropped, str(source_user_id or '').strip()))
     return parsed
+
+
+def refusal_for_foreign_mailbox(parsed):
+    """The structured refusal when a row claimed another account's mailbox.
+
+    Dropping that row and still sending the rest is not enough. The
+    letter does not go out. The result has the error code and no rows.
+    """
+    if not isinstance(parsed, dict):
+        return None
+    try:
+        dropped = int(parsed.get('_foreign_mailbox_dropped') or 0)
+    except (TypeError, ValueError):
+        return None
+    if dropped <= 0:
+        return None
+    return {
+        'error': 'blocked %s item(s) from another account on letter' % dropped,
+        'error_code': ACCOUNT_ISOLATION_REFUSAL,
+    }
 
 
 def ownership_proof(recipient_user_id, parsed) -> dict:

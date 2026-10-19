@@ -803,6 +803,26 @@ def test_two_fieldston_accounts_fetch_the_same_public_url_and_keep_their_own_day
         assert 'title' not in row and 'date' not in row
 
 
+def test_a_dropped_foreign_mailbox_refuses_the_send():
+    """Dropping the foreign row is not enough. The letter must refuse."""
+    from account_boundary import (
+        ACCOUNT_ISOLATION_REFUSAL, carry_source_owner,
+        refusal_for_foreign_mailbox)
+    parsed = {'events': [
+        {'title': 'spelling test'},
+        {'title': 'grandparents', 'source_mailbox_user_id': '',
+         '_source_mailbox_user_id_claim': 'someone-else-entirely'},
+    ]}
+    carry_source_owner('me', parsed)
+    assert [r['title'] for r in parsed['events']] == ['spelling test']
+    refused = refusal_for_foreign_mailbox(parsed)
+    assert refused['error_code'] == ACCOUNT_ISOLATION_REFUSAL
+    assert refused['error']
+    assert 'events' not in refused and 'action_items' not in refused
+    assert 'grandparents' not in refused['error']
+    assert refusal_for_foreign_mailbox({'events': [{'title': 'mine'}]}) is None
+
+
 def test_carry_source_owner_drops_only_unverified_foreign_claims(capsys):
     import account_boundary
     from account_boundary import carry_source_owner
