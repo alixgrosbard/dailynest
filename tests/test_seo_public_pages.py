@@ -3,7 +3,9 @@
 import json
 import re
 
-from blog_posts import SLUG_REDIRECTS, get_post_by_slug
+from blog_posts import (
+    BLOG_POSTS, SLUG_REDIRECTS, get_post_by_slug, rewrite_old_school_emails_links,
+)
 from blog_publisher import _slugify
 
 _LDJSON = re.compile(
@@ -244,3 +246,116 @@ def test_sitemap_lists_full_slugs_only(client):
     assert '/blog/' + _FULL_REVIEWED + '</loc>' in body
     for old in SLUG_REDIRECTS:
         assert '/blog/' + old + '</loc>' not in body
+
+
+_OLD_EMAILS = 'too-many-school-emails'
+_NEW_EMAILS = 'too-many-school-emails-heres-what-actually-helps'
+
+
+def _old_urls_redirect(client):
+    for path in ('/blog/' + _OLD_EMAILS, '/blog/' + _OLD_EMAILS + '/'):
+        resp = client.get(path)
+        assert resp.status_code == 301, path
+        loc = resp.headers['Location']
+        assert loc.endswith('/blog/' + _NEW_EMAILS), loc
+        assert not loc.endswith('/')
+
+
+def test_old_school_emails_url_redirects_with_and_without_slash(client):
+    _old_urls_redirect(client)
+
+
+def test_old_school_emails_redirect_beats_git_entry_and_overlay(client):
+    import blog_live
+
+    assert any(p['slug'] == _OLD_EMAILS and p['date'] == '2026-04-05'
+               for p in BLOG_POSTS)
+    blog_live.save_overlay_entry({
+        'slug': _OLD_EMAILS,
+        'title': 'Overlay copy of the old post',
+        'date': '2026-10-01',
+        'meta_description': 'Overlay row that must never be served.',
+        'content': '<p>Overlay body.</p>',
+    })
+    _old_urls_redirect(client)
+    body = client.get('/sitemap.xml').get_data(as_text=True)
+    assert 'https://dailynest.io/blog/' + _OLD_EMAILS + '</loc>' not in body
+    index = client.get('/blog').get_data(as_text=True)
+    assert 'Overlay copy of the old post' not in index
+
+
+def test_sitemap_drops_old_school_emails_url_but_lists_the_guide(client):
+    body = client.get('/sitemap.xml').get_data(as_text=True)
+    assert 'https://dailynest.io/blog/' + _OLD_EMAILS + '</loc>' not in body
+    assert 'https://dailynest.io/blog/' + _OLD_EMAILS + '/</loc>' not in body
+    assert 'https://dailynest.io/blog/' + _NEW_EMAILS + '</loc>' in body
+
+
+def test_blog_index_drops_old_school_emails_link_but_lists_the_guide(client):
+    body = client.get('/blog').get_data(as_text=True)
+    for old in ('/blog/' + _OLD_EMAILS, '/blog/' + _OLD_EMAILS + '/'):
+        assert 'href="' + old + '"' not in body
+    assert 'href="/blog/' + _NEW_EMAILS + '"' in body
+
+
+def test_old_post_stays_in_get_all_posts_for_the_content_engine():
+    assert get_post_by_slug(_OLD_EMAILS) is not None
+
+
+def test_new_guide_body_has_no_self_or_old_links(client):
+    body = client.get('/blog/' + _NEW_EMAILS).get_data(as_text=True)
+    article = body.split('class="blog-content"', 1)[1]
+    assert 'href="/blog/' + _NEW_EMAILS not in article
+    assert 'href="/blog/' + _OLD_EMAILS + '"' not in article
+    assert 'href="/blog/' + _OLD_EMAILS + '/"' not in article
+
+
+def test_overlay_guide_html_with_old_link_is_unwrapped(client):
+    import blog_live
+
+    blog_live.save_overlay_entry({
+        'slug': 'overlay-links-probe',
+        'title': 'Overlay links probe',
+        'date': '2026-10-02',
+        'meta_description': 'Probe.',
+        'content': '<p>See <a href="/blog/' + _OLD_EMAILS + '">the count</a>.</p>',
+    })
+    body = client.get('/blog/overlay-links-probe').get_data(as_text=True)
+    article = body.split('class="blog-content"', 1)[1]
+    assert 'href="/blog/' + _NEW_EMAILS + '"' in article
+    assert 'href="/blog/' + _OLD_EMAILS + '"' not in article
+
+
+def test_rewriter_points_other_posts_at_the_guide():
+    new_path = '/blog/' + _NEW_EMAILS
+    out = rewrite_old_school_emails_links(
+        '<p><a href="/blog/too-many-school-emails">the count</a></p>', 'other')
+    assert 'href="' + new_path + '"' in out and '>the count</a>' in out
+    out = rewrite_old_school_emails_links(
+        "<a href='/blog/too-many-school-emails/'>x</a>", 'other')
+    assert "href='" + new_path + "'" in out
+    out = rewrite_old_school_emails_links(
+        '<a class="c" href="https://www.dailynest.io/blog/too-many-school-emails/?a=1#t">x</a>',
+        'other')
+    assert 'href="https://www.dailynest.io' + new_path + '?a=1#t"' in out
+    out = rewrite_old_school_emails_links(
+        '<a href="https://dailynest.io/blog/too-many-school-emails">the count</a>',
+        'other')
+    assert 'href="https://dailynest.io' + new_path + '"' in out
+    assert 'the count' in out
+
+
+def test_rewriter_unwraps_old_link_inside_the_guide():
+    out = rewrite_old_school_emails_links(
+        '<p>Read <a href="/blog/too-many-school-emails/">that <em>breakdown</em></a>.</p>',
+        _NEW_EMAILS)
+    assert out == '<p>Read that <em>breakdown</em>.</p>'
+    assert '<a' not in out and _NEW_EMAILS not in out
+
+
+def test_rewriter_leaves_new_slug_and_foreign_links_alone():
+    html = ('<a href="/blog/' + _NEW_EMAILS + '">a</a> '
+            '<a href="/blog/' + _NEW_EMAILS + '/">b</a> '
+            '<a href="https://example.com/blog/too-many-school-emails">c</a>')
+    assert rewrite_old_school_emails_links(html, 'other') == html
+    assert rewrite_old_school_emails_links(html, _NEW_EMAILS) == html
