@@ -18,6 +18,71 @@ SLUG_REDIRECTS = {
 
 BLOG_POSTS = [
     {
+        "slug": "too-many-school-emails-heres-what-actually-helps",
+        "title": "Too Many School Emails? Here's What Actually Helps",
+        "date": "2026-10-18",
+        "meta_description": "Too many school emails is not a personal failing. It's a system with a dozen senders and no editor. Here's what cuts the noise, and what doesn't. It is...",
+        "content": """
+<p>Too many school emails is not a personal failing. It's a system with a dozen senders and no editor. Here's what cuts the noise, and what doesn't. It is 9:40 on a Tuesday night. You have finally sat down. Your phone shows a school email about Friday's half-day, the weekly newsletter that mentions the same half-day, a ParentSquare digest, a reminder from Lily's soccer coach, and a note from the class parent that begins "Just bumping this." Somewhere in there is a permission slip due tomorrow. You will find it at 7:52 a.m., in the car, at a red light. This is not because you are disorganized. It's because nobody is in charge of the total.</p>
+
+<h2>Why there are so many</h2>
+
+<p>Every sender is behaving reasonably. The principal sends the weekly newsletter. Each teacher sends a class update. The district sends its own announcements. The PTA has a list. The after-school program has a list. The coach uses TeamSnap, the dance studio uses its own system, the pediatrician sends appointment reminders, and the class parent forwards everything, sometimes twice. No one of them is sending too much. Together they're sending a part-time job. Then multiply by kids. Two kids at two schools means two newsletters, two sets of teachers, and two calendars of half-days that do not line up. Even the tools built to fix it add a layer. ParentSquare, which says it's used by more than 42,000 schools, lists "combat information overload" on its own homepage. Its notifications are now one more stream in your inbox. If you want to see what this looks like counted out, we did it twice: one parent, three kids, one week, and what 47 school emails a week actually looks like.</p>
+
+<h2>What helps, in order of effort</h2>
+
+<h3>Turn on every digest you're offered</h3>
+
+<p>If your school uses ParentSquare, switch posts from Instant to Digest. On the web it's your name, then Manage Account, then Notification Settings. In the app it's the menu icon, then Account, then Notifications. You get one summary each evening instead of a buzz per post, and you can set it separately for each school. Urgent alerts and attendance notices still come through, as they should. Ten minutes, once.</p>
+
+<h3>Unsubscribe from what you never read</h3>
+
+<p>Not the school. The things orbiting the school: the fundraising platform from last spring, the camp you didn't pick, the photo company from picture day. The unsubscribe link at the bottom works on most of these. It will not work on the school's urgent alerts, and it shouldn't.</p>
+
+<h3>Filter by sender, but don't expect miracles</h3>
+
+<p>A Gmail filter can label everything from the school's domain and keep it in one place. Worth doing. It also breaks the first time the soccer coach writes from his personal account, and a filter cannot tell the spring newsletter from "early dismissal today at 12:30." We went deeper on that in Gmail filters won't save you.</p>
+
+<h3>Give each sender an owner</h3>
+
+<p>Old-fashioned and effective. You take the school. Your partner takes soccer and dance. The system works beautifully until someone travels for work, at which point it becomes your system again.</p>
+
+<h3>Stop trying to read everything</h3>
+
+<p>This is the honest one. Most school email is FYI. A small share asks you to do something by a date. The skill is not reading faster. It's pulling out the dates, the forms, the money, and the things your kid needs to bring, and letting the rest go. For the habit side of this, see how to keep track of school emails without losing your mind.</p>
+
+<h2>What doesn't help</h2>
+
+<p>A new folder. A second inbox. Starring things to come back to, which is a way of building a museum of things you meant to do. A family calendar app that needs you to type every event in by hand, which turns an email problem into a data entry problem. Resolving to be more on top of it. You were already on top of it. The volume is the problem. If you've missed something recently, you're in good company.</p>
+
+<h2>Where DailyNest fits</h2>
+
+<p>Full disclosure: this is the problem we built DailyNest for. It connects to Gmail with read-only access, which means it cannot send, delete, or change anything in your inbox. Here's exactly what it asks Google for. It looks only at email from the senders you approve, pulls out the dates, deadlines, and to-dos, and sends one briefing a day, at the time you pick, sorted by kid. Picture day Thursday. Field trip form due Friday. Practice moved to 11:00. Your partner can get the same briefing, so the half-day is no longer one person's secret. It's Gmail only for now. Two weeks free, then $119 a year, which works out to $9.99 a month. You can look at a sample briefing before you connect anything. If you're weighing it against an app that wants to run your whole household, we compared the two approaches in DailyNest vs Sense. Short version: one wants to be the place your family lives, the other wants you to close the email and get on with your morning.</p>
+
+<h2>FAQ</h2>
+
+<h3>How do I stop getting so many school emails?</h3>
+
+<p>You can't stop all of them, and you wouldn't want to. You can cut the volume. Switch school apps like ParentSquare to their daily digest, unsubscribe from vendor and fundraising lists, and filter by sender. Then read for action items instead of reading every message, either with a habit or with a tool that does the sorting.</p>
+
+<h3>Can I unsubscribe from school emails?</h3>
+
+<p>From optional lists, yes. From urgent alerts, no. ParentSquare, for example, says that replying STOP or unsubscribing won't stop urgent alerts, and only the school can remove you.</p>
+
+<h3>How do I block school emails on Gmail?</h3>
+
+<p>You can block a sender in Gmail, but blocking the school is how you miss the early dismissal. A filter that labels school senders and keeps them together is the safer version of the same idea.</p>
+
+<h3>What's the difference between ParentSquare Digest and Instant?</h3>
+
+<p>Instant sends each post as it goes out. Digest sends one summary each evening. Urgent alerts and attendance notices come through either way, and you can choose separately for each school.</p>
+
+<h3>Is there an app that summarizes school emails?</h3>
+
+<p>Yes. DailyNest reads school and activity email from the senders you approve in Gmail and sends one daily briefing with the dates, deadlines, and to-dos. It's Gmail only, with a two-week free trial, then $119 a year.</p>
+""",
+    },
+    {
         "slug": "is-hearth-display-worth-it-an-honest-alternative",
         "title": "Is Hearth Display Worth It? An Honest Alternative",
         "date": "2026-10-18",
