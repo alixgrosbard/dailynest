@@ -1,6 +1,10 @@
 {
-  "recorded_at": "2026-10-17T21:45:32Z",
+  "recorded_at": "2026-10-19T17:44:20Z",
   "rule": "a later change may not raise the failing count of any type; lower it, then save the new baseline in a reviewed change",
+  "harness": 2,
+  "harness_reveals": {
+    "correct_dash_and_dotted_am_stay_right": "the display check no longer borrows the last day from the draft; the ordinary (non-compact) one-brain row prints a two-day event with a clock as one day (Oct 21 only, 'Oct. 21-22' never printed), a renderer defect the old harness hid"
+  },
   "types": {
     "wrong_date": {
       "failing": 5,
@@ -15,10 +19,11 @@
       ]
     },
     "wrong_time": {
-      "failing": 1,
+      "failing": 2,
       "of": 4,
       "skipped": 0,
       "failing_ids": [
+        "correct_dash_and_dotted_am_stay_right",
         "newer_email_moves_the_clock"
       ]
     },

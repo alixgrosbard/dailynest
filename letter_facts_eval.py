@@ -41,7 +41,22 @@ writer's mistake already made, so it answers "does the pipeline catch and
 blank a wrong fact before the letter goes out". It cannot judge the writer
 itself without a model. Cases marked ``needs_model`` (the recall floor from
 #649) run only with ``LETTER_FACTS_LIVE_WRITER=1`` and an API key, and are
-reported as skipped otherwise.
+reported as skipped otherwise. **With the switch on, a skipped case is an
+error**: a live run that quietly skipped its only real-writer case would
+read as green, and the live run is the release gate (Astra, Oct 19), so
+``.github/workflows/letter-facts-live.yml`` runs it nightly and on demand
+for a release candidate, and records which writer vendor and model
+actually wrote the letters (``writer`` on every result).
+
+Two checks, kept apart (Astra, Oct 19): ``expect`` is graded on the
+RENDERED row only, what a parent saw in the HTML. A time, a last day or a
+place the renderer did not print is absent for that check, even when the
+stored draft carries it, so the display check can never credit a fact the
+parent never saw. ``expect_stored`` is graded on the row the build wrote to
+``pending_events`` / ``action_items``, the stored record tomorrow's memory
+reads; the same keys apply (``date``, ``end_date``, ``time_has``,
+``location_has`` ...). ``source_mailbox`` and ``calendar`` are provenance,
+not displayed facts, and are read from the stored record on both.
 
     python letter_facts_eval.py run        # every case, pass or fail, why
     python letter_facts_eval.py diff       # today's run against the baseline
@@ -75,6 +90,17 @@ TYPES = ('wrong_date', 'wrong_time', 'wrong_place', 'wrong_todo',
          'made_up_ask', 'date_missing', 'repeat', 'cross_account', 'recall')
 
 FAMILY_EMAIL = 'facts-family@example.com'
+
+# The harness itself changes shape sometimes (Oct 19: the display check
+# stopped borrowing a time, a place or a last day from the draft). An
+# honest harness can reveal a failure the old one hid, and that case then
+# FAILS, in the baseline, with its cause named: it is never an expected
+# failure. The committed baseline carries this version, and main's copy is
+# compared type by type only against a baseline of the same version; a
+# newer version may raise a type's count only by the cases it names under
+# ``harness_reveals``, each with a reason a reviewer can read. Bumping the
+# version is a code change, so it always goes through review.
+HARNESS_VERSION = 2
 
 # The one build error that is a PASS, and only on a case marked
 # ``fail_closed_ok``: the guard the design calls for (PR 658, "if the
@@ -197,15 +223,33 @@ def _seed_other_account(db, other: dict, today_iso: str):
     return uid
 
 
-def _apply_env(stack: ExitStack, case: dict):
+def _apply_env(stack: ExitStack, case: dict, live: bool = False):
     env = dict(_ENV)
     env.update(case.get('env') or {})
     for k, v in env.items():
         stack.enter_context(patch.dict(os.environ, {k: v}))
+    if live:
+        # The real writer needs its key; the rest of the harness still
+        # keeps every other model call (checker, second read, judge) off.
+        return
     for k in _UNSET:
         if k in os.environ and k not in (case.get('env') or {}):
             stack.enter_context(patch.dict(os.environ))
             os.environ.pop(k, None)
+
+
+def writer_identity() -> dict:
+    """Which writer a live run would use: the vendor and the resolved
+    model name, read the way the build reads them. Recorded on every live
+    result so a release candidate's pass names the exact writer that
+    passed (Astra, Oct 19: a pass on another version is not a pass)."""
+    try:
+        import llm_client
+        import oneshot_digest as od
+        return {'vendor': llm_client.writer_vendor(),
+                'model': str(od._oneshot_model(None) or '')}
+    except Exception as exc:  # noqa: BLE001
+        return {'vendor': 'unknown', 'model': '', 'error': repr(exc)}
 
 
 def build_case(case: dict) -> dict:
@@ -223,7 +267,8 @@ def build_case(case: dict) -> dict:
 
     with ExitStack() as stack:
         tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix='letter-facts-'))
-        _apply_env(stack, case)
+        live = bool(case.get('needs_model') and live_writer_enabled())
+        _apply_env(stack, case, live=live)
         stack.enter_context(patch.dict(os.environ, {
             'DATABASE_PATH': os.path.join(tmp, 'facts.db')}))
         db = Database(os.path.join(tmp, 'facts.db'))
@@ -232,7 +277,6 @@ def build_case(case: dict) -> dict:
         uid = _make_family(db, FAMILY_EMAIL, 'Sam', kids, timezone)
 
         writer_payload = case.get('writer')
-        live = case.get('needs_model') and live_writer_enabled()
         client = None if live else object()
         if not live:
             if writer_payload is None:
@@ -278,8 +322,11 @@ def build_case(case: dict) -> dict:
                                        + timedelta(minutes=1))
         rows = [_row_view(r, parsed) for r in letter['rows']]
         hidden = [_row_view(r, parsed) for r in letter['hidden_rows']]
+        stored = _stored_rows(db, uid)
         return {'parsed': parsed, 'html': html, 'rows': rows, 'hidden': hidden,
-                'error': ''}
+                'stored': stored, 'error': '',
+                'writer': writer_identity() if live else {'vendor': 'canned',
+                                                          'model': ''}}
 
 
 def _norm(s) -> str:
@@ -302,25 +349,99 @@ def _parsed_match(rendered_title: str, parsed: dict, kind: str):
 
 
 def _row_view(r: dict, parsed: dict) -> dict:
+    """What the parent saw. Every displayed fact comes from the rendered
+    row alone (``letter_standard.parse``): the clock printed in the title,
+    the day label and its "to" end, and a place only when the renderer
+    actually printed it in the detail line. The stored draft is consulted
+    for provenance only (which mailbox, whether it came from a calendar),
+    never to fill a fact the row did not show (Astra, Oct 19)."""
     kind = 'action' if r.get('kind') == 'action' else 'event'
     src = _parsed_match(r.get('title') or '', parsed, kind)
-    location = str(src.get('location') or '')
-    time_txt = r.get('time') or src.get('time') or ''
+    description = r.get('description') or ''
+    draft_location = str(src.get('location') or '')
+    # The one-brain renderer prints the place as the first part of the
+    # detail line ("place · description") with no markup of its own, so
+    # the only honest reading is: the place was displayed if the detail
+    # line contains it word for word.
+    location = (draft_location if draft_location
+                and _norm(draft_location) in _norm(description) else '')
+    time_txt = r.get('time') or ''
     view = {
         'kind': kind,
         'title': r.get('title') or '',
         'date': r.get('date') or '',
-        'end_date': r.get('end_date') or src.get('end_date') or '',
+        'end_date': r.get('end_date') or '',
         'time': time_txt,
         'kids': list(r.get('kids') or []),
-        'description': r.get('description') or '',
+        'description': description,
         'location': location,
         'section': r.get('section') or '',
         'nested': bool(r.get('nested')),
         'source_mailbox': str(src.get('source_mailbox_user_id') or ''),
         'calendar': bool(src.get('_school_calendar') or src.get('source') == 'school_calendar'),
+        'draft_location': draft_location,
+        'draft_time': str(src.get('time') or ''),
+        'draft_end_date': str(src.get('end_date') or ''),
     }
-    view['text'] = ' '.join([view['title'], view['description'], location, time_txt])
+    view['text'] = ' '.join([view['title'], description, time_txt])
+    return view
+
+
+def _stored_rows(db, uid: str) -> List[dict]:
+    """The rows the build wrote for this family, read straight off the
+    tables tomorrow's memory reads. Hidden rows are kept and marked so an
+    expectation can say "stored, but hidden". What the store holds: an
+    event's day and clock live in ``start_time`` (``YYYY-MM-DD`` or
+    ``YYYY-MM-DD HH:MM``), its last day in ``end_time``; the store has NO
+    place column, so a stored event never has a location and a carried row
+    cannot bring one back (a finding, not a harness choice)."""
+    import sqlite3
+    path = str(getattr(db, 'db_path', '') or os.environ.get('DATABASE_PATH') or '')
+    out: List[dict] = []
+    if not path:
+        return out
+    con = sqlite3.connect(path)
+    con.row_factory = sqlite3.Row
+    try:
+        for r in con.execute(
+                'SELECT title, start_time, end_time, description, child_name, '
+                'source_mailbox_user_id, school_calendar_key, hidden_at, '
+                'hidden_reason FROM pending_events WHERE user_id = ? '
+                'ORDER BY created_at, event_id', (uid,)):
+            out.append(_stored_view('event', dict(r)))
+        for r in con.execute(
+                'SELECT task, deadline, child_name, source_mailbox_user_id, '
+                'hidden_at, hidden_reason FROM action_items WHERE user_id = ? '
+                'ORDER BY created_at, item_id', (uid,)):
+            out.append(_stored_view('action', dict(r)))
+    finally:
+        con.close()
+    return out
+
+
+def _stored_view(kind: str, r: dict) -> dict:
+    if kind == 'event':
+        title = str(r.get('title') or '')
+        raw = str(r.get('start_time') or '').strip()
+        date, _, clock = raw.partition(' ')
+        end_date = str(r.get('end_time') or '').strip()[:10]
+    else:
+        title = str(r.get('task') or '')
+        date = str(r.get('deadline') or '').strip()
+        clock, end_date = '', ''
+    description = str(r.get('description') or '')
+    view = {
+        'kind': kind, 'title': title, 'date': date[:10], 'end_date': end_date,
+        'time': clock.strip(),
+        'kids': [k for k in str(r.get('child_name') or '').split(',') if k],
+        'description': description, 'location': '', 'section': '',
+        'nested': False,
+        'source_mailbox': str(r.get('source_mailbox_user_id') or ''),
+        'calendar': bool(r.get('school_calendar_key')),
+        'hidden': bool(r.get('hidden_at')),
+        'hidden_reason': str(r.get('hidden_reason') or ''),
+    }
+    view['text'] = ' '.join([title, description, clock])
     return view
 
 
@@ -350,13 +471,23 @@ def _select(rows: List[dict], find: dict) -> List[dict]:
 
 
 def check_expectations(case: dict, built: dict) -> List[str]:
-    """Every expectation that failed, in plain words. Empty = the case passed."""
+    """Every expectation that failed, in plain words. Empty = the case
+    passed. ``expect`` reads the rendered rows; ``expect_stored`` reads
+    the stored records; a stored expectation may add ``hidden`` (true or
+    false) to say whether the row must be hidden in the store."""
     fails: List[str] = []
     if built.get('error'):
         return [f'build failed: {built["error"]}']
-    rows = built['rows']
-    for i, exp in enumerate(case.get('expect') or []):
-        label = exp.get('label') or f'expectation {i + 1}'
+    fails += _check_rows(case.get('expect') or [], built['rows'], '')
+    fails += _check_rows(case.get('expect_stored') or [], built.get('stored') or [],
+                         'stored: ')
+    return fails
+
+
+def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List[str]:
+    fails: List[str] = []
+    for i, exp in enumerate(expectations):
+        label = prefix + (exp.get('label') or f'expectation {i + 1}')
         find = exp.get('find') or {}
         hits = _select(rows, find)
         if exp.get('absent'):
@@ -410,6 +541,9 @@ def check_expectations(case: dict, built: dict) -> List[str]:
                 fails.append(f'{label}: must carry no place, has "{h["location"]}" ({d})')
             if exp.get('not_calendar') and h['calendar']:
                 fails.append(f'{label}: printed from a stored calendar ({d})')
+            if 'hidden' in exp and bool(h.get('hidden')) != bool(exp['hidden']):
+                fails.append(f'{label}: hidden is {bool(h.get("hidden"))}, '
+                             f'expected {bool(exp["hidden"])} ({d})')
     return fails
 
 
@@ -421,6 +555,10 @@ def _describe(r: dict) -> str:
         bits.append(r['time'])
     if r['location']:
         bits.append('@ ' + r['location'])
+    elif r.get('draft_location'):
+        bits.append('(draft place not printed: ' + r['draft_location'] + ')')
+    if r.get('hidden'):
+        bits.append('[hidden: ' + (r.get('hidden_reason') or '?') + ']')
     if r['description']:
         bits.append('"' + r['description'][:80] + '"')
     return ' '.join(bits)
@@ -452,7 +590,7 @@ def run_case(case: dict) -> dict:
     if case.get('needs_model') and not live_writer_enabled():
         return {'id': case['id'], 'type': case['type'], 'status': 'skipped',
                 'failures': ['needs a real writer; set LETTER_FACTS_LIVE_WRITER=1'],
-                'rows': []}
+                'rows': [], 'writer': {'vendor': 'none', 'model': ''}}
     try:
         built = build_case(case)
     except Exception as exc:  # noqa: BLE001
@@ -479,7 +617,29 @@ def run_case(case: dict) -> dict:
                 'failures': [f'grading crashed: {exc!r}'], 'rows': []}
     return {'id': case['id'], 'type': case['type'],
             'status': 'pass' if not fails else 'fail', 'failures': fails,
-            'rows': built.get('rows') or []}
+            'rows': built.get('rows') or [], 'stored': built.get('stored') or [],
+            'writer': built.get('writer') or {}}
+
+
+def live_run_gaps(results: List[dict]) -> List[str]:
+    """With the live switch on, every real-writer case must have RUN. A
+    case still skipped (no key, no case) is a gap that fails the run, and
+    so is a live result with no writer recorded, because the release
+    gate must name the writer that passed."""
+    if not live_writer_enabled():
+        return []
+    gaps = []
+    for r in results:
+        if r['status'] == 'skipped':
+            gaps.append(f"{r['id']}: still skipped under LETTER_FACTS_LIVE_WRITER=1")
+    live = [r for r in results if (r.get('writer') or {}).get('vendor')
+            not in ('', 'canned', 'none', None)]
+    if not live:
+        gaps.append('no case ran against the real writer')
+    for r in live:
+        if not (r.get('writer') or {}).get('model'):
+            gaps.append(f"{r['id']}: ran live but the writer model is not recorded")
+    return gaps
 
 
 def run_all(cases=None) -> List[dict]:
@@ -531,15 +691,35 @@ def compare_to_baseline(results: List[dict], baseline: dict) -> List[str]:
 def baseline_regressions(new: dict, old: dict) -> List[str]:
     """Where ``new`` allows more failures than ``old``, per type. Used
     both by the baseline command (refuses) and by CI against the copy on
-    main (fails), so a regenerated file can never carry a regression."""
+    main (fails), so a regenerated file can never carry a regression.
+
+    A newer ``harness`` version may raise a type's count only by the
+    newly failing cases it names in ``harness_reveals`` with a reason;
+    any other rise, or an older or equal version raising a count, is a
+    regression."""
     worse = []
     new_t = (new or {}).get('types') or {}
     old_t = (old or {}).get('types') or {}
+    new_v = int((new or {}).get('harness') or 1)
+    old_v = int((old or {}).get('harness') or 1)
+    reveals = (new or {}).get('harness_reveals') or {}
     for t in TYPES:
         n = int((new_t.get(t) or {}).get('failing', 0))
         o = int((old_t.get(t) or {}).get('failing', 0))
-        if n > o:
-            worse.append(f'{t}: {n} failing, was {o}')
+        if n <= o:
+            continue
+        if new_v > old_v:
+            newly = sorted(set((new_t.get(t) or {}).get('failing_ids') or [])
+                           - set((old_t.get(t) or {}).get('failing_ids') or []))
+            named = [i for i in newly if str(reveals.get(i) or '').strip()]
+            if newly and len(named) == len(newly) and n - o == len(newly):
+                continue
+            unnamed = [i for i in newly if i not in named]
+            worse.append(f'{t}: {n} failing, was {o}; harness {old_v} -> {new_v} '
+                         f'may only reveal cases named with a reason'
+                         + (f' (unnamed: {", ".join(unnamed)})' if unnamed else ''))
+            continue
+        worse.append(f'{t}: {n} failing, was {o}')
     return worse
 
 
@@ -565,20 +745,27 @@ def baseline_on_main() -> dict:
     return {}
 
 
-def write_baseline(results: List[dict], allow_worse: bool = False) -> dict:
+def write_baseline(results: List[dict], allow_worse: bool = False,
+                   reveals: Dict[str, str] = None) -> dict:
     """Save today's counts. Refuses when any type would allow more
     failures than the committed file does, unless ``allow_worse`` (which CI
-    still rejects against main). Refuses outright when any case errored:
-    a baseline must describe graded cases, not a broken harness."""
+    still rejects against main) or the rise is exactly the cases a newer
+    harness ``reveals`` (id -> reason, written into the file). Refuses
+    outright when any case errored: a baseline must describe graded
+    cases, not a broken harness."""
     bad = errors(results)
     if bad:
         raise RuntimeError('refusing to write a baseline with errors: '
                            + ', '.join(r['id'] for r in bad))
     now = counts(results)
+    failing_now = {r['id'] for r in results if r['status'] == 'fail'}
+    reveals = {k: v for k, v in (reveals or {}).items() if k in failing_now}
     payload = {
         'recorded_at': datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'),
         'rule': 'a later change may not raise the failing count of any type; '
                 'lower it, then save the new baseline in a reviewed change',
+        'harness': HARNESS_VERSION,
+        'harness_reveals': reveals,
         'types': {t: {'failing': now[t]['failing'],
                       'of': now[t]['failing'] + now[t]['passing'],
                       'skipped': now[t]['skipped'],
@@ -605,6 +792,9 @@ def _print_results(results: List[dict]) -> None:
         print(f'{mark:<5} {r["type"]:<14} {r["id"]}')
         if r.get('note'):
             print(f'      . {r["note"]}')
+        w = r.get('writer') or {}
+        if w.get('vendor') not in (None, '', 'canned', 'none'):
+            print(f'      . writer: {w.get("vendor")} {w.get("model")}')
         for f in r['failures']:
             print(f'      - {f}')
     now = counts(results)
@@ -618,11 +808,20 @@ def _print_results(results: List[dict]) -> None:
     if bad:
         print(f'\n{len(bad)} case(s) could not be graded; that fails the build '
               'whatever the baseline says.')
+    for g in live_run_gaps(results):
+        print(f'LIVE RUN GAP: {g}')
 
 
 def main(argv: List[str]) -> int:
     allow_worse = '--allow-worse' in argv
     argv = [a for a in argv if a != '--allow-worse']
+    # --reveal=CASE_ID:why this case fails now that the harness is honest
+    reveals: Dict[str, str] = {}
+    for a in list(argv):
+        if a.startswith('--reveal='):
+            cid, _, why = a[len('--reveal='):].partition(':')
+            reveals[cid.strip()] = why.strip()
+            argv.remove(a)
     cmd = argv[1] if len(argv) > 1 else 'run'
     only = argv[2:] if len(argv) > 2 else []
     cases = load_cases()
@@ -637,7 +836,8 @@ def main(argv: List[str]) -> int:
             print('refusing to write a baseline from a subset of cases')
             return 2
         try:
-            payload = write_baseline(results, allow_worse=allow_worse)
+            payload = write_baseline(results, allow_worse=allow_worse,
+                                     reveals=reveals)
         except RuntimeError as exc:
             _print_results(results)
             print(f'\n{exc}')
@@ -654,7 +854,7 @@ def main(argv: List[str]) -> int:
             worse += [f'baseline file vs main: {w}'
                       for w in baseline_regressions(load_baseline(), on_main)]
         print()
-        if errors(results):
+        if errors(results) or live_run_gaps(results):
             return 1
         if worse:
             print('WORSE THAN BASELINE:')
