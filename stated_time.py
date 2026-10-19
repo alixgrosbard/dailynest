@@ -9,8 +9,16 @@ Pacific") was also shown as if it were already in the family's zone.
 
 This pass runs on the letter about to send. It reads only the emails
 handed to this call (this family's window, plus originals fetched for
-these rows in this same call). It keeps nothing afterward, and an email
-that names a different account is ignored.
+these rows in this same call). Each email is split once, for this call
+only, and nothing is kept afterward. An email that names a different
+account is ignored. A clock in the next breath belongs to the event just
+named when that breath names no other event. A noun in front of a clock
+("dance at 6 PM", "the game at 6 PM", "bowling at 6 PM") is a different
+event, including a word too generic to say which row it is. A sentence
+that opens on a participle only to give the clock ("Beginning at 11am,
+the students leave") is that time, and it stays with the event already
+named. When the same sentence goes on to name an event ("Starting at
+6 PM, the dance begins"), the clock belongs to the event it names.
 
 A real clock the writer already chose is left alone, unless it is the
 same clock with the zone dropped. An empty time stays empty. A true tie
@@ -132,32 +140,72 @@ def repair_stated_times(parsed, emails, family_timezone=None,
     family_tz = str(family_timezone or '').strip()
     email_list = emails_for_this_letter(emails)
     restored = labeled = 0
+    skipped = []
     try:
-        restored, labeled = _repair_rows(parsed, email_list, family_tz,
-                                         deadline)
+        # Built for this call and dropped when it returns. Not a cache
+        # another family's letter can see.
+        index = _LetterRead(email_list, deadline)
+        restored, labeled = _repair_rows(parsed, index, family_tz, deadline)
     except _OutOfTime as stop:
-        restored, labeled = stop.args
+        if len(stop.args) >= 2:
+            restored, labeled = stop.args[0], stop.args[1]
+            skipped = list(stop.args[2]) if len(stop.args) > 2 else []
+        else:
+            skipped = _pending_titles(parsed, None)
+        shown = '; '.join(skipped[:12])
+        extra = f'; skipped={len(skipped)}' + (f': {shown}' if shown else '')
         print(f'[stated-time] stopped: time budget spent '
-              f'({budget:.0f}s); restored={restored} labeled={labeled}')
+              f'({budget:g}s); restored={restored} labeled={labeled}{extra}')
         return parsed
     if restored or labeled:
         print(f'[stated-time] restored={restored} labeled={labeled}')
     return parsed
 
 
-def _repair_rows(parsed, email_list, family_tz, deadline):
+def _pending_titles(parsed, start):
+    """Row titles from `start` onward that this pass had not finished."""
+    rows = list((parsed or {}).get('events') or [])
+    if start is None:
+        pending = rows
+    else:
+        pending = []
+        seen = False
+        for row in rows:
+            if row is start:
+                seen = True
+            if seen:
+                pending.append(row)
+    titles = []
+    for row in pending:
+        if not _needs_clock(row):
+            continue
+        title = str(row.get('title') or '').strip()
+        if title:
+            titles.append(title)
+    return titles
+
+
+def _needs_clock(row):
+    """A row this pass might still rewrite. An empty time is not waiting.
+    A clock with no zone still is, in case the email stated one."""
+    if _skip(row):
+        return False
+    phrase = bool(_PHRASE.match(str(row.get('time') or '')))
+    have = '' if phrase else (dsr._clock_of(row.get('time')) or '')
+    return bool(phrase or have)
+
+
+def _repair_rows(parsed, index, family_tz, deadline):
     restored = labeled = 0
     for row in parsed.get('events') or []:
-        if _skip(row):
+        if not _needs_clock(row):
             continue
         phrase = bool(_PHRASE.match(str(row.get('time') or '')))
         have = '' if phrase else (dsr._clock_of(row.get('time')) or '')
-        if not phrase and not have:
-            continue
         try:
-            readings = _readings(row, email_list, deadline)
+            readings = _readings(row, index, deadline)
         except _OutOfTime:
-            raise _OutOfTime(restored, labeled)
+            raise _OutOfTime(restored, labeled, _pending_titles(parsed, row))
         chosen = _choose(readings)
         if not chosen:
             continue
@@ -186,35 +234,230 @@ def _repair_rows(parsed, email_list, family_tz, deadline):
 
 
 def _check(deadline):
-    if deadline is not None and time.monotonic() > deadline:
+    if deadline is not None and time.monotonic() >= deadline:
         raise _OutOfTime()
 
 
-def _readings(row, emails, deadline=None):
-    out = []
-    for email in emails:
-        _check(deadline)
-        text = dsr._email_text(email)
-        if not _about(email, row, text):
+class _LetterRead:
+    """One letter's emails, split once. Dies with the call that built it."""
+
+    def __init__(self, emails, deadline):
+        self.slots = []
+        self._tokens = {}
+        self._sibs = {}
+        for em in emails:
+            _check(deadline)
+            text = dsr._email_text(em)
+            units = tuple(dsr._units(text))
+            prepared = []
+            for i, unit in enumerate(units):
+                if i % 40 == 0:
+                    _check(deadline)
+                prepared.append(_prepare_clauses(unit))
+            self.slots.append({
+                'email': em,
+                'text': text,
+                'words': dsr._words(text),
+                'units': units,
+                'clauses': prepared,
+                'zone': _global_zone_phrase(text),
+                'unit_words': tuple(dsr._words(u) for u in units),
+                'unit_sibs': tuple(dsr._siblings(u) for u in units),
+            })
+
+    def _row_bits(self, row):
+        key = id(row)
+        if key not in self._tokens:
+            self._tokens[key] = dsr._instance_tokens(row, 'event')
+            self._sibs[key] = dsr._siblings(dsr._instance_text(row, 'event'))
+        return self._tokens[key], self._sibs[key]
+
+    def about(self, slot, row):
+        """This email may state this row's clock. Another account's mail
+        never may, even when the words match."""
+        email = slot['email']
+        if not _same_account(email, row):
+            return False
+        if _owns(email, row):
+            return True
+        inst, row_sib = self._row_bits(row)
+        if not inst:
+            return False
+        email_words = slot['words']
+        if not any(dsr._covered(w, email_words) for w in inst):
+            return False
+        for got, sib in zip(slot['unit_words'], slot['unit_sibs']):
+            if _binds_sets(inst, got, email_words, row_sib, sib):
+                return True
+        return False
+
+
+def _binds_sets(inst, got, email_words, row_siblings, unit_siblings):
+    """The same test as date_second_read._binds_row, on words already read."""
+    if not inst:
+        return False
+    shared = 0
+    for word in inst:
+        if dsr._covered(word, got):
+            shared += 1
             continue
-        when = _received(email)
-        # A clock counts only beside the event it belongs to. A comma,
-        # a semicolon, or a joining word can start the next event.
-        clauses = []
-        for unit in dsr._units(text):
-            clauses.extend(_same_event_clauses(unit))
-        tied = []
-        for n, c in enumerate(clauses):
-            if n % 50 == 0:
-                _check(deadline)
-            if _tied_to_row(c, row, text):
-                tied.append(c)
-        kind, stmt = _collect(tied, text, when, row)
-        if kind == 'tie':
+        if any(ch.isdigit() for ch in word):
+            return False
+        if email_words is not None and not dsr._covered(word, email_words):
+            continue
+        return False
+    if not shared:
+        return False
+    return row_siblings == unit_siblings
+
+
+def _readings(row, index, deadline=None):
+    out = []
+    tokens, row_sib = index._row_bits(row)
+    title_norm = dsr._norm(row.get('title') or '')
+    for slot in index.slots:
+        _check(deadline)
+        if not index.about(slot, row):
+            continue
+        text = slot['text']
+        when = _received(slot['email'])
+        # A clock counts beside the event, or in the very next breath when
+        # that breath names no other event. A noun in front of a clock is
+        # a different event and ends the breath.
+        found = []
+        carry = False
+        seen = 0
+        tied_up = False
+        for clauses in slot['clauses']:
+            # A bare time earlier in THIS sentence can belong to the
+            # event named later in it. It does not cross a sentence.
+            pending = None
+            for i, clause in enumerate(clauses):
+                if seen % 80 == 0:
+                    _check(deadline)
+                seen += 1
+                got = _take_clause(
+                    clause, clauses[i + 1:], row, text, when,
+                    slot['words'], tokens, row_sib, title_norm, carry,
+                    slot['zone'])
+                kind = got[0]
+                if kind == 'tie':
+                    tied_up = True
+                    break
+                if kind == 'keep':
+                    continue
+                if kind == 'clear':
+                    pending = None
+                    carry = False
+                    continue
+                if kind == 'clock':
+                    if pending and not got[1]:
+                        found.append(pending)
+                    pending = None
+                    carry = True
+                    if got[1]:
+                        found.append(got[1])
+                    continue
+                if kind == 'pure':
+                    if carry and got[1]:
+                        found.append(got[1])
+                        carry = False
+                    else:
+                        pending = got[1]
+                        if got[1] is None and got[2]:
+                            tied_up = True
+                            break
+                    continue
+                if kind == 'hold':
+                    # The clock introduces the event named later in this
+                    # sentence. The event named before does not take it.
+                    pending = got[1]
+                    continue
+            if tied_up:
+                break
+        if tied_up:
             out.append(('tie', when, None))
-        elif kind == 'one':
-            out.append(('one', when, stmt))
+            continue
+        clocks = {s['hhmm'] for s in found}
+        if len(clocks) > 1:
+            out.append(('tie', when, None))
+        elif len(clocks) == 1:
+            out.append(('one', when, _best(found)))
     return out
+
+
+def _take_clause(clause, later, row, email_text, when, email_words,
+                 tokens, row_sib, title_norm, carry, global_zone):
+    """What this clause does to the event being read.
+
+    Returns (kind, clock_or_None, flag). kind is clock / pure / hold /
+    keep / clear / tie. flag is only set when a pure breath was itself
+    a tie.
+    """
+    if clause['intro']:
+        got = _clocks_from_shape(
+            clause['shape'], clause['text'], email_text, when, row,
+            trust=True, global_zone=global_zone)
+        if got == 'tie':
+            return ('tie', None, False)
+        if any(c['opens_named'] for c in later):
+            return ('hold', got, False)
+        if carry and got:
+            return ('pure', got, False)
+        if got:
+            return ('pure', got, False)
+        return ('keep', None, False)
+    if _clause_about_row(clause, email_words, tokens, row_sib, title_norm):
+        got = _clocks_from_shape(
+            clause['shape'], clause['text'], email_text, when, row,
+            trust=False, global_zone=global_zone)
+        if got == 'tie':
+            return ('tie', None, False)
+        return ('clock', got, False)
+    if clause['pure']:
+        got = _clocks_from_shape(
+            clause['shape'], clause['text'], email_text, when, row,
+            trust=True, global_zone=global_zone)
+        if got == 'tie':
+            return ('pure', None, True)
+        return ('pure', got, False)
+    if not clause['activity'] and not _foreign_event_between(clause['text'], row):
+        return ('keep', None, False)
+    return ('clear', None, False)
+
+
+def _clause_about_row(clause, email_words, tokens, row_sib, title_norm):
+    """This one clause is about this event. "Class party" is stripped as
+    generic before binding, so the title itself has to be written here."""
+    if tokens and _binds_sets(
+            tokens, clause['words'], email_words, row_sib, clause['sibs']):
+        return True
+    return len(title_norm) >= 3 and title_norm in clause['norm']
+
+
+def _prepare_clauses(unit):
+    """Split one unit once. The clocks and the words do not depend on
+    which row is being read."""
+    texts = _same_event_clauses(unit)
+    clauses = []
+    for text in texts:
+        shape = _clock_shape(text)
+        activity = _activity_words(text)
+        clauses.append({
+            'text': text,
+            'words': dsr._words(text),
+            'sibs': dsr._siblings(text),
+            'norm': dsr._norm(text),
+            'activity': activity,
+            'opens_named': bool(_OPENS_NAMED_RE.match(text)),
+            'intro': False,
+            'pure': (not activity) and bool(shape['pieces']),
+            'shape': shape,
+        })
+    for i, clause in enumerate(clauses):
+        if i < len(clauses) - 1 and _INTRO_CLOCK_RE.match(clause['text']):
+            clause['intro'] = True
+    return clauses
 
 
 # A comma, a semicolon, or a joining word starts a new event only when
@@ -297,41 +540,55 @@ def _names_another_event(clause):
     return bool(_event_nouns(clause))
 
 
+# A sentence-opening participle whose only job is the clock that
+# follows it, with the sentence continuing after a comma:
+# "Beginning at 11am, the students leave". "Bowling at 6 PM" is not
+# this. Nothing continues after that clock, so the word is the event.
+_INTRO_CLOCK_RE = re.compile(
+    r'(?i)^([A-Za-z\']+ing)\s+(?:at|from|by)\s+'
+    r'(?:'
+    r'\d{1,2}(?::\d{2})?\s*[ap]\.m\.?'
+    r'|\d{1,2}(?::\d{2})?\s*[ap]m'
+    r'|noon|midnight'
+    r'|\d{1,2}:\d{2}'
+    r')\s*$')
+# The rest of that sentence names an event of its own when it opens
+# with one: "the dance begins", "Sunday's concert". "both students
+# will leave" does not open with an event.
+_OPENS_NAMED_RE = re.compile(
+    r'(?i)^(?:'
+    r'(?:' + _WEEKDAY_ALT + r")(?:'s)?\s+"
+    r"|[A-Za-z]+'s\s+"
+    r'|(?:the|a|an|our|your|their|its|this|that)\s+'
+    r")([A-Za-z][A-Za-z']*)")
+
+
+def _activity_words(clause):
+    """Words that name a thing at all, including ones too generic to say
+    which row ("game", "practice", "meeting"). A clock, a date, or a
+    stop word does not. This is not the "which row" test."""
+    text = _CLOCK_SPAN_RE.sub(' ', clause or '')
+    text = _ZONE_PHRASE.sub(' ', text)
+    text = _ORDINAL_RE.sub(' ', text)
+    text = dsr._TITLE_DATE_RE.sub(' ', text.lower())
+    out = set()
+    for word in re.findall(r'[a-z0-9]+', text):
+        if len(word) < 3 and not any(ch.isdigit() for ch in word):
+            continue
+        if word.isdigit():
+            continue
+        if word in dsr._STOP_TOKENS or word in dsr._WEEKDAY_WORDS or word in dsr._MONTH_WORDS:
+            continue
+        out.add(word)
+    return out
+
+
 def _event_nouns(clause):
-    stripped = _CLOCK_SPAN_RE.sub(' ', clause or '')
+    raw = clause or ''
+    stripped = _CLOCK_SPAN_RE.sub(' ', raw)
     stripped = _ZONE_PHRASE.sub(' ', stripped)
     stripped = _ORDINAL_RE.sub(' ', stripped)
     return {w for w in dsr._words(stripped) if not w.isdigit()}
-
-
-def _tied_to_row(clause, row, email_text):
-    """This one clause is about this event. A sentence that continues
-    into a different event is not this event's clause."""
-    if len(_same_event_clauses(clause)) != 1:
-        return False
-    if dsr._binds_row(clause, row, 'event', email_text):
-        return True
-    # "Class party" is stripped as generic before binding, so the title
-    # itself has to be written in this clause. Not in the sentence that
-    # merely contains it and then a different event's clock.
-    title = dsr._norm(row.get('title') or '')
-    return len(title) >= 3 and title in dsr._norm(clause)
-
-
-def _collect(units, email_text, when, row):
-    found = []
-    for unit in units:
-        got = _unit_statement(unit, email_text, when, row)
-        if got == 'tie':
-            return 'tie', None
-        if got:
-            found.append(got)
-    clocks = {s['hhmm'] for s in found}
-    if len(clocks) > 1:
-        return 'tie', None
-    if len(clocks) == 1:
-        return 'one', _best(found)
-    return None, None
 
 
 # date_second_read's clock pattern ends on a word boundary, which falls
@@ -442,43 +699,21 @@ def _clock_belongs(text, clock_start, clock_end, row):
     return False
 
 
-def _unit_statement(unit, email_text, when, row):
-    """A clock counts only inside the clause that names this event."""
-    clauses = [c for c in _same_event_clauses(unit)
-               if _tied_to_row(c, row, email_text)]
-    found = []
-    for clause in clauses:
-        got = _clocks_of_clause(clause, email_text, when, row)
-        if got == 'tie':
-            return 'tie'
-        if got:
-            found.append(got)
-    clocks = {s['hhmm'] for s in found}
-    if len(clocks) > 1:
-        return 'tie'
-    if len(clocks) == 1:
-        return _best(found)
-    return None
-
-
-def _clocks_of_clause(unit, email_text, when, row):
-    # Two events in one string have no single clock. The caller passes
-    # one event's clause. A clock counts only when no other event is
-    # named between this row and that clock.
-    if len(_same_event_clauses(unit)) != 1:
-        return None
-    text = unit or ''
-    starts = []
-    spans = {}
+def _clock_shape(text):
+    """The start clocks in one clause. Nothing here depends on the row,
+    so a letter computes it once and every row reuses it."""
+    if len(_same_event_clauses(text or '')) != 1:
+        return {'pieces': []}
+    text = text or ''
+    pieces = []
+    by_hhmm = {}
     covered = []
     for (a, b), start, _end in dsr._shared_meridiem_ranges(text):
         b = _abbr_period(text, b, text[a:b])
         covered.append((a, b))
-        if not _clock_belongs(text, a, b, row):
-            continue
-        if start not in spans:
-            starts.append(start)
-            spans[start] = (a, b)
+        if start not in by_hhmm:
+            by_hhmm[start] = len(pieces)
+            pieces.append({'hhmm': start, 'a': a, 'b': b})
     prev_end = None
     for match in _CLOCK_SPAN_RE.finditer(text):
         if any(a <= match.start() < b for a, b in covered):
@@ -494,39 +729,60 @@ def _clocks_of_clause(unit, email_text, when, row):
             is_end = True
         elif dsr._END_CUE_RE.search(before[-24:]):
             is_end = True
-        # Another event between this row and this clock: the clock is
-        # not this row's. Leave it out rather than guess.
-        if not _clock_belongs(text, match.start(), end, row):
-            prev_end = None
-            continue
         prev_end = end
         if is_end:
-            if starts:
-                left, _right = spans[starts[-1]]
-                spans[starts[-1]] = (left, end)
+            if pieces:
+                pieces[-1]['b'] = end
             continue
-        if hhmm not in spans:
-            starts.append(hhmm)
-            spans[hhmm] = (match.start(), end)
+        if hhmm not in by_hhmm:
+            by_hhmm[hhmm] = len(pieces)
+            pieces.append({'hhmm': hhmm, 'a': match.start(), 'b': end})
         else:
-            left, right = spans[hhmm]
-            if end - match.start() > right - left:
-                spans[hhmm] = (match.start(), end)
-    if len(starts) > 1:
+            piece = pieces[by_hhmm[hhmm]]
+            if end - match.start() > piece['b'] - piece['a']:
+                piece['a'] = match.start()
+                piece['b'] = end
+    kept = []
+    for piece in pieces:
+        verbatim = _with_zone(text, piece['a'], piece['b'])
+        if verbatim:
+            piece['verbatim'] = verbatim
+            kept.append(piece)
+    return {'pieces': kept}
+
+
+def _clocks_from_shape(shape, text, email_text, when, row, trust,
+                       global_zone=None):
+    """`trust` is a breath that names no other event, so the row's name
+    does not have to be repeated beside the clock. `global_zone` is the
+    email's zone, already read once for this call."""
+    pieces = shape['pieces']
+    if not trust:
+        pieces = [p for p in pieces
+                  if _clock_belongs(text, p['a'], p['b'], row)]
+    if len(pieces) > 1:
         return 'tie'
-    if len(starts) != 1:
+    if len(pieces) != 1:
         return None
-    left, right = spans[starts[0]]
-    verbatim = _with_zone(text, left, right)
-    if not verbatim:
-        return None
-    return _decorate(verbatim, email_text, when, starts[0])
+    return _decorate(pieces[0]['verbatim'], email_text, when, pieces[0]['hhmm'],
+                     global_zone)
 
 
-def _decorate(verbatim, email_text, when, hhmm):
+def _clocks_of_clause(unit, email_text, when, row, trust=False):
+    # Two events in one string have no single clock. The caller passes
+    # one event's clause. A clock counts only when no other event is
+    # named between this row and that clock.
+    text = unit or ''
+    return _clocks_from_shape(
+        _clock_shape(text), text, email_text, when, row, trust)
+
+
+def _decorate(verbatim, email_text, when, hhmm, global_zone=None):
     zone = _zone_phrase(verbatim)
     if not zone:
-        zone = _global_zone_phrase(email_text)
+        if global_zone is None:
+            global_zone = _global_zone_phrase(email_text)
+        zone = global_zone
         if zone:
             verbatim = f'{verbatim} {zone}'
     return {
@@ -732,14 +988,6 @@ def _owns(email, row):
     if have == want:
         return True
     return min(len(have), len(want)) >= 12 and (want in have or have in want)
-
-
-def _about(email, row, text):
-    if not _same_account(email, row):
-        return False
-    if _owns(email, row):
-        return True
-    return any(dsr._binds_row(u, row, 'event', text) for u in dsr._units(text))
 
 
 def _received(email):
