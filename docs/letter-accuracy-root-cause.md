@@ -4,6 +4,8 @@ Root-cause analysis and the design that replaces the patch loop. Written for Git
 
 This doc uses counts, mistake types, and short made-up examples. It does not name a family, quote a real inbox, or copy an address.
 
+> **Revised after Astra's review, Oct 19, 2026.** Astra (Codex) reviewed this design and the plan built on it; every finding was accepted, and Astra signed off on the revised direction on the Notion page "For Astra: unravel the letter pipeline" (under "The plan to fix the letters"). The sections below are the analysis and the mechanism, unchanged. **The order of work, the stop conditions and the rules that now bind the build are in the section "Revised order of work (Oct 19)" at the end, which supersedes the "Milestones" table under "Target and eval".** The same rules are in `AGENTS.md` and `CLAUDE.md` (PR 683).
+
 ## The answer
 
 We do not read an email and copy the facts. A model writes a new sentence. Later steps rewrite, merge, carry, or fill that sentence. Almost none of them keep the exact words and the exact spot in that family's own email.
@@ -306,7 +308,7 @@ Today, on the days a report was found: 34 to 46 families, and at least one cross
 | Repeat | 16 |
 | Date missing | 6, from Oct 14, the last day that note printed it |
 
-**Milestones.** Target weeks. A week slips if the gate before it is not green.
+**Milestones (superseded Oct 19; kept as history).** The order below was replaced by the revised order of work at the end of this doc after Astra's review: measurement first, then complete source capture, then linked facts, then item state, then a controlled pilot, and only then deleting old rules one at a time. The dates here are the original targets.
 
 1. **Week of Oct 20, 2026.** The eval below runs on every pull request and is red on today's code for each mistake type it covers. The cross-account case is red. The fixture baseline below is recorded from that red run. No production change yet.
 2. **Week of Oct 27, 2026.** Per-account calendars and the send-time account check are live. The morning note shows zero cross-account items. Fact mistakes may still be high.
@@ -354,3 +356,39 @@ If the span rewrite (week 3) slips, weeks 1 and 2 ship anyway. The isolation fix
 ## What this doc does not do
 
 It does not change code, flip a flag, or deploy. It does not claim `/admin/flags` was read. Code defaults and the delivered reports are the evidence for what is on. It does not split a day's family total across steps, because the reports do not. The example tally is labeled as examples. The urgent isolation fix is #648, and it should land before this design is built. This doc is the map and the gate for that work, and for the fact mistakes the patches have not moved.
+
+## Revised order of work (Oct 19)
+
+Written after Astra's review and sign-off. Where this section and an earlier section disagree, this section wins. It changes no code.
+
+### Six rules that bind every change
+
+1. **A fact is a copy, never a sentence.** A date, time, place, amount, kid or condition in a letter is a slice of the family's own email (message id plus position) or of the family's own copy of a school calendar. Each span also carries its **role** (event day, deadline, booking day, sent day, changed day), the kid or group it applies to, its condition and its status (open, cancelled, done, no action needed). The writer picks and frames; code copies; the pre-send check verifies the final meaning against the passage, not just the substring. Instruction sentences use fixed patterns; generated prose is limited to framing; titles, subjects and opening lines are built from facts plus a template. "Cancelled" and "no action needed" are facts with their own role. A fact the check cannot find in its passage is blanked and the row stays.
+2. **Order of work:** trusted measurement, then complete source capture, then linked facts, then item state, then a controlled pilot, then deletion of old rules one at a time. Nothing later starts before the gate before it is green.
+3. **No fold, floor, audit or date check is deleted before item state ships.** A newly failing fixture case is never an expected failure. Each old rule is deleted only after its replacement is shown to cover that rule's own cases in the answer set, and a rise in the category it guarded restores it the same day.
+4. **The hiding contract.** A row leaves the active letter only when a span proves it is completed, cancelled or expired (history and the Hidden-footer undo are kept), or when the picker never selected it, which is not a hide. The picker exception applies to newly considered material only: an unresolved item already carried from an earlier letter still needs evidence of completion, cancellation or expiry to leave. A junk judgement is never a hide. Another account's source is never a hide either; it stops the send.
+5. **Missing evidence has three visible states.** A confirmed ask with an unclear deadline stays in To do and says "deadline unclear". An unproven obligation or condition prints as a neutral, source-backed note, never as an imperative. A completed, cancelled or expired obligation leaves the active list and keeps its history. Blanked facts, uncertain items and "go check your inbox" lines are counted on the scoreboard, so the letter cannot look more accurate by becoming less useful. Nothing potentially urgent is buried under a catch-all heading.
+6. **The scoreboard always says how many letters were fully checked.** An ungraded letter is never a clean letter. "About 40 of 56" is a reported signal from an AI fact check with incomplete coverage, not a measured prevalence. Under the headline: consequential wrong facts, missed required actions, repeats or clutter, delivery failures, source coverage, blanked or uncertain facts. Proposed release rule: no known consequential wrong fact, no missing required action and no account leak in the reviewed sample; one observed critical defect stops widening. "Under 3 of 56" is a management target only.
+
+### The slices, their gates and their stop conditions
+
+| Slice | Lands | Stop condition |
+| --- | --- | --- |
+| 0. Trusted measurement | Isolation fix (PR 668) merged. The three blind spots in the letter facts test fixed: a newly failing case fails the build; the real-writer cases run nightly and on demand for every release candidate, naming the writer vendor and model that ran; the display check reads the rendered row only, with a separate check of the stored record. Scoreboard shows checked and unchecked counts and the categories above. First complete-source sample verified complete, then graded. | Nothing else starts until a newly failing case fails the build and the live-writer run exists. |
+| 1. Complete source capture | Immutable stored bodies, attachment bytes beside their transcription, and invites, per account; an input inventory per letter with a measured size and time limit and no silent cut; the footer cut taken from the end of the body backward; captures on for the pilot families; an independent answer set labeled from complete sources before any generated letter is read, with a hidden subset nobody building ever sees. | Any silent cut or any cross-account read found in the inventory stops the slice. A capture is "complete" only when its inventory lists every eligible source, original attachment, invite, failed input and the context available at send time; until then the sample is labeled incomplete or ungraded, never clean. |
+| 2. Linked facts | The writer returns spans with roles beside its rows; code copies dates, times, places, amounts and conditions; relative dates computed from the email's own send date and timezone and checked against independently labeled examples; the pre-send check with the three missing-evidence states. Shadow first (logged, letters unchanged), then the pilot families. | A consequential wrong fact or a missed required action in the pilot sample stops widening. |
+| 3. Item state | One lasting id per item; carry-forward by id; explicit change evidence (a newer message must state the change; silence is not a change); confirmations close only the matching task for that kid or booking; existing saved items migrated with a reversible transition (new fields added, old fields untouched until a later deletion step). An event and its sign-up deadline, each occurrence of a repeated class, pickup and drop-off, and separate purchases are distinct items. Stable source identifiers are preferred where they exist. | Yesterday's version returning, or a confirmation closing the wrong kid's task, stops the slice. |
+| 4. Controlled pilot | Four to eight varied families, approved by Alix, on the new path end to end for at least two school weeks: new and pre-built letters, dashboard, See email links, calendar actions. Measured: fully checked letters with no consequential wrong fact; obligations still missed; what families still had to open their inbox for, check or clean up (asked weekly with concrete examples); then continued use and renewal at the offered price. See email taps are a supporting signal only, never proof of less work. | One critical defect pauses the pilot and widens nothing. Widening needs this evidence and Alix's approval. |
+| 5. Delete redundant rules | One rule at a time, in this order: the two date checks; the acting powers of the checker and the second reader; the six folds and the repeat judge; the kid-tag audit; the junk floors; the old carry-forward and reminder matching. Each only after its replacement covers that rule's own cases in the answer set. | Any rise in the category the rule guarded restores it the same day. |
+
+### Release requirement
+
+Every release candidate needs its own fresh passing run of the letter facts check with the real writer, for that exact code, prompt and model, against the frozen answer set, read off the final displayed letter. A nightly job existing, or a pass on another version, is not a pass for the candidate. Routine frequency of the nightly run is a budget decision; the per-candidate requirement is not.
+
+### What the honest harness found on its first run (Oct 19)
+
+Reading the rendered row only, with no help from the draft, one case that used to pass fails: an ordinary (non-compact) one-brain event with a clock and a last day prints as one day ("Wed, Oct 21 · 10:00 AM" for conferences the email says run Oct. 21-22). The old display check credited the last day from the draft. That case is now recorded as failing in the fixture baseline with its reason, not as an expected failure, and the renderer defect is on the project card. The stored record also has no place column, so a carried row can never bring a location back; that is a finding for slice 3, not a harness choice.
+
+### Still open, kept visible
+
+Who labels the answer set (an independent reviewer from the checker's house is proposed; provider identity alone does not make a reviewer correct, so labels are made before any generated letter is seen, the held-back subset stays out of development, and consequential disputes are resolved independently). The storage cost of keeping original attachment bytes per account. Whether the live-writer run can be afforded nightly or three times a week. The pilot families, which Alix picks.
