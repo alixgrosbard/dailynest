@@ -19,10 +19,20 @@ proves. It never drops a row, and it cannot see these without a verdict:
 Everything here reads the clause of the row's OWN email that is about that
 row (date_second_read._units + _binds_row); one range per bound clause,
 never one range for a whole multi-item email. A row with no source id, or
-whose source is not in hand, is not touched. Nothing is kept between calls:
-the email lookup lives and dies inside one call, so one family's mail can
-never reach another family's letter. No flag: it only ever agrees with an
-email the family already received.
+whose source is not in hand, is not touched.
+
+Choosing the date is separate from reading one (issue 655, reopened). An
+action's date is the deadline its sources state, not a later day the same
+email gives the event. A later email replaces that date only when it is
+the same item: it shares the item's own link, and the deadline sentence
+does not name a different thing. The newest email's deadline wins. If
+that day is already past by more than the stale grace and the row shows
+a later day, the to-do leaves. If it is still upcoming, the row takes
+that day. Two event rows with the same name, from two emails, less than
+a week apart, become one row: the earlier email's day, plus a note that
+the dates differ. A week apart is the next occurrence and stays two rows.
+Nothing is kept between calls. The emails of one call are the only mail
+it can see, so one account's letter cannot pick up another account's date.
 """
 import re
 from datetime import date, datetime, timedelta
@@ -583,6 +593,374 @@ def _repair_event(row, em, letter_day, counts):
 
 # ------------------------------------------------------------------- the call
 
+# A link is this item's own id when the path carries a number of four or
+# more digits. A host, a short id, or a slug with no number is not an item.
+# Query strings are stripped so a tracking suffix is not a second item.
+_URL_RE = re.compile(r'https?://[^\s<>"\')\]]+', re.I)
+_DATES_DIFFER = 'Dates differ in the emails.'
+_GENERIC_CHILD = frozenset({'', 'family', 'both', 'unknown', 'all', 'everyone'})
+
+
+def _stable_links(text):
+    """Full paths that carry a long numeric id.
+
+    A bare host, a short id, or a slug with no number is not one item.
+    A footer that is only a name (`instagram.com/someschool`) never
+    matches. Query strings are stripped so a tracking suffix is not a
+    second item.
+    """
+    found = set()
+    for raw in _URL_RE.findall(str(text or '')):
+        base = raw.split('#', 1)[0].split('?', 1)[0].rstrip('.,);')
+        path = base.split('://', 1)[-1].lower()
+        slash = path.find('/')
+        if slash < 0:
+            continue
+        if not re.search(r'/\d{4,}(?:/|$)', path[slash:]):
+            continue
+        found.add(path)
+    return found
+
+
+def _item_links(text, pool, row, kind):
+    """Links in this email that name this row and nothing else.
+
+    A link that also appears on mail which never uses the row's words
+    is chrome (a footer, a course home), not this item.
+    """
+    inst = dsr._instance_tokens(row, kind)
+    mine = _stable_links(text)
+    if not mine or not inst:
+        return set()
+    good = set()
+    for link in mine:
+        chrome = False
+        for em in pool:
+            body = dsr._email_text(em)
+            if link not in _stable_links(body):
+                continue
+            if not any(dsr._covered(w, dsr._email_words(body)) for w in inst):
+                chrome = True
+                break
+        if not chrome:
+            good.add(link)
+    return good
+
+
+def _covers_row(units, row, kind, email_text):
+    """Clauses that together name this row.
+
+    The same coverage rule as one clause (_binds_row): every word of the
+    row is in the union, or absent from the whole email. A deadline in
+    one sentence and the event's name in the next still name one to-do.
+    """
+    inst = dsr._instance_tokens(row, kind)
+    if not inst:
+        return []
+    email_words = dsr._email_words(str(email_text or ''))
+    relevant = []
+    union = set()
+    for unit in units or []:
+        got = dsr._words(unit)
+        if any(dsr._covered(w, got) for w in inst):
+            relevant.append(unit)
+            union |= got
+    if not relevant:
+        return []
+    for w in inst:
+        if dsr._covered(w, union):
+            continue
+        if any(ch.isdigit() for ch in w):
+            return []
+        if not dsr._covered(w, email_words):
+            continue
+        return []
+    if not any(dsr._covered(w, union) for w in inst):
+        return []
+    return relevant
+
+
+def _claim_is_another_item(clause, row, kind):
+    """True when a word inside the row's own name belongs to something else.
+
+    Words in front of the name are the email's label ("Assignment Due
+    Date Changed:"). A word between the name and the date is a different
+    item ("Lab Report Reflection"). Cue words and the row's own words
+    are not that.
+    """
+    inst = dsr._instance_tokens(row, kind)
+    if not inst:
+        return True
+    first = None
+    for match in re.finditer(r'[a-z0-9]+', str(clause or '').lower()):
+        if any(dsr._covered(w, {match.group(0)}) for w in inst):
+            first = match.start()
+            break
+    if first is None:
+        return True
+    for word in dsr._words(str(clause)[first:]):
+        if dsr._covered(word, inst):
+            continue
+        if any(ch.isdigit() for ch in word):
+            continue
+        # A short word ("now", "is") does not name a different item. The
+        # same four-letter bar the rest of the letter uses for a word that
+        # says which thing a row is.
+        if len(word) < 4:
+            continue
+        if word in dsr._CUE_NOISE or word in dsr._CONTINUATION_WORDS:
+            continue
+        return True
+    return False
+
+
+def _deadline_days(units, row, kind, email_text, anchor):
+    """Deadline days these clauses state for this row.
+
+    A fully bound clause uses the strict reader. A clause that only
+    carries some of the row's words still counts when the cue's own
+    words name the row, so a deadline sitting in the next sentence is
+    not thrown away.
+    """
+    inst = dsr._instance_tokens(row, kind)
+    found = set()
+    for unit in units or []:
+        strict = _deadlines(unit, row, email_text, anchor)
+        if strict or dsr._binds_row(unit, row, kind, email_text):
+            found |= set(strict)
+            continue
+        for day, _start, _end, cue in dsr._abs_hits(unit, anchor):
+            if not cue:
+                continue
+            if any(dsr._covered(w, dsr._words(cue)) for w in inst):
+                found.add(day)
+    return found
+
+
+def _grace_days():
+    try:
+        from row_hygiene import STALE_TODO_GRACE_DAYS
+        return int(STALE_TODO_GRACE_DAYS)
+    except Exception:  # noqa: BLE001
+        return 3
+
+
+def _sent_day(em):
+    return dsr._email_day(em) or date.min
+
+
+def _emails_in_call(emails, originals):
+    """The mail this call was handed, once each. Nothing else."""
+    out = []
+    seen = set()
+    pool = list(emails or [])
+    if isinstance(originals, dict):
+        pool.extend(originals.values())
+    for em in pool:
+        if not isinstance(em, dict):
+            continue
+        gid = str(em.get('gmail_id') or em.get('id') or '').strip()
+        key = gid or id(em)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(em)
+    return out
+
+
+def _note_dates_differ(row):
+    desc = str(row.get('description') or '')
+    if _DATES_DIFFER.lower() in desc.lower():
+        return False
+    row['description'] = (desc + ' ' + _DATES_DIFFER).strip()
+    return True
+
+
+def _child_key(row):
+    return str(row.get('child') or row.get('child_name') or '').strip().casefold()
+
+
+def _children_can_share(rows):
+    named = [c for c in (_child_key(r) for r in rows) if c not in _GENERIC_CHILD]
+    return len(set(named)) <= 1
+
+
+def _drop_row(parsed, key, row):
+    items = parsed.get(key)
+    if not isinstance(items, list):
+        return False
+    for i, it in enumerate(items):
+        if it is row:
+            del items[i]
+            return True
+    return False
+
+
+def _reconcile_actions(parsed, emails, by_id, originals, letter_day,
+                       parent_fixed_ids, counts):
+    """One deadline per to-do.
+
+    The deadline the sources state is the to-do's day. A later day in the
+    same email (the party, the letter's own day) is not. A later email
+    replaces that day only when it shares this item's link and its
+    deadline sentence is still about this item. A past day drops the row
+    only when the row is sitting on a later day and the deadline is past
+    the stale grace. A day that is still coming replaces the row only
+    when a later email, not the cited one, is the source of it.
+    """
+    grace = _grace_days()
+    pool = _emails_in_call(emails, originals)
+    items = parsed.get('action_items')
+    if not isinstance(items, list):
+        return
+    for row in list(items):
+        try:
+            if _hands_off(row, parent_fixed_ids):
+                continue
+            cited = _find_email(row, by_id, originals)
+            if not isinstance(cited, dict):
+                continue
+            cited_text = dsr._email_text(cited)
+            cited_links = _item_links(cited_text, pool, row, 'action')
+            claims = []
+            for em in pool:
+                text = dsr._email_text(em)
+                same = em is cited
+                if not same and not (
+                        cited_links and cited_links & _stable_links(text)):
+                    continue
+                anchor = dsr._email_day(em) or letter_day
+                units = dsr._units(text)
+                if same:
+                    covered = _covers_row(units, row, 'action', text)
+                else:
+                    covered = [u for u in units
+                               if not _claim_is_another_item(u, row, 'action')
+                               and _covers_row([u], row, 'action', text)]
+                if not covered:
+                    continue
+                dues = _deadline_days(covered, row, 'action', text, anchor)
+                if len(dues) != 1:
+                    continue
+                # On the same day, the other email sorts after the cited
+                # one, so a same-day notice still wins.
+                claims.append((_sent_day(em), 0 if same else 1,
+                               next(iter(dues))))
+            if not claims:
+                continue
+            claims.sort()
+            _sent, from_other, newest_due = claims[-1]
+            current = _day(row.get('deadline'))
+            if current == newest_due:
+                continue
+            if newest_due < letter_day:
+                # Only a row sitting on a later day. A blank day, or a
+                # day already before this deadline, stays for the renderer.
+                if current is None or current <= newest_due:
+                    continue
+                if (letter_day - newest_due).days > grace:
+                    if _drop_row(parsed, 'action_items', row):
+                        counts['closed'] += 1
+                    continue
+                row['deadline'] = _with_clock(row.get('deadline'), newest_due)
+                counts['redated'] += 1
+                continue
+            # Still upcoming. Only a later email about this same item
+            # replaces the day. The cited email's own future cue stays.
+            if not from_other:
+                continue
+            row['deadline'] = _with_clock(row.get('deadline'), newest_due)
+            counts['redated'] += 1
+        except Exception as exc:  # noqa: BLE001
+            print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
+
+
+def _days_about(em, row, kind, anchor):
+    text = dsr._email_text(em)
+    covered = _covers_row(dsr._units(text), row, kind, text)
+    days = set()
+    for unit in covered:
+        for hit in dsr.find_dates(unit, anchor=anchor):
+            day = _day(hit.get('date'))
+            if day is not None:
+                days.add(day)
+    return days
+
+
+def _reconcile_events(parsed, emails, by_id, originals, letter_day,
+                      parent_fixed_ids, counts):
+    """Two emails, one event, two days: one row.
+
+    Three or more rows with the same name are separate occurrences and
+    stay. So does a pair whose email does not state exactly one day, or
+    whose days are too far apart to be one event, or that names two kids.
+    The row from the earlier email stays. The other leaves. The kept
+    row says the dates differ. A gap of a week or more is the next
+    occurrence, not a disagreement, and stays two rows.
+    """
+    from event_reconcile import normalize_title_key
+    items = parsed.get('events')
+    if not isinstance(items, list):
+        return
+    groups = {}
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        key = normalize_title_key(row.get('title'))
+        if not key:
+            continue
+        groups.setdefault(key, []).append(row)
+    for group in groups.values():
+        try:
+            # A third row (another week, a protected calendar row, an
+            # undated copy) means these are not one disagreement.
+            if len(group) != 2 or not _children_can_share(group):
+                continue
+            if any(_hands_off(r, parent_fixed_ids) for r in group):
+                continue
+            dated = []
+            for row in group:
+                em = _find_email(row, by_id, originals)
+                day = _day(row.get('date'))
+                if not isinstance(em, dict) or day is None:
+                    dated = []
+                    break
+                dated.append((row, day, em))
+            if len(dated) != 2:
+                continue
+            sources = {str(dsr._source_id(r) or '') for r, _, _ in dated}
+            days = {d for _, d, _ in dated}
+            if len(sources) != 2 or '' in sources or len(days) != 2:
+                continue
+            # A week or more is the next time this happens, not two emails
+            # disagreeing about one day.
+            if abs((dated[0][1] - dated[1][1]).days) >= 7:
+                continue
+            packed = []
+            for row, _row_day, em in dated:
+                anchor = dsr._email_day(em) or letter_day
+                about = _days_about(em, row, 'event', anchor)
+                # No day, or a list of days: this email is not one claim
+                # about one occurrence.
+                if len(about) != 1:
+                    packed = []
+                    break
+                packed.append((row, em, next(iter(about))))
+            if len(packed) != 2:
+                continue
+            packed.sort(key=lambda t: (_sent_day(t[1]), dsr._source_id(t[0])))
+            keeper, _em, stated = packed[0]
+            if _day(keeper.get('date')) != stated:
+                keeper['date'] = _with_clock(keeper.get('date'), stated)
+                counts['redated'] += 1
+            for row, _em, _stated in packed[1:]:
+                if _drop_row(parsed, 'events', row):
+                    counts['closed'] += 1
+            _note_dates_differ(keeper)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
+
+
 def repair_letter_dates(parsed, emails, letter_day, originals=None,
                         parent_fixed_ids=None) -> dict:
     counts = {'closed': 0, 'redated': 0, 'ranges': 0, 'through': 0}
@@ -607,6 +985,10 @@ def repair_letter_dates(parsed, emails, letter_day, originals=None,
                     _repair_event(row, em, letter_day, counts)
             except Exception as exc:  # noqa: BLE001
                 print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
+    _reconcile_actions(parsed, emails, by_id, originals, letter_day,
+                       parent_fixed_ids, counts)
+    _reconcile_events(parsed, emails, by_id, originals, letter_day,
+                      parent_fixed_ids, counts)
     if any(counts.values()):
         print(f"[letter-dates] closed={counts['closed']} "
               f"redated={counts['redated']} ranges={counts['ranges']} "

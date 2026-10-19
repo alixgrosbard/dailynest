@@ -619,3 +619,286 @@ def test_row_label_carries_the_range_for_a_to_do(_enforce):
             'end_date': '2026-10-15'}
     html = _sender()._v2_one_brain_row(item, 'action', todo=True)
     assert 'Wed, Oct 14 to Oct 15' in html
+
+
+# --------------------------------------- choosing one date (issue 655)
+
+D18 = date(2026, 10, 18)
+_LINK = 'https://school.example.com/courses/9/assignments/555001'
+
+
+def test_a_past_rsvp_is_not_shown_on_the_party_day():
+    # The party is the letter's day. The RSVP deadline is already past.
+    # The to-do leaves. The party stays on its own day.
+    email = {
+        'gmail_id': 'inv1', 'date': 'Thu, 01 Oct 2026 08:00:00 -0400',
+        'subject': 'Birthday',
+        'body': ('Join us for the birthday celebration Sun. Oct. 18, '
+                 '11:00am. RSVP requested before Oct 11.'),
+    }
+    todo = {'task': 'RSVP to the birthday celebration',
+            'deadline': '2026-10-18', 'gmail_id': 'inv1'}
+    party = {'title': 'Birthday celebration', 'date': '2026-10-18',
+             'gmail_id': 'inv1'}
+    parsed = {'action_items': [todo], 'events': [party]}
+    _run(parsed, [email], day=D18)
+    assert parsed['action_items'] == []
+    assert parsed['events'] == [party]
+    assert party['date'] == '2026-10-18'
+
+
+def test_a_later_notice_replaces_the_old_due_date():
+    # Same assignment link. The later email's day is already past, so
+    # the old Oct 30 to-do is not kept.
+    old = {
+        'gmail_id': 'c1', 'date': 'Tue, 01 Sep 2026 09:00:00 -0400',
+        'subject': 'Unit 2 Test on Linear Equations',
+        'body': ('Unit 2 Test on Linear Equations is due Oct 30. ' + _LINK),
+    }
+    newer = {
+        'gmail_id': 'c2', 'date': 'Fri, 18 Sep 2026 09:00:00 -0400',
+        'subject': 'Assignment Due Date Changed',
+        'body': ('Assignment Due Date Changed: Unit 2 Test on Linear '
+                 'Equations due: Sep 29. ' + _LINK),
+    }
+    row = {'task': 'Complete Unit 2 Test on Linear Equations',
+           'deadline': '2026-10-30', 'gmail_id': 'c1'}
+    parsed = {'action_items': [row], 'events': []}
+    _run(parsed, [old, newer], day=D18)
+    assert parsed['action_items'] == []
+    assert '2026-10-30' not in str(parsed)
+
+
+def test_two_emails_that_disagree_print_one_row():
+    school = {
+        'gmail_id': 's1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Carnival',
+        'body': ('Carnival Pancake Breakfast on October 21st. '
+                 'Permission slips due Oct 21.'),
+    }
+    teacher = {
+        'gmail_id': 't1', 'date': 'Wed, 14 Oct 2026 08:00:00 -0400',
+        'subject': 'Note',
+        'body': ('The Carnival Pancake Breakfast is October 22. '
+                 'The release form is due October 22.'),
+    }
+    first = {'title': 'Carnival Pancake Breakfast', 'date': '2026-10-21',
+             'description': '', 'gmail_id': 's1'}
+    second = {'title': 'Carnival Pancake Breakfast', 'date': '2026-10-22',
+              'description': '', 'gmail_id': 't1'}
+    parsed = {'events': [first, second], 'action_items': []}
+    _run(parsed, [school, teacher], day=D18)
+    assert len(parsed['events']) == 1
+    kept = parsed['events'][0]
+    assert kept['date'] == '2026-10-21'
+    assert 'Dates differ' in kept['description']
+    assert '2026-10-22' not in str(parsed['events'])
+
+
+def test_one_account_cannot_change_another_accounts_date():
+    # Not the three wordings above. A later email on this item's own
+    # link moves the date, and only for the account whose mail is in
+    # this call. The next call, another account, keeps its own day.
+    letter = date(2026, 4, 18)
+    first = {
+        'gmail_id': 'a1', 'date': 'Wed, 01 Apr 2026 08:00:00 -0400',
+        'subject': 'Studio recital',
+        'body': ('The studio recital is April 18 at 11am. Return the '
+                 'studio form by April 2. '
+                 'https://studio.example.com/items/884422'),
+    }
+    later = {
+        'gmail_id': 'a2', 'date': 'Fri, 10 Apr 2026 08:00:00 -0400',
+        'subject': 'Studio form',
+        'body': ('The studio form is now due March 20. '
+                 'https://studio.example.com/items/884422'),
+    }
+    row = {'task': 'Return the studio form', 'deadline': '2026-04-18',
+           'gmail_id': 'a1'}
+    parsed = {'action_items': [row], 'events': [
+        {'title': 'Studio recital', 'date': '2026-04-18', 'gmail_id': 'a1'}]}
+    _run(parsed, [first, later], day=letter)
+    assert parsed['action_items'] == []
+    assert parsed['events'][0]['date'] == '2026-04-18'
+
+    other = {'task': 'Return the studio form', 'deadline': '2026-04-18',
+             'gmail_id': 'b1'}
+    other_email = {
+        'gmail_id': 'b1', 'date': 'Wed, 01 Apr 2026 08:00:00 -0400',
+        'subject': 'Studio recital',
+        'body': ('Return the studio form by April 18. '
+                 'https://other.example.com/items/111222'),
+    }
+    parsed_b = {'action_items': [other], 'events': []}
+    _run(parsed_b, [other_email], day=date(2026, 4, 10))
+    assert parsed_b['action_items'] == [other]
+    assert other['deadline'] == '2026-04-18'
+
+
+def test_two_kids_with_the_same_event_name_stay_two_rows():
+    school = {
+        'gmail_id': 'j1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Recital', 'body': 'Piano recital on October 21.',
+    }
+    other = {
+        'gmail_id': 'j2', 'date': 'Tue, 06 Oct 2026 08:00:00 -0400',
+        'subject': 'Recital', 'body': 'Piano recital on October 22.',
+    }
+    jack = {'title': 'Piano recital', 'date': '2026-10-21', 'child': 'Jack',
+            'gmail_id': 'j1'}
+    lucie = {'title': 'Piano recital', 'date': '2026-10-22', 'child': 'Lucie',
+             'gmail_id': 'j2'}
+    parsed = {'events': [jack, lucie], 'action_items': []}
+    _run(parsed, [school, other], day=D18)
+    assert parsed['events'] == [jack, lucie]
+
+
+def test_rows_stay_apart_when_the_emails_do_not_name_a_day():
+    # Same name is not enough. Each email has to state one day for it.
+    a_email = {
+        'gmail_id': 'p1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Hello', 'body': 'See you soon.',
+    }
+    b_email = {
+        'gmail_id': 'p2', 'date': 'Tue, 06 Oct 2026 08:00:00 -0400',
+        'subject': 'Hello', 'body': 'See you tomorrow.',
+    }
+    a = {'title': 'Picture day', 'date': '2026-10-21', 'gmail_id': 'p1'}
+    b = {'title': 'Picture day', 'date': '2026-10-22', 'gmail_id': 'p2'}
+    parsed = {'events': [a, b], 'action_items': []}
+    _run(parsed, [a_email, b_email], day=D18)
+    assert parsed['events'] == [a, b]
+
+
+def test_two_shows_in_one_email_stay_two_rows():
+    email = {
+        'gmail_id': 'shows', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Show',
+        'body': 'The fall show is October 21. The fall show is also October 28.',
+    }
+    a = {'title': 'Fall show', 'date': '2026-10-21', 'gmail_id': 'shows'}
+    b = {'title': 'Fall show', 'date': '2026-10-28', 'gmail_id': 'shows'}
+    parsed = {'events': [a, b], 'action_items': []}
+    _run(parsed, [email], day=D18)
+    assert parsed['events'] == [a, b]
+
+
+def test_a_later_notice_moves_a_due_date_that_is_still_coming():
+    # The new day is sooner, and it has not passed yet. The to-do takes
+    # that day. It does not stay on the old one.
+    old = {
+        'gmail_id': 'm1', 'date': 'Tue, 01 Sep 2026 09:00:00 -0400',
+        'subject': 'Unit 2 Test on Linear Equations',
+        'body': ('Unit 2 Test on Linear Equations is due Oct 30. ' + _LINK),
+    }
+    newer = {
+        'gmail_id': 'm2', 'date': 'Fri, 16 Oct 2026 09:00:00 -0400',
+        'subject': 'Assignment Due Date Changed',
+        'body': ('Assignment Due Date Changed: Unit 2 Test on Linear '
+                 'Equations due: Oct 22. ' + _LINK),
+    }
+    row = {'task': 'Complete Unit 2 Test on Linear Equations',
+           'deadline': '2026-10-30', 'gmail_id': 'm1'}
+    parsed = {'action_items': [row], 'events': []}
+    _run(parsed, [old, newer], day=D18)
+    assert parsed['action_items'] == [row]
+    assert row['deadline'] == '2026-10-22'
+
+
+def test_a_shared_footer_link_does_not_drop_a_real_to_do():
+    # The same Instagram address sits on both emails. It is not this
+    # item, so the older "were due" line cannot remove the Oct 30 to-do.
+    first = {
+        'gmail_id': 'bf1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Book fair',
+        'body': ('Book fair purchase forms are due Oct 30. '
+                 'https://instagram.com/lincolnelementaryschool'),
+    }
+    later = {
+        'gmail_id': 'bf2', 'date': 'Thu, 15 Oct 2026 08:00:00 -0400',
+        'subject': 'Newsletter',
+        'body': ('Book fair forms were due Oct 9. '
+                 'https://instagram.com/lincolnelementaryschool'),
+    }
+    row = {'task': 'Book fair purchase forms', 'deadline': '2026-10-30',
+           'gmail_id': 'bf1'}
+    parsed = {'action_items': [row], 'events': []}
+    _run(parsed, [first, later], day=D18)
+    assert parsed['action_items'] == [row]
+    assert row['deadline'] == '2026-10-30'
+
+
+def test_a_course_link_does_not_merge_a_different_assignment():
+    # Both emails name the course. The later sentence names a different
+    # assignment, so the Lab Report to-do stays on its own day.
+    course = 'https://school.example.com/courses/48213'
+    first = {
+        'gmail_id': 'lab1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Lab Report',
+        'body': 'Submit Lab Report is due Oct 30. ' + course,
+    }
+    later = {
+        'gmail_id': 'lab2', 'date': 'Thu, 15 Oct 2026 08:00:00 -0400',
+        'subject': 'Lab Report Reflection',
+        'body': 'Lab Report Reflection due Oct 9. ' + course,
+    }
+    row = {'task': 'Submit Lab Report', 'deadline': '2026-10-30',
+           'gmail_id': 'lab1'}
+    parsed = {'action_items': [row], 'events': []}
+    _run(parsed, [first, later], day=D18)
+    assert parsed['action_items'] == [row]
+    assert row['deadline'] == '2026-10-30'
+
+
+def test_weekly_events_a_week_apart_stay_two_rows():
+    first = {
+        'gmail_id': 'pz1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Pizza', 'body': 'Pizza Friday is October 23.',
+    }
+    second = {
+        'gmail_id': 'pz2', 'date': 'Mon, 12 Oct 2026 08:00:00 -0400',
+        'subject': 'Pizza', 'body': 'Pizza Friday is October 30.',
+    }
+    a = {'title': 'Pizza Friday', 'date': '2026-10-23', 'gmail_id': 'pz1'}
+    b = {'title': 'Pizza Friday', 'date': '2026-10-30', 'gmail_id': 'pz2'}
+    parsed = {'events': [a, b], 'action_items': []}
+    _run(parsed, [first, second], day=D18)
+    assert parsed['events'] == [a, b]
+
+
+def test_a_third_row_stops_two_emails_from_becoming_one():
+    # A protected calendar row counts. Two emailed copies are not a pair
+    # once a third row with the same name is already in the letter.
+    school = {
+        'gmail_id': 'ed1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Dismissal', 'body': 'Early dismissal on October 21.',
+    }
+    teacher = {
+        'gmail_id': 'ed2', 'date': 'Tue, 06 Oct 2026 08:00:00 -0400',
+        'subject': 'Dismissal', 'body': 'Early dismissal on October 23.',
+    }
+    a = {'title': 'Early dismissal', 'date': '2026-10-21', 'gmail_id': 'ed1'}
+    b = {'title': 'Early dismissal', 'date': '2026-10-23', 'gmail_id': 'ed2'}
+    cal = {'title': 'Early dismissal', 'date': '2026-10-28',
+           '_school_calendar': True}
+    parsed = {'events': [a, b, cal], 'action_items': []}
+    _run(parsed, [school, teacher], day=D18)
+    assert parsed['events'] == [a, b, cal]
+
+
+def test_a_blank_or_earlier_deadline_is_not_dropped():
+    email = {
+        'gmail_id': 'lib1', 'date': 'Mon, 01 Sep 2026 08:00:00 -0400',
+        'subject': 'Library', 'body': 'Bring the library book by Oct 5.',
+    }
+    blank = {'task': 'Bring the library book', 'gmail_id': 'lib1'}
+    parsed = {'action_items': [blank], 'events': []}
+    _run(parsed, [email], day=D18)
+    assert parsed['action_items'] == [blank]
+
+    early = {'task': 'Bring the library book', 'deadline': '2026-10-02',
+             'gmail_id': 'lib1'}
+    parsed = {'action_items': [early], 'events': []}
+    _run(parsed, [email], day=D18)
+    assert parsed['action_items'] == [early]
+    assert early['deadline'] == '2026-10-02'
