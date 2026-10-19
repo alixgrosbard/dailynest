@@ -27416,20 +27416,115 @@ class DigestSender:
                         f'color:{colors["fg"]};">{_esc(name)}</span>')
                 pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
 
+        display_end_time = ''
+        display_end_day_label = ''
+        calendar_end_day = calendar_end_clock = calendar_raw_end = ''
+        # A known end belongs to the event in every layout. Display flags
+        # must not turn a two-day event into a single-day event.
+        if kind == 'event':
+            try:
+                from briefing_changes import normalize_event_date_time
+                raw_end = str(item.get('end_time') or item.get('end_date') or '').strip()
+                _iso_end = bool(re.match(r'^\d{4}-\d{2}-\d{2}', raw_end))
+                if raw_end and _iso_end:
+                    try:
+                        datetime.fromisoformat(raw_end.replace('Z', '+00:00'))
+                    except ValueError:
+                        raw_end = ''
+                if raw_end:
+                    if _iso_end:
+                        _end_day, display_end_time = normalize_event_date_time(raw_end, '')
+                        try:
+                            datetime.strptime(_end_day[:10], '%Y-%m-%d')
+                            if _end_day != display_date:
+                                display_end_day_label = datetime.strptime(
+                                    _end_day[:10], '%Y-%m-%d').strftime('%b %-d')
+                        except (TypeError, ValueError):
+                            display_end_day_label = ''
+                    else:
+                        _end_day = display_date
+                        display_end_time = ''
+                        for _fmt in ('%I:%M %p', '%I %p', '%H:%M', '%H:%M:%S'):
+                            try:
+                                display_end_time = datetime.strptime(
+                                    raw_end.upper(), _fmt).strftime('%-I:%M %p')
+                                break
+                            except ValueError:
+                                continue
+                    # A bare clock belongs to the stated start day. Never
+                    # guess an overnight rollover for an earlier end clock.
+                    _reversed_end = _end_day < display_date
+                    if (_end_day == display_date and display_time
+                            and display_end_time):
+                        try:
+                            _reversed_end = (
+                                datetime.strptime(display_end_time, '%I:%M %p')
+                                < datetime.strptime(display_time, '%I:%M %p'))
+                        except ValueError:
+                            pass
+                    if _reversed_end:
+                        display_end_time = ''
+                        display_end_day_label = ''
+                    elif _iso_end or display_end_time:
+                        calendar_end_day = _end_day
+                        calendar_end_clock = display_end_time
+                        calendar_raw_end = raw_end
+                    if display_time and display_end_time and _end_day != display_date:
+                        try:
+                            _end_day_label = (display_end_day_label or datetime.strptime(
+                                _end_day[:10], '%Y-%m-%d').strftime('%b %-d'))
+                        except (TypeError, ValueError):
+                            _end_day_label = _end_day
+                        display_end_time = f'{_end_day_label} {display_end_time}'
+            except Exception:
+                display_end_time = ''
+
         links = []
         if not terminal_status:
             try:
                 calendar_start = date_value
-                if kind == 'event' and (schedule_display or compact):
+                calendar_end = item.get('end_time') or item.get('end_date')
+                if kind == 'event' and (schedule_display or compact or calendar_end):
                     from briefing_changes import event_start_for_calendar
                     calendar_start = event_start_for_calendar(
                         date_value, time_value)
+                calendar_all_day = (' ' not in calendar_start
+                                    and 'T' not in calendar_start)
+                if kind == 'event' and calendar_end:
+                    # These rows display an inclusive last day. Calendar
+                    # needs an exclusive all-day end, or two known clocks.
+                    # An incomplete/rejected range opens an unfilled form.
+                    calendar_start, calendar_end = '', None
+                    try:
+                        datetime.strptime(display_date, '%Y-%m-%d')
+                        if calendar_raw_end:
+                            calendar_all_day = bool(item.get('all_day')) or (
+                                not display_time and not calendar_end_clock
+                                and item.get('all_day') not in (False, 0))
+                            if calendar_all_day:
+                                calendar_start = display_date
+                                calendar_end = (datetime.strptime(
+                                    calendar_end_day, '%Y-%m-%d')
+                                    + timedelta(days=1)).strftime('%Y-%m-%d')
+                            elif display_time and calendar_end_clock:
+                                datetime.strptime(display_time, '%I:%M %p')
+                                calendar_start = event_start_for_calendar(
+                                    date_value, time_value)
+                                # Preserve a full ISO end and its explicit
+                                # offset; join a bare clock to its stated day.
+                                if _iso_end:
+                                    calendar_end = calendar_raw_end
+                                else:
+                                    end_clock = datetime.strptime(
+                                        calendar_end_clock, '%I:%M %p').strftime('%H:%M:%S')
+                                    calendar_end = f'{calendar_end_day} {end_clock}'
+                    except (TypeError, ValueError, OverflowError):
+                        calendar_start, calendar_end = '', None
                 cal_url = _gcal_url(
                     title=title, start=calendar_start,
-                    end=item.get('end_time') or item.get('end_date'),
+                    end=calendar_end,
                     description=description or None,
-                    all_day=(' ' not in calendar_start and
-                             'T' not in calendar_start),
+                    all_day=calendar_all_day,
                     child_name=(child if child.lower() not in
                                 ('', 'family', 'unknown', 'both') else None))
                 if cal_url:
@@ -27511,63 +27606,6 @@ class DigestSender:
             '<span style="display:inline-block;width:11px;height:11px;'
             'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
             'vertical-align:1px;"></span>' if todo and not terminal_status else '')
-        display_end_time = ''
-        display_end_day_label = ''
-        # A known end belongs to the event in every layout. Display flags
-        # must not turn a two-day event into a single-day event.
-        if kind == 'event':
-            try:
-                from briefing_changes import normalize_event_date_time
-                raw_end = str(item.get('end_time') or item.get('end_date') or '').strip()
-                _iso_end = bool(re.match(r'^\d{4}-\d{2}-\d{2}', raw_end))
-                if raw_end and _iso_end:
-                    try:
-                        datetime.fromisoformat(raw_end.replace('Z', '+00:00'))
-                    except ValueError:
-                        raw_end = ''
-                if raw_end:
-                    if _iso_end:
-                        _end_day, display_end_time = normalize_event_date_time(raw_end, '')
-                        try:
-                            datetime.strptime(_end_day[:10], '%Y-%m-%d')
-                            if _end_day != display_date:
-                                display_end_day_label = datetime.strptime(
-                                    _end_day[:10], '%Y-%m-%d').strftime('%b %-d')
-                        except (TypeError, ValueError):
-                            display_end_day_label = ''
-                    else:
-                        _end_day = display_date
-                        display_end_time = ''
-                        for _fmt in ('%I:%M %p', '%I %p', '%H:%M', '%H:%M:%S'):
-                            try:
-                                display_end_time = datetime.strptime(
-                                    raw_end.upper(), _fmt).strftime('%-I:%M %p')
-                                break
-                            except ValueError:
-                                continue
-                    # A bare clock belongs to the stated start day. Never
-                    # guess an overnight rollover for an earlier end clock.
-                    _reversed_end = _end_day < display_date
-                    if (_end_day == display_date and display_time
-                            and display_end_time):
-                        try:
-                            _reversed_end = (
-                                datetime.strptime(display_end_time, '%I:%M %p')
-                                < datetime.strptime(display_time, '%I:%M %p'))
-                        except ValueError:
-                            pass
-                    if _reversed_end:
-                        display_end_time = ''
-                        display_end_day_label = ''
-                    if display_time and display_end_time and _end_day != display_date:
-                        try:
-                            _end_day_label = (display_end_day_label or datetime.strptime(
-                                _end_day[:10], '%Y-%m-%d').strftime('%b %-d'))
-                        except (TypeError, ValueError):
-                            _end_day_label = _end_day
-                        display_end_time = f'{_end_day_label} {display_end_time}'
-            except Exception:
-                display_end_time = ''
         time_label = (f'{display_time} to {display_end_time}'
                       if display_time and display_end_time else display_time)
         if display_time and display_end_day_label and not display_end_time:
