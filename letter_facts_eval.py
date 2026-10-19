@@ -395,27 +395,25 @@ def _stored_rows(db, uid: str) -> List[dict]:
     ``YYYY-MM-DD HH:MM``), its last day in ``end_time``; the store has NO
     place column, so a stored event never has a location and a carried row
     cannot bring one back (a finding, not a harness choice)."""
-    import sqlite3
-    path = str(getattr(db, 'db_path', '') or os.environ.get('DATABASE_PATH') or '')
     out: List[dict] = []
-    if not path:
-        return out
-    con = sqlite3.connect(path)
-    con.row_factory = sqlite3.Row
-    try:
+    # The backend's own connection, so the read is the same SQL on SQLite
+    # and on the dark Postgres twin (tests/test_postgres_portable_sql.py).
+    event_cols = ('title', 'start_time', 'end_time', 'description', 'child_name',
+                  'source_mailbox_user_id', 'school_calendar_key', 'hidden_at',
+                  'hidden_reason')
+    action_cols = ('task', 'deadline', 'child_name', 'source_mailbox_user_id',
+                   'hidden_at', 'hidden_reason')
+    with db._connection() as con:
         for r in con.execute(
-                'SELECT title, start_time, end_time, description, child_name, '
-                'source_mailbox_user_id, school_calendar_key, hidden_at, '
-                'hidden_reason FROM pending_events WHERE user_id = ? '
-                'ORDER BY created_at, event_id', (uid,)):
-            out.append(_stored_view('event', dict(r)))
+                f'SELECT {", ".join(event_cols)} FROM pending_events '
+                'WHERE user_id = ? ORDER BY created_at, event_id',
+                (uid,)).fetchall():
+            out.append(_stored_view('event', dict(zip(event_cols, tuple(r)))))
         for r in con.execute(
-                'SELECT task, deadline, child_name, source_mailbox_user_id, '
-                'hidden_at, hidden_reason FROM action_items WHERE user_id = ? '
-                'ORDER BY created_at, item_id', (uid,)):
-            out.append(_stored_view('action', dict(r)))
-    finally:
-        con.close()
+                f'SELECT {", ".join(action_cols)} FROM action_items '
+                'WHERE user_id = ? ORDER BY created_at, item_id',
+                (uid,)).fetchall():
+            out.append(_stored_view('action', dict(zip(action_cols, tuple(r)))))
     return out
 
 
