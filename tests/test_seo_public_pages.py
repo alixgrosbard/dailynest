@@ -243,7 +243,8 @@ def test_font_fallback_is_not_cached(client, monkeypatch):
 def test_sitemap_lists_full_slugs_only(client):
     body = client.get('/sitemap.xml').get_data(as_text=True)
     assert '/blog/' + _FULL_ALREADY + '</loc>' in body
-    assert '/blog/' + _FULL_REVIEWED + '</loc>' in body
+    # The unfinished back-to-school roundup is taken down by a redirect.
+    assert '/blog/' + _FULL_REVIEWED + '</loc>' not in body
     for old in SLUG_REDIRECTS:
         assert '/blog/' + old + '</loc>' not in body
 

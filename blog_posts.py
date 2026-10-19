@@ -12,8 +12,13 @@ import re
 SLUG_REDIRECTS = {
     "you-dont-need-another-app-you-need-the-three-things-you-already-have-t":
         "you-dont-need-another-app-you-need-the-three-things-you-already-have-to-actually-work",
+    # The back-to-school roundup went live unfinished (2026-10-19). It is
+    # taken down by sending both its URLs to the Sense comparison; the entry
+    # stays in BLOG_POSTS so it can be finished and the redirect removed.
     "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-includi":
-        "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-including-ours",
+        "dailynest-vs-sense-which-one-fits-your-family",
+    "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-including-ours":
+        "dailynest-vs-sense-which-one-fits-your-family",
     "too-many-school-emails": "too-many-school-emails-heres-what-actually-helps",
 }
 
