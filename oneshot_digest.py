@@ -14750,6 +14750,27 @@ def _capture_for_grader(user_id, user_email, today_iso, emails, gathered,
         print(f'[grader-capture] skipped (non-fatal): {e}')
 
 
+def _letter_or_account_refusal(user_id, parsed):
+    """Stamp this account on its rows. Refuse the letter when one row
+    claimed another mailbox. The refusal carries the error code and no rows.
+    """
+    from account_boundary import carry_source_owner, refusal_for_foreign_mailbox
+    owned = carry_source_owner(user_id, parsed)
+    refused = refusal_for_foreign_mailbox(owned)
+    if refused:
+        return refused
+    return owned
+
+
+def _account_isolation_refusal(parsed):
+    from account_boundary import ACCOUNT_ISOLATION_REFUSAL
+    return (isinstance(parsed, dict)
+            and parsed.get('error_code') == ACCOUNT_ISOLATION_REFUSAL
+            and bool(parsed.get('error'))
+            and 'events' not in parsed
+            and 'action_items' not in parsed)
+
+
 def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        emails=None, persist=False, base_url='https://dailynest.io',
                        caller_prefix='oneshot_digest', check=True, as_of=None,
@@ -14883,6 +14904,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed, children, today_iso=today_iso,
                     judge_ctx=(None if strict_shadow else
                                {'emails': emails or [], 'user_id': user_id}))
+                parsed = _letter_or_account_refusal(user_id, parsed)
+                if _account_isolation_refusal(parsed):
+                    return parsed
                 if persist:
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=True)
@@ -14946,6 +14970,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed['_check_flags'] = hide_flags
             except Exception as _cg_e:
                 print(f'[curated-guard] skipped (non-fatal): {_cg_e}')
+            parsed = _letter_or_account_refusal(user_id, parsed)
+            if _account_isolation_refusal(parsed):
+                return parsed
             if persist:
                 parsed = apply_unsure_family_blank(parsed, children)
                 parsed = apply_writer_state_updates(
@@ -15456,6 +15483,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 _one_brain_audit_kid_pills(parsed, children)
             except Exception as _kt_e:
                 print(f'[one-brain] kid tag audit skipped (non-fatal): {_kt_e}')
+            # Leave off a row that claims another account's mailbox before
+            # this letter is saved or drawn. A drop refuses the send.
+            parsed = _letter_or_account_refusal(user_id, parsed)
+            if _account_isolation_refusal(parsed):
+                return parsed
             if persist:
                 if checkpoint_context is not None:
                     checkpoint_context.save(
@@ -15765,6 +15797,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 print(f'[oneshot] miss-repair skipped (non-fatal): {_cb_e}')
                 return parsed_in
 
+        parsed = _letter_or_account_refusal(user_id, parsed)
+        if _account_isolation_refusal(parsed):
+            return parsed
         if persist:
             parsed = _copy_back_saved_kid_lines(parsed)
             parsed = apply_foreign_org_prefix_strip(parsed, children)
@@ -15836,6 +15871,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # Blob headlines ("Setup steps") still sit on conserved 1.0
         # cards. Lift the real sentence now that persist has the IDs.
         parsed = _promote_blob_titles(parsed, include_store_floor=True)
+        # A row that claims another account's mailbox is left off before
+        # the letter is drawn. A drop refuses the send.
+        parsed = _letter_or_account_refusal(user_id, parsed)
+        if _account_isolation_refusal(parsed):
+            return parsed
 
         return parsed
     except Exception as e:

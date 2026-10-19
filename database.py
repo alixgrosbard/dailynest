@@ -20,6 +20,19 @@ import complimentary
 import job_liveness as _job_liveness
 
 
+def sqlite_column_names(conn, table):
+    """Column names on one SQLite table, or an empty set when it is missing.
+
+    Lives here because reading table_info is SQLite-only. Callers that
+    must work on both databases ask this instead of embedding that SQL.
+    """
+    try:
+        return {row[1] for row in conn.execute(
+            'PRAGMA table_info(%s)' % table).fetchall()}
+    except Exception:
+        return set()
+
+
 def sqlite_table_create_sql(conn, table):
     """CREATE statement for one SQLite table, or '' when it is missing.
 
@@ -2452,6 +2465,9 @@ class Database:
                     "WHERE COALESCE(sample_subjects, '') != ''")
             except Exception:
                 pass
+            cursor.execute(
+                "DELETE FROM learned_marketing_senders WHERE user_id IS NULL "
+                "OR TRIM(user_id) = '' OR user_id = '__quarantine__'")
 
             # Discovered kids — auto-detected from email patterns.
             # The parser scans school/activity emails for first names that
@@ -4780,9 +4796,23 @@ class Database:
                     payload TEXT NOT NULL,
                     checksum TEXT NOT NULL,
                     completed_at TEXT NOT NULL,
+                    owner_id TEXT,
                     PRIMARY KEY (build_id, stage_key, input_digest, schema_version)
                 )
             """)
+            try:
+                cursor.execute(
+                    "ALTER TABLE briefing_checkpoints ADD COLUMN owner_id TEXT")
+            except sqlite3.OperationalError:
+                pass
+            cursor.execute(
+                "UPDATE briefing_checkpoints SET owner_id = ("
+                "SELECT b.owner_id FROM briefing_builds b "
+                "WHERE b.build_id = briefing_checkpoints.build_id) "
+                "WHERE owner_id IS NULL OR TRIM(owner_id) = ''")
+            cursor.execute(
+                "DELETE FROM briefing_checkpoints "
+                "WHERE owner_id IS NULL OR TRIM(owner_id) = ''")
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_briefing_builds_lease "
                 "ON briefing_builds(status, lease_expires_at)"
@@ -5188,23 +5218,56 @@ class Database:
             # existing changes nothing on its own.
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS judge_verdict_cache (
-                    input_hash     TEXT PRIMARY KEY,
+                    user_id        TEXT NOT NULL,
+                    input_hash     TEXT NOT NULL,
                     model          TEXT NOT NULL DEFAULT '',
                     prompt_version TEXT NOT NULL DEFAULT '',
                     raw_response   TEXT NOT NULL,
                     verdict_json   TEXT,
-                    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, input_hash)
                 )
             """)
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_judge_verdict_cache_created "
-                "ON judge_verdict_cache(created_at)"
-            )
             try:
                 cursor.execute(
                     "ALTER TABLE judge_verdict_cache ADD COLUMN user_id TEXT")
             except sqlite3.OperationalError:
                 pass
+            _jvc_pk = [r[1] for r in sorted(
+                cursor.execute(
+                    "PRAGMA table_info(judge_verdict_cache)").fetchall(),
+                key=lambda r: r[5]) if r[5]]
+            if _jvc_pk != ['user_id', 'input_hash']:
+                cursor.execute("DROP TABLE IF EXISTS judge_verdict_cache_owned")
+                cursor.execute("""
+                    CREATE TABLE judge_verdict_cache_owned (
+                        user_id        TEXT NOT NULL,
+                        input_hash     TEXT NOT NULL,
+                        model          TEXT NOT NULL DEFAULT '',
+                        prompt_version TEXT NOT NULL DEFAULT '',
+                        raw_response   TEXT NOT NULL,
+                        verdict_json   TEXT,
+                        created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (user_id, input_hash)
+                    )
+                """)
+                cursor.execute("""
+                    INSERT OR REPLACE INTO judge_verdict_cache_owned
+                        (user_id, input_hash, model, prompt_version,
+                         raw_response, verdict_json, created_at)
+                    SELECT user_id, input_hash, model, prompt_version,
+                           raw_response, verdict_json, created_at
+                      FROM judge_verdict_cache
+                     WHERE user_id IS NOT NULL AND TRIM(user_id) != ''
+                """)
+                cursor.execute("DROP TABLE judge_verdict_cache")
+                cursor.execute(
+                    "ALTER TABLE judge_verdict_cache_owned "
+                    "RENAME TO judge_verdict_cache")
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_judge_verdict_cache_created "
+                "ON judge_verdict_cache(created_at)"
+            )
             # Judge HAIKU SHADOW results (2026-07-30, measurement only). One
             # row per sampled shadow comparison: the Sonnet verdict that was
             # ACTUALLY used vs what the shadow model would have said. Read by
@@ -5269,6 +5332,7 @@ class Database:
                     school_name TEXT,
                     feed_url TEXT,
                     source_url TEXT,
+                    registry_version INTEGER,
                     source TEXT,
                     status TEXT,
                     last_fetched_at TIMESTAMP,
@@ -5287,6 +5351,10 @@ class Database:
             if 'source_url' not in calendar_columns:
                 cursor.execute(
                     "ALTER TABLE school_calendars ADD COLUMN source_url TEXT")
+            if 'registry_version' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars "
+                    "ADD COLUMN registry_version INTEGER")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS school_calendar_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -5297,6 +5365,8 @@ class Database:
                     title TEXT NOT NULL,
                     kind TEXT,
                     raw_uid TEXT,
+                    event_origin TEXT,
+                    own_fetch INTEGER,
                     UNIQUE(calendar_id, date, title)
                 )
             """)
@@ -5340,6 +5410,45 @@ class Database:
             except Exception as _own_err:
                 print('[school-calendar] ownership migration failed: %s'
                       % _own_err)
+                raise
+            # The ownership rebuild used to drop registry_version after
+            # startup had just added it. Put both columns back if the
+            # rebuilt table does not have them.
+            calendar_columns = {
+                row[1] for row in cursor.execute(
+                    "PRAGMA table_info(school_calendars)").fetchall()
+            }
+            if 'source_url' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars ADD COLUMN source_url TEXT")
+            if 'registry_version' not in calendar_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendars "
+                    "ADD COLUMN registry_version INTEGER")
+            event_columns = {
+                row[1] for row in cursor.execute(
+                    "PRAGMA table_info(school_calendar_events)").fetchall()
+            }
+            if 'event_origin' not in event_columns:
+                cursor.execute(
+                    "ALTER TABLE school_calendar_events "
+                    "ADD COLUMN event_origin TEXT")
+            own_fetch_added = 'own_fetch' not in event_columns
+            if own_fetch_added:
+                # No default. Rows from before this column stay empty
+                # (NULL) so they can be told apart from a day this code
+                # saved as not fetched (0).
+                cursor.execute(
+                    "ALTER TABLE school_calendar_events "
+                    "ADD COLUMN own_fetch INTEGER")
+            try:
+                import school_calendar as _sc
+                if own_fetch_added:
+                    _sc.recover_historical_own_fetches(conn)
+                _sc.purge_copied_shared_dates_sqlite(conn)
+            except Exception as _purge_err:
+                print('[school-calendar] copied-day cleanup failed: %s'
+                      % _purge_err)
                 raise
 
             conn.commit()
@@ -22915,13 +23024,19 @@ class Database:
     def upsert_school_calendar(self, school_key: str, school_name: str = '',
                                feed_url: str = '', source: str = 'manual',
                                status: str = 'active', source_url: str = '',
-                               user_id: str = None) -> int:
+                               user_id: str = None,
+                               registry_version=None) -> int:
         """Insert or update one account's calendar. Returns id."""
         import school_calendar as _sc
         user_id = str(user_id or '').strip()
         if not user_id:
             raise ValueError('a school calendar can only be saved for one account')
         verified_source_url = _sc.valid_published_source_url(source_url)
+        try:
+            stored_version = (None if registry_version in (None, '')
+                              else int(registry_version))
+        except (TypeError, ValueError):
+            stored_version = None
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cur = conn.cursor()
@@ -22948,20 +23063,22 @@ class Database:
                                   ELSE source_url
                               END,
                               source = COALESCE(NULLIF(?, ''), source),
-                              status = COALESCE(NULLIF(?, ''), status)
+                              status = COALESCE(NULLIF(?, ''), status),
+                              registry_version = COALESCE(?, registry_version)
                         WHERE id = ?""",
                     (school_name or '', incoming_feed_url, incoming_feed_url,
                      verified_source_url, verified_source_url,
                      int(clear_stale_source_url),
-                     source or '', status or '', cal_id))
+                     source or '', status or '', stored_version, cal_id))
                 return cal_id
             cur.execute(
                 """INSERT INTO school_calendars
                        (user_id, school_key, school_name, feed_url, source_url,
-                        source, status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        source, status, registry_version)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (user_id, school_key, school_name or school_key, feed_url or '',
-                 verified_source_url, source or 'manual', status or 'active'))
+                 verified_source_url, source or 'manual', status or 'active',
+                 stored_version))
             return int(cur.lastrowid)
 
     def get_school_calendar_by_key(self, school_key: str, user_id: str = None):
@@ -23093,17 +23210,47 @@ class Database:
                 title = (ev.get('title') or '').strip()
                 if not date or not title:
                     continue
+                origin = (ev.get('event_origin') or '').strip().lower()[:40]
+                own_fetch = 1 if origin == 'fetched' else 0
                 cur.execute(
                     """INSERT INTO school_calendar_events
-                           (user_id, calendar_id, date, end_date, title, kind, raw_uid)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                           (user_id, calendar_id, date, end_date, title, kind,
+                            raw_uid, event_origin, own_fetch)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(calendar_id, date, title) DO UPDATE SET
                            end_date = excluded.end_date,
                            kind = excluded.kind,
-                           raw_uid = excluded.raw_uid,
+                           raw_uid = CASE
+                               WHEN excluded.raw_uid != '' THEN excluded.raw_uid
+                               ELSE school_calendar_events.raw_uid
+                           END,
+                           event_origin = CASE
+                               WHEN excluded.event_origin = 'fetched'
+                                 OR school_calendar_events.event_origin = 'fetched'
+                                 THEN 'fetched'
+                               WHEN excluded.event_origin IN
+                                    ('upload', 'user_upload', 'manual', 'added')
+                                 THEN excluded.event_origin
+                               WHEN school_calendar_events.event_origin IN
+                                    ('upload', 'user_upload', 'manual', 'added')
+                                 THEN school_calendar_events.event_origin
+                               WHEN excluded.event_origin != ''
+                                 THEN excluded.event_origin
+                               ELSE school_calendar_events.event_origin
+                           END,
+                           own_fetch = CASE
+                               WHEN excluded.event_origin = 'copied' THEN 0
+                               WHEN excluded.own_fetch = 1
+                                 OR school_calendar_events.own_fetch = 1
+                                 OR excluded.event_origin = 'fetched'
+                                 OR school_calendar_events.event_origin = 'fetched'
+                                 THEN 1
+                               ELSE COALESCE(school_calendar_events.own_fetch, 0)
+                           END,
                            user_id = excluded.user_id""",
                     (owner_id, calendar_id, date, ev.get('end_date') or None, title,
-                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200]))
+                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200],
+                     origin, own_fetch))
                 n += 1
             return n
 
@@ -23172,6 +23319,8 @@ class Database:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
+                r['calendar_fetched'] = _sc.calendar_was_fetched(cal)
+                r['calendar_source'] = cal.get('source') or ''
                 r['source_url'] = _sc.published_source_url(cal, r)
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))

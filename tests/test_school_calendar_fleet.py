@@ -814,9 +814,8 @@ def test_fleet_on_lets_a_non_founder_at_a_preset_school_get_a_stored_year():
             model='test-model', check=False, as_of=TODAY)
         assert 'error' not in live
         cal = db2.get_school_calendar_by_key(key, uid2)
-        assert cal is not None
-        rows = db2.get_school_calendar_events(cal['id'])
-        assert any('Yom Kippur' in (r.get('title') or '') for r in rows)
+        rows = db2.get_school_calendar_events(cal['id']) if cal else []
+        assert not any('Yom Kippur' in (r.get('title') or '') for r in rows)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -830,7 +829,9 @@ def test_the_founders_own_stored_ecfs_year_survives_the_engine():
         uid = db.create_user(FOUNDER, 'g-ecfs-fleet', 'Alix')
         db.add_child(uid, 'Jack', school='ECFS', grade='1st')
         sc.apply_dates(db, 'ecfs.org', 'Ethical Culture Fieldston School',
-                       list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web', user_id=uid)
+                       list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web',
+                       feed_url='https://www.ecfs.org/ecfs-short-calendar/',
+                       user_id=uid)
         _p, html, _text, _subj = _letter(db, uid)
         assert 'Yom Kippur' in html
         assert 'Indigenous Peoples' in html

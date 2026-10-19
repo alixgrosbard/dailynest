@@ -157,17 +157,29 @@ def test_the_school_name_alone_never_matches_a_district():
 
 
 def test_mps_days_land_in_the_letter_under_august():
+    """The shared list is not copied. A fetched copy still names August."""
     children = [{'name': 'August', 'school': 'Keewaydin Elementary'}]
     parsed = sc.merge_published_school_days(
         {'events': []}, children, TODAY, user_ctx=MN_CTX)
-    rows = {e['date']: e for e in parsed['events']}
-    assert '2026-09-21' in rows
-    assert rows['2026-09-21']['child'] == 'August'
-    assert rows['2026-09-21']['_school_calendar'] is True
-    assert rows['2026-09-21']['location'] == 'Minneapolis Public Schools'
-    assert '2026-10-15' in rows and rows['2026-10-15'].get('end_date') == '2026-10-16'
-    # 60-day horizon: spring break is not in a September letter.
-    assert '2027-04-05' not in rows
+    assert parsed['events'] == []
+    d = tempfile.mkdtemp()
+    try:
+        db = _db(d)
+        uid, _kids = _family(db)
+        sc.apply_dates(
+            db, 'Minneapolis Public Schools', 'Minneapolis Public Schools',
+            [row for row in MPS['dates']
+             if row['date'] in ('2026-09-21', '2026-10-15')],
+            source='web', feed_url=MPS['source_url'], user_id=uid)
+        parsed = sc.merge_stored_school_days(
+            db, uid, {'events': []}, children, TODAY)
+        rows = {e['date']: e for e in parsed['events']}
+        assert '2026-09-21' in rows
+        assert rows['2026-09-21']['child'] == 'August'
+        assert rows['2026-09-21']['_school_calendar'] is True
+        assert '2027-04-05' not in rows
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_two_kids_in_the_district_make_the_day_a_family_day():
@@ -175,8 +187,24 @@ def test_two_kids_in_the_district_make_the_day_a_family_day():
                 {'name': 'June', 'school': 'Lake Harriet Elementary Minneapolis Public Schools'}]
     parsed = sc.merge_published_school_days(
         {'events': []}, children, TODAY, user_ctx=MN_CTX)
-    row = next(e for e in parsed['events'] if e['date'] == '2026-09-21')
-    assert row['child'] == 'Family'
+    assert parsed['events'] == []
+    d = tempfile.mkdtemp()
+    try:
+        db = _db(d, 'two-kids.db')
+        uid, _kids = _family(
+            db, kids=(('August', 'Keewaydin Elementary'),
+                      ('June', 'Lake Harriet Elementary Minneapolis Public Schools')))
+        sc.apply_dates(
+            db, 'Minneapolis Public Schools', 'Minneapolis Public Schools',
+            [{'date': '2026-09-21', 'title': 'No school (Yom Kippur)',
+              'kind': 'no_school'}],
+            source='web', feed_url=MPS['source_url'], user_id=uid)
+        parsed = sc.merge_stored_school_days(
+            db, uid, {'events': []}, children, TODAY)
+        row = next(e for e in parsed['events'] if e['date'] == '2026-09-21')
+        assert row['child'] == 'Family'
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_district_row_stands_in_for_the_school_in_find_calendar():
@@ -184,7 +212,11 @@ def test_district_row_stands_in_for_the_school_in_find_calendar():
     try:
         db = _db(d)
         uid, children = _family(db)
-        assert sc.seed_presets_for_user(db, uid, children) >= 1
+        sc.apply_dates(
+            db, 'Minneapolis Public Schools', 'Minneapolis Public Schools',
+            [{'date': '2026-09-21', 'title': 'No school (Yom Kippur)',
+              'kind': 'no_school'}],
+            source='web', feed_url=MPS['source_url'], user_id=uid)
         ctx = sc.user_context(db, uid)
         row = sc.find_calendar(db, 'Keewaydin Elementary', user_ctx=ctx)
         assert row is not None
@@ -208,7 +240,11 @@ def test_a_lookup_marker_row_does_not_shadow_the_district_year():
     try:
         db = _db(d)
         uid, children = _family(db)
-        assert sc.seed_presets_for_user(db, uid, children) >= 1
+        sc.apply_dates(
+            db, 'Minneapolis Public Schools', 'Minneapolis Public Schools',
+            [{'date': '2026-09-21', 'title': 'No school (Yom Kippur)',
+              'kind': 'no_school'}],
+            source='web', feed_url=MPS['source_url'], user_id=uid)
         cid = db.upsert_school_calendar(
             school_key='keewaydin', school_name='Keewaydin Elementary',
             status='error', user_id=uid)
@@ -446,7 +482,12 @@ def test_lookup_skips_a_school_whose_year_is_on_file(monkeypatch):
         db = _db(d)
         uid, children = _family(db, email='ecfs@example.com', tz='America/New_York',
                                 kids=(('Jack', 'ECFS'),))
-        sc.seed_presets_for_user(db, uid, children)
+        sc.apply_dates(
+            db, 'ECFS', 'Ethical Culture Fieldston School',
+            [{'date': '2026-09-21', 'title': 'Yom Kippur - school closed',
+              'kind': 'no_school'}],
+            source='web', feed_url='https://www.ecfs.org/ecfs-short-calendar/',
+            user_id=uid)
         calls = []
 
         def _get(url):
@@ -645,8 +686,9 @@ def test_the_first_letter_path_looks_before_it_gathers(monkeypatch):
         parsed = oneshot_digest.run_oneshot_deep_scan(
             db, uid, model='test-model', persist=False, as_of=TODAY, check=False)
         assert order[:2] == ['look', 'gather']
-        # No mail, but the district year still fills the letter.
-        assert any(e.get('_school_calendar') for e in parsed.get('events') or [])
+        # No mail and no fetch, so the shared district list stays out.
+        assert not any(
+            e.get('_school_calendar') for e in parsed.get('events') or [])
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

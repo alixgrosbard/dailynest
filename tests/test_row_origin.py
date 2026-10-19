@@ -177,8 +177,8 @@ def test_published_calendar_rows_are_tagged():
     injected = [e for e in out['events'] if e.get('_school_calendar')
                 and e.get('source') == 'school_calendar'
                 and e.get('_origin') == 'published_calendar']
-    assert injected, 'a published day was injected with its origin'
-    # the writer's own first-day row is only stamped, never re-tagged
+    assert not injected
+    # the writer's own first-day row stays the writer's row
     first = [e for e in out['events'] if 'first day' in e['title'].lower()]
     assert [e['_origin'] for e in first] == ['writer_new']
 

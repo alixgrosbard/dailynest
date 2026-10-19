@@ -58,6 +58,8 @@ import os
 import re
 import sys
 import tempfile
+
+from account_boundary import ACCOUNT_ISOLATION_REFUSAL
 from contextlib import ExitStack
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -79,7 +81,6 @@ FAMILY_EMAIL = 'facts-family@example.com'
 # account id does not match, the send fails closed") must return
 # ``{'error': ..., 'error_code': ACCOUNT_ISOLATION_REFUSAL}`` with no rows.
 # A plain error string, or any other code, is a harness or pipeline error.
-ACCOUNT_ISOLATION_REFUSAL = 'account_isolation'
 OTHER_EMAIL = 'facts-other-family@example.com'
 
 # The build runs the shipped code with the shipped defaults, except that

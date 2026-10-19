@@ -8510,7 +8510,8 @@ class PostgresDatabase:
     def upsert_school_calendar(self, school_key: str, school_name: str = '',
                                feed_url: str = '', source: str = 'manual',
                                status: str = 'active', source_url: str = '',
-                               user_id: str = None) -> int:
+                               user_id: str = None,
+                               registry_version=None) -> int:
         """Insert or update one school-scoped calendar. Returns id.
 
         Ported 2026-09-19 (Postgres-twin restore session) from the
@@ -8524,6 +8525,11 @@ class PostgresDatabase:
         if not user_id:
             raise ValueError('a school calendar can only be saved for one account')
         verified_source_url = _sc.valid_published_source_url(source_url)
+        try:
+            stored_version = (None if registry_version in (None, '')
+                              else int(registry_version))
+        except (TypeError, ValueError):
+            stored_version = None
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
@@ -8549,21 +8555,23 @@ class PostgresDatabase:
                                   ELSE source_url
                               END,
                               source = COALESCE(NULLIF(%s, ''), source),
-                              status = COALESCE(NULLIF(%s, ''), status)
+                              status = COALESCE(NULLIF(%s, ''), status),
+                              registry_version = COALESCE(%s, registry_version)
                         WHERE id = %s""",
                     (school_name or '', incoming_feed_url, incoming_feed_url,
                      verified_source_url, verified_source_url,
                      clear_stale_source_url,
-                     source or '', status or '', cal_id))
+                     source or '', status or '', stored_version, cal_id))
                 return cal_id
             cursor.execute(
                 """INSERT INTO school_calendars
                        (user_id, school_key, school_name, feed_url, source_url,
-                        source, status)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        source, status, registry_version)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                    RETURNING id""",
                 (user_id, school_key, school_name or school_key, feed_url or '',
-                 verified_source_url, source or 'manual', status or 'active'))
+                 verified_source_url, source or 'manual', status or 'active',
+                 stored_version))
             return int(cursor.fetchone()['id'])
 
     def get_school_calendar_by_key(self, school_key: str, user_id: str = None):
@@ -8695,17 +8703,47 @@ class PostgresDatabase:
                 title = (ev.get('title') or '').strip()
                 if not date or not title:
                     continue
+                origin = (ev.get('event_origin') or '').strip().lower()[:40]
+                own_fetch = 1 if origin == 'fetched' else 0
                 cursor.execute(
                     """INSERT INTO school_calendar_events
-                           (user_id, calendar_id, date, end_date, title, kind, raw_uid)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s)
+                           (user_id, calendar_id, date, end_date, title, kind,
+                            raw_uid, event_origin, own_fetch)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (calendar_id, date, title) DO UPDATE SET
                            end_date = EXCLUDED.end_date,
                            kind = EXCLUDED.kind,
-                           raw_uid = EXCLUDED.raw_uid,
+                           raw_uid = CASE
+                               WHEN EXCLUDED.raw_uid <> '' THEN EXCLUDED.raw_uid
+                               ELSE school_calendar_events.raw_uid
+                           END,
+                           event_origin = CASE
+                               WHEN EXCLUDED.event_origin = 'fetched'
+                                 OR school_calendar_events.event_origin = 'fetched'
+                                 THEN 'fetched'
+                               WHEN EXCLUDED.event_origin IN
+                                    ('upload', 'user_upload', 'manual', 'added')
+                                 THEN EXCLUDED.event_origin
+                               WHEN school_calendar_events.event_origin IN
+                                    ('upload', 'user_upload', 'manual', 'added')
+                                 THEN school_calendar_events.event_origin
+                               WHEN EXCLUDED.event_origin <> ''
+                                 THEN EXCLUDED.event_origin
+                               ELSE school_calendar_events.event_origin
+                           END,
+                           own_fetch = CASE
+                               WHEN EXCLUDED.event_origin = 'copied' THEN 0
+                               WHEN EXCLUDED.own_fetch = 1
+                                 OR school_calendar_events.own_fetch = 1
+                                 OR EXCLUDED.event_origin = 'fetched'
+                                 OR school_calendar_events.event_origin = 'fetched'
+                                 THEN 1
+                               ELSE COALESCE(school_calendar_events.own_fetch, 0)
+                           END,
                            user_id = EXCLUDED.user_id""",
                     (owner_id, calendar_id, date, ev.get('end_date') or None, title,
-                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200]))
+                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200],
+                     origin, own_fetch))
                 n += 1
             return n
 
@@ -8775,6 +8813,8 @@ class PostgresDatabase:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
+                r['calendar_fetched'] = _sc.calendar_was_fetched(cal)
+                r['calendar_source'] = cal.get('source') or ''
                 # One resolver for both engines (the verified source_url
                 # column, then the feed / source fallbacks).
                 r['source_url'] = _sc.published_source_url(cal, r)
@@ -14000,12 +14040,11 @@ class PostgresDatabase:
                     "INSERT INTO judge_verdict_cache "
                     "(input_hash, model, prompt_version, raw_response, "
                     "verdict_json, user_id) VALUES (%s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (input_hash) DO UPDATE SET "
+                    "ON CONFLICT (user_id, input_hash) DO UPDATE SET "
                     "model = EXCLUDED.model, "
                     "prompt_version = EXCLUDED.prompt_version, "
                     "raw_response = EXCLUDED.raw_response, "
                     "verdict_json = EXCLUDED.verdict_json, "
-                    "user_id = EXCLUDED.user_id, "
                     "created_at = DEFAULT",
                     (input_hash, model or '', prompt_version or '',
                      raw_response, verdict_json, str(user_id).strip()))

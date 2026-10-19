@@ -67,12 +67,10 @@
       ]
     },
     "cross_account": {
-      "failing": 1,
+      "failing": 0,
       "of": 2,
       "skipped": 0,
-      "failing_ids": [
-        "a_row_from_another_mailbox_is_dropped"
-      ]
+      "failing_ids": []
     },
     "recall": {
       "failing": 0,

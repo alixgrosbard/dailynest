@@ -249,13 +249,25 @@ def test_shared_school_closure_is_not_reinserted_for_subset_of_family(tmp_path):
     assert len(twice['events']) == 1
 
 
-def test_mps_first_days_use_each_childs_grade():
+def test_mps_first_days_use_each_childs_grade(tmp_path):
     children = [{'name': 'Alice', 'school': 'Keewaydin Elementary', 'current_grade': '2'},
                 {'name': 'Bob', 'school': 'Keewaydin Elementary', 'current_grade': 'K'}]
-    result = sc.merge_published_school_days(
-        {'events': []}, children, '2026-09-01',
-        {'timezone': 'America/Chicago', 'sender_domains': {'mpls.k12.mn.us'}})
-    first_days = [e for e in result['events'] if e['_school_calendar_kind'] == 'first_last_day']
+    db = Database(db_path=str(tmp_path / 'grades.db'))
+    uid = db.create_user('grades@example.com', 'grades', 'Parent')
+    db.update_user(uid, timezone='America/Chicago')
+    db.add_child(uid, 'Alice', school='Keewaydin Elementary')
+    db.add_child(uid, 'Bob', school='Keewaydin Elementary')
+    sc.apply_dates(
+        db, 'Minneapolis Public Schools', 'Minneapolis Public Schools',
+        [row for row in sc.PRESETS['mps-2026-27']['dates']
+         if row.get('kind') == 'first_last_day'],
+        source='web',
+        feed_url=sc.PRESETS['mps-2026-27']['source_url'],
+        user_id=uid)
+    result = sc.merge_stored_school_days(
+        db, uid, {'events': []}, children, '2026-09-01')
+    first_days = [e for e in result['events']
+                  if e.get('_school_calendar_kind') == 'first_last_day']
     assert {(e['date'], e['child']) for e in first_days} == {
         ('2026-09-08', 'Alice'), ('2026-09-10', 'Bob')}
 

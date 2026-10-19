@@ -130,15 +130,15 @@ def test_two_accounts_at_riverside_do_not_share_days(tmp_path):
 
 def test_preset_and_discovery_stay_on_the_account(tmp_path):
     db = _db(tmp_path, 'preset.db')
-    ada = db.create_user('ada-preset@example.com', 'g-ada-p', 'Ada')
+    ada = db.create_user('grace.b.ormond@gmail.com', 'g-ada-p', 'Grace')
     bea = db.create_user('bea-preset@example.com', 'g-bea-p', 'Bea')
     db.add_child(ada, 'Ari', school='Avenues The World School')
     db.add_child(bea, 'Bo', school='Avenues The World School')
     assert sc.seed_all_presets(db) >= 1
     ada_ids = {row['id'] for row in db.list_school_calendars(ada)}
     bea_ids = {row['id'] for row in db.list_school_calendars(bea)}
-    assert ada_ids and bea_ids
-    assert ada_ids.isdisjoint(bea_ids)
+    assert ada_ids
+    assert not bea_ids
     assert sc.seed_all_presets(Database(db_path=os.path.join(str(tmp_path), 'empty.db'))) == 0
 
     sc.apply_dates(
@@ -179,6 +179,109 @@ END:VCALENDAR
     assert 'Ada only discovered closure' not in bea_letter
     assert 'Ada only preset extra' not in dashboard
     assert 'Ada only discovered closure' not in dashboard
+
+
+def test_rebuilding_an_old_calendar_keeps_the_address_list_version(tmp_path):
+    """Startup must not drop the column that remembers which address list was used."""
+    path = os.path.join(str(tmp_path), 'version.db')
+    first = Database(db_path=path)
+    uid = first.create_user('ada-ver@example.com', 'g-ada-ver', 'Ada')
+    del first
+    Database._initialized_dbs.discard(str(Path(path).resolve()))
+    conn = sqlite3.connect(path)
+    conn.execute('DROP TABLE school_calendars')
+    conn.execute("""
+        CREATE TABLE school_calendars (
+            id INTEGER PRIMARY KEY,
+            school_key TEXT UNIQUE,
+            school_name TEXT,
+            feed_url TEXT,
+            source_url TEXT,
+            source TEXT,
+            status TEXT,
+            registry_version INTEGER
+        )
+    """)
+    conn.execute(
+        "INSERT INTO school_calendars "
+        "(id, school_key, school_name, feed_url, source, status, registry_version) "
+        "VALUES (3, 'riverside', 'Riverside', "
+        "'https://riverside.example/calendar.ics', 'web', 'active', 1)")
+    conn.commit()
+    conn.close()
+    db = Database(db_path=path)
+    db.upsert_school_calendar(
+        school_key='riverside', school_name='Riverside',
+        feed_url='https://riverside.example/calendar.ics',
+        source='web', user_id=uid, registry_version=1)
+    with db._connection() as conn:
+        columns = {row[1] for row in conn.execute(
+            'PRAGMA table_info(school_calendars)')}
+    assert 'registry_version' in columns
+    saved = db.get_school_calendar_by_key('riverside', uid)
+    assert saved['registry_version'] == 1
+
+
+def test_a_lookalike_does_not_inherit_a_shared_calendar_address():
+    from school_calendar_ownership import QUARANTINE_OWNER, plan_owned_copies
+    calendar = {
+        'id': 1,
+        'school_key': 'ecfs.org',
+        'school_name': 'Ethical Culture Fieldston School',
+        'feed_url': 'https://www.ecfs.org/ecfs-short-calendar/',
+        'source_url': '',
+        'source': 'web',
+        'status': 'active',
+    }
+    children = [
+        {'user_id': 'ada', 'school': 'Ethical Culture Fieldston Elementary'},
+        {'user_id': 'bea', 'school': 'Ethical Culture Fieldston School'},
+    ]
+    planned = plan_owned_copies([calendar], [], [], [], children, {})
+    shells = {
+        row['user_id']: row for row in planned['calendars']
+        if row['user_id'] != QUARANTINE_OWNER}
+    assert not shells['ada'].get('feed_url')
+    assert shells['ada'].get('url_proven') is False
+    assert 'ecfs.org' in shells['bea']['feed_url']
+    assert shells['bea'].get('url_proven') is True
+    proved = plan_owned_copies(
+        [calendar], [], [], [], children, {},
+        sender_domains_by_user={'ada': {'ecfs.org'}})
+    ada = next(
+        row for row in proved['calendars'] if row['user_id'] == 'ada')
+    assert 'ecfs.org' in ada['feed_url']
+    assert ada.get('url_proven') is True
+
+
+def test_postgres_replacement_marks_the_day_this_account_fetched(monkeypatch):
+    from school_calendar_ownership import _store_replacements_postgres
+    seen = []
+
+    class Conn:
+        def execute(self, stmt, params=None):
+            seen.append((str(stmt), params))
+
+    def fake_fetch(url, http_get=None):
+        return sc.FetchResult(True, events=[{
+            'date': '2026-11-25',
+            'end_date': None,
+            'title': 'Thanksgiving break, campus closed',
+            'kind': 'no_school',
+            'raw_uid': '',
+        }])
+
+    monkeypatch.setattr(sc, 'fetch_ics', fake_fetch)
+    stored = _store_replacements_postgres(Conn(), [{
+        'id': 9,
+        'user_id': 'ada',
+        'feed_url': 'https://avenues.example/calendar.ics',
+        'url_proven': True,
+    }])
+    assert stored == 1
+    sql = '\n'.join(text for text, _params in seen)
+    assert 'ADD COLUMN IF NOT EXISTS event_origin' in sql
+    assert "'fetched'" in sql
 
 
 def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
@@ -287,8 +390,8 @@ def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
     assert 'Leaked picnic from the shared calendar' not in ada_titles
     assert 'Leaked picnic from the shared calendar' not in bea_titles
     assert 'Fetched for this family' in ada_titles
-    assert 'Fetched for this family' in bea_titles
-    assert len(calls) == 2
+    assert 'Fetched for this family' not in bea_titles
+    assert calls == ['https://calendars.example/riverside.ics']
     with db._connection() as conn:
         quarantined = conn.execute(
             "SELECT title FROM school_calendar_events WHERE user_id = ?",
@@ -307,7 +410,7 @@ def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
     dashboard = _dashboard(db, bea)
     page = _dashboard_page(db, bea, monkeypatch)
     assert 'Fetched for this family' in ada_letter
-    assert 'Fetched for this family' in bea_letter
+    assert 'Fetched for this family' not in bea_letter
     assert 'Leaked picnic from the shared calendar' not in ada_letter
     assert 'Leaked picnic from the shared calendar' not in bea_letter
     assert 'Leaked picnic from the shared calendar' not in dashboard
@@ -321,7 +424,7 @@ def test_old_shared_calendar_is_quarantined_and_fetched(tmp_path, monkeypatch):
         bea_ids = {row[0] for row in conn.execute(
             "SELECT id FROM school_calendar_events WHERE user_id = ?",
             (bea,))}
-    assert ada_ids and bea_ids
+    assert ada_ids
     assert ada_ids.isdisjoint(bea_ids)
 
 
@@ -631,3 +734,121 @@ def test_approve_fetches_each_family_separately(tmp_path, monkeypatch):
     assert 'Own fetch 2' not in ada_letter
     assert 'Proposal copy must not be saved' not in ada_letter
     assert 'Proposal copy must not be saved' not in bea_letter
+
+
+def test_two_fieldston_accounts_fetch_the_same_public_url_and_keep_their_own_days(
+        tmp_path):
+    import public_calendar_sources as pcs
+    db = _db(tmp_path, 'fieldston.db')
+    ada = db.create_user('ada-fs@example.com', 'g-ada-fs', 'Ada')
+    bea = db.create_user('bea-fs@example.com', 'g-bea-fs', 'Bea')
+    db.add_child(ada, 'Ari', school='Ethical Culture Fieldston School')
+    db.add_child(bea, 'Bo', school='Fieldston')
+    public_title = 'Fieldston public closure - school closed'
+    ics = (
+        'BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\n'
+        'SUMMARY:%s\nDTSTART;VALUE=DATE:20261201\n'
+        'END:VEVENT\nEND:VCALENDAR\n' % public_title)
+    target = 'https://www.ecfs.org/ecfs-short-calendar'
+
+    def fake_get(url, *a, **k):
+        if url.rstrip('/') == target.rstrip('/'):
+            return ics, 'text/calendar', None
+        return '<html></html>', 'text/html', None
+
+    for uid, school in ((ada, 'Ethical Culture Fieldston School'),
+                        (bea, 'Fieldston')):
+        sc.discover_school(
+            db, school, user_id=uid, execute=True,
+            http_get=fake_get, scan_pdfs=True)
+
+    ada_rows = db.get_school_calendar_events_for_user(ada)
+    bea_rows = db.get_school_calendar_events_for_user(bea)
+
+    def _pairs(rows):
+        return {(r['title'], str(r['date'])[:10]) for r in rows}
+
+    assert _pairs(ada_rows) == _pairs(bea_rows)
+    assert (public_title, '2026-12-01') in _pairs(ada_rows)
+    ada_cal = sc.find_calendar(
+        db, 'Ethical Culture Fieldston School', user_ctx=sc.user_context(db, ada))
+    bea_cal = sc.find_calendar(
+        db, 'Fieldston', user_ctx=sc.user_context(db, bea))
+    assert ada_cal and bea_cal
+    assert ada_cal['id'] != bea_cal['id']
+    assert ada_cal['user_id'] == ada and bea_cal['user_id'] == bea
+    assert ada != bea
+    assert ada_cal['registry_version'] == 1
+    assert bea_cal['registry_version'] == 1
+    assert ada_cal['source_url'].rstrip('/') == target.rstrip('/')
+    assert bea_cal['source_url'].rstrip('/') == target.rstrip('/')
+
+    only = 'Ada only fieldston upload'
+    sc.apply_dates(
+        db, 'Ethical Culture Fieldston School',
+        'Ethical Culture Fieldston School',
+        [{'date': '2026-11-20', 'title': only, 'kind': 'no_school'}],
+        source='web', merge=True, user_id=ada)
+    ada_titles = {r['title'] for r in db.get_school_calendar_events_for_user(ada)}
+    bea_titles = {r['title'] for r in db.get_school_calendar_events_for_user(bea)}
+    assert only in ada_titles and only not in bea_titles
+    ada_letter = _letter(db, ada, [
+        {'name': 'Ari', 'school': 'Ethical Culture Fieldston School'}])
+    bea_letter = _letter(db, bea, [{'name': 'Bo', 'school': 'Fieldston'}])
+    assert only in ada_letter
+    assert only not in bea_letter
+    assert only not in _dashboard(db, bea)
+    assert public_title in ada_letter and public_title in bea_letter
+    for row in pcs.entries().values():
+        assert 'title' not in row and 'date' not in row
+
+
+def test_a_dropped_foreign_mailbox_refuses_the_send():
+    """Dropping the foreign row is not enough. The letter must refuse."""
+    from account_boundary import (
+        ACCOUNT_ISOLATION_REFUSAL, carry_source_owner,
+        refusal_for_foreign_mailbox)
+    parsed = {'events': [
+        {'title': 'spelling test'},
+        {'title': 'grandparents', 'source_mailbox_user_id': '',
+         '_source_mailbox_user_id_claim': 'someone-else-entirely'},
+    ]}
+    carry_source_owner('me', parsed)
+    assert [r['title'] for r in parsed['events']] == ['spelling test']
+    refused = refusal_for_foreign_mailbox(parsed)
+    assert refused['error_code'] == ACCOUNT_ISOLATION_REFUSAL
+    assert refused['error']
+    assert 'events' not in refused and 'action_items' not in refused
+    assert 'grandparents' not in refused['error']
+    assert refusal_for_foreign_mailbox({'events': [{'title': 'mine'}]}) is None
+
+
+def test_carry_source_owner_drops_only_unverified_foreign_claims(capsys):
+    import account_boundary
+    from account_boundary import carry_source_owner
+    before = account_boundary.DROPPED_FOREIGN_MAILBOX
+    parsed = {'events': [
+        {'title': 'spelling test'},
+        {'title': 'grandparents', 'source_mailbox_user_id': '',
+         '_source_mailbox_user_id_claim': 'someone-else-entirely'},
+        {'title': 'mine', 'source_mailbox_user_id': 'me',
+         '_source_mailbox_user_id_claim': 'someone-else-entirely'},
+        {'title': 'partner', 'source_mailbox_user_id': 'partner'},
+    ]}
+    carry_source_owner('me', parsed)
+    titles = [r['title'] for r in parsed['events']]
+    assert titles == ['spelling test', 'mine', 'partner']
+    spelling = parsed['events'][0]
+    assert spelling['user_id'] == spelling['account_id'] == spelling['owner_id'] == 'me'
+    assert account_boundary.DROPPED_FOREIGN_MAILBOX == before + 1
+    logged = capsys.readouterr().out
+    assert '[account-boundary] dropped 1 row(s) recipient=me' in logged
+    assert 'grandparents' not in logged
+    assert 'someone-else-entirely' not in logged
+    quiet = {'events': [
+        {'title': 'kept', '_source_mailbox_user_id_claim': 'someone-else-entirely'},
+    ]}
+    carry_source_owner('', quiet)
+    assert [r['title'] for r in quiet['events']] == ['kept']
+    assert account_boundary.DROPPED_FOREIGN_MAILBOX == before + 1
+    assert 'kept' not in capsys.readouterr().out

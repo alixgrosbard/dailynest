@@ -23,6 +23,7 @@ _PRIVATE_SOURCES = frozenset({
 _CALENDAR_COPY_FIELDS = (
     'school_key', 'school_name', 'feed_url', 'source_url', 'source',
     'status', 'last_fetched_at', 'last_error', 'created_at',
+    'registry_version',
 )
 
 
@@ -128,8 +129,46 @@ def _assign_fresh_ids(rows):
     return rows
 
 
+def _typed_name_is_exact(typed, calendar):
+    """True when the parent typed this school, not a folded lookalike."""
+    import school_calendar as sc
+    typed_key = sc.school_key(typed or '', fold=False)
+    if not typed_key or not isinstance(calendar, dict):
+        return False
+    exact = set()
+    for raw in (calendar.get('school_name') or '', calendar.get('school_key') or ''):
+        key = sc.school_key(raw, fold=False)
+        if key:
+            exact.add(key)
+    return typed_key in exact
+
+
+def _url_host(url):
+    from urllib.parse import urlparse
+    host = (urlparse(str(url or '')).hostname or '').lower()
+    if host.startswith('www.'):
+        host = host[4:]
+    return host
+
+
+def _owner_proved_calendar_url(owner, calendar, children, sender_domains_by_user):
+    """Exact typed name, or mail from that site, before a shared address is reused."""
+    uid = str(owner or '').strip()
+    names = [
+        (child.get('school') or '').strip()
+        for child in children or []
+        if str(child.get('user_id') or '').strip() == uid]
+    if any(_typed_name_is_exact(name, calendar) for name in names):
+        return True
+    from public_calendar_sources import inbox_has_site
+    domains = (sender_domains_by_user or {}).get(uid) or ()
+    feed, source_url = _public_urls(calendar)
+    hosts = [host for host in (_url_host(feed), _url_host(source_url)) if host]
+    return any(inbox_has_site(domains, host) for host in hosts)
+
+
 def plan_owned_copies(calendars, events, changes, announcements, children,
-                      pending_by_key):
+                      pending_by_key, sender_domains_by_user=None):
     """Quarantine shared days and give each matching account an empty shell.
 
     The old days and change notes stay on the original calendar id under
@@ -188,14 +227,17 @@ def plan_owned_copies(calendars, events, changes, announcements, children,
         for owner in owners:
             new_id = next_id
             next_id += 1
+            proved = _owner_proved_calendar_url(
+                owner, cal, children, sender_domains_by_user)
             shell = {field: cal.get(field) for field in _CALENDAR_COPY_FIELDS}
             shell['id'] = new_id
             shell['user_id'] = owner
-            shell['feed_url'] = feed
-            shell['source_url'] = source_url
+            shell['feed_url'] = feed if proved else ''
+            shell['source_url'] = source_url if proved else ''
             shell['last_fetched_at'] = None
             shell['last_error'] = None
-            if feed:
+            shell['url_proven'] = bool(proved and (feed or source_url))
+            if proved and feed:
                 shell['source'] = 'web'
                 shell['status'] = 'active'
             out_cals.append(shell)
@@ -273,7 +315,8 @@ def migrate_sqlite(conn):
                 row['user_id'])
 
     planned = plan_owned_copies(
-        calendars, events, changes, announcements, children, pending_by_key)
+        calendars, events, changes, announcements, children, pending_by_key,
+        _sender_domains_sqlite(conn))
     _swap_sqlite(conn, planned)
     removed = _delete_leaked_pending_sqlite(conn)
     fetched = _store_replacements_sqlite(conn, planned['calendars'])
@@ -288,6 +331,20 @@ def migrate_sqlite(conn):
         'pending_removed': removed,
         'fetched': fetched,
     }
+
+
+def _sender_domains_sqlite(conn):
+    """Domains already seen in this account's stored mail. No new fetch."""
+    if not _table_exists(conn, 'processed_emails'):
+        return {}
+    import school_calendar as sc
+    out = {}
+    for row in _rows(conn, 'SELECT user_id, sender FROM processed_emails'):
+        uid = str(row.get('user_id') or '').strip()
+        domain = sc._sender_domain(row.get('sender') or '')
+        if uid and domain:
+            out.setdefault(uid, set()).add(domain)
+    return out
 
 
 def _table_exists(conn, name):
@@ -318,6 +375,7 @@ def _swap_sqlite(conn, planned):
             last_fetched_at TIMESTAMP,
             last_error TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            registry_version INTEGER,
             UNIQUE(user_id, school_key)
         )
     """)
@@ -331,6 +389,7 @@ def _swap_sqlite(conn, planned):
             title TEXT NOT NULL,
             kind TEXT,
             raw_uid TEXT,
+            event_origin TEXT,
             UNIQUE(calendar_id, date, title)
         )
     """)
@@ -359,22 +418,25 @@ def _swap_sqlite(conn, planned):
         conn.execute(
             """INSERT INTO school_calendars_owned
                    (id, user_id, school_key, school_name, feed_url, source_url,
-                    source, status, last_fetched_at, last_error, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source, status, last_fetched_at, last_error, created_at,
+                    registry_version)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (cal.get('id'), cal.get('user_id'), cal.get('school_key'),
              cal.get('school_name'), cal.get('feed_url'), cal.get('source_url'),
              cal.get('source'), cal.get('status'), cal.get('last_fetched_at'),
-             cal.get('last_error'), cal.get('created_at')))
+             cal.get('last_error'), cal.get('created_at'),
+             cal.get('registry_version')))
     _assign_fresh_ids(planned['events'])
     _assign_fresh_ids(planned['changes'])
     for ev in planned['events']:
         conn.execute(
             """INSERT INTO school_calendar_events_owned
-                   (id, user_id, calendar_id, date, end_date, title, kind, raw_uid)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (id, user_id, calendar_id, date, end_date, title, kind,
+                    raw_uid, event_origin)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ev.get('id'), ev.get('user_id'), ev.get('calendar_id'),
              ev.get('date'), ev.get('end_date'), ev.get('title'),
-             ev.get('kind'), ev.get('raw_uid')))
+             ev.get('kind'), ev.get('raw_uid'), ev.get('event_origin')))
     for ch in planned['changes']:
         conn.execute(
             """INSERT INTO school_calendar_changes_owned
@@ -448,6 +510,8 @@ def _replacement_events(calendars):
         uid = str(cal.get('user_id') or '')
         if uid in (QUARANTINE_OWNER, UNASSIGNED_OWNER, ''):
             continue
+        if cal.get('url_proven') is not True:
+            continue
         url = str(cal.get('feed_url') or '').strip()
         if not url:
             continue
@@ -474,8 +538,9 @@ def _store_replacements_sqlite(conn, calendars):
         for ev in events:
             conn.execute(
                 """INSERT INTO school_calendar_events
-                       (user_id, calendar_id, date, end_date, title, kind, raw_uid)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                       (user_id, calendar_id, date, end_date, title, kind,
+                        raw_uid, event_origin)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'fetched')
                    ON CONFLICT(calendar_id, date, title) DO NOTHING""",
                 (uid, cid, ev.get('date'), ev.get('end_date'), ev.get('title'),
                  ev.get('kind'), ev.get('raw_uid')))
@@ -486,6 +551,24 @@ def _store_replacements_sqlite(conn, calendars):
             (cid,))
         stored += 1
     return stored
+
+
+def _sender_domains_postgres(conn):
+    """Domains already seen in this account's stored mail. No new fetch."""
+    from sqlalchemy import text
+    import school_calendar as sc
+    try:
+        rows = conn.execute(text(
+            'SELECT user_id, sender FROM processed_emails')).mappings().all()
+    except Exception:
+        return {}
+    out = {}
+    for row in rows:
+        uid = str(row.get('user_id') or '').strip()
+        domain = sc._sender_domain(row.get('sender') or '')
+        if uid and domain:
+            out.setdefault(uid, set()).add(domain)
+    return out
 
 
 def migrate_postgres(conn):
@@ -538,7 +621,8 @@ def migrate_postgres(conn):
                 row['user_id'])
 
     planned = plan_owned_copies(
-        calendars, events, changes, announcements, children, pending_by_key)
+        calendars, events, changes, announcements, children, pending_by_key,
+        _sender_domains_postgres(conn))
     original_ids = {row.get('id') for row in calendars}
     for cal in planned['calendars']:
         if cal.get('id') in original_ids:
@@ -672,6 +756,12 @@ def _delete_leaked_pending_postgres(conn):
 
 def _store_replacements_postgres(conn, calendars):
     from sqlalchemy import text
+    conn.execute(text(
+        'ALTER TABLE school_calendar_events '
+        'ADD COLUMN IF NOT EXISTS event_origin TEXT'))
+    conn.execute(text(
+        'ALTER TABLE school_calendar_events '
+        'ADD COLUMN IF NOT EXISTS own_fetch INTEGER'))
     stored = 0
     for cal, events in _replacement_events(calendars):
         cid = cal.get('_inserted_id') or cal.get('id')
@@ -679,9 +769,10 @@ def _store_replacements_postgres(conn, calendars):
         for ev in events:
             conn.execute(text(
                 """INSERT INTO school_calendar_events
-                       (user_id, calendar_id, date, end_date, title, kind, raw_uid)
+                       (user_id, calendar_id, date, end_date, title, kind,
+                        raw_uid, event_origin, own_fetch)
                    VALUES (:user_id, :calendar_id, :date, :end_date, :title,
-                           :kind, :raw_uid)
+                           :kind, :raw_uid, 'fetched', 1)
                 """), {
                     'user_id': uid,
                     'calendar_id': cid,
