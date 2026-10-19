@@ -12,13 +12,13 @@ import re
 SLUG_REDIRECTS = {
     "you-dont-need-another-app-you-need-the-three-things-you-already-have-t":
         "you-dont-need-another-app-you-need-the-three-things-you-already-have-to-actually-work",
-    # The back-to-school roundup went live unfinished (2026-10-19). It is
-    # taken down by sending both its URLs to the Sense comparison; the entry
-    # stays in BLOG_POSTS so it can be finished and the redirect removed.
+    # The back-to-school roundup went live unfinished (2026-10-19). Both of
+    # its URLs send people to the school-email guide; the entry stays in
+    # BLOG_POSTS so it can be finished and the redirect removed.
     "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-includi":
-        "dailynest-vs-sense-which-one-fits-your-family",
+        "too-many-school-emails-heres-what-actually-helps",
     "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-including-ours":
-        "dailynest-vs-sense-which-one-fits-your-family",
+        "too-many-school-emails-heres-what-actually-helps",
     "too-many-school-emails": "too-many-school-emails-heres-what-actually-helps",
 }
 
@@ -188,6 +188,7 @@ BLOG_POSTS = [
     {
         "slug": "you-dont-need-another-app-you-need-the-three-things-you-already-have-to-actually-work",
         "title": "You don't need another app. You need the three things you already have to actually work.",
+        "seo_title": "You don't need another app",
         "date": "2026-09-21",
         "meta_description": "You've already tried the apps. The shared calendar that nobody updated. The family organizer with the cheerful onboarding. The one with the bear. They...",
         "content": """
@@ -541,8 +542,9 @@ BLOG_POSTS = [
     {
         "slug": "skylight-calendar-alternative-read-your-email",
         "title": "The Skylight Calendar Is Beautiful. It Still Can't Read Your Email.",
+        "seo_title": "The Skylight calendar still can't read your email",
         "date": "2026-07-14",
-        "meta_description": "Looking for a Skylight Calendar alternative, or wondering if Sidekick will finally tame your inbox? An honest look at what Skylight does well, where it stops, and what fills the gap.",
+        "meta_description": "Looking for a Skylight alternative? It is a beautiful calendar. It still cannot read your school email.",
         "content": """
 <p>My friend Kate mounted a Skylight Calendar in her kitchen last spring, and honestly, I was jealous. It looks great. Big glowing touchscreen by the fridge, everyone's activities color-coded, her twins can see their own chore stars from the breakfast table. When her mother-in-law visits, she glances at the wall and knows soccer's at 9 on Saturday. It's the shared family brain a lot of us have wanted for years.</p>
 
@@ -594,6 +596,7 @@ BLOG_POSTS = [
     {
         "slug": "missed-permission-slip",
         "title": "I Missed Another Permission Slip and I'm Done Pretending I Have It Together",
+        "seo_title": "I missed another permission slip",
         "date": "2026-03-25",
         "meta_description": "The permission slip was buried under 11 other emails. Here's why school email overload isn't a you problem, and what actually fixes it.",
         "content": """
@@ -763,6 +766,7 @@ BLOG_POSTS = [
     {
         "slug": "gmail-filters-school-emails",
         "title": "Gmail Filters Won't Save You: Why School Emails Need Something Different",
+        "seo_title": "Gmail filters won't fix school email",
         "date": "2026-03-04",
         "meta_description": "Gmail filters seem like the answer to school email overload. Here's why they break within weeks and what works better.",
         "content": """

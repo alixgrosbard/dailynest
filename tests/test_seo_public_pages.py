@@ -1,5 +1,6 @@
 """Public-page search fixes: redirects, llms.txt, and JSON-LD that parses."""
 
+import html as html_lib
 import json
 import re
 
@@ -145,14 +146,100 @@ def test_search_titles_and_descriptions(client):
         assert len(desc) < 155
 
 
-def test_mothers_day_page_is_unchanged(client):
+def test_mothers_day_title_has_no_em_dash(client):
     body = client.get('/mothers-day').get_data(as_text=True)
     assert body.startswith('<!DOCTYPE html>') or '<title>' in body
-    assert (
-        '<title>Your first DailyNest briefing — see what your mornings could look like</title>'
-        in body
-    )
+    assert '<title>Your first DailyNest briefing: see your mornings</title>' in body
     assert 'School emails. One daily summary.' not in body.split('</title>', 1)[0]
+
+
+_EXTRA_PUBLIC_PATHS = (
+    '/mothers-day', '/mothers-day-v2', '/mothers-day-v2/connect', '/picture-day',
+    '/launch', '/remember', '/switch/maple', '/back-to-school',
+)
+_ORIGIN = 'https://dailynest.io'
+_EM_DASHES = ('\u2014', '&mdash;', '&#8212;', '&#x2014;')
+
+
+def _public_paths(client):
+    sitemap = client.get('/sitemap.xml').get_data(as_text=True)
+    paths = []
+    for loc in re.findall(r'<loc>(.*?)</loc>', sitemap):
+        assert loc.startswith(_ORIGIN), loc
+        paths.append(loc[len(_ORIGIN):] or '/')
+    for extra in _EXTRA_PUBLIC_PATHS:
+        if extra not in paths:
+            paths.append(extra)
+    return paths
+
+
+def _get_public(client, path):
+    resp = client.get(path)
+    assert resp.status_code == 200, (path, resp.status_code)
+    assert 'text/html' in resp.content_type, (path, resp.content_type)
+    return resp.get_data(as_text=True)
+
+
+def _head(body):
+    return body.split('</head>', 1)[0]
+
+
+def _meta(head, attr, name):
+    m = re.search(
+        r'<meta\s+' + attr + r'="' + re.escape(name) + r'"\s+content="(.*?)"', head,
+        re.DOTALL,
+    )
+    return m.group(1) if m else None
+
+
+def test_public_pages_canonicalize_to_themselves(client, monkeypatch):
+    monkeypatch.setenv('BACK_TO_SCHOOL_ENABLED', '1')
+    for path in _public_paths(client):
+        body = _get_public(client, path)
+        m = re.search(r'<link rel="canonical" href="(.*?)"', _head(body))
+        assert m, (path, 'no canonical link')
+        href = m.group(1).split('?', 1)[0]
+        want = _ORIGIN if path == '/' else _ORIGIN + path
+        assert href == want, (path, href)
+
+
+def test_privacy_and_terms_use_webpage_jsonld(client):
+    for path, name in (('/privacy', 'Privacy Policy'), ('/terms', 'Terms of Service')):
+        body = _get_public(client, path)
+        url = _ORIGIN + path
+        canonical = re.search(r'<link rel="canonical" href="(.*?)"', body).group(1)
+        assert canonical.split('?', 1)[0] == url, (path, canonical)
+        parsed = _parsed(body)
+        assert not any(b.get('@type') == 'SoftwareApplication' for b in parsed), path
+        page = next((b for b in parsed if b.get('@type') == 'WebPage'), None)
+        assert page is not None, path
+        assert page['url'] == url
+        assert page['name'] == name
+
+
+def test_public_titles_and_meta_stay_short(client, monkeypatch):
+    monkeypatch.setenv('BACK_TO_SCHOOL_ENABLED', '1')
+    for path in _public_paths(client):
+        head = _head(_get_public(client, path))
+        title = re.search(r'<title>(.*?)</title>', head, re.DOTALL)
+        strings = {}
+        if title:
+            strings['title'] = (title.group(1), 60)
+        for label, attr, name, limit in (
+            ('description', 'name', 'description', 160),
+            ('og:description', 'property', 'og:description', 160),
+            ('twitter:description', 'name', 'twitter:description', 160),
+            ('og:title', 'property', 'og:title', 60),
+            ('twitter:title', 'name', 'twitter:title', 60),
+        ):
+            value = _meta(head, attr, name)
+            if value is not None:
+                strings[label] = (value, limit)
+        for label, (value, limit) in strings.items():
+            text = html_lib.unescape(value)
+            assert len(text) <= limit, (path, label, len(text), text)
+            lowered = value.lower() + text.lower()
+            assert not any(d.lower() in lowered for d in _EM_DASHES), (path, label, text)
 
 
 def test_old_render_host_redirects_except_health():

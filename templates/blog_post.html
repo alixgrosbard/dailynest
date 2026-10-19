@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 
-{% block title %}{{ post.title }} - DailyNest Blog{% endblock %}
+{% block title %}{{ post.seo_title or post.title }}{% endblock %}
 {% block meta_description %}{{ post.meta_description }}{% endblock %}
 {% block canonical_url %}https://dailynest.io/blog/{{ post.slug }}{% endblock %}
-{% block og_title %}{{ post.title }}{% endblock %}
+{% block og_title %}{{ post.seo_title or post.title }}{% endblock %}
 {% block og_description %}{{ post.meta_description }}{% endblock %}
 {% block og_url %}https://dailynest.io/blog/{{ post.slug }}{% endblock %}
 
