@@ -28394,6 +28394,39 @@ def admin_blog_publish_now():
         return {'error': f'Publish-now failed: {e}'}, 500
 
 
+@app.route('/admin/blog/republish')
+def admin_blog_republish():
+    """
+    Rebuild an already-published post from its Notion page.
+
+    Dry unless execute=1. A dry run writes nothing. The row must already
+    be Published. This does not send a new post and does not mail anyone.
+
+      ?key=...&page_id=...            -> dry run
+      ?key=...&page_id=...&execute=1  -> rewrite that post on main
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    page_id = (request.args.get('page_id') or '').strip()
+    if not page_id:
+        return {'error': 'missing required param: page_id'}, 400
+
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+
+    try:
+        import blog_publisher
+        result = blog_publisher.republish_post(page_id, execute=execute)
+        ok = result.get('status') in ('dry_run', 'republished', 'committed_overlay_failed')
+        return result, (200 if ok else 400)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Republish failed: {e}'}, 500
+
+
 @app.route('/admin/blog/debug')
 def admin_blog_debug():
     """

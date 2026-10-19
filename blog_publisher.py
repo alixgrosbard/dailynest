@@ -27,6 +27,7 @@ import os
 import re
 from datetime import datetime, timezone
 from typing import Dict, Optional, Tuple
+from urllib.parse import urlparse
 
 import pytz
 import requests
@@ -68,7 +69,9 @@ def publish_now_enabled() -> bool:
 CURRENT_DRAFT_RE = re.compile(r'^##\s*Current Draft\s*\([^)]*\)\s*$', re.MULTILINE)
 ESCAPE_RE = re.compile(r'\\([$*_\[\]()#\\])')
 BOLD_RE = re.compile(r'\*\*(.+?)\*\*')
-LINK_RE = re.compile(r'\[([^\]]+)\]\((https?://[^\)]+)\)')
+MD_LINK_RE = re.compile(r'\[([^\[\]]+)\]\(([^)\s]+)\)')
+META_LIMIT = 155
+_ALLOWED_LINK_SCHEMES = frozenset({'http', 'https', 'mailto'})
 
 
 # ============ PARSING ============
@@ -98,23 +101,98 @@ def _extract_latest_draft(page_markdown: str) -> Optional[Tuple[Optional[str], s
     return None, '\n'.join(lines[idx:]).strip('\n')
 
 
+def _html_escape(text: str) -> str:
+    return (text.replace('&', '&amp;')
+            .replace('<', '&lt;')
+            .replace('>', '&gt;')
+            .replace('"', '&quot;'))
+
+
+def _is_internal_host(host: str) -> bool:
+    host = (host or '').lower().rstrip('.')
+    return host == 'dailynest.io' or host.endswith('.dailynest.io')
+
+
+def _classify_link(url: str) -> Optional[Tuple[str, bool]]:
+    """Return (href, external) for a link we are willing to publish.
+
+    Internal DailyNest links come back as a site path. External http(s)
+    links stay absolute. javascript:, data:, and anything else is refused
+    (None), so the words stay and the address does not.
+    """
+    raw = (url or '').strip()
+    if not raw or any(ord(ch) < 32 for ch in raw):
+        return None
+    if raw.startswith('//') or '\\' in raw:
+        return None
+    if raw.startswith(('/', '#', '?')):
+        if any(ch in raw for ch in '<>"\''):
+            return None
+        return raw, False
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or '').lower()
+    if scheme not in _ALLOWED_LINK_SCHEMES:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    if scheme == 'mailto':
+        if '@' not in (parsed.path or ''):
+            return None
+        return raw, False
+    host = parsed.hostname or ''
+    if not host:
+        return None
+    path = parsed.path or ''
+    if parsed.params:
+        path += ';' + parsed.params
+    tail = ''
+    if parsed.query:
+        tail += '?' + parsed.query
+    if parsed.fragment:
+        tail += '#' + parsed.fragment
+    if _is_internal_host(host):
+        rel = path or '/'
+        if not rel.startswith('/'):
+            rel = '/' + rel
+        return rel + tail, False
+    return raw, True
+
+
+def _safe_anchor(label: str, url: str) -> str:
+    label_html = BOLD_RE.sub(r'<strong>\1</strong>', _html_escape(label))
+    decided = _classify_link(url)
+    if decided is None:
+        return label_html
+    href, external = decided
+    href_attr = _html_escape(href)
+    if external:
+        return f'<a href="{href_attr}" rel="noopener">{label_html}</a>'
+    return f'<a href="{href_attr}">{label_html}</a>'
+
+
 def _inline_md_to_html(text: str) -> str:
     text = ESCAPE_RE.sub(r'\1', text)
-    text = text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-    text = BOLD_RE.sub(r'<strong>\1</strong>', text)
-    text = LINK_RE.sub(r'<a href="\2">\1</a>', text)
-    return text
+    pieces = []
+    links = []
+    pos = 0
+    for match in MD_LINK_RE.finditer(text):
+        pieces.append(text[pos:match.start()])
+        links.append((match.group(1), match.group(2)))
+        pieces.append(f'\x00L{len(links) - 1}\x00')
+        pos = match.end()
+    pieces.append(text[pos:])
+    html = BOLD_RE.sub(r'<strong>\1</strong>', _html_escape(''.join(pieces)))
+
+    def put(match):
+        label, url = links[int(match.group(1))]
+        return _safe_anchor(label, url)
+
+    return re.sub(r'\x00L(\d+)\x00', put, html)
 
 
 def _md_to_html(md: str) -> str:
-    html_parts, para_buf, list_buf = [], [], []
-
-    def flush_para():
-        if para_buf:
-            text = ' '.join(l.strip() for l in para_buf if l.strip())
-            if text:
-                html_parts.append(f"<p>{_inline_md_to_html(text)}</p>")
-            para_buf.clear()
+    """One Notion paragraph is one line. Do not glue the next line on."""
+    html_parts, list_buf = [], []
 
     def flush_list():
         if list_buf:
@@ -125,44 +203,73 @@ def _md_to_html(md: str) -> str:
     for raw in md.split('\n'):
         stripped = raw.strip()
         if not stripped:
-            flush_para()
             flush_list()
             continue
         m2 = re.match(r'^##\s+(.*)$', stripped)
         m3 = re.match(r'^###\s+(.*)$', stripped)
         mbul = re.match(r'^[-*]\s+(.*)$', stripped)
         if m2:
-            flush_para(); flush_list()
+            flush_list()
             html_parts.append(f"<h2>{_inline_md_to_html(m2.group(1))}</h2>")
         elif m3:
-            flush_para(); flush_list()
+            flush_list()
             html_parts.append(f"<h3>{_inline_md_to_html(m3.group(1))}</h3>")
         elif mbul:
-            flush_para()
             list_buf.append(mbul.group(1))
         else:
             flush_list()
-            para_buf.append(stripped)
-    flush_para()
+            html_parts.append(f"<p>{_inline_md_to_html(stripped)}</p>")
     flush_list()
     return '\n\n'.join(html_parts)
 
 
-def _make_meta_description(body_md: str) -> str:
-    """First real paragraph of the draft, plain-texted and capped ~155 chars."""
-    for block in body_md.split('\n\n'):
-        block = block.strip()
-        if not block or block.startswith('#') or block.startswith('-'):
+def _plain_inline(text: str) -> str:
+    text = ESCAPE_RE.sub(r'\1', text)
+    text = BOLD_RE.sub(r'\1', text)
+    text = MD_LINK_RE.sub(r'\1', text)
+    return ' '.join(text.split())
+
+
+def _first_prose_line(body_md: str) -> str:
+    for raw in body_md.split('\n'):
+        line = raw.strip()
+        if not line or line.startswith('#'):
             continue
-        plain = ESCAPE_RE.sub(r'\1', block)
-        plain = BOLD_RE.sub(r'\1', plain)
-        plain = LINK_RE.sub(r'\1', plain)
-        plain = ' '.join(plain.split())
-        if len(plain) <= 155:
-            return plain
-        cut = plain[:155].rsplit(' ', 1)[0]
-        return cut.rstrip('.,;:') + '...'
+        if re.match(r'^[-*]\s+', line) or re.match(r'^\d+\.\s+', line):
+            continue
+        if line.startswith('>'):
+            continue
+        return line
     return ''
+
+
+def _trim_meta(plain: str, limit: int = META_LIMIT) -> str:
+    """Keep a whole sentence when one fits, otherwise stop on a word."""
+    if len(plain) <= limit:
+        return plain
+    best = -1
+    for match in re.finditer(r'[.!?]', plain):
+        end = match.end()
+        if end > limit:
+            break
+        if match.group() == '.' and match.start() > 0 and plain[match.start() - 1].isdigit():
+            continue
+        if end < len(plain) and plain[end] not in ' \t':
+            continue
+        if end >= 40:
+            best = end
+    if best != -1:
+        return plain[:best].rstrip()
+    cut = plain[:limit].rsplit(' ', 1)[0]
+    return cut.rstrip('.,;:') + '...'
+
+
+def _make_meta_description(body_md: str) -> str:
+    """The first paragraph only, never the paragraph after it."""
+    line = _first_prose_line(body_md)
+    if not line:
+        return ''
+    return _trim_meta(_plain_inline(line))
 
 
 def _slugify(title: str) -> str:
@@ -300,6 +407,46 @@ def _insert_entry(source: str, entry_src: str) -> str:
         )
     insert_at = idx + len(BLOG_POSTS_ANCHOR)
     return source[:insert_at] + entry_src + source[insert_at:]
+
+
+def _slug_from_live_url(url: str) -> str:
+    path = urlparse(url or '').path
+    match = re.search(r'/blog/([^/?#]+)', path)
+    return match.group(1) if match else ''
+
+
+def _entry_span(source: str, slug: str) -> Optional[Tuple[int, int]]:
+    """Byte span of the dict whose slug field is exactly this slug."""
+    needle = '"slug": ' + json.dumps(slug)
+    idx = source.find(needle)
+    if idx == -1:
+        return None
+    start = source.rfind('\n    {', 0, idx)
+    if start == -1:
+        return None
+    end = source.find('\n    },\n', idx)
+    if end == -1:
+        return None
+    return start + 1, end + len('\n    },\n')
+
+
+def _existing_entry_date(source: str, slug: str) -> Optional[str]:
+    span = _entry_span(source, slug)
+    if not span:
+        return None
+    window = source[span[0]:span[1]]
+    match = re.search(r'"date": "(\d{4}-\d{2}-\d{2})"', window)
+    return match.group(1) if match else None
+
+
+def _replace_entry(source: str, entry: Dict) -> str:
+    span = _entry_span(source, entry['slug'])
+    if span is None:
+        raise ValueError(
+            f"Slug '{entry['slug']}' is not in blog_posts.py, so nothing was rewritten."
+        )
+    start, end = span
+    return source[:start] + _entry_source(entry) + source[end:]
 
 
 # ============ ENTRY POINTS ============
@@ -480,6 +627,131 @@ def publish_post(page_id: str, notion: Optional[NotionClient] = None, db=None,
             if overlay_ok else
             'Committed to main, but the live overlay did not write. '
             'The card was left in Publish this so the board does not lie.'
+        ),
+    }
+
+
+def republish_post(page_id: str, notion: Optional[NotionClient] = None, db=None,
+                    execute: bool = False) -> Dict:
+    """Rebuild a post that is already Published, from its Notion page.
+
+    Dry run unless execute is true. A dry run reads the page and returns
+    the entry it would write. It does not touch GitHub, the overlay, or
+    Notion. The public address and the original date stay put.
+    """
+    from database import Database
+    notion = notion or NotionClient()
+    db = db or Database()
+    row, content_md = _load_row(notion, page_id)
+    status = (row['properties'].get('Status') or '').strip()
+    if status.lower() != 'published':
+        return {
+            'status': 'error',
+            'error': f"Status is '{status}', not Published. This only refreshes a post that is already live.",
+        }
+
+    today = datetime.now(DASHBOARD_TZ).strftime('%Y-%m-%d')
+    try:
+        entry = build_post_entry(row['title'], content_md, today)
+    except Exception as e:
+        return {'status': 'error', 'error': str(e)}
+
+    live_slug = _slug_from_live_url(row['properties'].get('Live URL') or '')
+    if live_slug:
+        entry['slug'] = live_slug
+    live_url = f"https://dailynest.io/blog/{entry['slug']}"
+    preview = {
+        'status': 'dry_run',
+        'execute': False,
+        'title': entry['title'],
+        'slug': entry['slug'],
+        'meta_description': entry['meta_description'],
+        'content': entry['content'],
+        'live_url': live_url,
+        'page_id': page_id,
+        'row_title': row['title'],
+    }
+    if not execute:
+        return preview
+
+    if not github_token_configured():
+        return {
+            'status': 'error',
+            'error': (
+                "GITHUB_TOKEN is not set on the web service. "
+                "Nothing was written."
+            ),
+            'github_token_set': False,
+        }
+
+    try:
+        source, sha = _github_get_blog_posts_file()
+    except Exception as e:
+        return {'status': 'error', 'error': f"Could not read blog_posts.py from GitHub: {e}"}
+
+    kept_date = _existing_entry_date(source, entry['slug'])
+    if not kept_date:
+        return {
+            'status': 'error',
+            'error': (
+                f"Slug '{entry['slug']}' is not in blog_posts.py, so nothing was rewritten."
+            ),
+        }
+    entry['date'] = kept_date
+
+    try:
+        new_source = _replace_entry(source, entry)
+    except Exception as e:
+        return {'status': 'error', 'error': str(e)}
+
+    if new_source.count(json.dumps(entry['slug'])) != source.count(json.dumps(entry['slug'])):
+        return {
+            'status': 'error',
+            'error': f"Refusing to rewrite '{entry['slug']}': the slug count would change.",
+        }
+
+    try:
+        commit = _github_put_blog_posts_file(
+            new_source, sha,
+            f"Republish blog post: {entry['title']}\n\n"
+            f"Refreshed from the Notion page (row: {row['title']}).",
+        )
+    except Exception as e:
+        return {'status': 'error', 'error': f"GitHub commit failed: {e}"}
+
+    overlay = None
+    try:
+        from blog_live import save_overlay_entry
+        overlay = save_overlay_entry(entry)
+    except Exception as e:
+        print(f"[blog_publisher] Overlay write failed after republish commit: {e}")
+        overlay = {'error': str(e)}
+
+    overlay_ok = bool(overlay) and not overlay.get('error')
+    try:
+        db.insert_draft_event(
+            blog_page_id=page_id,
+            blog_title=entry['title'],
+            event_type='republished',
+            notes=f"slug={entry['slug']} commit={commit.get('commit_sha')} overlay={overlay_ok}",
+        )
+    except Exception as e:
+        print(f"[blog_publisher] republish event log failed: {e}")
+
+    return {
+        'status': 'republished' if overlay_ok else 'committed_overlay_failed',
+        'execute': True,
+        'title': entry['title'],
+        'slug': entry['slug'],
+        'date': entry['date'],
+        'meta_description': entry['meta_description'],
+        'commit_sha': commit.get('commit_sha'),
+        'commit_url': commit.get('commit_url'),
+        'live_url': live_url,
+        'overlay': overlay,
+        'note': (
+            'Rewritten on main. A post already in the running copy of the '
+            'blog shows the new words on the next ship. Nothing else was mailed.'
         ),
     }
 
