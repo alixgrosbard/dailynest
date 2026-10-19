@@ -485,10 +485,17 @@ class TestMergeDetectionIsByParentCount(unittest.TestCase):
         self.assertEqual(got[0]['files'], ['oneshot_digest.py'])
 
     def test_merges_really_expand_on_this_repo(self):
-        units, why = pla.read_units(4)
-        if units is None:
-            self.skipTest(f'no git history here: {why}')
-        expanded = [u for u in units if len(u['shas']) > 1]
+        # Main is often squash-only for days at a time. A four-day walk
+        # then has no two-parent merge, and this check goes red even
+        # though expansion still works. Widen until a real merge shows up.
+        expanded = []
+        for days in (4, 14, 30):
+            units, why = pla.read_units(days)
+            if units is None:
+                self.skipTest(f'no git history here: {why}')
+            expanded = [u for u in units if len(u['shas']) > 1]
+            if expanded:
+                break
         self.assertTrue(expanded, 'expected some merges to expand')
 
 
