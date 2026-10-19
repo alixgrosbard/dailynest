@@ -18,6 +18,39 @@ SLUG_REDIRECTS = {
 
 BLOG_POSTS = [
     {
+        "slug": "is-hearth-display-worth-it-an-honest-alternative",
+        "title": "Is Hearth Display Worth It? An Honest Alternative",
+        "date": "2026-10-18",
+        "meta_description": "Hearth Display is a $699 wall screen plus a membership. DailyNest is one daily email for $119 a year. Which fits depends on where your chaos lives. Hearth...",
+        "content": """
+<p>Hearth Display is a $699 wall screen plus a membership. DailyNest is one daily email for $119 a year. Which fits depends on where your chaos lives. Hearth Display is a 27-inch touchscreen you mount on your kitchen wall. The list price is $699. Hearth requires its Family Membership to set the display up, and the membership is $86.40 a year on the annual plan or $9 a month, with the first month free. At list price, year one comes to about $785. DailyNest is $119 a year, which works out to $9.99 a month billed annually, after a two-week free trial. It lives in your inbox. There's nothing to mount. If you're trying to decide between them, the feature comparison isn't the useful exercise. The useful exercise is figuring out which problem your household actually has. They're different problems. They need different products.</p>
+
+<h2>The question worth asking first</h2>
+
+<p>Is the chaos in your house visible enough to need a screen on the wall? Or is it inside your head and your inbox? Picture the first version. Family of five. Kids in three different schools. Two working parents on different schedules. A sitter three afternoons a week. Grandparents doing pickup on Fridays. Everyone in the household needs to see the same picture of the day, in the same place, without someone having to text it around. That's a coordination problem with a physical footprint. It wants a physical answer. A wall calendar the whole family walks past on the way to the fridge. Software can't replace a wall. In that house, Hearth is doing what it says it does. Now picture the second version, which is most houses. The school emails a permission slip to mom. Mom is in a meeting. She flags it to read later. Later becomes two days. The deadline passes. Nobody else in the household ever knew the email existed. There was nothing to put on the wall because the information never made it out of the inbox. A 27-inch screen in the kitchen doesn't fix that. The failure happened three rooms away, on a phone, at 2:14 on a Tuesday, and never got escalated to anyone else. That's a different product's job.</p>
+
+<h2>What Hearth is genuinely good at</h2>
+
+<p>Two things worth naming, because they're real. The kid-facing routines. Hearth's routines are visual, so a child who can't read yet can still run a morning off a picture flow: brush teeth, get dressed, backpack, shoes. The membership adds stars and rewards on top. That's a specific thing done well for a specific kind of household. DailyNest doesn't have a kid-facing screen. We're not building one. If icon-driven morning routines for a kid who can't read yet are the thing you're solving for, Hearth is the product. The second thing is that Hearth is built to look good on a wall. If you want a piece of design-forward family kit in the kitchen, Hearth is what you're looking for. A DailyNest email in your inbox is not going to scratch that itch. It's not trying to.</p>
+
+<h2>Where the price gap gets real</h2>
+
+<p>Year one on Hearth is about $785 at list price. Year two, the membership alone is $86.40. Hearth also says the shared calendar keeps working if you cancel the membership after setup. Routines, rewards, and meal planning go with it. DailyNest is $119 a year. Same in year one, same in year two. Over three years, Hearth comes to about $958 on the annual membership, or about $906 if you prepay the three-year plan. DailyNest is $357. Neither of those is nothing, and I'm not going to pretend $119 a year is trivial. But the gap is real and worth seeing plainly. If you've been circling the Hearth site for a month and you keep bouncing off the price, that's information. The price is doing the filtering it's supposed to do. It's telling you this product is for a household that wants the physical object badly enough to pay for it. If you don't want the object that badly, you don't want the object.</p>
+
+<h2>The hardware question</h2>
+
+<p>Hearth comes with a 120-day home trial and a one-year warranty. That's a fair deal for a piece of hardware. It's still hardware. Screens fail, mounts need a wall, returns need a box. Software-only doesn't have this failure mode. If DailyNest has a bad morning, we fix it and your briefing shows up the next day. Nothing on your wall stops working. There's no return shipping. That's not an argument that software is better. It's an argument that hardware and software have different risk profiles, and if hardware risk is a thing you're sensitive to, it belongs on the list.</p>
+
+<h2>What DailyNest actually does</h2>
+
+<p>For the household in the second version above, the one where the problem is inside the inbox: DailyNest connects to your Gmail with read-only access. You approve which senders it pays attention to: the schools, the coaches, the pediatrician, the activity leaders. Everything else stays invisible. It reads the emails from those senders, sorts them by kid, and sends you one briefing a day, at the time you pick. Ethan has picture day Thursday, order form due Wednesday. Lily's field trip permission slip is in your inbox and needs a signature by Friday. Speech therapy moved to Tuesday at 3:15. You read it with coffee. Your partner reads it with coffee. The sitter reads it if you added her. Everyone sees the same briefing at the same time. One of you will still forget the snack, but at least you'll know who to blame. There is no screen to mount. There is no membership on top of the hardware. There's a two-week free trial, then $119 a year. Cancel from your dashboard before the trial ends and you pay nothing.</p>
+
+<h2>How to actually choose</h2>
+
+<p>If the honest answer to "is our household chaos visible enough to need a screen on the wall" is yes, buy Hearth. A family of five running three school calendars and a shared sitter schedule is doing genuine coordination work, and a physical hub can carry some of that load. Use the 120-day home trial to find out whether it earns the wall space. If the honest answer is no, and the actual problem is that school emails hit one parent's phone and die there, DailyNest is the cheaper and more direct answer. Not because it's a better product than Hearth. Because it's a different product solving the problem you actually have. The mistake is buying Hearth when what you needed was for someone to read the emails. The other mistake is subscribing to DailyNest when what you needed was a wall. Figure out which mistake you're closer to making. Then pick.</p>
+""",
+    },
+    {
         "slug": "how-to-stop-parentsquare-notifications-mostly",
         "title": "How to Stop ParentSquare Notifications (Mostly)",
         "date": "2026-10-18",
