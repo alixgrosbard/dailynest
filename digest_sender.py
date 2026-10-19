@@ -27360,7 +27360,8 @@ class DigestSender:
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
         time_value = str(item.get('time') or '').strip()
         display_date, display_time = date_value, time_value
-        if kind == 'event' and (schedule_display or compact):
+        if kind == 'event' and (schedule_display or compact
+                                or item.get('end_time') or item.get('end_date')):
             try:
                 from briefing_changes import normalize_event_date_time
                 display_date, display_time = normalize_event_date_time(
@@ -27512,7 +27513,9 @@ class DigestSender:
             'vertical-align:1px;"></span>' if todo and not terminal_status else '')
         display_end_time = ''
         display_end_day_label = ''
-        if kind == 'event' and (compact or schedule_changes_enabled):
+        # A known end belongs to the event in every layout. Display flags
+        # must not turn a two-day event into a single-day event.
+        if kind == 'event':
             try:
                 from briefing_changes import normalize_event_date_time
                 raw_end = str(item.get('end_time') or item.get('end_date') or '').strip()
@@ -27542,6 +27545,20 @@ class DigestSender:
                                 break
                             except ValueError:
                                 continue
+                    # A bare clock belongs to the stated start day. Never
+                    # guess an overnight rollover for an earlier end clock.
+                    _reversed_end = _end_day < display_date
+                    if (_end_day == display_date and display_time
+                            and display_end_time):
+                        try:
+                            _reversed_end = (
+                                datetime.strptime(display_end_time, '%I:%M %p')
+                                < datetime.strptime(display_time, '%I:%M %p'))
+                        except ValueError:
+                            pass
+                    if _reversed_end:
+                        display_end_time = ''
+                        display_end_day_label = ''
                     if display_end_time and _end_day != display_date:
                         try:
                             _end_day_label = (display_end_day_label or datetime.strptime(

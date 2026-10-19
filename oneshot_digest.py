@@ -10333,6 +10333,7 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
             'date': _stamped_day,
             'time': stored_clock.spoken(_clock) if _clock else '',
             'start_time': _stamped_day,
+            'end_time': row.get('end_time'),
             'child': row.get('child_name') or row.get('child') or '',
             'child_name': row.get('child_name') or row.get('child') or '',
             'location': (row.get('location') or '').strip(),
@@ -10913,6 +10914,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         _ev = {
             'title': _shorten_oneshot_line(title),
             'date': date,
+            'end_time': row.get('end_time'),
             'time': _parse_clock_to_hhmm(row.get('time')) or (
                 (str(row.get('start_time') or '')[11:16])
                 if ':' in str(row.get('start_time') or '') else ''),
@@ -19470,6 +19472,7 @@ def fill_empty_letter_from_store(parsed, open_actions, open_events,
         events.append({
             'title': title,
             'date': day,
+            'end_time': row.get('end_time'),
             'time': clock,
             'child': (row.get('child_name') or row.get('child') or 'Unknown'),
             'location': str(row.get('location') or '').strip(),

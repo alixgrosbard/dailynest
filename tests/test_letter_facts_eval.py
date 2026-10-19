@@ -243,5 +243,6 @@ def test_a_real_case_grades_the_rendered_row_and_the_stored_row_apart():
     assert ev['date'] == '2026-10-21'
     assert ev['location'] == ''  # the store has no place column
     rendered = next(r for r in built['rows'] if r['kind'] == 'event')
-    assert rendered['time'] == '10:00 AM'
+    assert rendered['time'] == '10:00 AM to Oct 22'
+    assert rendered['end_date'] == '2026-10-22'
     assert rendered['draft_time'] == '10:00 AM'
