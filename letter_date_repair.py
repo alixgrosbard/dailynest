@@ -28,19 +28,20 @@ the same item: it shares the item's own link, and the deadline sentence
 does not name a different thing. The newest email's deadline wins. If
 that day is already past by more than the stale grace and the row shows
 a later day, the to-do leaves. If it is still upcoming, the row takes
-that day. Two event rows with the same name, from two emails, less than
-a week apart, become one row: the earlier email's day, plus a note that
-the dates differ. A week apart is the next occurrence and stays two rows.
-The same choice applies to a to-do: two rows with the same name, from two
-emails, with no shared link, become one row when each email states one
-deadline and the days are less than a week apart. A second copy of an
-event on a day its own email never states leaves, beside the copy on the
-day the email does state. Nothing is kept between calls. The emails of
-one call are the only mail it can see, so one account's letter cannot
-pick up another account's date.
+that day, and the row then cites the email that stated it. A same-day
+clock decides which email is newer. If the clock cannot, the row keeps
+the date it already has. Two rows with the same name stay two rows unless
+the emails prove they are one occurrence: they share that item's own
+link, or one email states a day the other also states. Only a later
+email may then replace the day. A second copy of an event on a day its
+own email never states leaves, beside the copy on the day the email does
+state. Nothing is kept between calls. The emails of one call are the
+only mail it can see, so one account's letter cannot pick up another
+account's date.
 """
 import re
 from datetime import date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 
 import date_second_read as dsr
 
@@ -750,8 +751,32 @@ def _grace_days():
         return 3
 
 
-def _sent_day(em):
-    return dsr._email_day(em) or date.min
+def _sent_at(em):
+    """When this email was sent, including the clock. None if we cannot
+    tell, so a missing clock never counts as newer than another email."""
+    if not isinstance(em, dict):
+        return None
+    raw = em.get('date')
+    if isinstance(raw, datetime):
+        return raw
+    text = str(raw or '').strip()
+    if not text:
+        return None
+    try:
+        return parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+
+
+def _strictly_after(later, earlier):
+    """True only when both clocks parsed and later is after earlier.
+    Equal clocks, or a clock we could not read, are not an order."""
+    if later is None or earlier is None:
+        return False
+    try:
+        return later > earlier
+    except TypeError:
+        return False
 
 
 def _emails_in_call(emails, originals):
@@ -790,6 +815,21 @@ def _children_can_share(rows):
     return len(set(named)) <= 1
 
 
+def _point_row_at_email(row, em):
+    """The row cites the email that supports its date. The id it cited
+    before is kept beside it."""
+    new_id = str((em or {}).get('gmail_id') or (em or {}).get('id') or '').strip()
+    if not new_id:
+        return
+    old = str(dsr._source_id(row) or '')
+    if old and old != new_id:
+        row['_earlier_source_id'] = old
+    if row.get('source_email_id') and not row.get('gmail_id'):
+        row['source_email_id'] = new_id
+    else:
+        row['gmail_id'] = new_id
+
+
 def _drop_row(parsed, key, row):
     items = parsed.get(key)
     if not isinstance(items, list):
@@ -806,12 +846,11 @@ def _reconcile_actions(parsed, emails, by_id, originals, letter_day,
     """One deadline per to-do.
 
     The deadline the sources state is the to-do's day. A later day in the
-    same email (the party, the letter's own day) is not. A later email
-    replaces that day only when it shares this item's link and its
-    deadline sentence is still about this item. A past day drops the row
-    only when the row is sitting on a later day and the deadline is past
-    the stale grace. A day that is still coming replaces the row only
-    when a later email, not the cited one, is the source of it.
+    same email (the party, the letter's own day) is not. Another email
+    replaces that day only when it shares this item's link, its deadline
+    sentence is still about this item, and its send time is after the
+    email the row cites. A tie, or a clock we cannot read, keeps the
+    current date. The row then cites the email that won.
     """
     grace = _grace_days()
     pool = _emails_in_call(emails, originals)
@@ -827,7 +866,9 @@ def _reconcile_actions(parsed, emails, by_id, originals, letter_day,
                 continue
             cited_text = dsr._email_text(cited)
             cited_links = _item_links(cited_text, pool, row, 'action')
-            claims = []
+            cited_at = _sent_at(cited)
+            cited_due = None
+            newer = []
             for em in pool:
                 text = dsr._email_text(em)
                 same = em is cited
@@ -847,16 +888,34 @@ def _reconcile_actions(parsed, emails, by_id, originals, letter_day,
                 dues = _deadline_days(covered, row, 'action', text, anchor)
                 if len(dues) != 1:
                     continue
-                # On the same day, the other email sorts after the cited
-                # one, so a same-day notice still wins.
-                claims.append((_sent_day(em), 0 if same else 1,
-                               next(iter(dues))))
-            if not claims:
+                due = next(iter(dues))
+                if same:
+                    cited_due = due
+                    continue
+                at = _sent_at(em)
+                if not _strictly_after(at, cited_at):
+                    continue
+                newer.append((at, due, em))
+            winning_em = None
+            from_other = False
+            if newer:
+                newest_at = max(item[0] for item in newer)
+                top = [item for item in newer if item[0] == newest_at]
+                if len({item[1] for item in top}) == 1:
+                    _at, newest_due, winning_em = top[0]
+                    from_other = True
+                elif cited_due is None:
+                    continue
+                else:
+                    newest_due = cited_due
+            elif cited_due is not None:
+                newest_due = cited_due
+            else:
                 continue
-            claims.sort()
-            _sent, from_other, newest_due = claims[-1]
             current = _day(row.get('deadline'))
             if current == newest_due:
+                if from_other:
+                    _point_row_at_email(row, winning_em)
                 continue
             if newest_due < letter_day:
                 # Only a row sitting on a later day. A blank day, or a
@@ -868,6 +927,8 @@ def _reconcile_actions(parsed, emails, by_id, originals, letter_day,
                         counts['closed'] += 1
                     continue
                 row['deadline'] = _with_clock(row.get('deadline'), newest_due)
+                if from_other:
+                    _point_row_at_email(row, winning_em)
                 counts['redated'] += 1
                 continue
             # Still upcoming. Only a later email about this same item
@@ -875,6 +936,7 @@ def _reconcile_actions(parsed, emails, by_id, originals, letter_day,
             if not from_other:
                 continue
             row['deadline'] = _with_clock(row.get('deadline'), newest_due)
+            _point_row_at_email(row, winning_em)
             counts['redated'] += 1
         except Exception as exc:  # noqa: BLE001
             print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
@@ -892,16 +954,77 @@ def _days_about(em, row, kind, anchor):
     return days
 
 
+def _shared_item_link(row_a, em_a, row_b, em_b, kind, pool):
+    """Both emails carry this row's own link. A footer that also sits on
+    mail about something else does not count."""
+    left = _item_links(dsr._email_text(em_a), pool, row_a, kind)
+    right = _item_links(dsr._email_text(em_b), pool, row_b, kind)
+    return bool(left and right and (left & right))
+
+
+def _same_occurrence(row_a, em_a, days_a, row_b, em_b, days_b, kind, pool):
+    """True when the two emails are about one occurrence, not two things
+    that happen to share a name.
+
+    A shared item link is one occurrence. So is one email stating a day
+    the other email also states: it is talking about that occurrence, and
+    it adds a day of its own. A matching name is not this. A short gap
+    between the days is not this.
+    """
+    if not days_a or not days_b or days_a == days_b:
+        return False
+    if _shared_item_link(row_a, em_a, row_b, em_b, kind, pool):
+        return True
+    return bool(days_a & days_b)
+
+
+def _chosen_update(older_days, newer_days):
+    """The one day the later email states for this occurrence, or None
+    when that email does not say exactly one day we can keep."""
+    if len(newer_days) == 1:
+        return next(iter(newer_days))
+    added = newer_days - older_days
+    if len(added) == 1:
+        return next(iter(added))
+    return None
+
+
+def _collapse_pair(parsed, key, field, packed, kind, pool, counts):
+    """Drop one of two rows only when they are one occurrence and the
+    later email names exactly one day to keep. Otherwise leave both."""
+    (row_a, em_a, days_a), (row_b, em_b, days_b) = packed
+    if not _same_occurrence(row_a, em_a, days_a, row_b, em_b, days_b,
+                            kind, pool):
+        return
+    at_a, at_b = _sent_at(em_a), _sent_at(em_b)
+    if _strictly_after(at_b, at_a):
+        chosen = _chosen_update(days_a, days_b)
+        keeper, keeper_em, other = row_b, em_b, row_a
+    elif _strictly_after(at_a, at_b):
+        chosen = _chosen_update(days_b, days_a)
+        keeper, keeper_em, other = row_a, em_a, row_b
+    else:
+        return
+    if chosen is None:
+        return
+    if _day(keeper.get(field)) != chosen:
+        keeper[field] = _with_clock(keeper.get(field), chosen)
+        counts['redated'] += 1
+    if str(dsr._source_id(keeper) or '') != str(
+            keeper_em.get('gmail_id') or keeper_em.get('id') or ''):
+        _point_row_at_email(keeper, keeper_em)
+    if _drop_row(parsed, key, other):
+        counts['closed'] += 1
+    _note_dates_differ(keeper)
+
+
 def _reconcile_events(parsed, emails, by_id, originals, letter_day,
                       parent_fixed_ids, counts):
-    """Two emails, one event, two days: one row.
+    """Two emails, one event, two days: one row only when the emails
+    prove it is one occurrence and the later email names the day.
 
-    Three or more rows with the same name are separate occurrences and
-    stay. So does a pair whose email does not state exactly one day, or
-    whose days are too far apart to be one event, or that names two kids.
-    The row from the earlier email stays. The other leaves. The kept
-    row says the dates differ. A gap of a week or more is the next
-    occurrence, not a disagreement, and stays two rows.
+    A matching name is not that proof. Three or more rows stay. So does
+    a pair we cannot order, or that names two kids.
     """
     from event_reconcile import normalize_title_key
     items = parsed.get('events')
@@ -923,69 +1046,36 @@ def _reconcile_events(parsed, emails, by_id, originals, letter_day,
                 continue
             if any(_hands_off(r, parent_fixed_ids) for r in group):
                 continue
-            dated = []
+            packed = []
+            sources = set()
             for row in group:
                 em = _find_email(row, by_id, originals)
-                day = _day(row.get('date'))
-                if not isinstance(em, dict) or day is None:
-                    dated = []
-                    break
-                dated.append((row, day, em))
-            if len(dated) != 2:
-                continue
-            sources = {str(dsr._source_id(r) or '') for r, _, _ in dated}
-            days = {d for _, d, _ in dated}
-            if len(sources) != 2 or '' in sources or len(days) != 2:
-                continue
-            # A week or more is the next time this happens, not two emails
-            # disagreeing about one day.
-            if abs((dated[0][1] - dated[1][1]).days) >= 7:
-                continue
-            packed = []
-            for row, _row_day, em in dated:
-                anchor = dsr._email_day(em) or letter_day
-                about = _days_about(em, row, 'event', anchor)
-                # No day, or a list of days: this email is not one claim
-                # about one occurrence.
-                if len(about) != 1:
+                if not isinstance(em, dict) or _day(row.get('date')) is None:
                     packed = []
                     break
-                packed.append((row, em, next(iter(about))))
+                anchor = dsr._email_day(em) or letter_day
+                about = _days_about(em, row, 'event', anchor)
+                if not about:
+                    packed = []
+                    break
+                sid = str(dsr._source_id(row) or '')
+                if not sid or sid in sources:
+                    packed = []
+                    break
+                sources.add(sid)
+                packed.append((row, em, about))
             if len(packed) != 2:
                 continue
-            packed.sort(key=lambda t: (_sent_day(t[1]), dsr._source_id(t[0])))
-            keeper, _em, stated = packed[0]
-            if _day(keeper.get('date')) != stated:
-                keeper['date'] = _with_clock(keeper.get('date'), stated)
-                counts['redated'] += 1
-            for row, _em, _stated in packed[1:]:
-                if _drop_row(parsed, 'events', row):
-                    counts['closed'] += 1
-            _note_dates_differ(keeper)
+            _collapse_pair(parsed, 'events', 'date', packed, 'event',
+                           _emails_in_call(emails, originals), counts)
         except Exception as exc:  # noqa: BLE001
             print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
 
 
-def _one_deadline(em, row, letter_day):
-    """The one deadline this email states for this to-do, or None."""
-    text = dsr._email_text(em)
-    anchor = dsr._email_day(em) or letter_day
-    covered = _covers_row(dsr._units(text), row, 'action', text)
-    if not covered:
-        return None
-    dues = _deadline_days(covered, row, 'action', text, anchor)
-    if len(dues) != 1:
-        return None
-    return next(iter(dues))
-
-
 def _reconcile_action_pairs(parsed, emails, by_id, originals, letter_day,
                             parent_fixed_ids, counts):
-    """Two emails, one to-do, two due dates, no shared link: one row.
-
-    A link is not required. The name is. A different name stays its own
-    row, and a gap of a week or more stays two rows. The earlier email's
-    day is kept, with a note that the dates differ.
+    """Two to-do rows become one only when the emails prove one occurrence
+    and the later email names the deadline. A shared name is not proof.
     """
     from event_reconcile import normalize_title_key
     items = parsed.get('action_items')
@@ -1009,35 +1099,28 @@ def _reconcile_action_pairs(parsed, emails, by_id, originals, letter_day,
             if any(_hands_off(r, parent_fixed_ids) for r in group):
                 continue
             packed = []
+            sources = set()
             for row in group:
                 em = _find_email(row, by_id, originals)
-                day = _day(row.get('deadline'))
-                if not isinstance(em, dict) or day is None:
+                if not isinstance(em, dict) or _day(row.get('deadline')) is None:
                     packed = []
                     break
-                stated = _one_deadline(em, row, letter_day)
-                if stated is None:
+                anchor = dsr._email_day(em) or letter_day
+                about = _days_about(em, row, 'action', anchor)
+                if not about:
                     packed = []
                     break
-                packed.append((row, day, em, stated))
+                sid = str(dsr._source_id(row) or '')
+                if not sid or sid in sources:
+                    packed = []
+                    break
+                sources.add(sid)
+                packed.append((row, em, about))
             if len(packed) != 2:
                 continue
-            sources = {str(dsr._source_id(r) or '') for r, _, _, _ in packed}
-            if len(sources) != 2 or '' in sources:
-                continue
-            if abs((packed[0][1] - packed[1][1]).days) >= 7:
-                continue
-            if abs((packed[0][3] - packed[1][3]).days) >= 7:
-                continue
-            packed.sort(key=lambda t: (_sent_day(t[2]), dsr._source_id(t[0])))
-            keeper, _row_day, _em, stated = packed[0]
-            if _day(keeper.get('deadline')) != stated:
-                keeper['deadline'] = _with_clock(keeper.get('deadline'), stated)
-                counts['redated'] += 1
-            for row, _row_day, _em, _stated in packed[1:]:
-                if _drop_row(parsed, 'action_items', row):
-                    counts['closed'] += 1
-            _note_dates_differ(keeper)
+            _collapse_pair(parsed, 'action_items', 'deadline', packed,
+                           'action', _emails_in_call(emails, originals),
+                           counts)
         except Exception as exc:  # noqa: BLE001
             print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
 

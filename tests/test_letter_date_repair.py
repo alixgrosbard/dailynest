@@ -687,6 +687,8 @@ def test_a_later_notice_replaces_the_old_due_date():
 
 
 def test_two_emails_that_disagree_print_one_row():
+    # Same name and two close days are not one occurrence. Both rows stay
+    # until an email shows it is talking about the other day.
     school = {
         'gmail_id': 's1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
         'subject': 'Carnival',
@@ -705,11 +707,22 @@ def test_two_emails_that_disagree_print_one_row():
               'description': '', 'gmail_id': 't1'}
     parsed = {'events': [first, second], 'action_items': []}
     _run(parsed, [school, teacher], day=D18)
-    assert len(parsed['events']) == 1
-    kept = parsed['events'][0]
-    assert kept['date'] == '2026-10-21'
-    assert 'Dates differ' in kept['description']
-    assert '2026-10-22' not in str(parsed['events'])
+    assert parsed['events'] == [first, second]
+    assert first['date'] == '2026-10-21'
+    assert second['date'] == '2026-10-22'
+
+    told = dict(teacher, body=(
+        'The Carnival Pancake Breakfast is October 22, not October 21.'))
+    again = {'title': 'Carnival Pancake Breakfast', 'date': '2026-10-21',
+             'description': '', 'gmail_id': 's1'}
+    later = {'title': 'Carnival Pancake Breakfast', 'date': '2026-10-22',
+             'description': '', 'gmail_id': 't1'}
+    parsed = {'events': [again, later], 'action_items': []}
+    _run(parsed, [school, told], day=D18)
+    assert parsed['events'] == [later]
+    assert later['date'] == '2026-10-22'
+    assert later['gmail_id'] == 't1'
+    assert 'Dates differ' in later['description']
 
 
 def test_one_account_cannot_change_another_accounts_date():
@@ -820,6 +833,9 @@ def test_a_later_notice_moves_a_due_date_that_is_still_coming():
     _run(parsed, [old, newer], day=D18)
     assert parsed['action_items'] == [row]
     assert row['deadline'] == '2026-10-22'
+    assert row['gmail_id'] == 'm2'
+    assert row['_earlier_source_id'] == 'm1'
+    assert 'Oct 22' in newer['body']
 
 
 def test_a_shared_footer_link_does_not_drop_a_real_to_do():
@@ -921,9 +937,30 @@ def test_a_blank_or_earlier_deadline_is_not_dropped():
     assert early['deadline'] == '2026-10-02'
 
 
+def test_two_close_practices_stay_two_rows():
+    # Same child, same name, two days apart. Each email states only its
+    # own day, so neither row is removed.
+    monday = {
+        'gmail_id': 'sp1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Practice', 'body': 'Soccer practice on October 19.',
+    }
+    wednesday = {
+        'gmail_id': 'sp2', 'date': 'Wed, 07 Oct 2026 08:00:00 -0400',
+        'subject': 'Practice', 'body': 'Soccer practice on October 21.',
+    }
+    a = {'title': 'Soccer practice', 'date': '2026-10-19', 'child': 'Jack',
+         'gmail_id': 'sp1'}
+    b = {'title': 'Soccer practice', 'date': '2026-10-21', 'child': 'Jack',
+         'gmail_id': 'sp2'}
+    parsed = {'events': [a, b], 'action_items': []}
+    _run(parsed, [monday, wednesday], day=D18)
+    assert parsed['events'] == [a, b]
+
+
 def test_two_emails_disagree_on_one_to_do_with_no_shared_link():
-    # Same name, two due dates, no item link. One row. A differently
-    # named to-do in the same letters stays, and a week apart stays two.
+    # Monday and Thursday submissions of the same name are two to-dos.
+    # A differently named to-do stays too. They become one only when a
+    # later email is about the earlier day.
     school = {
         'gmail_id': 'ps1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
         'subject': 'Carnival',
@@ -942,26 +979,79 @@ def test_two_emails_disagree_on_one_to_do_with_no_shared_link():
              'description': '', 'gmail_id': 'ps2'}
     parsed = {'action_items': [first, second, other], 'events': []}
     _run(parsed, [school, teacher], day=D18)
-    assert first in parsed['action_items']
-    assert second not in parsed['action_items']
-    assert other in parsed['action_items']
+    assert parsed['action_items'] == [first, second, other]
     assert first['deadline'] == '2026-10-21'
-    assert 'Dates differ' in first['description']
-    assert other['deadline'] == '2026-10-22'
+    assert second['deadline'] == '2026-10-22'
 
-    week_a = {
+    told = dict(teacher, body=(
+        'Permission slips due October 21 are now due October 22.'))
+    early = {'task': 'Permission slips', 'deadline': '2026-10-21',
+             'description': '', 'gmail_id': 'ps1'}
+    late = {'task': 'Permission slips', 'deadline': '2026-10-22',
+            'description': '', 'gmail_id': 'ps2'}
+    parsed = {'action_items': [early, late], 'events': []}
+    _run(parsed, [school, told], day=D18)
+    assert parsed['action_items'] == [late]
+    assert late['deadline'] == '2026-10-22'
+    assert late['gmail_id'] == 'ps2'
+    assert 'October 22' in told['body']
+
+    monday = {
         'gmail_id': 'rl1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
-        'subject': 'Reading', 'body': 'Reading log is due October 23.',
+        'subject': 'Reading', 'body': 'Reading log is due October 19.',
     }
-    week_b = {
-        'gmail_id': 'rl2', 'date': 'Mon, 12 Oct 2026 08:00:00 -0400',
-        'subject': 'Reading', 'body': 'Reading log is due October 30.',
+    thursday = {
+        'gmail_id': 'rl2', 'date': 'Wed, 07 Oct 2026 08:00:00 -0400',
+        'subject': 'Reading', 'body': 'Reading log is due October 22.',
     }
-    a = {'task': 'Reading log', 'deadline': '2026-10-23', 'gmail_id': 'rl1'}
-    b = {'task': 'Reading log', 'deadline': '2026-10-30', 'gmail_id': 'rl2'}
+    a = {'task': 'Reading log', 'deadline': '2026-10-19', 'gmail_id': 'rl1'}
+    b = {'task': 'Reading log', 'deadline': '2026-10-22', 'gmail_id': 'rl2'}
     parsed = {'action_items': [a, b], 'events': []}
-    _run(parsed, [week_a, week_b], day=D18)
+    _run(parsed, [monday, thursday], day=D18)
     assert parsed['action_items'] == [a, b]
+
+
+def test_a_same_day_correction_is_not_applied_backward():
+    # 9 a.m. says Oct 22. 3 p.m. says Oct 30. The row cites the 3 p.m.
+    # email, so it stays on Oct 30. The other way around, the 3 p.m.
+    # email wins and the row cites it. Two clocks we cannot order stay.
+    link = _LINK
+    morning = {
+        'gmail_id': 'am', 'date': 'Fri, 16 Oct 2026 09:00:00 -0400',
+        'subject': 'Unit 2 Test on Linear Equations',
+        'body': ('Unit 2 Test on Linear Equations is due Oct 22. ' + link),
+    }
+    afternoon = {
+        'gmail_id': 'pm', 'date': 'Fri, 16 Oct 2026 15:00:00 -0400',
+        'subject': 'Assignment Due Date Changed',
+        'body': ('Assignment Due Date Changed: Unit 2 Test on Linear '
+                 'Equations due: Oct 30. ' + link),
+    }
+    cited_late = {'task': 'Complete Unit 2 Test on Linear Equations',
+                  'deadline': '2026-10-30', 'gmail_id': 'pm'}
+    parsed = {'action_items': [cited_late], 'events': []}
+    _run(parsed, [morning, afternoon], day=D18)
+    assert cited_late['deadline'] == '2026-10-30'
+    assert cited_late['gmail_id'] == 'pm'
+
+    cited_early = {'task': 'Complete Unit 2 Test on Linear Equations',
+                   'deadline': '2026-10-22', 'gmail_id': 'am'}
+    parsed = {'action_items': [cited_early], 'events': []}
+    _run(parsed, [morning, afternoon], day=D18)
+    assert cited_early['deadline'] == '2026-10-30'
+    assert cited_early['gmail_id'] == 'pm'
+    assert cited_early['_earlier_source_id'] == 'am'
+    assert 'Oct 30' in afternoon['body']
+
+    noon = dict(morning, date='Fri, 16 Oct 2026 12:00:00 -0400', gmail_id='n1')
+    also = dict(afternoon, date='Fri, 16 Oct 2026 12:00:00 -0400',
+                gmail_id='n2')
+    tied = {'task': 'Complete Unit 2 Test on Linear Equations',
+            'deadline': '2026-10-22', 'gmail_id': 'n1'}
+    parsed = {'action_items': [tied], 'events': []}
+    _run(parsed, [noon, also], day=D18)
+    assert tied['deadline'] == '2026-10-22'
+    assert tied['gmail_id'] == 'n1'
 
 
 def test_october_18_19_never_adds_october_20():
