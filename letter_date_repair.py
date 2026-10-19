@@ -31,8 +31,13 @@ a later day, the to-do leaves. If it is still upcoming, the row takes
 that day. Two event rows with the same name, from two emails, less than
 a week apart, become one row: the earlier email's day, plus a note that
 the dates differ. A week apart is the next occurrence and stays two rows.
-Nothing is kept between calls. The emails of one call are the only mail
-it can see, so one account's letter cannot pick up another account's date.
+The same choice applies to a to-do: two rows with the same name, from two
+emails, with no shared link, become one row when each email states one
+deadline and the days are less than a week apart. A second copy of an
+event on a day its own email never states leaves, beside the copy on the
+day the email does state. Nothing is kept between calls. The emails of
+one call are the only mail it can see, so one account's letter cannot
+pick up another account's date.
 """
 import re
 from datetime import date, datetime, timedelta
@@ -961,6 +966,138 @@ def _reconcile_events(parsed, emails, by_id, originals, letter_day,
             print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
 
 
+def _one_deadline(em, row, letter_day):
+    """The one deadline this email states for this to-do, or None."""
+    text = dsr._email_text(em)
+    anchor = dsr._email_day(em) or letter_day
+    covered = _covers_row(dsr._units(text), row, 'action', text)
+    if not covered:
+        return None
+    dues = _deadline_days(covered, row, 'action', text, anchor)
+    if len(dues) != 1:
+        return None
+    return next(iter(dues))
+
+
+def _reconcile_action_pairs(parsed, emails, by_id, originals, letter_day,
+                            parent_fixed_ids, counts):
+    """Two emails, one to-do, two due dates, no shared link: one row.
+
+    A link is not required. The name is. A different name stays its own
+    row, and a gap of a week or more stays two rows. The earlier email's
+    day is kept, with a note that the dates differ.
+    """
+    from event_reconcile import normalize_title_key
+    items = parsed.get('action_items')
+    if not isinstance(items, list):
+        return
+    groups = {}
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        name = row.get('task') or row.get('title')
+        if not isinstance(name, str):
+            continue
+        key = normalize_title_key(name)
+        if not key:
+            continue
+        groups.setdefault(key, []).append(row)
+    for group in groups.values():
+        try:
+            if len(group) != 2 or not _children_can_share(group):
+                continue
+            if any(_hands_off(r, parent_fixed_ids) for r in group):
+                continue
+            packed = []
+            for row in group:
+                em = _find_email(row, by_id, originals)
+                day = _day(row.get('deadline'))
+                if not isinstance(em, dict) or day is None:
+                    packed = []
+                    break
+                stated = _one_deadline(em, row, letter_day)
+                if stated is None:
+                    packed = []
+                    break
+                packed.append((row, day, em, stated))
+            if len(packed) != 2:
+                continue
+            sources = {str(dsr._source_id(r) or '') for r, _, _, _ in packed}
+            if len(sources) != 2 or '' in sources:
+                continue
+            if abs((packed[0][1] - packed[1][1]).days) >= 7:
+                continue
+            if abs((packed[0][3] - packed[1][3]).days) >= 7:
+                continue
+            packed.sort(key=lambda t: (_sent_day(t[2]), dsr._source_id(t[0])))
+            keeper, _row_day, _em, stated = packed[0]
+            if _day(keeper.get('deadline')) != stated:
+                keeper['deadline'] = _with_clock(keeper.get('deadline'), stated)
+                counts['redated'] += 1
+            for row, _row_day, _em, _stated in packed[1:]:
+                if _drop_row(parsed, 'action_items', row):
+                    counts['closed'] += 1
+            _note_dates_differ(keeper)
+        except Exception as exc:  # noqa: BLE001
+            print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
+
+
+def _drop_unstated_event_copies(parsed, emails, by_id, originals, letter_day,
+                                parent_fixed_ids, counts):
+    """A second copy on a day its own email never states leaves.
+
+    The email states one day, and one row is already on that day. Any
+    other copy of the same name from that same email is a day the email
+    did not give. A lone row is left where it is. Two stated days are
+    two occurrences and both stay.
+    """
+    from event_reconcile import normalize_title_key
+    items = parsed.get('events')
+    if not isinstance(items, list):
+        return
+    groups = {}
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        name = row.get('title')
+        if not isinstance(name, str):
+            continue
+        key = normalize_title_key(name)
+        if not key:
+            continue
+        groups.setdefault(key, []).append(row)
+    for group in groups.values():
+        try:
+            clusters = {}
+            for row in group:
+                if _hands_off(row, parent_fixed_ids):
+                    continue
+                sid = str(dsr._source_id(row) or '')
+                em = _find_email(row, by_id, originals)
+                if not sid or not isinstance(em, dict):
+                    continue
+                clusters.setdefault(sid, []).append((row, em))
+            for cluster in clusters.values():
+                if len(cluster) < 2 or not _children_can_share(
+                        [r for r, _ in cluster]):
+                    continue
+                em = cluster[0][1]
+                anchor = dsr._email_day(em) or letter_day
+                about = _days_about(em, cluster[0][0], 'event', anchor)
+                if len(about) != 1:
+                    continue
+                stated = next(iter(about))
+                if not any(_day(r.get('date')) == stated for r, _ in cluster):
+                    continue
+                for row, _em in cluster:
+                    if _day(row.get('date')) == stated:
+                        continue
+                    if _drop_row(parsed, 'events', row):
+                        counts['closed'] += 1
+        except Exception as exc:  # noqa: BLE001
+            print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
+
+
 def repair_letter_dates(parsed, emails, letter_day, originals=None,
                         parent_fixed_ids=None) -> dict:
     counts = {'closed': 0, 'redated': 0, 'ranges': 0, 'through': 0}
@@ -987,8 +1124,12 @@ def repair_letter_dates(parsed, emails, letter_day, originals=None,
                 print(f'[letter-dates] row skipped (fail-open): {type(exc).__name__}')
     _reconcile_actions(parsed, emails, by_id, originals, letter_day,
                        parent_fixed_ids, counts)
+    _reconcile_action_pairs(parsed, emails, by_id, originals, letter_day,
+                            parent_fixed_ids, counts)
     _reconcile_events(parsed, emails, by_id, originals, letter_day,
                       parent_fixed_ids, counts)
+    _drop_unstated_event_copies(parsed, emails, by_id, originals, letter_day,
+                                parent_fixed_ids, counts)
     if any(counts.values()):
         print(f"[letter-dates] closed={counts['closed']} "
               f"redated={counts['redated']} ranges={counts['ranges']} "

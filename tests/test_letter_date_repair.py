@@ -374,11 +374,28 @@ def test_a_through_sentence_is_not_invented():
 
 
 def test_a_single_day_bootcamp_does_not_move():
+    # One row on Nov 3 is left alone. Moving a lone date is a different
+    # bug, and the issue called a lone Nov 3 flag a likely false positive
+    # when the letter already showed the source's Oct 24.
     row = _boot()
     out = _run({'events': [row]}, [BOOT])
     assert row['date'] == '2026-11-03'
     assert 'end_date' not in row
     assert not any(out.values())
+
+
+def test_bootcamp_copy_on_nov_3_leaves_when_the_email_says_oct_24():
+    # jkorver79, issue 655. The source says October 24. Nov 3 is a second
+    # copy on a day that email never gave. The letter keeps October 24.
+    right = {'title': 'Tsunami Cobb: 13U-14U Elite bootcamp',
+             'date': '2026-10-24', 'gmail_id': 'boot1'}
+    extra = {'title': 'Tsunami Cobb: 13U-14U Elite bootcamp',
+             'date': '2026-11-03', 'gmail_id': 'boot1'}
+    parsed = {'events': [right, extra], 'action_items': []}
+    _run(parsed, [BOOT], day=D16)
+    assert parsed['events'] == [right]
+    assert right['date'] == '2026-10-24'
+    assert '2026-11-03' not in str(parsed)
 
 
 def test_a_correct_future_event_date_is_unchanged():
@@ -902,3 +919,68 @@ def test_a_blank_or_earlier_deadline_is_not_dropped():
     _run(parsed, [email], day=D18)
     assert parsed['action_items'] == [early]
     assert early['deadline'] == '2026-10-02'
+
+
+def test_two_emails_disagree_on_one_to_do_with_no_shared_link():
+    # Same name, two due dates, no item link. One row. A differently
+    # named to-do in the same letters stays, and a week apart stays two.
+    school = {
+        'gmail_id': 'ps1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Carnival',
+        'body': 'Permission slips are due October 21.',
+    }
+    teacher = {
+        'gmail_id': 'ps2', 'date': 'Wed, 14 Oct 2026 08:00:00 -0400',
+        'subject': 'Note',
+        'body': 'Permission slips are due October 22.',
+    }
+    first = {'task': 'Permission slips', 'deadline': '2026-10-21',
+             'description': '', 'gmail_id': 'ps1'}
+    second = {'task': 'Permission slips', 'deadline': '2026-10-22',
+              'description': '', 'gmail_id': 'ps2'}
+    other = {'task': 'Return the release form', 'deadline': '2026-10-22',
+             'description': '', 'gmail_id': 'ps2'}
+    parsed = {'action_items': [first, second, other], 'events': []}
+    _run(parsed, [school, teacher], day=D18)
+    assert first in parsed['action_items']
+    assert second not in parsed['action_items']
+    assert other in parsed['action_items']
+    assert first['deadline'] == '2026-10-21'
+    assert 'Dates differ' in first['description']
+    assert other['deadline'] == '2026-10-22'
+
+    week_a = {
+        'gmail_id': 'rl1', 'date': 'Mon, 05 Oct 2026 08:00:00 -0400',
+        'subject': 'Reading', 'body': 'Reading log is due October 23.',
+    }
+    week_b = {
+        'gmail_id': 'rl2', 'date': 'Mon, 12 Oct 2026 08:00:00 -0400',
+        'subject': 'Reading', 'body': 'Reading log is due October 30.',
+    }
+    a = {'task': 'Reading log', 'deadline': '2026-10-23', 'gmail_id': 'rl1'}
+    b = {'task': 'Reading log', 'deadline': '2026-10-30', 'gmail_id': 'rl2'}
+    parsed = {'action_items': [a, b], 'events': []}
+    _run(parsed, [week_a, week_b], day=D18)
+    assert parsed['action_items'] == [a, b]
+
+
+def test_october_18_19_never_adds_october_20():
+    # Original issue 655. The email says October 18-19. The row must say
+    # that range and must never mention October 20.
+    row = _practice()
+    _run({'events': [row], 'action_items': []}, [PRACTICE])
+    assert row['date'] == '2026-10-18'
+    assert row['end_date'] == '2026-10-19'
+    blob = row['title'] + ' ' + row['description']
+    assert 'Oct 18' in blob and 'Oct 19' in blob
+    assert '20' not in blob
+
+
+def test_a_class_list_through_mid_december_keeps_its_last_day():
+    # Original issue 655. Class dates listed through mid-December keep
+    # the last listed day. They are not cut back to November.
+    row = _soccer()
+    _run({'events': [row]}, [_soccer_email()])
+    assert row['description'] == 'Every Sunday through Dec 13.'
+    assert row['_series_last'] == '2026-12-13'
+    assert 'Nov 8' not in row['description']
