@@ -103,10 +103,15 @@ class SchoolDB:
         return self.list_school_calendars()[0] if key == 'heritage' else None
 
     def get_school_calendar_events_for_user(self, *args, **kw):
+        # A real read only returns this account's rows, and each row
+        # carries that account. An empty owner is not this account.
+        owner = args[0] if args else kw.get('user_id')
         return [dict(school_key='heritage', school_name=SCHOOL, date='2026-10-09',
-                     title='Noon dismissal, end of Q1', kind='half_day'),
+                     title='Noon dismissal, end of Q1', kind='half_day',
+                     user_id=owner),
                 dict(school_key='heritage', school_name=SCHOOL, date='2026-10-12',
-                     end_date='2026-10-13', title='Fall Break - no school', kind='no_school')]
+                     end_date='2026-10-13', title='Fall Break - no school',
+                     kind='no_school', user_id=owner)]
 
 
 def test_new_intake_stamps_existing_dates_without_inserting_shorthand_twins(monkeypatch):

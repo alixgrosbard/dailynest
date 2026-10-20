@@ -5102,6 +5102,7 @@ class DigestSender:
             # timed releaser from mailing unreviewed bytes; the existing
             # freeze drawer can inspect and edit the exact snapshot.
             release_at = (_dt.now(_tz.utc) + _td(days=365)).isoformat()
+            from account_boundary import ownership_proof
             meta = {
                 'release_at': release_at,
                 'source_contract_hold': True,
@@ -5109,6 +5110,12 @@ class DigestSender:
                 'email_count': int(email_count or 0),
                 'items_count': self._body_true_items_count(parsed_data),
                 'base_subject': (subject or '').strip() or None,
+                # The send path already refused a missing or foreign
+                # owner. Keep that evidence so a later release can
+                # check it again instead of mailing a snapshot that
+                # never recorded who the rows belong to.
+                'account_ownership': ownership_proof(
+                    self.user_id, parsed_data),
             }
             hold_id = self.db.replace_held_digest(
                 self.user_id, user.get('email') or '',
@@ -5333,6 +5340,9 @@ class DigestSender:
         if self._one_brain_horizon_empty(parsed_data):
             self._horizon_empty_skipped = True
             if getattr(self, '_freeze_park', None):
+                # Same ownership rule as a letter that will be mailed.
+                # An empty marker is still a snapshot with this account's name.
+                self._refuse_foreign_letter(parsed_data)
                 try:
                     self._park_horizon_empty_marker(
                         to_emails, parsed_data, email_count,
@@ -5584,12 +5594,17 @@ class DigestSender:
             if (_fz or _must_park) and not dry_run and self.db and self.user_id:
                 if not _fz:
                     raise RuntimeError('park stamp missing')
+                # Before any deliverable snapshot. This branch returns
+                # before the mail-provider check, so a missing or foreign
+                # owner must stop the park itself.
+                self._refuse_foreign_letter(parsed_data)
                 import json as _fz_json
                 import first_letter_freeze as _flf
                 _fz_is_advance = bool(
                     (parsed_data or {}).get('_letter_ledger_live'))
                 _fz_items = self._body_true_items_count(parsed_data)
-                _fz_meta = _fz_json.dumps({
+                from account_boundary import ownership_proof
+                _fz_meta = {
                     'release_at': _fz.get('release_at'),
                     'founder_test': bool(_fz.get('founder_test')),
                     'email_count': email_count,
@@ -5605,7 +5620,10 @@ class DigestSender:
                     'letter_ledger_manifest': (
                         parsed_data.get('_letter_ledger_manifest')
                         if _fz_is_advance else None),
-                })
+                    'account_ownership': ownership_proof(
+                        self.user_id, parsed_data),
+                }
+                _fz_meta = _fz_json.dumps(_fz_meta)
                 _fz_user = self.db.get_user(self.user_id) or {}
                 _fz_subject = self._thread_unique_subject(
                     base_subject, force=True)
@@ -5691,6 +5709,9 @@ class DigestSender:
                           f"(non-fatal): {_fz_note_err}")
                 return True
         except Exception as _fz_err:  # noqa: BLE001
+            from account_boundary import ForeignAccountItem
+            if isinstance(_fz_err, ForeignAccountItem):
+                raise
             _must_park = bool(getattr(self, '_freeze_must_park', False))
             _prebuild = False
             try:
@@ -5794,6 +5815,10 @@ class DigestSender:
                       f'(notice suppressed): {_bc_claim_err}')
         _briefing_frozen_html = base_html
         _briefing_frozen_text = base_text
+        # Ownership is the last check before the mail provider. The letter
+        # is already rendered, so this sees the rows that would actually
+        # go out. A missing owner is a block, not a guess.
+        self._refuse_foreign_letter(parsed_data)
         # This is the final normal-send boundary. It intentionally sits after
         # editor, contract, and change-notice mutations, immediately before
         # the provider send loop. The older digest safety gate is advisory and
@@ -6549,9 +6574,11 @@ class DigestSender:
                     dropped.append((why, item.get('title')))
                 else:
                     events.append(item)
+            from letter_date_repair import window_has_closed as _window_closed
             for item in projected.get('action_items') or []:
                 if (isinstance(item, dict)
-                        and _rh.is_stale_todo(item, today_iso)):
+                        and (_rh.is_stale_todo(item, today_iso)
+                             or _window_closed(item, today))):
                     dropped.append(('nothing_past', item.get('task')))
                 else:
                     actions.append(item)
@@ -6636,6 +6663,9 @@ class DigestSender:
             'letter_ledger_manifest': parsed_data.get(
                 '_letter_ledger_manifest'),
         }
+        from account_boundary import ownership_proof
+        meta['account_ownership'] = ownership_proof(
+            self.user_id, parsed_data)
         user = self.db.get_user(self.user_id) or {}
         if not meta['slot_at'] and not meta['founder_test']:
             raise RuntimeError('horizon-empty marker has no intended slot')
@@ -6842,12 +6872,38 @@ class DigestSender:
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
 
+    def _refuse_foreign_letter(self, parsed_data):
+        """Stop the send unless every final row names this account.
+
+        Called once the letter has been rendered, immediately before the
+        mail provider. A row with no owner, the wrong owner, or two
+        owners is logged and ForeignAccountItem is raised. Nothing here
+        writes an owner onto a row.
+        """
+        from account_boundary import screen_items, screen_parsed
+        recipient = str(getattr(self, 'user_id', None) or '').strip()
+        if not recipient:
+            return parsed_data
+        screen_parsed(recipient, parsed_data or {}, surface='letter')
+        rendered = []
+        for pair in getattr(self, '_v2_rendered_op_items', None) or []:
+            item = (pair[1] if isinstance(pair, (list, tuple)) and len(pair) >= 2
+                    else pair)
+            if isinstance(item, dict):
+                rendered.append(item)
+        if rendered:
+            screen_items(recipient, rendered, surface='letter')
+        return parsed_data
+
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
         if getattr(self, '_use_v2_layout', False):
             try:
                 rendered_html = self._generate_html_v2(parsed_data, email_count)
                 return self._briefing_changes_finalize(rendered_html)[0]
             except Exception as e:
+                from account_boundary import ForeignAccountItem
+                if isinstance(e, ForeignAccountItem):
+                    raise
                 if (parsed_data or {}).get('_one_brain_two_layer'):
                     print(f'[one-brain] HTML render failed; refusing legacy '
                           f'fallback: {e}')
@@ -7412,11 +7468,13 @@ class DigestSender:
             source_url = signed_email_url(self.base_url, self.user_id, gmail_id)
             source_link = f'<a href="{source_url}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">See email</a>'
         elif source_subject:
-            # Fallback: Gmail search by subject (when no gmail_id was captured)
-            from urllib.parse import quote
-            search_query = quote(f'subject:({source_subject})')
-            gmail_search = f'https://mail.google.com/mail/u/0/#search/{search_query}'
-            source_link = f'<a href="{gmail_search}" style="color: #AEAEB2; font-size: 11px; text-decoration: underline;">Search in Gmail</a>'
+            # No gmail_id was captured: our server searches her Gmail for the
+            # subject and opens the match (a Gmail #search link opens the
+            # inbox on a phone). A preview with no family, or no signing
+            # secret, keeps the plain Gmail search.
+            find_url = self._v2_gmail_search_url({'source_subject': source_subject})
+            source_link = (f'<a href="{_esc(find_url)}" style="color: #AEAEB2; font-size: 11px; '
+                           f'text-decoration: underline;">See email</a>') if find_url else ''
         else:
             source_link = ''
 
@@ -11229,9 +11287,13 @@ class DigestSender:
             return 'See source'
         return 'See email'
 
-    @staticmethod
-    def _v2_gmail_search_url(item) -> str:
-        """Give email-derived rows a useful fallback when no exact ID survived."""
+    def _v2_gmail_search_url(self, item) -> str:
+        """Give email-derived rows a useful fallback when no exact ID survived.
+
+        A raw mail.google.com #search link opens the inbox on a phone, so the
+        row links to our own signed /find-email route, which searches the
+        family's Gmail on the server and opens the email it finds.
+        """
         if not isinstance(item, dict):
             return ''
         source_id = str(
@@ -11239,18 +11301,30 @@ class DigestSender:
         source_kind = str(item.get('source_kind') or '').strip().casefold()
         if source_id.startswith('sms-') or source_kind == 'text':
             return ''
-        subject = str(item.get('source_subject') or '').strip()
-        visible_title = str(
-            item.get('title') or item.get('task') or '').strip()
-        if subject:
-            query = f'subject:({subject})'
-            encoded_query = url_quote(query, safe='')
-        elif visible_title:
-            encoded_query = url_quote_plus(visible_title, safe='')
-        else:
+        from source_email_links import email_find_query, signed_email_find_url
+        query = email_find_query(item)
+        owner = getattr(self, 'user_id', None)
+        base_url = getattr(self, 'base_url', '') or 'https://dailynest.io'
+        if not query:
             return ''
-        return ('https://mail.google.com/mail/u/0/#search/'
-                + encoded_query)
+        plain_search = 'https://mail.google.com/mail/u/0/#search/' + url_quote(query, safe='')
+        if not owner:
+            # A preview with no family has no mailbox for the server to
+            # search; keep the plain Gmail search there. Real letters always
+            # carry a user and never reach this.
+            return plain_search
+        mailbox = str(item.get('source_mailbox_user_id') or '').strip() or owner
+        if mailbox != owner:
+            try:
+                from source_email_links import authorized_mailbox
+                db = getattr(self, 'db', None)
+                if not db or not authorized_mailbox(db, owner, mailbox):
+                    mailbox = owner
+            except Exception:
+                mailbox = owner
+        # No signing secret means no search capability (it fails closed);
+        # the row keeps the plain Gmail search rather than losing its link.
+        return signed_email_find_url(base_url, owner, mailbox, query) or plain_search
 
     def _v2_new_quiet_link(self, href: str, label: str) -> str:
         """A single mute-tier row link for the new variant (brief item 2:
@@ -13359,7 +13433,7 @@ class DigestSender:
             rows = self.db.get_school_calendar_events_for_user(
                 self.user_id, start=date, end=date) or []
             children = self.db.get_user_children(self.user_id) or []
-            stored = self.db.list_school_calendars() or []
+            stored = self.db.list_school_calendars(self.user_id) or []
             ctx = sc.user_context(self.db, self.user_id)
         except Exception:
             return ''
@@ -27309,6 +27383,9 @@ class DigestSender:
             date_label = ''
         if context_nested and kind == 'action' and date_label:
             date_label = 'Due ' + date_label
+        if kind == 'action' and date_label and ' to ' not in date_label:
+            from letter_date_repair import action_range_suffix
+            date_label += action_range_suffix(item)
         pill = ''
         if child and child.lower() not in ('unknown', 'none', '?'):
             # Presentation only. The validated writer value is rendered as-is;

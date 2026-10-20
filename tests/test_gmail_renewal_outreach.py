@@ -18,6 +18,10 @@ class FakeDB:
         self.outreach = None
         self.sends = {}
         self.claims = 0
+        self.latest_reconnect = None
+
+    def get_latest_reconnect_send(self, user_id):
+        return self.latest_reconnect
 
     def get_active_users(self):
         return [self.user]
@@ -47,14 +51,15 @@ class FakeDB:
             return False
         self.claims += 1
         self.sends[key] = {'send_status': kwargs['send_status'],
-                           'provider_message_id': kwargs.get('provider_message_id')}
+                           'provider_message_id': kwargs.get('provider_message_id'),
+                           'created_at': kwargs.get('created_at')}
         return True
 
     def update_lifecycle_send_status(self, user_id, campaign, step, episode,
                                      status, provider_message_id=None,
                                      expected_created_at=None):
-        self.sends[(step, episode)] = {'send_status': status,
-                                       'provider_message_id': provider_message_id}
+        self.sends[(step, episode)].update(send_status=status,
+                                           provider_message_id=provider_message_id)
         return True
 
     def is_email_suppressed(self, email):
@@ -102,9 +107,10 @@ def test_click_is_not_renewal_and_followups_need_approval(monkeypatch):
     db = FakeDB()
     db.outreach = {'expiry_date': '2026-11-10', 'link_opened_at': '2026-10-14',
                    'consent_completed_at': None}
-    db.sends[('email_1', '2026-11-10')] = {'send_status': 'sent'}
-    rows = outreach.preview_renewal_sends(db, date(2026, 10, 27),
-        now=datetime(2026, 10, 27, 13, 0, tzinfo=timezone.utc))
+    db.sends[('email_1', '2026-11-10')] = {'send_status': 'sent',
+        'provider_message_id': 'msg1', 'created_at': '2026-10-14T14:00:00+00:00'}
+    rows = outreach.preview_renewal_sends(db, date(2026, 10, 28),
+        now=datetime(2026, 10, 28, 13, 0, tzinfo=timezone.utc))
     assert len(rows) == 1
     assert rows[0]['stage'] == 2
     assert rows[0]['clicked'] is True
@@ -113,11 +119,177 @@ def test_click_is_not_renewal_and_followups_need_approval(monkeypatch):
     assert rows[0]['hold_reason'] == 'copy_not_approved'
 
     monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_2_APPROVED', '1')
-    assert outreach.preview_renewal_sends(db, date(2026, 10, 27),
-        now=datetime(2026, 10, 27, 13, 0, tzinfo=timezone.utc))[0]['status'] == 'planned'
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 28),
+        now=datetime(2026, 10, 28, 13, 0, tzinfo=timezone.utc))[0]['status'] == 'planned'
     db.outreach['consent_completed_at'] = '2026-10-27T14:00:00'
-    assert outreach.preview_renewal_sends(db, date(2026, 10, 27),
-        now=datetime(2026, 10, 27, 13, 0, tzinfo=timezone.utc))[0]['hold_reason'] == 'renewal_completed'
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 28),
+        now=datetime(2026, 10, 28, 13, 0, tzinfo=timezone.utc))[0]['hold_reason'] == 'renewal_completed'
+
+
+def _sent(db, stage, at, expiry='2026-11-10'):
+    db.sends[(f'email_{stage}', expiry)] = {'send_status': 'sent',
+        'provider_message_id': f'msg{stage}', 'created_at': at}
+
+
+def test_missed_and_expired_estimated_first_emails_remain_due(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    for signup in ('2026-05-07T12:00:00', '2026-04-15T12:00:00'):
+        db = FakeDB()
+        db.user['created_at'] = signup
+        rows = outreach.preview_renewal_sends(db, date(2026, 10, 20),
+            now=datetime(2026, 10, 20, 13, tzinfo=timezone.utc))
+        assert len(rows) == 1
+        assert rows[0]['stage'] == 1 and rows[0]['status'] == 'planned'
+        assert rows[0]['deadline_source'] == 'signup_estimate'
+        assert outreach.preview_renewal_sends(db, date(2026, 10, 24)) == []
+
+
+def test_followups_use_actual_first_send_and_skip_second_when_too_close(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_2_APPROVED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_3_APPROVED', '1')
+    db = FakeDB()
+    _sent(db, 1, '2026-10-20T14:00:00Z')
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 27)) == []
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 3))[0]['stage'] == 2
+    # A late first email has no room for the second plus final reminder.
+    _sent(db, 1, '2026-11-05T15:00:00Z')
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 5)) == []
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 6)) == []
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 9))[0]['stage'] == 3
+    _sent(db, 3, '2026-11-09T15:00:00Z')
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 9)) == []
+
+
+def test_ambiguous_earlier_stage_blocks_later_stage(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_3_APPROVED', '1')
+    db = FakeDB()
+    _sent(db, 1, '2026-10-14T14:00:00Z')
+    db.sends[('email_2', '2026-11-10')] = {'send_status': 'unknown'}
+    row = outreach.preview_renewal_sends(db, date(2026, 11, 9))[0]
+    assert row['stage'] == 3 and row['hold_reason'] == 'send_needs_review'
+
+
+def test_risk_roster_keeps_recovery_suppression_and_unknown_deadlines_visible(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    db = FakeDB()
+    db.user['created_at'] = '2026-04-15T12:00:00'
+    db.user['reauth_required_at'] = '2026-10-15'
+    row = outreach.renewal_risk_roster(db, now=datetime(2026, 10, 20, 13, tzinfo=timezone.utc))[0]
+    assert row['deadline_source'] == 'recovery'
+    assert row['status'] == 'planned'
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 20))[0]['status'] == 'planned'
+    db.user['reauth_required_at'] = None
+    db.user['email_unsubscribed_at'] = '2026-09-01'
+    assert outreach.renewal_risk_roster(db)[0]['hold_reason'] == 'opted_out_or_suppressed'
+    db.user['created_at'] = None
+    assert outreach.renewal_risk_roster(db)[0]['hold_reason'] == 'deadline_unknown'
+    db.user['google_id'] = 'pending:waitlist'
+    assert outreach.renewal_risk_roster(db) == []
+
+
+def test_explicit_non_gmail_waitlist_never_gets_renewal_mail(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    db = FakeDB()
+    db.user['google_id'] = 'pending:non-gmail'
+    monkeypatch.setattr(db, 'is_provider_notify_waitlisted', lambda email: True,
+                        raising=False)
+    row = outreach.preview_renewal_sends(db, date(2026, 10, 20))[0]
+    assert row['status'] == 'held' and row['hold_reason'] == 'non_gmail_waitlist'
+
+
+def test_reported_grant_deadline_starts_new_cycle_after_old_callback(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    db = FakeDB()
+    db.cycle = {'user_id': 'u1', 'expiry_date': '2026-11-10',
+                'notice_received_at': '2026-10-12T12:00:00Z',
+                'consent_completed_at': '2026-10-20T14:00:00Z'}
+    grant = {'user_id': 'u1', 'google_lifetime_status': 'reported',
+             'consent_completed_at': '2026-10-20T14:00:00Z',
+             'estimated_next_deadline': '2027-04-20T14:00:00Z'}
+    expiry, source = outreach._deadline_for(db.user, [db.cycle], date(2026, 10, 21), [grant])
+    assert expiry == date(2027, 4, 20) and source == 'google_grant'
+    # A subsequent real notice overrides the calculated deadline.
+    db.cycle = dict(db.cycle, notice_received_at='2027-03-25T12:00:00Z',
+                    expiry_date='2027-04-22', consent_completed_at=None)
+    assert outreach._deadline_for(db.user, [db.cycle], date(2027, 3, 26), [grant]) == (
+        date(2027, 4, 22), 'google_notice')
+
+
+def test_unknown_lifetime_after_real_consent_never_reuses_signup_deadline():
+    db = FakeDB()
+    grant = {'user_id': 'u1', 'google_lifetime_status': 'not_reported',
+             'consent_completed_at': '2026-10-20T14:00:00Z',
+             'estimated_next_deadline': None}
+    assert outreach._deadline_for(db.user, [], date(2026, 10, 21), [grant]) == (
+        None, 'grant_duration_unknown')
+
+
+def test_corrected_google_deadline_does_not_repeat_first_email(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_2_APPROVED', '1')
+    db = FakeDB()
+    _sent(db, 1, '2026-10-14T14:00:00Z', expiry='2026-11-10')
+    db.cycle = {'user_id': 'u1', 'expiry_date': '2026-11-12',
+                'notice_received_at': '2026-10-18T12:00:00Z'}
+    def find(user_id, step, expiry_date):
+        exact = db.sends.get((step, expiry_date))
+        return exact or next((r for (s, _), r in db.sends.items() if s == step), None)
+    monkeypatch.setattr(db, 'find_gmail_renewal_send', find, raising=False)
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 20)) == []
+    row = outreach.preview_renewal_sends(db, date(2026, 10, 29))[0]
+    assert row['stage'] == 2 and row['status'] == 'planned'
+
+
+def test_old_disconnected_customer_gets_two_separate_recovery_sends_then_help(monkeypatch):
+    import email_service
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    monkeypatch.setenv('SECRET_KEY', 'recovery-test-secret')
+    db = FakeDB()
+    db.user['reauth_required_at'] = '2026-07-01T14:00:00Z'
+    db.user['digests_stopped_at'] = '2026-07-01T14:00:00Z'
+    db.latest_reconnect = {'send_status': 'sent', 'created_at': '2026-07-08T14:00:00Z',
+                           'provider_message_id': 'old-reconnect'}
+    sent = []
+    monkeypatch.setattr(email_service, 'send_customer_email',
+                        lambda **kwargs: sent.append(kwargs) or {'id': f'msg{len(sent)}'})
+    first_at = datetime(2026, 10, 20, 14, tzinfo=timezone.utc)
+    assert outreach.send_due_renewals(db, now=first_at)['sent'] == 1
+    assert outreach.send_due_renewals(db, now=first_at)['sent'] == 0
+    assert 'has lost access' in sent[0]['text_body']
+    assert 'will expire' not in sent[0]['text_body']
+    assert 'ongoing access' in sent[0]['text_body']
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 2)) == []
+    assert outreach.send_due_renewals(db, now=datetime(2026, 11, 3, 15, tzinfo=timezone.utc))['sent'] == 1
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 4)) == []
+    row = outreach.renewal_risk_roster(db, now=datetime(2026, 11, 18, 13, tzinfo=timezone.utc))[0]
+    assert row['hold_reason'] == 'personal_help_needed'
+    assert row['stage'] is None and row['local_send_at'] is None
+    assert len(sent) == 2
+
+
+def test_recovery_respects_recent_reconnect_unknown_receipt_and_completed_callback(monkeypatch):
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    db = FakeDB()
+    db.user['reauth_required_at'] = '2026-07-01T14:00:00Z'
+    db.latest_reconnect = {'send_status': 'sent', 'created_at': '2026-10-15T14:00:00Z',
+                           'provider_message_id': 'legacy-confirmed'}
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 20)) == []
+    row = outreach.preview_renewal_sends(db, date(2026, 10, 29))[0]
+    assert row['stage'] == 1 and row['deadline_source'] == 'recovery'
+    db.latest_reconnect = {'send_status': 'unknown', 'created_at': '2026-07-02T14:00:00Z'}
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 20))[0]['hold_reason'] == 'send_needs_review'
+    for prior in ({'send_status': 'sent', 'created_at': '2026-07-02T14:00:00Z'},
+                  {'send_status': 'suppressed', 'created_at': '2026-07-02T14:00:00Z'}):
+        db.latest_reconnect = prior
+        assert outreach.preview_renewal_sends(db, date(2026, 10, 20))[0]['hold_reason'] == 'send_needs_review'
+    db.latest_reconnect = None
+    db.outreach = {'expiry_date': '2026-07-01', 'consent_completed_at': '2026-10-19T14:00:00Z'}
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 20))[0]['hold_reason'] == 'renewal_completed'
+    db.outreach = None
+    db.user['email_unsubscribed_at'] = '2026-07-01'
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 20))[0]['hold_reason'] == 'opted_out_or_suppressed'
 
 
 def test_provider_acceptance_without_durable_receipt_is_not_counted(monkeypatch):
@@ -193,6 +365,7 @@ def test_prior_first_email_import_verifies_provider_and_defaults_dry(monkeypatch
     except ValueError:
         pass
     receipt['to'] = ['parent@example.com']
+    receipt['subject'] = 'Keep your daily briefing coming'
     assert outreach.reconcile_prior_email_1(db, **kwargs, execute=True)['status'] == 'recorded'
     assert db.claims == 1
     assert outreach.reconcile_prior_email_1(db, **kwargs, execute=True)['status'] == 'already_recorded'

@@ -532,9 +532,9 @@ def build_reconnect_email(step: int, first_name: str, inbox_email: str,
         return {
             'subject': subject,
             'html_body': _shell_html(first_name, paras, 'Connect Gmail',
-                                     RECONNECT_URL),
+                                     RECONNECT_URL, sign_off='DailyNest'),
             'text_body': _shell_text(first_name, text, 'Connect Gmail',
-                                     RECONNECT_URL),
+                                     RECONNECT_URL, sign_off='DailyNest'),
         }
     if step == 1:
         paras = [
@@ -574,8 +574,10 @@ def build_reconnect_email(step: int, first_name: str, inbox_email: str,
         raise ValueError(f'bad reconnect step {step}')
     return {
         'subject': subject,
-        'html_body': _shell_html(first_name, paras, 'Reconnect Gmail', RECONNECT_URL),
-        'text_body': _shell_text(first_name, text, 'Reconnect Gmail', RECONNECT_URL),
+        'html_body': _shell_html(first_name, paras, 'Reconnect Gmail', RECONNECT_URL,
+                                 sign_off='DailyNest'),
+        'text_body': _shell_text(first_name, text, 'Reconnect Gmail', RECONNECT_URL,
+                                 sign_off='DailyNest'),
     }
 
 
@@ -711,6 +713,11 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
         return 'skip_not_paused'
     if _non_gmail_waitlist_opt_out(db, user):
         return 'skip_non_gmail_waitlist'
+    # The renewal operator owns established, continuing-service Gmail
+    # recovery once enabled. A single sender must own the 10 a.m. window.
+    from gmail_renewal_outreach import owns_recovery
+    if owns_recovery(db, user):
+        return 'handled_by_renewal_recovery'
     # Routine reconnect reminders belong in the customer's 10:00–11:59
     # local window. Return before episode creation, lifecycle claim, or
     # founder receipt so the next hourly tick can try again cleanly.

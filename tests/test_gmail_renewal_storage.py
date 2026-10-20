@@ -3,6 +3,32 @@
 from database import Database
 
 
+def test_corrected_google_deadline_reuses_receipt_but_new_consent_starts_new_cycle(tmp_path):
+    db = Database(db_path=str(tmp_path / 'renewal.db'))
+    uid = db.create_user('parent@example.com', 'google-parent')
+    db.upsert_user_tokens(uid, 'access', 'refresh')
+    db.insert_lifecycle_send(id='mail1', user_id=uid, campaign='gmail_renewal',
+                            step='email_1', episode_id='2026-11-02',
+                            send_status='sent', provider_message_id='provider1',
+                            created_at='2026-10-14T14:00:00')
+    assert db.find_gmail_renewal_send(uid, 'email_1', '2026-10-30')['id'] == 'mail1'
+    from datetime import datetime
+    assert db.record_gmail_grant_metadata(uid, 'google-parent', None,
+                                         'not_reported', datetime(2026, 10, 15))
+    assert db.find_gmail_renewal_send(uid, 'email_1', '2027-04-15') is None
+
+
+def test_enabled_campaign_owns_existing_paid_gmail_recovery(monkeypatch):
+    from types import SimpleNamespace
+    import lifecycle
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    monkeypatch.setattr(lifecycle, '_non_gmail_waitlist_opt_out', lambda *args: False)
+    db = SimpleNamespace(has_continuing_service_for_outreach=lambda uid: True)
+    user = {'id': 'u', 'is_active': 1, 'google_id': 'google-u',
+            'reauth_required_at': '2026-10-01'}
+    assert lifecycle.send_reconnect_for_user(db, user) == 'handled_by_renewal_recovery'
+
+
 def test_cycle_upsert_preserves_click_and_consent(tmp_path):
     db = Database(db_path=str(tmp_path / 'renewal.db'))
     user_id = db.create_user('parent@example.com', 'google-parent')

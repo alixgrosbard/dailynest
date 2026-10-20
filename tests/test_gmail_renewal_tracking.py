@@ -65,3 +65,13 @@ def test_roster_uses_signup_until_google_notice_corrects_deadline():
         ('b', '2026-10-31', 'google_notice'),
     ]
     assert all(r['outreach_window_open'] for r in rows)
+
+
+def test_verified_google_plain_text_accepts_emphasized_expiry_date():
+    # Google's original text/plain version surrounds the date with stars.
+    body = "DailyNest's access to your Google Account data will expire on *October 30, 2026*.\r\n"
+    notice = _notice(body=body)
+    assert parse_verified_notice(notice, 'parent@example.com', date(2026, 10, 5)) == '2026-10-30'
+    assert parse_verified_notice(notice, 'other@example.com', date(2026, 10, 5)) is None
+    assert parse_verified_notice(_notice(body=body, auth=False), 'parent@example.com',
+                                 date(2026, 10, 5)) is None

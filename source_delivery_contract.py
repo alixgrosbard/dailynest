@@ -288,6 +288,24 @@ def _validate_viewer_url(raw_href, index, *, owner_id, db, base_url,
             query["next"], index, owner_id=owner_id, db=db,
             base_url=base_url, _depth=_depth + 1)
 
+    if path.rstrip("/") == "/find-email":
+        from source_email_links import verify_email_find_token
+        if not set(query) <= {"u", "q", "t", "m"} or not all(
+                query.get(k) for k in ("u", "q", "t")):
+            return [_violation("malformed_find_viewer", index)]
+        mailbox = query.get("m") or query["u"]
+        if not verify_email_find_token(query["u"], mailbox, query["q"], query["t"]):
+            return [_violation("invalid_find_signature", index)]
+        if owner_id:
+            if query["u"] != owner_id:
+                return [_violation("find_owner_mismatch", index)]
+            try:
+                if not _check_owner_mailbox(db, owner_id, mailbox):
+                    return [_violation("owner_mailbox_not_authorized", index)]
+            except LookupError:
+                return [_violation("owner_mailbox_lookup_failed", index)]
+        return []
+
     parts = [part for part in path.split("/") if part]
     if len(parts) == 2 and parts[0] == "email":
         from digest_sender import verify_email_token

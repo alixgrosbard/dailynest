@@ -232,6 +232,20 @@ def test_finish_fences_later_writes_and_claims(store):
     assert retry.reason == "terminal"
 
 
+def test_another_owner_does_not_reuse_the_same_inputs(store):
+    checkpoints, _ = store
+    manifest = {"sources": ["email-1"]}
+    first = claim(checkpoints, owner="family-a", manifest=manifest)
+    checkpoints.save(first.build_id, first.lease_token, "gather", "inputs-a", 1,
+                     {"events": [{"title": "Only family A"}]})
+    second = checkpoints.claim(
+        "family-b", "2026-09-11T08:00:00-04:00", "daily", 1, "worker-b",
+        input_manifest=manifest, pipeline_version="briefing-v1")
+    assert second.acquired
+    assert second.build_id != first.build_id
+    assert checkpoints.load(second.build_id, "gather", "inputs-a", 1) is None
+
+
 def test_input_digest_is_canonical_and_full_sha256():
     first = input_digest({"sources": ["b", "a"], "settings": {"mode": "full", "n": 2}})
     reordered_keys = input_digest({"settings": {"n": 2, "mode": "full"},

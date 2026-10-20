@@ -3748,13 +3748,24 @@ def collapse_weekly_series(events: List[dict], kid_names: Iterable[str] = (),
             continue
         later = [d for d, _ in chain]
         weeks = [(d - first_day).days // 7 for d in later]
-        if len(later) >= 2 and weeks == list(range(1, len(later) + 1)):
-            note = (f'Every {_WEEKDAY_NAMES[first_day.weekday()]} through '
-                    f'{_short_day(later[-1])}.')
+        through_note = len(later) >= 2 and weeks == list(range(1, len(later) + 1))
+        weekday_name = _WEEKDAY_NAMES[first_day.weekday()]
+        if through_note:
+            last = later[-1]
+            stamped = _parse_iso(str(first.get('_series_last') or '')[:10])
+            if (stamped and stamped > last and stamped.weekday() == first_day.weekday()
+                    and (stamped - first_day).days % 7 == 0):
+                last = stamped
+            note = f'Every {weekday_name} through {_short_day(last)}.'
         else:
             note = f'Also {_join_days(later)}.'
         merged = dict(first)
         detail = clean_detail(first.get('description'))
+        if through_note and detail:
+            detail = re.sub(
+                r'(?i)\bEvery\s+%s\s+(?:through|thru)\s+[A-Za-z]{3,9}\.?\s+\d{1,2}'
+                r'(?:st|nd|rd|th)?\b\.?' % weekday_name, '', detail)
+            detail = re.sub(r'\s{2,}', ' ', detail).strip()
         merged['description'] = (detail + ' ' + note).strip() if detail else note
         merged['_weekly_series'] = [d.isoformat() for d in later]
         replace[id(first)] = merged

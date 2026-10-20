@@ -88,8 +88,9 @@ def test_ai_verdict_drives_write(db):
 
     # write paths
     db.upsert_learned_marketing_sender('gardenblast.org', status='active',
-                                       reason='garden marketing')
-    assert 'gardenblast.org' in db.get_active_marketing_domains()
+                                       reason='garden marketing', user_id='user-1')
+    assert 'gardenblast.org' in db.get_active_marketing_domains('user-1')
+    assert db.get_active_marketing_domains() == set()
     db.upsert_learned_marketing_sender('enrolled.org', status='cleared',
-                                       reason='looks enrolled')
-    assert 'enrolled.org' in db.get_cleared_marketing_domains()
+                                       reason='looks enrolled', user_id='user-1')
+    assert 'enrolled.org' in db.get_cleared_marketing_domains('user-1')

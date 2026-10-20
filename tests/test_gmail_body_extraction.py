@@ -86,6 +86,43 @@ def test_html_only_still_converted():
     assert 'Field Day' in body
 
 
+def test_single_part_html_uses_same_prose_as_html_alternative():
+    """Direct HTML must not hand CSS colors or markup to fact editors."""
+    html = (
+        '<html><head><style>.payment {color: black; background: white;}'
+        '</style></head><body><p>Pay the trip fee by October 20.</p>'
+        '<p><a href="https://school.example/pay">Payment form</a></p>'
+        '</body></html>')
+    client = _client()
+    body = client._extract_body(
+        {'mimeType': 'text/html', 'body': {'data': _b64(html)}})
+    assert body == client._extract_body(_multipart(None, html))
+    assert 'Pay the trip fee by October 20.' in body
+    assert 'https://school.example/pay' in body
+    assert '<html' not in body and '<style' not in body
+    assert 'background' not in body and 'black' not in body
+    # Raw HTML remains available separately for link and image readers.
+    assert client._extract_raw_html(
+        {'mimeType': 'text/html', 'body': {'data': _b64(html)}}) == html
+
+
+def test_single_part_plain_text_keeps_literal_words_and_comparisons():
+    plain = 'Bring a white shirt. Pay < $40 only if attending.'
+    assert _client()._extract_body({
+        'mimeType': 'text/plain', 'body': {'data': _b64(plain)}
+    }) == plain
+
+
+def test_single_part_nested_table_keeps_dates_and_requirements():
+    body = _client()._extract_body({
+        'mimeType': 'text/html', 'body': {'data': _b64(NESTED_TABLE_HTML)}
+    })
+    assert 'September 16' in body
+    assert 'Room 204' in body
+    assert 'Bring your questions' in body
+    assert '<table' not in body
+
+
 def test_substantial_plaintext_is_kept_not_regressed():
     """When text/plain carries the full content (not a teaser), keep it — we
     don't want to flip every normal email to the html2text rendering."""

@@ -7,7 +7,9 @@ worse than not having one.
 """
 
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -484,12 +486,54 @@ class TestMergeDetectionIsByParentCount(unittest.TestCase):
         self.assertTrue(got[0]['is_merge'])
         self.assertEqual(got[0]['files'], ['oneshot_digest.py'])
 
-    def test_merges_really_expand_on_this_repo(self):
-        units, why = pla.read_units(4)
-        if units is None:
-            self.skipTest(f'no git history here: {why}')
-        expanded = [u for u in units if len(u['shas']) > 1]
-        self.assertTrue(expanded, 'expected some merges to expand')
+    def test_a_merge_expands_no_matter_how_old_the_last_real_one_is(self):
+        # Main is often squash-only. Looking back a few more days only
+        # postpones the same false failure. This history always contains
+        # one two-parent merge, so the check does not depend on age.
+        if pla._git(['--version'])[0] is None:
+            self.skipTest('git is not installed')
+        env = dict(os.environ, TZ='UTC',
+                   GIT_AUTHOR_NAME='Test', GIT_AUTHOR_EMAIL='test@example.com',
+                   GIT_COMMITTER_NAME='Test',
+                   GIT_COMMITTER_EMAIL='test@example.com')
+
+        def git(args, cwd):
+            out = subprocess.run(
+                ['git', *args], cwd=cwd, env=env,
+                capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr or out.stdout)
+            return out.stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = os.path.join(tmp, 'origin.git')
+            work = os.path.join(tmp, 'work')
+            git(['init', '--bare', '-b', 'main', origin], tmp)
+            git(['init', '-b', 'main', work], tmp)
+            git(['remote', 'add', 'origin', origin], work)
+            git(['config', 'user.email', 'test@example.com'], work)
+            git(['config', 'user.name', 'Test'], work)
+            with open(os.path.join(work, 'a.txt'), 'w', encoding='utf-8') as fh:
+                fh.write('a\n')
+            git(['add', 'a.txt'], work)
+            git(['commit', '-m', 'start'], work)
+            git(['checkout', '-b', 'side'], work)
+            with open(os.path.join(work, 'b.txt'), 'w', encoding='utf-8') as fh:
+                fh.write('b\n')
+            git(['add', 'b.txt'], work)
+            git(['commit', '-m', 'side work'], work)
+            side = git(['rev-parse', 'HEAD'], work).strip()
+            git(['checkout', 'main'], work)
+            git(['merge', '--no-ff', 'side', '-m', 'Merge side'], work)
+            merge = git(['rev-parse', 'HEAD'], work).strip()
+            git(['push', 'origin', 'main'], work)
+
+            units, why = pla.read_units(4, repo_dir=work, branch='origin/main')
+            self.assertIsNotNone(units, why)
+            expanded = [u for u in units if u['sha'].lower() == merge.lower()]
+            self.assertEqual(len(expanded), 1)
+            self.assertGreater(len(expanded[0]['shas']), 1)
+            self.assertIn(side.lower(), expanded[0]['shas'])
+            self.assertIn('b.txt', expanded[0]['files'])
 
 
 class TestTheAuditMeasuresAgainstWhatIsLive(unittest.TestCase):

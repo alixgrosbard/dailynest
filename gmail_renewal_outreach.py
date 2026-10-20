@@ -1,7 +1,7 @@
 """Daily, account-local Gmail renewal outreach and read-only send preview.
 
-All new customer sends are dark by default. Email 2 and Email 3 require their
-own copy approvals. A reported open or button visit never proves renewal.
+All new customer sends are dark by default. Stage switches support the
+October 20 authorized release. Opens or button visits never prove renewal.
 """
 
 import os
@@ -14,6 +14,7 @@ from gmail_renewal_tracking import six_month_date
 
 
 CAMPAIGN = 'gmail_renewal'
+RECOVERY_CAMPAIGN = 'gmail_renewal_recovery'
 SEND_MINUTE_LIMIT = 10
 
 
@@ -24,6 +25,17 @@ def _enabled(name):
 def auto_send_enabled():
     """Founder-owned kill switch, default off. Sunset after pilot sign-off."""
     return _enabled('GMAIL_RENEWAL_AUTO_SEND_ENABLED')
+
+
+def owns_recovery(db, user):
+    """One sender owns continuing-service Gmail recovery at a time."""
+    if not auto_send_enabled() or not user:
+        return False
+    if 'google_id' not in user:
+        user = db.get_user(user['id']) or user
+    google_id = user.get('google_id')
+    return bool(google_id and not str(google_id).startswith('pending:')
+                and db.has_continuing_service_for_outreach(user['id']))
 
 
 def stage_approved(stage):
@@ -86,6 +98,24 @@ def previous_business_day(day):
     return day
 
 
+def next_business_day(day):
+    while previous_business_day(day) != day:
+        day += timedelta(days=1)
+    return day
+
+
+def _timestamp(value):
+    if not value:
+        return None
+    stamp = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    return stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp
+
+
+def _local_sent_day(record, zone):
+    stamp = _timestamp((record or {}).get('created_at'))
+    return stamp.astimezone(zone).date() if stamp else None
+
+
 def _send_day(expiry, stage):
     return previous_business_day(expiry - timedelta(days={1: 27, 2: 14, 3: 2}[stage]))
 
@@ -104,32 +134,91 @@ def _child_name(db, user_id):
     return children[0] if len(children) == 1 else ''
 
 
-def _deadline_for(user, cycles, target_day):
+def _deadline_for(user, cycles, target_day, grants=None):
     user_cycles = [c for c in cycles if c['user_id'] == user['id']]
+    grant = next((g for g in (grants or []) if str(g['user_id']) == str(user['id'])), None)
+    if grant and grant.get('consent_completed_at'):
+        granted_at = _timestamp(grant.get('consent_completed_at'))
+        # A notice received after this callback is newer evidence. Notices
+        # received before renewed consent refer to the superseded grant.
+        later_notices = [c for c in user_cycles if c.get('notice_received_at') and
+                         (not granted_at or _timestamp(c['notice_received_at']) > granted_at)]
+        if not later_notices:
+            if grant.get('google_lifetime_status') == 'reported' and grant.get('estimated_next_deadline'):
+                reported = _timestamp(grant['estimated_next_deadline'])
+                zone = ZoneInfo(user['timezone']) if user.get('timezone') else timezone.utc
+                return reported.astimezone(zone).date(), 'google_grant'
+            return None, 'grant_duration_unknown'
+        user_cycles = later_notices
     relevant = [c for c in user_cycles
                 if date.fromisoformat(str(c['expiry_date'])) >= target_day]
     if relevant:
         return date.fromisoformat(min(relevant, key=lambda c: c['expiry_date'])['expiry_date']), 'google_notice'
-    # Signup is only a first-cycle estimate. Once that date has passed, wait
-    # for a verified Google notice rather than guessing about ongoing access.
-    if user_cycles or not user.get('created_at'):
+    if user_cycles:
+        latest = max(user_cycles, key=lambda c: str(c['expiry_date']))
+        return date.fromisoformat(str(latest['expiry_date'])), 'google_notice'
+    # An overdue estimate remains visible and receives a first check-in.
+    # It is never turned into a new, invented six-month deadline.
+    if not user.get('created_at'):
         return None, None
     projected = six_month_date(user['created_at'])
-    return (projected, 'signup_estimate') if projected >= target_day else (None, None)
+    return projected, 'signup_estimate'
+
+
+def _renewal_send(db, user_id, stage, expiry):
+    """A verified notice can correct an estimate without restarting outreach."""
+    if hasattr(db, 'find_gmail_renewal_send'):
+        return db.find_gmail_renewal_send(user_id, f'email_{stage}', expiry.isoformat())
+    return db.get_lifecycle_send(user_id, CAMPAIGN, f'email_{stage}', expiry.isoformat())
+
+
+def _stage_for_day(db, user, expiry, source, target_day):
+    """One outstanding stage, with gaps measured from actual sends."""
+    if next_business_day(target_day) != target_day:
+        return None, None
+    first = _renewal_send(db, user['id'], 1, expiry)
+    if not first or first.get('send_status') != 'sent' or not first.get('provider_message_id'):
+        return (1, None) if _send_day(expiry, 1) <= target_day else (None, None)
+    zone = ZoneInfo(user['timezone'])
+    first_day = _local_sent_day(first, zone)
+    if first_day is None:
+        return 2, 'first_send_time_unknown'
+    records = {stage: _renewal_send(db, user['id'], stage, expiry) for stage in (2, 3)}
+    # No account receives two reminders on one local day, including retries.
+    for record in [first, *records.values()]:
+        if record and record.get('send_status') == 'sent' and _local_sent_day(record, zone) == target_day:
+            return None, None
+    if expiry < target_day:
+        return 3, 'deadline_needs_review'
+    final_day = _send_day(expiry, 3)
+    second_day = next_business_day(max(_send_day(expiry, 2), first_day + timedelta(days=14)))
+    second = records[2]
+    second_sent = bool(second and second.get('send_status') == 'sent' and second.get('provider_message_id'))
+    # If there is no room for two spaced reminders, go straight to the final.
+    if not second_sent and target_day < final_day and second_day <= final_day - timedelta(days=2):
+        if target_day >= second_day:
+            return 2, None
+        return None, None
+    last_day = _local_sent_day(second, zone) if second_sent else first_day
+    if last_day is None:
+        return 3, 'first_send_time_unknown'
+    final_day = next_business_day(max(final_day, last_day + timedelta(days=2)))
+    if target_day >= final_day:
+        return 3, None
+    return None, None
 
 
 def _reason(db, user, expiry, stage, now):
-    record = db.get_lifecycle_send(user['id'], CAMPAIGN,
-                                   f'email_{stage}', expiry.isoformat())
-    if record and record.get('send_status') == 'sent':
-        return ('already_sent' if record.get('provider_message_id')
-                else 'send_needs_review')
+    from lifecycle import _non_gmail_waitlist_opt_out
+    if _non_gmail_waitlist_opt_out(db, user):
+        return 'non_gmail_waitlist'
+    for other_stage in (1, 2, 3):
+        other = _renewal_send(db, user['id'], other_stage, expiry)
+        if other and other.get('send_status') in ('unknown', 'claimed', 'suppressed'):
+            return 'send_needs_review'
+    record = _renewal_send(db, user['id'], stage, expiry)
     if record and record.get('send_status') in ('unknown', 'claimed', 'suppressed'):
         return 'send_needs_review'
-    if not stage_approved(stage):
-        return 'copy_not_approved'
-    if not auto_send_enabled():
-        return 'automation_disabled'
     if not user.get('email') or not user.get('timezone'):
         return 'missing_email_or_timezone'
     try:
@@ -165,11 +254,102 @@ def _reason(db, user, expiry, stage, now):
     if (notice and notice.get('consent_completed_at') or
             outreach and outreach.get('consent_completed_at')):
         return 'renewal_completed'
+    if record and record.get('send_status') == 'sent':
+        return ('already_sent' if record.get('provider_message_id')
+                else 'send_needs_review')
+    if not stage_approved(stage):
+        return 'copy_not_approved'
+    if not auto_send_enabled():
+        return 'automation_disabled'
     if stage > 1:
-        first = db.get_lifecycle_send(user['id'], CAMPAIGN, 'email_1', expiry.isoformat())
+        first = _renewal_send(db, user['id'], 1, expiry)
         if not first or first.get('send_status') != 'sent':
             return 'first_email_not_sent'
     return ''
+
+
+def _recovery_state(db, user, target_day, now):
+    """A separate two-email rescue, without changing the old reconnect episode."""
+    from lifecycle import _non_gmail_waitlist_opt_out
+    event = _timestamp(user['reauth_required_at'])
+    episode = str(user['reauth_required_at'])
+    zone = ZoneInfo(user['timezone']) if user.get('timezone') else None
+    event_day = event.astimezone(zone or timezone.utc).date()
+    stage, reason = 1, ''
+    if _non_gmail_waitlist_opt_out(db, user):
+        reason = 'non_gmail_waitlist'
+    elif not user.get('email') or not zone:
+        reason = 'missing_email_or_timezone'
+    elif (not user.get('is_active') or not user.get('onboarding_complete') or
+          not user.get('google_id') or str(user.get('google_id')).startswith('pending:')):
+        reason = 'inactive_or_not_onboarded'
+    elif user.get('email_unsubscribed_at') or db.is_email_suppressed(user['email']):
+        reason = 'opted_out_or_suppressed'
+    elif not db.has_continuing_service_for_outreach(user['id']):
+        reason = 'service_not_active'
+    elif not auto_send_enabled():
+        reason = 'automation_disabled'
+    evidence = db.get_gmail_renewal_outreach(user['id'], event_day.isoformat()) or {}
+    engagement = db.gmail_renewal_engagement(user['id'], event_day.isoformat())
+    completed = _timestamp(evidence.get('consent_completed_at'))
+    if completed and completed >= event:
+        reason = 'renewal_completed'
+    first = db.get_lifecycle_send(user['id'], RECOVERY_CAMPAIGN, 'recovery_1', episode)
+    second = db.get_lifecycle_send(user['id'], RECOVERY_CAMPAIGN, 'recovery_2', episode)
+    for record in (first, second):
+        if record and record.get('send_status') in ('unknown', 'claimed', 'suppressed'):
+            reason = reason or 'send_needs_review'
+    due = next_business_day(event_day)
+    if first and first.get('send_status') == 'sent':
+        first_at = _timestamp(first.get('created_at'))
+        if not first_at or not first.get('provider_message_id'):
+            reason = reason or 'send_needs_review'
+        else:
+            stage = 2
+            due = next_business_day(first_at.astimezone(zone or timezone.utc).date() + timedelta(days=14))
+    if second and second.get('send_status') == 'sent':
+        stage = None
+        second_at = _timestamp(second.get('created_at'))
+        reason = reason or ('personal_help_needed' if not second_at or now >= second_at + timedelta(days=14)
+                            else 'recovery_followup_sent')
+    # A different sender may still own the earlier reconnect sequence.
+    # Never overlap it or reinterpret its uncertain provider result.
+    if not hasattr(db, 'get_latest_reconnect_send'):
+        reason = reason or 'reconnect_history_unavailable'
+    else:
+        prior = db.get_latest_reconnect_send(user['id']) or {}
+        if (prior.get('send_status') in ('unknown', 'claimed', 'suppressed') or
+                prior.get('send_status') == 'sent' and not prior.get('provider_message_id')):
+            reason = reason or 'send_needs_review'
+        latest = max([stamp for stamp in (_timestamp(prior.get('created_at')),
+                      _timestamp(user.get('reauth_email_sent_at'))) if stamp], default=None)
+        if latest:
+            due = max(due, next_business_day(latest.astimezone(zone or timezone.utc).date() + timedelta(days=14)))
+    return {'stage': stage, 'due': due, 'hold_reason': reason,
+            'deadline': event_day.isoformat(), 'episode_id': episode,
+            'fresh_google_consent': bool(completed and completed >= event),
+            'opened': engagement['opened'],
+            'clicked': bool(evidence.get('link_opened_at')),
+            'due_today': bool(stage and target_day >= due and next_business_day(target_day) == target_day)}
+
+
+def _recovery_preview(db, user, target_day, now, *, include_waiting=False):
+    state = _recovery_state(db, user, target_day, now)
+    if not state['due_today'] and not include_waiting:
+        return None
+    zone = ZoneInfo(user['timezone']) if user.get('timezone') else None
+    local_day = target_day if state['due_today'] else state['due']
+    local_at = (datetime(local_day.year, local_day.month, local_day.day,
+                         10, tzinfo=zone).isoformat() if zone and state['stage'] else None)
+    reason = state['hold_reason']
+    return {'user_id': user['id'], 'customer_name': user.get('display_name') or '',
+            'email': user.get('email') or '', 'timezone': user.get('timezone'),
+            'campaign': RECOVERY_CAMPAIGN, 'episode_id': state['episode_id'],
+            'stage': state['stage'], 'local_send_at': local_at,
+            'status': ('held' if reason else 'planned'), 'hold_reason': reason or None,
+            'deadline': state['deadline'], 'deadline_source': 'recovery',
+            'opened': state['opened'], 'clicked': state['clicked'],
+            'fresh_google_consent': state['fresh_google_consent']}
 
 
 def preview_renewal_sends(db, target_day, *, now=None):
@@ -180,24 +360,29 @@ def preview_renewal_sends(db, target_day, *, now=None):
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     cycles = db.list_gmail_renewal_cycles()
+    from gmail_renewal_tracking import grant_tracking_rows
+    grants = grant_tracking_rows(db)
     rows = []
     for user in db.get_active_users():
         try:
-            expiry, source = _deadline_for(user, cycles, target_day)
+            if user.get('reauth_required_at'):
+                recovery = _recovery_preview(db, user, target_day, now)
+                if recovery:
+                    rows.append(recovery)
+                continue
+            expiry, source = _deadline_for(user, cycles, target_day, grants)
             if not expiry:
                 continue
             tz = ZoneInfo(user['timezone']) if user.get('timezone') else None
-            for stage in (1, 2, 3):
-                if _send_day(expiry, stage) != target_day:
-                    continue
+            stage, timing_hold = _stage_for_day(db, user, expiry, source, target_day)
+            if stage:
                 local_at = datetime(target_day.year, target_day.month, target_day.day,
                                     10, 0, tzinfo=tz).isoformat() if tz else None
-                reason = _reason(db, user, expiry, stage, now)
+                reason = timing_hold or _reason(db, user, expiry, stage, now)
                 engagement = db.gmail_renewal_engagement(user['id'], expiry.isoformat())
                 notice = db.get_gmail_renewal_cycle(user['id'], expiry.isoformat())
                 outreach = db.get_gmail_renewal_outreach(user['id'], expiry.isoformat())
-                send_record = db.get_lifecycle_send(user['id'], CAMPAIGN,
-                    f'email_{stage}', expiry.isoformat())
+                send_record = _renewal_send(db, user['id'], stage, expiry)
                 completed = bool((notice or {}).get('consent_completed_at') or
                                  (outreach or {}).get('consent_completed_at'))
                 rows.append({
@@ -222,11 +407,91 @@ def preview_renewal_sends(db, target_day, *, now=None):
     return sorted(rows, key=lambda row: (row['local_send_at'] or '', row['email']))
 
 
+def renewal_risk_roster(db, *, now=None):
+    """Persistent coverage view, including accounts whose due day has passed.
+
+    Connection observed means a bound callback, never proof of the optional
+    ongoing-access choice. No signed URLs are returned.
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    cycles = db.list_gmail_renewal_cycles()
+    from gmail_renewal_tracking import grant_tracking_rows
+    grants = grant_tracking_rows(db)
+    rows = []
+    for user in db.get_active_users():
+        if (not user.get('onboarding_complete') or not user.get('google_id') or
+                str(user.get('google_id')).startswith('pending:')):
+            continue
+        row = {'user_id': user['id'], 'customer_name': user.get('display_name') or '',
+               'email': user.get('email') or '', 'timezone': user.get('timezone'),
+               'deadline': None, 'deadline_source': None, 'stage': None,
+               'local_send_at': None, 'opened': None, 'clicked': None,
+               'fresh_google_consent': False, 'status': 'needs_attention',
+               'hold_reason': None}
+        try:
+            if user.get('reauth_required_at'):
+                zone = ZoneInfo(user['timezone']) if user.get('timezone') else None
+                local = now.astimezone(zone or timezone.utc)
+                next_day = next_business_day(local.date() + timedelta(days=local.hour >= 10))
+                recovery = _recovery_preview(db, user, next_day, now, include_waiting=True)
+                recovery['status'] = ('consent_observed' if recovery['fresh_google_consent'] else
+                                      'needs_attention' if recovery['hold_reason'] else 'planned')
+                rows.append(recovery)
+                continue
+            if not db.has_continuing_service_for_outreach(user['id']):
+                row['hold_reason'] = 'service_not_active'
+                rows.append(row)
+                continue
+            zone = ZoneInfo(user['timezone']) if user.get('timezone') else None
+            day = now.astimezone(zone).date() if zone else now.date()
+            expiry, source = _deadline_for(user, cycles, day, grants)
+            if not expiry:
+                row['deadline_source'] = source
+                row['hold_reason'] = source if source == 'grant_duration_unknown' else 'deadline_unknown'
+                row['fresh_google_consent'] = bool(source == 'grant_duration_unknown')
+                rows.append(row)
+                continue
+            row.update(deadline=expiry.isoformat(), deadline_source=source)
+            notice = db.get_gmail_renewal_cycle(user['id'], expiry.isoformat()) or {}
+            outreach = db.get_gmail_renewal_outreach(user['id'], expiry.isoformat()) or {}
+            engagement = db.gmail_renewal_engagement(user['id'], expiry.isoformat())
+            completed = bool(notice.get('consent_completed_at') or outreach.get('consent_completed_at'))
+            row.update(opened=engagement['opened'], clicked=engagement['clicked'],
+                       fresh_google_consent=completed)
+            if completed:
+                row.update(status='consent_observed', hold_reason='renewal_completed')
+            elif not zone:
+                row['hold_reason'] = 'missing_email_or_timezone'
+            else:
+                next_day = day + timedelta(days=now.astimezone(zone).hour >= 10)
+                next_day = next_business_day(next_day)
+                stage, timing_hold = _stage_for_day(db, user, expiry, source, next_day)
+                reason = _reason(db, user, expiry, stage or 1, now)
+                if reason == 'already_sent':
+                    reason = None
+                # Connection and suppression failures take precedence over
+                # uncertain estimated timing in the operational queue.
+                reason = reason or timing_hold
+                if not reason and expiry < day:
+                    reason = 'expired_estimate' if source == 'signup_estimate' else 'deadline_passed'
+                row.update(stage=stage, hold_reason=reason,
+                           status=('needs_attention' if reason else
+                                   'planned' if stage else 'awaiting_check_in'),
+                           local_send_at=(datetime(next_day.year, next_day.month,
+                               next_day.day, 10, tzinfo=zone).isoformat() if stage else None))
+        except Exception as exc:
+            row['hold_reason'] = f'eligibility_error:{type(exc).__name__}'
+        rows.append(row)
+    return sorted(rows, key=lambda row: (row['status'], row['deadline'] or '', row['email']))
+
+
 def send_due_renewals(db=None, *, now=None):
     """Send only inside each customer's local 10:00-10:09 window.
 
     This is called by the minute scheduler. Every account is rechecked just
-    before send; a missed window is skipped, never made up later.
+    before send; missed work moves to the next business-day local window.
     """
     if not auto_send_enabled():
         return {'sent': 0, 'held': 0, 'enabled': False}
@@ -266,19 +531,35 @@ def send_due_renewals(db=None, *, now=None):
             continue
         # Recheck at the call site so report and send share the gate.
         expiry = date.fromisoformat(row['deadline'])
+        recovery = row.get('deadline_source') == 'recovery'
+        campaign = RECOVERY_CAMPAIGN if recovery else CAMPAIGN
+        episode = row.get('episode_id') if recovery else row['deadline']
+        step = f"recovery_{row['stage']}" if recovery else f"email_{row['stage']}"
         claim_time = None
         try:
-            reason = _reason(db, db.get_user(user['id']), expiry, row['stage'], now)
+            current_user = db.get_user(user['id'])
+            if recovery:
+                if not current_user.get('reauth_required_at'):
+                    held += 1
+                    continue
+                current = _recovery_state(db, current_user, local_now.date(), now)
+                reason = current['hold_reason']
+                if (not current['due_today'] or current['stage'] != row['stage'] or
+                        current['episode_id'] != episode):
+                    held += 1
+                    continue
+            else:
+                reason = _reason(db, current_user, expiry, row['stage'], now)
             if reason:
                 held += 1
                 continue
             if not db.create_gmail_renewal_outreach(user['id'], row['deadline']):
                 held += 1
                 continue
-            claim_time = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+            claim_time = now.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
             claimed = db.insert_lifecycle_send(
-                id=str(uuid.uuid4()), user_id=user['id'], campaign=CAMPAIGN,
-                step=f"email_{row['stage']}", episode_id=row['deadline'],
+                id=str(uuid.uuid4()), user_id=user['id'], campaign=campaign,
+                step=step, episode_id=episode,
                 trigger='automatic_10am_local', template_version='oct9_v1',
                 eligibility=row['deadline_source'], send_status='claimed',
                 created_at=claim_time)
@@ -286,10 +567,15 @@ def send_due_renewals(db=None, *, now=None):
                 held += 1
                 continue
             from email_service import (build_gmail_renewal_outreach_email,
+                                       build_gmail_recovery_email,
                                        send_customer_email, signed_unsubscribe_url)
-            message = build_gmail_renewal_outreach_email(
-                user['id'], row['stage'], _first_name(user),
-                _child_name(db, user['id']), row['deadline'])
+            if recovery:
+                message = build_gmail_recovery_email(
+                    user['id'], row['stage'], _first_name(user), row['deadline'])
+            else:
+                message = build_gmail_renewal_outreach_email(
+                    user['id'], row['stage'], _first_name(user),
+                    _child_name(db, user['id']), row['deadline'])
             receipt = send_customer_email(
                 to=user['email'], subject=message['subject'],
                 html_body=message['html'], text_body=message['text'],
@@ -297,16 +583,15 @@ def send_due_renewals(db=None, *, now=None):
                 user_id=user['id'], suppressible=True,
                 from_email='digest@dailynest.io', from_name='DailyNest',
                 reply_to='hi@dailynest.io',
-                idempotency_key=f"gmail-renewal:{user['id']}:{row['deadline']}:email-{row['stage']}")
+                idempotency_key=f"{campaign}:{user['id']}:{episode}:{step}")
             message_id = receipt.get('id') if isinstance(receipt, dict) else None
             status = 'sent' if message_id else 'unknown'
             if receipt and isinstance(receipt, dict) and receipt.get('skipped'):
                 status = 'suppressed'
-            saved = db.update_lifecycle_send_status(user['id'], CAMPAIGN,
-                f"email_{row['stage']}", row['deadline'], status,
+            saved = db.update_lifecycle_send_status(user['id'], campaign,
+                step, episode, status,
                 provider_message_id=message_id, expected_created_at=claim_time)
-            readback = db.get_lifecycle_send(user['id'], CAMPAIGN,
-                f"email_{row['stage']}", row['deadline'])
+            readback = db.get_lifecycle_send(user['id'], campaign, step, episode)
             confirmed = bool(saved and readback and
                              readback.get('send_status') == status and
                              (not message_id or
@@ -319,8 +604,8 @@ def send_due_renewals(db=None, *, now=None):
             # Resend may have accepted a request before the exception.
             # Never retry blindly; surface the ambiguous claim for review.
             if claim_time:
-                db.update_lifecycle_send_status(user['id'], CAMPAIGN,
-                    f"email_{row['stage']}", row['deadline'], 'unknown',
+                db.update_lifecycle_send_status(user['id'], campaign,
+                    step, episode, 'unknown',
                     expected_created_at=claim_time)
             print(f"[GmailRenewal] send unknown for {user['id']}: {type(exc).__name__}")
             held += 1
@@ -368,7 +653,8 @@ def reconcile_prior_email_1(db, *, user_id, expiry_date, provider_message_id,
         raise ValueError('provider recipient mismatch')
     if 'digest@dailynest.io' not in (receipt.get('from') or '').lower():
         raise ValueError('provider sender mismatch')
-    if receipt.get('subject') != 'Keep your DailyNest emails coming':
+    if receipt.get('subject') not in ('Keep your DailyNest emails coming',
+                                      'Keep your daily briefing coming'):
         raise ValueError('provider subject mismatch')
     if receipt.get('last_event') not in ('delivered', 'opened', 'clicked'):
         raise ValueError('provider delivery not confirmed')

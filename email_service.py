@@ -41,7 +41,7 @@ def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
             f"to your Gmail will expire soon. It’s a 6-month routine check-in.\n\n"
             f"To keep {school_emails} in your briefing, tap below and confirm "
             f"with Google.\n\nKeep my briefing coming: {url}\n\n"
-            f"Questions? Just reply here.\n\nAlix")
+            f"Questions? Just reply here.\n\nDailyNest")
     html = (f'<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;'
             f'color:#222;max-width:520px;margin:auto"><p>{greeting_html}</p>'
             f'<p>Google may send you an email saying DailyNest’s access to your '
@@ -51,7 +51,7 @@ def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
             f'<p><a href="{html_lib.escape(url, quote=True)}" '
             f'style="display:inline-block;background:#25483f;color:#fff;padding:14px 22px;'
             f'border-radius:6px;text-decoration:none;font-weight:bold">Keep my briefing coming</a></p>'
-            f'<p>Questions? Just reply here.</p><p>Alix</p></div>')
+            f'<p>Questions? Just reply here.</p><p>DailyNest</p></div>')
     return {'subject': subject, 'html': html, 'text': text, 'url': url}
 
 
@@ -60,8 +60,8 @@ def build_gmail_renewal_outreach_email(user_id: str, stage: int,
                                        expiry_date: str = '') -> dict:
     """Build the founder-reviewed renewal sequence with an account-bound link.
 
-    Stage 1 is approved. Stages 2 and 3 are drafts and the scheduler keeps
-    them disabled until separately approved.
+    Alix authorized campaign operation on October 20. Stage release switches
+    remain available to stop either follow-up independently.
     """
     if stage not in (1, 2, 3) or not expiry_date:
         raise ValueError('stage and expiry_date are required')
@@ -85,11 +85,13 @@ def build_gmail_renewal_outreach_email(user_id: str, stage: int,
         preview = "Renew DailyNest's Gmail access with Google"
         lead = ("Last reminder: renew DailyNest's Gmail access with Google before "
                 "it ends. If it lapses, your DailyNest emails stop.")
-    instruction = ('On Google\'s screen, check "ongoing access" so Google won\'t '
-                   'ask again, then tap Continue.')
+    instruction = ('On Google\'s screen, check "ongoing access" if offered so Google '
+                   'won\'t ask again, then tap Continue.')
+    confirmed = ('\n\nAlready confirmed with Google? You’re all set.'
+                 if stage in (2, 3) else '')
     text = (f"Hi {name},\n\n{lead}\n\nTap below so {possessive} emails keep coming.\n\n"
             f"Keep DailyNest coming: {renewal_url}\n"
-            f"Button not working? Tap here: {renewal_url}\n\n{instruction}\n\n"
+            f"Button not working? Tap here: {renewal_url}\n\n{instruction}{confirmed}\n\n"
             "Questions? Just reply here.\n\nDailyNest")
     safe = lambda value: html_lib.escape(value, quote=True)
     html = (f'<div style="display:none;max-height:0;overflow:hidden">{safe(preview)}</div>'
@@ -101,10 +103,44 @@ def build_gmail_renewal_outreach_email(user_id: str, stage: int,
             'background:#4A7AE5;color:#fff;padding:14px 22px;border-radius:30px;'
             'text-decoration:none;font-weight:bold">Keep DailyNest coming</a></p>'
             f'<p>Button not working? <a href="{safe(renewal_url)}">Tap here</a></p>'
-            f'<p>{safe(instruction)}</p><p>Questions? Just reply here.</p>'
+            f'<p>{safe(instruction)}</p>'
+            + (f'<p>{safe(confirmed.strip())}</p>' if confirmed else '')
+            + '<p>Questions? Just reply here.</p>'
             '<p>DailyNest</p></div>')
     return {'subject': subject, 'preview': preview, 'html': html,
             'text': text, 'url': renewal_url}
+
+
+def build_gmail_recovery_email(user_id, stage, first_name='', event_date=''):
+    """An explicit reconnection rescue; event_date is not a Google deadline."""
+    if stage not in (1, 2) or not event_date:
+        raise ValueError('recovery stage and event date required')
+    url = gmail_renewal_email(user_id, expiry_date=event_date)['url']
+    name = (first_name or '').strip().split(' ')[0] or 'there'
+    subject = 'Reconnect Gmail to restart your DailyNest emails'
+    preview = 'A quick step to get your DailyNest emails coming again'
+    lead = ('DailyNest has lost access to your Gmail, so your DailyNest emails have stopped. '
+            'Tap below to reconnect.')
+    instruction = ('On Google\'s screen, check "ongoing access" if offered so Google won\'t '
+                   'ask again, then tap Continue.')
+    confirmed = 'Already confirmed with Google? You’re all set.' if stage == 2 else ''
+    text = (f'Hi {name},\n\n{lead}\n\nReconnect DailyNest: {url}\n'
+            f'Button not working? Tap here: {url}\n\n{instruction}\n\n'
+            + (confirmed + '\n\n' if confirmed else '')
+            + 'Questions? Just reply here.\n\nDailyNest')
+    safe = lambda value: html_lib.escape(value, quote=True)
+    html = (f'<div style="display:none;max-height:0;overflow:hidden">{safe(preview)}</div>'
+            '<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;'
+            'color:#222;max-width:520px;margin:auto">'
+            f'<p>Hi {safe(name)},</p><p>{safe(lead)}</p>'
+            f'<p><a href="{safe(url)}" style="display:inline-block;background:#4A7AE5;'
+            'color:#fff;padding:14px 22px;border-radius:30px;text-decoration:none;'
+            'font-weight:bold">Reconnect DailyNest</a></p>'
+            f'<p>Button not working? <a href="{safe(url)}">Tap here</a></p>'
+            f'<p>{safe(instruction)}</p>'
+            + (f'<p>{safe(confirmed)}</p>' if confirmed else '')
+            + '<p>Questions? Just reply here.</p><p>DailyNest</p></div>')
+    return {'subject': subject, 'preview': preview, 'text': text, 'html': html, 'url': url}
 
 
 def signed_unsubscribe_url(user_id: str, base_url: str = 'https://dailynest.io') -> str:

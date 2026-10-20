@@ -176,24 +176,24 @@ def test_cache_never_serves_across_a_flag_flip(monkeypatch, tmp_path):
     monkeypatch.setenv("JUDGE_VERDICT_CACHE_ENABLED", "1")
 
     client = _SeqClient([_v("drop", ()), _v("show"), _v("show")])
-    v1 = jl.judge_entity(ENTITY, KIDS, client, "m")
+    v1 = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 1
     assert v1["relevance"] == "drop"            # the old prompt's verdict
 
     monkeypatch.setenv("JUDGE_RELEVANCE_RAILS_ENABLED", "1")
-    v2 = jl.judge_entity(ENTITY, KIDS, client, "m")
+    v2 = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 2               # MISS: rail-less entry not reused
     assert v2["relevance"] == "show"            # fresh rail-prompt verdict
     assert client.calls[1]["system"] != client.calls[0]["system"]
 
     # Same input under rails again: HIT on the rail-keyed entry.
-    v3 = jl.judge_entity(ENTITY, KIDS, client, "m")
+    v3 = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 2
     assert v3["relevance"] == "show"
 
     # Rollback: the rail verdict is NOT served; the original entry is.
     monkeypatch.delenv("JUDGE_RELEVANCE_RAILS_ENABLED")
-    v4 = jl.judge_entity(ENTITY, KIDS, client, "m")
+    v4 = jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     assert len(client.calls) == 2               # HIT on the pre-rail entry
     assert v4["relevance"] == "drop"
 
@@ -204,7 +204,7 @@ def test_cached_rows_store_the_active_prompt_version(monkeypatch, tmp_path):
     monkeypatch.setenv("JUDGE_VERDICT_CACHE_ENABLED", "1")
     monkeypatch.setenv("JUDGE_RELEVANCE_RAILS_ENABLED", "1")
     client = _SeqClient([_v()])
-    jl.judge_entity(ENTITY, KIDS, client, "m")
+    jl.judge_entity(ENTITY, KIDS, client, "m", user_id="family-a")
     from database import Database
     db = Database(db_path=str(tmp_path / "rails-pv.db"))
     with db._connection() as conn:

@@ -717,6 +717,9 @@ def process_reauth_rescue(db: Database = None, now_utc: datetime = None):
         # REAUTH_RESCUE_ACCOUNTS (2026-09-01): when set, only the named
         # accounts get the auto email. Not stamped, so they are still
         # eligible the day the list widens.
+        from gmail_renewal_outreach import owns_recovery
+        if owns_recovery(db, u):
+            continue
         if not reauth_rescue_allows(u.get('email')):
             print(f"[ReauthRescue] {u.get('email')} not in "
                   f"REAUTH_RESCUE_ACCOUNTS; skipped")

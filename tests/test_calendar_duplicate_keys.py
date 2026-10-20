@@ -109,7 +109,7 @@ def test_merge_reuses_legacy_row_without_changing_its_persistence_scope(tmp_path
             db.add_child(uid, child['name'], school=child['school'])
         sc.apply_dates(db, 'ECFS', 'Ethical Culture Fieldston School', [
             {'date': DAY, 'title': 'Yom Kippur', 'kind': 'no_school'},
-        ], source='web', feed_url='https://www.ecfs.org/calendar/')
+        ], source='web', feed_url='https://www.ecfs.org/calendar/', user_id=uid)
         result = sc.merge_stored_school_days(db, uid, parsed, children, '2026-09-13')
     else:
         result = sc.merge_published_school_days(parsed, children, '2026-09-13')

@@ -501,6 +501,73 @@ def _renewal_plan_for_day(db, target_day, observed):
                 "items": []}
 
 
+def _renewal_risk_roster(db, now):
+    """Read every continuing account, including problems with no due send."""
+    observed = now or datetime.now(ET)
+    if observed.tzinfo is None:
+        observed = observed.replace(tzinfo=ET)
+    observed_date = observed.astimezone(ET).date().isoformat()
+    try:
+        from gmail_renewal_outreach import renewal_risk_roster
+        return {"status": "available", "observed_date": observed_date,
+                "items": list(renewal_risk_roster(db, now=observed))}
+    except Exception:
+        return {"status": "unavailable", "observed_date": observed_date, "items": []}
+
+
+def _renewal_risk_lines(roster):
+    if (roster or {}).get("status") != "available":
+        return ["We couldn't check all continuing accounts for Gmail renewal risk."]
+    items = [row for row in ((roster or {}).get("items") or []) if isinstance(row, Mapping)]
+    unresolved = [row for row in items if row.get("fresh_google_consent") is not True]
+    lines = [f"Gmail access watch: {len(items)} continuing account(s); "
+             f"{len(unresolved)} with no new Google connection observed for this cycle. "
+             "A new connection does not confirm that ongoing access was selected."]
+    monitors = [row for row in items if row.get("hold_reason") == "grant_duration_unknown"
+                and row.get("fresh_google_consent") is True]
+    if monitors:
+        lines.append(f"{len(monitors)} new Google connection(s) seen with no end date reported. "
+                     "We keep monitoring these accounts.")
+    try:
+        observed_day = datetime.fromisoformat(_text(roster.get("observed_date"))).date()
+    except (TypeError, ValueError):
+        observed_day = None
+    for item in items:
+        if item in monitors:
+            continue
+        try:
+            deadline_day = datetime.fromisoformat(_text(item.get("deadline"))).date()
+            approaching = bool(observed_day and 0 <= (deadline_day - observed_day).days <= 30)
+        except (TypeError, ValueError):
+            approaching = False
+        if not (item.get("status") in ("needs_attention", "planned")
+                or item.get("local_send_at") or approaching):
+            continue
+        who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
+        email = _text(item.get("email"))
+        identity = f"{who} ({email})" if email and email.lower() != who.lower() else who
+        deadline = _text(item.get("deadline"))
+        source = _text(item.get("deadline_source"))
+        deadline_label = (f"Gmail disconnected on {deadline}" if source == "recovery"
+                          else f"Google deadline {deadline}" if source == "google_notice"
+                          else f"deadline from Google's grant {deadline}" if source == "google_grant"
+                          else f"estimated deadline {deadline}") if deadline else "deadline unknown"
+        status = _text(item.get("status"))
+        reason = _RENEWAL_HOLD_REASONS.get(_text(item.get("hold_reason")))
+        if status == "consent_observed":
+            action = "new Google connection seen"
+        elif reason:
+            action = f"needs attention: {reason}"
+        elif status == "needs_attention":
+            action = "needs attention: connection or send checks need review"
+        else:
+            action = "waiting for the next reminder date"
+        if item.get("local_send_at"):
+            action += f"; {_renewal_stage_label(item)} target {_text(item.get('local_send_at'))[:10]} at {_renewal_time_label(item)}"
+        lines.append(f"{identity}: {deadline_label}; {action}; {_renewal_evidence(item)}.")
+    return lines
+
+
 def _tomorrow_renewal_plan(db, now):
     observed = now or datetime.now(ET)
     if observed.tzinfo is None:
@@ -515,6 +582,11 @@ def _yesterday_renewal_plan(db, now):
         observed = observed.replace(tzinfo=ET)
     target_day = observed.astimezone(ET).date() - timedelta(days=1)
     return _renewal_plan_for_day(db, target_day, observed)
+
+
+def _renewal_stage_label(item):
+    kind = "Reconnect" if item.get("deadline_source") == "recovery" else "Email"
+    return f"{kind} {_text(item.get('stage'))}"
 
 
 def _renewal_time_label(item):
@@ -572,6 +644,18 @@ _RENEWAL_HOLD_REASONS = {
     "opted_out": "customer opted out",
     "suppressed": "customer email is suppressed",
     "already_renewed": "new Google connection already seen",
+    "deadline_passed": "estimated Gmail deadline has passed",
+    "expiry_unknown": "Gmail deadline is unknown",
+    "deadline_unknown": "Gmail deadline is unknown",
+    "expired_estimate": "estimated Gmail deadline has passed",
+    "deadline_needs_review": "Gmail deadline needs review before another reminder",
+    "first_send_time_unknown": "first reminder send time needs review",
+    "already_sent": "this reminder was already sent",
+    "non_gmail_waitlist": "account is not connected through Gmail",
+    "reconnect_history_unavailable": "previous reconnect sends could not be checked",
+    "personal_help_needed": "reconnect reminders are complete; personal help is needed",
+    "recovery_followup_sent": "both reconnect reminders were sent; waiting for a new connection",
+    "grant_duration_unknown": "new Google connection seen; Google did not report when access ends",
     "no_active_service": "service is not active",
 }
 
@@ -589,8 +673,7 @@ def _renewal_lines(plan):
         who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
         email = _text(item.get("email"))
         identity = f"{who} ({email})" if email and email.lower() != who.lower() else who
-        stage = _text(item.get("stage"))
-        lines.append(f"Email {stage} to {identity} at {_renewal_time_label(item)}: {_renewal_evidence(item)}.")
+        lines.append(f"{_renewal_stage_label(item)} to {identity} at {_renewal_time_label(item)}: {_renewal_evidence(item)}.")
     if held:
         lines.append(f"Held, not set to send: {len(held)} email(s).")
         for item in held:
@@ -599,7 +682,8 @@ def _renewal_lines(plan):
             identity = f"{who} ({email})" if email and email.lower() != who.lower() else who
             reason = _RENEWAL_HOLD_REASONS.get(_text(item.get("hold_reason")),
                                                "send checks did not pass")
-            lines.append(f"Email {_text(item.get('stage'))} for {identity}: {reason}.")
+            lines.append(f"{_renewal_stage_label(item)} for {identity}: {reason}. "
+                         f"Target {_renewal_time_label(item)}; {_renewal_evidence(item)}.")
     if already_sent:
         lines.append(f"Already sent: {len(already_sent)} email(s), so they are not in tomorrow's plan.")
     return lines
@@ -637,11 +721,11 @@ def _renewal_yesterday_lines(plan):
         who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
         email = _text(item.get("email"))
         identity = f"{who} ({email})" if email and email.lower() != who.lower() else who
-        lines.append(f"Possible missed send: Email {_text(item.get('stage'))} for {identity} "
+        lines.append(f"Possible missed send: {_renewal_stage_label(item)} for {identity} "
                      f"was due at {_renewal_time_label(item)}, but no provider-accepted send is recorded. Review before retrying.")
     for item in needs_review:
         who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
-        lines.append(f"Send result needs review: Email {_text(item.get('stage'))} for {who} has no confirmed provider receipt.")
+        lines.append(f"Send result needs review: {_renewal_stage_label(item)} for {who} has no confirmed provider receipt.")
     if possible_missed or needs_review or held:
         lines.append("These checks use the account's current state; yesterday's hold reason may have differed.")
     return lines
@@ -649,7 +733,7 @@ def _renewal_yesterday_lines(plan):
 
 def _render(data, quality, decisions, repair=None, db=None, trends=None, work=None,
             fix_check=None, letter_changes=None, editor=None, standard=None,
-            coverage=None, renewal_plan=None, renewal_yesterday=None):
+            coverage=None, renewal_plan=None, renewal_yesterday=None, renewal_risk=None):
     report_date = _text(data.get("report_date"))
     delivery = data.get("delivery") or {}
     engagement = data.get("engagement") or {}
@@ -661,7 +745,7 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
     sections = [
         ("Your decision today", _decision_summary_lines(decisions, repair)),
         ("Gmail renewal emails", _renewal_yesterday_lines(renewal_yesterday) +
-         _renewal_lines(renewal_plan)),
+         _renewal_lines(renewal_plan) + _renewal_risk_lines(renewal_risk)),
         ("Letter quality yesterday", _quality_lines(trends, delivery, quality)),
         ("The letter standard yesterday", _standard_lines(standard, coverage)),
         ("Automatic changes to letters", _letter_change_lines(letter_changes)),
@@ -696,11 +780,11 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
     return subject, "".join(html_parts), text
 
 
-def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
-                          trends=None, work=None, fix_check=None, letter_changes=None,
-                          editor=None, standard=None, coverage=None, renewal_plan=None,
-                          renewal_yesterday=None):
-    """Build a founder report from injected or read-only evidence."""
+def gather_report_evidence(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
+                           trends=None, work=None, fix_check=None, letter_changes=None,
+                           editor=None, standard=None, coverage=None, renewal_plan=None,
+                           renewal_yesterday=None, renewal_risk=None):
+    """Read the same facts for the sectioned report and the morning note."""
     data = data if data is not None else collect_business_data(db, now=now)
     if quality is None:
         try:
@@ -776,10 +860,42 @@ def build_business_report(db, notion_client=None, now=None, data=None, quality=N
         renewal_plan = _tomorrow_renewal_plan(db, now)
     if renewal_yesterday is None:
         renewal_yesterday = _yesterday_renewal_plan(db, now)
-    return _render(data, quality, decisions, repair, db=db, trends=trends, work=work,
-                   fix_check=fix_check, letter_changes=letter_changes, editor=editor,
-                   standard=standard, coverage=coverage, renewal_plan=renewal_plan,
-                   renewal_yesterday=renewal_yesterday)
+    if renewal_risk is None:
+        renewal_risk = _renewal_risk_roster(db, now)
+    return {"data": data, "quality": quality, "decisions": decisions, "repair": repair,
+            "trends": trends, "work": work, "fix_check": fix_check,
+            "letter_changes": letter_changes, "editor": editor, "standard": standard,
+            "coverage": coverage, "renewal_plan": renewal_plan,
+            "renewal_yesterday": renewal_yesterday, "renewal_risk": renewal_risk}
+
+
+def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
+                          trends=None, work=None, fix_check=None, letter_changes=None,
+                          editor=None, standard=None, coverage=None, renewal_plan=None,
+                          renewal_yesterday=None, renewal_risk=None):
+    """Build a founder report from injected or read-only evidence."""
+    ev = gather_report_evidence(
+        db, notion_client=notion_client, now=now, data=data, quality=quality,
+        decisions=decisions, trends=trends, work=work, fix_check=fix_check,
+        letter_changes=letter_changes, editor=editor, standard=standard, coverage=coverage,
+        renewal_plan=renewal_plan, renewal_yesterday=renewal_yesterday, renewal_risk=renewal_risk)
+    return _render(ev["data"], ev["quality"], ev["decisions"], ev["repair"], db=db,
+                   trends=ev["trends"], work=ev["work"], fix_check=ev["fix_check"],
+                   letter_changes=ev["letter_changes"], editor=ev["editor"],
+                   standard=ev["standard"], coverage=ev["coverage"],
+                   renewal_plan=ev["renewal_plan"], renewal_yesterday=ev["renewal_yesterday"],
+                   renewal_risk=ev["renewal_risk"])
+
+
+def _build_founder_email(db, **kwargs):
+    """Use the morning note, falling back to the sectioned report on failure."""
+    try:
+        import morning_note
+        if morning_note.enabled():
+            return morning_note.build_morning_note(db, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[morning-note] build failed, sending the old report: {type(exc).__name__}: {exc}")
+    return build_business_report(db, **kwargs)
 
 
 def fixed_titles(work):
@@ -865,7 +981,7 @@ def send_business_report(db, notion_client=None, now=None, data=None, quality=No
 
     frozen = parse_frozen(prior)
     if frozen is None:
-        subject, html_body, text_body = build_business_report(
+        subject, html_body, text_body = _build_founder_email(
             db, notion_client=notion_client, now=observed, data=data,
             quality=quality, decisions=decisions, trends=trends, work=work,
             fix_check=fix_check)
@@ -959,4 +1075,4 @@ def send_business_report(db, notion_client=None, now=None, data=None, quality=No
         return {"status": "failed", "subject": subject, "report_date": report_date}
 
 
-__all__ = ["build_business_report", "send_business_report"]
+__all__ = ["build_business_report", "gather_report_evidence", "send_business_report"]
