@@ -24402,6 +24402,49 @@ def admin_carry_forward_replay():
     return report
 
 
+@app.route('/admin/item-state/shadow')
+def admin_item_state_shadow():
+    """ITEM STATE shadow (letter accuracy slice 3, 2026-10-20). Rebuilds a
+    family's lasting item records as they stood at each delivered letter
+    and reports, night by night, what yesterday's letter had that is still
+    open, what vanished while open, and what came back that should not
+    (a closed item, an old version, a second row for one item). No Gmail
+    read, no model call, no customer-table write, no send.
+
+    Usage: /admin/item-state/shadow?key=$ADMIN_KEY&user=EMAIL[&days=7]
+    [&save=1]. `save=1` also stores the report in the shadow folder
+    (/admin/oneshot-shadows); nothing else is written.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    try:
+        days = max(1, min(30, int(request.args.get('days') or 7)))
+    except (TypeError, ValueError):
+        days = 7
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+    import item_state_shadow
+    report = item_state_shadow.run(db, user['id'], days=days,
+                                   household_id=user.get('household_id'))
+    report['user'] = target_email
+    report['days'] = days
+    if str(request.args.get('save') or '').strip().lower() in (
+            '1', 'true', 'yes', 'on'):
+        try:
+            report['saved'] = item_state_shadow.save_report(target_email,
+                                                            report)
+        except OSError as exc:
+            report['saved'] = f'not saved: {exc}'
+    return report
+
+
 @app.route('/admin/reminder-memory/replay')
 def admin_reminder_memory_replay():
     """REMINDER MEMORY free proof (2026-10-01). Reads the family's open

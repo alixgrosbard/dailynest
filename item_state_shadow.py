@@ -1,0 +1,296 @@
+"""Item state shadow runner (letter accuracy slice 3). Read-only.
+
+For one named family over N consecutive delivered letters, rebuild the
+lasting item records (``item_state``) as they stood when each letter was
+sent, from the family's own stored rows and their own Done / Hide /
+corrections, and compare each night:
+
+  * ``held_open``      -- rows yesterday's letter showed whose item is
+                          still open in today's records;
+  * ``vanished_open``  -- of those, the ones today's letter did not show
+                          (the overnight loss item state must stop);
+  * ``returned_wrong`` -- rows today's letter showed that the records
+                          say should not have come back: a closed item
+                          (done, hidden, cancelled, no action, expired),
+                          an old version (the row's date is not the
+                          item's current date), or a second row for an
+                          item already shown;
+  * ``closed_since``   -- yesterday's rows whose item closed, with why.
+
+No Gmail read, no model call, no customer-table write, no send. The only
+write is the optional report artifact in the shadow folder
+(``oneshot_digest.save_shadow_artifact``). Nothing in a send path imports
+this module.
+
+What the stored rows cannot say, and the report states it every time:
+their message's real sent time (``created_at`` stands in, which keeps
+order but not the exact clock), a place (pending_events has no place
+column), a thread id or an ICS UID. Explicit-change words are read from
+the stored title, description and sender subject only.
+"""
+
+from __future__ import annotations
+
+import html as _html
+import json
+from datetime import datetime, timedelta
+
+import item_state
+from item_state import Mention, ParentAction
+
+LOOKBACK_DAYS = 120
+STORE_NOTE = (
+    'Built from stored rows: created_at stands in for each message\'s sent '
+    'time; stored events have no place; no thread ids or calendar UIDs are '
+    'stored, so identity falls back to the words rule.')
+
+
+def _rows(db, table, user_id, since_iso):
+    """Every row of ``table`` for this family created on or after
+    ``since_iso``. Plain portable SELECT, read-only."""
+    sql = (f'SELECT * FROM {table} WHERE user_id = ? AND created_at >= ? '
+           'ORDER BY created_at')
+    try:
+        with db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(sql, (str(user_id), since_iso))
+            cols = [d[0] for d in (cur.description or [])]
+            return [dict(zip(cols, tuple(r))) for r in cur.fetchall()]
+    except Exception as exc:  # noqa: BLE001
+        print(f'[item-state-shadow] {table} read failed (non-fatal): {exc}')
+        return []
+
+
+def _s(value) -> str:
+    return str(value or '').strip()
+
+
+def _stamp(value) -> str:
+    """Stored timestamps as sortable ISO text ('2026-10-01T09:00:00')."""
+    s = _s(value).replace(' ', 'T')
+    return s[:19]
+
+
+def mention_from_event(row) -> Mention:
+    start = _s(row.get('start_time')).replace('T', ' ')
+    clock = start[11:16] if len(start) >= 16 else ''
+    if clock == '00:00' or str(row.get('all_day') or '0') in ('1', 'True'):
+        clock = ''
+    return Mention(
+        kind='event', title=_s(row.get('title')),
+        message_id=_s(row.get('source_email_id')),
+        sent_at=_stamp(row.get('source_received_at') or row.get('created_at')),
+        date=start[:10], end_date=_s(row.get('end_time'))[:10], time=clock,
+        kid=_s(row.get('child_name')),
+        text=' '.join(x for x in (_s(row.get('description')),
+                                  _s(row.get('source_subject'))) if x),
+        legacy_id=f"event:{_s(row.get('event_id'))}")
+
+
+def mention_from_action(row) -> Mention:
+    return Mention(
+        kind='task', title=_s(row.get('task')),
+        message_id=_s(row.get('source_email_id')),
+        sent_at=_stamp(row.get('source_received_at') or row.get('created_at')),
+        date=_s(row.get('deadline'))[:10], kid=_s(row.get('child_name')),
+        text=_s(row.get('source_subject')),
+        legacy_id=f"action:{_s(row.get('item_id'))}")
+
+
+def parent_actions_from(row, kind):
+    """The parent's own taps and edits on a stored row."""
+    legacy = (f"event:{_s(row.get('event_id'))}" if kind == 'event'
+              else f"action:{_s(row.get('item_id'))}")
+    out = []
+    if kind == 'action' and _s(row.get('done')) not in ('', '0', 'None',
+                                                         'False'):
+        out.append(ParentAction('done', at=_stamp(row.get('done_at'))
+                                or _stamp(row.get('created_at')),
+                                legacy_id=legacy))
+    if row.get('dismissed_at'):
+        out.append(ParentAction('hide', at=_stamp(row.get('dismissed_at')),
+                                legacy_id=legacy))
+    if _s(row.get('kid_write_source')) == 'user':
+        out.append(ParentAction('correct', at=_stamp(row.get('created_at')),
+                                legacy_id=legacy, role='kid',
+                                value=_s(row.get('child_name'))))
+    return out
+
+
+def build_as_of(user_id, events, actions, cutoff, kids=()):
+    """The records as they stood at ``cutoff`` (ISO): only rows stored
+    before it and only parent actions taken before it."""
+    mentions, acts = [], []
+    for kind, rows, make in (('event', events, mention_from_event),
+                             ('action', actions, mention_from_action)):
+        for row in rows:
+            if _stamp(row.get('created_at')) > cutoff:
+                continue
+            m = make(row)
+            if not m.title:
+                continue
+            mentions.append(m)
+            acts.extend(a for a in parent_actions_from(row, kind)
+                        if not a.at or a.at <= cutoff)
+    return item_state.build(user_id, mentions, acts, kids=kids)
+
+
+def _row_day(row, kind):
+    return _s(row.get('start_time' if kind == 'event' else 'deadline'))[:10]
+
+
+def _entry(rec, row, kind, why=''):
+    out = {'kind': kind,
+           'title': _s(row.get('title' if kind == 'event' else 'task'))
+           if row else (rec.title if rec else ''),
+           'item_id': rec.item_id if rec else '',
+           'kid': (rec.kid if rec else _s((row or {}).get('child_name'))),
+           'day': rec.day() if rec else _row_day(row or {}, kind)}
+    if why:
+        out['why'] = why
+    return out
+
+
+def compare_night(state, today_iso, prev_ids, cur_ids, rows_by_legacy):
+    """One night: yesterday's shown ids against today's records and
+    today's shown ids. Ids are ('event'|'action', stored_id)."""
+    night = {'held_open': [], 'vanished_open': [], 'returned_wrong': [],
+             'closed_since': [], 'not_in_records': 0}
+
+    def rec_for(kind, item_id):
+        legacy = f'{kind}:{item_id}'
+        return state.get(state.resolve_legacy(legacy)), rows_by_legacy.get(
+            legacy)
+
+    shown_today = set()
+    for kind, item_id in cur_ids:
+        rec, _ = rec_for(kind, item_id)
+        if rec is not None:
+            shown_today.add(rec.item_id)
+    for kind, item_id in prev_ids:
+        rec, row = rec_for(kind, item_id)
+        if rec is None:
+            night['not_in_records'] += 1
+            continue
+        why = state.why_closed(rec, today_iso)
+        if why:
+            night['closed_since'].append(_entry(rec, row, kind, why))
+            continue
+        night['held_open'].append(_entry(rec, row, kind))
+        if rec.item_id not in shown_today:
+            night['vanished_open'].append(_entry(rec, row, kind))
+    # Group today's shown rows by item. The first row showing the item's
+    # current date is the one that belongs; every other row is either an
+    # old version (another date) or a repeat.
+    groups = {}
+    for kind, item_id in cur_ids:
+        rec, row = rec_for(kind, item_id)
+        if rec is not None:
+            groups.setdefault(rec.item_id, (rec, []))[1].append((kind, row))
+    for rec, shown in groups.values():
+        why = state.why_closed(rec, today_iso)
+        if why:
+            for kind, row in shown:
+                night['returned_wrong'].append(_entry(rec, row, kind,
+                                                      f'closed:{why}'))
+            continue
+        current = rec.day()
+        keep = next((i for i, (kind, row) in enumerate(shown)
+                     if not current or not row
+                     or _row_day(row, kind) in ('', current)), None)
+        for i, (kind, row) in enumerate(shown):
+            if i == keep:
+                continue
+            day = _row_day(row, kind) if row else ''
+            reason = (f'old_version:{day}' if current and day
+                      and day != current else 'repeat')
+            night['returned_wrong'].append(_entry(rec, row, kind, reason))
+    # A to-do the records closed is still shown with its "old" row; the
+    # same row can be both returned_wrong and in closed_since, by design.
+    return night
+
+
+def _letter_ids(html):
+    from carry_forward import shipped_ids
+    events, actions = shipped_ids(html)
+    return ([('event', i) for i in events] + [('action', i) for i in actions])
+
+
+def run(db, user_id, days=7, household_id=None, kids=None, now=None):
+    """The shadow report for one family over its last ``days`` days of
+    delivered letters. Read-only; fail-open to an error dict."""
+    try:
+        history = db.get_user_digest_history(user_id, limit=max(2, days * 3))
+    except Exception as exc:  # noqa: BLE001
+        return {'error': f'history read failed: {exc}'}
+    letters = sorted(
+        [(_stamp(r.get('sent_at')), r.get('digest_content') or '')
+         for r in history or [] if r.get('digest_content')],
+        key=lambda p: p[0])
+    now = now or datetime.utcnow()
+    cutoff_day = (now - timedelta(days=days)).strftime('%Y-%m-%d')
+    letters = [p for p in letters if p[0][:10] >= cutoff_day]
+    if kids is None:
+        try:
+            kids = [c.get('name') for c in db.get_user_children(user_id) or []
+                    if c.get('name')]
+        except Exception:  # noqa: BLE001
+            kids = []
+    if not letters:
+        return {'letters': 0, 'nights': [], 'note': STORE_NOTE}
+    since = (datetime.strptime(letters[0][0][:10], '%Y-%m-%d')
+             - timedelta(days=LOOKBACK_DAYS)).strftime('%Y-%m-%d')
+    events = _rows(db, 'pending_events', user_id, since)
+    actions = _rows(db, 'action_items', user_id, since)
+    have = ({f"event:{r.get('event_id')}" for r in events}
+            | {f"action:{r.get('item_id')}" for r in actions})
+    # A shown row created before the lookback, or a household partner's
+    # row, is read by id and kept only when it belongs to this family.
+    for _, html in letters:
+        for kind, item_id in _letter_ids(html):
+            legacy = f'{kind}:{item_id}'
+            if legacy in have:
+                continue
+            have.add(legacy)
+            try:
+                row = (db.get_pending_event(item_id) if kind == 'event'
+                       else db.get_action_item(item_id))
+            except Exception:  # noqa: BLE001
+                row = None
+            if not row:
+                continue
+            owner = _s(row.get('user_id'))
+            if owner != _s(user_id) and not (
+                    household_id and _s(row.get('household_id'))
+                    == _s(household_id)):
+                continue
+            (events if kind == 'event' else actions).append(row)
+    rows_by_legacy = {f"event:{r.get('event_id')}": r for r in events}
+    rows_by_legacy.update({f"action:{r.get('item_id')}": r for r in actions})
+
+    nights = []
+    totals = {'held_open': 0, 'vanished_open': 0, 'returned_wrong': 0,
+              'closed_since': 0}
+    for (sent_a, html_a), (sent_b, html_b) in zip(letters, letters[1:]):
+        state = build_as_of(user_id, events, actions, sent_b, kids=kids)
+        night = compare_night(state, sent_b[:10], _letter_ids(html_a),
+                              _letter_ids(html_b), rows_by_legacy)
+        night.update({'from': sent_a, 'to': sent_b,
+                      'records': len(state.records),
+                      'active_records': len(state.active(sent_b[:10])),
+                      'unresolved': len(state.unresolved)})
+        for key in totals:
+            totals[key] += len(night[key])
+        nights.append(night)
+    return {'letters': len(letters), 'nights': nights, 'totals': totals,
+            'stored_rows': {'events': len(events), 'actions': len(actions)},
+            'note': STORE_NOTE}
+
+
+def save_report(email, report):
+    """Store the report in the shadow folder. Returns where it landed."""
+    from oneshot_digest import save_shadow_artifact
+    body = ('<html><body><h1>Item state shadow</h1><pre>'
+            + _html.escape(json.dumps(report, indent=2, default=str))
+            + '</pre></body></html>')
+    return save_shadow_artifact(email, '[item-state shadow]', body)

@@ -1,0 +1,172 @@
+"""Item state shadow runner: read-only, invented data only."""
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
+
+import item_state_shadow as shadow
+
+U = 'u-family'
+
+
+def _track(kind, item_id):
+    return (f'<a href="https://dailynest.io/track?kind={kind}&id={item_id}'
+            f'&aff=dismiss">x</a>')
+
+
+def _letter(events=(), actions=()):
+    return ('<html>' + ''.join(_track('event', e) for e in events)
+            + ''.join(_track('action', a) for a in actions) + '</html>')
+
+
+class FakeDb:
+    def __init__(self):
+        self.path = ':memory:'
+        self._conn = sqlite3.connect(':memory:')
+        self._conn.executescript("""
+            CREATE TABLE pending_events (event_id TEXT PRIMARY KEY,
+              user_id TEXT, title TEXT, description TEXT, start_time TEXT,
+              end_time TEXT, all_day INTEGER DEFAULT 0, child_name TEXT,
+              source_email_id TEXT, source_subject TEXT, created_at TEXT,
+              dismissed_at TEXT, hidden_at TEXT);
+            CREATE TABLE action_items (item_id TEXT PRIMARY KEY,
+              user_id TEXT, task TEXT, deadline TEXT, child_name TEXT,
+              source_email_id TEXT, source_subject TEXT, created_at TEXT,
+              done INTEGER DEFAULT 0, done_at TEXT, dismissed_at TEXT,
+              hidden_at TEXT);
+        """)
+        self.history = []
+        self.writes = 0
+
+    @contextmanager
+    def _connection(self):
+        yield self._conn
+
+    def ev(self, eid, title, start, created, **kw):
+        cols = dict(event_id=eid, user_id=kw.pop('user_id', U), title=title,
+                    start_time=start, created_at=created, **kw)
+        self._insert('pending_events', cols)
+
+    def ac(self, aid, task, deadline, created, **kw):
+        cols = dict(item_id=aid, user_id=kw.pop('user_id', U), task=task,
+                    deadline=deadline, created_at=created, **kw)
+        self._insert('action_items', cols)
+
+    def _insert(self, table, cols):
+        keys = ','.join(cols)
+        qs = ','.join('?' for _ in cols)
+        self._conn.execute(f'INSERT INTO {table} ({keys}) VALUES ({qs})',
+                           tuple(cols.values()))
+
+    def letter(self, sent_at, events=(), actions=()):
+        self.history.append({'sent_at': sent_at,
+                             'digest_content': _letter(events, actions)})
+
+    def get_user_digest_history(self, user_id, limit=10):
+        return sorted(self.history, key=lambda r: r['sent_at'],
+                      reverse=True)[:limit]
+
+    def _one(self, table, key, value):
+        cur = self._conn.execute(f'SELECT * FROM {table} WHERE {key} = ?',
+                                 (value,))
+        row = cur.fetchone()
+        return dict(zip([d[0] for d in cur.description], row)) if row else None
+
+    def get_pending_event(self, eid):
+        return self._one('pending_events', 'event_id', eid)
+
+    def get_action_item(self, aid):
+        return self._one('action_items', 'item_id', aid)
+
+    def get_user_children(self, uid):
+        return [{'name': 'Mira'}, {'name': 'Theo'}]
+
+
+NOW = datetime(2026, 10, 12, 12, 0)
+
+
+def test_vanished_open_and_held_open():
+    db = FakeDb()
+    db.ev('e1', 'Harvest Fair', '2026-11-07', '2026-10-01 09:00:00',
+          source_email_id='m1')
+    db.ev('e2', 'Book fair', '2026-10-20', '2026-10-01 09:00:00',
+          source_email_id='m2')
+    db.letter('2026-10-10 11:00:00', events=['e1', 'e2'])
+    db.letter('2026-10-11 11:00:00', events=['e1'])
+    r = shadow.run(db, U, days=7, now=NOW)
+    (night,) = r['nights']
+    assert {e['title'] for e in night['held_open']} == {'Harvest Fair',
+                                                         'Book fair'}
+    assert [e['title'] for e in night['vanished_open']] == ['Book fair']
+    assert night['returned_wrong'] == []
+
+
+def test_a_done_task_that_returns_is_flagged():
+    db = FakeDb()
+    db.ac('a1', 'Return the field trip form', '2026-10-20',
+          '2026-10-01 09:00:00', done=1, done_at='2026-10-10 20:00:00',
+          source_email_id='m1')
+    db.letter('2026-10-10 11:00:00', actions=['a1'])
+    db.letter('2026-10-11 11:00:00', actions=['a1'])
+    (night,) = shadow.run(db, U, days=7, now=NOW)['nights']
+    assert night['returned_wrong'][0]['why'] == 'closed:parent_done'
+    assert night['closed_since'][0]['why'] == 'parent_done'
+    assert night['vanished_open'] == []
+
+
+def test_parent_actions_after_the_letter_are_not_applied_early():
+    db = FakeDb()
+    db.ac('a1', 'Return the field trip form', '2026-10-20',
+          '2026-10-01 09:00:00', done=1, done_at='2026-10-11 20:00:00',
+          source_email_id='m1')
+    db.letter('2026-10-10 11:00:00', actions=['a1'])
+    db.letter('2026-10-11 11:00:00', actions=['a1'])
+    (night,) = shadow.run(db, U, days=7, now=NOW)['nights']
+    assert night['returned_wrong'] == []
+
+
+def test_an_old_version_and_a_second_row_for_one_item_are_flagged():
+    db = FakeDb()
+    db.ev('e1', 'Book fair', '2026-10-14', '2026-10-01 09:00:00',
+          source_email_id='m1')
+    db.ev('e2', 'Book fair moved to Oct 21', '2026-10-21',
+          '2026-10-08 09:00:00', source_email_id='m2')
+    db.ev('e3', 'Reminder: Book fair', '2026-10-21', '2026-10-09 09:00:00',
+          source_email_id='m3')
+    db.letter('2026-10-10 11:00:00', events=['e2'])
+    db.letter('2026-10-11 11:00:00', events=['e1', 'e2', 'e3'])
+    (night,) = shadow.run(db, U, days=7, now=NOW)['nights']
+    whys = sorted(e['why'] for e in night['returned_wrong'])
+    assert whys == ['old_version:2026-10-14', 'repeat']
+
+
+def test_another_familys_row_is_never_read():
+    db = FakeDb()
+    db.ev('e9', 'Someone else', '2026-10-20', '2026-10-01 09:00:00',
+          user_id='other')
+    db.letter('2026-10-10 11:00:00', events=['e9'])
+    db.letter('2026-10-11 11:00:00', events=['e9'])
+    r = shadow.run(db, U, days=7, now=NOW)
+    assert r['stored_rows'] == {'events': 0, 'actions': 0}
+    assert r['nights'][0]['not_in_records'] == 1
+
+
+def test_runner_writes_nothing():
+    db = FakeDb()
+    db.ev('e1', 'Harvest Fair', '2026-11-07', '2026-10-01 09:00:00')
+    db.letter('2026-10-10 11:00:00', events=['e1'])
+    db.letter('2026-10-11 11:00:00', events=['e1'])
+    changes = db._conn.total_changes
+    shadow.run(db, U, days=7, now=NOW)
+    assert db._conn.total_changes == changes
+
+
+def test_no_send_path_imports_the_shadow_modules():
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[1]
+    for name in ('main.py', 'digest_sender.py', 'oneshot_digest.py',
+                 'scheduler.py', 'email_service.py', 'carry_forward.py',
+                 'item_identity.py', 'digest_control_rows.py'):
+        text = (root / name).read_text()
+        assert 'import item_state' not in text, name
+        assert 'from item_state' not in text, name
