@@ -75,7 +75,12 @@ ID_KEYS = ('_state_item_id', '_carried_id', 'event_id', '_action_id',
            'item_id')
 
 _MAX_VALUE = 240           # a long detail line is shortened in the record
-_KEEP_FINISHED = 8         # ledgers kept in memory for the renderer to find
+# Finished ledgers kept (with their ``parsed``) so the renderer, which runs
+# right after the build, can find its own by object identity. Holding the
+# object is what makes identity safe (a freed dict's id can be reused by
+# another family's letter); two is enough for one build then one render,
+# and keeps memory small if this is ever widened (coordinator, PR 688).
+_KEEP_FINISHED = 2
 
 _current: contextvars.ContextVar = contextvars.ContextVar(
     'fact_change_ledger', default=None)
@@ -303,6 +308,20 @@ def start(user_email='', letter_day='', label='one-brain'):
     except Exception as e:  # noqa: BLE001
         print(f'[fact-ledger] start skipped (fail-open): {e}')
         return None
+
+
+def open_ledger():
+    """The ledger open in this context, or None. For the build wrapper."""
+    return _current.get()
+
+
+def restore(previous):
+    """Put back what was open before a build started (normally None), so
+    a build that returned early or raised cannot leave its ledger open."""
+    try:
+        _current.set(previous)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def observe(step, parsed):

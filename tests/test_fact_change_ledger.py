@@ -131,14 +131,60 @@ class TestRecord(unittest.TestCase):
         self.assertIs(fl.last(), led)
 
 
+class TestALedgerNeverOutlivesItsBuild(unittest.TestCase):
+    """Coordinator review, PR 688: a build that returns early (or raises)
+    between ``start`` and ``finish`` must not leave its ledger open, or a
+    later finalize for another family records into the first family's
+    ledger."""
+
+    def setUp(self):
+        self._env = patch.dict(os.environ, {fl.FLAG: '1'})
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        fl._current.set(None)
+
+    def _second_family_finalize(self, first):
+        import oneshot_digest as od
+        before = len(first.steps)
+        other = {'events': [{'title': 'Other family picnic',
+                             'date': '2026-10-24', 'child': 'Ben'}],
+                 'action_items': []}
+        _quiet(od.finalize_one_brain_letter, other, [{'name': 'Ben'}],
+               today_iso='2026-10-20')
+        self.assertEqual(len(first.steps), before)
+        self.assertIsNone(fl.open_ledger())
+
+    def test_early_return_closes_the_ledger(self):
+        import oneshot_digest as od
+        seen = {}
+
+        def body(*_a, **_k):
+            seen['led'] = fl.start('first@example.com', '2026-10-20')
+            fl.observe('writer', {'events': [{'title': 'Ours'}]})
+            return {'error': 'returned early'}
+        with patch.object(od, '_run_oneshot_digest_impl', body):
+            self.assertEqual(od.run_oneshot_digest(None, 'u1'),
+                             {'error': 'returned early'})
+        self.assertIsNone(fl.open_ledger())
+        self._second_family_finalize(seen['led'])
+
+    def test_raise_closes_the_ledger(self):
+        import oneshot_digest as od
+        seen = {}
+
+        def body(*_a, **_k):
+            seen['led'] = fl.start('first@example.com', '2026-10-20')
+            raise RuntimeError('boom')
+        with patch.object(od, '_run_oneshot_digest_impl', body):
+            with self.assertRaises(RuntimeError):
+                od.run_oneshot_digest(None, 'u1')
+        self._second_family_finalize(seen['led'])
+
+
 class TestTheLetterNeverMoves(unittest.TestCase):
     """The same fixture cases built with the ledger off and on give the
     same HTML, the same rows and the same stored records."""
 
-    CASES = ('stated_clock_survives_a_reminder_with_no_clock',
-             'pink_top_keeps_its_color',
-             'two_ticket_emails_one_item',
-             'another_familys_calendar_never_prints')
 
     def _build(self, case, flag):
         import letter_facts_eval
@@ -167,11 +213,13 @@ class TestTheLetterNeverMoves(unittest.TestCase):
 
     def test_on_and_off_are_byte_identical(self):
         import letter_facts_eval
-        cases = {c['id']: c for c in letter_facts_eval.load_cases()}
-        for cid in self.CASES:
-            with self.subTest(case=cid):
-                off = self._build(cases[cid], '')
-                on = self._build(cases[cid], '1')
+        cases = [c for c in letter_facts_eval.load_cases()
+                 if not c.get('needs_model')]
+        self.assertGreater(len(cases), 20)
+        for case in cases:
+            with self.subTest(case=case['id']):
+                off = self._build(case, '')
+                on = self._build(case, '1')
                 self.assertEqual(off, on)
 
     def test_off_saves_nothing(self):

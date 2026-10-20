@@ -14972,7 +14972,7 @@ def run_oneshot_digest(db, user_id, *args, **kwargs):
     straight call, so the letter is the same bytes."""
     import source_capture
     if not source_capture.capture_enabled():
-        return _run_oneshot_digest_impl(db, user_id, *args, **kwargs)
+        return _impl_in_ledger_scope(db, user_id, *args, **kwargs)
     try:
         bound = _ENGINE_SIGNATURE.bind_partial(
             db, user_id, *args, **kwargs).arguments
@@ -14984,7 +14984,7 @@ def run_oneshot_digest(db, user_id, *args, **kwargs):
     if not source_capture.captures_build(
             bound.get('caller_prefix', 'oneshot_digest'),
             bound.get('persist', False), bound.get('strict_shadow', False)):
-        return _run_oneshot_digest_impl(db, user_id, *args, **kwargs)
+        return _impl_in_ledger_scope(db, user_id, *args, **kwargs)
     build = token = None
     try:
         user = db.get_user(user_id) or {}
@@ -15004,13 +15004,27 @@ def run_oneshot_digest(db, user_id, *args, **kwargs):
         build = token = None
     outcome = 'error'
     try:
-        result = _run_oneshot_digest_impl(db, user_id, *args, **kwargs)
+        result = _impl_in_ledger_scope(db, user_id, *args, **kwargs)
         if isinstance(result, dict):
             outcome = ('error' if result.get('error')
                        else 'letter_built')
         return result
     finally:
         source_capture.end(build, token, outcome)
+
+
+def _impl_in_ledger_scope(db, user_id, *args, **kwargs):
+    """Run the engine so a fact change ledger opened for this build
+    (fact_change_ledger.py, shadow only, off by default) never outlives
+    it: an early return or a raise between ``start`` and ``finish`` would
+    otherwise leave it open in this thread, and a later finalize for
+    ANOTHER family would record into it (coordinator review, PR 688).
+    Nothing else changes; with the ledger off this is a straight call."""
+    before = _fact_ledger.open_ledger()
+    try:
+        return _run_oneshot_digest_impl(db, user_id, *args, **kwargs)
+    finally:
+        _fact_ledger.restore(before)
 
 
 def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
