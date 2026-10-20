@@ -1331,18 +1331,6 @@ def _anchor_of(kind: str, resolved: List[dict]):
     return resolved[0] if resolved else None
 
 
-def _within(sources: Dict[str, dict], anchor: dict, r: dict):
-    """``(lo, hi)`` of the anchor's sentence when ``r`` sits inside it, in
-    the same source; else None."""
-    if anchor is None or r['span']['source'] != anchor['span']['source']:
-        return None
-    text = (sources.get(anchor['span']['source']) or {}).get('text') or ''
-    lo, hi = sentence_bounds(text, anchor['span']['start'], anchor['span']['end'])
-    if lo <= r['span']['start'] and r['span']['end'] <= hi:
-        return (lo, hi)
-    return None
-
-
 def _same_clock(a: str, b: str) -> bool:
     """Two readings of one clock agree. The zone is not part of the
     comparison: it is copied from the email's words, never read."""
@@ -1425,110 +1413,6 @@ _KIND_RE = {
 _ROLE_KIND = {'time': 'time', 'amount': 'amount', 'event_day': 'date', 'deadline': 'date'}
 
 
-# What joins two mentions of one thing: a range ("9 AM to 3 PM",
-# "Oct 26 - 29"), one moment in two zones ("1:00 PM PT / 4:00 PM ET").
-_ONE_THING_GAP_RE = re.compile(
-    r'^\s*(?:\(?[A-Z]{1,4}T\)?\s*)?(?:/|-|\u2013|\u2014|to|through|thru|until|till)\s*$', re.I)
-PAIRED_ROLES = DATE_ROLES + ('time', 'amount', 'place', 'condition', 'kid')
-
-
-def _clusters(text: str, lo: int, hi: int, kind: str) -> int:
-    hits = [(lo + m.start(), lo + m.end()) for m in _KIND_RE[kind].finditer(text[lo:hi])]
-    n = 0
-    prev = None
-    for h in hits:
-        if prev is None or not _ONE_THING_GAP_RE.match(text[prev[1]:h[0]]):
-            n += 1
-        prev = h
-    return n
-
-
-def _covers_its_list(text: str, lo: int, hi: int, r: dict) -> bool:
-    """A day, clock or amount span that holds every one of its kind in its
-    sentence, two or more of them, pairs nothing by position: its own
-    words are copied whole ("$15 per family and $7 for extra trunk
-    spots", a series of dates), or it copies nothing."""
-    kind = _ROLE_KIND.get(r['role'])
-    if not kind:
-        return False
-    hits = [(lo + m.start(), lo + m.end()) for m in _KIND_RE[kind].finditer(text[lo:hi])]
-    return len(hits) >= 2 and all(r['span']['start'] <= a and b <= r['span']['end'] for a, b in hits)
-
-
-def multi_item_unit(text: str, lo: int, hi: int) -> bool:
-    """The sentence (or list line) ``text[lo:hi]`` holds two or more
-    separate days, clocks or amounts: it may be about two or more items,
-    so nothing in it is paired with an item by where it sits. Only the
-    second reader's own span for an item can pair a fact there
-    (``fact_reader``); without it the fact is blanked and counted."""
-    return any(_clusters(text, lo, hi, k) >= 2 for k in ('date', 'time', 'amount'))
-
-
-_BODY_CORRECTION_RE = re.compile(
-    r'\b(?:correction|corrected|update[ds]?|changed?|wrong (?:day|date|time)|'
-    r'now (?:on )?(?:' + _WEEKDAY_ALT + r'|' + _MONTH_ALT + r')|moved|rescheduled|postponed|'
-    r'cancel+ed|instead)\b', re.I)
-
-
-_CORRECTION_RE = re.compile(
-    r'\b(?:correction|corrected|wrong|mistake|typo|error|incorrect|changed?|moved|'
-    r'rescheduled|postponed|cancel+ed|instead|is now|now (?:on|at|in))\b', re.I)
-_ATTACHMENT_WORD_RE = re.compile(r'\b(?:flyer|flier|attach\w*|poster|image|picture|graphic|'
-                                 r'invitation|invite)\b', re.I)
-_CORR_DATE_RE = re.compile(r'\b(?:day|date|weekday|reschedul\w*|postpon\w*|' + _WEEKDAY_ALT +
-                           r'|' + _MONTH_ALT + r')\b', re.I)
-_CORR_TIME_RE = re.compile(r'\b(?:time|clock|starts? at|\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m)\b', re.I)
-_CORR_PLACE_RE = re.compile(r'\b(?:place|location|room|venue|where|(?:it is|it\'s|is now|now|moved|will be)'
-                            r'\s+(?:in|at|to)\s+the)\b', re.I)
-_CORR_PLACE_VALUE_RE = re.compile(
-    r"\b(?:it is|it's|is now|now|will be|moved|instead)\s+(?:in|at|to)\s+(?:the\s+)?"
-    r"([A-Za-z][A-Za-z0-9' -]{1,40}?)\s*(?=[.;,!?]|$)", re.I)
-
-
-def body_corrections(body: str, label: str, attachment: str, sent=None) -> List[dict]:
-    """Corrections in a message's body that apply to an item read from its
-    attachment: ``[{kinds, values, unit}]``. A correction sentence applies
-    only when it names this item by its own words, or names the attachment
-    when the attachment is about one item. It applies only to the kind of
-    fact it names (day, time, place); a sentence that names none changes
-    the day. "Update" alone is never a correction. The corrected value is
-    copied from the sentence when it holds exactly one; else the fact is
-    blanked."""
-    out = []
-    if not body:
-        return out
-    has_own_words = bool([w for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", label or '')
-                          if w.casefold() not in _STOP and w.casefold() not in _GENERIC_LABEL_WORDS])
-    one_item = not multi_item_unit(attachment, 0, len(attachment))
-    for lo, hi in text_units(body):
-        sentence = body[lo:hi]
-        if not _CORRECTION_RE.search(sentence):
-            continue
-        names = has_own_words and _label_in(label, sentence)
-        if not names and not (one_item and _ATTACHMENT_WORD_RE.search(sentence)):
-            continue
-        kinds = []
-        if _CORR_PLACE_RE.search(sentence):
-            kinds.append('location')
-        if _CORR_TIME_RE.search(sentence):
-            kinds.append('time')
-        if _CORR_DATE_RE.search(sentence) or not kinds:
-            kinds.append('date')
-        values = {}
-        if 'location' in kinds:
-            ms = list(_CORR_PLACE_VALUE_RE.finditer(sentence))
-            if len(ms) == 1:
-                values['location'] = (ms[0].group(1).strip(), (lo + ms[0].start(1), lo + ms[0].end(1)))
-        if 'date' in kinds and _clusters(body, lo, hi, 'date') == 1:
-            m = _KIND_RE['date'].search(sentence)
-            v, e, _why = copy_date(sentence, sent)
-            if v and not e:
-                values['date'] = (v, (lo + m.start(), lo + m.end()))
-        # A corrected clock has no second reader of its own: it is blanked.
-        out.append({'kinds': kinds, 'values': values, 'unit': (lo, hi)})
-    return out
-
-
 _GENERIC_LABEL_WORDS = frozenset({'event', 'note', 'reminder', 'update', 'info', 'day',
                                   'school', 'class', 'families', 'family'})
 
@@ -1549,18 +1433,6 @@ def _label_in(label: str, text: str) -> bool:
     return any(len(w) >= 6 and w.casefold() in joined for w in words)
 
 
-def _label_in_one_item_paragraph(label: str, text: str, start: int, u_lo: int, u_hi: int) -> bool:
-    """The label is named in the anchor's paragraph, and that paragraph is
-    about one item: no day is written in it outside the anchor's sentence
-    ("Tickets are $15 ... Buy online by October 28")."""
-    lo, hi = paragraph_bounds(text, start)
-    rest = text[lo:u_lo] + ' ' + text[u_hi:hi]
-    if _DATE_MENTION_RE.search(rest) or re.search(r'\b(?:today|tomorrow|tonight)\b', rest, re.I) \
-            or re.search(r'\b(?:' + _WEEKDAY_ALT + r')s?\b', rest, re.I):
-        return False
-    return _label_in(label, text[lo:hi])
-
-
 def _plain_clause(sources: Dict[str, dict], fact: dict) -> bool:
     """The fact sits in a clause with no maybe, condition or negation."""
     text = (sources.get(fact.get('source')) or {}).get('text') or ''
@@ -1574,57 +1446,190 @@ def _content_words(text: str) -> set:
             if w.casefold() not in _STOP}
 
 
-def _paragraph_tie(sources: Dict[str, dict], anchor: dict, r: dict, unit_text: str,
-                   label: str = ''):
-    """``(lo, hi)`` of the anchor's paragraph when ``r`` is in it and its
-    own sentence names the item (shares two of the anchor sentence's own
-    words); else None."""
-    if r['span']['source'] != anchor['span']['source']:
+# What joins two mentions of one value: a range ("9 AM to 3 PM",
+# "Oct 26 - 29"), one moment in two zones ("1:00 PM PT / 4:00 PM ET").
+_ONE_THING_GAP_RE = re.compile(
+    r'^\s*(?:\(?[A-Z]{1,4}T\)?\s*)?(?:/|-|–|—|to|through|thru|until|till)\s*$', re.I)
+ALONE_ROLES = DATE_ROLES + ('time', 'amount', 'place', 'condition', 'kid')
+
+
+def _clusters(text: str, lo: int, hi: int, kind: str) -> int:
+    """How many separate values of one kind ``text[lo:hi]`` holds (a range
+    or one moment in two zones is one)."""
+    hits = [(lo + m.start(), lo + m.end()) for m in _KIND_RE[kind].finditer(text[lo:hi])]
+    n = 0
+    prev = None
+    for h in hits:
+        if prev is None or not _ONE_THING_GAP_RE.match(text[prev[1]:h[0]]):
+            n += 1
+        prev = h
+    return n
+
+
+# Words that make a quote unsafe to print with no second reader: the
+# copier does not read conditions, moves, rain plans or corrections, so a
+# quote holding any of them is never printed on its own word.
+_UNSURE_RE = re.compile(
+    r"\b(?:if|unless|whether|weather|rain\w*|snow\w*|mov(?:e|ed|es|ing)|instead|postpon\w*|"
+    r"reschedul\w*|cancel\w*|chang\w*|delay\w*|pushed|shift\w*|tentative\w*|tbd|"
+    r"correct\w*|wrong|mistake|typo|update[ds]?|not|no longer|either|or|maybe|might|"
+    r"perhaps|possibly|otherwise|backup|alternate\w*|make-?up)\b|\?", re.I)
+# A message that says anything changed: with no second reader, no day,
+# clock or place from it is printed.
+_MESSAGE_CHANGE_RE = re.compile(
+    r"\b(?:mov(?:e|ed|es|ing)|postpon\w*|reschedul\w*|pushed|delay\w*|cancel\w*|rain\w*|"
+    r"weather|instead|correct\w*|wrong|mistake|typo|chang\w*|shift\w*|new (?:date|day|time|"
+    r"location|place|room)|now (?:on|at|in))\b", re.I)
+# What may follow an item's name inside its own quote: a verb or a
+# connector, never another noun ("Book fair setup" is another item).
+_AFTER_NAME_RE = re.compile(
+    r"^(?:\s*$|\s*[:,(–—-]|\s+(?:is|are|was|were|will|be|on|at|in|starts?|begins?|"
+    r"opens?|runs?|takes?|for|this|next|due|has|have|meets?|returns?|leaves?|from|by|"
+    r"costs?|tickets?|day|days)\b|\s*\n|\s+(?:" + _WEEKDAY_ALT + r"|" + _MONTH_ALT + r")\b|\s+\d)", re.I)
+
+
+def _name_words(label: str) -> List[str]:
+    return [w for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", label or '')]
+
+
+def names_item(quote: str, label: str):
+    """``(start, end)`` of the row's whole label inside ``quote`` as one
+    name (every word, in order, nothing but a verb or connector after it),
+    or None."""
+    words = _name_words(label)
+    if not words:
         return None
-    text = (sources.get(anchor['span']['source']) or {}).get('text') or ''
-    lo, hi = paragraph_bounds(text, anchor['span']['start'])
-    if not (lo <= r['span']['start'] and r['span']['end'] <= hi):
-        return None
-    s_lo, s_hi = sentence_bounds(text, r['span']['start'])
-    if r['span']['end'] > s_hi:
-        return None
-    sentence = text[s_lo:s_hi]
-    if len(_content_words(sentence) & _content_words(unit_text)) >= 2:
-        return (lo, hi)
-    # Or the paragraph is about this item alone (no other day is written
-    # anywhere in it outside the item's own sentence) and the sentence is
-    # this item's: it names the item, or it is a command or an everyone-
-    # sentence ("Bring the blue book.", "Students should wear school
-    # colors."). A sentence about something else never lends ("Chess club
-    # costs $40 per term.").
-    u_lo, u_hi = sentence_bounds(text, anchor['span']['start'])
-    rest = text[lo:u_lo] + ' ' + text[u_hi:hi]
-    if _DATE_MENTION_RE.search(rest) or _WEEKDAY_PLURAL_RE.search(rest) or \
-            re.search(r'\b(?:today|tomorrow|tonight)\b', rest, re.I):
-        return None
-    import fact_reader
-    if (_label_in(label, sentence) and _content_words(label)) or \
-            fact_reader._GENERIC_SUBJECT_RE.match(sentence) or fact_reader._IMPERATIVE_RE.match(sentence):
-        return (lo, hi)
+    pattern = r'(?<![A-Za-z0-9])' + r"[\s'-]+".join(re.escape(w) for w in words) + r'(?![A-Za-z0-9])'
+    for m in re.finditer(pattern, quote or '', re.I):
+        if _AFTER_NAME_RE.match(quote[m.end():]):
+            return m.start(), m.end()
     return None
 
 
+def _other_item_named(quote: str, label: str, others: List[str]) -> bool:
+    """Another writer row's name is in this quote."""
+    mine = {w.casefold() for w in _name_words(label)}
+    for o in others:
+        if not o or _norm_ws(o).casefold() == _norm_ws(label).casefold():
+            continue
+        extra = [w for w in _name_words(o) if w.casefold() not in mine
+                 and w.casefold() not in _STOP and w.casefold() not in _GENERIC_LABEL_WORDS]
+        if extra and re.search(r'(?<![A-Za-z0-9])' + r"[\s'-]+".join(re.escape(w) for w in _name_words(o))
+                               + r'(?![A-Za-z0-9])', quote, re.I):
+            return True
+    return False
+
+
+def _value_hits(field: str, text: str):
+    kind = {'date': 'date', 'time': 'time', 'amount': 'amount'}.get(field)
+    if not kind:
+        return 0
+    return _clusters(text, 0, len(text), kind)
+
+
+def alone(field: str, quote: str, label: str, others: List[str], message: str,
+          value_pos: int = None) -> str:
+    """'' when a fact may print with no second reader; else why not.
+
+    Its own quote holds exactly one item name (the row's, whole, with
+    nothing after it but a verb or connector), one value of its kind
+    after that name, no second item's name, no clause break, and no word
+    the copier cannot read (a condition, a move, a rain plan, a
+    correction). A day, clock or place also needs a message that says
+    nothing changed anywhere."""
+    q = quote or ''
+    hit = names_item(q, label)
+    if hit is None:
+        return 'item_not_named_in_quote'
+    if _other_item_named(q, label, others):
+        return 'another_item_in_quote'
+    if ';' in q or re.search(r'[.!?]\s+[A-Z0-9]', q):
+        return 'quote_crosses_a_clause'
+    if _UNSURE_RE.search(q):
+        return 'unsure_words_in_quote'
+    if field in ('date', 'time', 'amount') and _value_hits(field, q) > 1:
+        return 'two_values_in_quote'
+    if value_pos is not None and value_pos < hit[0]:
+        return 'value_before_item'
+    if field in ('date', 'time', 'location') and _MESSAGE_CHANGE_RE.search(message or ''):
+        return 'message_says_something_changed'
+    return ''
+
+
+def quote_value(field: str, piece: str, sent, series=False, writer_value=None, writer_end=None):
+    """``(value, end, single, why)`` read from the quote alone. One value
+    of its kind is copied. With several, the writer's own value is taken
+    only when it is written in the quote (``single`` False: it prints only
+    when the second reader agrees)."""
+    if field == 'date':
+        if series:
+            s, e, why = copy_series(piece, sent)
+            return s, e, False, why
+        s, e, why = copy_date(piece, sent)
+        if s:
+            return s, e, True, ''
+        if sent is None or writer_value in (None, ''):
+            return '', '', False, why
+        hits = _absolute_dates(piece, sent)
+        starts = {h[0].isoformat() for h in hits}
+        w = str(writer_value)[:10]
+        if w not in starts:
+            return '', '', False, why or 'value_not_in_quote'
+        we = str(writer_end or '')[:10]
+        ends = {h[1].isoformat() for h in hits if h[0].isoformat() == w and h[1]}
+        end = we if we and (we in ends or we in starts) else ''
+        return w, end, False, ''
+    if field == 'time':
+        v, why = copy_time(piece)
+        if v:
+            return v, '', True, ''
+        for m in _KIND_RE['time'].finditer(piece):
+            cv = copy_time(m.group(0))[0]
+            if cv and writer_value and _same_clock(cv, writer_value):
+                return cv, '', False, ''
+        return '', '', False, why
+    if field == 'amount':
+        v, why = copy_amount(piece)
+        return v, '', len(set(_AMOUNT_RE.findall(piece))) == 1, why
+    return '', '', False, 'unknown_field'
+
+
+def _message_text(sources: Dict[str, dict], src_id: str) -> str:
+    """A message's body and its attachments, read as one source."""
+    mid = str(src_id or '').split('#')[0]
+    return '\n\n'.join(s['text'] for k, s in sorted(sources.items())
+                       if k.split('#')[0] == mid and s.get('text'))
+
+
+def _resolve_in_message(fact: dict, sources: Dict[str, dict]):
+    """``resolve_span``, with a message's body and attachments as one
+    source: a quote cited in one part is found in its sibling part."""
+    span, why = resolve_span(fact, sources)
+    if span is not None or why != 'quote_not_in_source':
+        return span, why
+    mid = str(fact.get('source') or '').split('#')[0]
+    for sid in sorted(sources):
+        if sid.split('#')[0] == mid and sid != fact.get('source'):
+            span, _w = resolve_span(dict(fact, source=sid, start=None, end=None), sources)
+            if span is not None:
+                return span, ''
+    return None, why
+
+
 def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
-              family_user_id: str, counts: dict) -> Optional[dict]:
+              family_user_id: str, counts: dict, others=None) -> Optional[dict]:
     """One writer row turned into a letter row whose every fact is a copy.
 
-    The defaults are strict on purpose (independent review, Oct 19):
-    - every fact must sit in the same sentence of the same email as the
-      row's anchor span (the words that name the item), or it is blank;
-    - a fact the code cannot resolve to exactly one value is blank, never
-      a best guess;
-    - a fact is kept only when the writer's own resolved value agrees with
-      the code's copy (two readers, or nothing);
-    - a status is never inferred: only a plain, unconditional statement in
-      the anchor's own clause moves a row; otherwise it stays open.
+    The copier's only job (review round 9): check that the writer's quote
+    is in the family's own message, as whole words, and that the value is
+    inside that quote. It does not decide which item a fact belongs to,
+    nor read corrections, moves, rain dates or lists. Each fact is marked
+    ``alone`` when it may print with no second reader (``alone``); every
+    other fact prints only when the independent reader agrees on the same
+    value for the same item (``fact_reader``), and is blanked otherwise.
 
-    Returns the row, or None only when the writer gave nothing usable (no
-    label and no fact). Raises ``AccountIsolation`` for a foreign source."""
+    Returns the row, or None only when the writer gave nothing usable.
+    Raises ``AccountIsolation`` for a foreign source."""
     if not isinstance(raw, dict):
         return None
     kind = 'action' if str(raw.get('kind') or '').lower() in (
@@ -1635,6 +1640,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
     facts_in = [f for f in (raw.get('facts') or []) if isinstance(f, dict)]
     if not label and not facts_in:
         return None
+    others = [o for o in (others or []) if o]
     resolved = []
     blanked = []
     for f in facts_in:
@@ -1643,7 +1649,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         if src is not None and src.get('foreign'):
             raise AccountIsolation(src_id)
         role = str(f.get('role') or '').strip().lower()
-        span, why = resolve_span(f, sources)
+        span, why = _resolve_in_message(f, sources)
         if span is None:
             blanked.append({'role': role, 'reason': why})
             _counter(counts, 'span_not_found')
@@ -1678,77 +1684,34 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
     anchor_full = ((sources.get(anchor['span']['source']) or {}).get('text') or '') if anchor else ''
     if anchor:
         a_start = anchor['span']['start']
-        u_lo, u_hi = sentence_bounds(anchor_full, a_start)
         c_lo, c_hi = _clause_of(anchor_full, a_start, a_start + 1)
     else:
-        u_lo = u_hi = c_lo = c_hi = 0
-    unit_text = anchor_full[u_lo:u_hi]
-    clause_text = anchor_full[c_lo:c_hi]
-    # The anchor is capped at its own sentence: a quote that runs into the
-    # next sentence does not pull that sentence's words in.
-    anchor_text = (anchor_full[max(anchor['span']['start'], u_lo):
-                               min(anchor['span']['end'], u_hi)] if anchor else '')
+        c_lo = c_hi = 0
+    anchor_text = anchor['span']['text'] if anchor else ''
 
-    # With no item span, the label must be named in the sentence the row's
-    # facts come from: a "Book fair" row dated by "Picture day is Friday"
-    # is the wrong item, so none of that sentence's facts are its own.
-    label_named = (anchor is None or _label_in(label, unit_text)
-                   # An ask ("Buy online by October 28") has no subject of
-                   # its own, so its one-item paragraph may name the item.
-                   # A sentence that dates an event names its own subject
-                   # ("Picture day is Friday"), so it must name this one.
-                   or (anchor['role'] == 'ask'
-                       and _label_in_one_item_paragraph(label, anchor_full, a_start, u_lo, u_hi)))
-    if not label_named:
-        _counter(counts, 'label_not_in_sentence')
+    def _src_text(r):
+        return (sources.get(r['span']['source']) or {}).get('text') or ''
 
-    tied = []
-    for r in resolved:
-        if not label_named and r['role'] in DATE_ROLES + ('time', 'place', 'kid', 'amount'):
-            _blank(_ROLE_FIELD.get(r['role'], r['role']), r['role'], 'label_not_in_sentence')
-            continue
-        tie = _within(sources, anchor, r)
-        if tie is None and r['role'] in ('condition', 'amount') and anchor is not None:
-            # A condition is printed in the email's own words, so a
-            # sentence of the same paragraph may carry it when it names
-            # the item itself (two of the item's own words): "Our trip is
-            # Friday. Pick-up is at the science center, NOT at school."
-            tie = _paragraph_tie(sources, anchor, r, unit_text, label)
-        if tie is None:
-            # A fact from another sentence, or another email, is not this
-            # row's fact (the Oct 14 class: a clock or a place borrowed
-            # from the next item in a newsletter).
-            _blank(_ROLE_FIELD.get(r['role'], r['role']), r['role'], 'not_in_row_sentence')
-            continue
-        if r['role'] in PAIRED_ROLES:
-            # Structural rule (review round 8): a sentence with two or more
-            # days, clocks or amounts may be about two or more items, so a
-            # fact in it is never paired with this item by where it sits.
-            # It is kept only if the second reader's own span for this item
-            # holds it (``fact_reader``); with no reader it is blanked.
-            ftext = (sources.get(r['span']['source']) or {}).get('text') or ''
-            f_lo, f_hi = sentence_bounds(ftext, r['span']['start'])
-            if multi_item_unit(ftext, f_lo, f_hi) and not _covers_its_list(ftext, f_lo, f_hi, r):
-                r['needs_entry'] = True
-                _counter(counts, 'paired_by_reader_only')
-        r['tie'] = tie
-        tied.append(r)
-
-    def _anchor_date(r):
-        return (sources.get(r['span']['source']) or {})
-
-    def _record(field, value, r, extra=None):
+    def _record(field, value, r, extra=None, why_not_alone=None):
         entry = {'field': field, 'value': value, 'role': r['role'],
                  'source': r['span']['source'], 'start': r['span']['start'],
                  'end': r['span']['end'], 'quote': r['span']['text'],
-                 'series': r.get('series', False), 'tie': list(r['tie']),
+                 'series': r.get('series', False),
+                 'tie': [r['span']['start'], r['span']['end']],
                  'writer_value': r.get('value'),
                  'writer_end_value': r.get('end_value')}
-        if r.get('needs_entry'):
-            entry['needs_entry'] = True
         if extra:
             entry.update(extra)
+        if why_not_alone is not None:
+            entry['alone'] = not why_not_alone
+            if why_not_alone:
+                entry['not_alone'] = why_not_alone
+                _counter(counts, 'needs_second_reader')
         row['_facts'].append(entry)
+
+    def _alone(field, r, value_pos=None):
+        return alone(field, r['span']['text'], label, others,
+                     _message_text(sources, r['span']['source']), value_pos)
 
     def _keep(field, copied, r, end_copied=''):
         if writer_agrees(field, copied, r.get('value'), end_copied, r.get('end_value')):
@@ -1757,143 +1720,125 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                else 'no_second_reading')
         return False
 
-    # The status comes first: a proven move tells which written day is
-    # the new one. A status counts only when it sits in the item's own
-    # clause, and every veto reads the item's whole sentence.
+    # Status: never inferred, and never acted on without the reader.
     status = 'open'
     want = str(raw.get('status') or '').strip().lower()
-    for r in tied:
+    for r in resolved:
         if r['role'] != 'status':
             continue
-        in_clause = (anchor is not None and r['span']['source'] == anchor['span']['source']
-                     and c_lo <= r['span']['start'] and r['span']['end'] <= c_hi)
-        sent = sent_at(_anchor_date(r), r['span']['start'])
-        if (want in STATUSES and want != 'open' and status == 'open' and in_clause
-                and status_stated(want, r['span']['text'], clause_text, label,
-                                  anchor_text, unit_text, sent.year if sent else None)):
+        full = _src_text(r)
+        s_lo, s_hi = sentence_bounds(full, r['span']['start'])
+        sentence = full[s_lo:s_hi]
+        sent = sent_at(sources.get(r['span']['source']) or {}, r['span']['start'])
+        if (want in STATUSES and want != 'open' and status == 'open' and _label_in(label, sentence)
+                and status_stated(want, r['span']['text'], sentence, label, sentence, sentence,
+                                  sent.year if sent else None)):
             status = want
-            _record('status', want, r, {'clause': [c_lo, c_hi]})
+            _record('status', want, r, {'clause': [s_lo, s_hi]})
         elif want and want != 'open':
-            _blank('status', r['role'], 'status_not_stated' if in_clause
-                   else 'status_not_in_item_clause')
-    # A status the writer claims from words outside the item's own sentence
-    # (a reply above a quoted original) cannot be proven here, so the row
-    # carries a check line instead of printing as on.
-    if want in ('cancelled', 'postponed', 'moved', 'done', 'no_action_needed') and status == 'open':
-        # Only when those words plainly say it: "If the game is cancelled"
-        # says nothing, so it leaves no line.
-        outside = [r for r in resolved if r['role'] == 'status' and r not in tied
-                   and status_proven(want, r['span']['text'])]
-        if outside:
-            row['_status_unproven'] = want
+            _blank('status', r['role'], 'status_not_stated')
+            if status_proven(want, r['span']['text']) and not _STATUS_REVERSED_RE.search(sentence):
+                row['_status_unproven'] = want
+        if names_item(r['span']['text'], label) or names_item(sentence, label):
+            row['_status_named'] = True
     if kind == 'action' and status in ('cancelled', 'postponed', 'moved'):
         status = 'open'
 
     date_role = 'deadline' if kind == 'action' else 'event_day'
-    day = end_day = ''
-    for r in tied:
-        if r['role'] not in DATE_ROLES:
-            continue
-        if r['role'] != date_role:
-            _counter(counts, f'date_role_{r["role"]}_not_used')
-            continue
-        if day:
-            _blank('date', r['role'], 'second_date_span')
-            continue
-        src = _anchor_date(r)
-        sent = sent_at(src, r['span']['start'])
-        if r.get('series'):
-            s, e, why = copy_series(r['span']['text'], sent)
-        else:
-            s, e, why = copy_date(r['span']['text'], sent)
-        if s:
-            why = date_vetoed(src.get('text') or '', r['span']['start'], *r['tie'])
-            if why:
-                s = e = ''
-        if not s:
-            _blank('date', r['role'], why)
-            continue
-        if not _keep('date', s, r, e):
-            continue
-        day, end_day = s, e
-        _record('date', s, r, {'end_value': e} if e else None)
-
-    clock = place = amount = ''
+    day = end_day = clock = place = amount = kid = ''
     conditions: List[str] = []
-    kid = ''
     ask_span = None
-    for r in tied:
+    for r in resolved:
         role, text = r['role'], r['span']['text']
-        if role == 'place':
+        sent = sent_at(sources.get(r['span']['source']) or {}, r['span']['start'])
+        if role in DATE_ROLES:
+            if role != date_role:
+                _counter(counts, f'date_role_{role}_not_used')
+                continue
+            if day:
+                _blank('date', role, 'second_date_span')
+                continue
+            s, e, single, why = quote_value('date', text, sent, r.get('series'),
+                                            r.get('value'), r.get('end_value'))
+            if not s:
+                _blank('date', role, why)
+            elif _keep('date', s, r, e):
+                day, end_day = s, e
+                m = _KIND_RE['date'].search(text)
+                nota = '' if single else 'two_values_in_quote'
+                _record('date', s, r, {'end_value': e} if e else None,
+                        why_not_alone=nota or _alone('date', r, m.start() if m else None))
+            if r.get('time_value') and not clock:
+                v, _e, single_t, _w = quote_value('time', text, None, writer_value=r.get('time_value'))
+                if v and writer_agrees('time', v, r.get('time_value')):
+                    clock = _with_zone(v, r, sources)
+                    m = _KIND_RE['time'].search(text)
+                    _record('time', clock, r, {'writer_value': r.get('time_value')},
+                            why_not_alone=('' if single_t else 'two_values_in_quote')
+                            or _alone('time', r, m.start() if m else None))
+        elif role == 'time':
+            if clock:
+                continue
+            v, _e, single, why = quote_value('time', text, None, writer_value=r.get('value'))
+            before = _src_text(r)[max(0, r['span']['start'] - 20):r['span']['start']]
+            if v and (_END_CUE_RE.search(before) or _RANGE_END_BEFORE_RE.search(before)):
+                v, why = '', 'end_clock'
+            if not v:
+                _blank('time', role, why)
+            elif writer_agrees('time', v, r.get('value')):
+                clock = _with_zone(v, r, sources)
+                m = _KIND_RE['time'].search(text)
+                _record('time', clock, r, why_not_alone=('' if single else 'two_values_in_quote')
+                        or _alone('time', r, m.start() if m else None))
+            else:
+                _blank('time', role, 'writer_disagrees' if r.get('value') not in (None, '')
+                       else 'no_second_reading')
+        elif role == 'place':
             v, why = copy_place(r['span'], sources)
             if not v:
                 _blank('location', role, why)
             elif not place and (r.get('value') in (None, '') or writer_agrees('location', v, r.get('value'))):
                 place = v
-                _record('location', v, r)
-        elif role in (date_role, 'time') and not clock:
-            # The clock comes from the day span or its own span, and the
-            # writer's own reading of it ("time_value", or "value" on a
-            # time span) must agree.
-            v, _why = copy_time(text)
-            full = (sources.get(r['span']['source']) or {}).get('text') or ''
-            before = full[max(0, r['span']['start'] - 20):r['span']['start']]
-            if v and (_END_CUE_RE.search(before) or _RANGE_END_BEFORE_RE.search(before)):
-                # "open until 3:00 p.m.", quoted as just "3:00 p.m.".
-                v, _why = '', 'end_clock'
-            if not v:
-                if role == 'time':
-                    _blank('time', role, _why)
-                continue
-            tv = r.get('value') if role == 'time' else r.get('time_value')
-            if writer_agrees('time', v, tv):
-                if not re.search(r'[AP]M\s+\S', v):
-                    clocks = list(re.finditer(r'\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\.?', text, re.I))
-                    at = r['span']['start'] + clocks[-1].end() if clocks else r['span']['end']
-                    zsrc = sources.get(r['span']['source']) or {}
-                    zone = zone_for(zsrc.get('text') or '', *r['tie'], at=at,
-                                    part_lo=part_start(zsrc, r['span']['start']))
-                    if zone:
-                        v = f'{v} {zone}'
-                clock = v
-                _record('time', v, r, {'writer_value': tv})
-            else:
-                _blank('time', role, 'writer_disagrees' if tv not in (None, '')
-                       else 'no_second_reading')
+                _record('location', v, r, why_not_alone=_alone('location', r))
         elif role == 'amount':
-            v, why = copy_amount(text)
+            v, _e, single, why = quote_value('amount', text, None)
             if v and _keep('amount', v, r):
-                amount = v if not amount else amount
-                _record('amount', v, r)
+                amount = amount or v
+                m = _AMOUNT_RE.search(text)
+                _record('amount', v, r, why_not_alone=('' if single else 'two_values_in_quote')
+                        or _alone('amount', r, m.start() if m else None))
             elif not v:
                 _blank('amount', role, why)
         elif role == 'condition':
             v, why = copy_condition(text)
             if v:
                 conditions.append(v)
-                _record('condition', v, r)
+                _record('condition', v, r, why_not_alone=_alone('condition', r))
             else:
                 _blank('condition', role, why)
         elif role == 'ask':
-            full = (sources.get(r['span']['source']) or {}).get('text') or ''
+            full = _src_text(r)
             k_lo, k_hi = _clause_of(full, r['span']['start'], r['span']['end'])
             clause = full[k_lo:k_hi]
             if is_ask(text) and not (_NOT_ASKED_RE.search(clause) or _OPTIONAL_RE.search(clause)):
                 ask_span = r
                 _record('ask', _norm_ws(text), r)
-                # The ask's condition, read from its whole sentence, kept as
-                # its own span ("... only if your payment remains outstanding").
+                # A condition in the ask's sentence is kept in its own
+                # words. Inside the ask's own quote it is the ask's; outside
+                # it, it prints only when the reader reads it too, and
+                # with no reader the to-do becomes a neutral note.
                 s_lo, s_hi = sentence_bounds(full, r['span']['start'])
                 cm = _CONDITION_CLAUSE_RE.search(full, s_lo, s_hi)
                 if cm:
                     cond = _norm_ws(cm.group(0)).strip(' ,.')
                     if cond and cond not in conditions:
                         conditions.append(cond)
-                        _record('condition', cond, dict(r, role='condition_of_ask',
-                                                        needs_entry=multi_item_unit(full, s_lo, s_hi), span={
-                            'source': r['span']['source'], 'start': cm.start(),
-                            'end': cm.start() + len(cm.group(0).rstrip(' ,.')),
-                            'text': full[cm.start():cm.start() + len(cm.group(0).rstrip(' ,.'))]}))
+                        cs = cm.start()
+                        ce = cs + len(cm.group(0).rstrip(' ,.'))
+                        inside = r['span']['start'] <= cs and ce <= r['span']['end']
+                        _record('condition', cond, dict(r, role='condition_of_ask', span={
+                            'source': r['span']['source'], 'start': cs, 'end': ce,
+                            'text': full[cs:ce]}), why_not_alone='' if inside else 'condition_outside_ask_quote')
             else:
                 _blank('ask', role, 'not_an_ask')
         elif role == 'kid':
@@ -1903,45 +1848,10 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             if v and not kid and writer_agrees('child', v, raw.get('kid')):
                 kid = v
                 _record('child', v, r, {'claim': str(raw.get('kid') or ''),
-                                        'writer_value': raw.get('kid')})
+                                        'writer_value': raw.get('kid')},
+                        why_not_alone=_alone('kid', r))
             elif not v:
                 _blank('child', role, 'kid_not_named')
-
-    # A message's body and its attachments are one source: a correction in
-    # the body outranks a fact read from the attachment, but only for the
-    # item the correction names and only the kind of fact it names.
-    if anchor is not None and anchor['span']['source'].endswith(ATTACHMENT_SUFFIX):
-        body_id = anchor['span']['source'][:-len(ATTACHMENT_SUFFIX)]
-        body = (sources.get(body_id) or {}).get('text') or ''
-        for c in body_corrections(body, label, anchor_full, sent_at(sources.get(body_id) or {}, 0)):
-            for field in c['kinds']:
-                old_facts = [f for f in row['_facts'] if f['field'] == field]
-                row['_facts'] = [f for f in row['_facts'] if f['field'] != field]
-                new = c['values'].get(field)
-                if field == 'date':
-                    day = end_day = ''
-                elif field == 'time':
-                    clock = ''
-                elif field == 'location':
-                    place = ''
-                if new is None:
-                    if old_facts or field == 'date':
-                        _blank(field, 'correction', 'body_corrects_attachment')
-                    if field == 'date':
-                        row['_status_unproven'] = 'moved'
-                    continue
-                value, (cs, ce) = new
-                if field == 'date':
-                    day = value
-                elif field == 'time':
-                    clock = value
-                else:
-                    place = value
-                row['_facts'].append({'field': field, 'value': value, 'role': 'correction',
-                                      'source': body_id, 'start': cs, 'end': ce,
-                                      'quote': body[cs:ce], 'series': False, 'tie': list(c['unit']),
-                                      'writer_value': None, 'writer_end_value': None})
-                _counter(counts, f'corrected_{field}')
 
     desc_parts = []
     if amount:
@@ -1967,12 +1877,6 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             # the source's own words, never an imperative.
             note = conditions[0] if conditions else ''
             quote = note or anchor_text
-            # A day the note states in a plain clause of its own ("and
-            # orders are due Friday, October 30") stays; a day inside a
-            # maybe, an if or a not does not.
-            # A day in the same clause as the obligation itself ("is
-            # collecting canned food through Friday") would read as the
-            # note's own day, so it is dropped too.
             dropped = [f for f in row['_facts'] if f['field'] in ('date', 'time')
                        and (not _plain_clause(sources, f)
                             or (anchor is not None and f['source'] == anchor['span']['source']
@@ -2014,6 +1918,21 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
     if not day:
         _counter(counts, 'event_undated')
     return row
+
+
+def _with_zone(v: str, r: dict, sources: Dict[str, dict]) -> str:
+    """A clock keeps the zone its email writes next to it."""
+    if re.search(r'[AP]M\s+\S', v):
+        return v
+    text = r['span']['text']
+    clocks = list(re.finditer(r'\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\.?', text, re.I))
+    at = r['span']['start'] + clocks[-1].end() if clocks else r['span']['end']
+    zsrc = sources.get(r['span']['source']) or {}
+    lo, hi = sentence_bounds(zsrc.get('text') or '', r['span']['start'])
+    zone = zone_for(zsrc.get('text') or '', lo, hi, at=at,
+                    part_lo=part_start(zsrc, r['span']['start']))
+    return f'{v} {zone}' if zone else v
+
 
 
 # --------------------------------------------------------- the whole letter
@@ -2094,8 +2013,11 @@ def build_letter(writer_payload: dict, emails: List[dict], children: List[dict],
     history: List[dict] = []
     try:
         built = []
-        for i, raw in enumerate((writer_payload or {}).get('rows') or []):
-            row = build_row(raw, sources, children, family_user_id, counts)
+        raws = (writer_payload or {}).get('rows') or []
+        labels = [framing_only(str(r.get('label') or r.get('title') or ''))[0]
+                  for r in raws if isinstance(r, dict)]
+        for i, raw in enumerate(raws):
+            row = build_row(raw, sources, children, family_user_id, counts, others=labels)
             if row is None:
                 _counter(counts, 'row_without_content')
                 continue
@@ -2179,23 +2101,15 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
         return None
     field = fact['field']
     if field == 'date':
-        sent = sent_at(src, s)
-        if fact.get('series'):
-            v, end, _ = copy_series(piece, sent)
-        else:
-            v, end, _ = copy_date(piece, sent)
-        if v and date_vetoed(text, s, tie[0], tie[1]):
-            return ('', '')
+        v, end, _single, _why = quote_value('date', piece, sent_at(src, s), fact.get('series'),
+                                            fact.get('writer_value'), fact.get('writer_end_value'))
         return (v, end)
     if field == 'time':
-        v = copy_time(piece)[0]
-        if v and not re.search(r'[AP]M\s+\S', v):
-            clocks = list(re.finditer(r'\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\.?', piece, re.I))
-            zone = zone_for(text, tie[0], tie[1], at=s + clocks[-1].end() if clocks else e,
-                            part_lo=part_start(src, s))
-            if zone:
-                v = f'{v} {zone}'
-        return v
+        v = quote_value('time', piece, None, writer_value=fact.get('writer_value'))[0]
+        if not v:
+            return v
+        return _with_zone(v, {'span': {'source': fact['source'], 'start': s, 'end': e,
+                                       'text': piece}}, sources)
     if field == 'location':
         return copy_place({'source': fact['source'], 'start': s, 'end': e,
                            'text': piece}, sources)[0]
@@ -2398,17 +2312,19 @@ Read the SOURCES and list what the parent needs this week and soon: events
 the kids go to, and things the parent must do. Leave out marketing, adult
 errands, and anything for a child who is not on file.
 
-YOU NEVER WRITE A FACT INTO THE LETTER. You write a short label (a few
-words: what it is, never when, where or how much) and you POINT at the
-words that state each fact. For every fact give the SOURCE id exactly as
+YOU NEVER WRITE A FACT INTO THE LETTER. You write a short label: the
+item's own name as the email writes it ("Book fair", "Field trip forms"),
+never when, where or how much. Then you POINT at the words that state each
+fact. For every fact give the SOURCE id exactly as
 written above, and a "quote" copied exactly from that source's text (the
 shortest phrase that holds the whole fact, e.g. "Saturday and Sunday,
 October 18-19"). Give "start" and "end" character offsets if you can.
 
 Every row has one "item" fact: the words that name the thing itself
-("The fall concert is Thursday, November 12 at 7:00 p.m."). Every other
-fact of the row must come from that SAME sentence of that SAME email;
-anything said elsewhere will be dropped, so leave it out.
+("The fall concert is Thursday, November 12 at 7:00 p.m."). When the email
+says the item's name and a fact together, quote them together ("The fall
+concert is Thursday, November 12"): a fact whose quote does not name the
+item is printed only after an independent second reader confirms it.
 
 Each fact has a role:
 - item: the words that name the thing.

@@ -58,6 +58,10 @@ reads; the same keys apply (``date``, ``end_date``, ``time_has``,
 ``location_has`` ...). ``source_mailbox`` and ``calendar`` are provenance,
 not displayed facts, and are read from the stored record on both.
 
+``blank_ok`` on an expectation (fact-copy cases with no second reader):
+a day, last day, clock, place or kid that is blank passes; a wrong one
+never does. ``absent_or_undated``: no row, or only an undated one.
+
     python letter_facts_eval.py run        # every case, pass or fail, why
     python letter_facts_eval.py diff       # today's run against the baseline
     python letter_facts_eval.py baseline   # save today's counts (reviewed change;
@@ -562,6 +566,7 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
         label = prefix + (exp.get('label') or f'expectation {i + 1}')
         find = exp.get('find') or {}
         hits = _select(rows, find)
+        blank_ok = bool(exp.get('blank_ok'))
         if exp.get('absent'):
             if hits:
                 fails.append(f'{label}: expected no row, found '
@@ -572,14 +577,22 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
                 fails.append(f'{label}: expected {exp["count"]} row(s), found {len(hits)}: '
                              + '; '.join(_describe(h) for h in hits))
             continue
+        if exp.get('absent_or_undated'):
+            for h in hits:
+                if h['date']:
+                    fails.append(f'{label}: expected no row or an undated one, found {_describe(h)}')
+            continue
         if not hits:
             fails.append(f'{label}: no row matched {json.dumps(find)}')
             continue
         for h in hits:
             d = _describe(h)
-            if 'date' in exp and h['date'] != exp['date']:
+            # ``blank_ok``: with no second reader a blank is acceptable,
+            # a wrong value never is.
+            if 'date' in exp and h['date'] != exp['date'] and not (blank_ok and not h['date']):
                 fails.append(f'{label}: date is {h["date"] or "none"}, expected {exp["date"]} ({d})')
-            if 'end_date' in exp and (h['end_date'] or '') != exp['end_date']:
+            if 'end_date' in exp and (h['end_date'] or '') != exp['end_date'] \
+                    and not (blank_ok and not h['end_date']):
                 fails.append(f'{label}: end date is {h["end_date"] or "none"}, expected {exp["end_date"]} ({d})')
             for bad in _as_list(exp.get('date_not')):
                 if h['date'] == bad:
@@ -587,7 +600,7 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
             if exp.get('undated') and h['date']:
                 fails.append(f'{label}: must be undated, has {h["date"]} ({d})')
             for s in _as_list(exp.get('time_has')):
-                if _norm(s) not in _norm(h['time']):
+                if _norm(s) not in _norm(h['time']) and not (blank_ok and not _norm(h['time'])):
                     fails.append(f'{label}: time "{h["time"]}" lacks "{s}" ({d})')
             for s in _as_list(exp.get('time_lacks')):
                 if _norm(s) in _norm(h['time']):
@@ -595,6 +608,10 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
             if exp.get('no_time') and _norm(h['time']):
                 fails.append(f'{label}: must carry no clock, has "{h["time"]}" ({d})')
             for s in _as_list(exp.get('text_has')):
+                # With ``blank_ok``, an amount or condition left blank is
+                # fine; a check line must still be there.
+                if blank_ok and not _norm(s).startswith(('check', 'deadline')):
+                    continue
                 if _norm(s) not in _norm(h['text']):
                     fails.append(f'{label}: the row never says "{s}" ({d})')
             any_of = _as_list(exp.get('text_has_any'))
@@ -604,14 +621,15 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
                 if _norm(s) in _norm(h['text']):
                     fails.append(f'{label}: the row must not say "{s}" ({d})')
             for s in _as_list(exp.get('location_has')):
-                if _norm(s) not in _norm(h['location']):
+                if _norm(s) not in _norm(h['location']) and not (blank_ok and not _norm(h['location'])):
                     fails.append(f'{label}: place "{h["location"]}" lacks "{s}" ({d})')
             for s in _as_list(exp.get('location_lacks')):
                 if _norm(s) in _norm(h['location']):
                     fails.append(f'{label}: place "{h["location"]}" must not say "{s}" ({d})')
             if exp.get('no_location') and _norm(h['location']):
                 fails.append(f'{label}: must carry no place, has "{h["location"]}" ({d})')
-            if 'kids' in exp and sorted(h.get('kids') or []) != sorted(_as_list(exp['kids'])):
+            if 'kids' in exp and sorted(h.get('kids') or []) != sorted(_as_list(exp['kids'])) \
+                    and not (blank_ok and not h.get('kids')):
                 fails.append(f'{label}: kids printed {h.get("kids") or "none"}, '
                              f'expected {_as_list(exp["kids"]) or "none"} ({d})')
             if exp.get('not_calendar') and h['calendar']:

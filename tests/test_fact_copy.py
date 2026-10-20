@@ -131,9 +131,55 @@ def _with_writer_reading(rows, emails, tz='America/New_York'):
     return rows
 
 
-def _build(rows, emails, day='2026-10-16'):
-    return fc.build_letter({'rows': _with_writer_reading(rows, emails)}, emails,
-                           KIDS, UID, 'America/New_York', day)
+def _agreeing_reader(rows):
+    """A canned second reader that reads the same values the writer did
+    (round 9: with no reader, a fact prints only when its own quote names
+    the item alone; these tests are about the copy, so the reader agrees).
+    The reader names each item as the row does and quotes the writer's
+    words."""
+    import fact_reader as fr
+    inv = []
+    for r in rows:
+        facts = r.get('facts') or []
+        kind = 'todo' if r.get('kind') == 'todo' else 'event'
+        droles = ('deadline',) if kind == 'todo' else ('event_day',)
+        anchor = next((f for f in facts if f['role'] == 'item'), None) or \
+            next((f for f in facts if f['role'] in (('ask',) if kind == 'todo' else droles)), None) or \
+            (facts[0] if facts else None)
+        if anchor is None:
+            continue
+        e = {'item': fc.framing_only(r.get('label') or '')[0], 'what': anchor['quote'], 'kind': kind,
+             'status': 'open', 'quotes': {'what': anchor['quote']}}
+        for f in facts:
+            if f['role'] in droles and f.get('value') and 'date' not in e:
+                e['date'] = f['value']; e['quotes']['date'] = f['quote']
+                if f.get('end_value'):
+                    e['end_date'] = f['end_value']; e['quotes']['end_date'] = f['quote']
+                if f.get('time_value'):
+                    e['start_time'] = f['time_value']; e['quotes']['start_time'] = f['quote']
+            elif f['role'] == 'time' and f.get('value') and 'start_time' not in e:
+                e['start_time'] = f['value']; e['quotes']['start_time'] = f['quote']
+            elif f['role'] == 'place' and 'place' not in e:
+                e['place'] = f.get('value') or f['quote']; e['quotes']['place'] = f['quote']
+            elif f['role'] == 'amount' and 'amount' not in e:
+                e['amount'] = f.get('value') or f['quote']; e['quotes']['amount'] = f['quote']
+            elif f['role'] == 'condition':
+                e.setdefault('conditions', []).append(f['quote'])
+            elif f['role'] == 'kid' and r.get('kid') and r.get('kid') != 'Family':
+                e['kids'] = [k.strip() for k in r['kid'].split(',') if k.strip()]
+                e['quotes']['kids'] = f['quote']
+            elif f['role'] == 'ask':
+                e['asked'] = True
+        inv.append(e)
+    return fr.canned_reader({'inventory': inv})
+
+
+def _build(rows, emails, day='2026-10-16', reader='agree'):
+    rows = _with_writer_reading(rows, emails)
+    if reader == 'agree':
+        reader = _agreeing_reader(rows)
+    return fc.build_letter({'rows': rows}, emails,
+                           KIDS, UID, 'America/New_York', day, reader=reader)
 
 
 def test_a_range_keeps_its_copied_last_day_and_a_missed_last_day_is_reported():
@@ -175,8 +221,8 @@ def test_only_a_deadline_span_sets_a_to_do_date_and_only_an_event_day_sets_an_ev
     ], [em])
     assert parsed['events'][0]['date'] == '2026-10-26'
     assert parsed['action_items'][0]['deadline'] == '2026-10-23'
-    # The booking sentence is not the trip's sentence: it never reaches the row.
-    assert any(b.get('role') == 'booking_day' for b in parsed['events'][0]['_blanked'])
+    # A booking day is never copied as the trip's day.
+    assert parsed['_fact_copy_counts']['date_role_booking_day_not_used'] == 1
 
 
 def test_the_presend_check_blanks_a_fact_changed_after_copying_and_keeps_the_row():
@@ -265,12 +311,12 @@ def test_a_plain_status_in_the_rows_own_sentence_closes_it():
                       _f('status', 'c', 'registration is confirmed')], status='done')]
     # Round 5: a done leaves the active list only when the second reader
     # agrees; on the copier's word alone it stays, with a check line.
-    alone = _build(rows(), [em])
+    alone = _build(rows(), [em], reader=None)
     assert not alone['_fact_copy_history']
     assert 'check: may already be done' in alone['action_items'][0]['description']
     what = "Maya's chess registration is confirmed"
     reader = fact_reader.canned_reader({'inventory': [
-        {'what': what, 'kind': 'todo', 'status': 'done',
+        {'item': 'Register for chess', 'what': what, 'kind': 'todo', 'status': 'done',
          'quotes': {'what': what, 'status': 'registration is confirmed'}}]})
     both = fc.build_letter({'rows': _with_writer_reading(rows(), [em])}, [em], KIDS, UID,
                            'America/New_York', '2026-10-16', reader=reader)
@@ -670,9 +716,11 @@ def test_a_kid_span_must_share_the_rows_sentence_and_source():
                                        _f('kid', 'a', 'Maya did great')], kid='Maya'),
         _row('event', 'Walk again', [_f('event_day', 'a', 'Friday, October 23'),
                                      _f('kid', 'b', 'Maya needs a costume')], kid='Maya'),
-    ], [a, b])
+    ], [a, b], reader=None)
+    # Round 9: a kid whose quote does not name this item never prints on
+    # the copier's word alone.
     assert [e['child'] for e in parsed['events']] == ['', '']
-    assert parsed['_fact_copy_counts']['blanked_child'] == 2
+    assert parsed['_fact_copy_counts']['blanked_needs_reader'] >= 2
 
 
 def test_sentence_bounds_do_not_split_at_a_month_abbreviation():
@@ -683,7 +731,7 @@ def test_sentence_bounds_do_not_split_at_a_month_abbreviation():
 
 def test_a_household_partners_message_is_not_foreign():
     em = _email('p', TUE, 'Retakes are Thursday, November 5.', source_mailbox_user_id='partner-1')
-    parsed = fc.build_letter({'rows': [_row('event', 'Retakes', [_f('event_day', 'p', 'Thursday, November 5',
+    parsed = fc.build_letter({'rows': [_row('event', 'Retakes', [_f('event_day', 'p', 'Retakes are Thursday, November 5',
                                                                   value='2026-11-05')])]},
                              [em], KIDS, UID, 'America/New_York', '2026-10-16',
                              household_ids=[UID, 'partner-1'])
@@ -869,20 +917,20 @@ def test_an_amount_keeps_its_whole_unit_and_no_comma():
     assert fc.copy_amount('$5/child')[0] == '$5 per child'
 
 
-def test_a_sentence_with_two_days_is_about_two_items():
-    t = 'On Friday, October 23, picture day; on Monday, October 26, the book fair.'
-    assert fc.multi_item_unit(t, 0, len(t))
-    one = 'Picture day is Friday, October 23, 9 AM to 3 PM.'
-    assert not fc.multi_item_unit(one, 0, len(one))
-    zones = 'The call is at 1:00 PM PT / 4:00 PM ET.'
-    assert not fc.multi_item_unit(zones, 0, len(zones))
-
-
-def test_a_correction_applies_only_to_the_item_and_kind_it_names():
-    flyer = 'FALL CARNIVAL\nFriday, October 23\nBack field'
-    assert fc.body_corrections('The bake sale has been moved to the gym.', 'Fall carnival', flyer) == []
-    assert fc.body_corrections('Weekly Update\n\nThe flyer is attached.', 'Fall carnival', flyer) == []
-    got = fc.body_corrections('Correction: the flyer has the wrong place; it is in the gym.',
-                              'Fall carnival', flyer)
-    assert len(got) == 1 and got[0]['kinds'] == ['location']
-    assert got[0]['values']['location'][0] == 'gym'
+def test_a_fact_stands_alone_only_when_its_quote_names_the_item_with_one_value():
+    calm = 'Hi families, the carnival flyer is attached.'
+    assert fc.alone('date', 'The fall play is Friday, October 23', 'Fall play', [], calm) == ''
+    assert fc.alone('date', 'Friday, October 23', 'Fall play', [], calm) == 'item_not_named_in_quote'
+    assert fc.alone('date', 'Book fair setup is Sunday, Oct 25', 'Book fair', [], calm) == 'item_not_named_in_quote'
+    assert fc.alone('date', 'Picture day is Friday, Oct 23; the book fair', 'Book fair', [], calm) \
+        == 'quote_crosses_a_clause'
+    assert fc.alone('date', 'Picture day Oct 23, book fair Oct 26', 'Picture day', [], calm) \
+        == 'two_values_in_quote'
+    assert fc.alone('date', 'The 5K is Saturday, Oct 24 (rain date Sunday, Oct 25)', '5K', [], calm) \
+        == 'unsure_words_in_quote'
+    assert fc.alone('date', 'FALL CARNIVAL Friday, October 23', 'Fall carnival', [],
+                    'The carnival has moved to the 24th.') == 'message_says_something_changed'
+    assert fc.alone('date', 'Carnival on Oct 23', 'Carnival', ['Book fair'], calm) == ''
+    assert fc.alone('date', 'Carnival and book fair Oct 23', 'Carnival', ['Book fair'], calm) != ''
+    assert fc.alone('date', 'Carnival is Oct 23 with the book fair', 'Carnival', ['Book fair'], calm) \
+        == 'another_item_in_quote'

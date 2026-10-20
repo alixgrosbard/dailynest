@@ -36,6 +36,7 @@ def _ent(what=PRACTICE_WHAT, **reply):
     """One entry of the reader's own inventory (pass 1)."""
     e = dict(reply)
     e.setdefault('kind', 'event')
+    e.setdefault('item', 'Soccer practice')      # round 9: the reader names the item
     e['what'] = what
     e['quotes'] = dict(reply.get('quotes') or {}, what=what)
     return e
@@ -122,9 +123,12 @@ def test_a_zone_the_reader_reads_differently_blanks_the_clock():
     rows = [{'kind': 'event', 'label': 'Webinar', 'kid': '', 'status': 'open', 'facts': [
         _f('event_day', 'z', 'The webinar is Tuesday, October 27', value='2026-10-27'),
         _f('time', 'z', '4:00 PM', value='4:00 PM')]}]
-    plain = _build(rows, [em], None)['events'][0]
-    assert plain['time'] == '4:00 PM ET'
-    wrong = {'status': 'open', 'date': '2026-10-27', 'start_time': '4:00 PM', 'zone': 'PT',
+    # Round 9: a clock whose quote does not name the item needs the reader.
+    assert _build(rows, [em], None)['events'][0]['time'] == ''
+    right = {'item': 'Webinar', 'status': 'open', 'date': '2026-10-27', 'start_time': '4:00 PM', 'zone': 'ET',
+             'quotes': {'date': 'Tuesday, October 27', 'start_time': '4:00 PM', 'zone': '4:00 PM ET'}}
+    assert _build(rows, [em], _reads(right))['events'][0]['time'] == '4:00 PM ET'
+    wrong = {'item': 'Webinar', 'status': 'open', 'date': '2026-10-27', 'start_time': '4:00 PM', 'zone': 'PT',
              'quotes': {'date': 'Tuesday, October 27', 'start_time': '4:00 PM', 'zone': 'PT'}}
     assert _build(rows, [em], _reads(wrong))['events'][0]['time'] == ''
 
@@ -275,7 +279,7 @@ def test_r5_place_must_match_exactly():
     rows = [{'kind': 'event', 'label': 'Chess', 'kid': '', 'status': 'open', 'facts': [
         _f('event_day', 'r', 'Chess is Tuesday, October 27 in Room 12', value='2026-10-27'),
         _f('place', 'r', 'Room 12')]}]
-    rep = {'status': 'open', 'date': '2026-10-27', 'place': 'Room 1',
+    rep = {'item': 'Chess', 'status': 'open', 'date': '2026-10-27', 'place': 'Room 1',
            'quotes': {'date': 'Tuesday, October 27', 'place': 'Room 1'}}
     assert _build(rows, [em], _reads(rep))['events'][0]['location'] == ''
     rep = dict(rep, place='Room 12', quotes={'date': 'Tuesday, October 27', 'place': 'Room 12'})
@@ -500,8 +504,8 @@ def test_astra_the_reader_reports_what_the_writer_left_out():
     em = _email('inv', 'Hi,\n\nSoccer practice is Tuesday, October 27. Please return the photo form by Friday, October 23.\n\nCoach')
     reader = _inv(_ent('Soccer practice is Tuesday, October 27', **GOOD_SOCCER),
                   _ent('Please return the photo form by Friday, October 23', kind='todo', date='2026-10-23',
-                       quotes={'date': 'by Friday, October 23'}),
-                  _ent('A made-up thing', kind='event'))
+                       item='Photo form', quotes={'date': 'by Friday, October 23'}),
+                  _ent('A made-up thing', kind='event', item='A made-up thing'))
     rows = [{'kind': 'event', 'label': 'Soccer practice', 'kid': '', 'status': 'open', 'facts': [
         _f('event_day', 'inv', 'Soccer practice is Tuesday, October 27', value='2026-10-27')]}]
     parsed = _build(rows, [em], reader)
@@ -588,8 +592,9 @@ def test_r6_two_calls_and_the_match_pick_must_be_placed_by_evidence():
     rows = [{'kind': 'event', 'label': 'Picture day', 'kid': '', 'status': 'open', 'facts': [
         _f('event_day', 'm2', 'Picture day is Friday, October 23', value='2026-10-23')]}]
     seen = []
-    inventory = [_ent('Picture day is Friday, October 23', date='2026-10-23', quotes={'date': 'Friday, October 23'}),
-                 _ent('The book fair is all week')]
+    inventory = [_ent('Picture day is Friday, October 23', date='2026-10-23', item='Picture day',
+                      quotes={'date': 'Friday, October 23'}),
+                 _ent('The book fair is all week', item='Book fair')]
 
     def reader(req):
         seen.append(('inventory', set(req)))
@@ -743,10 +748,18 @@ def test_r7_a_reader_outage_keeps_the_unchecked_value_on_the_record_only():
     assert any(b.get('unchecked_value') == '2026-10-27' for b in row['_blanked'])
 
 
-def test_with_no_reader_a_fact_paired_only_by_position_is_blanked():
-    row = {'_fact_copy_kind': 'event', 'date': '2026-10-26', 'end_date': '',
-           '_facts': [{'field': 'date', 'value': '2026-10-26', 'needs_entry': True}]}
+def test_with_no_reader_only_a_fact_that_stands_alone_prints():
+    row = {'_fact_copy_kind': 'event', 'date': '2026-10-26', 'end_date': '', 'time': '4:00 PM',
+           '_facts': [{'field': 'date', 'value': '2026-10-26', 'alone': False},
+                      {'field': 'time', 'value': '4:00 PM', 'alone': True}]}
     counts = {}
     fr.blank_unpaired(row, counts)
-    assert row['date'] == '' and counts['blanked_unpaired'] == 1
-    assert row['_facts'][0]['blanked']
+    assert row['date'] == '' and row['time'] == '4:00 PM' and counts['blanked_needs_reader'] == 1
+    assert row['_facts'][0]['blanked'] and not row['_facts'][1].get('blanked')
+
+
+def test_same_item_needs_the_same_words_both_ways():
+    assert fr.same_item('Book fair', 'book fairs')
+    assert not fr.same_item('Book fair', 'Book fair setup')
+    assert not fr.same_item('Book fair setup', 'Book fair')
+    assert fr.same_item("Pay Jack's field trip fee", 'field trip fee', ['Jack'])

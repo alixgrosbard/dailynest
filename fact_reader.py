@@ -218,6 +218,17 @@ def settle_status(row: dict, status: Optional[str], counts: dict) -> None:
         counts[key] = int(counts.get(key, 0)) + 1
 
     note = ''
+    if status == 'open' and not row.get('_status_named'):
+        # The reader read this item as on, and the writer's status words
+        # never named it: they were about something else.
+        row.pop('_status_unproven', None)
+        if copied != 'open':
+            suffix = ': ' + fc.STATUS_TITLE.get(copied, '')
+            if copied in fc.STATUS_TITLE and str(row.get(title_key) or '').endswith(suffix):
+                row[title_key] = row[title_key][:-len(suffix)]
+            row['_fact_copy_state'] = 'open'
+            _count('writer_status_not_this_item')
+        return
     if copied in fc.STATUS_TITLE and status != copied:
         suffix = ': ' + fc.STATUS_TITLE[copied]
         if str(row.get(title_key) or '').endswith(suffix):
@@ -276,29 +287,48 @@ def blank_field(row: dict, field: str, why: str, counts: dict, only=None) -> Non
         row[field] = ''
 
 
-def blank_unpaired(row: dict, counts: dict, why: str = 'paired_only_by_position') -> None:
-    """With no reader, a fact from a sentence about two or more items is
-    never paired by where it sits: blanked and counted, the row kept."""
+_READ_FIELDS = ('date', 'time', 'location', 'child', 'amount', 'condition')
+
+
+def blank_unpaired(row: dict, counts: dict, why: str = 'needs_second_reader') -> None:
+    """With no reader, a fact prints only when its own quote holds this
+    item's name alone and one value (``fact_copy.alone``); every other
+    fact is blanked and counted, and the row stays."""
     for f in list(row.get('_facts') or []):
-        if f.get('needs_entry') and not f.get('blanked'):
+        if f['field'] in _READ_FIELDS and not f.get('alone') and not f.get('blanked'):
             blank_field(row, f['field'], why, counts, only=f if f['field'] == 'condition' else None)
-            counts['blanked_unpaired'] = int(counts.get('blanked_unpaired', 0)) + 1
+            counts['blanked_needs_reader'] = int(counts.get('blanked_needs_reader', 0)) + 1
 
 
-def _entry_span_holds(row: dict, reading: dict, f: dict) -> bool:
-    """In a sentence about two or more items, a fact is this row's only
-    when the reader's own quote for this item (its naming span) names the
-    item and holds the fact."""
+_ITEM_DROP = frozenset({'sign', 'return', 'submit', 'bring', 'register', 'rsvp', 'pay', 'complete',
+                        'fill', 'out', 'send', 'turn', 'buy', 'reply', 'wear', 'pack',
+                        'drop', 'off', 'pick', 'up', 'upload', 'email', 'call', 'label', 'donate',
+                        'volunteer', 'enroll', 'the', 'your', 'our'})
+
+
+def item_words(name: str, kid_names=None) -> frozenset:
+    """An item's own words, for comparing two names of it: case, plurals,
+    possessives, kid names, articles and the to-do's verb set aside."""
     import fact_copy as fc
-    loc = reading.get('_loc')
-    if not loc:
-        return False
-    off = int(reading.get('_offset') or 0)
-    a = row.get('_anchor') or {}
-    if f.get('source') != a.get('source'):
-        return False
-    s, e = f['start'] + off, f['end'] + off
-    return loc[0] <= s and e <= loc[1] and fc._label_in(row.get('_label') or '', reading.get('what') or '')
+    kids = {k.casefold() for k in kid_names or []}
+    out = set()
+    for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", str(name or '')):
+        w = w.casefold()
+        w = re.sub(r"'s$|'$", '', w)
+        if w in kids or w in fc._STOP or w in _ITEM_DROP:
+            continue
+        if len(w) > 3 and w.endswith('s') and not w.endswith('ss'):
+            w = w[:-1]
+        out.add(w)
+    return frozenset(out)
+
+
+def same_item(label: str, item: str, kid_names=None) -> bool:
+    """Same item: the two names' own words are equal, in both directions.
+    A label contained in a longer name is another item ("Book fair setup"
+    is not "Book fair")."""
+    a, b = item_words(label, kid_names), item_words(item, kid_names)
+    return bool(a) and a == b
 
 
 def compare_row(row: dict, reading: dict, counts: dict) -> None:
@@ -333,13 +363,6 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
         settle_status(row, None, counts)
         return
 
-    for f in list(facts):
-        if f.get('needs_entry') and not f.get('blanked'):
-            if _entry_span_holds(row, reading, f):
-                f['entry_span'] = True
-            else:
-                blank_field(row, f['field'], 'not_in_reader_item_span', counts,
-                            only=f if f['field'] == 'condition' else None)
     status = reading.get('status')
     row_kids = [k.strip() for k in str(row.get('child') or '').split(',') if k.strip()]
     ask_text = ' '.join(str(f.get('value') or '') for f in facts if f['field'] == 'ask')
@@ -351,6 +374,13 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
         status = None
         _count('reader_done_other_obligation')
     day = str(row.get(dkey) or '')[:10]
+    if reading.get('date_status') == 'changed' and not reading.get('date'):
+        # The item moved and its new day is not clearly stated.
+        if day:
+            _blank('date', 'reader_says_moved_no_new_day')
+            day = ''
+        if status not in ('cancelled', 'postponed', 'moved'):
+            status = 'moved'
     if day:
         if status == 'tentative':
             _blank('date', 'reader_not_final')
@@ -415,6 +445,17 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
                           'source': sid, 'start': cs, 'end': ce, 'quote': cond,
                           'tie': [cs, ce], 'reader_agreed': True, 'reader_value': words})
             _count('reader_condition_added')
+    for alt in reading.get('_alternates') or []:
+        # A rain date or an "if ..." day is a condition, never the day.
+        words = re.sub(r'\s+', ' ', alt['quote']).strip(' .')
+        desc = str(row.get('description') or '')
+        if words and words not in desc:
+            row['description'] = (desc + '; ' if desc else '') + words
+            facts.append({'field': 'condition', 'value': words, 'role': 'reader_' + alt['kind'],
+                          'source': alt['source'], 'start': alt['start'], 'end': alt['end'],
+                          'quote': alt['quote'], 'tie': [alt['start'], alt['end']],
+                          'reader_agreed': True, 'reader_value': words, 'alone': True})
+            _count(f'reader_{alt["kind"]}_noted')
     settle_status(row, status, counts)
     if kind == 'action' and reading.get('asked') is False:
         desc = str(row.get('description') or '')
@@ -474,7 +515,7 @@ def _one_item_paragraph(text: str, entry_unit, par) -> bool:
                 or re.search(r'\b(?:today|tomorrow|tonight)\b', rest, re.I))
 
 
-def _lends(text: str, entry_unit, what: str, loc, field: str) -> bool:
+def _lends(text: str, entry_unit, what: str, loc, field: str, item: str = '') -> bool:
     """A quote found at ``loc`` belongs to the entry only when it sits in
     the entry's own sentence; in a sentence anywhere in the part that names
     the entry ("Correction: the fall fair ... is cancelled"); in a pronoun
@@ -490,7 +531,7 @@ def _lends(text: str, entry_unit, what: str, loc, field: str) -> bool:
     if unit == entry_unit:
         return True
     sentence = text[unit[0]:unit[1]]
-    if _names_entry(sentence, what):
+    if _names_entry(sentence, what) or (item and _names_entry(sentence, item)):
         return True
     if 0 <= unit[0] - entry_unit[1] <= 3 and _PRONOUN_RE.match(sentence):
         return True
@@ -523,7 +564,10 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
         entry_unit = fc.sentence_bounds(text, wloc[0])
         if sent_for is not None:
             sent = sent_for(wloc[0])      # the part the entry sits in has its own day
-        entry = {'what': what_q[:240], 'kind': 'todo' if str(e.get('kind') or '').lower() in
+        # The reader's own short name for the item; identity is decided by
+        # comparing it with the row's name (``same_item``).
+        item = str(e.get('item') or '').strip() or what_q
+        entry = {'item': item[:160], 'what': what_q[:240], 'kind': 'todo' if str(e.get('kind') or '').lower() in
                  ('todo', 'to-do', 'task', 'obligation') else 'event',
                  '_loc': wloc, '_unit': entry_unit, '_unreadable': False, '_dropped': [],
                  '_locs': {}}
@@ -532,17 +576,9 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
             for k in keys:
                 q = quotes.get(k)
                 loc = _locate(text, q, lo, hi)
-                if loc and _lends(text, entry_unit, what_q, loc, k) and (k == 'status' or _paired(loc)):
+                if loc and _lends(text, entry_unit, what_q, loc, k, item):
                     return str(q), loc
             return '', None
-
-        def _paired(loc):
-            # In a sentence about two or more items, a value is this
-            # entry's only when the entry's own naming span holds it.
-            u = fc.sentence_bounds(text, loc[0])
-            if fc.multi_item_unit(text, *u) and not (wloc[0] <= loc[0] and loc[1] <= wloc[1]):
-                return False
-            return True
 
         status = str(e.get('status') or '').strip().lower()
         sq, sloc = _q('status')
@@ -573,6 +609,26 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
 
         _field('date', lambda q, v: _quote_states_date(q, v, sent))
         _field('end_date', lambda q, v: _quote_states_date(q, v, sent), 'end_date', 'date')
+        # The latest stated day, and how it stands. "changed" with no day
+        # means the item moved and its new day is unknown. Code still
+        # checks that the reader's quote is in the email.
+        ds = str(e.get('date_status') or 'stated').strip().lower()
+        entry['date_status'] = 'stated'
+        if ds == 'changed':
+            q = quotes.get('date_status') or quotes.get('date')
+            if _locate(text, q, lo, hi) is not None:
+                entry['date_status'] = 'changed'
+        alts = []
+        for a in e.get('alternates') or []:
+            if not isinstance(a, dict):
+                continue
+            akind = str(a.get('kind') or '').strip().lower()
+            aloc = _locate(text, a.get('quote'), lo, hi)
+            if akind in ('conditional', 'rain_date') and aloc is not None and \
+                    _quote_states_date(str(a.get('quote')), str(a.get('date') or ''), sent):
+                alts.append({'kind': akind, 'date': str(a.get('date'))[:10],
+                             'quote': text[aloc[0]:aloc[1]], '_loc': aloc})
+        entry['_alternates_raw'] = alts
         _field('start_time', _quote_states_clock)
         _field('end_time', _quote_states_clock)
         _field('zone', lambda q, v: _norm(v) in _norm(q), 'zone', 'start_time')
@@ -593,7 +649,7 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
         conds, cond_locs = [], []
         for c in e.get('conditions') or []:
             loc = _locate(text, c, lo, hi)
-            if loc and _lends(text, entry_unit, what_q, loc, 'condition') and _paired(loc):
+            if loc and _lends(text, entry_unit, what_q, loc, 'condition', item):
                 conds.append(str(c))
                 cond_locs.append(loc)
         entry['conditions'] = conds
@@ -601,78 +657,36 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
         asked = e.get('asked')
         entry['asked'] = asked if isinstance(asked, bool) else None
         out.append(entry)
-    return out
+    # An entry whose own span holds another entry's item name is too wide
+    # to say which item its values belong to: refused.
+    import fact_copy as fc
+    # Two entries claim the same words when one's naming span holds the
+    # other's: the wider one cannot say which item its values are for.
+    kept = []
+    for e in out:
+        lo_e, hi_e = e['_loc']
+        if any(o is not e and not same_item(o['item'], e['item'])
+               and lo_e <= o['_loc'][0] and o['_loc'][1] <= hi_e
+               and (o['_loc'][1] - o['_loc'][0]) < (hi_e - lo_e) for o in out):
+            continue
+        kept.append(e)
+    return kept
 
 
 # ------------------------------------------- pass 2: code matches the rows
 
-def _stretch(e: dict, entries: List[dict], text: str):
-    """The entry's own stretch of its sentence: from its naming words to
-    the next entry named later in the same sentence (or the sentence's
-    end). A fact outside it belongs to some other entry."""
-    lo, hi = e['_loc'][0], e['_unit'][1]
-    for o in entries:
-        if o is not e and o['_unit'] == e['_unit'] and e['_loc'][0] < o['_loc'][0] < hi:
-            hi = o['_loc'][0]
-    lo = min(lo, e['_unit'][0]) if e['_loc'][0] == e['_unit'][0] else lo
-    return lo, hi
-
-
-def place_candidates(row: dict, entries: List[dict], text: str, offset: int = 0) -> List[dict]:
-    """Entries the evidence places at this writer row: the entry sits in
-    the sentence the row was copied from (or, for an ask, its one-item
-    paragraph), or the entry owns the row's copied day."""
-    import fact_copy as fc
-    a = row.get('_anchor') or {}
-    if 'start' not in a:
-        return []
-    a_start = a['start'] + offset
-    a_unit = fc.sentence_bounds(text, a_start)
-    day_spans = [(f['start'] + offset, f['end'] + offset) for f in row.get('_facts') or []
-                 if f['field'] == 'date' and f.get('source') == a.get('source')
-                 and not f.get('needs_entry')]
-    out = []
-    for e in entries:
-        here = e['_unit'] == a_unit
-        if not here and a.get('role') == 'ask':
-            par = fc.paragraph_bounds(text, a_start)
-            here = par[0] <= e['_loc'][0] < par[1] and _one_item_paragraph(text, a_unit, par)
-        dloc = e['_locs'].get('date')
-        owns_day = bool(dloc) and any(d[0] < dloc[1] and dloc[0] < d[1] for d in day_spans)
-        if here or owns_day:
-            out.append(e)
-    return out
-
-
-def identity_holds(row: dict, e: dict, entries: List[dict], text: str, offset: int = 0) -> bool:
+def identity_holds(row: dict, e: dict, kid_names=None) -> bool:
     """Code's own test that a writer row and an inventory entry are one
-    item, whatever any model proposed: the entry's own naming words name
-    the row's label, and the row's copied day (if any) sits in the
-    entry's own stretch of its sentence."""
-    import fact_copy as fc
-    if not fc._label_in(row.get('_label') or '', e['what']):
-        return False
-    lo, hi = _stretch(e, entries, text)
-    a = row.get('_anchor') or {}
-    for f in row.get('_facts') or []:
-        if f['field'] == 'date' and f.get('source') == a.get('source') and not f.get('blanked') \
-                and not f.get('needs_entry'):
-            # A day from a sentence about two items is judged by the
-            # entry's own span afterwards, never used to refuse a match.
-            fs = f['start'] + offset
-            if fc.sentence_bounds(text, fs) == e['_unit'] and not (lo <= fs < hi):
-                return False
-    return True
+    item, whatever any model proposed: their item names are the same words
+    (``same_item``)."""
+    return same_item(row.get('_label') or '', e.get('item') or e.get('what') or '', kid_names)
 
 
-def match_row(row: dict, entries: List[dict], text: str, lo: int = 0, hi: int = 0,
-              chosen=None, offset: int = 0):
-    """The one inventory entry this writer row is, or None. The entry must
-    be placed at the row (``place_candidates``) and pass ``identity_holds``.
-    ``chosen`` is the match call's pick: it stands only when both hold; on
+def match_row(row: dict, entries: List[dict], chosen=None, kid_names=None):
+    """The one inventory entry this writer row is, or None. ``chosen`` is
+    the match call's pick: it stands only when its name is the row's; on
     any conflict it is refused, never replaced by a guess."""
-    cands = [e for e in place_candidates(row, entries, text, offset)
-             if identity_holds(row, e, entries, text, offset)]
+    cands = [e for e in entries if identity_holds(row, e, kid_names)]
     if chosen is not None:
         return chosen if any(c is chosen for c in cands) else None
     return cands[0] if len(cands) == 1 else None
@@ -780,12 +794,19 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
             for loc in e.get('_cond_locs') or []:
                 sid = max((x for x in sids if offsets[x] <= loc[0]), key=lambda x: offsets[x])
                 e['_cond_srcs'].append((sid, loc[0] - offsets[sid], loc[1] - offsets[sid]))
+            e['_alternates'] = []
+            for a in e.get('_alternates_raw') or []:
+                loc = a['_loc']
+                sid = max((x for x in sids if offsets[x] <= loc[0]), key=lambda x: offsets[x])
+                e['_alternates'].append({'kind': a['kind'], 'date': a['date'], 'quote': a['quote'],
+                                         'source': sid, 'start': loc[0] - offsets[sid],
+                                         'end': loc[1] - offsets[sid]})
         counts['reader_entries'] = int(counts.get('reader_entries', 0)) + len(entries)
         picks = {}
         if matcher is not None and idxs and entries and not _may_call():
             calls += 1
             try:
-                got = matcher({'entries': [{'n': k, 'what': e['what'], 'kind': e['kind']}
+                got = matcher({'entries': [{'n': k, 'item': e['item'], 'what': e['what'], 'kind': e['kind']}
                                            for k, e in enumerate(entries)],
                                'rows': [{'n': j, 'label': rows[i].get('_label') or '',
                                          'kind': 'todo' if rows[i].get('_fact_copy_kind') == 'action'
@@ -806,18 +827,18 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
         for i in idxs:
             off = offsets.get(rows[i]['_anchor']['source'], 0)
             if i in picks:
-                e = (match_row(rows[i], entries, text, chosen=picks[i], offset=off)
+                e = (match_row(rows[i], entries, chosen=picks[i], kid_names=kid_names)
                      if picks[i] is not False else None)
                 if picks[i] is not False and e is None:
                     counts['reader_match_refused'] = int(counts.get('reader_match_refused', 0)) + 1
             else:
-                e = match_row(rows[i], entries, text, offset=off)
+                e = match_row(rows[i], entries, kid_names=kid_names)
             if e is None:
                 counts['reader_no_matching_item'] = int(counts.get('reader_no_matching_item', 0)) + 1
                 compare_row(rows[i], {'_unreadable': True, '_why': 'reader_no_matching_item'}, counts)
                 continue
             used.add(id(e))
-            compare_row(rows[i], dict(e, _offset=off), counts)
+            compare_row(rows[i], e, counts)
         for e in entries:
             if id(e) not in used:
                 left_out.append({'what': e['what'][:160], 'kind': e['kind'], 'date': e.get('date'),
@@ -883,14 +904,24 @@ List EVERY event and EVERY obligation (something a parent is asked to do)
 this email supports. Keep separate things separate: two activities,
 an event and its sign-up deadline, two occurrences, two children. For each
 one give, from this email only:
-- what: the exact words that name it (copied).
+- item: its short name as the email writes it ("Book fair", "Book fair
+  setup"); two different things never share one name.
+- what: the exact words that name it (copied), as short as you can.
 - kind: event or todo.
 - status: open, cancelled, postponed, moved, tentative (not final:
   "tentatively", "TBA", "to be confirmed"), uncertain (you cannot tell, or it
   applies to some people only), done or no_action_needed (already handled).
-- date and end_date (YYYY-MM-DD) of THIS item: the event's own day, or the
-  to-do's deadline. Never a rain date, an old day, a booking day, an opening
-  day or a season's last day. null when not stated as one day.
+- date and end_date (YYYY-MM-DD) of THIS item as it stands NOW: the latest
+  day the email states for it (after any correction or move), the event's
+  own day or the to-do's deadline. Never a rain date, an "if" day, an old
+  day, a booking day, an opening day or a season's last day. null when not
+  stated as one day.
+- date_status: "stated", or "changed" when the email says it moved or was
+  corrected (with the new day in date, or date null if the new day is not
+  clear). Quote the words under "date_status".
+- alternates: any rain date or conditional day, as
+  [{{"kind": "rain_date"|"conditional", "date": "YYYY-MM-DD", "quote": "exact words"}}].
+  These are never the item's date.
 - start_time and end_time ("4:00 PM"), zone exactly as written near that
   clock, place, amount ("$15"), kids (registered kids it is for, [] if none),
   conditions (exact words of any "only if", "for the U8 team only", what to
@@ -900,11 +931,12 @@ For every value, put the exact words that state it in "quotes" under the
 same key. The words must be about THIS item. No quote, no value.
 
 Return STRICT JSON only:
-{{"inventory": [{{"what": str, "kind": "event|todo", "status": str|null,
-  "date": str|null, "end_date": str|null, "start_time": str|null,
+{{"inventory": [{{"item": str, "what": str, "kind": "event|todo", "status": str|null,
+  "date": str|null, "end_date": str|null, "date_status": str,
+  "alternates": [{{"kind": str, "date": str, "quote": str}}], "start_time": str|null,
   "end_time": str|null, "zone": str|null, "place": str|null,
   "amount": str|null, "kids": [str]|null, "conditions": [str],
-  "asked": bool|null, "quotes": {{"what": str, "status": str, "date": str,
+  "asked": bool|null, "quotes": {{"what": str, "status": str, "date": str, "date_status": str,
   "end_date": str, "start_time": str, "end_time": str, "zone": str,
   "place": str, "amount": str, "kids": str}}}}]}}
 
@@ -932,7 +964,8 @@ def _truncated(resp) -> bool:
 def build_match_prompt(req: dict) -> str:
     """Pass 2: after the inventory exists, which entry is each writer row.
     Code accepts a pick only when the evidence places that entry at the row."""
-    entries = '\n'.join(f'{e["n"]}. ({e["kind"]}) "{e["what"]}"' for e in req['entries'])
+    entries = '\n'.join(f'{e["n"]}. ({e["kind"]}) {e.get("item") or ""}: "{e["what"]}"'
+                        for e in req['entries'])
     rows = '\n'.join(f'{r["n"]}. ({r["kind"]}) {r["label"]}' for r in req['rows'])
     return f"""Here is the list of events and obligations one email supports:
 {entries}
