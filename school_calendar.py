@@ -4618,6 +4618,120 @@ def _notify_calendar_found(notify, user_email, school, result):
         print('[school-calendar] found-note skipped (non-fatal): %s' % e)
 
 
+# A school with no public calendar still mails one: a PDF attached to a
+# welcome letter, an "important dates" email, a ParentSquare post (Alix,
+# 2026-10-20: "every user is a parent who gets school emails"). The live
+# lookup reads that mail when the school's website gave us nothing.
+SCHOOL_MAIL_MAX = 8
+SCHOOL_MAIL_SECONDS = 25.0
+_SCHOOL_MAIL_WORDS = (
+    'calendar OR "no school" OR "days off" OR "important dates" OR '
+    '"year at a glance" OR "school year" OR "early dismissal"')
+
+
+def _school_words(school):
+    return [w for w in re.findall(r'[a-z0-9]+', (school or '').lower())
+            if len(w) > 1 and w not in _GENERIC_SCHOOL_WORDS]
+
+
+def school_mail_query(school, domain, as_of=None):
+    """Gmail search for this school's own calendar mail this school year."""
+    start = academic_year_start(as_of) - timedelta(days=45)
+    query = 'after:%s (%s) -category:promotions -category:social' % (
+        start.strftime('%Y/%m/%d'), _SCHOOL_MAIL_WORDS)
+    if domain:
+        return query + ' from:' + domain
+    words = _school_words(school)
+    if not words:
+        return ''
+    return query + ' "%s"' % ' '.join(words)
+
+
+def fetch_school_mail(user_id, school, domain, as_of=None, gmail=None,
+                      max_messages=SCHOOL_MAIL_MAX,
+                      seconds=SCHOOL_MAIL_SECONDS):
+    """Up to `max_messages` of this family's own school calendar mail, as
+    {'id', 'sender', 'subject', 'body'} (attachment text included).
+    Read only, bounded by count and clock. Any failure is []."""
+    query = school_mail_query(school, domain, as_of=as_of)
+    if not query or not user_id:
+        return []
+    try:
+        from gmail_client import GmailClient, _execute_read
+        if gmail is None:
+            from auth import get_user_credentials
+            creds = get_user_credentials(user_id)
+            if not creds:
+                return []
+            gmail = GmailClient(credentials=creds)
+            try:
+                gmail._mailbox_user_id = str(user_id)
+            except Exception:
+                pass
+        listed = _execute_read(gmail.service.users().messages().list(
+            userId='me', q=query, maxResults=int(max_messages)))
+    except Exception as e:
+        print('[school-calendar] school mail search skipped: %s' % type(e).__name__)
+        return []
+    started = time.monotonic()
+    out = []
+    for msg in (listed or {}).get('messages') or []:
+        if time.monotonic() - started > seconds:
+            break
+        try:
+            d = gmail._get_email_details(msg['id']) or {}
+        except Exception:
+            continue
+        body = d.get('body') or ''
+        if not body:
+            continue
+        out.append({'id': str(d.get('id') or msg['id']),
+                    'sender': d.get('sender') or '',
+                    'subject': d.get('subject') or '',
+                    'body': body[:60000]})
+    return out
+
+
+def _mail_is_this_school(mail, school, domain):
+    """The school sent it: its own domain, or a platform post whose From
+    name carries every distinctive word of the school's name ("Lincoln
+    Elementary via ParentSquare"). A school named in the body is not
+    proof: another school's newsletter names it too."""
+    sender = (mail or {}).get('sender') or ''
+    host = _sender_domain(sender)
+    if domain and host and _domain_hit([host], [domain]):
+        return True
+    if host and inbox_school_domain([host], school):
+        return True
+    words = _school_words(school)
+    if not words:
+        return False
+    display = sender.split('<')[0].lower()
+    display_words = set(re.findall(r'[a-z0-9]+', display))
+    return all(w in display_words for w in words)
+
+
+def _school_mail_hits(school_mail, school, domain, as_of, claude_call):
+    """A calendar the school mailed this family, read like a calendar PDF."""
+    hits = []
+    for mail in (school_mail or [])[:SCHOOL_MAIL_MAX]:
+        if not isinstance(mail, dict) or not _mail_is_this_school(mail, school, domain):
+            continue
+        text = '%s\n%s' % (mail.get('subject') or '', mail.get('body') or '')
+        if not page_looks_like_published_calendar(text, ''):
+            continue
+        dates = extract_dates_from_text(
+            text, school_name=school, as_of=as_of, claude_call=claude_call)
+        n = _n_structure(dates)
+        if not n:
+            continue
+        hits.append({'url': '', 'kind': 'pdf', 'dates': dates,
+                     'n_structure': n, 'outcome': 'school_mail',
+                     'origin': 'email', 'from': 'mail:%s' % (mail.get('id') or ''),
+                     'followed': []})
+    return hits
+
+
 def proven_lookup_domain(school, domain, sender_domains):
     """A guessed listed-school site is not used unless this account proved it.
 
@@ -4639,7 +4753,8 @@ def proven_lookup_domain(school, domain, sender_domains):
 def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                               http_get=None, pdf_http_get=None,
                               claude_call=None, notify=None,
-                              budget_seconds=None, clock=None):
+                              budget_seconds=None, clock=None,
+                              school_mail_fetch=None):
     """Look for a published year for every registered school that has
     none on file. Runs on a live build (a first letter above all).
 
@@ -4696,11 +4811,16 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
             domain = proven_lookup_domain(school, guessed, inbox_domains) or None
             try:
                 if http_get is None and pdf_http_get is None and claude_call is None and clock is None:
+                    mail = fetch_school_mail(
+                        user_id, school, domain, as_of=as_of,
+                        seconds=min(SCHOOL_MAIL_SECONDS,
+                                    max(0.0, deadline.remaining() / 3.0)))
                     payload = dict(school=school, domain=domain,
                                    sender_domains=inbox_domains,
                                    family_timezone=ctx.get('timezone') or '',
                                    family_email=ctx.get('email') or user_email or '',
                                    email_blobs=_email_blobs_for_user(db, user_id),
+                                   school_mail=mail,
                                    as_of=as_of, budget_seconds=deadline.remaining())
                     result = _run_discovery_process(payload, deadline.remaining())
                 else:
@@ -4711,6 +4831,8 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                         sender_domains=inbox_domains,
                         family_timezone=ctx.get('timezone') or '',
                         family_email=ctx.get('email') or user_email or '',
+                        school_mail=(school_mail_fetch(user_id, school, domain)
+                                     if school_mail_fetch else None),
                         execute=False, include_candidate=True,
                         http_get=deadline.http_get, pdf_http_get=deadline.pdf_http_get,
                         claude_call=deadline.claude_call, as_of=as_of)
@@ -4889,8 +5011,9 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                     scan_pdfs=True, as_of=None, pdf_http_get=None,
                     apply_pages=False, email_blobs=None, include_candidate=False,
                     extra_pages=None, read_images=False, sender_domains=None,
-                    family_timezone='', family_email=''):
-    """Email ICS/webcal + HTML follow, then site-probe, then PDFs.
+                    family_timezone='', family_email='', school_mail=None):
+    """Email ICS/webcal + HTML follow, then site-probe, then PDFs, then a
+    calendar the school mailed this family (`school_mail`, 2026-10-20).
 
     execute=True stores an ICS that has structure kinds as active
     (source=email_link when the winning URL came from mail). A PDF or
@@ -5019,6 +5142,17 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         key=lambda h: h.get('n_structure') or 0, default=None)
     pdf_hits = [h for h in hits if h.get('kind') in ('pdf', 'pdf_unparsed')]
     pdf_struct = [h for h in pdf_hits if h.get('n_structure')]
+    if (school_mail and not email_feed and not structure and not feed_hit
+            and not html_hit and not pdf_struct):
+        try:
+            mail_hits = _school_mail_hits(
+                school_mail, school, domain, as_of, claude_call)
+        except Exception as e:
+            print('[school-calendar] school mail read skipped: %s' % type(e).__name__)
+            mail_hits = []
+        hits.extend(mail_hits)
+        pdf_hits.extend(mail_hits)
+        pdf_struct.extend(mail_hits)
 
     outcome = 'nothing'
     winner = None
