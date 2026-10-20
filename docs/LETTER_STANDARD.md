@@ -198,50 +198,112 @@ read off a letter Gmail actually received. **None of these counts in the
 score yet.** A rule moves up into the sections above the day its checker
 lands in `letter_standard.py`; each says how it will be checked. The ones
 marked people-only are checked by the weekly sample read and stay here.
+Missed asks, asks hidden in a gray line, old times after a change and prep
+said twice moved to **Scored, report-only** below on 2026-10-20.
 
-- **nothing_missed** (hard, people and the bake-off judge). Every kid fact
-  in an email we read reaches the letter: a deadline in paragraph six as
-  much as one in the subject line (Alix 2026-10-03: "that's the POINT of
-  this product"). The writer reads whole emails since Oct 3. Code cannot
-  know what it did not write; the weekly sample read and the blind judge
-  that grades test letters against the emails do, and a miss found there
-  counts against the week.
 - **first_letter_finds_the_school** (hard, first letters only). A new
   family's first letter reaches back to the spring, and when they listed a
   school it has at least one row from that school. Check: the first
   letter's rows against the registered schools; a miss triggers the
   look-back before send (already built), and is counted the next morning.
-
-- **dated_ask_is_todo** (hard). A to-do that is due before its event, or
-  that asks for something to be handed in ("send in", "turn in", "upload",
-  "drop off", "hand in" count as much as "RSVP" or "pay"), never renders as
-  a gray prep line under the event. It is a To do, with its buttons, and
-  it is never cut from the To do list while it is due. A "bring X" due on
-  the day of the event is prep and stays gray. Check: before render, at
-  the point a nested to-do is sorted into prep or ask, using its deadline
-  and its words; and in the HTML once the gray line carries its deadline.
-  (Oct 2: an advance-submission deadline shown as small gray text with no
-  button, because a verb list decided.)
-- **latest_time_only** (hard). A row shows one time. When a newer email
-  moves or skips a session, the row shows the new time, or says skipped,
-  never the old time beside words saying it changed. Check: a row whose
-  own detail names a second clock time beside "moved", "rather than",
-  "instead of", "now at", "skipped", "not this week". Two rows with one
-  title at two clocks are two sessions unless one row's own detail says
-  the other time replaced it (that half already runs at render). (Oct 2:
-  an activity time printed beside text saying that session was skipped.)
-- **prep_once** (hard). A prep note appears once: as the gray line under
-  its event, or as a To do, never both, and never also repeated in the
-  event's own description. Check: the same sentence, punctuation and
-  filler aside, for the same event and kid, in the event's description
-  and in a gray line or a bottom to-do. Two kids with the same bring-list
-  under two events are two notes. (Oct 2: one packing instruction in the
-  event detail and in two bottom to-dos.)
 - **right_event** (soft, people only). A to-do sits under the event its
   email ties it to, never under one that merely shares a word, a room or
   a class code. Code cannot prove this on its own; the weekly sample read
   below checks it, and a wrong parent found there counts against the
   week. (Oct 2: obligations tucked under events that may not be theirs.)
+
+## Scored, report-only (added 2026-10-20)
+
+Four rules that used to sit under "Proposed" now have deterministic
+checkers in `letter_standard_report.py`. They run every night on the
+delivered Resend HTML beside the score (`letter_standard_nightly.py`) and
+appear in the morning business report and the morning note. **They are
+report-only: they do not change any letter, hide or fold any row, or count
+in the score or in "met every hard rule".** Each one reports, per night,
+how many letters it checked, how many it could NOT check and why, and what
+it found with the exact row and the exact words. A letter it could not
+check is never a clean letter. Each rule moves into the scored sections
+above only after its findings have been read against real letters and the
+false-positive rate is known.
+
+- **nothing_missed** (hard, report-only). A kid ask with a dated deadline
+  written in an email the build read reaches the letter: a deadline in
+  paragraph six as much as one in the subject line (Alix 2026-10-03:
+  "that's the POINT of this product"). Checker `check_nothing_missed`:
+  takes the build's own record of the emails the writer read (the grader
+  capture, `grader_capture.py`), keeps emails that name a registered kid
+  or school, finds sentences with an ask verb (RSVP, sign, pay, submit,
+  register, return, turn in, send in, upload, complete, reply, sign up,
+  order) and a deadline cue (by, due, deadline, before) followed by a date
+  that has not passed, and looks for that ask's distinctive words in any
+  visible row. **Cannot see:** any letter without a capture (only the
+  capture families have one; every other letter reads "not checked: no
+  record of the emails"), an email the writer saw shortened or left out,
+  an attachment that was never transcribed (or a capture that does not say
+  whether it was: the capture records that from 2026-10-20), asks with no
+  written date ("by Friday"), asks with fewer than two distinctive words,
+  rows in the Hidden footer (they do not count as reached), and every kid
+  fact that is not an ask. The weekly sample read and the blind judge still
+  cover the rest of this rule. **False-positive risk:** a real ask the
+  letter carries in other words (counted missed); a newsletter ask meant
+  for other families (an adult volunteer drive that names the school); a
+  deadline in a sentence about something already done.
+- **dated_ask_is_todo** (hard, report-only). A to-do that asks for
+  something to be handed in ("send in", "turn in", "upload", "drop off",
+  "hand in" as much as "RSVP" or "pay"), or that is due before its event,
+  never renders as a gray prep line under the event. It is a To do, with
+  its buttons. A "bring X" due on the day of the event is prep and stays
+  gray. Checker `check_dated_ask_is_todo`: reads each event row's gray line
+  off the HTML and flags a note that carries a real-ask word (the
+  renderer's own list, `todo_cap._REAL_ASK_RE`, plus the hand-in phrases)
+  or a dated deadline earlier than its event. (Oct 2: an advance-submission
+  deadline shown as small gray text with no button.) **Cannot see:** a to-do
+  cut from the To do list while it was due (the letter does not show what
+  it dropped), a deadline written as a weekday, and any letter whose row
+  markup it cannot read (counted not checked; the answer-key letters are
+  saved without markup, so all of them are not checked for this rule).
+  **False-positive risk:** an ask word used as prep ("bring the signed
+  book", "wear the order of service shirt"); a date in the gray line that
+  is not a deadline.
+- **latest_time_only** (hard, report-only). A row shows one time. When a
+  newer email moves or skips a session, the row shows the new time, or
+  says skipped, never the old time beside words saying it changed.
+  Checker `check_latest_time_only`: a row with a printed clock whose own
+  detail says "moved to / changed to / now at / new time" a different
+  clock, says "rather than / instead of / moved from / no longer at" the
+  printed clock, or says the session is skipped ("no class this week",
+  "not this week", "not meeting") while the title does not. A bare "10:30"
+  in the detail is compared on the 12-hour dial. Two rows with one title
+  at two clocks are two sessions; that half already runs at render.
+  (Oct 2: an activity time printed beside text saying that session was
+  skipped.) **Cannot see:** a change the row's detail does not mention
+  (that needs the newer email; not checked yet), and times written in
+  words ("noon", "the morning slot"). **False-positive risk:** a detail
+  about a different session ("next week's class moved to 4 PM"); "not
+  this week" said of something other than the session.
+- **prep_once** (hard, report-only). A prep note appears once: as the
+  gray line under its event, or as a To do, never both, and never also
+  repeated in the event's own description. Checker `check_prep_once`: the
+  same sentence, punctuation, filler and kid names aside (every word of the
+  shorter note, at least three, inside the longer, and the shorter at least
+  60% of the longer), between an event's own detail and its gray line, and
+  between a bottom prep to-do (bring, wear, pack, dress, send, label,
+  arrive, charge, remember, never a real ask) and an event on or after its
+  day with a compatible kid tag. Two kids with the same bring-list under
+  two events are two notes. (Oct 2: one packing instruction in the event
+  detail and in two bottom to-dos.) **Cannot see:** the same note in
+  different words, and (on answer-key letters, saved without markup) the
+  gray line apart from the detail; there the whole detail line stands in
+  for both. **False-positive risk:** two different events on one day
+  sharing one bring-list for the same kid.
+
+Measured once on the 131 answer-key letters (Sept 28 to Oct 1, rows only,
+no markup and no emails): missed asks 0 checked, 131 not checked (no
+record of the emails); asks in gray lines 0 checked, 131 not checked (no
+markup); old times 131 checked, 1 found in 1 letter (a party row printed
+at 10:30 AM whose detail says the start is 3:30 rather than 10:30); prep
+said twice 131 checked, 0 found. That is a measurement on saved letters,
+not a fleet rate. Rerun with `python letter_standard_report.py`.
 
 ## How it's scored
 
