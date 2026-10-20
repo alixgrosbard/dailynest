@@ -60,8 +60,8 @@ def test_dates_are_copied_from_the_span_and_the_send_day(text, anchor, want):
 @pytest.mark.parametrize('text,anchor,why', [
     ('next Wednesday', date(2026, 10, 12), 'ambiguous_next'),
     ('Friday, October 22', date(2026, 10, 13), 'weekday_disagrees'),
-    ('this week', date(2026, 10, 13), 'vague'),
-    ('October 21 or October 28', date(2026, 10, 13), 'several_dates'),
+    ('this week', date(2026, 10, 13), 'no_date'),
+    ('October 21 or October 28', date(2026, 10, 13), 'unclear_written'),
     ('in the gym', date(2026, 10, 13), 'no_date'),
 ])
 def test_an_unprovable_date_is_blank_with_a_reason(text, anchor, why):
@@ -106,8 +106,34 @@ def test_a_span_is_found_by_its_words_when_the_offsets_are_wrong():
 
 # --------------------------------------------------------- whole letter
 
+def _with_writer_reading(rows, emails, tz='America/New_York'):
+    """The canned writer's own reading of each fact (the second reader),
+    filled from the copy rules where a test does not give one: these tests
+    are about the copy, not about the two readings disagreeing (that has
+    its own tests below)."""
+    sent = {e['gmail_id']: fc._sent_date(e['date'], tz) for e in emails}
+    for r in rows:
+        for f in r['facts']:
+            anchor = sent.get(f['source'].split('#')[0])
+            if f['role'] in ('event_day', 'deadline') and 'value' not in f:
+                s, e, _ = (fc.copy_series if f.get('series') else fc.copy_date)(f['quote'], anchor)
+                if s:
+                    f['value'] = s
+                    if e:
+                        f['end_value'] = e
+                t, _ = fc.copy_time(f['quote'])
+                if t:
+                    f.setdefault('time_value', t)
+            elif f['role'] == 'time' and 'value' not in f:
+                f['value'] = fc.copy_time(f['quote'])[0]
+            elif f['role'] == 'amount' and 'value' not in f:
+                f['value'] = fc.copy_amount(f['quote'])[0]
+    return rows
+
+
 def _build(rows, emails, day='2026-10-16'):
-    return fc.build_letter({'rows': rows}, emails, KIDS, UID, 'America/New_York', day)
+    return fc.build_letter({'rows': _with_writer_reading(rows, emails)}, emails,
+                           KIDS, UID, 'America/New_York', day)
 
 
 def test_a_range_keeps_its_copied_last_day_and_a_missed_last_day_is_reported():
@@ -149,7 +175,8 @@ def test_only_a_deadline_span_sets_a_to_do_date_and_only_an_event_day_sets_an_ev
     ], [em])
     assert parsed['events'][0]['date'] == '2026-10-26'
     assert parsed['action_items'][0]['deadline'] == '2026-10-23'
-    assert parsed['_fact_copy_counts'].get('date_role_booking_day_not_used') == 1
+    # The booking sentence is not the trip's sentence: it never reaches the row.
+    assert any(b.get('role') == 'booking_day' for b in parsed['events'][0]['_blanked'])
 
 
 def test_the_presend_check_blanks_a_fact_changed_after_copying_and_keeps_the_row():
@@ -213,14 +240,27 @@ def test_three_states_of_missing_evidence():
              status='done'),
     ], [ask, note, done1, done2])
     todo = parsed['action_items']
-    assert len(todo) == 1 and fc.DEADLINE_UNCLEAR in todo[0]['description']
-    assert todo[0]['deadline'] is None
+    photo = [t for t in todo if 'photo' in t['task']]
+    assert len(photo) == 1 and fc.DEADLINE_UNCLEAR in photo[0]['description']
+    assert photo[0]['deadline'] is None
     note_row = [e for e in parsed['events'] if e.get('_fact_copy_kind') == 'note']
     assert note_row and note_row[0]['title'].startswith('Note from')
     assert 'collecting canned food' in note_row[0]['description']
-    assert [h['task'] for h in parsed['_fact_copy_history']] == ['Register for chess']
+    # A confirmation in ANOTHER email never closes the to-do: status is
+    # not inferred across emails (that is item-state work, slice 3).
+    assert [t['task'] for t in todo if 'chess' in t['task']] == ['Register for chess']
+    assert not parsed['_fact_copy_history']
     rep = fc.facts_report(parsed)
-    assert rep['deadline_unclear'] == 1 and rep['neutral_notes'] == 1 and rep['history'] == 1
+    assert rep['deadline_unclear'] == 1 and rep['neutral_notes'] == 1
+
+
+def test_a_plain_status_in_the_rows_own_sentence_closes_it():
+    em = _email('c', TUE, "Maya's chess registration is confirmed.")
+    parsed = _build([_row('todo', 'Register for chess',
+                          [_f('item', 'c', "Maya's chess registration is confirmed"),
+                           _f('ask', 'c', 'chess registration'),
+                           _f('status', 'c', 'registration is confirmed')], status='done')], [em])
+    assert [h['task'] for h in parsed['_fact_copy_history']] == ['Register for chess']
 
 
 def test_a_status_the_span_does_not_prove_leaves_the_to_do_open():
@@ -236,7 +276,8 @@ def test_a_status_the_span_does_not_prove_leaves_the_to_do_open():
 def test_a_kid_needs_its_own_words_in_a_span():
     em = _email('k', TUE, 'First grade picnic is Friday, October 23. Third graders bring a blanket.')
     parsed = _build([
-        _row('event', 'Picnic', [_f('event_day', 'k', 'Friday, October 23'), _f('kid', 'k', 'First grade')]),
+        _row('event', 'Picnic', [_f('event_day', 'k', 'Friday, October 23'), _f('kid', 'k', 'First grade')],
+             kid='Leo'),
         _row('event', 'Blanket', [_f('event_day', 'k', 'Friday, October 23'), _f('kid', 'k', 'Third graders')],
              kid='Leo'),
     ], [em])
@@ -335,7 +376,8 @@ def test_a_capture_missing_its_gathered_list_and_plan_says_so():
 
 def test_the_comparison_page_leaves_every_grade_empty():
     cap = _capture()
-    writer = {'rows': [_row('event', 'Play', [_f('event_day', 'e1', 'Thursday, October 22 at 6:30 p.m.')])]}
+    writer = {'rows': [_row('event', 'Play', [_f('event_day', 'e1', 'Thursday, October 22 at 6:30 p.m.',
+                                                 value='2026-10-22', time_value='6:30 PM')])]}
     delivered_html = fc.render_letter(
         fc.build_letter(writer, fcc.capture_emails(cap), KIDS, 'u1', 'America/New_York', '2026-10-15'),
         KIDS, '2026-10-15')
@@ -452,10 +494,10 @@ def test_review_dates_now_copy_right(text, anchor, want):
 
 
 @pytest.mark.parametrize('text,anchor,why', [
-    ('Oct 19 or 20', date(2026, 10, 13), 'several_dates'),
+    ('Oct 19 or 20', date(2026, 10, 13), 'unclear_written'),
     ('Oct 19 and 26', date(2026, 10, 13), 'several_dates'),
     ('10/19 and 10/26', date(2026, 10, 13), 'several_dates'),
-    ('last Friday', date(2026, 10, 14), 'past_reference'),
+    ('last Friday', date(2026, 10, 14), 'unclear_relative'),
     ("Register today for Saturday's game", date(2026, 10, 14), 'several_dates'),
     ('Monday, no school. Tomorrow too', date(2026, 10, 14), 'several_dates'),
 ])
@@ -489,7 +531,9 @@ def test_review_a_negated_status_is_no_proof(status, text):
 
 def test_review_cancelled_and_done_still_prove_when_plain():
     assert fc.status_proven('cancelled', 'Soccer practice is cancelled because of field work')
-    assert fc.status_proven('cancelled', 'No school on Monday.')
+    # "No school on Monday" is not a plain statement that an item IS
+    # cancelled; it is left to the writer to name the closure as an item.
+    assert not fc.status_proven('cancelled', 'No school on Monday.')
     assert fc.status_proven('done', "Maya's registration is confirmed")
 
 
@@ -499,7 +543,8 @@ def test_review_a_kid_is_never_narrowed_to_one_child():
     assert fc.kid_proven('Jack', 'Jack and Lucie both need', kids) == ''
     assert fc.kid_proven('Jack,Lucie', 'Jack and Lucie both need', kids) == 'Jack,Lucie'
     assert fc.kid_proven('', 'Kindergarten and 1st grade families', kids) == 'Jack,Lucie'
-    assert fc.kid_proven('', 'Kindergarten and 2nd grade families', kids) == ''
+    # Every registered kid in every grade named: Lucie (K); no 2nd grader.
+    assert fc.kid_proven('', 'Kindergarten and 2nd grade families', kids) == 'Lucie'
 
 
 @pytest.mark.parametrize('label,want', [
@@ -564,22 +609,33 @@ def test_review_logs_and_file_names_carry_no_address_or_row_text():
 
 # ------------------------------- the second review (Astra's), Oct 19 night
 
-def test_second_reading_blanks_what_the_copy_rule_got_wrong():
-    # Pretend the copy rule read "Oct 19 or 20" as Oct 20: the separate
-    # reading does not see Oct 20 written, so the fact cannot pass.
-    fact = {'field': 'date', 'value': '2026-10-20', 'end_value': ''}
-    assert fc.second_reading(fact, 'Oct 19', date(2026, 10, 13)) is False
-    assert fc.second_reading({'field': 'date', 'value': '2026-10-19'}, 'Oct 19',
-                             date(2026, 10, 13)) is True
-    # A weekday-only date must fall on that weekday, inside two weeks.
-    assert fc.second_reading({'field': 'date', 'value': '2026-10-17'}, 'this Friday',
-                             date(2026, 10, 13)) is False
-    assert fc.second_reading({'field': 'date', 'value': '2026-10-16'}, 'this Friday',
-                             date(2026, 10, 13)) is True
-    # A last day must be written in the span.
-    assert fc.second_reading({'field': 'date', 'value': '2026-10-17', 'end_value': '2026-10-19'},
-                             'Saturday and Sunday, October 17-18', date(2026, 10, 13)) is False
-    assert fc.second_reading({'field': 'time', 'value': '9:00 PM'}, 'at 7 pm', None) is False
+def test_second_reading_is_the_writers_value_and_date_reader():
+    # Two readers must agree. The writer's own value is one; for a written
+    # date, date_reader (a separate parser) is the other.
+    ok = {'field': 'date', 'value': '2026-10-19', 'writer_value': '2026-10-19'}
+    assert fc.second_reading(ok, 'Oct 19', date(2026, 10, 13)) is True
+    assert fc.second_reading(dict(ok, writer_value='2026-10-20'), 'Oct 19', date(2026, 10, 13)) is False
+    assert fc.second_reading(dict(ok, writer_value=None), 'Oct 19', date(2026, 10, 13)) is False
+    # Even when the writer and the copier agree, date_reader must see it.
+    assert fc.second_reading({'field': 'date', 'value': '2026-10-20', 'writer_value': '2026-10-20'},
+                             'Oct 19', date(2026, 10, 13)) is False
+    # A last day needs the writer's last day too.
+    assert fc.second_reading({'field': 'date', 'value': '2026-10-17', 'end_value': '2026-10-18',
+                              'writer_value': '2026-10-17', 'writer_end_value': ''},
+                             'October 17-18', date(2026, 10, 13)) is False
+    assert fc.second_reading({'field': 'time', 'value': '9:00 PM', 'writer_value': '9:00 AM'},
+                             'at 9', None) is False
+    assert fc.second_reading({'field': 'time', 'value': '9:00 AM', 'writer_value': '9 am'},
+                             'at 9 am', None) is True
+
+
+def test_the_second_reading_shares_no_code_with_the_copier(monkeypatch):
+    # Break every copy rule the second reading could lean on: it must still
+    # decide the same way, because it never calls them.
+    for name in ('copy_date', 'copy_time', 'copy_series', '_relative_date', 'kid_proven'):
+        monkeypatch.setattr(fc, name, lambda *a, **k: (_ for _ in ()).throw(AssertionError(name)))
+    assert fc.second_reading({'field': 'date', 'value': '2026-10-16', 'writer_value': '2026-10-16'},
+                             'this Friday', date(2026, 10, 13)) is True
 
 
 def test_the_presend_check_blanks_when_the_second_reading_disagrees(monkeypatch):
@@ -613,7 +669,8 @@ def test_sentence_bounds_do_not_split_at_a_month_abbreviation():
 
 def test_a_household_partners_message_is_not_foreign():
     em = _email('p', TUE, 'Retakes are Thursday, November 5.', source_mailbox_user_id='partner-1')
-    parsed = fc.build_letter({'rows': [_row('event', 'Retakes', [_f('event_day', 'p', 'Thursday, November 5')])]},
+    parsed = fc.build_letter({'rows': [_row('event', 'Retakes', [_f('event_day', 'p', 'Thursday, November 5',
+                                                                  value='2026-11-05')])]},
                              [em], KIDS, UID, 'America/New_York', '2026-10-16',
                              household_ids=[UID, 'partner-1'])
     assert not parsed.get('error') and parsed['events'][0]['date'] == '2026-11-05'
@@ -644,7 +701,7 @@ def test_second_review_meridiem_and_asks_and_status():
     assert fc.copy_time('Saturday 9 to 1 pm')[0] == '9:00 AM'
     assert fc.copy_time('10-2pm')[0] == '10:00 AM'
     assert fc.copy_time('11 until 1 pm')[0] == '11:00 AM'
-    assert fc.copy_date('the following Monday', date(2026, 10, 19))[2] == 'relative_to_unknown'
+    assert fc.copy_date('the following Monday', date(2026, 10, 19))[2] == 'unclear_relative'
     for text in ('You do not need to sign the form',
                  'If you would like a yearbook, please register',
                  'already paid do not need to pay again'):

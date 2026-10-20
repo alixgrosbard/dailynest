@@ -75,7 +75,8 @@ def _sent_date(raw, tz_name: str) -> Optional[date]:
     A Date header carries the sender's own offset, and "tomorrow" means
     the day after the sender's today: a note written at 11:30pm Pacific
     on Monday means Tuesday even though it is already Tuesday in New
-    York. Only a bare Gmail receipt clock (no offset) is read in the
+    York. A bare Gmail receipt clock, or a header in +0000 (which many
+    mail systems write whatever the sender's own zone), is read in the
     family's own timezone."""
     if not raw:
         return None
@@ -84,7 +85,7 @@ def _sent_date(raw, tz_name: str) -> Optional[date]:
         dt = parsedate_to_datetime(str(raw))
     except Exception:
         dt = None
-    if dt is not None and dt.tzinfo is not None:
+    if dt is not None and dt.tzinfo is not None and dt.utcoffset() != timedelta(0):
         return dt.date()
     if dt is None:
         try:
@@ -352,55 +353,78 @@ def _absolute_dates(text: str, anchor: date) -> List[Tuple[date, Optional[date],
     return out
 
 
+# A weekday-only date resolves only in a plain shape. Any of these words
+# beside it means the span is relative to something else, recurring,
+# tentative, or about the past, and it gives no date.
+_RELATIVE_FORBIDDEN = frozenset({
+    'after', 'following', 'first', 'second', 'third', 'fourth', 'fifth', 'last',
+    'past', 'previous', 'every', 'each', 'starting', 'beginning', 'from', 'ago',
+    'thanks', 'thank', 'was', 'were', 'came', 'had', 'held', 'weeks', 'fortnight',
+    'month', 'months', 'year', 'weekend', 'weekends', 'before', 'until', 'till',
+    'through', 'thru', 'between', 'or', 'later', 'earlier', 'rain', 'backup',
+    'makeup', 'make-up', 'tentative', 'tbd', 'maybe', 'possibly', 'week',
+    'weekly', 'biweekly', 'alternate', 'instead', 'moved', 'rescheduled',
+})
+
+
 def _relative_date(text: str, anchor: date) -> Tuple[Optional[date], str]:
     """A day named only by its weekday, counted from the email's send day.
 
-    ``this Friday`` / a bare ``Friday``: that weekday on or after the send
-    day. ``next Wednesday``: the first Wednesday after the send day, but
-    only when it falls in a later Monday-to-Sunday week; a "next
-    Wednesday" sent earlier the same week could mean either and gives no
-    date. ``last Friday`` is a day already gone and gives no date.
-    "tomorrow" and "today" count from the send day, and only when the span
-    names no other day. Anything vaguer ("this week", "soon") gives no
-    date."""
+    Only plain shapes resolve: "Friday", "this Friday", "on Friday", "by
+    Friday", "next Friday" (only when it lands in a later week),
+    "next week Friday" / "Friday of next week", "a week from Friday",
+    "today", "tomorrow". Anything else beside the weekday ("the following
+    Monday", "two weeks from Friday", "Friday week", "the first Friday",
+    "thanks for coming Friday") gives no date: a blank, never a guess."""
     low = text.lower()
     hits = list(_RELATIVE_RE.finditer(text))
     days = {_WEEKDAYS[h.group(2).lower()] for h in hits}
-    if re.search(r'\b(?:following|after next|week after|in two weeks)\b', low):
-        # "the following Monday": following what? No date.
-        return None, 'relative_to_unknown'
-    if len(days) == 1:
-        wd = next(iter(days))
-        if re.search(r'\bnext\s+week\b|\bof\s+next\s+week\b', low):
-            monday = anchor - timedelta(days=anchor.weekday()) + timedelta(days=7)
-            return monday + timedelta(days=wd), ''
-        if re.search(r'\bthis\s+week\b|\bof\s+this\s+week\b', low):
-            day = anchor - timedelta(days=anchor.weekday()) + timedelta(days=wd)
-            return (day, '') if day >= anchor else (None, 'past_reference')
-        if re.search(r'\ba\s+week\s+from\b', low):
-            return anchor + timedelta(days=(wd - anchor.weekday()) % 7 + 7), ''
+    rest = low
+    form = ''
+    for name, rx in (('next_week', r'\b(?:of\s+)?next\s+week\b'),
+                     ('this_week', r'\b(?:of\s+)?this\s+week\b'),
+                     ('week_from', r'\ba\s+week\s+from\b')):
+        if re.search(rx, rest):
+            if form:
+                return None, 'unclear_relative'
+            form = name
+            rest = re.sub(rx, ' ', rest)
+    words = set(re.findall(r"[a-z][a-z'-]*", rest))
+    if words & _RELATIVE_FORBIDDEN:
+        return None, 'unclear_relative'
     near = [d for w, d in (('tomorrow', 1), ('today', 0), ('tonight', 0))
             if re.search(r'\b' + w + r'\b', low)]
     if near:
-        if hits or len(set(near)) > 1:
+        if hits or form or len(set(near)) > 1:
             return None, 'several_dates'
         return anchor + timedelta(days=near[0]), ''
     if len(days) != 1:
-        if _VAGUE_RE.search(text):
-            return None, 'vague'
         return None, 'no_date' if not hits else 'several_weekdays'
-    wd = days.pop()
-    which = {(h.group(1) or '').lower() for h in hits} - {''}
-    if which & {'last', 'past'}:
-        return None, 'past_reference'
+    wd = next(iter(days))
     ahead = (wd - anchor.weekday()) % 7
+    if form == 'next_week':
+        monday = anchor - timedelta(days=anchor.weekday()) + timedelta(days=7)
+        return monday + timedelta(days=wd), ''
+    if form == 'this_week':
+        day = anchor - timedelta(days=anchor.weekday()) + timedelta(days=wd)
+        return (day, '') if day >= anchor else (None, 'past_reference')
+    if form == 'week_from':
+        return anchor + timedelta(days=ahead + 7), ''
+    which = {(h.group(1) or '').lower() for h in hits} - {''}
     if 'next' in which:
         first = anchor + timedelta(days=ahead or 7)
-        same_week = first.isocalendar()[:2] == anchor.isocalendar()[:2]
-        if same_week:
+        if first.isocalendar()[:2] == anchor.isocalendar()[:2]:
             return None, 'ambiguous_next'
         return first, ''
     return anchor + timedelta(days=ahead), ''
+
+
+# A written date is still not the item's day when the words around it say
+# it changed, is a rain or backup date, is a week, or recurs.
+_UNCLEAR_WRITTEN_RE = re.compile(
+    r'\b(?:rescheduled|moved|changed|switched|pushed|postponed|shifted)\b|'
+    r'\brain\s+date\b|\b(?:make-?up|backup|alternate|tentative)\b|\btbd\b|'
+    r'\bweek\s+of\b|\bevery\b|\beach\b|\bstarting\b|\bbeginning\b|\bor\b', re.I)
 
 
 def copy_date(span_text: str, anchor: Optional[date]):
@@ -414,6 +438,8 @@ def copy_date(span_text: str, anchor: Optional[date]):
         return '', '', 'no_send_date'
     hits = _absolute_dates(span_text, anchor)
     named = {_WEEKDAYS[m.group(1).lower()] for m in _WEEKDAY_RE.finditer(span_text)}
+    if hits and _UNCLEAR_WRITTEN_RE.search(span_text):
+        return '', '', 'unclear_written'
     if hits:
         starts = {h[0] for h in hits}
         if len(starts) > 1:
@@ -494,6 +520,8 @@ def copy_time(span_text: str):
         '11 to 12 pm' at 11 a.m. None when it cannot be told."""
         start_h, end_h, end_ap = int(start_h), int(end_h), end_ap.lower()
         if end_ap == 'p':
+            if start_h == 12:
+                return 'p'          # "12-1 pm" starts at noon
             if end_h == 12:
                 return 'p' if start_h == 12 else 'a'
             return 'a' if start_h > end_h else 'p'
@@ -571,10 +599,16 @@ _AMOUNT_RE = re.compile(r'\$\s?\d[\d,]*(?:\.\d{2})?')
 
 
 def copy_amount(span_text: str):
+    """One amount is copied as written. Several amounts keep the span's own
+    words ("$15 per child, $40 max per family"), so what each one is for
+    is never lost."""
     found = _AMOUNT_RE.findall(span_text)
     if not found:
         return '', 'no_amount'
-    return ', '.join(dict.fromkeys(a.replace(' ', '') for a in found)), ''
+    if len(set(found)) == 1:
+        return found[0].replace(' ', ''), ''
+    text = _norm_ws(span_text)
+    return (text, '') if len(text) <= 160 else ('', 'too_long')
 
 
 def copy_condition(span_text: str):
@@ -586,86 +620,152 @@ def copy_condition(span_text: str):
     return text, ''
 
 
-_ASK_RE = re.compile(
-    r'\b(please|must|need to|needs to|required|due|sign|return|submit|bring|'
-    r'register|rsvp|pay|complete|fill out|send|turn in|order|buy|reply|'
-    r'wear|pack|drop off|pick up|deadline)\b', re.I)
-_QUESTION_RE = re.compile(r'\?\s*$')
-
-
+# An ask is an obligation stated plainly: "please <verb>", "must", "need
+# to", "is due", "is required", or a clause that starts with the verb
+# ("Sign the form", "Return the slip"). Anything else ("should", "who wish
+# to", a question, a condition, a negation) is not an ask; the row becomes
+# a neutral note in the email's own words.
+_ASK_VERBS = (r'sign|return|submit|bring|register|rsvp|pay|complete|fill out|send|'
+              r'turn in|order|buy|reply|wear|pack|drop off|pick up|upload|email|'
+              r'call|label|donate|volunteer|enroll|book')
+_ASK_FORM_RE = re.compile(
+    r'\bplease\s+(?:remember to\s+|be sure to\s+|make sure (?:to\s+)?)?(?:' + _ASK_VERBS + r')\b|'
+    r'\b(?:must|need to|needs to|have to|has to)\s+(?:be\s+)?\w+|'
+    r'\b(?:is|are)\s+(?:due|required)\b|\bdue\s+(?:by|on|before)\b|'
+    r'(?:^|[.;:!]\s+|\n\s*)(?:' + _ASK_VERBS + r')\b', re.I)
 _NOT_ASKED_RE = re.compile(
-    r"\b(?:do|does|did)\s+not\s+(?:need|have)\b|\b(?:don't|doesn't|didn't)\s+"
-    r"(?:need|have)\b|\bno need\b|\bnot (?:required|necessary|needed|mandatory)\b|"
-    r"\bneed not\b|\bno action\b|\bnothing (?:to do|you need)\b|\balready (?:paid|"
-    r"registered|signed|submitted|returned)\b", re.I)
-_OPTIONAL_RE = re.compile(
-    r"\bif you(?:'d| would)? (?:like|want|wish|are interested|prefer)\b|"
-    r"\bif interested\b|\boptional\b|\bonly if\b|\bfeel free\b|"
-    r"\b(?:you are|you're) welcome to\b|\bif you can\b", re.I)
+    r"\bnot\b|n't\b|\bno need\b|\bneed not\b|\bno action\b|\bnothing\b|"
+    r"\balready\b|\bnever\b", re.I)
+_CONDITIONAL_RE = re.compile(
+    r"\?|\b(?:if|unless|in case|whether|in the event|otherwise|once|when|"
+    r"who (?:wish|want|would like)|wishing|optional|feel free|welcome to|"
+    r"should|may|might|could|would|can)\b", re.I)
 
 
 def is_ask(span_text: str) -> bool:
-    """A span asks the family to do something: it carries an ask word, is
-    not a question, is not negated ("you do not need to sign"), and is not
-    optional ("if you would like ... please register"). A negated or
-    optional ask becomes a neutral note, never an imperative."""
+    """A span asks the family to do something only when the obligation is
+    stated plainly and nothing qualifies it: no negation, no condition, no
+    modal, no question. Default: not an ask."""
     text = _norm_ws(span_text)
-    if not _ASK_RE.search(text) or _QUESTION_RE.search(text):
+    if not _ASK_FORM_RE.search(text):
         return False
-    return not (_NOT_ASKED_RE.search(text) or _OPTIONAL_RE.search(text))
+    return not (_NOT_ASKED_RE.search(text) or _CONDITIONAL_RE.search(text))
 
 
-_STATUS_PROOF = {
+# A status moves a row only on a plain, unconditional statement, in the
+# present or past, about the item itself: "Soccer practice on Tuesday is
+# cancelled", "your registration is confirmed", "no action is needed".
+# There is no inference. A modal, a condition, a question, a reference to
+# another time ("last year", "from last week", "will be made up"), or a
+# negation disqualifies it, and the row stays open.
+_STATED = {
     'cancelled': re.compile(
-        r'\b(cancel+ed|cancel+ing|called off|postponed|'
-        r'will not (?:be held|take place|meet)|'
-        r'no (?:class|school|practice|game)(?=\s*(?:[.,;:!)]|$|\b(?:on|today|'
-        r'tomorrow|this|next|that|for)\b)))', re.I),
-    'done': re.compile(r'\b(confirmed|received|is complete|has been '
-                       r'(?:received|submitted|processed)|thank you for '
-                       r'(?:registering|your (?:payment|order|rsvp|purchase))|'
-                       r'purchased|registered)\b', re.I),
-    'no_action_needed': re.compile(r'\b(no action (?:is )?needed|no need to|'
-                                   r'nothing (?:to do|you need to do)|'
-                                   r'otherwise no action)\b', re.I),
+        r'\b(?:is|are|has been|have been|was|were)\s+(?:now\s+)?'
+        r'(?:cancel+ed|called off|postponed)\b|\bwill not (?:be held|take place|meet)\b', re.I),
+    'done': re.compile(
+        r'\b(?:is|are|has been|have been|was|were)\s+(?:now\s+)?(?:confirmed|received|'
+        r'complete|completed|processed)\b|\byou(?:\'re| are) (?:registered|confirmed|all set)\b|'
+        r'\bthank you for (?:registering|your (?:payment|order|rsvp))\b', re.I),
+    'no_action_needed': re.compile(
+        r'\bno (?:further )?action (?:is )?(?:needed|required)\b|'
+        r'\bnothing (?:else )?(?:is )?(?:needed|required)\b', re.I),
 }
-# "Not yet confirmed", "you have not registered", "isn't cancelled":
-# a negated proof is no proof.
-_NEGATION_RE = re.compile(
-    r"\b(?:not|never|no longer|yet to|pending|awaiting)\b|n't\b", re.I)
-_CONDITIONAL_RE = re.compile(
-    r"\?|\b(?:if|unless|in case|whether|should|in the event)\b|"
-    r"\b(?:have|did|has) (?:you|your)\b|\bdisregard\b", re.I)
-_STILL_ON_RE = re.compile(r'\b(?:is|will be|remains?|stays?) open\b|\bas usual\b',
-                          re.I)
+_STATUS_DISQUALIFY_RE = re.compile(
+    r"\?|\b(?:if|unless|in case|whether|in the event|otherwise|once|when|until|"
+    r"may|might|could|would|should|can|must|need|needs|will be|"
+    r"last (?:year|week|month|time)|from last|made up|make-up|makeup|"
+    r"not|never|no longer|yet|pending|awaiting|disregard|have you|did you)\b|n't\b",
+    re.I)
+_STOP = frozenset({'the', 'a', 'an', 'and', 'or', 'for', 'of', 'on', 'in', 'at', 'to',
+                   'is', 'are', 'be', 'by', 'with', 'this', 'that', 'your', 'our', 'will'})
+
+
+def _clause_of(text: str, start: int, end: int) -> Tuple[int, int]:
+    """The clause around a span: a sentence cut further at ';' and at
+    ' but ' / ' while ' / ' and ' joining two statements."""
+    lo, hi = sentence_bounds(text, start, end)
+    piece = text[lo:hi]
+    cuts = [0] + [m.end() for m in re.finditer(r';|\bbut\b|\bwhile\b|\bwhereas\b', piece)] + [len(piece)]
+    for a, b in zip(cuts, cuts[1:]):
+        if lo + a <= start and end <= lo + b:
+            return lo + a, lo + b
+    return lo, hi
+
+
+def status_stated(status: str, span_text: str, clause_text: str = '',
+                  label: str = '', anchor_text: str = '') -> bool:
+    """True only for a plain statement of that status about this item.
+
+    The status span must say it in one of the narrow forms above; the
+    whole clause around it must carry no disqualifying word (a modal, a
+    condition, a question, another time, a negation); and the clause must
+    name the item: one of the label's or anchor's own content words."""
+    rx = _STATED.get(status)
+    text = span_text or ''
+    clause = clause_text or text
+    if not rx or not rx.search(text):
+        return False
+    if _STATUS_DISQUALIFY_RE.search(clause):
+        return False
+    words = {w.casefold() for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", f'{label} {anchor_text}')
+             if w.casefold() not in _STOP}
+    said = {w.casefold() for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", clause)}
+    return bool(words & said)
 
 
 def status_proven(status: str, span_text: str) -> bool:
-    """A span proves a status only when it says so plainly: no negation,
-    and for a cancellation nothing saying it is still on."""
-    rx = _STATUS_PROOF.get(status)
+    """The status rule without the item check (used by the pre-send check,
+    which already holds the span the build accepted)."""
+    rx = _STATED.get(status)
     text = span_text or ''
-    if not rx or not rx.search(text):
-        return False
-    if _CONDITIONAL_RE.search(text):
-        # "If you have already registered, please disregard", "Have you
-        # registered yet?", "If the game is cancelled due to rain": a
-        # condition or a question is not a fact.
-        return False
-    if status in ('done', 'cancelled') and _NEGATION_RE.search(text):
-        return False
-    if status == 'cancelled' and _STILL_ON_RE.search(text):
-        return False
-    return True
+    return bool(rx and rx.search(text) and not _STATUS_DISQUALIFY_RE.search(text))
 
 
 _ORDINALS = {'first': 1, 'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5,
              'sixth': 6, 'seventh': 7, 'eighth': 8, 'ninth': 9, 'tenth': 10,
              'eleventh': 11, 'twelfth': 12}
+_GRADE_TOKEN = (r'(?:\d{1,2}(?:st|nd|rd|th)?|k|kindergarten|pre-?k|first|second|third|'
+                r'fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)')
+# "Grade 1-3", "grades 2 and 4", "1st and 3rd graders", "K-2 families",
+# "3rd grade". The whole list or range is read, never just its last part.
 _GRADE_RE = re.compile(
-    r'\b(?:grade\s*(\d{1,2})|(\d{1,2}|first|second|third|fourth|fifth|sixth|'
-    r'seventh|eighth|ninth|tenth|eleventh|twelfth)(?:st|nd|rd|th)?[\s-]+grade(?:rs?)?|'
-    r'(kindergarten|pre-?k))\b', re.I)
+    r'\bgrades?\s+(' + _GRADE_TOKEN + r'(?:\s*(?:-|–|to|through|and|&|,|or)\s*'
+    + _GRADE_TOKEN + r')*)\b'
+    r'|\b(' + _GRADE_TOKEN + r'(?:\s*(?:-|–|to|through|and|&|,|or)\s*'
+    + _GRADE_TOKEN + r')*)[\s-]+grade(?:rs|s)?\b'
+    r'|\b(k\s*(?:-|–|to|through)\s*\d{1,2})\b(?=\s+(?:students|families|classes|kids))'
+    r'|\b(kindergarten(?:ers)?|pre-?k)\b', re.I)
+
+
+def _grade_value(tok: str):
+    t = tok.strip().lower().rstrip('.')
+    if t in ('k', 'kindergarten', 'kindergarteners', 'kindergartener'):
+        return 0
+    if t.replace('-', '') == 'prek':
+        return -1
+    if t in _ORDINALS:
+        return _ORDINALS[t]
+    m = re.match(r'(\d{1,2})', t)
+    return int(m.group(1)) if m else None
+
+
+def _grades_in(text: str) -> set:
+    """Every grade a span speaks to, ranges expanded."""
+    out = set()
+    for m in _GRADE_RE.finditer(text or ''):
+        phrase = next(g for g in m.groups() if g)
+        parts = re.split(r'(\s*(?:-|–|to|through|and|&|,|or)\s*)', phrase, flags=re.I)
+        toks = [p for p in parts[::2] if p.strip()]
+        seps = [p.strip().lower() for p in parts[1::2]]
+        vals = [_grade_value(t) for t in toks]
+        for i, v in enumerate(vals):
+            if v is None:
+                continue
+            out.add(v)
+            if i < len(seps) and seps[i] in ('-', '–', 'to', 'through') and \
+                    i + 1 < len(vals) and vals[i + 1] is not None:
+                out.update(range(v, vals[i + 1] + 1))
+    return out
 
 
 _WORD_NAMES = frozenset({
@@ -673,32 +773,37 @@ _WORD_NAMES = frozenset({
     'chase', 'hunter', 'major', 'ever', 'sage', 'reed', 'wade', 'drew',
     'may', 'june', 'july', 'august', 'april', 'summer', 'autumn', 'winter',
     'grace', 'hope', 'faith', 'joy', 'rose', 'lily', 'sky', 'river', 'sunny',
-    'angel', 'dawn', 'faye', 'eve', 'paige', 'page', 'brook', 'bay',
+    'angel', 'dawn', 'faye', 'eve', 'paige', 'page', 'brook', 'bay', 'ivy',
+    'violet', 'olive', 'pearl', 'ruby', 'scout', 'birdie', 'royal', 'king',
 })
 
 
 def _names_kid(name: str, text: str) -> bool:
-    """The name appears as a name: capitalised exactly as typed, and, for a
-    name that is also an ordinary word or a month (Will, May, August), in
-    a name-shaped way ("Will's", "Dear Will", "Will and Ava")."""
-    if not re.search(r'\b' + re.escape(name) + r"(?:'s)?\b", text):
+    """The name appears as a name. Always capitalised as typed and never
+    part of a hyphenated word ("Jack-o-lantern"). A name that is also an
+    ordinary word or a month (Will, May, Jack) counts only in the two
+    unmistakable shapes: a possessive ("Will's") or "Dear Will"."""
+    pat = r'(?<![\w-])' + re.escape(name) + r"(?![\w-])"
+    hits = list(re.finditer(pat, text))
+    if not hits:
         return False
     if name.casefold() not in _WORD_NAMES:
         return True
-    try:
-        from oneshot_digest import name_shaped_mention
-        return bool(name_shaped_mention(text, name))
-    except Exception:  # noqa: BLE001
-        return False
+    for m in hits:
+        after = text[m.end():m.end() + 2]
+        before = text[max(0, m.start() - 5):m.start()]
+        if after.startswith("'s") or after.startswith('’s') or re.search(r'\bDear\s+$', before):
+            return True
+    return False
 
 
 def kid_proven(kid: str, span_text: str, children: List[dict]) -> str:
     """The kid or kids the span names, or ''.
 
-    A registered first name (or typed nickname) in the span, or a grade
-    that fits exactly one registered kid. When the span names more than
-    one kid, the answer is all of them ("Jack,Lucie") and only when the
-    writer said the same set; it is never narrowed to one child."""
+    Registered names (or typed nicknames) written as names, and every
+    registered kid in every grade the span speaks to (a range or a list
+    gives every matching kid, never just one). The answer stands only
+    when the writer named exactly the same kids."""
     text = span_text or ''
     names = [c for c in children or [] if str(c.get('name') or '').strip()]
     found: List[str] = []
@@ -708,34 +813,20 @@ def kid_proven(kid: str, span_text: str, children: List[dict]) -> str:
             options.add(str(c.get('nickname')).strip())
         if any(_names_kid(o, text) for o in options if o):
             found.append(str(c.get('name')).strip())
-    grade_ambiguous = False
-    for m in _GRADE_RE.finditer(text):
-        g = (m.group(1) or m.group(2) or '').lower()
-        word = (m.group(3) or '').lower()
-        grade = 0 if word.startswith('kind') else (-1 if word else None)
-        if g:
-            grade = _ORDINALS.get(g) or int(g)
-        fits = [c for c in names if _grade_of(c) == grade]
-        if len(fits) == 1:
-            name = str(fits[0]['name']).strip()
-            if name not in found:
-                found.append(name)
-        else:
-            # A grade that fits no registered kid, or several: the span
-            # also speaks to children we cannot name.
-            grade_ambiguous = True
-    if not found or grade_ambiguous:
+    grades = _grades_in(text)
+    for c in names:
+        g = _grade_of(c)
+        name = str(c.get('name')).strip()
+        if g is not None and g in grades and name not in found:
+            found.append(name)
+    if not found:
         return ''
     order = [str(c.get('name')).strip() for c in names]
     found.sort(key=order.index)
     want = [w.strip().casefold() for w in str(kid or '').split(',') if w.strip()]
-    if len(found) == 1:
-        if not want or want == [found[0].casefold()]:
-            return found[0]
+    if want and sorted(want) != sorted(f.casefold() for f in found):
         return ''
-    if not want or sorted(want) == sorted(f.casefold() for f in found):
-        return ','.join(found)
-    return ''
+    return ','.join(found)
 
 
 def _grade_of(child: dict):
@@ -832,30 +923,83 @@ def _sender_org(sender: str) -> str:
     return name or 'an email'
 
 
-_KID_ANCHOR_ROLES = ('event_day', 'deadline', 'ask', 'time', 'condition')
+ANCHOR_ROLE = 'item'
+_ROLE_FIELD = {'event_day': 'date', 'deadline': 'date', 'booking_day': 'date',
+               'sent_day': 'date', 'changed_day': 'date', 'place': 'location',
+               'kid': 'child'}
 
 
-def _kid_tie(kid_fact: dict, resolved: List[dict], sources: Dict[str, dict]):
-    """The sentence of the row's own words that the kid span sits inside:
-    the same source, the same sentence as one of the row's day, deadline,
-    ask, clock or condition spans. None when there is no such sentence."""
-    src_id = kid_fact['span']['source']
-    text = (sources.get(src_id) or {}).get('text') or ''
-    ks, ke = kid_fact['span']['start'], kid_fact['span']['end']
+def _anchor_of(kind: str, resolved: List[dict]):
+    """The span that names the item: an ``item`` span if the writer gave
+    one, else the event's day span or the to-do's ask span, else the first
+    span. Every other fact must sit in this span's sentence."""
     for r in resolved:
-        if r is kid_fact or r['role'] not in _KID_ANCHOR_ROLES:
-            continue
-        if r['span']['source'] != src_id:
-            continue
-        lo, hi = sentence_bounds(text, r['span']['start'], r['span']['end'])
-        if lo <= ks and ke <= hi:
-            return (lo, hi)
+        if r['role'] == ANCHOR_ROLE:
+            return r
+    want = 'ask' if kind == 'action' else 'event_day'
+    for r in resolved:
+        if r['role'] == want:
+            return r
+    return resolved[0] if resolved else None
+
+
+def _within(sources: Dict[str, dict], anchor: dict, r: dict):
+    """``(lo, hi)`` of the anchor's sentence when ``r`` sits inside it, in
+    the same source; else None."""
+    if anchor is None or r['span']['source'] != anchor['span']['source']:
+        return None
+    text = (sources.get(anchor['span']['source']) or {}).get('text') or ''
+    lo, hi = sentence_bounds(text, anchor['span']['start'], anchor['span']['end'])
+    if lo <= r['span']['start'] and r['span']['end'] <= hi:
+        return (lo, hi)
     return None
+
+
+def _same_clock(a: str, b: str) -> bool:
+    def _n(x):
+        x = re.sub(r'\s+', ' ', str(x or '')).strip().upper().replace('.', '')
+        x = re.sub(r'^(\d{1,2})\s*(AM|PM)', r'\1:00 \2', x)
+        x = re.sub(r'^0(\d):', r'\1:', x)
+        return x
+    return bool(a) and _n(a) == _n(b)
+
+
+def writer_agrees(field: str, copied, writer_value, end_copied='', end_writer='') -> bool:
+    """The second reading: the writer's own resolved value for this fact
+    must equal the code's copy. They are produced by two different readers
+    (the model reading the email, the code reading the span); a fact either
+    has both agreeing or it is blank. No writer value is no agreement."""
+    if writer_value in (None, ''):
+        return False
+    w = str(writer_value).strip()
+    if field == 'date':
+        if w[:10] != str(copied)[:10]:
+            return False
+        return str(end_writer or '')[:10] == str(end_copied or '')[:10]
+    if field == 'time':
+        return _same_clock(copied, w)
+    if field == 'amount':
+        return all(a in str(copied) for a in re.findall(r'\$\s?\d[\d,]*(?:\.\d{2})?', w)) \
+            and bool(re.findall(r'\$', w))
+    if field == 'child':
+        return sorted(x.strip().casefold() for x in w.split(',') if x.strip()) == \
+            sorted(x.strip().casefold() for x in str(copied).split(',') if x.strip())
+    return _norm_ws(w).casefold() == _norm_ws(copied).casefold()
 
 
 def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
               family_user_id: str, counts: dict) -> Optional[dict]:
     """One writer row turned into a letter row whose every fact is a copy.
+
+    The defaults are strict on purpose (independent review, Oct 19):
+    - every fact must sit in the same sentence of the same email as the
+      row's anchor span (the words that name the item), or it is blank;
+    - a fact the code cannot resolve to exactly one value is blank, never
+      a best guess;
+    - a fact is kept only when the writer's own resolved value agrees with
+      the code's copy (two readers, or nothing);
+    - a status is never inferred: only a plain, unconditional statement in
+      the anchor's own clause moves a row; otherwise it stays open.
 
     Returns the row, or None only when the writer gave nothing usable (no
     label and no fact). Raises ``AccountIsolation`` for a foreign source."""
@@ -883,14 +1027,16 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             _counter(counts, 'span_not_found')
             continue
         resolved.append(dict(role=role, field=str(f.get('field') or '').lower(),
-                             series=bool(f.get('series')), span=span))
+                             series=bool(f.get('series')), span=span,
+                             value=f.get('value'), end_value=f.get('end_value'),
+                             time_value=f.get('time_value')))
 
     row: dict = {'_fact_copy': True, '_facts': [], '_blanked': blanked,
                  '_fact_copy_kind': kind}
-    primary = next((r['span']['source'] for r in resolved), '')
-    src0 = sources.get(primary) or {}
-    email_id = src0.get('email_id', '')
-    row['gmail_id'] = email_id
+    anchor = _anchor_of(kind, resolved)
+    src0 = sources.get(anchor['span']['source']) if anchor else {}
+    src0 = src0 or {}
+    row['gmail_id'] = src0.get('email_id', '')
     row['source_email_id'] = ''
     row['source_subject'] = src0.get('subject', '')
     row['source_sender'] = src0.get('sender', '')
@@ -898,71 +1044,104 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
     for key in ('account_id', 'user_id', 'owner_id'):
         row[key] = str(family_user_id or '')
 
-    def _anchor(r):
-        return (sources.get(r['span']['source']) or {}).get('sent')
+    def _blank(field, role, reason):
+        row['_blanked'].append({'field': field, 'role': role, 'reason': reason})
+        _counter(counts, f'blanked_{field}')
+
+    tied = []
+    for r in resolved:
+        tie = _within(sources, anchor, r)
+        if tie is None:
+            # A fact from another sentence, or another email, is not this
+            # row's fact (the Oct 14 class: a clock or a place borrowed
+            # from the next item in a newsletter).
+            _blank(_ROLE_FIELD.get(r['role'], r['role']), r['role'], 'not_in_row_sentence')
+            continue
+        r['tie'] = tie
+        tied.append(r)
+    anchor_text = anchor['span']['text'] if anchor else ''
+
+    def _anchor_date(r):
+        return (sources.get(r['span']['source']) or {})
 
     def _record(field, value, r, extra=None):
         entry = {'field': field, 'value': value, 'role': r['role'],
                  'source': r['span']['source'], 'start': r['span']['start'],
                  'end': r['span']['end'], 'quote': r['span']['text'],
-                 'series': r.get('series', False)}
+                 'series': r.get('series', False), 'tie': list(r['tie']),
+                 'writer_value': r.get('value'),
+                 'writer_end_value': r.get('end_value')}
         if extra:
             entry.update(extra)
         row['_facts'].append(entry)
 
-    def _blank(field, role, reason):
-        row['_blanked'].append({'field': field, 'role': role, 'reason': reason})
-        _counter(counts, f'blanked_{field}')
+    def _keep(field, copied, r, end_copied=''):
+        if writer_agrees(field, copied, r.get('value'), end_copied, r.get('end_value')):
+            return True
+        _blank(field, r['role'], 'writer_disagrees' if r.get('value') not in (None, '')
+               else 'no_second_reading')
+        return False
 
     date_role = 'deadline' if kind == 'action' else 'event_day'
     day = end_day = ''
-    for r in resolved:
+    for r in tied:
         if r['role'] not in DATE_ROLES:
             continue
         if r['role'] != date_role:
-            # A booking day, a sent day, a changed day: evidence, not the date.
             _counter(counts, f'date_role_{r["role"]}_not_used')
             continue
         if day:
             _blank('date', r['role'], 'second_date_span')
             continue
+        src = _anchor_date(r)
         if r.get('series'):
-            s, e, why = copy_series(r['span']['text'], _anchor(r))
+            s, e, why = copy_series(r['span']['text'], src.get('sent'))
         else:
-            s, e, why = copy_date(r['span']['text'], _anchor(r))
+            s, e, why = copy_date(r['span']['text'], src.get('sent'))
         if not s:
             _blank('date', r['role'], why)
             continue
+        if not _keep('date', s, r, e):
+            continue
         day, end_day = s, e
-        _record('date', s, r)
-        if e:
-            row['_facts'][-1]['end_value'] = e
+        _record('date', s, r, {'end_value': e} if e else None)
 
     clock = place = amount = ''
     conditions: List[str] = []
     kid = ''
     ask_span = None
     status = 'open'
-    for r in resolved:
+    for r in tied:
         role, text = r['role'], r['span']['text']
         if role == 'place':
             v, why = copy_place(r['span'], sources)
-            if v and not place:
+            if not v:
+                _blank('location', role, why)
+            elif not place and (r.get('value') in (None, '') or writer_agrees('location', v, r.get('value'))):
                 place = v
                 _record('location', v, r)
-            elif not v:
-                _blank('location', role, why)
-        elif role in ('event_day', 'deadline') and not clock:
+        elif role in (date_role, 'time') and not clock:
+            # The clock comes from the day span or its own span, and the
+            # writer's own reading of it ("time_value", or "value" on a
+            # time span) must agree.
             v, _why = copy_time(text)
-            if v:
+            if not v:
+                if role == 'time':
+                    _blank('time', role, _why)
+                continue
+            tv = r.get('value') if role == 'time' else r.get('time_value')
+            if writer_agrees('time', v, tv):
                 clock = v
-                _record('time', v, r)
+                _record('time', v, r, {'writer_value': tv})
+            else:
+                _blank('time', role, 'writer_disagrees' if tv not in (None, '')
+                       else 'no_second_reading')
         elif role == 'amount':
             v, why = copy_amount(text)
-            if v:
+            if v and _keep('amount', v, r):
                 amount = v if not amount else amount
                 _record('amount', v, r)
-            else:
+            elif not v:
                 _blank('amount', role, why)
         elif role == 'condition':
             v, why = copy_condition(text)
@@ -978,37 +1157,25 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             else:
                 _blank('ask', role, 'not_an_ask')
         elif role == 'kid':
-            tie = _kid_tie(r, resolved, sources)
-            if tie is None:
-                # A kid named in another email or another sentence is not
-                # this row's kid.
-                _blank('child', role, 'kid_not_in_row_sentence')
-                continue
             v = kid_proven(raw.get('kid'), text, children)
-            if not v and _FAMILY_RE.search(text):
+            if not v and _FAMILY_RE.search(text) and str(raw.get('kid') or '') == 'Family':
                 v = 'Family'
-            if v and not kid:
+            if v and not kid and writer_agrees('child', v, raw.get('kid')):
                 kid = v
                 _record('child', v, r, {'claim': str(raw.get('kid') or ''),
-                                        'tie': list(tie)})
+                                        'writer_value': raw.get('kid')})
             elif not v:
                 _blank('child', role, 'kid_not_named')
         elif role == 'status':
             want = str(raw.get('status') or '').strip().lower()
-            if want in STATUSES and want != 'open' and status_proven(want, text):
+            src_text = (sources.get(r['span']['source']) or {}).get('text') or ''
+            lo, hi = _clause_of(src_text, r['span']['start'], r['span']['end'])
+            if want in STATUSES and want != 'open' and status_stated(
+                    want, text, src_text[lo:hi], label, anchor_text):
                 status = want
                 _record('status', want, r)
             elif want and want != 'open':
-                _blank('status', role, 'status_not_proven')
-    # A clock may also sit in its own span ("Games open at 11:00 a.m.").
-    if not clock:
-        for r in resolved:
-            if r['role'] == 'time' or r['field'] == 'time':
-                v, _why = copy_time(r['span']['text'])
-                if v:
-                    clock = v
-                    _record('time', v, r)
-                    break
+                _blank('status', role, 'status_not_stated')
 
     desc_parts = []
     if amount:
@@ -1018,7 +1185,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
     if kind == 'action':
         if status in ('done', 'no_action_needed'):
             row.update({'task': label or 'To-do', 'deadline': day or None,
-                        'child': kid, 'time': clock, 'location': place, 'description': '; '.join(desc_parts),
+                        'child': kid, 'time': clock, 'location': place,
+                        'description': '; '.join(desc_parts),
                         'urgency': 'medium', 'parent_actionable': 1,
                         '_fact_copy_state': status})
             _counter(counts, f'todo_{status}')
@@ -1027,10 +1195,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             # An obligation nobody can show was asked: a neutral note, in
             # the source's own words, never an imperative.
             note = conditions[0] if conditions else ''
-            quote = note or next((r['span']['text'] for r in resolved
-                                  if r['role'] not in DATE_ROLES), '')
-            # A deadline's day is not the day of anything: the note
-            # carries no date, and the dropped fact is counted.
+            quote = note or anchor_text
             dropped = [f for f in row['_facts'] if f['field'] in ('date', 'time')]
             if dropped:
                 row['_facts'] = [f for f in row['_facts'] if f not in dropped]
@@ -1151,6 +1316,9 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
     piece = text[s:e]
     if _norm_ws(piece) != _norm_ws(fact.get('quote')):
         return None
+    tie = fact.get('tie') or []
+    if len(tie) != 2 or not (tie[0] <= s and e <= tie[1]):
+        return None
     field = fact['field']
     if field == 'date':
         if fact.get('series'):
@@ -1172,12 +1340,6 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
     if field == 'status':
         return fact.get('value') if status_proven(fact.get('value'), piece) else ''
     if field == 'child':
-        tie = fact.get('tie') or []
-        if len(tie) != 2 or not (tie[0] <= s and e <= tie[1]):
-            return ''
-        lo, hi = sentence_bounds(text, s, e)
-        if not (tie[0] <= lo and hi <= tie[1]):
-            return ''
         value = fact.get('value')
         if value == 'Family':
             return value if _FAMILY_RE.search(piece) else ''
@@ -1186,91 +1348,42 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
 
 
 def second_reading(fact: dict, piece: str, anchor: Optional[date]) -> bool:
-    """A second, separately written reading of one copied fact.
+    """The second reading, sharing no code with the copier.
 
-    The copy rules above read the span one way; this checks the result
-    another way, so a wrong copying rule cannot certify itself. Dates with
-    a written month or a slash are read again by ``date_reader`` (a
-    different parser); a weekday-only date must fall on the weekday the
-    span names, within two weeks after the send day, and in a later week
-    when the span says "next"; a last day must be written in the span. A
-    clock's hour must be written with an a.m./p.m. somewhere after it. A
-    kid's name must be written with its capital. A disagreement blanks
-    the fact; the row stays."""
+    Two readers must agree or the fact is blank: the writer's own resolved
+    value for the fact (``writer_value``, what the model read in the email)
+    against the code's copy. A written date is also read by ``date_reader``,
+    a separate parser; it must find the same day. The copier's own rules
+    are not run again here."""
     field = fact.get('field')
     value = fact.get('value')
-    if field == 'date':
-        try:
-            start = date.fromisoformat(str(value))
-        except ValueError:
+    if field in ('date', 'time', 'amount', 'child'):
+        if not writer_agrees(field, value, fact.get('writer_value'),
+                             fact.get('end_value') or '', fact.get('writer_end_value') or ''):
             return False
+    if field == 'date' and re.search(_MONTH_ALT + r'\.?\s+\d|\b\d{1,2}/\d{1,2}\b',
+                                     piece, re.I):
         import date_reader
-        written = bool(re.search(_MONTH_ALT + r'\.?\s+\d|\b\d{1,2}/\d{1,2}\b',
-                                 piece, re.I))
-        if written:
-            seen = {h['date'] for h in date_reader.find_dates(piece, anchor=anchor)}
-            if start.isoformat() not in seen:
-                return False
-        else:
-            if anchor is None:
-                return False
-            gap = (start - anchor).days
-            m = _WEEKDAY_ORDINAL_RE.search(piece)
-            if m:
-                if start.day != int(m.group(2)):
-                    return False
-            elif not (0 <= gap <= 13):
-                return False
-            named = {_WEEKDAYS[w.group(1).lower()] for w in _WEEKDAY_RE.finditer(piece)}
-            if named and start.weekday() not in named:
-                return False
-            if not named and not re.search(r'\b(today|tonight|tomorrow)\b', piece, re.I):
-                return False
-            if re.search(r'\bnext\b', piece, re.I) and \
-                    start.isocalendar()[:2] == anchor.isocalendar()[:2]:
-                return False
-        end = fact.get('end_value')
-        if end:
-            try:
-                last = date.fromisoformat(str(end))
-            except ValueError:
-                return False
-            if last <= start or (last - start).days > (366 if fact.get('series') else 120):
-                return False
-            if not re.search(r'\b0?' + str(last.day) + r'(?:st|nd|rd|th)?\b', piece):
-                return False
-        return True
-    if field == 'time':
-        if str(value).startswith('12:00 PM') and re.search(r'\bnoon\b', piece, re.I):
-            return True
-        hour = str(value).split(':')[0]
-        return bool(re.search(r'\b' + hour + r'(?::\d{2})?\b[^\n]*?\b[ap]\.?\s*m\b',
-                              piece, re.I))
-    if field == 'amount':
-        return all(a.replace(' ', '') in piece.replace(' ', '')
-                   for a in str(value).split(', '))
-    if field == 'child':
-        if value == 'Family':
-            return bool(_FAMILY_RE.search(piece))
-        return all(re.search(r'\b' + re.escape(n), piece) or _GRADE_RE.search(piece)
-                   for n in str(value).split(','))
+        seen = {h['date'] for h in date_reader.find_dates(piece, anchor=anchor)}
+        if str(value) not in seen:
+            return False
     return True
 
 
 def presend_check(parsed: dict, sources: Dict[str, dict],
                   family_user_id: str) -> dict:
-    """Read every copied fact again from its span, with the same copying
-    rules, and blank any fact that cannot be reproduced or that the row no
-    longer says. Rows always stay. A row citing another account's message
-    stops the build. Counts what it blanked.
+    """Check every copied fact once more before the letter goes out, and
+    blank any fact that fails. Rows always stay. A row citing another
+    account's message stops the build. Counts what it blanked.
 
-    What this catches: offsets that moved, a quote that is no longer in
-    the source, a row field changed after the copy, a value with no span
-    at all. Each fact is then read a second time by ``second_reading``,
-    written separately from the copy rules, so a wrong copying rule
-    cannot certify itself; when the two readings disagree the fact is
-    blanked. The fixture cases and an independent reviewer remain the
-    check on both."""
+    Two separate checks. First, the copy still holds: the quote is at its
+    offsets, still inside the row's anchor sentence, the code's rule gives
+    the same value, and the row still says it (catches a fact changed or
+    moved after the copy). Second, an independent reading agrees
+    (``second_reading``): the writer's own resolved value matches, and a
+    written date is found by ``date_reader`` too. A wrong copying rule
+    cannot certify itself, because the writer and ``date_reader`` never
+    run the copier's code."""
     counts = parsed.setdefault('_fact_copy_counts', {})
     children = parsed.get('_fact_copy_children') or []
     checked = 0
@@ -1365,34 +1478,49 @@ Read the SOURCES and list what the parent needs this week and soon: events
 the kids go to, and things the parent must do. Leave out marketing, adult
 errands, and anything for a child who is not on file.
 
-YOU NEVER WRITE A FACT. You write a short label (a few words: what it is,
-never when, where or how much) and you POINT at the words that state each
-fact. For every fact give the SOURCE id exactly as written above, and a
-"quote" copied exactly from that source's text (the shortest phrase that
-holds the whole fact, e.g. "Saturday and Sunday, October 18-19"). Give
-"start" and "end" character offsets into that source's text if you can.
+YOU NEVER WRITE A FACT INTO THE LETTER. You write a short label (a few
+words: what it is, never when, where or how much) and you POINT at the
+words that state each fact. For every fact give the SOURCE id exactly as
+written above, and a "quote" copied exactly from that source's text (the
+shortest phrase that holds the whole fact, e.g. "Saturday and Sunday,
+October 18-19"). Give "start" and "end" character offsets if you can.
+
+Every row has one "item" fact: the words that name the thing itself
+("The fall concert is Thursday, November 12 at 7:00 p.m."). Every other
+fact of the row must come from that SAME sentence of that SAME email;
+anything said elsewhere will be dropped, so leave it out.
 
 Each fact has a role:
+- item: the words that name the thing.
 - event_day: the day (or days) the event happens. Mark "series": true when
   the quote is a written list of dates.
 - deadline: the day a to-do is due. Never the event's own day unless the
   source says the to-do is due that day.
 - booking_day, sent_day, changed_day: dates that are NOT the event or the
-  deadline (when a booking opens, when the email was sent, when something
-  changed). Label them so; they are never copied as the date.
-- place, amount, condition (an "only if", an "optional", a color, a
+  deadline. Label them so; they are never copied as the date.
+- time, place, amount, condition (an "only if", an "optional", a color, a
   must-bring), ask (the words that ask the parent to do the to-do), kid
-  (words that say which child or grade), status (words that say it is
-  cancelled, done, or that no action is needed).
+  (words that say which child or grade), status (words that say it IS
+  cancelled, done, or that no action is needed; never a maybe, an if, or
+  a past year).
 
-A to-do needs an "ask" fact. If a clock time is stated, include it inside
-the event_day or deadline quote or as its own "time" fact.
+Also give YOUR OWN READING of each fact, so it can be checked:
+- event_day / deadline: "value" as YYYY-MM-DD (and "end_value" for the
+  last day of a range or series), worked out from that email's own sent
+  date; if a clock is in the quote, "time_value" like "9:00 AM".
+- time: "value" like "9:00 AM". amount: "value" exactly as written.
+If you cannot tell one exact value, leave that fact out. A fact whose
+reading does not match the code's copy is left blank.
+
+A to-do needs an "ask" fact stated plainly (please, must, is due, or a
+command). "Should", "if you would like", "you do not need to" are not
+asks.
 
 Return STRICT JSON only:
-{{"rows": [{{"kind": "event|todo", "label": str, "kid": "registered name, Family, or ''",
+{{"rows": [{{"kind": "event|todo", "label": str, "kid": "registered name(s) comma-separated, Family, or ''",
   "status": "open|cancelled|done|no_action_needed",
   "facts": [{{"role": str, "source": str, "quote": str, "start": int, "end": int,
-             "series": false}}]}}]}}
+             "value": str, "end_value": str, "time_value": str, "series": false}}]}}]}}
 
 SOURCES:
 
