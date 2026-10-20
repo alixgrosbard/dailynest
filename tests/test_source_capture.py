@@ -1181,3 +1181,72 @@ def test_picture_part_that_raises_is_still_reported(store, monkeypatch):
     client._extract_image_attachments(_message()['payload'], 'm1')
     assert any(f['reason'] == 'transcription_incomplete'
                and f.get('status') == 'failed' for f in build.failures)
+
+
+# ---------------------------------------------------------------------------
+# Review of 6a122f9 (each written to fail on that commit)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('status', [
+    {'empty': 1, 'partial': 0}, {'empty': 0, 'partial': 1}])
+def test_resume_keeps_the_unread_pdf(store, monkeypatch, status):
+    """Attempt 1 read a picture PDF with no text (or only some) and was
+    killed. Attempt 2 takes the email from its checkpoint: still not
+    complete."""
+    client = _client(monkeypatch)
+    monkeypatch.setattr(client, '_extract_pdf_text_with_status',
+                        lambda payload, mid: dict({
+                            'text': '', 'parts': 1, 'errored': 0,
+                            'ocred': 0, 'empty_filenames': []}, **status))
+    first = source_capture.Build('user-a', store=store)
+    client._source_capture = first
+    body = client._get_email_details('m1')['_source_archive_body']
+    client._source_capture = None
+    assert first.finish('error')['summary']['complete'] is False
+    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'transcription_incomplete'
+               and f.get('kind') == 'pdf' and f.get('from_checkpoint')
+               for f in inv['failures'])
+
+
+def test_resume_keeps_a_failed_image_read(store, monkeypatch):
+    client = _client(monkeypatch, read_status='uncertain',
+                     read_text='Fall carnival Sat')
+    first = source_capture.Build('user-a', store=store)
+    client._source_capture = first
+    body = client._get_email_details('m1')['_source_archive_body']
+    client._source_capture = None
+    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    assert inv['summary']['complete'] is False
+
+
+def test_typed_cover_plus_scanned_page_is_partial(monkeypatch):
+    """A PDF whose cover has text and whose calendar page is a picture
+    that gave no text was only partly read."""
+    import sys
+    import types
+    GmailClient = _real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+
+    class _P:
+        def __init__(self, text):
+            self._t = text
+
+        def extract_text(self):
+            return self._t
+
+    class _R:
+        def __init__(self, _buf):
+            self.pages = [_P('Cover letter text'), _P('')]
+
+    monkeypatch.setitem(sys.modules, 'pypdf',
+                        types.SimpleNamespace(PdfReader=_R))
+    monkeypatch.setattr(client, '_ocr_pdf_page_images',
+                        lambda reader, name: '', raising=False)
+    payload = {'parts': [{'mimeType': 'application/pdf',
+                          'filename': 'cal.pdf',
+                          'body': {'data': b64(b'%PDF-1.4 fake')}}]}
+    out = client._extract_pdf_text_with_status(payload, 'm1')
+    assert 'Cover letter text' in out['text']
+    assert out['partial'] == 1

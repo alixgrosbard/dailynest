@@ -627,11 +627,33 @@ class Build:
         complete."""
         mid = str(message_id)
         owner = self._owner(owner_id)
+        # What the reader said about its own work. Recorded as failures on
+        # this build AND written into the stored part list, so a later
+        # attempt that takes this email from its checkpoint (where the
+        # reader's 'empty' and 'partial' still count as finished) cannot
+        # read as complete.
+        gaps = _extraction_gaps(extraction or {})
+        with self._lock:
+            # Reads already reported on this build (an image read that
+            # failed); carried into the part list, not recorded twice.
+            gaps += [dict({k: v for k, v in f.items()
+                           if k not in ('source_id', 'stage')},
+                          from_note=True)
+                     for f in self.failures
+                     if f.get('source_id') == mid
+                     and f.get('reason') == 'transcription_incomplete']
+        for gap in gaps:
+            if gap.get('from_note'):
+                continue
+            detail = {k: v for k, v in gap.items() if k != 'reason'}
+            self.failure(mid, 'attachment', gap['reason'], **detail)
         try:
             self._capture_message(mid, message or {}, body or '',
                                   raw_html or '', transcripts or {}, owner,
                                   dict(extractor_versions or {}),
-                                  int(linked_pages or 0))
+                                  int(linked_pages or 0),
+                                  [{k: v for k, v in g.items()
+                                    if k != 'from_note'} for g in gaps])
             if linked_pages:
                 self.uncaptured('linked_page', mid, pages=int(linked_pages))
         except Exception as e:                              # noqa: BLE001
@@ -639,22 +661,6 @@ class Build:
                          error_type=type(e).__name__)
         finally:
             self._drop_memo(mid)
-        ex = extraction or {}
-        if ex.get('status') and ex.get('status') != 'completed':
-            self.failure(mid, 'attachment', 'transcription_incomplete',
-                         status=str(ex.get('status')))
-        if ex.get('pdf_failed'):
-            self.failure(mid, 'attachment', 'pdf_read_failed')
-        if ex.get('pdf_unread'):
-            # A picture PDF whose pages gave no text: its dates were never
-            # read, whatever the reason.
-            self.failure(mid, 'attachment', 'transcription_incomplete',
-                         kind='pdf', status='no_text',
-                         parts=int(ex['pdf_unread']))
-        if ex.get('pdf_partial'):
-            self.failure(mid, 'attachment', 'transcription_incomplete',
-                         kind='pdf', status='partial',
-                         parts=int(ex['pdf_partial']))
 
     def mailbox_unread(self, mailbox_user_id: str, reason: str,
                        **detail) -> None:
@@ -717,7 +723,8 @@ class Build:
         return {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
 
     def _capture_message(self, mid, message, body, raw_html, transcripts,
-                         owner, versions, linked_pages=0):
+                         owner, versions, linked_pages=0,
+                         extraction_gaps=None):
         payload = message.get('payload') or {}
         headers = {str(h.get('name', '')).lower(): h.get('value', '')
                    for h in (payload.get('headers') or [])
@@ -774,6 +781,7 @@ class Build:
         # A followed link page fed this body; it is not stored, so a resume
         # that takes this email from its checkpoint must say so too.
         manifest = {'body_sha256': body_sha, 'linked_pages': linked_pages,
+                    'extraction_gaps': list(extraction_gaps or []),
                     'parts': [
             {k: r.get(k) for k in _MANIFEST_KEYS} for r in records]}
         with self._lock:
@@ -995,6 +1003,11 @@ class Build:
                 self.uncaptured('linked_page', sid,
                                 pages=int(manifest['linked_pages']),
                                 from_checkpoint=True)
+            for gap in manifest.get('extraction_gaps') or []:
+                detail = {k: v for k, v in gap.items() if k != 'reason'}
+                self.failure(sid, 'attachment',
+                             gap.get('reason') or 'transcription_incomplete',
+                             from_checkpoint=True, **detail)
             parts = [dict(p) for p in manifest.get('parts') or []]
             entry['parts'] = parts
             for part in parts:
@@ -1037,6 +1050,24 @@ class Build:
             print(f'[source-capture] inventory not stored: '
                   f'{type(e).__name__}')
         return inv
+
+
+def _extraction_gaps(ex: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The reader's own report on a message, as failure records."""
+    gaps: List[Dict[str, Any]] = []
+    if ex.get('status') and ex.get('status') != 'completed':
+        gaps.append({'reason': 'transcription_incomplete',
+                     'status': str(ex.get('status'))})
+    if ex.get('pdf_failed'):
+        gaps.append({'reason': 'pdf_read_failed'})
+    if ex.get('pdf_unread'):
+        # A picture PDF whose pages gave no text: its dates were never read.
+        gaps.append({'reason': 'transcription_incomplete', 'kind': 'pdf',
+                     'status': 'no_text', 'parts': int(ex['pdf_unread'])})
+    if ex.get('pdf_partial'):
+        gaps.append({'reason': 'transcription_incomplete', 'kind': 'pdf',
+                     'status': 'partial', 'parts': int(ex['pdf_partial'])})
+    return gaps
 
 
 def _part_accounted(part: Dict[str, Any]) -> bool:

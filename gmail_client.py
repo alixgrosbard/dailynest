@@ -1083,6 +1083,7 @@ class GmailClient:
                 reader = PdfReader(io.BytesIO(pdf_bytes))
                 pages_text = []
                 page_errors = 0
+                pages_without_text = 0
                 for page in reader.pages:
                     try:
                         t = page.extract_text() or ''
@@ -1091,8 +1092,13 @@ class GmailClient:
                         page_errors += 1
                     if t.strip():
                         pages_text.append(t.strip())
+                    else:
+                        # A page with no text layer beside pages that have
+                        # one (a typed cover plus a scanned calendar) was
+                        # not read. Only source capture looks at this.
+                        pages_without_text += 1
                 filename = part.get('filename') or 'attachment.pdf'
-                if pages_text and page_errors:
+                if pages_text and (page_errors or pages_without_text):
                     result['partial'] += 1
                 if pages_text:
                     chunks.append(f"[{filename}]\n" + '\n\n'.join(pages_text))
