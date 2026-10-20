@@ -189,17 +189,18 @@ def _handled_titles(db, user_id):
     """Titles of to-dos and events this family tapped Done or Hide on in
     the last 60 days, so a missed-asks check does not count them."""
     out = []
+    since = (datetime.now(timezone.utc) - timedelta(days=60)).strftime(
+        '%Y-%m-%d %H:%M:%S')
     queries = (
         "SELECT task FROM action_items WHERE user_id = ? AND "
-        "(done = 1 OR dismissed_at IS NOT NULL) AND "
-        "created_at >= datetime('now', '-60 days')",
+        "(done = 1 OR dismissed_at IS NOT NULL) AND created_at >= ?",
         "SELECT title FROM pending_events WHERE user_id = ? AND "
-        "dismissed_at IS NOT NULL AND created_at >= datetime('now', '-60 days')",
+        "dismissed_at IS NOT NULL AND created_at >= ?",
     )
     for q in queries:
         try:
             with db._connection() as conn:
-                out += [r[0] for r in conn.execute(q, (user_id,)).fetchall()
+                out += [r[0] for r in conn.execute(q, (user_id, since)).fetchall()
                         if r and r[0]]
         except Exception:  # noqa: BLE001
             continue
