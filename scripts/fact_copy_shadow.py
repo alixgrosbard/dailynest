@@ -3,7 +3,7 @@
 
     python scripts/fact_copy_shadow.py CAPTURE.json [--writer ROWS.json]
         [--delivered DELIVERED.html] [--kids KIDS.json] [--tz ZONE]
-        [--out DIR]
+        [--out DIR] [--reader]
 
 CAPTURE.json is one file from /admin/grader-captures (customer emails;
 keep it private and never commit it). Without --writer the real writer is
@@ -40,6 +40,9 @@ def main(argv=None):
     ap.add_argument('--tz', default='America/New_York')
     ap.add_argument('--label', default='family')
     ap.add_argument('--out')
+    ap.add_argument('--reader', action='store_true',
+                    help='also run the independent second reader (another vendor than '
+                         'the writer; one call per email part)')
     args = ap.parse_args(argv)
 
     import fact_copy_compare as fcc
@@ -65,13 +68,18 @@ def main(argv=None):
         with open(args.delivered, encoding='utf-8') as fh:
             delivered = {'html': fh.read(), 'source': 'resend', 'why': ''}
 
+    reader = None
+    if args.reader:
+        import fact_reader
+        reader = fact_reader.make_reader()
     result = fcc.run_family(capture, children=kids,
                             user_id=str(capture.get('user_id') or 'shadow'),
                             tz_name=args.tz, family_label=args.label,
-                            delivered=delivered, writer_payload=writer)
+                            delivered=delivered, writer_payload=writer, reader=reader)
     summary = {'inventory_status': inv['status'], 'refused': result['refused'],
                'report': result['report'], 'differences': result['differences'],
-               'writer': result['writer']}
+               'writer': result['writer'],
+               'reader_usage': dict(getattr(reader, 'usage', {}) or {})}
     print(json.dumps(summary, indent=1, default=str))
     if args.out:
         os.makedirs(args.out, exist_ok=True)

@@ -731,7 +731,8 @@ def test_round3_forwarded_and_quoted_parts_have_their_own_send_day():
     assert fc.sent_at(src, src['text'].index('Practice')) == date(2026, 10, 14)
     prompt = fc.build_prompt(KIDS, [_email('fw', 'Mon, 19 Oct 2026 08:00:00 -0400', body)],
                              '2026-10-20', 'America/New_York', UID)
-    assert 'was sent 2026-10-15' in prompt and 'was sent 2026-10-14' in prompt
+    assert 'part. Sent: 2026-10-15' in prompt and 'part. Sent: 2026-10-14' in prompt
+    assert 'Sent: 2026-10-19' in prompt
 
 
 def test_round3_an_unreadable_quoted_header_gives_no_relative_day():

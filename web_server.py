@@ -25169,6 +25169,7 @@ def admin_fact_copy_shadow():
     day = (request.args.get('day') or fact_copy_compare.PILOT_DAY).strip()
     file = (request.args.get('file') or '').strip()
     execute = request.args.get('execute') == '1'
+    with_reader = request.args.get('reader') == '1'
     db = Database()
     if not execute:
         return {'dry_run': True, 'families': [
@@ -25200,7 +25201,8 @@ def admin_fact_copy_shadow():
                     break
                 try:
                     res = fact_copy_compare.shadow_for_family(
-                        Database(), e, file=file, day=day, execute=True)
+                        Database(), e, file=file, day=day, execute=True,
+                        with_reader=with_reader)
                     print(f'[fact-copy] done {fact_copy_compare.log_summary(res)}')
                 except Exception as exc:  # noqa: BLE001
                     print(f'[fact-copy] {fact_copy_compare.family_handle(e)} '

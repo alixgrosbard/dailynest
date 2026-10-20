@@ -343,10 +343,13 @@ def household_ids(db, user_id: str) -> List[str]:
 
 def run_family(capture: dict, *, children: List[dict], user_id: str, tz_name: str,
                family_label: str, delivered: dict, writer_payload: Optional[dict] = None,
-               client=None, model=None, household: Optional[List[str]] = None) -> dict:
+               client=None, model=None, household: Optional[List[str]] = None,
+               reader=None) -> dict:
     """Build the shadow letter from one capture and lay it beside the
     delivered one. ``writer_payload`` given: no model call (canned rows).
-    Returns the two HTML pages plus the numbers; writes nothing."""
+    ``reader``: the independent second reader (``fact_reader``), off
+    unless given. Returns the two HTML pages plus the numbers; writes
+    nothing."""
     import fact_copy
     inv = inventory(capture)
     day = inv['letter_day'] or date.today().isoformat()
@@ -362,7 +365,7 @@ def run_family(capture: dict, *, children: List[dict], user_id: str, tz_name: st
         except Exception:
             pass
     parsed = fact_copy.build_letter(writer_payload, emails, children, user_id, tz_name, day,
-                                    household_ids=household)
+                                    household_ids=household, reader=reader)
     if parsed.get('error'):
         shadow_html = ''
         diffs = [{'title': '(whole letter)', 'what': 'refused: ' + parsed['error']}]
@@ -407,7 +410,7 @@ def pick_capture(user_id: str, file: str = '', day: str = PILOT_DAY):
 
 def shadow_for_family(db, email: str, *, file: str = '', day: str = PILOT_DAY,
                       execute: bool = False, writer_payload: Optional[dict] = None,
-                      fetch_fn=None) -> dict:
+                      fetch_fn=None, with_reader: bool = False) -> dict:
     """One pilot family. Dry (``execute`` False): the capture's inventory
     only, no model call, nothing saved. Execute: one writer call, the
     shadow letter and the comparison page saved to the shadow folder.
@@ -437,10 +440,20 @@ def shadow_for_family(db, email: str, *, file: str = '', day: str = PILOT_DAY,
     tz_name = str(user.get('timezone') or 'America/New_York')
     delivered = delivered_for_capture(db, user['id'], capture, fetch_fn=fetch_fn)
     handle = family_handle(email)
+    reader = None
+    if with_reader:
+        import fact_reader
+        try:
+            reader = fact_reader.make_reader()
+        except Exception as exc:  # noqa: BLE001
+            out['reader_error'] = f'second reader not available: {type(exc).__name__}'
+            return out
     result = run_family(capture, children=children, user_id=str(user['id']),
                         tz_name=tz_name, family_label=handle,
                         delivered=delivered, writer_payload=writer_payload,
-                        household=household_ids(db, str(user['id'])))
+                        household=household_ids(db, str(user['id'])), reader=reader)
+    if reader is not None:
+        out['reader_usage'] = dict(getattr(reader, 'usage', {}) or {})
     import oneshot_digest as od
     base = f'{handle}-factcopy@shadow.example'
     out['delivered_source'] = delivered.get('source')

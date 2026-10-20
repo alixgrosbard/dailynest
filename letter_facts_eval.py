@@ -363,9 +363,16 @@ def _build_fact_copy_case(case: dict, db, uid: str, emails: List[dict],
             emails[i]['source_mailbox_user_id'] = partner_uid
     household = [uid] + ([partner_uid] if partner_uid else [])
     children = db.get_user_children(uid) or kids
+    reader = None
+    if case.get('fact_reader') is not None:
+        # The independent second reader: canned answers by default, the
+        # real reader (another vendor than the writer) only on a live run.
+        import fact_reader
+        reader = (fact_reader.make_reader() if live_writer_enabled()
+                  else fact_reader.canned_reader(case['fact_reader']))
     parsed = fact_copy.build_letter(case.get('fact_writer') or {}, emails,
                                     children, uid, timezone, letter_day,
-                                    household_ids=household)
+                                    household_ids=household, reader=reader)
     if parsed.get('error'):
         return {'error': parsed['error'], 'error_code': parsed.get('error_code') or '',
                 'parsed': parsed, 'html': '', 'rows': [], 'hidden': [],

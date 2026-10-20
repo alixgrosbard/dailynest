@@ -109,11 +109,19 @@ def _sent_date(raw, tz_name: str) -> Optional[date]:
 # A forwarded or quoted part of an email carries its own send date, and a
 # relative day inside it ("this Friday", "tomorrow") counts from that date,
 # never from the day it was forwarded.
+_Q = r'(?:[ \t]|>|&gt;)*'      # a quote prefix: "> ", "&gt; ", spaces
 _FORWARD_MARK_RE = re.compile(
-    r'^[ \t>]*-{2,}\s*(?:forwarded|original)\s+message\s*-{2,}[ \t]*$', re.I | re.M)
-_HEADER_DATE_RE = re.compile(r'^[ \t>]*(?:date|sent)\s*:\s*(.+)$', re.I | re.M)
-_WROTE_RE = re.compile(r'^[ \t>]*on\s+(.{6,120}?)\s*(?:<[^>\n]*>\s*)?wrote:[ \t]*$',
+    r'^' + _Q + r'(?:-{2,}\s*(?:forwarded|original)\s+message\s*-{2,}|'
+    r'begin\s+forwarded\s+message\s*:)[ \t]*$', re.I | re.M)
+_HEADER_DATE_RE = re.compile(r'^' + _Q + r'(?:date|sent)\s*:\s*(.+)$', re.I | re.M)
+# Outlook: a "From:" line with "Sent:" (or "Date:") within the next lines.
+_OUTLOOK_RE = re.compile(
+    r'^' + _Q + r'from\s*:[^\n]*\n(?:' + _Q + r'(?:to|cc)\s*:[^\n]*\n)?'
+    + _Q + r'(?:sent|date)\s*:\s*([^\n]+)$', re.I | re.M)
+# Gmail's "On <date>, <name> wrote:", which a mail client may wrap.
+_WROTE_RE = re.compile(r'^' + _Q + r'on\s+((?:[^\n]|\n(?![ \t>]*\n)){6,200}?)\s*wrote:[ \t]*$',
                        re.I | re.M)
+_QUOTED_LINE_RE = re.compile(r'^(?:>|&gt;)', re.M)
 
 
 def _header_day(value: str, outer: Optional[date], tz_name: str) -> Optional[date]:
@@ -162,8 +170,21 @@ def text_sections(text: str, outer: Optional[date], tz_name: str) -> List[Tuple[
     for m in _FORWARD_MARK_RE.finditer(text):
         hdr = _HEADER_DATE_RE.search(text, m.end(), min(len(text), m.end() + 600))
         parts.append((m.start(), _header_day(hdr.group(1), outer, tz_name) if hdr else None))
+    for m in _OUTLOOK_RE.finditer(text):
+        if not any(abs(p - m.start()) < 600 and p <= m.start() for p, _ in parts[1:]):
+            parts.append((m.start(), _header_day(m.group(1), outer, tz_name)))
     for m in _WROTE_RE.finditer(text):
         parts.append((m.start(), _header_day(m.group(1), outer, tz_name)))
+    # Quoted lines with no header of their own: a part with no known day,
+    # so a relative day in it is blank, never counted from the outer email.
+    for m in _QUOTED_LINE_RE.finditer(text):
+        if m.start() > 0 and text[m.start() - 1] != '\n':
+            continue
+        prev_line = text.rfind('\n', 0, max(0, m.start() - 1))
+        if prev_line >= 0 and _QUOTED_LINE_RE.match(text, prev_line + 1):
+            continue
+        if not any(m.start() - 600 <= p <= m.start() for p, _ in parts[1:]):
+            parts.append((m.start(), None))
     parts.sort(key=lambda p: p[0])
     return parts
 
@@ -660,7 +681,7 @@ def copy_time(span_text: str):
 
 
 _ZONE_WORD = r'(?:pacific|mountain|central|eastern|alaska|hawaii)'
-_ZONE_ABBR = r'(?:PST|PDT|PT|MST|MDT|CST|CDT|EST|EDT|ET|AKST|AKDT|HST)'
+_ZONE_ABBR = r'(?:PST|PDT|PT|MST|MDT|CST|CDT|EST|EDT|ET|AKST|AKDT|HST|GMT|UTC|BST|CET)'
 # A zone written somewhere in the item's own sentence. A full zone name
 # counts with "time" after it, in brackets, or right after a clock;
 # "Central Park" and "Eastern Parkway" are places. A short form counts
@@ -669,29 +690,43 @@ _ZONE_ABBR = r'(?:PST|PDT|PT|MST|MDT|CST|CDT|EST|EDT|ET|AKST|AKDT|HST)'
 _ZONE_IN_UNIT_RE = re.compile(
     r'\(\s*(' + _ZONE_WORD + r'|' + _ZONE_ABBR + r'|CT|MT)(?:\s+(?:standard|daylight))?(?:\s+time)?\s*\)'
     r'|\b(' + _ZONE_WORD + r')(?:\s+(?:standard|daylight))?\s+time\b'
-    r'|(?<![A-Za-z\'])(' + _ZONE_ABBR + r')(?![A-Za-z])(?![\'’]s\b)', re.I)
+    r'|(?<![A-Za-z\'])(' + _ZONE_ABBR + r')(?![A-Za-z])(?![\'’]s\b)'
+    # "(California time)": a named zone in brackets, kept as written.
+    r'|\(\s*((?-i:[A-Z][a-z]+)(?:\s+(?-i:[A-Z][a-z]+))?\s+time)\s*\)', re.I)
 _ALL_TIMES_RE = re.compile(
-    r'\ball\s+(?:the\s+)?times\b[^.\n]{0,40}?\b(?:are|in|listed in|shown in)\s+'
+    r'\ball\s+(?:the\s+)?(?:[a-z]+\s+){0,2}times\b[^.\n]{0,40}?\b(?:are|in|listed in|shown in)\s+'
     r'(?:the\s+)?(' + _ZONE_WORD + r'|' + _ZONE_ABBR + r')\b', re.I)
 
 
 def _zone_name(raw: str) -> str:
-    raw = raw.strip()
+    raw = re.sub(r'\s+time$', '', raw.strip(), flags=re.I)
     return raw.upper() if raw.upper() == raw and len(raw) <= 4 else raw.capitalize()
 
 
-def zone_for(text: str, lo: int, hi: int) -> str:
-    """The time zone the item's sentence (``text[lo:hi]``) states, or the
-    zone an earlier "All times are Pacific" line sets for the email. ''
-    when neither does: the clock is then the family's own."""
+def zone_for(text: str, lo: int, hi: int, at: Optional[int] = None) -> str:
+    """The time zone the item's sentence (``text[lo:hi]``) states for the
+    clock that ends at ``at``, or the zone an earlier "All times are
+    Pacific" line sets for the email. With two zones in one line ("1:00 PM
+    PT / 4:00 PM ET") the zone nearest the clock wins, one written after
+    it first. '' when nothing states one: the clock is the family's own."""
     unit = text[lo:hi]
+    found = []
     for m in _ZONE_IN_UNIT_RE.finditer(unit):
         raw = next(g for g in m.groups() if g)
         if m.group(1) and m.group(1).upper() in ('CT', 'MT') and m.group(1) != m.group(1).upper():
             continue      # "(ct)" in lower case is not a zone
         if m.group(3) and m.group(3) != m.group(3).upper():
             continue      # "et" or "pt" in lower case is a word, not a zone
-        return _zone_name(raw)
+        name = raw.strip() if m.group(4) else _zone_name(raw)
+        found.append((lo + m.start(), lo + m.end(), name))
+    if found:
+        if at is None:
+            return found[0][2]
+        after = [f for f in found if f[0] >= at]
+        before = [f for f in found if f[1] <= at]
+        if after and (not before or after[0][0] - at <= at - before[-1][1]):
+            return after[0][2]
+        return before[-1][2] if before else found[0][2]
     last = ''
     for m in _ALL_TIMES_RE.finditer(text, 0, hi):
         last = _zone_name(m.group(1))
@@ -885,7 +920,7 @@ _GRADE_TOKEN = (r'(?:\d{1,2}(?:st|nd|rd|th)?|k|kindergarten|pre-?k|first|second|
                 r'fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)')
 # "Grade 1-3", "grades 2 and 4", "1st and 3rd graders", "K-2 families",
 # "3rd grade". The whole list or range is read, never just its last part.
-_GRADE_SEP = r'(?:-|\u2013|\u2014|/|to|through|thru|and|&|,|or)'
+_GRADE_SEP = r'(?:,\s*(?:and|or|&)|-|\u2013|\u2014|/|to|through|thru|and|&|,|or)'
 _GRADE_RANGE_SEPS = ('-', '\u2013', '\u2014', '/', 'to', 'through', 'thru')
 _GRADE_RE = re.compile(
     r'\bgrades?\s+(' + _GRADE_TOKEN + r'(?:\s*' + _GRADE_SEP + r'\s*'
@@ -1372,8 +1407,11 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                              time_value=f.get('time_value')))
 
     row: dict = {'_fact_copy': True, '_facts': [], '_blanked': blanked,
-                 '_fact_copy_kind': kind}
+                 '_fact_copy_kind': kind, '_label': label}
     anchor = _anchor_of(kind, resolved)
+    if anchor is not None:
+        row['_anchor'] = {'source': anchor['span']['source'], 'start': anchor['span']['start'],
+                          'end': anchor['span']['end'], 'quote': anchor['span']['text']}
     src0 = sources.get(anchor['span']['source']) if anchor else {}
     src0 = src0 or {}
     row['gmail_id'] = src0.get('email_id', '')
@@ -1510,6 +1548,10 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             # writer's own reading of it ("time_value", or "value" on a
             # time span) must agree.
             v, _why = copy_time(text)
+            full = (sources.get(r['span']['source']) or {}).get('text') or ''
+            if v and _END_CUE_RE.search(full[max(0, r['span']['start'] - 16):r['span']['start']]):
+                # "open until 3:00 p.m.", quoted as just "3:00 p.m.".
+                v, _why = '', 'end_clock'
             if not v:
                 if role == 'time':
                     _blank('time', role, _why)
@@ -1517,8 +1559,10 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             tv = r.get('value') if role == 'time' else r.get('time_value')
             if writer_agrees('time', v, tv):
                 if not re.search(r'[AP]M\s+\S', v):
+                    clocks = list(re.finditer(r'\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\.?', text, re.I))
+                    at = r['span']['start'] + clocks[-1].end() if clocks else r['span']['end']
                     zone = zone_for((sources.get(r['span']['source']) or {}).get('text') or '',
-                                    *r['tie'])
+                                    *r['tie'], at=at)
                     if zone:
                         v = f'{v} {zone}'
                 clock = v
@@ -1639,21 +1683,35 @@ def _expired(row: dict, letter_day: str) -> bool:
 
 def build_letter(writer_payload: dict, emails: List[dict], children: List[dict],
                  family_user_id: str, tz_name: str, letter_day: str,
-                 household_ids=None) -> dict:
+                 household_ids=None, reader=None) -> dict:
     """The fact-copy letter: a parsed dict shaped like the one-brain
     letter. ``{'error': ..., 'error_code': ACCOUNT_ISOLATION_REFUSAL}`` with
-    no rows when any row cites another account's message."""
+    no rows when any row cites another account's message.
+
+    ``reader`` is the independent second reader (``fact_reader``): off
+    unless a caller passes one. With it, a copied fact prints only when
+    that reader read the same value."""
     sources = build_sources(emails, family_user_id, tz_name, household_ids)
     counts: dict = {}
     events: List[dict] = []
     actions: List[dict] = []
     history: List[dict] = []
     try:
-        for raw in (writer_payload or {}).get('rows') or []:
+        built = []
+        for i, raw in enumerate((writer_payload or {}).get('rows') or []):
             row = build_row(raw, sources, children, family_user_id, counts)
             if row is None:
                 _counter(counts, 'row_without_content')
                 continue
+            row['_row_index'] = i
+            built.append(row)
+        if reader is not None:
+            import fact_reader
+            fact_reader.apply(built, sources, children, reader, counts)
+            usage = getattr(reader, 'usage', None)
+            if usage:
+                counts['reader_usage'] = dict(usage)
+        for row in built:
             if _expired(row, letter_day):
                 # The copied day itself proves it is over: history, not hidden.
                 row['_fact_copy_state'] = 'expired'
@@ -1684,7 +1742,12 @@ def build_letter(writer_payload: dict, emails: List[dict], children: List[dict],
         '_email_count': len(emails or []),
         '_letter_day': letter_day,
     }
-    return presend_check(parsed, sources, family_user_id)
+    parsed['_fact_copy_reader'] = getattr(reader, 'vendor', '') if reader is not None else ''
+    extra = []
+    if reader is not None:
+        import fact_reader
+        extra = [fact_reader.reader_agrees]
+    return presend_check(parsed, sources, family_user_id, readers=extra)
 
 
 # ---------------------------------------------------------- pre-send check
@@ -1724,7 +1787,8 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
     if field == 'time':
         v = copy_time(piece)[0]
         if v and not re.search(r'[AP]M\s+\S', v):
-            zone = zone_for(text, tie[0], tie[1])
+            clocks = list(re.finditer(r'\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\.?', piece, re.I))
+            zone = zone_for(text, tie[0], tie[1], at=s + clocks[-1].end() if clocks else e)
             if zone:
                 v = f'{v} {zone}'
         return v
@@ -1757,7 +1821,7 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
 EXTRA_SECOND_READERS: List = []
 
 
-def second_reading(fact: dict, piece: str, anchor: Optional[date]) -> bool:
+def second_reading(fact: dict, piece: str, anchor: Optional[date], readers=None) -> bool:
     """The second reading, sharing no code with the copier.
 
     Two readers must agree or the fact is blank: the writer's own resolved
@@ -1777,7 +1841,7 @@ def second_reading(fact: dict, piece: str, anchor: Optional[date]) -> bool:
         seen = {h['date'] for h in date_reader.find_dates(piece, anchor=anchor)}
         if str(value) not in seen:
             return False
-    for reader in EXTRA_SECOND_READERS:
+    for reader in list(EXTRA_SECOND_READERS) + list(readers or []):
         try:
             if not reader(fact, piece, anchor):
                 return False
@@ -1787,7 +1851,7 @@ def second_reading(fact: dict, piece: str, anchor: Optional[date]) -> bool:
 
 
 def presend_check(parsed: dict, sources: Dict[str, dict],
-                  family_user_id: str) -> dict:
+                  family_user_id: str, readers=None) -> dict:
     """Check every copied fact once more before the letter goes out, and
     blank any fact that fails. Rows always stay. A row citing another
     account's message stops the build. Counts what it blanked.
@@ -1823,7 +1887,7 @@ def presend_check(parsed: dict, sources: Dict[str, dict],
                 if ok:
                     src = sources.get(fact.get('source')) or {}
                     piece = src.get('text', '')[fact['start']:fact['end']]
-                    if not second_reading(fact, piece, sent_at(src, fact['start'])):
+                    if not second_reading(fact, piece, sent_at(src, fact['start']), readers):
                         ok = False
                         _counter(counts, f'second_reading_disagreed_{field}')
                 # The row must still say what was copied: a later step that
@@ -1881,18 +1945,21 @@ def build_prompt(children: List[dict], emails: List[dict], letter_day: str,
             kid_lines.append('- ' + ', '.join(bits))
     blocks = []
     for sid, src in sources.items():
-        parts = []
-        for start, day in (src.get('sections') or [])[1:]:
-            head = _norm_ws(src['text'][start:start + 70])
-            parts.append(f'  The part starting "{head}" was sent '
-                         f'{day.isoformat() if day else "on an unknown day"}; '
-                         f'count its relative days from that.')
+        # Each forwarded or quoted part is shown with its OWN Sent: line,
+        # so the writer counts its relative days from its own date, never
+        # from the outer email's.
+        text = src['text']
+        sections = src.get('sections') or [(0, src.get('sent'))]
+        pieces = []
+        for k, (start, day) in enumerate(sections):
+            end = sections[k + 1][0] if k + 1 < len(sections) else len(text)
+            label = day.isoformat() if day else 'unknown (no relative days here)'
+            head = 'Sent' if k == 0 else 'Forwarded or quoted part. Sent'
+            pieces.append(f'{head}: {label}\nText:\n{text[start:end]}')
         blocks.append(
             f'--- SOURCE {sid} ({src["kind"]}) ---\n'
             f'From: {src["sender"]}\nSubject: {src["subject"]}\n'
-            f'Sent: {src["sent"].isoformat() if src["sent"] else "unknown"}\n'
-            + (('Forwarded or quoted parts:\n' + '\n'.join(parts) + '\n') if parts else '')
-            + f'Text:\n{src["text"]}')
+            + '\n'.join(pieces))
     return f"""You help a parent run the week for these kids. Today is {letter_day}.
 Kids on file:
 {chr(10).join(kid_lines) or '- (none)'}
@@ -1929,9 +1996,9 @@ Each fact has a role:
 
 Also give YOUR OWN READING of each fact, so it can be checked:
 - event_day / deadline: "value" as YYYY-MM-DD (and "end_value" for the
-  last day of a range or series), worked out from the sent date of the
-  part the words sit in (a forwarded or quoted part has its own date,
-  listed above); if a clock is in the quote, "time_value" like "9:00 AM".
+  last day of a range or series), worked out from the Sent: date of the
+  part the words sit in (each forwarded or quoted part has its own Sent:
+  line); if a clock is in the quote, "time_value" like "9:00 AM".
 - time: "value" like "9:00 AM". amount: "value" exactly as written.
 If you cannot tell one exact value, leave that fact out. A fact whose
 reading does not match the code's copy is left blank.
@@ -2040,6 +2107,7 @@ def render_differences(parsed: dict, html: str, letter_day: str) -> List[dict]:
         return re.sub(r'\s+', ' ', str(s or '')).strip().casefold()
 
     diffs = []
+    used: Dict[int, List[str]] = {}
     for key, tkey, dkey, kind in (('events', 'title', 'date', 'event'),
                                   ('action_items', 'task', 'deadline', 'action')):
         for row in parsed.get(key) or []:
@@ -2059,6 +2127,7 @@ def render_differences(parsed: dict, html: str, letter_day: str) -> List[dict]:
                               'what': f'printed {len(same)} times'})
                 continue
             r = same[0]
+            used.setdefault(id(r), []).append(str(row.get(tkey) or ''))
             if want and (r.get('date') or '') != want:
                 diffs.append({'title': row.get(tkey),
                               'what': f'date printed {r.get("date") or "none"}, copied {want}'})
@@ -2080,6 +2149,13 @@ def render_differences(parsed: dict, html: str, letter_day: str) -> List[dict]:
                 diffs.append({'title': row.get(tkey),
                               'what': f'kid printed {",".join(got) or "none"}, '
                                       f'copied {",".join(kids) or "none"}'})
+    # Several copied rows matched to one printed row: the renderer merged
+    # them (two practices with no sport named became one).
+    for titles in used.values():
+        if len(titles) > 1:
+            for t in titles:
+                diffs.append({'title': t, 'what': f'merged with {len(titles) - 1} other '
+                                                  f'copied row(s) into one printed row'})
     return diffs
 
 

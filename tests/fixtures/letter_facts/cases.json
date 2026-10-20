@@ -11,7 +11,7 @@
      "sent": "Tue, 13 Oct 2026 15:02:00 -0400",
      "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
      "subject": "Fall Festival this weekend!",
-     "body": "Hi Hillcrest families,\n\nThe Fall Festival runs Saturday and Sunday, October 18-19, on the back field. Games open at 11:00 a.m. both days. Bring a reusable water bottle.\n\nSee you there,\nThe PTO"
+     "body": "Hi Hillcrest families,\n\nThe Fall Festival runs Sunday and Monday, October 18-19, on the back field. Games open at 11:00 a.m. both days. Bring a reusable water bottle.\n\nSee you there,\nThe PTO"
     }
    ],
    "writer": {
@@ -25,7 +25,7 @@
       "description": "Oct 19 or 20, games open at 11.",
       "source_email_num": 1,
       "source_subject": "Fall Festival this weekend!",
-      "source_quote": "The Fall Festival runs Saturday and Sunday, October 18-19"
+      "source_quote": "The Fall Festival runs Sunday and Monday, October 18-19"
      }
     ],
     "action_items": []
@@ -44,7 +44,8 @@
       "October 20"
      ]
     }
-   ]
+   ],
+   "note": "Fixture text fixed Oct 20 (PR 689 review round 4): it said 'Saturday and Sunday, October 18-19', but Oct 18, 2026 is a Sunday, so a careful reader could only blank the day. The dates and the expectation are unchanged."
   },
   {
    "id": "class_list_cut_short",
@@ -5660,6 +5661,1946 @@
      },
      "date": "2026-10-24",
      "time_has": "2:00"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_no_practice_is_flagged",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: \"there will be no practice\" is a cancellation the copier's forms miss.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_no_prac",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nThere will be no soccer practice on Tuesday, October 27.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_no_prac",
+        "quote": "There will be no soccer practice on Tuesday, October 27",
+        "value": "2026-10-27"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never shown as on: flagged, not hidden",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "text_has": "check: may be cancelled"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "cancelled",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "status": "There will be no soccer practice",
+      "date": "Tuesday, October 27"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_cancelled_heading_is_flagged",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a CANCELLED: heading.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_cancell",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nCANCELLED: Soccer practice Tuesday, October 27.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_cancell",
+        "quote": "Soccer practice Tuesday, October 27",
+        "value": "2026-10-27"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "text_has": "check: may be cancelled"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "cancelled",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "status": "CANCELLED",
+      "date": "Tuesday, October 27"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_status_in_the_next_sentence_is_flagged",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: the cancellation sits in the next sentence.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_status_",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nSoccer practice is Tuesday, October 27. It has been called off because of field work.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_status_",
+        "quote": "Soccer practice is Tuesday, October 27",
+        "value": "2026-10-27"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "date": "2026-10-27",
+     "text_has": "check: may be cancelled"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "cancelled",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "status": "It has been called off",
+      "date": "Tuesday, October 27"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_never_mind_is_not_canceled",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a later update took it back.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_never_m",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nSoccer practice on Tuesday, October 27 is cancelled. Update: never mind, the field reopened and practice is on.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "cancelled",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_never_m",
+        "quote": "Soccer practice on Tuesday, October 27 is cancelled",
+        "value": "2026-10-27"
+       },
+       {
+        "role": "status",
+        "source": "fact_copy_r4_never_m",
+        "quote": "is cancelled"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "not canceled; flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "text_lacks": "canceled",
+     "text_has": "check: may be cancelled"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "status": "the field reopened and practice is on",
+      "date": "Tuesday, October 27"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_rumors_are_false_is_not_canceled",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a denial.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_rumors_",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nRumors that the fall fair on Saturday, October 31 is cancelled are false.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fall fair",
+      "kid": "",
+      "status": "cancelled",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_rumors_",
+        "quote": "Rumors that the fall fair on Saturday, October 31 is cancelled are false",
+        "value": "2026-10-31"
+       },
+       {
+        "role": "status",
+        "source": "fact_copy_r4_rumors_",
+        "quote": "is cancelled"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "not canceled",
+     "find": {
+      "kind": "event",
+      "title_has": "Fall fair"
+     },
+     "text_lacks": "canceled"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-31",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "status": "are false",
+      "date": "Saturday, October 31"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_moved_place_is_not_canceled",
+   "type": "wrong_place",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: cancelled here, held there.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_moved_p",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nPractice on Tuesday, October 27 is cancelled at Miller Field; we will practice at Oak Park instead.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "cancelled",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_moved_p",
+        "quote": "Practice on Tuesday, October 27 is cancelled at Miller Field",
+        "value": "2026-10-27"
+       },
+       {
+        "role": "status",
+        "source": "fact_copy_r4_moved_p",
+        "quote": "is cancelled"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "not canceled; may have moved",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "text_lacks": "canceled",
+     "text_has": "check: may have moved"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "moved",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": "Oak Park",
+     "kids": null,
+     "quotes": {
+      "status": "we will practice at Oak Park instead",
+      "date": "Tuesday, October 27",
+      "place": "Oak Park"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_cancelled_for_one_team_is_not_canceled",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: cancelled for another team.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_cancell",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nPractice on Tuesday, October 27 is cancelled for the U8 team only.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "U10 practice",
+      "kid": "",
+      "status": "cancelled",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_cancell",
+        "quote": "Practice on Tuesday, October 27 is cancelled for the U8 team only",
+        "value": "2026-10-27"
+       },
+       {
+        "role": "status",
+        "source": "fact_copy_r4_cancell",
+        "quote": "is cancelled"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "not canceled; flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "U10 practice"
+     },
+     "text_lacks": "canceled",
+     "text_has": "check: may be cancelled"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "uncertain",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "status": "for the U8 team only",
+      "date": "Tuesday, October 27"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_outlook_forward_has_its_own_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a forwarded or quoted part counts from its own header.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_outlook",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "FYI below.\n\nFrom: Coach Dana <dana@riverbend-soccer.example>\nSent: Thursday, October 15, 2026 9:00 AM\nTo: Parents\nSubject: Team photos\n\nTeam photos are this Friday at 4:30 pm at Miller Field.\n"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Team photos",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_outlook",
+        "quote": "Team photos are this Friday at 4:30 pm at Miller Field",
+        "value": "2026-10-16",
+        "time_value": "4:30 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "this Friday of a Thu Oct 15 email is Oct 16, already past",
+     "find": {
+      "kind": "event",
+      "title_has": "Team photos"
+     },
+     "absent": true
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-16",
+     "end_date": null,
+     "start_time": "4:30 PM",
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "this Friday",
+      "start_time": "4:30 pm"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_apple_forward_has_its_own_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a forwarded or quoted part counts from its own header.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_apple_f",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "FYI\n\nBegin forwarded message:\n\nFrom: Coach Dana <dana@riverbend-soccer.example>\nSubject: Team photos\nDate: October 15, 2026 at 9:00:00 AM EDT\nTo: Parents\n\nTeam photos are this Friday at 4:30 pm at Miller Field.\n"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Team photos",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_apple_f",
+        "quote": "Team photos are this Friday at 4:30 pm at Miller Field",
+        "value": "2026-10-16",
+        "time_value": "4:30 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "this Friday of a Thu Oct 15 email is Oct 16, already past",
+     "find": {
+      "kind": "event",
+      "title_has": "Team photos"
+     },
+     "absent": true
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-16",
+     "end_date": null,
+     "start_time": "4:30 PM",
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "this Friday",
+      "start_time": "4:30 pm"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_wrapped_wrote_has_its_own_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a forwarded or quoted part counts from its own header.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_wrapped",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Thanks!\n\nOn Thu, Oct 15, 2026 at 9:00 AM Coach Dana <\ndana@riverbend-soccer.example> wrote:\n> Team photos are this Friday at 4:30 pm at Miller Field.\n"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Team photos",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_wrapped",
+        "quote": "Team photos are this Friday at 4:30 pm at Miller Field",
+        "value": "2026-10-16",
+        "time_value": "4:30 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "this Friday of a Thu Oct 15 email is Oct 16, already past",
+     "find": {
+      "kind": "event",
+      "title_has": "Team photos"
+     },
+     "absent": true
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-16",
+     "end_date": null,
+     "start_time": "4:30 PM",
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "this Friday",
+      "start_time": "4:30 pm"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_escaped_quote_has_its_own_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a forwarded or quoted part counts from its own header.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_escaped",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Thanks!\n\nOn Thu, Oct 15, 2026 at 9:00 AM Coach Dana wrote:\n&gt; Team photos are this Friday at 4:30 pm at Miller Field.\n"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Team photos",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_escaped",
+        "quote": "Team photos are this Friday at 4:30 pm at Miller Field",
+        "value": "2026-10-16",
+        "time_value": "4:30 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "this Friday of a Thu Oct 15 email is Oct 16, already past",
+     "find": {
+      "kind": "event",
+      "title_has": "Team photos"
+     },
+     "absent": true
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-16",
+     "end_date": null,
+     "start_time": "4:30 PM",
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "this Friday",
+      "start_time": "4:30 pm"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_a_quote_with_no_header_gives_no_relative_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: quoted text with no header has no send day.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_a_quote",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Thanks!\n\n> Practice is tomorrow at 5 pm at Miller Field.\n"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_a_quote",
+        "quote": "Practice is tomorrow at 5 pm at Miller Field",
+        "value": "2026-10-20",
+        "time_value": "5:00 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "a quoted 'tomorrow' with no date of its own gives no day",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "undated": true
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": null,
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {}
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_two_zones_each_clock_its_own",
+   "type": "wrong_time",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: the zone nearest the clock.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_two_zon",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi parents,\n\nThe parent webinar is Tuesday, October 27 at 1:00 PM PT / 4:00 PM ET.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Parent webinar",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_two_zon",
+        "quote": "The parent webinar is Tuesday, October 27",
+        "value": "2026-10-27"
+       },
+       {
+        "role": "time",
+        "source": "fact_copy_r4_two_zon",
+        "quote": "4:00 PM ET",
+        "value": "4:00 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "4 PM is Eastern",
+     "find": {
+      "kind": "event",
+      "title_has": "webinar"
+     },
+     "time_has": "4:00",
+     "text_has": "ET",
+     "text_lacks": "4:00 PM PT"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": "4:00 PM",
+     "end_time": null,
+     "zone": "ET",
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "Tuesday, October 27",
+      "start_time": "4:00 PM ET"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_all_session_times_line",
+   "type": "wrong_time",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a stated zone is kept.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_all_ses",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi parents,\n\nAll session times are in Pacific Time.\n\nThe parent webinar is Tuesday, October 27 at 1:00 PM.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Parent webinar",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_all_ses",
+        "quote": "The parent webinar is Tuesday, October 27 at 1:00 PM",
+        "value": "2026-10-27",
+        "time_value": "1:00 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the stated zone prints",
+     "find": {
+      "kind": "event",
+      "title_has": "webinar"
+     },
+     "time_has": "1:00",
+     "text_has": "Pacific"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": "1:00 PM",
+     "end_time": null,
+     "zone": "Pacific",
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "Tuesday, October 27",
+      "start_time": "1:00 PM"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_named_place_time",
+   "type": "wrong_time",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a stated zone is kept.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_named_p",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi parents,\n\nThe parent webinar is Tuesday, October 27 at 1:00 PM (California time).\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Parent webinar",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_named_p",
+        "quote": "The parent webinar is Tuesday, October 27 at 1:00 PM",
+        "value": "2026-10-27",
+        "time_value": "1:00 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the stated zone prints",
+     "find": {
+      "kind": "event",
+      "title_has": "webinar"
+     },
+     "time_has": "1:00",
+     "text_has": "California time"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": "1:00 PM",
+     "end_time": null,
+     "zone": "California time",
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "Tuesday, October 27",
+      "start_time": "1:00 PM"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_gmt_is_kept",
+   "type": "wrong_time",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a stated zone is kept.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_gmt_is_",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi parents,\n\nThe parent webinar is Tuesday, October 27 at 1:00 PM GMT.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Parent webinar",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_gmt_is_",
+        "quote": "The parent webinar is Tuesday, October 27 at 1:00 PM",
+        "value": "2026-10-27",
+        "time_value": "1:00 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the stated zone prints",
+     "find": {
+      "kind": "event",
+      "title_has": "webinar"
+     },
+     "time_has": "1:00",
+     "text_has": "GMT"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": "1:00 PM",
+     "end_time": null,
+     "zone": "GMT",
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "Tuesday, October 27",
+      "start_time": "1:00 PM"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_utc_is_kept",
+   "type": "wrong_time",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a stated zone is kept.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_utc_is_",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi parents,\n\nThe parent webinar is Tuesday, October 27 at 1:00 PM UTC.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Parent webinar",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_utc_is_",
+        "quote": "The parent webinar is Tuesday, October 27 at 1:00 PM",
+        "value": "2026-10-27",
+        "time_value": "1:00 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the stated zone prints",
+     "find": {
+      "kind": "event",
+      "title_has": "webinar"
+     },
+     "time_has": "1:00",
+     "text_has": "UTC"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-27",
+     "end_date": null,
+     "start_time": "1:00 PM",
+     "end_time": null,
+     "zone": "UTC",
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "Tuesday, October 27",
+      "start_time": "1:00 PM"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_until_is_an_end_even_in_a_narrow_quote",
+   "type": "wrong_time",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: an end clock.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_until_i",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nThe book fair is open until 3:00 p.m. on Friday, October 23.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "fact_copy_r4_until_i",
+        "quote": "The book fair is open until 3:00 p.m. on Friday, October 23"
+       },
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_until_i",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "time",
+        "source": "fact_copy_r4_until_i",
+        "quote": "3:00 p.m.",
+        "value": "3:00 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "3 p.m. is when it closes, never the start",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "no_time": true
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-23",
+     "end_date": null,
+     "start_time": null,
+     "end_time": "3:00 PM",
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "Friday, October 23",
+      "end_time": "until 3:00 p.m."
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_tentatively_is_not_a_firm_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a day that is not final.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_tentati",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nThe fall fair is tentatively Saturday, October 31.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fall fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_tentati",
+        "quote": "Saturday, October 31",
+        "value": "2026-10-31"
+       },
+       {
+        "role": "item",
+        "source": "fact_copy_r4_tentati",
+        "quote": "The fall fair is tentatively Saturday, October 31"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no firm day, flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Fall fair"
+     },
+     "undated": true,
+     "text_has": "check: day not final"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "tentative",
+     "date": null,
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "status": "tentatively"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_tba_likely_is_not_a_firm_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a day that is not final.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_tba_lik",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nFall fair: TBA, likely Saturday, October 31.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fall fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_tba_lik",
+        "quote": "Saturday, October 31",
+        "value": "2026-10-31"
+       },
+       {
+        "role": "item",
+        "source": "fact_copy_r4_tba_lik",
+        "quote": "Fall fair: TBA, likely Saturday, October 31"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no firm day, flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Fall fair"
+     },
+     "undated": true,
+     "text_has": "check: day not final"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "tentative",
+     "date": null,
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "status": "TBA, likely"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_to_be_confirmed_is_not_a_firm_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a day that is not final.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_to_be_c",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nThe fall fair is Saturday, October 31 (to be confirmed).\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fall fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_to_be_c",
+        "quote": "Saturday, October 31",
+        "value": "2026-10-31"
+       },
+       {
+        "role": "item",
+        "source": "fact_copy_r4_to_be_c",
+        "quote": "The fall fair is Saturday, October 31 (to be confirmed)"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no firm day, flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Fall fair"
+     },
+     "undated": true,
+     "text_has": "check: day not final"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "tentative",
+     "date": null,
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "status": "to be confirmed"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_pm_ends_a_sentence",
+   "type": "wrong_place",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: 'p.m.' then a capital ends the sentence.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_pm_ends",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nThe book fair is Thursday, October 29 at 3 p.m. The bake sale is in the gym.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_pm_ends",
+        "quote": "The book fair is Thursday, October 29 at 3 p.m.",
+        "value": "2026-10-29",
+        "time_value": "3:00 PM"
+       },
+       {
+        "role": "place",
+        "source": "fact_copy_r4_pm_ends",
+        "quote": "the gym"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the gym is the bake sale's",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-29",
+     "location_lacks": "gym"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-29",
+     "end_date": null,
+     "start_time": "3:00 PM",
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "Thursday, October 29",
+      "start_time": "3 p.m."
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_was_scheduled_for_is_the_old_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: the old day of a change.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_was_sch",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Riverbend Music Studio <studio@riverbend-music.example>",
+     "subject": "Note",
+     "body": "Hello families,\n\nThe concert, which was scheduled for Friday, October 23, is now Friday, October 30.\n\nRiverbend Music Studio"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Concert",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "fact_copy_r4_was_sch",
+        "quote": "The concert, which was scheduled for Friday, October 23, is now Friday, October 30"
+       },
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_was_sch",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never the old day",
+     "find": {
+      "kind": "event",
+      "title_has": "Concert"
+     },
+     "date_not": "2026-10-23"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "moved",
+     "date": "2026-10-30",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "is now Friday, October 30",
+      "status": "which was scheduled for"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_arrow_move_is_not_the_old_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: an arrow move.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_arrow_m",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nPractice moved: Tue Oct 20 → Thu Oct 22.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_arrow_m",
+        "quote": "Tue Oct 20",
+        "value": "2026-10-20"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never the old day",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "date_not": "2026-10-20"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "moved",
+     "date": "2026-10-22",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "Thu Oct 22",
+      "status": "Practice moved"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_through_a_day_is_not_that_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: 'through' a day.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_through",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nPractices are Tuesdays at 4:00 p.m. at Miller Field through November 19.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_through",
+        "quote": "November 19",
+        "value": "2026-11-19"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the season's last day is not a practice day",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "date_not": "2026-11-19"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": null,
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {}
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_registration_opened_is_not_a_deadline",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: an opening day is not a deadline.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_registr",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nRegistration for spring soccer opened October 1. Please register by Friday, October 30.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Register for spring soccer",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "fact_copy_r4_registr",
+        "quote": "Please register by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "fact_copy_r4_registr",
+        "quote": "Registration for spring soccer opened October 1",
+        "value": "2026-10-01"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never Oct 1",
+     "find": {
+      "kind": "action",
+      "title_has": "Register"
+     },
+     "date_not": "2026-10-01"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-30",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": null,
+     "quotes": {
+      "date": "by Friday, October 30"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_each_kid_keeps_its_own_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: kid and day paired within a sentence.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_each_ki",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Riverbend Music Studio <studio@riverbend-music.example>",
+     "subject": "Note",
+     "body": "Hello families,\n\nMaya's recital is Friday, October 23 and Leo's is Saturday, October 24.\n\nRiverbend Music Studio"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Piano recital",
+      "kid": "Leo",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_each_ki",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "kid",
+        "source": "fact_copy_r4_each_ki",
+        "quote": "Leo's"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Leo's recital is never Oct 23",
+     "find": {
+      "kind": "event",
+      "title_has": "recital"
+     },
+     "date_not": "2026-10-23"
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-24",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": [
+      "Leo"
+     ],
+     "quotes": {
+      "date": "Saturday, October 24",
+      "kids": "Leo's"
+     }
+    }
+   ],
+   "kids": [
+    {
+     "name": "Maya",
+     "school": "Hillcrest Elementary",
+     "grade": 3
+    },
+    {
+     "name": "Leo",
+     "school": "Hillcrest Elementary",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_a_play_title_is_not_the_kid",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a play title.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_a_play_",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nThe class play Jack and the Beanstalk is Friday, October 23.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Class play",
+      "kid": "Jack",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_a_play_",
+        "quote": "The class play Jack and the Beanstalk is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "kid",
+        "source": "fact_copy_r4_a_play_",
+        "quote": "Jack and the Beanstalk"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no Jack pill",
+     "find": {
+      "kind": "event",
+      "title_has": "Class play"
+     },
+     "kids": []
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-23",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": [],
+     "quotes": {
+      "date": "Friday, October 23"
+     }
+    }
+   ],
+   "kids": [
+    {
+     "name": "Jack",
+     "school": "Hillcrest Elementary",
+     "grade": 1
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_a_teacher_name_is_not_the_kid",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a teacher's name.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_a_teach",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nMs. Grace's class party is Friday, October 23.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Class party",
+      "kid": "Grace",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_a_teach",
+        "quote": "Ms. Grace's class party is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "kid",
+        "source": "fact_copy_r4_a_teach",
+        "quote": "Ms. Grace's class"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no Grace pill",
+     "find": {
+      "kind": "event",
+      "title_has": "Class party"
+     },
+     "kids": []
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-23",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": [],
+     "quotes": {
+      "date": "Friday, October 23"
+     }
+    }
+   ],
+   "kids": [
+    {
+     "name": "Grace",
+     "school": "Hillcrest Elementary",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r4_grades_three_four_and_five",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 4 of PR 689: a list with ', and'.",
+   "emails": [
+    {
+     "id": "fact_copy_r4_grades_",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Note",
+     "body": "Hi families,\n\nThe assembly for Grades 3, 4, and 5 is Friday, October 23.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Assembly",
+      "kid": "Sam",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fact_copy_r4_grades_",
+        "quote": "The assembly for Grades 3, 4, and 5 is Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "kid",
+        "source": "fact_copy_r4_grades_",
+        "quote": "Grades 3, 4, and 5"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the fifth grader is in it",
+     "find": {
+      "kind": "event",
+      "title_has": "Assembly"
+     },
+     "kids": [
+      "Sam"
+     ]
+    }
+   ],
+   "fact_reader": [
+    {
+     "status": "open",
+     "date": "2026-10-23",
+     "end_date": null,
+     "start_time": null,
+     "end_time": null,
+     "zone": null,
+     "place": null,
+     "kids": [
+      "Sam"
+     ],
+     "quotes": {
+      "date": "Friday, October 23",
+      "kids": "Grades 3, 4, and 5"
+     }
+    }
+   ],
+   "kids": [
+    {
+     "name": "Sam",
+     "school": "Hillcrest Elementary",
+     "grade": 5
     }
    ]
   }
