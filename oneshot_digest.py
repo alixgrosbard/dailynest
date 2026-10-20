@@ -5412,8 +5412,14 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             if capture is not None:
                 # Read (and captured, if capture was on) by an earlier attempt
                 # of this same build; nothing is fetched again here.
-                capture.mark(mid, 'from_checkpoint',
-                             mailbox_user_id=str(user_id))
+                # Bound to the exact version that attempt read: the
+                # store must hold THIS body (by checksum) and its parts.
+                archived = (details or {}).get('_source_archive_body')
+                capture.mark(
+                    mid, 'from_checkpoint', mailbox_user_id=str(user_id),
+                    body_sha256=(hashlib.sha256(
+                        str(archived).encode('utf-8')).hexdigest()
+                        if archived is not None else None))
         row = _window_email_from_details(mid, details)
         if capture is not None and details and row is None:
             capture.cut(mid, 'gather', 'dailynest_generated')
@@ -5484,10 +5490,20 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         if max_results <= 0:
             complete = True
             break
-        resp = _execute_read(gmail.service.users().messages().list(
-            userId='me', q=query, maxResults=max_results,
-            pageToken=page_token,
-        ))
+        try:
+            resp = _execute_read(gmail.service.users().messages().list(
+                userId='me', q=query, maxResults=max_results,
+                pageToken=page_token,
+            ))
+        except Exception as exc:
+            if capture is not None:
+                # A result page that never came back: the window is not
+                # known, so the build can never read as complete.
+                capture.failure('', 'gmail_list', 'list_failed',
+                                query_index=capture_q,
+                                error_type=type(exc).__name__)
+                capture.queries[capture_q]['pages_remaining'] = True
+            raise
         for message in (resp.get('messages') or []):
             mid = str(message.get('id') or '')
             if mid and mid not in seen_ids:
@@ -6291,6 +6307,13 @@ def build_remember_block(db, user_id, user_email, today_iso,
             cal_lines = _sc.remember_lines(db, user_id, today_iso)
             if cal_lines:
                 lines.extend(cal_lines)
+                # The published calendar facts the writer is handed are an
+                # input like any email: kept, exactly as handed.
+                import source_capture
+                source_capture.capture_text(
+                    'school_calendar', f'school_calendar:{today_iso}',
+                    'remember_lines', '\n'.join(cal_lines),
+                    family_day=today_iso)
                 lines.append('')
     except Exception as e:
         print(f'[oneshot] school-calendar remember skipped (non-fatal): {e}')

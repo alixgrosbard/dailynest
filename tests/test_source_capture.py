@@ -210,7 +210,13 @@ def test_no_key_means_nothing_stored(db, store, monkeypatch):
     assert any(f['reason'] == 'encryption_key_missing'
                for f in inv['failures'])
     assert _rows(db, 'source_captures') == []
-    assert _rows(db, 'source_inventories') == []
+    # The build still leaves a durable record (review fix 5): ids, counts
+    # and reasons only.
+    rows = _rows(db, 'source_inventories')
+    assert len(rows) == 1
+    got = store.get_inventory('user-a', inv['build_id'])
+    assert got['summary']['complete'] is False
+    assert got['summary']['encryption_key_present'] is False
 
 
 def test_tables_leave_with_the_account():
@@ -323,13 +329,21 @@ def _real_gmail_client_class():
     return module.GmailClient
 
 
-def _client(monkeypatch):
+def _client(monkeypatch, read_status='text', read_text='Flyer text'):
+    import sms_media
     GmailClient = _real_gmail_client_class()
     client = GmailClient.__new__(GmailClient)
     client.service = _Service({'m1': _message()},
                               {'att-png': PNG, 'att-zip': b'zipzip'})
     monkeypatch.setattr(client, '_ocr_image_bytes',
-                        lambda raw, ct, *a, **k: 'Flyer text', raising=False)
+                        lambda raw, ct, *a, **k: read_text, raising=False)
+    # The picture reader's own outcome (vision is never called in tests).
+    monkeypatch.setattr(
+        client, '_ocr_image_outcome',
+        lambda raw, ct, **k: sms_media.OcrOutcome(
+            read_status, text=read_text,
+            reason='' if read_status == 'text' else 'truncated'),
+        raising=False)
     return client
 
 
@@ -350,7 +364,10 @@ def test_real_client_stores_body_invite_and_attachment(db, store, monkeypatch):
     assert invite['stored']
     head, raw = store.get('user-a', 'm1', invite['part_key'])
     assert raw == ICS
-    assert 'Soccer practice' in head['transcript']
+    # The transcription is its own versioned row beside the bytes.
+    _h, text = store.get('user-a', 'm1', invite['part_key'] + ':text',
+                         invite['transcript_sha256'])
+    assert 'Soccer practice' in text.decode()
     # The picture: fetched once by the build, never again by capture.
     pic = by_kind['image']
     assert pic['stored']
@@ -686,10 +703,17 @@ def test_partner_mailbox_is_stored_under_the_partner(store, monkeypatch):
     assert store.list_parts('partner', 'm1') == []
 
 
-def _checkpoint_build(store):
+def _checkpoint_build(store, body=None, client=None):
+    """A later attempt that takes m1 from its checkpoint. It knows the
+    exact body version the earlier attempt read (the checkpointed email's
+    own body), as the real gather does."""
+    if body is None and client is not None:
+        body = client._get_email_details('m1')['_source_archive_body']
     build = source_capture.Build('user-a', store=store)
     build.queries.append({'pages': [], 'pages_remaining': False})
-    build.mark('m1', 'from_checkpoint', mailbox_user_id='user-a')
+    build.mark('m1', 'from_checkpoint', mailbox_user_id='user-a',
+               body_sha256=(hashlib.sha256(body.encode()).hexdigest()
+                            if body is not None else None))
     return build
 
 
@@ -699,8 +723,9 @@ def test_checkpoint_source_proves_its_attachments(store, monkeypatch):
     client = _client(monkeypatch)
     first = source_capture.Build('user-a', store=store)
     client._source_capture = first
-    client._get_email_details('m1')
-    inv = _checkpoint_build(store).finish('letter_built')
+    body = client._get_email_details('m1')['_source_archive_body']
+    client._source_capture = None
+    inv = _checkpoint_build(store, body=body).finish('letter_built')
     assert inv['summary']['complete'] is True, inv['failures']
     assert inv['sources']['m1']['parts']
 
@@ -708,7 +733,7 @@ def test_checkpoint_source_proves_its_attachments(store, monkeypatch):
 def test_checkpoint_source_without_part_list_is_not_complete(store):
     store.put('user-a', source_kind='gmail', source_id='m1',
               part_key='body', payload=b'body only')
-    inv = _checkpoint_build(store).finish('letter_built')
+    inv = _checkpoint_build(store, body='body only').finish('letter_built')
     assert inv['summary']['complete'] is False
     assert any(f['reason'] == 'checkpoint_parts_unverified'
                for f in inv['failures'])
@@ -720,9 +745,10 @@ def test_checkpoint_source_with_missing_part_is_not_complete(store):
               part_key='body', payload=b'body')
     store.put('user-a', source_kind='gmail', source_id='m1',
               part_key='parts_manifest', payload=_json.dumps(
-                  [{'part_key': 'part:1:pdf', 'kind': 'pdf',
-                    'stored': True}]).encode())
-    inv = _checkpoint_build(store).finish('letter_built')
+                  {'body_sha256': hashlib.sha256(b'body').hexdigest(),
+                   'parts': [{'part_key': 'part:1:pdf', 'kind': 'pdf',
+                              'stored': True, 'sha256': 'x'}]}).encode())
+    inv = _checkpoint_build(store, body='body').finish('letter_built')
     assert any(f['reason'] == 'checkpoint_part_missing'
                for f in inv['failures'])
     assert inv['summary']['complete'] is False
@@ -799,3 +825,208 @@ def test_inventory_failure_never_replaces_the_letter(db, monkeypatch):
     out = oneshot_digest.run_oneshot_digest(db, uid, persist=True,
                                             caller_prefix='oneshot_digest')
     assert out == {'events': ['kept']}
+
+
+# ---------------------------------------------------------------------------
+# Astra's review of dfd0c22 (each written to fail on that commit)
+# ---------------------------------------------------------------------------
+
+class _FlakyStore(source_capture.CaptureStore):
+    """Writes of attachment rows fail; everything else goes through."""
+
+    def put(self, user_id, **kwargs):
+        if kwargs.get('source_kind') == 'gmail_attachment':
+            raise sqlite3.OperationalError('disk I/O error')
+        return super().put(user_id, **kwargs)
+
+
+def test_resumed_build_keeps_the_earlier_failed_writes(db, monkeypatch):
+    """(1) Attachment writes fail on the first attempt; the retry takes the
+    email from its checkpoint. It must not say 'parts found, none stored,
+    no failures, complete'."""
+    client = _client(monkeypatch)
+    first = source_capture.Build('user-a', store=_FlakyStore(db=db))
+    client._source_capture = first
+    body = client._get_email_details('m1')['_source_archive_body']
+    client._source_capture = None
+    assert first.finish('error')['summary']['complete'] is False
+    store = source_capture.CaptureStore(db=db)
+    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert inv['summary']['failures'] > 0
+    assert any(f['reason'] == 'checkpoint_part_not_stored'
+               for f in inv['failures'])
+
+
+def test_part_marked_unstored_without_reason_is_never_complete(store):
+    """(1) stored=false with no reason is a gap, not an accounted cut."""
+    import json as _json
+    store.put('user-a', source_kind='gmail', source_id='m1',
+              part_key='body', payload=b'body')
+    store.put('user-a', source_kind='gmail', source_id='m1',
+              part_key='parts_manifest', payload=_json.dumps(
+                  {'body_sha256': hashlib.sha256(b'body').hexdigest(),
+                   'parts': [{'part_key': 'part:1:pdf', 'kind': 'pdf',
+                              'stored': False}]}).encode())
+    inv = _checkpoint_build(store, body='body').finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert inv['summary']['parts_unaccounted'] == 1
+
+
+def test_checkpoint_is_bound_to_the_exact_body_version(store, monkeypatch):
+    """(1) A stored body of ANOTHER version does not vouch for the one this
+    attempt used."""
+    client = _client(monkeypatch)
+    client._source_capture = source_capture.Build('user-a', store=store)
+    client._get_email_details('m1')
+    client._source_capture = None
+    inv = _checkpoint_build(store, body='a different body'
+                            ).finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'checkpoint_body_missing'
+               for f in inv['failures'])
+
+
+def test_original_fetch_on_date_check_worker_is_named(store):
+    """(2) The original-email fetch runs on the date check's worker
+    thread and must still reach the build."""
+    import date_proof
+
+    def fetch(mailbox, gid):
+        source_capture.note_uncaptured('original_by_id', gid)
+        return {'body': 'Field trip is Friday.'}
+
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        date_proof._fetch_originals([('user-a', 'orig-1')], fetch)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert [u['source_id'] for u in build.uncaptured_ran] == ['orig-1']
+
+
+def test_published_calendar_lines_are_captured(db, store, monkeypatch):
+    """(2) Published school calendar facts handed to the writer are an
+    input: stored, and part of the inventory."""
+    import school_calendar
+    monkeypatch.setattr(school_calendar, 'enabled_for', lambda e: True)
+    monkeypatch.setattr(school_calendar, 'remember_lines',
+                        lambda db, uid, today: ['- Oct 12: No school'])
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        block = oneshot_digest.build_remember_block(
+            db, 'user-a', 'a@x.com', '2026-10-01')
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert 'Oct 12: No school' in block
+    entry = build.sources['school_calendar:2026-10-01']
+    assert entry['status'] == 'read' and entry['body_stored']
+    _h, text = store.get('user-a', 'school_calendar:2026-10-01',
+                         'remember_lines')
+    assert text.decode() == '- Oct 12: No school'
+
+
+def test_first_gmail_list_failure_is_never_complete(store):
+    class _Broken:
+        def users(self):
+            raise ConnectionError('list failed')
+
+    class _G:
+        service = _Broken()
+
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        with pytest.raises(ConnectionError):
+            oneshot_digest._fetch_window_emails(
+                'user-a', 2, cap=10, gmail_client=_G())
+    finally:
+        source_capture._ACTIVE.reset(token)
+    inv = build.finish('error')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'list_failed' for f in inv['failures'])
+
+
+def test_partial_image_transcription_is_never_complete(store, monkeypatch):
+    """(2) A picture read that came back cut off is a partial
+    transcription; the build is not complete."""
+    client = _client(monkeypatch, read_status='uncertain',
+                     read_text='Fall carnival Sat')
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        oneshot_digest._fetch_window_emails(
+            'user-a', 2, cap=10, gmail_client=client)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    inv = build.finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'transcription_incomplete'
+               for f in inv['failures'])
+
+
+def test_same_bytes_new_reading_is_a_new_version(store, monkeypatch):
+    """(3) Identical picture bytes read Friday, then read differently
+    Thursday: the Thursday build points at Thursday's text, and Friday's
+    text is still the one Friday's build used."""
+    friday = _client(monkeypatch, read_text='Carnival Friday 5pm')
+    b1 = source_capture.Build('user-a', store=store)
+    friday._source_capture = b1
+    friday._get_email_details('m1')
+    thursday = _client(monkeypatch, read_text='Carnival Thursday 6pm')
+    b2 = source_capture.Build('user-a', store=store)
+    thursday._source_capture = b2
+    thursday._get_email_details('m1')
+    pic1 = next(p for p in b1.sources['m1']['parts'] if p['kind'] == 'image')
+    pic2 = next(p for p in b2.sources['m1']['parts'] if p['kind'] == 'image')
+    assert pic1['sha256'] == pic2['sha256']            # same original bytes
+    assert pic1['transcript_sha256'] != pic2['transcript_sha256']
+    key = pic2['part_key'] + ':text'
+    assert b'Thursday' in store.get('user-a', 'm1', key,
+                                    pic2['transcript_sha256'])[1]
+    assert b'Friday' in store.get('user-a', 'm1', key,
+                                  pic1['transcript_sha256'])[1]
+    assert pic2['extractor_version']
+    # The original bytes are one row, never duplicated by a new reading.
+    rows = [p for p in store.list_parts('user-a', 'm1')
+            if p['part_key'] == pic2['part_key']]
+    assert len(rows) == 1
+
+
+def test_partner_file_names_stay_with_the_partner(store, monkeypatch):
+    """(4) A partner's attachment file names are not copied into the
+    primary's inventory; they live (encrypted) under the partner."""
+    client = _client(monkeypatch)
+    build = source_capture.Build('primary', store=store)
+    client._source_capture = build
+    client._source_capture_owner = 'partner'
+    client._get_email_details('m1')
+    inv = build.finish('letter_built')
+    text = repr(inv)
+    for name in ('flyer.png', 'invite.ics', 'photos.zip', 'Practice moved'):
+        assert name not in text
+    head, _raw = store.get('partner', 'm1', next(
+        p['part_key'] for p in inv['sources']['m1']['parts']
+        if p['kind'] == 'image'))
+    assert head['filename'] == 'flyer.png'
+
+
+def test_no_key_still_leaves_a_redacted_inventory(db, store, monkeypatch):
+    """(5) No encryption key: no bodies stored, but the build's inventory
+    is durable, with ids and reasons and none of the family's words."""
+    monkeypatch.delenv('ENCRYPTION_KEY')
+    client = _client(monkeypatch)
+    build = source_capture.Build('user-a', store=store)
+    build.query({'query': 'from:school Maya', 'pages': [],
+                 'pages_remaining': False})
+    client._source_capture = build
+    client._get_email_details('m1')
+    inv = build.finish('letter_built')
+    assert _rows(db, 'source_captures') == []
+    raw = repr(_rows(db, 'source_inventories'))
+    for word in ('Practice moved', 'coach@club.org', 'flyer.png', 'Maya'):
+        assert word not in raw
+    got = store.get_inventory('user-a', inv['build_id'])
+    assert 'm1' in got['sources']
+    assert got['summary']['complete'] is False

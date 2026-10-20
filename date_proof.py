@@ -65,6 +65,7 @@ import os
 import re
 import threading
 import time
+import contextvars
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, datetime, timedelta
 
@@ -553,7 +554,12 @@ def _fetch_originals(pointers, fetch_source, budget=FETCH_BUDGET_SECONDS):
         return out
     pool = ThreadPoolExecutor(max_workers=FETCH_WORKERS)
     try:
-        futures = {pool.submit(fetch_source, mb, gid): (mb, gid) for mb, gid in todo}
+        # Each fetch runs in a copy of the build's context, so whatever the
+        # build carries (source capture names every original fetched by
+        # id) still sees it on the worker thread.
+        futures = {pool.submit(contextvars.copy_context().run,
+                               fetch_source, mb, gid): (mb, gid)
+                   for mb, gid in todo}
         done, _ = wait(futures, timeout=budget)
         for fut in done:
             p = futures[fut]

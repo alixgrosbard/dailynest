@@ -70,6 +70,8 @@ EXTRA_LIST_PAGES = 5
 EXTRA_LIST_PAGE_SIZE = 500
 
 HKDF_SALT = b'dailynest-source-capture-v1'
+# Marks an inventory row written with no encryption key (redacted).
+PLAIN_PREFIX = 'plain:'
 ENVELOPE_VERSION = 1
 
 CAPTURE_SCHEMA_SQL = f"""
@@ -122,13 +124,32 @@ ALL_SCHEMA_SQL = (CAPTURE_SCHEMA_SQL, CAPTURE_INDEX_SQL,
 # into every inventory, so a reader can never mistake a covered window for
 # a complete one. Remove a line only with the code that covers it.
 NOT_YET_CAPTURED = (
-    'original emails fetched by exact id for store-carried rows '
-    '(date check / bake-off judge) outside the build thread',
-    'pages followed from links inside an email (link reader); their text '
-    'is inside the stored writer body but the pages are not stored',
-    'published school calendar rows (not this family\'s mail)',
+    'original emails fetched by exact id for store-carried rows (date '
+    'check, amendment reconciliation): the build names each one and is '
+    'never complete when one ran',
+    'pages followed from links inside an email (link reader): neither the '
+    'page nor its text is stored (the stored body is the email\'s own, '
+    'before any page text is added); the build names each one and is '
+    'never complete when one ran',
     'texted photos and save@ forwards (stored by their own modules)',
 )
+
+# A part that was not stored is only accounted for when it carries one of
+# these reasons. Anything else (a failed write, no reason at all) leaves
+# the build incomplete, on this attempt and on every retry that resumes it.
+EXPLICIT_CUT_REASONS = frozenset({'type_not_read_by_letter',
+                                  'too_large_to_store'})
+
+# Image reads that finished. Any other outcome (failed, cut off, uncertain)
+# is a partial transcription and the build is not complete.
+# 'unreadable' is the provider's terminal refusal (never retried in any
+# build), the same as the checkpointed reader's completed state.
+_IMAGE_DONE = frozenset({'text', 'no_text', 'skipped', 'unreadable'})
+
+# Fields that would carry another mailbox's words (or a family's search
+# terms) into an inventory; dropped where they do not belong.
+_PRIVATE_FIELDS = ('subject', 'sender', 'date_header', 'filename', 'query',
+                   'extra_query')
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +243,17 @@ def unseal(user_id: str, token: str, expect: Optional[Dict[str, Any]] = None):
     if hashlib.sha256(payload).hexdigest() != head.get('sha256'):
         raise ValueError('capture checksum mismatch')
     return head, payload
+
+
+def redact(value):
+    """A copy with every word-carrying field removed (see _PRIVATE_FIELDS).
+    What is left is ids, sizes, checksums, statuses, counts and reasons."""
+    if isinstance(value, dict):
+        return {k: redact(v) for k, v in value.items()
+                if k not in _PRIVATE_FIELDS}
+    if isinstance(value, list):
+        return [redact(v) for v in value]
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -353,12 +385,20 @@ class CaptureStore:
 
     # -- inventories ---------------------------------------------------------
 
-    def save_inventory(self, user_id: str, inventory: Dict[str, Any]) -> None:
+    def save_inventory(self, user_id: str, inventory: Dict[str, Any],
+                       encrypted: bool = True) -> None:
+        """Store one build's inventory. With no encryption key the caller
+        passes a REDACTED inventory (ids, counts and reasons, no words) and
+        encrypted=False, so a build is never left with no record at all."""
         summary = inventory.get('summary') or {}
-        token = seal(user_id, {'kind': 'inventory',
-                               'build_id': inventory['build_id']},
-                     json.dumps(inventory, sort_keys=True,
-                                default=str).encode('utf-8'))
+        if encrypted:
+            token = seal(user_id, {'kind': 'inventory',
+                                   'build_id': inventory['build_id']},
+                         json.dumps(inventory, sort_keys=True,
+                                    default=str).encode('utf-8'))
+        else:
+            token = PLAIN_PREFIX + json.dumps(redact(inventory),
+                                              sort_keys=True, default=str)
         ctx = inventory.get('context') or {}
         with self._conn() as conn:
             conn.execute(
@@ -404,6 +444,9 @@ class CaptureStore:
                 (str(build_id), str(user_id))).fetchone()
         if row is None:
             return None
+        if str(row[0]).startswith(PLAIN_PREFIX):
+            # Written with no encryption key: ids, counts and reasons only.
+            return json.loads(str(row[0])[len(PLAIN_PREFIX):])
         _head, payload = unseal(user_id, row[0], expect={
             'kind': 'inventory', 'build_id': build_id})
         return json.loads(payload.decode('utf-8'))
@@ -569,15 +612,24 @@ class Build:
                         *, body: str, raw_html: str,
                         transcripts: Dict[str, str],
                         owner_id: Optional[str] = None,
-                        linked_pages: int = 0) -> None:
+                        linked_pages: int = 0,
+                        extraction: Optional[Dict[str, Any]] = None,
+                        extractor_versions: Optional[Dict[str, str]] = None
+                        ) -> None:
         """Store this message's own body and every attachment / invite part
         with the text we transcribed from it, and inventory every part,
-        stored or not. Never raises."""
+        stored or not. Never raises.
+
+        `extraction` is what the reader said about its own work: status
+        'completed' or not, and whether a PDF read failed. Anything short
+        of completed is a partial transcription and the build is not
+        complete."""
         mid = str(message_id)
         owner = self._owner(owner_id)
         try:
             self._capture_message(mid, message or {}, body or '',
-                                  raw_html or '', transcripts or {}, owner)
+                                  raw_html or '', transcripts or {}, owner,
+                                  dict(extractor_versions or {}))
             if linked_pages:
                 self.uncaptured('linked_page', mid, pages=int(linked_pages))
         except Exception as e:                              # noqa: BLE001
@@ -585,6 +637,38 @@ class Build:
                          error_type=type(e).__name__)
         finally:
             self._drop_memo(mid)
+        ex = extraction or {}
+        if ex.get('status') and ex.get('status') != 'completed':
+            self.failure(mid, 'attachment', 'transcription_incomplete',
+                         status=str(ex.get('status')))
+        if ex.get('pdf_failed'):
+            self.failure(mid, 'attachment', 'pdf_read_failed')
+
+    def note_extraction(self, message_id: str, kind: str, status: str,
+                        reason: str = '') -> None:
+        """One attachment read's own outcome. A read that did not finish
+        (failed, cut off, uncertain) is a partial transcription."""
+        if str(status or '') not in _IMAGE_DONE:
+            self.failure(message_id, 'attachment', 'transcription_incomplete',
+                         kind=kind, status=str(status or ''),
+                         reason_detail=str(reason or ''))
+
+    def capture_text(self, source_kind: str, source_id: str, part_key: str,
+                     text: str, **meta) -> bool:
+        """Store a non-mail input the writer was handed (published school
+        calendar lines). Recorded as a source; a failed write leaves the
+        build incomplete."""
+        payload = (text or '').encode('utf-8')
+        entry = self.found(source_id, source_kind=source_kind)
+        stored = self._put(source_id, None, source_kind=source_kind,
+                           part_key=part_key, mime_type='text/plain',
+                           payload=payload, meta=meta)
+        with self._lock:
+            entry['status'] = 'read'
+            entry['body_stored'] = bool(stored)
+            entry['body_sha256'] = hashlib.sha256(payload).hexdigest()
+            entry['body_chars'] = len(text or '')
+        return stored
 
     def _put(self, source_id, owner=None, **kwargs) -> bool:
         if not self.key_ok:
@@ -599,16 +683,24 @@ class Build:
                          error_type=type(e).__name__)
             return False
 
+    def _scrub(self, owner, record: Dict[str, Any]) -> Dict[str, Any]:
+        """Another mailbox's words (subject, sender, file names) never ride
+        in this account's inventory: they are stored, encrypted, under the
+        mailbox's own account and leave with it."""
+        if owner == self.user_id:
+            return record
+        return {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
+
     def _capture_message(self, mid, message, body, raw_html, transcripts,
-                         owner):
+                         owner, versions):
         payload = message.get('payload') or {}
         headers = {str(h.get('name', '')).lower(): h.get('value', '')
                    for h in (payload.get('headers') or [])
                    if isinstance(h, dict)}
         available_at = _gmail_clock(message.get('internalDate'))
         own = owner == self.user_id
-        # Another mailbox's words never ride in this account's inventory:
-        # only its ids and sizes do, so they leave with that mailbox.
+        body_bytes = body.encode('utf-8')
+        body_sha = hashlib.sha256(body_bytes).hexdigest()
         entry = self.found(
             mid, mailbox_user_id=owner,
             thread_id=message.get('threadId') or '',
@@ -617,10 +709,14 @@ class Build:
             sender=headers.get('from', '') if own else None,
             date_header=headers.get('date', '') if own else None,
             body_chars=len(body), raw_html_chars=len(raw_html),
+            body_sha256=body_sha,
+            raw_html_sha256=(hashlib.sha256(raw_html.encode('utf-8'))
+                             .hexdigest() if raw_html else None),
             gmail_size_estimate=message.get('sizeEstimate'))
         stored_body = self._put(
-            mid, owner, source_kind='gmail', part_key='body', mime_type='text/plain',
-            payload=body.encode('utf-8'), available_at=available_at,
+            mid, owner, source_kind='gmail', part_key='body',
+            mime_type='text/plain', payload=body_bytes,
+            available_at=available_at,
             meta={'subject': headers.get('subject', ''),
                   'sender': headers.get('from', ''),
                   'date_header': headers.get('date', ''),
@@ -636,30 +732,39 @@ class Build:
             entry['raw_html_stored'] = bool(stored_html)
             if message.get('truncated') or message.get('body_truncated'):
                 entry['provider_truncated'] = True
+        if raw_html and not stored_html and self.key_ok:
+            # A raw html that would not store is a gap in this source.
+            entry['body_stored'] = False
         if message.get('truncated') or message.get('body_truncated'):
             self.cut(mid, 'gmail_fetch', 'provider_truncated')
 
         chunks = _transcript_chunks(transcripts)
+        records = []
         for index, part in enumerate(walk_parts(payload)):
-            self._capture_part(mid, index, part, available_at, chunks, entry,
-                               owner)
-        # The part list itself, so a later attempt of this build that takes
-        # the email from its checkpoint can prove every part was stored.
-        manifest = [{k: p.get(k) for k in ('part_key', 'kind', 'stored',
-                                           'reason', 'sha256')}
-                    for p in entry['parts']]
+            records.append(self._capture_part(mid, index, part, available_at,
+                                              chunks, owner, versions))
+        # The part list itself, bound to this exact body version, so a later
+        # attempt that takes the email from its checkpoint can prove every
+        # part (bytes AND transcription, by checksum) was stored.
+        manifest = {'body_sha256': body_sha, 'parts': [
+            {k: r.get(k) for k in _MANIFEST_KEYS} for r in records]}
+        with self._lock:
+            entry['parts'] = [self._scrub(owner, r) for r in records]
         entry['manifest_stored'] = self._put(
             mid, owner, source_kind='gmail', part_key='parts_manifest',
             mime_type='application/json', available_at=available_at,
             payload=json.dumps(manifest, sort_keys=True).encode('utf-8'))
+        if not entry['manifest_stored'] and self.key_ok:
+            entry['body_stored'] = False
 
-    def _capture_part(self, mid, index, part, available_at, chunks, entry,
-                      owner):
+    def _capture_part(self, mid, index, part, available_at, chunks, owner,
+                      versions) -> Dict[str, Any]:
         kind = part['kind']
         part_key = f"part:{part['part_id'] or index}:{kind}"
         record = {'part_key': part_key, 'kind': kind,
                   'filename': part['filename'], 'mime_type': part['mime_type'],
                   'declared_size': part['size'], 'stored': False}
+        hide = (lambda **kw: self._scrub(owner, kw))
         raw = None
         if part['inline_data']:
             try:
@@ -676,11 +781,11 @@ class Build:
                                 else 'type_not_read_by_letter')
             if part['readable']:
                 self.failure(mid, 'attachment', 'bytes_not_available',
-                             part=part_key, filename=part['filename'])
+                             **hide(part=part_key, filename=part['filename']))
             else:
                 self.cut(mid, 'attachment', 'type_not_read_by_letter',
-                         part=part_key, filename=part['filename'],
-                         mime_type=part['mime_type'])
+                         **hide(part=part_key, filename=part['filename'],
+                                mime_type=part['mime_type']))
         elif len(raw) > MAX_PART_BYTES:
             record['reason'] = 'too_large_to_store'
             record['byte_size'] = len(raw)
@@ -689,14 +794,32 @@ class Build:
         else:
             record['byte_size'] = len(raw)
             record['sha256'] = hashlib.sha256(raw).hexdigest()
+            # The ORIGINAL bytes, on their own: the same bytes read again
+            # later are the same row, whatever the reader made of them.
             record['stored'] = self._put(
                 mid, owner, source_kind='gmail_attachment', part_key=part_key,
                 mime_type=part['mime_type'], payload=raw,
                 available_at=available_at,
-                meta={'filename': part['filename'], 'kind': kind,
-                      'transcript': text, 'transcript_scope': scope})
-        with self._lock:
-            entry['parts'].append(record)
+                meta={'filename': part['filename'], 'kind': kind})
+            if not record['stored']:
+                record['reason'] = ('store_write_failed' if self.key_ok
+                                    else 'encryption_key_missing')
+        if text:
+            # The transcription is its own VERSIONED row: a new reading of
+            # the same bytes (another model, prompt or day) is a new row,
+            # and this build's inventory names exactly the one it used.
+            version = versions.get(_KIND_TO_TRANSCRIPT.get(kind, ''), '')
+            record['transcript_sha256'] = hashlib.sha256(
+                text.encode('utf-8')).hexdigest()
+            record['extractor_version'] = version
+            record['transcript_stored'] = self._put(
+                mid, owner, source_kind='gmail_transcript',
+                part_key=part_key + ':text', mime_type='text/plain',
+                payload=text.encode('utf-8'), available_at=available_at,
+                meta={'bytes_sha256': record.get('sha256') or '',
+                      'extractor_version': version, 'scope': scope,
+                      'kind': kind})
+        return record
 
     # -- the writer's view ---------------------------------------------------
 
@@ -745,11 +868,16 @@ class Build:
         parts = [p for s in sources for p in s.get('parts') or []]
         more_pages = any(q.get('pages_remaining') for q in self.queries)
         # A source read in this build must have its own body stored; one
-        # read by an earlier attempt must already be in the store.
+        # read by an earlier attempt must already be in the store, bound to
+        # the exact version this attempt used. Every part must be stored
+        # (bytes and transcription) or carry an explicit cut reason: a part
+        # marked not stored with no reason is a gap, never accounted for.
         # A build that read no mail itself (a pre-graded letter, or emails
         # handed in by a caller) cannot vouch for its inputs: not complete.
+        parts_ok = all(_part_accounted(p) for p in parts)
         complete = (self.key_ok and bool(self.queries) and not self.failures
                     and not more_pages and not self.uncaptured_ran
+                    and parts_ok
                     and all(s.get('status') == 'not_read'
                             or (s.get('status') in ('read', 'from_checkpoint')
                                 and s.get('body_stored'))
@@ -761,11 +889,14 @@ class Build:
                                                        'from_checkpoint')),
             'parts_found': len(parts),
             'parts_stored': sum(1 for p in parts if p.get('stored')),
+            'parts_unaccounted': sum(1 for p in parts
+                                     if not _part_accounted(p)),
             'cuts': len(self.cuts),
             'failures': len(self.failures),
             'pages_remaining': more_pages,
             'gathered_mail': bool(self.queries),
             'uncaptured_paths_ran': len(self.uncaptured_ran),
+            'encryption_key_present': bool(self.key_ok),
             # Complete means: every source found was accounted for, nothing
             # failed, and no result page was left unlisted. Cuts are allowed
             # (they are recorded with their reason); silence is not.
@@ -793,56 +924,96 @@ class Build:
 
     def _check_checkpointed(self) -> None:
         """A source this build took from its own earlier attempt was read
-        then; say whether that attempt actually stored its body."""
+        then. Prove, against the store, that THE VERSION this attempt used
+        (its body checksum) was stored, with every part it had: the bytes
+        and the transcription, each by checksum. An earlier attempt's
+        failures are not forgotten by a resume: whatever that attempt could
+        not store is a failure here too."""
         for sid, entry in list(self.sources.items()):
             if entry.get('status') != 'from_checkpoint' or 'body_stored' in entry:
                 continue
             owner = self._owner(entry.get('mailbox_user_id'))
+            want = entry.get('body_sha256')
+            entry['body_stored'] = False
+            if not want:
+                self.failure(sid, 'capture', 'checkpoint_version_unknown')
+                continue
             try:
-                stored = {p['part_key'] for p in
-                          self.store.list_parts(owner, sid)}
-                entry['body_stored'] = 'body' in stored
-                got = self.store.get(owner, sid, 'parts_manifest')
+                stored = {(p['part_key'], p['content_sha256'])
+                          for p in self.store.list_parts(owner, sid)}
+                manifest = None
+                for key, digest in sorted(stored):
+                    if key != 'parts_manifest':
+                        continue
+                    got = self.store.get(owner, sid, key, digest)
+                    doc = json.loads(got[1].decode('utf-8')) if got else None
+                    if (isinstance(doc, dict)
+                            and doc.get('body_sha256') == want):
+                        manifest = doc
+                        break
             except Exception as e:                          # noqa: BLE001
-                entry['body_stored'] = False
                 self.failure(sid, 'capture', 'store_read_failed',
                              error_type=type(e).__name__)
                 continue
-            if got is None:
+            if ('body', want) not in stored:
+                self.failure(sid, 'capture', 'checkpoint_body_missing')
+                continue
+            entry['body_stored'] = True
+            if manifest is None:
                 # No proof of which attachments and invites it had.
                 self.failure(sid, 'capture', 'checkpoint_parts_unverified')
                 continue
-            parts = json.loads(got[1].decode('utf-8'))
+            parts = [dict(p) for p in manifest.get('parts') or []]
             entry['parts'] = parts
             for part in parts:
-                if (part.get('stored') and part.get('part_key') not in stored):
-                    self.failure(sid, 'capture', 'checkpoint_part_missing',
-                                 part=part.get('part_key'))
-                elif (not part.get('stored')
-                      and part.get('reason') == 'not_read_by_build'):
-                    self.failure(sid, 'attachment', 'bytes_not_available',
-                                 part=part.get('part_key'))
+                key = part.get('part_key')
+                if part.get('stored'):
+                    if (key, part.get('sha256')) not in stored:
+                        part['stored'] = False
+                        part['reason'] = 'missing_from_store'
+                        self.failure(sid, 'capture', 'checkpoint_part_missing',
+                                     part=key)
+                elif part.get('reason') not in EXPLICIT_CUT_REASONS:
+                    self.failure(sid, 'capture', 'checkpoint_part_not_stored',
+                                 part=key,
+                                 earlier_reason=part.get('reason') or 'none')
+                if part.get('transcript_sha256'):
+                    if ((key + ':text', part['transcript_sha256'])
+                            not in stored):
+                        part['transcript_stored'] = False
+                        self.failure(sid, 'capture',
+                                     'checkpoint_transcript_missing', part=key)
 
     def finish(self, outcome: str = '') -> Optional[Dict[str, Any]]:
         if self.key_ok:
             self._check_checkpointed()
         inv = self.inventory(outcome)
-        if not self.key_ok:
-            print(f'[source-capture] build={self.build_id} not stored: '
-                  f'ENCRYPTION_KEY missing')
-            return inv
         try:
-            self.store.save_inventory(self.user_id, inv)
+            # With no key the build still leaves a durable record: ids,
+            # counts and reasons, no words and no bodies.
+            self.store.save_inventory(self.user_id, inv,
+                                      encrypted=self.key_ok)
             s = inv['summary']
             print(f"[source-capture] build={self.build_id} "
                   f"found={s['sources_found']} read={s['sources_read']} "
                   f"parts={s['parts_found']} stored={s['parts_stored']} "
                   f"cuts={s['cuts']} failures={s['failures']} "
-                  f"complete={int(s['complete'])}")
+                  f"complete={int(s['complete'])}"
+                  + ('' if self.key_ok else ' (no ENCRYPTION_KEY: '
+                     'inventory only, redacted, nothing stored)'))
         except Exception as e:                              # noqa: BLE001
             print(f'[source-capture] inventory not stored: '
                   f'{type(e).__name__}')
         return inv
+
+
+def _part_accounted(part: Dict[str, Any]) -> bool:
+    """Stored (and its transcription too, when it had one), or not stored
+    for an explicit, recorded reason."""
+    if part.get('stored'):
+        return (not part.get('transcript_sha256')
+                or bool(part.get('transcript_stored')))
+    return part.get('reason') in EXPLICIT_CUT_REASONS
 
 
 # Only these engine callers are real letters; previews, shadows, the dress
@@ -898,9 +1069,34 @@ def end(build, token, outcome: str = '') -> None:
 
 
 def run_in_context(fn):
-    """Wrap `fn` so a worker thread sees the active build of the caller."""
+    """Wrap `fn` so a worker thread sees the active build of the caller.
+    Each call runs in its own copy (one Context cannot be entered by two
+    threads at once)."""
     ctx = contextvars.copy_context()
-    return lambda *a, **k: ctx.run(fn, *a, **k)
+    return lambda *a, **k: ctx.copy().run(fn, *a, **k)
+
+
+def capture_text(source_kind: str, source_id: str, part_key: str,
+                 text: str, **meta) -> None:
+    """Store a non-mail writer input on the active build, if any."""
+    build = active()
+    if build is not None and text:
+        try:
+            build.capture_text(source_kind, source_id, part_key, text, **meta)
+        except Exception as e:                              # noqa: BLE001
+            build.failure(source_id, 'capture', 'capture_error',
+                          error_type=type(e).__name__)
+
+
+def note_extraction(gmail, message_id: str, kind: str, status: str,
+                    reason: str = '') -> None:
+    """A Gmail client with a bound collector reports one read's outcome."""
+    build = getattr(gmail, '_source_capture', None)
+    if build is not None:
+        try:
+            build.note_extraction(message_id, kind, status, reason)
+        except Exception:                                   # noqa: BLE001
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -973,6 +1169,10 @@ def walk_parts(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     visit(payload or {})
     return out
 
+
+_MANIFEST_KEYS = ('part_key', 'kind', 'stored', 'reason', 'sha256',
+                  'transcript_sha256', 'transcript_stored',
+                  'extractor_version')
 
 _KIND_TO_TRANSCRIPT = {'pdf': 'pdf', 'calendar_invite': 'ics',
                        'docx': 'docx', 'xlsx': 'xlsx', 'image': 'image',

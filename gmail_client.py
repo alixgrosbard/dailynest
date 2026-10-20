@@ -557,7 +557,15 @@ class GmailClient:
                     owner_id=(getattr(self, '_source_capture_owner', None)
                               or getattr(self, '_mailbox_user_id', None)),
                     linked_pages=sum(1 for o in link_outcomes
-                                     if o.get('chars')) if linked_text else 0)
+                                     if o.get('chars')) if linked_text else 0,
+                    extraction={
+                        'status': result.get('attachment_extraction_status'),
+                        'pdf_failed': bool(result.get('pdf_extraction_failed')),
+                    },
+                    extractor_versions={
+                        'pdf': 'pypdf+ocr-v1', 'ics': 'ics-v1',
+                        'docx': 'python-docx-v1', 'xlsx': 'openpyxl-v1',
+                        'image': self._IMAGE_OCR_EXTRACTOR_VERSION})
             return result
 
         except HttpError as error:
@@ -1627,6 +1635,13 @@ class GmailClient:
                 continue
             if outcome.text:
                 chunks.append(f'{label}\n{outcome.text}')
+            if getattr(self, '_source_capture', None) is not None:
+                import source_capture
+                source_capture.note_extraction(
+                    self, message_id, 'image',
+                    ('unreadable' if (outcome.status == sms_media.STATUS_FAILED
+                                      and not outcome.retryable)
+                     else outcome.status), outcome.reason)
             if outcome.status == sms_media.STATUS_FAILED:
                 # Loud, typed, and never mistaken for an empty picture. The
                 # non-checkpointed scan has no retry ledger, so the read is
