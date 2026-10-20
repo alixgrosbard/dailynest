@@ -468,13 +468,24 @@ def test_a_cancellation_after_parent_done_keeps_done():
 
 def test_expired_items_leave_the_active_set_with_their_history():
     s = build(U, [
-        ev('Harvest Fair', '2026-11-07', message_id='m1', sent_at='a'),
+        ev('Harvest Fair', '2026-11-07', message_id='m1', sent_at='2026-10-01'),
+        task('Register for the Harvest Fair', '2026-10-30', message_id='m1',
+             sent_at='2026-10-01'),
         task('Pay the Harvest Fair fee', '2026-10-30', message_id='m1',
-             sent_at='a'),
+             sent_at='2026-10-01'),
     ], kids=KIDS)
-    assert len(s.active('2026-11-01')) == 2   # fee within grace
-    assert len(s.active('2026-11-08')) == 0
+    assert len(s.active('2026-11-01')) == 3
+    # After the fair: the fair and its sign-up are over; the unpaid fee is
+    # overdue, not gone (a due date alone never ends an obligation).
+    left = s.active('2026-11-08')
+    assert [r.ask_type for r in left] == ['payment']
     assert all(r.history for r in s.records.values())
+
+
+def test_an_unpaid_invoice_is_not_expired_after_its_deadline():
+    s = build(U, [task('Pay the robotics invoice', '2026-10-10',
+                       message_id='m1', sent_at='2026-10-01')], kids=KIDS)
+    assert s.why_closed(only(s), '2026-11-30') == ''
 
 
 def test_snapshot_is_plain_data():

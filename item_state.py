@@ -34,8 +34,10 @@ How a record may change (explicit updates only):
     state one. Anything ambiguous closes nothing and is logged;
   * Done, Hide, Undo and parent corrections are applied as parent actions
     and win: inference never reopens a parent-done or parent-hidden item
-    and never overwrites a corrected field (a newer stated change to a
-    corrected field is logged as ``conflict_with_parent``, value kept).
+    and never overwrites a corrected field. A school update newer than the
+    parent's fix is kept beside it as a visible conflict (both values, the
+    source message), never silently dropped. Undo takes back the parent's
+    last action, a correction included. A due date alone never ends a task.
 
 Identity follows docs/letter-accuracy-root-cause.md ("Same fact, more
 than one mention"): a stable source key (ICS UID plus occurrence day, or
@@ -52,7 +54,7 @@ import hashlib
 import html as _html
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # --- vocabulary -------------------------------------------------------------
 
@@ -63,9 +65,9 @@ EVENT_DAY, END_DAY, START_TIME, PLACE, DEADLINE = (
     'event_day', 'end_day', 'start_time', 'place', 'deadline')
 ROLES = (EVENT_DAY, END_DAY, START_TIME, PLACE, DEADLINE)
 
-# A to-do still owed after its day (a form, a payment) stays active this
-# many days past its deadline, like the letter's own grace.
-OVERDUE_GRACE_DAYS = 3
+# Score tag for a match proven by a stable source key (an ICS UID plus its
+# occurrence day). A sentinel object, so no word-overlap count can equal it.
+STABLE = object()
 
 GENERIC_NOUNS = frozenset("""
 practice class game meeting rehearsal session event reminder activity
@@ -203,7 +205,13 @@ _UNSETTLED_RE = re.compile(
     r"\b(not (yet )?(confirmed|registered|paid|complete)|unconfirmed|"
     r"pending|wait ?list(ed)?|under review|not guaranteed|unpaid|"
     r"payment (failed|declined)|if you (have not|haven'?t)|"
-    r"please (confirm|register|pay|rsvp)|next step)\b")
+    r"please (confirm|register|pay|rsvp)|next step)\b"
+    # Negative evidence never closes anything: "No payment received",
+    # "we have not received your form", "registration was not completed".
+    r"|\b(no|not|never|without|missing|yet to be|has not been|have not "
+    r"been|hasn'?t been|haven'?t been|didn'?t|did not)\s+(\w+\s+){0,3}?"
+    r"(payment|paid|received|registered|registration|rsvp|confirmed|"
+    r"confirmation|submitted|completed?)\b")
 _REFERENCE_RE = re.compile(
     r"\b(?:order|booking|confirmation|reservation|ticket|receipt|invoice)"
     r"\s*(?:#|no\.|no\b|number\b|num\b)\s*(?:is\s*)?:?\s*"
@@ -414,6 +422,8 @@ class Record:
     parent_done_at: str = ''
     parent_hidden_at: str = ''
     parent_corrected: dict = field(default_factory=dict)
+    parent_stack: list = field(default_factory=list)
+    conflicts: list = field(default_factory=list)
 
     def fact(self, role) -> str:
         f = self.facts.get(role)
@@ -437,6 +447,7 @@ class Record:
             'parent_done_at': self.parent_done_at,
             'parent_hidden_at': self.parent_hidden_at,
             'parent_corrected': dict(self.parent_corrected),
+            'conflicts': list(self.conflicts),
             'history': list(self.history),
         }
 
@@ -454,9 +465,40 @@ def _clock(value) -> str:
     return f'{int(m.group(1)):02d}:{m.group(2)}' if m else ''
 
 
+def as_time(value):
+    """A sent time as a naive UTC datetime, or None. Accepts '2026-10-01',
+    '2026-10-01 09:00:00', ISO with 'T', a 'Z', an offset or microseconds,
+    so two times compare as times, never as strings."""
+    s = str(value or '').strip()
+    if not s or not re.match(r'^\d{4}-\d{2}-\d{2}', s):
+        return None
+    s = s.replace('Z', '+00:00')
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        try:
+            dt = datetime.fromisoformat(s[:19])
+        except ValueError:
+            try:
+                dt = datetime.fromisoformat(s[:10])
+            except ValueError:
+                return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
 def _newer(a: str, b: str) -> bool:
     """Is sent time ``a`` provably after ``b``? Unknown is never newer."""
-    return bool(a) and (not b or str(a) > str(b))
+    ta, tb = as_time(a), as_time(b)
+    if ta is None:
+        return False
+    return tb is None or ta > tb
+
+
+def _time_key(value):
+    t = as_time(value)
+    return (0, t) if t is not None else (1, datetime.max)
 
 
 def _kids_compatible(a: str, b: str) -> bool:
@@ -501,21 +543,33 @@ _NAME_BEFORE_RE = re.compile(r"\b([A-Z][a-z]+)\s+(?:birthday|bday|bat mitzvah|"
                              r"bar mitzvah|party|playdate)\b", re.I)
 
 
+_NOT_A_NAME = frozenset("""
+today tomorrow tonight week weekend month year school class team birthday
+party family kid kids child children teacher grade pta mom dad parent
+parents everyone camp club league season church temple library city town
+district nurse office student students world earth valentine valentines
+mother father st saint new last next this
+monday tuesday wednesday thursday friday saturday sunday
+january february march april june july september october november
+december halloween thanksgiving christmas hanukkah easter
+""".split())
+
+
 def persons_in(title, kids=()) -> frozenset:
     """People a title names: a possessive name ("Mia's"), a titled name
     ("Coach Diaz"), a name before birthday/party/playdate, or a registered
     kid. Two items naming different people are different items."""
     raw = _html.unescape(str(title or '')).replace('\u2019', "'")
     out = set(kids_named_in(raw, kids))
+    # A capitalised possessive is a name even when the name is also a word
+    # ("Will's party", "May's recital"); only plain nouns are refused.
     for pat in (_POSSESSIVE_NAME_RE, _TITLED_NAME_RE):
         out.update(m.group(1).lower() for m in pat.finditer(raw))
     for m in _NAME_BEFORE_RE.finditer(raw):
-        if m.group(1)[0].isupper():
-            out.add(m.group(1).lower())
-    words = _STOP | GENERIC_NOUNS | _NOT_IDENTITY | {
-        'mom', 'dad', 'school', 'class', 'team', 'birthday', 'party',
-        'family', 'kid', 'kids', 'child', 'teacher', 'grade', 'pta'}
-    return frozenset(w for w in out if w not in words)
+        word = m.group(1)
+        if word[0].isupper() and word.lower() not in _STOP:
+            out.add(word.lower())
+    return frozenset(w for w in out if w not in _NOT_A_NAME)
 
 
 def kids_named_in(text, kids) -> frozenset:
@@ -592,13 +646,22 @@ class ItemState:
         """Apply mentions oldest first (sent time, then message id), then
         every parent action in time order. Parent actions are applied
         last on purpose: whatever inference did, the parent wins."""
-        ordered = sorted(mentions, key=lambda m: (m.sent_at or '',
-                                                  m.message_id or '',
-                                                  m.legacy_id or ''))
-        for m in ordered:
-            self.add(m)
-        for a in sorted(parent_actions, key=lambda a: a.at or ''):
-            self.parent(a)
+        def key(when, kind, ident):
+            t = as_time(when)
+            # Known times in time order, a mention before a parent action
+            # at the same moment; a parent action whose time is unknown
+            # goes last, so the parent still wins.
+            known = 0 if t is not None else (1 if kind == 0 else 2)
+            return (known, t or datetime.min, kind, str(when or ''), ident)
+        timeline = ([(key(m.sent_at, 0, f'{m.message_id}|{m.legacy_id}'),
+                      'mention', m) for m in mentions]
+                    + [(key(a.at, 1, ''), 'parent', a)
+                       for a in parent_actions])
+        for _, what, obj in sorted(timeline, key=lambda t: t[0]):
+            if what == 'mention':
+                self.add(obj)
+            else:
+                self.parent(obj)
         self._link_tasks()
         return self
 
@@ -704,7 +767,7 @@ class ItemState:
                 if (f'ics:{m.ics_uid}:{m.date}' in rec.source_keys
                         or (allow_change and m.previous_date
                             and rec.day() == m.previous_date)):
-                    out.append((10, rec))
+                    out.append((STABLE, rec))
                 continue
             if rec.role_words != roles:
                 continue
@@ -761,7 +824,7 @@ class ItemState:
         cands, ident = self._candidates(m, ev, allow_change=True)
 
         def agrees(score, rec):
-            if score == 10:
+            if score is STABLE:
                 return True
             if not self._schedule_agrees(rec, m):
                 return False
@@ -785,6 +848,9 @@ class ItemState:
 
     @staticmethod
     def _pick(scored):
+        stable = [r for s, r in scored if s is STABLE]
+        if stable:
+            return stable[0] if len(stable) == 1 else 'ambiguous'
         scored = sorted(scored, key=lambda p: -p[0])
         if len(scored) > 1 and scored[0][0] == scored[1][0]:
             return 'ambiguous'
@@ -828,8 +894,14 @@ class ItemState:
                            'not newer than the fact it would replace')
                 continue
             if role in rec.parent_corrected:
+                # Keep the parent's value, keep the school's value beside it,
+                # and make the disagreement visible.
                 self._note(rec, m, 'conflict_with_parent', old, value,
                            f'parent set {role}; parent value kept')
+                rec.conflicts.append({
+                    'role': role, 'parent_value': old, 'source_value': value,
+                    'source_message_id': m.message_id,
+                    'source_sent_at': m.sent_at})
                 continue
             self._set(rec, role, value, m)
             self._note(rec, m, f'changed:{role}', old, value)
@@ -920,6 +992,23 @@ class ItemState:
         if m.reference:
             open_tasks = [r for r in open_tasks
                           if not r.reference or r.reference == m.reference]
+        # Same occurrence, same purchase, same people. A receipt for the
+        # Oct 20 class never closes the Oct 27 sign-up; a $12 receipt never
+        # closes the $40 family pack; Mia's RSVP never closes Jack's.
+        self._link_tasks()
+        conf_days = {d for d in (m.date, m.end_date) if d}
+        conf_amounts = amounts_of(conf_words) | (
+            frozenset([m.amount]) if m.amount else frozenset())
+        conf_people = persons_in(conf_words, self.kids)
+
+        def same_occurrence(r):
+            days = {d for d in (r.day(), self._linked_day(r)) if d}
+            return not days or not conf_days or bool(days & conf_days)
+        open_tasks = [r for r in open_tasks
+                      if same_occurrence(r)
+                      and (not r.amounts or not conf_amounts
+                           or bool(r.amounts & conf_amounts))
+                      and (r.persons - kid_names(r.kid)) <= conf_people]
         # The kid a confirmation names comes from its own words, or from a
         # parent. A machine-guessed kid tag on the confirmation row is not
         # evidence of which child was registered.
@@ -973,22 +1062,78 @@ class ItemState:
         entry = {'at': a.at, 'message_id': '', 'change': f'parent:{a.action}',
                  'old': '', 'new': a.value, 'note': a.role}
         if a.action == 'done':
+            rec.parent_stack.append({'action': 'done',
+                                     'prev': rec.parent_done_at})
             rec.parent_done_at = a.at or 'unknown'
         elif a.action == 'hide':
+            rec.parent_stack.append({'action': 'hide',
+                                     'prev': rec.parent_hidden_at})
             rec.parent_hidden_at = a.at or 'unknown'
         elif a.action == 'undo':
-            rec.parent_done_at = ''
-            rec.parent_hidden_at = ''
+            self._undo(rec, entry)
         elif a.action == 'correct' and a.role:
+            undo = {'action': 'correct', 'role': a.role,
+                    'had': a.role in rec.parent_corrected,
+                    'prev_corrected': rec.parent_corrected.get(a.role)}
             if a.role == 'kid':
-                entry['old'] = rec.kid
+                entry['old'] = undo['prev'] = rec.kid
                 rec.kid = a.value
             elif a.role in ROLES:
+                current = rec.facts.get(a.role)
                 entry['old'] = rec.fact(a.role)
+                undo['prev'] = current
+                if (current and current.message_id != 'parent'
+                        and current.value != a.value
+                        and _newer(current.sent_at, a.at)):
+                    # A school update the parent may not have seen.
+                    rec.conflicts.append({
+                        'role': a.role, 'parent_value': a.value,
+                        'source_value': current.value,
+                        'source_message_id': current.message_id,
+                        'source_sent_at': current.sent_at,
+                        'note': 'parent time unknown or older'})
                 rec.facts[a.role] = Fact(value=a.value, role=a.role,
                                          message_id='parent', sent_at=a.at)
             rec.parent_corrected[a.role] = a.value
+            rec.parent_stack.append(undo)
         rec.history.append(entry)
+
+    @staticmethod
+    def _undo(rec, entry):
+        """Undo the parent's last action on this item, whatever it was: a
+        Done, a Hide or a correction (the corrected value goes back)."""
+        if not rec.parent_stack:
+            rec.parent_done_at = ''
+            rec.parent_hidden_at = ''
+            return
+        last = rec.parent_stack.pop()
+        entry['note'] = last['action']
+        if last['action'] == 'done':
+            rec.parent_done_at = last['prev']
+        elif last['action'] == 'hide':
+            rec.parent_hidden_at = last['prev']
+        else:
+            role = last['role']
+            if role == 'kid':
+                rec.kid = last['prev']
+            elif last['prev'] is None:
+                rec.facts.pop(role, None)
+            else:
+                rec.facts[role] = last['prev']
+            if last['had']:
+                rec.parent_corrected[role] = last['prev_corrected']
+            else:
+                rec.parent_corrected.pop(role, None)
+
+    def _linked_day(self, rec) -> str:
+        linked = self.records.get(rec.for_item_id) if rec.for_item_id else None
+        return linked.day() if linked is not None else ''
+
+    def _linked_last_day(self, rec) -> str:
+        linked = self.records.get(rec.for_item_id) if rec.for_item_id else None
+        if linked is None:
+            return ''
+        return linked.fact(END_DAY) or linked.fact(EVENT_DAY)
 
     # ---- event / task link
     def _link_tasks(self):
@@ -1019,16 +1164,13 @@ class ItemState:
             if last and last < today_iso:
                 return 'expired'
         else:
-            deadline = rec.fact(DEADLINE)
-            if deadline:
-                try:
-                    cutoff = (datetime.strptime(today_iso, '%Y-%m-%d')
-                              - timedelta(days=OVERDUE_GRACE_DAYS)
-                              ).strftime('%Y-%m-%d')
-                except ValueError:
-                    cutoff = today_iso
-                if deadline < cutoff:
-                    return 'expired'
+            # A due date alone never proves an obligation ended: an unpaid
+            # invoice is overdue, not gone. Only an RSVP or a sign-up for
+            # an event that is itself over has expired.
+            last = self._linked_last_day(rec)
+            if (rec.ask_type in (TASK_RSVP, TASK_SIGNUP) and last
+                    and last < today_iso):
+                return 'expired'
         return ''
 
     def active(self, today_iso: str):

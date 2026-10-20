@@ -53,8 +53,13 @@ migration. Old fields stay until a later deletion step (rule 3).
   - corrections to `child_name`, `start_time` (day or clock), `end_time`
     or `deadline`.
 
-  Each row is read first and left alone when it already says the same
-  thing. A place correction has no old column, so it stays in the parent
+  Each row's actions are replayed in order onto its current state and
+  written once; an Undo takes back the last of them (a corrected date goes
+  back). Every tap stores the old row's state at that moment; if the row
+  changed since (an old-path Undo, a new Hide, a Fix It) the old path's
+  answer stands and nothing is written. A missing row, a later change or
+  an uncopyable correction is never marked copied. A read failure on the
+  record-to-row mappings stops the rollback before anything is removed. A place correction has no old column, so it stays in the parent
   actions table. Only this family's rows are written, plus a household
   partner's rows when the household is given. Each action is marked
   copied, so a second rollback never replays it. Then the family's

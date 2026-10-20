@@ -110,16 +110,16 @@ def parent_actions_from(row, kind):
     out = []
     if kind == 'action' and _s(row.get('done')) not in ('', '0', 'None',
                                                          'False'):
-        out.append(ParentAction('done', at=_stamp(row.get('done_at'))
-                                or _stamp(row.get('created_at')),
+        # No done_at means we do not know WHEN; never guess a time.
+        out.append(ParentAction('done', at=_stamp(row.get('done_at')),
                                 legacy_id=legacy))
     if row.get('dismissed_at'):
         out.append(ParentAction('hide', at=_stamp(row.get('dismissed_at')),
                                 legacy_id=legacy))
     if _s(row.get('kid_write_source')) == 'user':
-        out.append(ParentAction('correct', at=_stamp(row.get('created_at')),
-                                legacy_id=legacy, role='kid',
-                                value=_s(row.get('child_name'))))
+        # The row only says a parent set this kid, not when.
+        out.append(ParentAction('correct', at='', legacy_id=legacy,
+                                role='kid', value=_s(row.get('child_name'))))
     return out
 
 
@@ -156,27 +156,67 @@ def actions_from_decision(row):
     return out
 
 
-def build_as_of(user_id, events, actions, cutoff, kids=(), decisions=()):
-    """The records as they stood at ``cutoff`` (ISO): only rows stored
-    before it and only parent actions taken before it."""
-    mentions, acts = [], []
+def _at_or_before(when, cutoff):
+    """Real-time compare; an unknown time is never 'before'."""
+    t, c = item_state.as_time(when), item_state.as_time(cutoff)
+    if t is None:
+        return False
+    return c is None or t <= c
+
+
+def build_as_of(user_id, events, actions, cutoff, kids=(), decisions=(),
+                final=False):
+    """The records as they stood at ``cutoff``: only rows stored before it,
+    only parent actions taken before it, and each row's words as they were
+    THEN. A later Fix It edit is undone for an earlier night (its old kid
+    and old date put back); a parent action whose time we do not know is
+    left out of a historical night and counted as unknown. ``final=True``
+    (the migration's view of today) applies every parent action."""
+    by_row = {}
+    for row in decisions or ():
+        kind = _s(row.get('item_kind'))
+        by_row.setdefault(f"{kind}:{_s(row.get('item_id'))}", []).append(row)
+    mentions, acts, unknown = [], [], 0
     for kind, rows, make in (('event', events, mention_from_event),
                              ('action', actions, mention_from_action)):
         for row in rows:
-            if _stamp(row.get('created_at')) > cutoff:
+            if not final and not _at_or_before(row.get('created_at'), cutoff):
                 continue
             m = make(row)
             if not m.title:
                 continue
+            legacy = m.legacy_id
+            if not final:
+                later = sorted(
+                    (d for d in by_row.get(legacy, ())
+                     if not _at_or_before(d.get('created_at'), cutoff)),
+                    key=lambda d: item_state.as_time(d.get('created_at'))
+                    or datetime.max)
+                if later:
+                    first = later[0]
+                    if _s(first.get('old_child')).lower() != _s(
+                            first.get('new_child')).lower():
+                        m.kid = _s(first.get('old_child'))
+                    old_day = _s(first.get('old_date'))[:10]
+                    if old_day and old_day != _s(first.get('new_date'))[:10]:
+                        m.date = old_day
+            for a in parent_actions_from(row, kind):
+                if final:
+                    acts.append(a)
+                elif not a.at:
+                    unknown += 1
+                    if a.action == 'correct' and a.role == 'kid' \
+                            and not by_row.get(legacy):
+                        m.kid = ''         # who set it, and when, unknown
+                elif _at_or_before(a.at, cutoff):
+                    acts.append(a)
             mentions.append(m)
-            acts.extend(a for a in parent_actions_from(row, kind)
-                        if not a.at or a.at <= cutoff)
     series_notes = []
     for row in decisions or ():
-        undone = _stamp(row.get('undone_at'))
-        if undone and undone <= cutoff:
+        if row.get('undone_at') and (
+                final or _at_or_before(row.get('undone_at'), cutoff)):
             continue                       # the parent took it back
-        if _stamp(row.get('created_at')) > cutoff:
+        if not final and not _at_or_before(row.get('created_at'), cutoff):
             continue
         acts.extend(actions_from_decision(row))
         if _s(row.get('scope')) not in ('', 'occurrence'):
@@ -188,6 +228,7 @@ def build_as_of(user_id, events, actions, cutoff, kids=(), decisions=()):
                 'why': 'series_decision_applied_to_one_row'})
     state = item_state.build(user_id, mentions, acts, kids=kids)
     state.unresolved.extend(series_notes)
+    state.unknown_parent_actions = unknown
     return state
 
 
@@ -336,7 +377,12 @@ def run(db, user_id, days=7, household_id=None, kids=None, now=None):
         night.update({'from': sent_a, 'to': sent_b,
                       'records': len(state.records),
                       'active_records': len(state.active(sent_b[:10])),
-                      'unresolved': len(state.unresolved)})
+                      'unresolved': len(state.unresolved),
+                      'unknown_parent_actions': state.unknown_parent_actions,
+                      'conflicts': [
+                          dict(c, item_id=r.item_id, title=r.title)
+                          for r in state.records.values()
+                          for c in r.conflicts]})
         for key in totals:
             totals[key] += len(night[key])
         nights.append(night)

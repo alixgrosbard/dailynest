@@ -202,7 +202,7 @@ def test_an_undo_never_clears_a_newer_old_path_tap():
     record_parent_action(db._conn, U, 'undo', legacy_ref='action:a2',
                          at='2026-10-01T08:00:00')
     out = rollback_family(db._conn, U)
-    assert out['outcomes'] == {'later_change': 1}
+    assert 'mirrored' not in out['outcomes']
     assert db.get_action_item('a2')['dismissed_at'] == '2026-10-04 08:00:00'
 
 
@@ -231,7 +231,7 @@ def test_a_start_time_and_an_end_day_correction_are_carried_back():
     row = db.get_pending_event('e1')
     assert row['start_time'] == '2026-10-14 10:15:00'
     assert row['end_time'] == '2026-10-15 11:00:00'
-    assert out['outcomes'] == {'mirrored': 2, 'not_mirrorable': 1}
+    assert out['outcomes'] == {'mirrored': 1, 'not_mirrorable': 1}
     # The place fix has no old column; it is kept, not lost.
     assert _count(db, 'family_item_parent_actions', "role = 'place'") == 1
 
@@ -248,3 +248,65 @@ def test_a_household_partners_row_is_mirrored_only_with_the_household():
     out = rollback_family(db._conn, U, household_id='hh-1')
     assert out['outcomes'] == {'mirrored': 1}
     assert db.get_pending_event('p1')['dismissed_at'] == '2026-10-21T08:00:00'
+
+
+def test_a_hide_is_never_reapplied_after_the_old_path_touched_the_row():
+    db = _db()
+    apply_schema(db._conn)
+    db._conn.execute("CREATE TABLE dismiss_signals (user_id TEXT, "
+                     "item_kind TEXT, item_id TEXT, dismissed_at TEXT)")
+    record_parent_action(db._conn, U, 'hide', legacy_ref='event:e1',
+                         at='2026-10-21T08:00:00')
+    # Old path: hidden again later and then un-hidden (Undo clears it).
+    db._conn.execute("INSERT INTO dismiss_signals VALUES (?, 'event', 'e1', "
+                     "'2026-10-22 09:00:00')", (U,))
+    out = rollback_family(db._conn, U)
+    assert out['outcomes'] == {'later_change': 1}
+    assert db.get_pending_event('e1')['dismissed_at'] is None
+
+
+def test_an_old_path_edit_after_the_tap_wins():
+    db = _db()
+    apply_schema(db._conn)
+    record_parent_action(db._conn, U, 'correct', legacy_ref='event:e1',
+                         role='kid', value='Mira', at='2026-10-21T08:00:00')
+    db._conn.execute("UPDATE pending_events SET child_name = 'Theo' "
+                     "WHERE event_id = 'e1'")
+    assert rollback_family(db._conn, U)['outcomes'] == {'later_change': 1}
+    assert db.get_pending_event('e1')['child_name'] == 'Theo'
+
+
+def test_a_missing_or_uncopyable_action_is_never_marked_copied():
+    db = _db()
+    apply_schema(db._conn)
+    record_parent_action(db._conn, U, 'hide', legacy_ref='event:gone',
+                         at='t1')
+    record_parent_action(db._conn, U, 'correct', legacy_ref='event:e1',
+                         role='place', value='Gym', at='t2')
+    rollback_family(db._conn, U)
+    assert _count(db, 'family_item_parent_actions',
+                  'mirrored_at IS NOT NULL') == 0
+
+
+def test_a_mapping_read_failure_stops_rollback_and_keeps_mappings():
+    import pytest
+    db = _db()
+    backfill(db, U, conn=db._conn, execute=True, now='t')
+    item_id = db._conn.execute(
+        "SELECT item_id FROM family_items LIMIT 1").fetchone()[0]
+    record_parent_action(db._conn, U, 'done', item_id=item_id, at='t1')
+    db._conn.execute('ALTER TABLE family_item_sources RENAME TO broken')
+    with pytest.raises(Exception):
+        rollback_family(db._conn, U)
+    assert _count(db, 'family_items') == 3
+
+
+def test_undo_on_the_new_path_puts_the_old_date_back_on_rollback():
+    db = FakeDb()
+    db.ev('e1', 'Book fair', '2026-10-14 09:30:00', '2026-10-01 09:00:00')
+    apply_schema(db._conn)
+    record_parent_action(db._conn, U, 'correct', legacy_ref='event:e1',
+                         role='event_day', value='2026-10-15', at='t1')
+    record_parent_action(db._conn, U, 'undo', legacy_ref='event:e1', at='t2')
+    rollback_family(db._conn, U)
+    assert db.get_pending_event('e1')['start_time'] == '2026-10-14 09:30:00'

@@ -255,3 +255,35 @@ def test_a_fix_that_blanks_the_kid_is_kept():
         decisions=shadow.parent_decisions(db, U))
     (rec,) = state.records.values()
     assert rec.kid == '' and rec.parent_corrected.get('kid') == ''
+
+
+def test_a_later_fix_it_edit_is_not_read_into_an_earlier_letter():
+    db = FakeDb()
+    db.ev('e1', 'Picture day', '2026-10-20', '2026-10-01 09:00:00',
+          child_name='Mira')                        # Mira only after Oct 12
+    _decision(db, item_kind='event', item_id='e1', old_child='Theo',
+              new_child='Mira', old_date='2026-10-19', new_date='2026-10-20',
+              created_at='2026-10-12 09:00:00')
+    db.letter('2026-10-10 11:00:00', events=['e1'])
+    db.letter('2026-10-11 11:00:00', events=['e1'])
+    (night,) = shadow.run(db, U, days=7, now=NOW)['nights']
+    (held,) = night['held_open']
+    assert (held['kid'], held['day']) == ('Theo', '2026-10-19')
+
+
+def test_a_done_with_no_time_is_unknown_for_a_past_night():
+    db = FakeDb()
+    db.ac('a1', 'Return the field trip form', '2026-10-20',
+          '2026-10-01 09:00:00', done=1)
+    db.letter('2026-10-10 11:00:00', actions=['a1'])
+    db.letter('2026-10-11 11:00:00', actions=['a1'])
+    (night,) = shadow.run(db, U, days=7, now=NOW)['nights']
+    assert night['returned_wrong'] == []
+    assert night['unknown_parent_actions'] == 1
+
+
+def test_letter_times_compare_as_times():
+    assert shadow._at_or_before('2026-10-10T11:00:00Z', '2026-10-10 11:30:00')
+    assert not shadow._at_or_before('2026-10-10 12:00:00',
+                                    '2026-10-10T11:30:00+00:00')
+    assert not shadow._at_or_before('', '2026-10-10')

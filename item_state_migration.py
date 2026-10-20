@@ -21,11 +21,17 @@ dry-run per family, backfill the pilot families, run the shadow runner
 against them, and only then let any reader use the records. Old fields
 stay untouched until a later deletion step, per rule 3 of the letter
 accuracy plan.
+
+While this stays an unactivated plan, tests/test_schema_parity_sqlite_postgres
+lists this module in _STATIC_SCAN_IGNORE. REMOVE THAT EXCLUSION in the same
+change that wires the backfill (the Alembic revision plus an ensure-schema
+call), so the five tables get the same parity check as every other table.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime
 
 import item_state_shadow
@@ -86,6 +92,7 @@ SCHEMA = (
         value TEXT,
         at TEXT,
         seq TEXT,
+        baseline TEXT,
         mirrored_at TEXT,
         origin TEXT NOT NULL)""",
     'CREATE INDEX IF NOT EXISTS idx_family_items_user '
@@ -203,8 +210,8 @@ def plan_backfill(db, user_id, now=None):
     events, actions = _family_rows(db, user_id)
     decisions = item_state_shadow.parent_decisions(db, user_id, strict=True)
     state = item_state_shadow.build_as_of(
-        user_id, events, actions, '9999', kids=_kids(db, user_id),
-        decisions=decisions)
+        user_id, events, actions, '', kids=_kids(db, user_id),
+        decisions=decisions, final=True)
     now = now or datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S')
     rows = (_write_plan(str(user_id), state, now)
             + _parent_plan(str(user_id), state, events, actions, decisions))
@@ -256,18 +263,51 @@ def backfill(db, user_id, conn=None, execute=False, now=None):
     return plan
 
 
+_FIELDS = {
+    'event': ('dismissed_at', 'child_name', 'start_time', 'end_time'),
+    'action': ('done', 'done_at', 'dismissed_at', 'child_name', 'deadline'),
+}
+_TABLE = {'event': ('pending_events', 'event_id'),
+          'action': ('action_items', 'item_id')}
+
+
+def _split_ref(legacy_ref):
+    kind, _, legacy_id = (legacy_ref or '').partition(':')
+    return (kind, legacy_id) if kind in _TABLE and legacy_id else ('', '')
+
+
+def _norm(value):
+    s = '' if value is None else str(value).strip()
+    return '' if s in ('None', '0') else s
+
+
+def _state(row, kind):
+    return {f: _norm(row.get(f)) for f in _FIELDS[kind]}
+
+
 def record_parent_action(conn, user_id, action, legacy_ref='', item_id='',
-                         role='', value='', at=''):
-    """How the new path stores a parent tap: with a per-family sequence, so
-    two taps in the same second replay in the order they were made."""
+                         role='', value='', at='', household_id=None):
+    """How the new path stores a parent tap: with a per-family sequence (two
+    taps in one second replay in the order made) and a BASELINE, the old
+    row's state at the moment of the tap, so a rollback can tell when the
+    old path changed the row since."""
     cur = conn.execute('SELECT COUNT(*) FROM family_item_parent_actions '
                        'WHERE user_id = ?', (str(user_id),))
     seq = f'{(cur.fetchone()[0] or 0) + 1:010d}'
+    baseline = ''
+    kind, legacy_id = _split_ref(legacy_ref)
+    if kind:
+        table, key = _TABLE[kind]
+        row = _legacy_row(conn, table, key, legacy_id, str(user_id),
+                          household_id)
+        if row is not None:
+            baseline = json.dumps(_state(row, kind), sort_keys=True)
     action_id = _hid(user_id, 'record', seq, legacy_ref, action, at)
     _insert(conn, 'family_item_parent_actions', {
         'action_id': action_id, 'user_id': str(user_id), 'item_id': item_id,
         'legacy_ref': legacy_ref, 'action': action, 'role': role,
-        'value': value, 'at': at, 'seq': seq, 'origin': RECORD})
+        'value': value, 'at': at, 'seq': seq, 'baseline': baseline,
+        'origin': RECORD})
     return action_id
 
 
@@ -293,96 +333,106 @@ def _legacy_row(conn, table, key, legacy_id, user_id, household_id):
     return dict(zip([d[0] for d in cur.description], tuple(row)))
 
 
-def _set(row, *cols):
-    return any(str(row.get(c) or '').strip() not in ('', '0', 'None')
-               for c in cols)
+def _old_path_dismissed_since(conn, user_id, kind, legacy_id, since):
+    """A dismiss on the old path after ``since`` leaves a dismiss_signals
+    row. A missing table means no signal, never a guess."""
+    try:
+        cur = conn.execute(
+            'SELECT dismissed_at FROM dismiss_signals WHERE user_id = ? '
+            'AND item_kind = ? AND item_id = ?', (user_id, kind, legacy_id))
+        rows = cur.fetchall()
+    except Exception as exc:  # noqa: BLE001
+        if 'no such table' in str(exc).lower() or 'does not exist' in str(
+                exc).lower():
+            return False
+        raise
+    from item_state import as_time
+    t0 = as_time(since)
+    return any(t0 is None or (as_time(r[0]) or t0) > t0 for r in rows)
 
 
-def _mirror_one(conn, user_id, legacy_ref, a, household_id=None):
-    """Copy one parent action onto one legacy row, after reading the row's
-    current state. Returns 'mirrored', 'already', 'later_change',
-    'not_mirrorable' or 'missing'. Never writes a row outside this family
-    (or its household, when one is given)."""
-    kind, _, legacy_id = (legacy_ref or '').partition(':')
-    if not legacy_id or kind not in ('event', 'action'):
-        return 'missing'
-    table, key = (('pending_events', 'event_id') if kind == 'event'
-                  else ('action_items', 'item_id'))
-    row = _legacy_row(conn, table, key, legacy_id, user_id, household_id)
-    if row is None:
-        return 'missing'
-    action, at, role = a.get('action'), a.get('at') or '', a.get('role')
-    value = a.get('value') or ''
-    later = [str(row.get(c) or '') for c in ('dismissed_at', 'done_at')]
-    if action == 'done' and kind == 'action':
-        if _set(row, 'done'):
-            return 'already'
-        sets, args = 'done = 1, done_at = ?', (at,)
-    elif action == 'hide' or (action == 'done' and kind == 'event'):
-        # An event has no done column; Done on an event is "gone from my
-        # letter", the same as a parent dismiss.
-        if _set(row, 'dismissed_at'):
-            return 'already'
-        sets, args = 'dismissed_at = ?', (at,)
-    elif action == 'undo':
-        if not (_set(row, 'dismissed_at') or (kind == 'action'
-                                              and _set(row, 'done'))):
-            return 'already'
-        if at and any(v and v > at for v in later):
-            return 'later_change'          # tapped again after the undo
-        sets = 'dismissed_at = NULL' + (
-            ', done = 0, done_at = NULL' if kind == 'action' else '')
-        args = ()
-    elif action == 'correct' and role == 'kid':
-        if str(row.get('child_name') or '') == value:
-            return 'already'
-        sets, args = 'child_name = ?', (value or None,)
-    elif action == 'correct' and role == 'event_day' and kind == 'event':
-        start = str(row.get('start_time') or '')
-        if start[:10] == value[:10]:
-            return 'already'
-        sets, args = 'start_time = ?', (value[:10] + start[10:],)
-    elif action == 'correct' and role == 'start_time' and kind == 'event':
-        start = str(row.get('start_time') or '')
-        if not start[:10] or len(value) < 4:
-            return 'not_mirrorable'
-        new = f'{start[:10]} {value[:5]}:00'
-        if start.replace('T', ' ')[:16] == new[:16]:
-            return 'already'
-        sets, args = 'start_time = ?', (new,)
-    elif action == 'correct' and role == 'end_day' and kind == 'event':
-        end = str(row.get('end_time') or '')
-        if end[:10] == value[:10]:
-            return 'already'
-        sets, args = 'end_time = ?', (value[:10] + end[10:],)
-    elif action == 'correct' and role == 'deadline' and kind == 'action':
-        if str(row.get('deadline') or '')[:10] == value[:10]:
-            return 'already'
-        sets, args = 'deadline = ?', (value,)
-    else:
-        # A place correction has no old column to go back to (stored events
-        # have no place); it stays in family_item_parent_actions.
-        return 'not_mirrorable'
+def _replay(state, kind, actions):
+    """The old row's fields after these actions, in order, with Undo
+    taking back the last action (a Done, a Hide or a correction).
+    Returns (new_state, not_mirrorable_action_ids)."""
+    state = dict(state)
+    stack, uncopyable = [], set()
+    for a in actions:
+        action, role, value = a['action'], a.get('role') or '', a.get(
+            'value') or ''
+        at = a.get('at') or ''
+        if action == 'undo':
+            if stack:
+                for f, prev in stack.pop():
+                    state[f] = prev
+            else:
+                # Nothing on the new path to take back: it un-hides or
+                # un-does the old row only if that happened before the Undo.
+                from item_state import as_time
+                t = as_time(at)
+                for f, clear in (('dismissed_at', ''), ('done_at', '')):
+                    when = as_time(state.get(f))
+                    if state.get(f) and t and when and when <= t:
+                        state[f] = clear
+                        if f == 'done_at' and 'done' in state:
+                            state['done'] = ''
+            continue
+        changes = []
+        if action == 'done' and kind == 'action':
+            if state['done'] != '1':
+                changes = [('done', '1'), ('done_at', at)]
+        elif action in ('hide', 'done'):
+            # An event has no done column; Done is "gone from my letter".
+            # An earlier hide keeps its own time.
+            if not state['dismissed_at']:
+                changes = [('dismissed_at', at or 'unknown')]
+        elif action == 'correct' and role == 'kid':
+            changes = [('child_name', value)]
+        elif action == 'correct' and role == 'event_day' and kind == 'event':
+            changes = [('start_time', value[:10] + state['start_time'][10:])]
+        elif action == 'correct' and role == 'start_time' and kind == 'event' \
+                and state['start_time'][:10] and len(value) >= 4:
+            changes = [('start_time',
+                        f"{state['start_time'][:10]} {value[:5]}:00")]
+        elif action == 'correct' and role == 'end_day' and kind == 'event':
+            changes = [('end_time', value[:10] + state['end_time'][10:])]
+        elif action == 'correct' and role == 'deadline' and kind == 'action':
+            changes = [('deadline', value)]
+        else:
+            # A place correction has no old column to go back to.
+            uncopyable.add(a['action_id'])
+            continue
+        stack.append([(f, state[f]) for f, _ in changes])
+        for f, v in changes:
+            state[f] = v
+    return state, uncopyable
+
+
+def _write(conn, kind, legacy_id, user_id, household_id, before, after):
+    table, key = _TABLE[kind]
+    changed = [f for f in _FIELDS[kind] if before[f] != after[f]]
+    if not changed:
+        return False
+    sets = ', '.join(f'{f} = ?' for f in changed)
+    vals = tuple((after[f] if after[f] != '' else
+                  (0 if f == 'done' else None)) for f in changed)
     conn.execute(f'UPDATE {table} SET {sets} WHERE {key} = ? AND '
                  f'{_scope_sql(household_id)}',
-                 args + (legacy_id,) + _scope_args(user_id, household_id))
-    return 'mirrored'
+                 vals + (legacy_id,) + _scope_args(user_id, household_id))
+    return True
 
 
 def _legacy_refs(conn, user_id, a):
     """Every stored row the action's record was built from, so a Done on a
-    record that gathered two rows closes both."""
+    record that gathered two rows closes both. A read failure RAISES: a
+    rollback that cannot see its mappings stops before removing them."""
     refs = [a.get('legacy_ref')] if a.get('legacy_ref') else []
     item_id = a.get('item_id')
     if item_id:
-        try:
-            cur = conn.execute(
-                'SELECT source_key FROM family_item_sources WHERE user_id = ? '
-                "AND item_id = ? AND source_kind = 'legacy'",
-                (user_id, item_id))
-            refs += [r[0] for r in cur.fetchall()]
-        except Exception:  # noqa: BLE001
-            pass
+        cur = conn.execute(
+            'SELECT source_key FROM family_item_sources WHERE user_id = ? '
+            "AND item_id = ? AND source_kind = 'legacy'", (user_id, item_id))
+        refs += [r[0] for r in cur.fetchall()]
     seen, out = set(), []
     for r in refs:
         if r and r not in seen:
@@ -395,34 +445,81 @@ def _record_actions(conn, user_id=None):
     """Parent actions taken on the new path that no rollback has copied
     back yet, oldest first; same-second taps by their sequence."""
     sql = ('SELECT action_id, user_id, item_id, legacy_ref, action, role, '
-           'value, at, seq FROM family_item_parent_actions '
+           'value, at, seq, baseline FROM family_item_parent_actions '
            'WHERE origin = ? AND mirrored_at IS NULL')
     args = (RECORD,)
     if user_id is not None:
         sql += ' AND user_id = ?'
         args += (str(user_id),)
-    cur = conn.execute(sql + ' ORDER BY at, seq', args)
+    cur = conn.execute(sql + ' ORDER BY user_id, at, seq', args)
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
 def _mirror_all(conn, actions, household_of, stamp):
-    counts = {}
+    """Group actions by the old row they touch, replay each row's actions
+    in order onto its current state, and write once. An action is marked
+    copied only when every row it touches took it (or already showed it);
+    a missing row, a later old-path change or an uncopyable correction
+    leaves it unmarked, so nothing is ever claimed that did not happen."""
+    per_ref, refs_of = {}, {}
     for a in actions:
-        hh = household_of(a['user_id'])
-        for ref in _legacy_refs(conn, a['user_id'], a):
-            out = _mirror_one(conn, a['user_id'], ref, a, household_id=hh)
-            counts[out] = counts.get(out, 0) + 1
-        # Copied back once; a second rollback never replays it.
-        conn.execute('UPDATE family_item_parent_actions SET mirrored_at = ? '
-                     'WHERE action_id = ?', (stamp, a['action_id']))
+        refs = _legacy_refs(conn, a['user_id'], a)
+        refs_of[a['action_id']] = refs
+        for ref in refs:
+            per_ref.setdefault((a['user_id'], ref), []).append(a)
+    counts, ok = {}, {}
+
+    def note(outcome, ids):
+        counts[outcome] = counts.get(outcome, 0) + 1
+        for i in ids:
+            ok.setdefault(i, True)
+            if outcome not in ('mirrored', 'already'):
+                ok[i] = False
+
+    for (user_id, ref), acts in per_ref.items():
+        ids = [a['action_id'] for a in acts]
+        kind, legacy_id = _split_ref(ref)
+        hh = household_of(user_id)
+        if not kind:
+            note('missing', ids)
+            continue
+        table, key = _TABLE[kind]
+        row = _legacy_row(conn, table, key, legacy_id, user_id, hh)
+        if row is None:
+            note('missing', ids)
+            continue
+        current = _state(row, kind)
+        first = acts[0]
+        baseline = json.loads(first['baseline']) if first.get(
+            'baseline') else None
+        if (baseline is not None and baseline != current) or \
+                _old_path_dismissed_since(conn, user_id, kind, legacy_id,
+                                          first.get('at')):
+            # The old path changed this row after the tap (an Undo, a new
+            # Hide, a Fix It): its answer stands.
+            note('later_change', ids)
+            continue
+        after, uncopyable = _replay(current, kind, acts)
+        wrote = _write(conn, kind, legacy_id, user_id, hh, current, after)
+        note('mirrored' if wrote else 'already',
+             [i for i in ids if i not in uncopyable])
+        if uncopyable:
+            note('not_mirrorable', list(uncopyable))
+    for a in actions:
+        if not refs_of[a['action_id']]:
+            note('missing', [a['action_id']])
+    for action_id, good in ok.items():
+        if good:
+            conn.execute('UPDATE family_item_parent_actions SET mirrored_at '
+                         '= ? WHERE action_id = ?', (stamp, action_id))
     return counts
 
 
 def rollback_family(conn, user_id, household_id=None, stamp=None):
     """Put every parent action taken on the new records back onto the
-    legacy rows (each read first), then remove the family's derived
-    records. Parent actions themselves are kept and marked copied."""
+    legacy rows, then remove the family's derived records. Parent actions
+    themselves are kept; the copied ones are marked."""
     stamp = stamp or datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S')
     counts = _mirror_all(conn, _record_actions(conn, user_id),
                          lambda _uid: household_id, stamp)

@@ -190,3 +190,121 @@ def test_a_parent_set_kid_on_the_confirmation_counts():
                        sent_at='2026-10-05T09:00')], kids=KIDS3)
     assert {r.kid: r.status for r in s.records.values()} == {
         'Jack': OPEN, 'Mira': DONE}
+
+
+# --- fourth review round: Astra's request-changes on PR 687 (2026-10-20) ---
+
+from item_state import ItemState  # noqa: E402,I001
+
+
+def test_negative_evidence_never_closes_a_task():
+    s = build(U, [task("Pay Mira's soccer fee", '2026-10-20', kid='Mira',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task("Mira's soccer fee",
+                       text="No payment received for Mira's soccer fee yet.",
+                       message_id='b', sent_at='2026-10-05T09:00')],
+              kids=KIDS)
+    assert all(r.status == OPEN for r in s.records.values() if r.kind == 'task')
+
+
+def test_a_receipt_for_another_week_never_closes_this_weeks_signup():
+    s = build(U, [task('Sign up for the pottery class', '2026-10-27',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task('Pottery class', '2026-10-20',
+                       text="You're registered for the pottery class.",
+                       message_id='b', sent_at='2026-10-05T09:00')],
+              kids=KIDS)
+    signup = [r for r in s.records.values() if r.day() == '2026-10-27'][0]
+    assert signup.status == OPEN
+
+
+def test_a_twelve_dollar_receipt_never_closes_the_family_pack():
+    s = build(U, [task('Buy the Harvest Fair family pack', text='$40',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task('Harvest Fair family pack',
+                       text='Thank you for your order of $12.',
+                       message_id='b', sent_at='2026-10-05T09:00')],
+              kids=KIDS)
+    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    assert rec.status == OPEN
+
+
+def test_mias_rsvp_receipt_never_closes_jacks_rsvp():
+    # Jack is a registered kid, so his name is not an identity word: only
+    # the people check tells the two parties apart.
+    s = build(U, [task("RSVP to Jack's birthday party", message_id='a',
+                       sent_at='2026-10-01T09:00')],
+              kids=KIDS3)
+    s.add(task('Birthday party',
+               text="Thanks for your RSVP to Mia's birthday party.",
+               message_id='b', sent_at='2026-10-05T09:00'))
+    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    assert rec.status == OPEN
+
+
+def test_wills_and_mias_parties_stay_two():
+    s = build(U, [ev("Will's birthday party", '2026-11-07', message_id='a',
+                     sent_at='2026-10-01T09:00'),
+                  ev("Mia's birthday party", '2026-11-07', message_id='b',
+                     sent_at='2026-10-02T09:00')], kids=KIDS)
+    assert len(s.records) == 2
+
+
+def test_a_long_title_never_stands_in_for_a_stable_id():
+    # Exactly ten identity words: the old code read an overlap of 10 as
+    # the stable-id score and skipped the day check.
+    words = ('Annual fall harvest picnic potluck games music crafts '
+             'pumpkins hayride')
+    s = build(U, [ev(words, '2026-10-06', message_id='a',
+                     sent_at='2026-10-01T09:00'),
+                  ev(words, '2026-10-13', message_id='b',
+                     sent_at='2026-10-08T09:00')], kids=KIDS)
+    assert len(s.records) == 2
+
+
+def test_undo_puts_a_corrected_date_back():
+    st = ItemState(U, kids=KIDS)
+    st.add(ev('Book fair', '2026-10-14', message_id='a',
+              sent_at='2026-10-01T09:00', legacy_id='event:e1'))
+    st.parent(ParentAction('correct', at='2026-10-02T09:00',
+                           legacy_id='event:e1', role=EVENT_DAY,
+                           value='2026-10-15'))
+    st.parent(ParentAction('undo', at='2026-10-03T09:00',
+                           legacy_id='event:e1'))
+    (rec,) = st.records.values()
+    assert rec.day() == '2026-10-14'
+    assert EVENT_DAY not in rec.parent_corrected
+
+
+def test_a_newer_school_move_against_a_parent_fix_is_a_visible_conflict():
+    s = build(U, [ev('Book fair', '2026-10-14', message_id='a',
+                     sent_at='2026-10-01T09:00', legacy_id='event:e1'),
+                  ev('Book fair moved to Oct 21', '2026-10-21',
+                     message_id='b', sent_at='2026-10-08T09:00')],
+              [ParentAction('correct', at='2026-10-02T09:00',
+                            legacy_id='event:e1', role=EVENT_DAY,
+                            value='2026-10-15')], kids=KIDS)
+    (rec,) = s.records.values()
+    assert rec.day() == '2026-10-15'
+    (c,) = rec.conflicts
+    assert (c['parent_value'], c['source_value'], c['source_message_id']) == (
+        '2026-10-15', '2026-10-21', 'b')
+
+
+def test_a_parent_fix_made_after_the_school_move_is_not_a_conflict():
+    s = build(U, [ev('Book fair', '2026-10-14', message_id='a',
+                     sent_at='2026-10-01T09:00', legacy_id='event:e1'),
+                  ev('Book fair moved to Oct 21', '2026-10-21',
+                     message_id='b', sent_at='2026-10-08T09:00')],
+              [ParentAction('correct', at='2026-10-09T09:00',
+                            legacy_id='event:e1', role=EVENT_DAY,
+                            value='2026-10-22')], kids=KIDS)
+    (rec,) = s.records.values()
+    assert rec.day() == '2026-10-22' and rec.conflicts == []
+
+
+def test_times_compare_as_times_not_strings():
+    from item_state import _newer
+    assert _newer('2026-10-02T09:00:00Z', '2026-10-02 08:30:00')
+    assert not _newer('2026-10-02T09:00:00+02:00', '2026-10-02 08:30:00')
+    assert not _newer('', '2026-10-02')
