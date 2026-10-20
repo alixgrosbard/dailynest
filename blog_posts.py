@@ -24,6 +24,63 @@ SLUG_REDIRECTS = {
 
 BLOG_POSTS = [
     {
+        "slug": "a-taxonomy-of-school-emails-ranked-by-urgency",
+        "title": "A taxonomy of school emails, ranked by urgency",
+        "date": "2026-10-20",
+        "meta_description": "Some of these emails are load-bearing. Most of them are not. The school does not distinguish. That is the problem.",
+        "content": """
+<p>Some of these emails are load-bearing. Most of them are not. The school does not distinguish. That is the problem.</p>
+
+<p>Below, a working taxonomy. Ranked by what happens if you ignore it.</p>
+
+<h2>Tier 1: Ignore at your peril</h2>
+
+<p><strong>The permission slip with a deadline.</strong> Ethan's class is going to the aquarium Friday. The form was attached to an email sent Tuesday at 4:47 p.m., subject line "Reminder: Spring Trips." The word "permission" does not appear in the subject. The deadline is Wednesday. If you miss it, Ethan sits in the library while his class watches a stingray.</p>
+
+<p><strong>The lice notice.</strong> Read it. Read it now. Yes, even if you're in a meeting.</p>
+
+<p><strong>The nut-free Wednesday reminder.</strong> Specifically the one that says snack duty has been reassigned to you because Sarah's mom had a conflict. You have until 8:30 Wednesday to produce something nut-free, dairy-free, and "fun." Good luck.</p>
+
+<p><strong>The half-day you forgot about.</strong> Subject line: "Reminder: Professional Development Day." Body: a paragraph about the faculty's exciting growth opportunities. Buried in sentence four: dismissal is at 11:45. You have a 12:30 call. You did not know about this until right now.</p>
+
+<h2>Tier 2: Important but survivable</h2>
+
+<p><strong>The parent-teacher conference scheduler.</strong> SignUpGenius. Twenty slots. The good ones go in eleven minutes. If you miss the email, you are getting the 7:40 a.m. Friday slot, which is not a punishment, technically.</p>
+
+<p><strong>The field trip chaperone request.</strong> You don't have to say yes. You won't say yes. But you do have to respond, because the silence is being noted.</p>
+
+<p><strong>The picture day reminder.</strong> Sent three weeks out, again two weeks out, again one week out, never the morning of. Lily wears the wrinkled shirt in the yearbook.</p>
+
+<h2>Tier 3: Read when you have a minute, which you don't</h2>
+
+<p><strong>The PTO meeting agenda.</strong> Someone is fighting about the book fair. You will not attend. You feel a small pulse of guilt. Move on.</p>
+
+<p><strong>The school auction silent bid update.</strong> "You've been outbid on the Principal-for-a-Day experience." You did not bid on this. Your partner did, in March, and told no one.</p>
+
+<p><strong>The newsletter from the head of school.</strong> Six paragraphs about resilience. One sentence, in paragraph four, mentioning that the spring concert has moved to Tuesday at 6:00. That is the only sentence that matters. It is not bolded.</p>
+
+<h2>Tier 4: Why are you sending me this</h2>
+
+<p><strong>The weekly classroom recap with 31 photos attached.</strong> Ethan is in two of them. You will scroll. You will not find him. You will feel bad.</p>
+
+<p><strong>The reminder about a thing that already happened.</strong> "Thanks to everyone who came out for Donuts with Dads." You did not come out for Donuts with Dads. This email exists to inform you of that.</p>
+
+<p><strong>The all-school email about a lost water bottle.</strong> Blue, name worn off, last seen by the gym. Godspeed.</p>
+
+<h2>The actual problem</h2>
+
+<p>The school sent forty-seven emails this week. Four of them required action. The other forty-three were filler, FYIs, and forwards from the PTO. There is no system inside Gmail that separates the lice notice from the silent auction update. They arrive in the same inbox, in the same font, with the same little unread dot.</p>
+
+<p>You are doing the sorting yourself, in your head, at 10:47 p.m., while half-watching something on Bravo.</p>
+
+<h2>What DailyNest does about it</h2>
+
+<p>Reads the school, camp, and activity emails. Pulls out the four that matter, sorted by day and tagged by kid. Sends you one briefing a day, at the time you pick. You read it with coffee.</p>
+
+<p>The lice notice still goes to the top. We're not monsters.</p>
+""",
+    },
+    {
         "slug": "too-many-school-emails-heres-what-actually-helps",
         "title": "Too Many School Emails? Here's What Actually Helps",
         "date": "2026-10-18",
