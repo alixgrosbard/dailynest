@@ -211,37 +211,75 @@ _DASH = r'(?:-|–|—|to|through|thru|until)'
 # "October 18", "Oct. 21", "October 18, 2026", optionally a range to a
 # second day of the same month ("Oct. 21-22") or of another month
 # ("October 30 - November 2").
+_NOT_A_CLOCK = r'(?!\s*(?::\d|[ap]\.?\s*m\b))'
+# "October 18", "Oct. 21", "October 18, 2026", optionally a range to a
+# second day of the same month ("Oct. 21-22") or of another month
+# ("October 30 - November 2"). A number followed by a clock ("Oct 10 - 11
+# am") is never a day.
 _MONTH_DATE_RE = re.compile(
-    r'\b(' + _MONTH_ALT + r')\.?\s+(\d{1,2})(?:st|nd|rd|th)?'
+    r'\b(' + _MONTH_ALT + r')\.?\s+(\d{1,2})(?:st|nd|rd|th)?' + _NOT_A_CLOCK +
     r'(?:,?\s*(\d{4}))?'
     r'(?:\s*' + _DASH + r'\s*(?:(' + _MONTH_ALT + r')\.?\s+)?(\d{1,2})'
-    r'(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?)?\b', re.I)
-_NUM_DATE_RE = re.compile(r'\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b')
+    r'(?:st|nd|rd|th)?' + _NOT_A_CLOCK + r'(?:,?\s*(\d{4}))?)?\b', re.I)
+# A bare day after a month date joined by "or", "and", a comma or "&"
+# ("Oct 19 or 20", "Oct 19 and 26"): a second date of the same month.
+_LIST_TAIL_RE = re.compile(
+    r'\s*(?:,|\band\b|\bor\b|&)\s*(?:(?:and|or)\s+)?(\d{1,2})(?:st|nd|rd|th)?\b'
+    + _NOT_A_CLOCK + r'(?!\s*' + _MONTH_ALT + r'\b)(?!\s*/)', re.I)
+_NUM_DATE_RE = re.compile(
+    r'\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b'
+    r'(?:\s*(?:-|–|—|to|through|thru)\s*(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b)?',
+    re.I)
 _WEEKDAY_RE = re.compile(r'\b(' + _WEEKDAY_ALT + r')\b\.?', re.I)
 _RELATIVE_RE = re.compile(
-    r'\b(?:(this|next|coming)\s+)?(' + _WEEKDAY_ALT + r')\b', re.I)
+    r'\b(?:(this|next|coming|last|past)\s+)?(' + _WEEKDAY_ALT + r')\b', re.I)
 _VAGUE_RE = re.compile(
     r'\b(this|next|last)\s+(week|weekend|month)\b|\bsoon\b|\bupcoming\b', re.I)
 
 
 def _year_for(month: int, day: int, anchor: date) -> Optional[date]:
-    """A year-less date is the one nearest after the email was sent: a
-    school email does not announce a day more than a month gone."""
+    """A year-less date is the one nearest the day the email was sent: no
+    more than a month before it, no more than eleven months after it."""
     try:
         cand = date(anchor.year, month, day)
     except ValueError:
         return None
-    if cand < anchor - timedelta(days=31):
-        try:
+    try:
+        if cand < anchor - timedelta(days=31):
             cand = date(anchor.year + 1, month, day)
+        elif cand > anchor + timedelta(days=334):
+            cand = date(anchor.year - 1, month, day)
+    except ValueError:
+        return None
+    return cand
+
+
+def _num_year(raw) -> Optional[int]:
+    if not raw:
+        return None
+    yy = int(raw)
+    return 2000 + yy if yy < 100 else yy
+
+
+def _end_after(start: date, mo: int, day: int, year: Optional[int]) -> Optional[date]:
+    try:
+        end = date(year or start.year, mo, day)
+    except ValueError:
+        return None
+    if end < start and not year:
+        try:
+            end = date(end.year + 1, end.month, end.day)
         except ValueError:
             return None
-    return cand
+    if end < start or (end - start).days > 120:
+        return None
+    return end
 
 
 def _absolute_dates(text: str, anchor: date) -> List[Tuple[date, Optional[date], int]]:
     """Every written date in the span: (start, end or None, offset)."""
     out = []
+    taken: List[Tuple[int, int]] = []
     for m in _MONTH_DATE_RE.finditer(text):
         mo = _MONTHS.get(m.group(1).lower().rstrip('.'))
         day = int(m.group(2))
@@ -257,36 +295,44 @@ def _absolute_dates(text: str, anchor: date) -> List[Tuple[date, Optional[date],
         end = None
         if m.group(5):
             mo2 = _MONTHS.get((m.group(4) or m.group(1)).lower().rstrip('.'))
-            try:
-                end = date(int(m.group(6)) if m.group(6) else start.year,
-                           mo2, int(m.group(5)))
-            except ValueError:
-                end = None
-            if end is not None and end < start:
-                try:
-                    end = date(end.year + 1, end.month, end.day)
-                except ValueError:
-                    end = None
-            if end is not None and (end - start).days > 120:
-                end = None
+            year2 = int(m.group(6)) if m.group(6) else None
+            end = _end_after(start, mo2, int(m.group(5)), year2)
         out.append((start, end, m.start()))
+        taken.append((m.start(), m.end()))
+        # "Oct 19 or 20", "Oct 19 and 26": more days of the same month.
+        pos = m.end()
+        while not end:
+            t = _LIST_TAIL_RE.match(text, pos)
+            if not t:
+                break
+            extra = _end_after(start, mo, int(t.group(1)), None) or _year_for(
+                mo, int(t.group(1)), anchor)
+            if extra is not None:
+                out.append((extra, None, t.start(1)))
+            taken.append((pos, t.end()))
+            pos = t.end()
     for m in _NUM_DATE_RE.finditer(text):
-        if any(s <= m.start() < s + 20 for _, _, s in out):
+        if any(a <= m.start() < b for a, b in taken):
             continue
         mo, day = int(m.group(1)), int(m.group(2))
         if not (1 <= mo <= 12 and 1 <= day <= 31):
             continue
-        if m.group(3):
-            yy = int(m.group(3))
-            yy = 2000 + yy if yy < 100 else yy
+        year = _num_year(m.group(3))
+        if year:
             try:
-                start = date(yy, mo, day)
+                start = date(year, mo, day)
             except ValueError:
                 continue
         else:
             start = _year_for(mo, day, anchor)
-        if start is not None:
-            out.append((start, None, m.start()))
+        if start is None:
+            continue
+        end = None
+        if m.group(4):
+            mo2, day2 = int(m.group(4)), int(m.group(5))
+            if 1 <= mo2 <= 12:
+                end = _end_after(start, mo2, day2, _num_year(m.group(6)))
+        out.append((start, end, m.start()))
     out.sort(key=lambda h: h[2])
     return out
 
@@ -298,21 +344,27 @@ def _relative_date(text: str, anchor: date) -> Tuple[Optional[date], str]:
     day. ``next Wednesday``: the first Wednesday after the send day, but
     only when it falls in a later Monday-to-Sunday week; a "next
     Wednesday" sent earlier the same week could mean either and gives no
-    date. "tomorrow" and "today" count from the send day. Anything vaguer
-    ("this week", "soon") gives no date."""
+    date. ``last Friday`` is a day already gone and gives no date.
+    "tomorrow" and "today" count from the send day, and only when the span
+    names no other day. Anything vaguer ("this week", "soon") gives no
+    date."""
     low = text.lower()
-    if re.search(r'\btomorrow\b', low):
-        return anchor + timedelta(days=1), ''
-    if re.search(r'\b(today|tonight)\b', low):
-        return anchor, ''
     hits = list(_RELATIVE_RE.finditer(text))
     days = {_WEEKDAYS[h.group(2).lower()] for h in hits}
+    near = [d for w, d in (('tomorrow', 1), ('today', 0), ('tonight', 0))
+            if re.search(r'\b' + w + r'\b', low)]
+    if near:
+        if hits or len(set(near)) > 1:
+            return None, 'several_dates'
+        return anchor + timedelta(days=near[0]), ''
     if len(days) != 1:
         if _VAGUE_RE.search(text):
             return None, 'vague'
         return None, 'no_date' if not hits else 'several_weekdays'
     wd = days.pop()
     which = {(h.group(1) or '').lower() for h in hits} - {''}
+    if which & {'last', 'past'}:
+        return None, 'past_reference'
     ahead = (wd - anchor.weekday()) % 7
     if 'next' in which:
         first = anchor + timedelta(days=ahead or 7)
@@ -338,7 +390,9 @@ def copy_date(span_text: str, anchor: Optional[date]):
         starts = {h[0] for h in hits}
         if len(starts) > 1:
             # A list of dates is a series, not a day; the first and last
-            # are copied only when the writer marks the span as a range.
+            # are copied only when the writer marks the span as a series.
+            return '', '', 'several_dates'
+        if re.search(r'\b(today|tomorrow|tonight)\b', span_text, re.I):
             return '', '', 'several_dates'
         start, end, _ = hits[0]
         if named:
@@ -372,40 +426,63 @@ _CLOCK_RE = re.compile(
     r'\b(\d{1,2})(?::(\d{2}))?\s*(?:(a|p)\.?\s*m\.?)?(?=\W|$)'
     r'(?:\s*' + _DASH + r'\s*(\d{1,2})(?::(\d{2}))?\s*(?:(a|p)\.?\s*m\.?))?',
     re.I)
+_BETWEEN_RE = re.compile(
+    r'\bbetween\s+(\d{1,2})(?::(\d{2}))?\s*(?:(a|p)\.?\s*m\.?)?\s+and\s+'
+    r'(\d{1,2})(?::(\d{2}))?\s*(a|p)\.?\s*m\.?', re.I)
+# A clock right after these words is when something ENDS, never a start.
+_END_CUE_RE = re.compile(
+    r'\b(?:until|till|til|ends?|ending|end(?:s)? at|closes?|closing|'
+    r'through|thru)\s*(?:at\s*)?$', re.I)
+_ZONE_AFTER_RE = re.compile(
+    r'^\s*(Pacific|Mountain|Central|Eastern|PT|PST|PDT|MT|MST|MDT|CT|CST|CDT|'
+    r'ET|EST|EDT)\b')
 
 
 def copy_time(span_text: str):
     """``(clock, reason)``: the start clock written in the span, as
     ``H:MM AM``. A clock needs its a.m./p.m. (or "noon"); a range gives its
     start, taking the end's a.m./p.m. when only the end carries one ("5:30
-    to 7:00 p.m."). Two different start clocks give nothing. A clock in a
-    named other zone is copied with that zone so it is never shown as the
-    family's own."""
+    to 7:00 p.m.", "between 3 and 4 p.m."). A clock after "until" or
+    "ends" is an end, never a start. Two different start clocks give
+    nothing. A zone written right after the clock ("1:00 PM Pacific") is
+    kept so it is never shown as the family's own; a zone anywhere else in
+    the span ("Greenwich, CT") is not a clock's zone."""
     low = span_text.lower()
     found = []
+    taken: List[Tuple[int, int]] = []
+
+    def _add(h, mn, ap, end_at):
+        hour, minute = int(h), int(mn or 0)
+        if not (1 <= hour <= 12 and 0 <= minute <= 59):
+            return
+        clock = f'{hour}:{minute:02d} {ap.upper()}M'
+        zone = _ZONE_AFTER_RE.match(span_text[end_at:])
+        if zone:
+            clock += ' ' + zone.group(1)
+        found.append(clock)
+
+    for m in _BETWEEN_RE.finditer(span_text):
+        _add(m.group(1), m.group(2), m.group(3) or m.group(6), m.end())
+        taken.append((m.start(), m.end()))
     for m in _CLOCK_RE.finditer(span_text):
+        if any(a <= m.start() < b for a, b in taken):
+            continue
         h, mn, ap = m.group(1), m.group(2), m.group(3)
         if not ap and m.group(6) and m.group(4):
             ap = m.group(6)
         if not ap:
             continue
-        hour = int(h)
-        minute = int(mn or 0)
-        if not (1 <= hour <= 12 and 0 <= minute <= 59):
+        if _END_CUE_RE.search(span_text[max(0, m.start() - 16):m.start()]):
             continue
-        found.append(f'{hour}:{minute:02d} {ap.upper()}M')
-    if not found and re.search(r'\bnoon\b', low):
+        _add(h, mn, ap, m.end())
+    if not found and re.search(r'\bnoon\b', low) and not re.search(
+            r'\b(?:until|till|by)\s+noon\b', low):
         found = ['12:00 PM']
     if not found:
         return '', 'no_clock'
     if len(set(found)) > 1:
         return '', 'several_clocks'
-    zone = re.search(r'\b(Pacific|Mountain|Central|Eastern|PT|PST|PDT|MT|CT|ET)\b',
-                     span_text)
-    clock = found[0]
-    if zone:
-        clock += ' ' + zone.group(1)
-    return clock, ''
+    return found[0], ''
 
 
 _FOOTER_RE = re.compile(
@@ -474,9 +551,11 @@ def is_ask(span_text: str) -> bool:
 
 
 _STATUS_PROOF = {
-    'cancelled': re.compile(r'\b(cancel+ed|cancel+ing|called off|postponed|'
-                            r'will not (?:be held|take place|meet)|no (?:class|'
-                            r'school|practice|game))\b', re.I),
+    'cancelled': re.compile(
+        r'\b(cancel+ed|cancel+ing|called off|postponed|'
+        r'will not (?:be held|take place|meet)|'
+        r'no (?:class|school|practice|game)(?=\s*(?:[.,;:!)]|$|\b(?:on|today|'
+        r'tomorrow|this|next|that|for)\b)))', re.I),
     'done': re.compile(r'\b(confirmed|received|is complete|has been '
                        r'(?:received|submitted|processed)|thank you for '
                        r'(?:registering|your (?:payment|order|rsvp|purchase))|'
@@ -485,11 +564,26 @@ _STATUS_PROOF = {
                                    r'nothing (?:to do|you need to do)|'
                                    r'otherwise no action)\b', re.I),
 }
+# "Not yet confirmed", "you have not registered", "isn't cancelled":
+# a negated proof is no proof.
+_NEGATION_RE = re.compile(
+    r"\b(?:not|never|no longer|yet to|pending|awaiting)\b|n't\b", re.I)
+_STILL_ON_RE = re.compile(r'\b(?:is|will be|remains?|stays?) open\b|\bas usual\b',
+                          re.I)
 
 
 def status_proven(status: str, span_text: str) -> bool:
+    """A span proves a status only when it says so plainly: no negation,
+    and for a cancellation nothing saying it is still on."""
     rx = _STATUS_PROOF.get(status)
-    return bool(rx and rx.search(span_text or ''))
+    text = span_text or ''
+    if not rx or not rx.search(text):
+        return False
+    if status in ('done', 'cancelled') and _NEGATION_RE.search(text):
+        return False
+    if status == 'cancelled' and _STILL_ON_RE.search(text):
+        return False
+    return True
 
 
 _ORDINALS = {'first': 1, 'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5,
@@ -502,20 +596,23 @@ _GRADE_RE = re.compile(
 
 
 def kid_proven(kid: str, span_text: str, children: List[dict]) -> str:
-    """The kid the span names, or ''. A registered first name (or typed
-    nickname) in the span, or a grade only one registered kid is in."""
+    """The kid or kids the span names, or ''.
+
+    A registered first name (or typed nickname) in the span, or a grade
+    that fits exactly one registered kid. When the span names more than
+    one kid, the answer is all of them ("Jack,Lucie") and only when the
+    writer said the same set; it is never narrowed to one child."""
     text = span_text or ''
     names = [c for c in children or [] if str(c.get('name') or '').strip()]
-    want = str(kid or '').strip().casefold()
+    found: List[str] = []
     for c in names:
         options = {str(c.get('name')).strip()}
         if c.get('nickname'):
             options.add(str(c.get('nickname')).strip())
-        if want and str(c.get('name')).strip().casefold() != want:
-            continue
-        for o in options:
-            if o and re.search(r'\b' + re.escape(o) + r"(?:'s)?\b", text, re.I):
-                return str(c.get('name')).strip()
+        if any(o and re.search(r'\b' + re.escape(o) + r"(?:'s)?\b", text, re.I)
+               for o in options):
+            found.append(str(c.get('name')).strip())
+    grade_ambiguous = False
     for m in _GRADE_RE.finditer(text):
         g = (m.group(1) or m.group(2) or '').lower()
         word = (m.group(3) or '').lower()
@@ -523,8 +620,25 @@ def kid_proven(kid: str, span_text: str, children: List[dict]) -> str:
         if g:
             grade = _ORDINALS.get(g) or int(g)
         fits = [c for c in names if _grade_of(c) == grade]
-        if len(fits) == 1 and (not want or fits[0]['name'].casefold() == want):
-            return str(fits[0]['name']).strip()
+        if len(fits) == 1:
+            name = str(fits[0]['name']).strip()
+            if name not in found:
+                found.append(name)
+        else:
+            # A grade that fits no registered kid, or several: the span
+            # also speaks to children we cannot name.
+            grade_ambiguous = True
+    if not found or grade_ambiguous:
+        return ''
+    order = [str(c.get('name')).strip() for c in names]
+    found.sort(key=order.index)
+    want = [w.strip().casefold() for w in str(kid or '').split(',') if w.strip()]
+    if len(found) == 1:
+        if not want or want == [found[0].casefold()]:
+            return found[0]
+        return ''
+    if not want or sorted(want) == sorted(f.casefold() for f in found):
+        return ','.join(found)
     return ''
 
 
@@ -549,8 +663,11 @@ _LABEL_STRIP_RE = re.compile(
     r'|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b'
     r'|\b\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\.?(?=\W|$)'
     r'|\$\s?\d[\d,]*(?:\.\d{2})?'
-    r'|\b(?:on|this|next|by)\s+' + _WEEKDAY_ALT + r'\b'
-    r'|\b' + _WEEKDAY_ALT + r'\b', re.I)
+    r'|\b(?:(?:on|this|next|by)\s+)?(?:monday|tuesday|wednesday|thursday|friday|'
+    r'saturday|sunday)s?\b'
+    # An abbreviation only as a day ("Sat.", "Fri, Oct"), never "SAT prep"
+    # or "Sun safety".
+    r'|\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:\.|,|(?=\s+\d))', re.I)
 
 
 def framing_only(label: str) -> Tuple[str, bool]:
@@ -716,7 +833,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                 v = 'Family'
             if v and not kid:
                 kid = v
-                _record('child', v, r)
+                _record('child', v, r, {'claim': str(raw.get('kid') or '')})
             elif not v:
                 _blank('child', role, 'kid_not_named')
         elif role == 'status':
@@ -755,9 +872,15 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             note = conditions[0] if conditions else ''
             quote = note or next((r['span']['text'] for r in resolved
                                   if r['role'] not in DATE_ROLES), '')
+            # A deadline's day is not the day of anything: the note
+            # carries no date, and the dropped fact is counted.
+            dropped = [f for f in row['_facts'] if f['field'] in ('date', 'time')]
+            if dropped:
+                row['_facts'] = [f for f in row['_facts'] if f not in dropped]
+                _counter(counts, 'note_deadline_not_shown')
             row.update({
                 'title': f'Note from {_sender_org(src0.get("sender", ""))}',
-                'date': day, 'end_date': end_day, 'time': clock,
+                'date': '', 'end_date': '', 'time': '',
                 'location': place, 'child': kid,
                 'description': _norm_ws(quote)[:240] or label,
                 '_fact_copy_kind': 'note', '_fact_copy_state': 'unproven_obligation',
@@ -782,8 +905,6 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                 'time': clock, 'location': place, 'child': kid,
                 'description': '; '.join(desc_parts),
                 '_fact_copy_state': status})
-    if end_day:
-        row['end_time'] = end_day
     if not day:
         _counter(counts, 'event_undated')
     return row
@@ -842,6 +963,9 @@ def build_letter(writer_payload: dict, emails: List[dict], children: List[dict],
         '_fact_copy_history': history,
         '_fact_copy_counts': counts,
         '_fact_copy_version': PATH_VERSION,
+        '_fact_copy_children': [{'name': c.get('name'), 'grade': c.get('grade'),
+                                 'nickname': c.get('nickname')}
+                                for c in children or [] if c.get('name')],
         '_email_count': len(emails or []),
         '_letter_day': letter_day,
     }
@@ -858,7 +982,7 @@ _FIELD_KEYS = {
 }
 
 
-def _recopy(fact: dict, sources: Dict[str, dict]):
+def _recopy(fact: dict, sources: Dict[str, dict], children=None):
     src = sources.get(fact.get('source'))
     if src is None:
         return None
@@ -890,16 +1014,27 @@ def _recopy(fact: dict, sources: Dict[str, dict]):
     if field == 'status':
         return fact.get('value') if status_proven(fact.get('value'), piece) else ''
     if field == 'child':
-        return fact.get('value')
+        value = fact.get('value')
+        if value == 'Family':
+            return value if _FAMILY_RE.search(piece) else ''
+        return kid_proven(fact.get('claim') or value, piece, children or [])
     return None
 
 
 def presend_check(parsed: dict, sources: Dict[str, dict],
                   family_user_id: str) -> dict:
-    """Read every copied fact again from its span and blank any fact that
-    cannot be reproduced. Rows always stay. A row citing another account's
-    message stops the build. Counts what it blanked."""
+    """Read every copied fact again from its span, with the same copying
+    rules, and blank any fact that cannot be reproduced or that the row no
+    longer says. Rows always stay. A row citing another account's message
+    stops the build. Counts what it blanked.
+
+    What this catches: offsets that moved, a quote that is no longer in
+    the source, a row field changed after the copy, a value with no span
+    at all. What it cannot catch: a copying rule that is itself wrong; it
+    re-runs that same rule. The fixture cases and the independent reviewer
+    are the check on the rules."""
     counts = parsed.setdefault('_fact_copy_counts', {})
+    children = parsed.get('_fact_copy_children') or []
     checked = 0
     for kind, key in (('event', 'events'), ('action', 'action_items')):
         for row in parsed.get(key) or []:
@@ -914,7 +1049,7 @@ def presend_check(parsed: dict, sources: Dict[str, dict],
                      else 'action')
             for fact in list(row.get('_facts') or []):
                 checked += 1
-                again = _recopy(fact, sources)
+                again = _recopy(fact, sources, children)
                 field = fact['field']
                 ok = (again == (fact['value'], fact.get('end_value') or '')
                       if field == 'date' else again == fact['value'])
@@ -1073,6 +1208,11 @@ def render_letter(parsed: dict, children: List[dict], letter_day: str,
             parsed, int(parsed.get('_email_count') or 0))
     finally:
         if tmp is not None:
+            try:
+                from database import Database as _Db
+                _Db._initialized_dbs.discard(str(db.db_path.resolve()))
+            except Exception:
+                pass
             tmp.cleanup()
 
 
@@ -1091,7 +1231,11 @@ def render_differences(parsed: dict, html: str, letter_day: str) -> List[dict]:
     """Every row or fact the render did not print as the path copied it.
 
     The renderer still runs its own passes (rows already past, repeats);
-    this lists each difference so it is a finding, never a silent change."""
+    this lists each difference so it is a finding, never a silent change.
+    A row is matched to ONE printed row: the same title, then the same
+    title on the same day; a row that matches several printed rows, or
+    only by part of its title, is reported as not matched rather than
+    compared against the wrong one."""
     import letter_standard
     day = date.fromisoformat(letter_day)
     shown = letter_standard.parse(html, letter_day=day)['rows']
@@ -1100,17 +1244,25 @@ def render_differences(parsed: dict, html: str, letter_day: str) -> List[dict]:
         return re.sub(r'\s+', ' ', str(s or '')).strip().casefold()
 
     diffs = []
-    for key, tkey, dkey in (('events', 'title', 'date'),
-                            ('action_items', 'task', 'deadline')):
+    for key, tkey, dkey, kind in (('events', 'title', 'date', 'event'),
+                                  ('action_items', 'task', 'deadline', 'action')):
         for row in parsed.get(key) or []:
             title = _norm(row.get(tkey))
-            match = [r for r in shown if title and (_norm(r.get('title')) == title
-                                                    or title in _norm(r.get('title')))]
-            if not match:
-                diffs.append({'title': row.get(tkey), 'what': 'not printed'})
-                continue
-            r = match[0]
             want = str(row.get(dkey) or '')[:10]
+            same = [r for r in shown if _norm(r.get('title')) == title]
+            if len(same) > 1 and want:
+                same = [r for r in same if (r.get('date') or '') == want] or same
+            if not same:
+                part = [r for r in shown if title and title in _norm(r.get('title'))]
+                diffs.append({'title': row.get(tkey), 'what': (
+                    'not printed' if not part else
+                    'printed only under a different title')})
+                continue
+            if len(same) > 1:
+                diffs.append({'title': row.get(tkey),
+                              'what': f'printed {len(same)} times'})
+                continue
+            r = same[0]
             if want and (r.get('date') or '') != want:
                 diffs.append({'title': row.get(tkey),
                               'what': f'date printed {r.get("date") or "none"}, copied {want}'})
@@ -1122,6 +1274,16 @@ def render_differences(parsed: dict, html: str, letter_day: str) -> List[dict]:
             if clock and _norm(clock.split(' ')[0]) not in _norm(r.get('time')):
                 diffs.append({'title': row.get(tkey),
                               'what': f'clock printed {r.get("time") or "none"}, copied {clock}'})
+            place = str(row.get('location') or '')
+            printed = ' '.join(list(r.get('details') or []) + [str(r.get('description') or '')])
+            if place and _norm(place) not in _norm(printed):
+                diffs.append({'title': row.get(tkey), 'what': 'place not printed'})
+            kids = [k for k in str(row.get('child') or '').split(',') if k and k != 'Family']
+            got = [k for k in (r.get('kids') or [])]
+            if sorted(kids) != sorted(got) and (kids or got):
+                diffs.append({'title': row.get(tkey),
+                              'what': f'kid printed {",".join(got) or "none"}, '
+                                      f'copied {",".join(kids) or "none"}'})
     return diffs
 
 

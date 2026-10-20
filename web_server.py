@@ -25154,7 +25154,8 @@ def admin_fact_copy_shadow():
            &execute=1 runs one writer call per family in the background
                and saves the shadow letter plus a side-by-side page to
                /admin/oneshot-shadows; refused while any letter is being
-               written, one run at a time
+               written or inside a send window, one run at a time, and
+               asks again before each family
     """
     if not _admin_key_ok():
         return {'error': 'not found'}, 404
@@ -25174,6 +25175,9 @@ def admin_fact_copy_shadow():
             fact_copy_compare.shadow_for_family(db, e, file=file, day=day)
             for e in emails]}
     import send_window
+    busy, _heavy, why = send_window.clock_state()
+    if busy:
+        return {'started': False, 'reason': why}, 409
     running, err = send_window.digests_in_flight(db)
     if err or running:
         return {'started': False,
@@ -25185,12 +25189,22 @@ def admin_fact_copy_shadow():
     def _run():
         try:
             for e in emails:
+                # Ask again before every family: a run must never be
+                # writing beside a real letter, nor drift into a send wave.
+                busy, _heavy, _why = send_window.clock_state()
+                n, read_err = send_window.digests_in_flight(Database())
+                if busy or read_err or n:
+                    print(f'[fact-copy] stopped before '
+                          f'{fact_copy_compare.family_handle(e)}: '
+                          f'{"send window" if busy else "a letter is being written"}')
+                    break
                 try:
                     res = fact_copy_compare.shadow_for_family(
                         Database(), e, file=file, day=day, execute=True)
-                    print(f'[fact-copy] done {json.dumps(res, default=str)[:1500]}')
+                    print(f'[fact-copy] done {fact_copy_compare.log_summary(res)}')
                 except Exception as exc:  # noqa: BLE001
-                    print(f'[fact-copy] {e.split("@")[0][:3]}... failed: {exc!r}')
+                    print(f'[fact-copy] {fact_copy_compare.family_handle(e)} '
+                          f'failed: {type(exc).__name__}')
         finally:
             _FACT_COPY_LOCK.release()
 

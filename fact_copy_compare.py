@@ -181,6 +181,24 @@ def delivered_for_capture(db, user_id: str, capture: dict, fetch_fn=None) -> dic
 
 # ------------------------------------------------------------- the page
 
+_HREF_RE = re.compile(r'''(href|action)\s*=\s*("[^"]*"|'[^']*')''', re.I)
+_PIXEL_RE = re.compile(r'<img\b[^>]*(?:/track|/open|pixel)[^>]*>', re.I)
+
+
+def inert(html: str) -> str:
+    """A letter with every link and form target removed. A delivered
+    letter carries live signed links for that family (hide, done, undo,
+    unsubscribe, weather ZIP); a page saved for review must not let whoever
+    reads it act on her account."""
+    out = _HREF_RE.sub(lambda m: f'{m.group(1)}="#"', html or '')
+    return _PIXEL_RE.sub('', out)
+
+
+def family_handle(email: str) -> str:
+    """A short stable handle for file names and logs, never the address."""
+    import hashlib
+    return 'f' + hashlib.sha256((email or '').strip().lower().encode()).hexdigest()[:8]
+
 
 def letter_rows(html: str, letter_day: str) -> List[dict]:
     import letter_standard
@@ -275,8 +293,8 @@ def comparison_page(*, family_label: str, inv: dict, delivered: dict,
     delivered_note = (f'<span class="warn">{esc(delivered.get("why") or "")}</span>'
                       if delivered.get('source') != 'resend' else 'Resend HTML, as shipped')
     writer_line = esc(json.dumps(writer or {}))
-    srcdoc_d = esc(delivered.get('html') or '<p>Not available.</p>', quote=True)
-    srcdoc_s = esc(shadow_html or '<p>Not built.</p>', quote=True)
+    srcdoc_d = esc(inert(delivered.get('html') or '') or '<p>Not available.</p>', quote=True)
+    srcdoc_s = esc(inert(shadow_html or '') or '<p>Not built.</p>', quote=True)
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Fact copy comparison</title><style>{_STYLE}</style></head><body>
@@ -389,7 +407,7 @@ def shadow_for_family(db, email: str, *, file: str = '', day: str = PILOT_DAY,
         return {'user': email, 'error': f'no capture for {file or day}',
                 'blocked': 'no capture on disk for that day'}
     inv = inventory(capture)
-    out = {'user': email, 'capture': name, 'letter_day': inv['letter_day'],
+    out = {'user': email, 'handle': family_handle(email), 'capture': name, 'letter_day': inv['letter_day'],
            'capture_status': inv['status'], 'capture_reasons': inv['reasons'],
            'emails_read': inv['emails_read'],
            'filtered_before_writer': len(inv['filtered_before_writer'])}
@@ -401,12 +419,12 @@ def shadow_for_family(db, email: str, *, file: str = '', day: str = PILOT_DAY,
     children = [c for c in (db.get_user_children(user['id']) or []) if c.get('name')]
     tz_name = str(user.get('timezone') or 'America/New_York')
     delivered = delivered_for_capture(db, user['id'], capture, fetch_fn=fetch_fn)
-    local = email.split('@')[0]
+    handle = family_handle(email)
     result = run_family(capture, children=children, user_id=str(user['id']),
-                        tz_name=tz_name, family_label=local[:3] + '...',
+                        tz_name=tz_name, family_label=handle,
                         delivered=delivered, writer_payload=writer_payload)
     import oneshot_digest as od
-    base = email.replace('@', '+factcopy@', 1)
+    base = f'{handle}-factcopy@shadow.example'
     out['delivered_source'] = delivered.get('source')
     out['refused'] = result['refused']
     out['report'] = result['report']
@@ -414,11 +432,27 @@ def shadow_for_family(db, email: str, *, file: str = '', day: str = PILOT_DAY,
     out['writer'] = result['writer']
     if result['shadow_html']:
         out['shadow_letter'] = od.save_shadow_artifact(
-            base, f'[fact copy shadow] {inv["letter_day"]}', result['shadow_html'])
+            base, f'[fact copy shadow] {inv["letter_day"]}', inert(result['shadow_html']))
     out['comparison'] = od.save_shadow_artifact(
-        email.replace('@', '+factcompare@', 1),
+        f'{handle}-factcompare@shadow.example',
         f'[fact copy comparison] {inv["letter_day"]}', result['page'])
-    print(f'[fact-copy] user={local[:3]}... day={inv["letter_day"]} '
+    out['handle'] = handle
+    print(f'[fact-copy] family={handle} day={inv["letter_day"]} '
           f'capture={inv["status"]} delivered={delivered.get("source")} '
-          f'refused={result["refused"]} report={json.dumps(result["report"].get("counts") or {})}')
+          f'refused={result["refused"]} rows={result["report"].get("rows", 0)} '
+          f'copied={result["report"].get("facts_copied", 0)} '
+          f'blanked={result["report"].get("facts_blanked", 0)} '
+          f'render_differences={len(result["differences"])}')
     return out
+
+
+def log_summary(res: dict) -> str:
+    """Counts only, never a row title or an email subject (house rule:
+    customer content stays out of the logs)."""
+    rep = res.get('report') or {}
+    return (f"family={res.get('handle') or '?'} capture={res.get('capture_status')} "
+            f"error={res.get('error') or ''} refused={res.get('refused')} "
+            f"rows={rep.get('rows', 0)} copied={rep.get('facts_copied', 0)} "
+            f"blanked={rep.get('facts_blanked', 0)} "
+            f"render_differences={len(res.get('render_differences') or [])} "
+            f"saved={'yes' if res.get('comparison') else 'no'}")

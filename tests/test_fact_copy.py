@@ -419,6 +419,7 @@ def test_the_route_will_not_start_while_a_letter_is_being_written(client, monkey
     monkeypatch.setenv('ADMIN_KEY', 'k')
     import send_window
     started = []
+    monkeypatch.setattr(send_window, 'clock_state', lambda now=None: (False, False, 'quiet'))
     monkeypatch.setattr(send_window, 'digests_in_flight', lambda _db: (1, ''))
     import threading
     monkeypatch.setattr(threading.Thread, 'start', lambda self: started.append(self))
@@ -427,3 +428,135 @@ def test_the_route_will_not_start_while_a_letter_is_being_written(client, monkey
     monkeypatch.setattr(send_window, 'digests_in_flight', lambda _db: (None, 'db locked'))
     resp = client.get('/admin/fact-copy/shadow?key=k&user=all&execute=1')
     assert resp.status_code == 409 and not started
+
+    monkeypatch.setattr(send_window, 'digests_in_flight', lambda _db: (0, ''))
+    monkeypatch.setattr(send_window, 'clock_state', lambda now=None: (True, True, 'heavy'))
+    resp = client.get('/admin/fact-copy/shadow?key=k&user=all&execute=1')
+    assert resp.status_code == 409 and not started
+
+
+# ------------------------------------- the independent review, Oct 19 night
+
+@pytest.mark.parametrize('text,anchor,want', [
+    # Year rollover: an email sent Jan 3 about Dec 30 means the Dec 30 just gone.
+    ('December 30 - January 2', date(2027, 1, 3), ('2026-12-30', '2027-01-02', '')),
+    ('the December 30 concert', date(2027, 1, 3), ('2026-12-30', '', '')),
+    ('December 30 - January 2', date(2026, 12, 1), ('2026-12-30', '2027-01-02', '')),
+    # A number followed by a clock is not a day.
+    ('Saturday, Oct 10 - 11 am', date(2026, 10, 5), ('2026-10-10', '', '')),
+    ('10/19-10/23', date(2026, 10, 13), ('2026-10-19', '2026-10-23', '')),
+    ('Oct 9-10, 2026', date(2026, 10, 1), ('2026-10-09', '2026-10-10', '')),
+])
+def test_review_dates_now_copy_right(text, anchor, want):
+    assert fc.copy_date(text, anchor) == want
+
+
+@pytest.mark.parametrize('text,anchor,why', [
+    ('Oct 19 or 20', date(2026, 10, 13), 'several_dates'),
+    ('Oct 19 and 26', date(2026, 10, 13), 'several_dates'),
+    ('10/19 and 10/26', date(2026, 10, 13), 'several_dates'),
+    ('last Friday', date(2026, 10, 14), 'past_reference'),
+    ("Register today for Saturday's game", date(2026, 10, 14), 'several_dates'),
+    ('Monday, no school. Tomorrow too', date(2026, 10, 14), 'several_dates'),
+])
+def test_review_dates_now_blank(text, anchor, why):
+    assert fc.copy_date(text, anchor) == ('', '', why)
+
+
+@pytest.mark.parametrize('text,want', [
+    ('until 3 pm', ''),
+    ('Ends at 3 p.m.', ''),
+    ('between 3 and 4 p.m.', '3:00 PM'),
+    ('11 a.m.-1 p.m.', '11:00 AM'),
+    ('Bruce Museum, Greenwich, CT at 4 pm', '4:00 PM'),
+    ("4 pm at ET's Pizza", '4:00 PM'),
+    ('1:00 PM Pacific', '1:00 PM Pacific'),
+    ('noon to 2', '12:00 PM'),
+])
+def test_review_clocks(text, want):
+    assert fc.copy_time(text)[0] == want
+
+
+@pytest.mark.parametrize('status,text', [
+    ('done', 'You have not registered yet'),
+    ('done', 'Not yet confirmed'),
+    ('cancelled', 'no school bus on Monday; school is open'),
+    ('cancelled', "Practice isn't cancelled"),
+])
+def test_review_a_negated_status_is_no_proof(status, text):
+    assert not fc.status_proven(status, text)
+
+
+def test_review_cancelled_and_done_still_prove_when_plain():
+    assert fc.status_proven('cancelled', 'Soccer practice is cancelled because of field work')
+    assert fc.status_proven('cancelled', 'No school on Monday.')
+    assert fc.status_proven('done', "Maya's registration is confirmed")
+
+
+def test_review_a_kid_is_never_narrowed_to_one_child():
+    kids = [{'name': 'Jack', 'grade': 1}, {'name': 'Lucie', 'grade': 0}]
+    assert fc.kid_proven('', 'Jack and Lucie both need', kids) == 'Jack,Lucie'
+    assert fc.kid_proven('Jack', 'Jack and Lucie both need', kids) == ''
+    assert fc.kid_proven('Jack,Lucie', 'Jack and Lucie both need', kids) == 'Jack,Lucie'
+    assert fc.kid_proven('', 'Kindergarten and 1st grade families', kids) == 'Jack,Lucie'
+    assert fc.kid_proven('', 'Kindergarten and 2nd grade families', kids) == ''
+
+
+@pytest.mark.parametrize('label,want', [
+    ('SAT prep class', 'SAT prep class'),
+    ('Sun safety assembly', 'Sun safety assembly'),
+    ('Wed dress rehearsal', 'Wed dress rehearsal'),
+    ('Sat., Oct 17 bake sale', 'bake sale'),
+    ('Bake sale on Saturday', 'Bake sale'),
+])
+def test_review_label_keeps_real_words(label, want):
+    assert fc.framing_only(label)[0] == want
+
+
+def test_review_a_last_day_never_goes_in_the_clock_field():
+    em = _email('f', TUE, 'The fair runs Saturday and Sunday, October 17-18.')
+    parsed = _build([_row('event', 'Fair', [_f('event_day', 'f', 'Saturday and Sunday, October 17-18')])], [em])
+    assert 'end_time' not in parsed['events'][0]
+    assert parsed['events'][0]['end_date'] == '2026-10-18'
+
+
+def test_review_the_presend_check_rechecks_the_kid():
+    em = _email('k', TUE, 'Maya needs her library book on Friday, October 23.')
+    parsed = _build([_row('event', 'Library', [_f('event_day', 'k', 'Friday, October 23'),
+                                               _f('kid', 'k', 'Maya needs her library book')], kid='Maya')], [em])
+    assert parsed['events'][0]['child'] == 'Maya'
+    parsed['events'][0]['child'] = 'Leo'
+    fc.presend_check(parsed, fc.build_sources([em], UID, 'America/New_York'), UID)
+    assert parsed['events'][0]['child'] == ''
+
+
+def test_review_a_note_never_shows_a_deadline_as_its_day():
+    em = _email('n', TUE, 'Our class is collecting canned food through Friday, October 23.')
+    parsed = _build([_row('todo', 'Bring canned food',
+                          [_f('ask', 'n', 'Our class is collecting canned food'),
+                           _f('deadline', 'n', 'through Friday, October 23')])], [em])
+    note = parsed['events'][0]
+    assert note['_fact_copy_kind'] == 'note' and note['date'] == ''
+    assert parsed['_fact_copy_counts']['note_deadline_not_shown'] == 1
+
+
+def test_review_render_differences_never_compares_against_the_wrong_row():
+    em = _email('a', TUE, 'Picnic Friday, October 23. Concert Thursday, October 22.')
+    parsed = _build([_row('event', '', [_f('event_day', 'a', 'Picnic Friday, October 23')]),
+                     _row('event', '', [_f('event_day', 'a', 'Concert Thursday, October 22')])], [em])
+    html = fc.render_letter(parsed, KIDS, '2026-10-16')
+    diffs = fc.render_differences(parsed, html, '2026-10-16')
+    assert not any('date printed' in d['what'] for d in diffs)
+
+
+def test_review_the_saved_page_carries_no_live_links():
+    page_html = '<a href="https://dailynest.io/digest/unhide/x?sig=abc">Undo</a><img src="https://dailynest.io/track/open.gif">'
+    out = fcc.inert(page_html)
+    assert 'sig=abc' not in out and '/track/' not in out and 'Undo' in out
+
+
+def test_review_logs_and_file_names_carry_no_address_or_row_text():
+    line = fcc.log_summary({'handle': fcc.family_handle('a@b.example'), 'capture_status': 'incomplete',
+                            'report': {'rows': 2}, 'render_differences': [{'title': 'Secret party'}]})
+    assert 'Secret' not in line and 'a@b' not in line
+    assert fcc.family_handle('A@B.example') == fcc.family_handle('a@b.example')
