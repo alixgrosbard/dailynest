@@ -569,7 +569,8 @@ class GmailClient:
                     extractor_versions={
                         'pdf': 'pypdf+ocr-v1', 'ics': 'ics-v1',
                         'docx': 'python-docx-v1', 'xlsx': 'openpyxl-v1',
-                        'image': self._IMAGE_OCR_EXTRACTOR_VERSION})
+                        'image': self._IMAGE_OCR_EXTRACTOR_VERSION},
+                    writer_body=result.get('body'))
             return result
 
         except HttpError as error:

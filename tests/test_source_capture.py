@@ -703,17 +703,25 @@ def test_partner_mailbox_is_stored_under_the_partner(store, monkeypatch):
     assert store.list_parts('partner', 'm1') == []
 
 
-def _checkpoint_build(store, body=None, client=None):
+def _sha(text):
+    return hashlib.sha256(text.encode()).hexdigest() if text is not None else None
+
+
+def _checkpoint_build(store, body=None, client=None, writer_body=None,
+                      details=None):
     """A later attempt that takes m1 from its checkpoint. It knows the
     exact body version the earlier attempt read (the checkpointed email's
-    own body), as the real gather does."""
-    if body is None and client is not None:
-        body = client._get_email_details('m1')['_source_archive_body']
+    own body) AND the text its writer was handed (body plus attachment
+    text), as the real gather does."""
+    if details is None and client is not None and body is None:
+        details = client._get_email_details('m1')
+    if details is not None:
+        body = details['_source_archive_body'] if body is None else body
+        writer_body = details['body'] if writer_body is None else writer_body
     build = source_capture.Build('user-a', store=store)
     build.queries.append({'pages': [], 'pages_remaining': False})
     build.mark('m1', 'from_checkpoint', mailbox_user_id='user-a',
-               body_sha256=(hashlib.sha256(body.encode()).hexdigest()
-                            if body is not None else None))
+               body_sha256=_sha(body), writer_body_sha256=_sha(writer_body))
     return build
 
 
@@ -723,9 +731,9 @@ def test_checkpoint_source_proves_its_attachments(store, monkeypatch):
     client = _client(monkeypatch)
     first = source_capture.Build('user-a', store=store)
     client._source_capture = first
-    body = client._get_email_details('m1')['_source_archive_body']
+    details = client._get_email_details('m1')
     client._source_capture = None
-    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    inv = _checkpoint_build(store, details=details).finish('letter_built')
     assert inv['summary']['complete'] is True, inv['failures']
     assert inv['sources']['m1']['parts']
 
@@ -746,9 +754,11 @@ def test_checkpoint_source_with_missing_part_is_not_complete(store):
     store.put('user-a', source_kind='gmail', source_id='m1',
               part_key='parts_manifest', payload=_json.dumps(
                   {'body_sha256': hashlib.sha256(b'body').hexdigest(),
+                   'writer_body_sha256': _sha('body + pdf text'),
                    'parts': [{'part_key': 'part:1:pdf', 'kind': 'pdf',
                               'stored': True, 'sha256': 'x'}]}).encode())
-    inv = _checkpoint_build(store, body='body').finish('letter_built')
+    inv = _checkpoint_build(store, body='body', writer_body='body + pdf text'
+                            ).finish('letter_built')
     assert any(f['reason'] == 'checkpoint_part_missing'
                for f in inv['failures'])
     assert inv['summary']['complete'] is False
@@ -847,11 +857,11 @@ def test_resumed_build_keeps_the_earlier_failed_writes(db, monkeypatch):
     client = _client(monkeypatch)
     first = source_capture.Build('user-a', store=_FlakyStore(db=db))
     client._source_capture = first
-    body = client._get_email_details('m1')['_source_archive_body']
+    details = client._get_email_details('m1')
     client._source_capture = None
     assert first.finish('error')['summary']['complete'] is False
     store = source_capture.CaptureStore(db=db)
-    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    inv = _checkpoint_build(store, details=details).finish('letter_built')
     assert inv['summary']['complete'] is False
     assert inv['summary']['failures'] > 0
     assert any(f['reason'] == 'checkpoint_part_not_stored'
@@ -866,9 +876,11 @@ def test_part_marked_unstored_without_reason_is_never_complete(store):
     store.put('user-a', source_kind='gmail', source_id='m1',
               part_key='parts_manifest', payload=_json.dumps(
                   {'body_sha256': hashlib.sha256(b'body').hexdigest(),
+                   'writer_body_sha256': _sha('body'),
                    'parts': [{'part_key': 'part:1:pdf', 'kind': 'pdf',
                               'stored': False}]}).encode())
-    inv = _checkpoint_build(store, body='body').finish('letter_built')
+    inv = _checkpoint_build(store, body='body', writer_body='body'
+                            ).finish('letter_built')
     assert inv['summary']['complete'] is False
     assert inv['summary']['parts_unaccounted'] == 1
 
@@ -1042,9 +1054,12 @@ def test_resumed_build_names_the_followed_link_page(store):
     first = source_capture.Build('user-a', store=store)
     body = 'See the full newsletter.'
     first.capture_message('m1', _message(), body=body, raw_html='',
-                          transcripts={}, linked_pages=1)
+                          transcripts={}, linked_pages=1,
+                          writer_body=body + ' plus the page text')
     first.finish('error')
-    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    inv = _checkpoint_build(store, body=body,
+                            writer_body=body + ' plus the page text'
+                            ).finish('letter_built')
     assert inv['summary']['complete'] is False
     assert any(u['path'] == 'linked_page' for u in inv['uncaptured_paths_ran'])
 
@@ -1200,10 +1215,10 @@ def test_resume_keeps_the_unread_pdf(store, monkeypatch, status):
                             'ocred': 0, 'empty_filenames': []}, **status))
     first = source_capture.Build('user-a', store=store)
     client._source_capture = first
-    body = client._get_email_details('m1')['_source_archive_body']
+    details = client._get_email_details('m1')
     client._source_capture = None
     assert first.finish('error')['summary']['complete'] is False
-    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    inv = _checkpoint_build(store, details=details).finish('letter_built')
     assert inv['summary']['complete'] is False
     assert any(f['reason'] == 'transcription_incomplete'
                and f.get('kind') == 'pdf' and f.get('from_checkpoint')
@@ -1215,9 +1230,9 @@ def test_resume_keeps_a_failed_image_read(store, monkeypatch):
                      read_text='Fall carnival Sat')
     first = source_capture.Build('user-a', store=store)
     client._source_capture = first
-    body = client._get_email_details('m1')['_source_archive_body']
+    details = client._get_email_details('m1')
     client._source_capture = None
-    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    inv = _checkpoint_build(store, details=details).finish('letter_built')
     assert inv['summary']['complete'] is False
 
 
@@ -1297,9 +1312,13 @@ def test_resume_merges_gaps_from_every_earlier_part_list(store):
                        'kind': 'pdf', 'status': 'no_text'}]):
         store.put('user-a', source_kind='gmail', source_id='m1',
                   part_key='parts_manifest', payload=_json.dumps(
-                      {'body_sha256': sha, 'parts': [],
-                       'extraction_gaps': gaps}).encode())
-    inv = _checkpoint_build(store, body=body).finish('letter_built')
+                      {'body_sha256': sha, 'writer_body_sha256': sha,
+                       'parts': [], 'extraction_gaps': gaps}).encode())
+    inv = _checkpoint_build(store, body=body, writer_body=body
+                            ).finish('letter_built')
+    # The gap must come from the part lists, not from an unverified reading.
+    assert not any(f['reason'] == 'checkpoint_extraction_unverified'
+                   for f in inv['failures'])
     assert inv['summary']['complete'] is False
 
 
@@ -1440,11 +1459,135 @@ def test_link_gap_has_the_same_stage_on_resume(store, monkeypatch):
                         lambda payload: '<a href="x">x</a>', raising=False)
     first = source_capture.Build('user-a', store=store)
     client._source_capture = first
-    body = client._get_email_details('m1')['_source_archive_body']
+    details = client._get_email_details('m1')
     client._source_capture = None
     fresh = next(f for f in first.failures
                  if f['reason'] == 'linked_page_unread')
-    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    inv = _checkpoint_build(store, details=details).finish('letter_built')
     resumed = next(f for f in inv['failures']
                    if f['reason'] == 'linked_page_unread')
     assert resumed['stage'] == fresh['stage'] == 'link'
+
+
+# --- Astra, 1:35am review: a restart records the version its writer saw,
+# and a saved forward the date check reads is captured. -----------------
+
+def _read_with(store, monkeypatch, text, builds=None):
+    client = _client(monkeypatch, read_text=text)
+    build = source_capture.Build('user-a', store=store)
+    client._source_capture = build
+    details = client._get_email_details('m1')
+    client._source_capture = None
+    if builds is not None:
+        builds.append(build)
+    return details
+
+
+def _transcript_shas(inv):
+    return {p.get('transcript_sha256')
+            for p in inv['sources']['m1']['parts'] if p.get('transcript_sha256')}
+
+
+def test_restart_binds_to_the_transcription_its_writer_saw(store, monkeypatch):
+    """Thursday's attempt read the flyer one way, Friday's another. A
+    restart whose writer used Thursday's text records Thursday's
+    transcription, and one that used Friday's records Friday's."""
+    reads = []
+    thursday = _read_with(store, monkeypatch, 'Picnic is Thursday', reads)
+    friday = _read_with(store, monkeypatch, 'Picnic is Friday', reads)
+    want = [{p.get('transcript_sha256') for p in b.sources['m1']['parts']
+             if p.get('transcript_sha256')} for b in reads]
+    assert want[0] and want[1] and want[0] != want[1]
+    assert thursday['_source_archive_body'] == friday['_source_archive_body']
+    assert thursday['body'] != friday['body']
+    seen = {}
+    for name, details in (('thu', thursday), ('fri', friday)):
+        inv = _checkpoint_build(store, details=details).finish('letter_built')
+        assert inv['summary']['complete'] is True, inv['failures']
+        seen[name] = _transcript_shas(inv)
+    assert seen['thu'] == want[0]
+    assert seen['fri'] == want[1]
+
+
+def test_restart_with_an_unproven_transcription_is_not_complete(
+        store, monkeypatch):
+    """The writer's text matches no stored attempt: which transcription it
+    used cannot be proved, so the part is unverified, never complete."""
+    details = _read_with(store, monkeypatch, 'Picnic is Thursday')
+    inv = _checkpoint_build(store, body=details['_source_archive_body'],
+                            writer_body='body plus a reading nobody stored'
+                            ).finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'checkpoint_extraction_unverified'
+               for f in inv['failures'])
+
+
+def test_restart_that_cannot_say_what_its_writer_saw_is_not_complete(
+        store, monkeypatch):
+    details = _read_with(store, monkeypatch, 'Picnic is Thursday')
+    build = source_capture.Build('user-a', store=store)
+    build.queries.append({'pages': [], 'pages_remaining': False})
+    build.mark('m1', 'from_checkpoint', mailbox_user_id='user-a',
+               body_sha256=_sha(details['_source_archive_body']))
+    inv = build.finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'checkpoint_extraction_unverified'
+               for f in inv['failures'])
+
+
+def test_real_gather_marks_the_writer_text_on_a_resume():
+    """The gather's checkpoint mark carries the text the writer is handed."""
+    import inspect
+    src = inspect.getsource(oneshot_digest._fetch_window_emails)
+    assert 'writer_body_sha256' in src
+
+
+class _ForwardDb:
+    def __init__(self, source):
+        self.source = source
+        self.asked = []
+
+    def get_submitted_source(self, user_id, source_id):
+        self.asked.append((user_id, source_id))
+        if isinstance(self.source, Exception):
+            raise self.source
+        return self.source
+
+
+def _date_check_on_forward(store, db):
+    build = source_capture.Build('user-a', store=store)
+    build.queries.append({'pages': [], 'pages_remaining': False})
+    parsed = {'events': [{'title': 'Field trip', 'date': '2026-10-28',
+                          'gmail_id': 'fwd-1'}], 'action_items': []}
+    token = source_capture._ACTIVE.set(build)
+    try:
+        oneshot_digest._prove_one_brain_dates(db, 'user-a', parsed, [], False)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    return build
+
+
+def test_saved_forward_read_by_the_date_check_is_captured(store):
+    forward = {'user_id': 'user-a', 'source_id': 'fwd-1',
+               'source_kind': 'forwarded_email', 'subject': 'Trip',
+               'body': 'The field trip is October 30.'}
+    db = _ForwardDb(forward)
+    build = _date_check_on_forward(store, db)
+    assert db.asked == [('user-a', 'fwd-1')]
+    entry = build.sources.get('fwd-1')
+    assert entry and entry['status'] == 'read', build.sources
+    assert entry['body_stored'] is True
+    stored = {(p['part_key']) for p in store.list_parts('user-a', 'fwd-1')}
+    assert stored, 'the forward the date check read is not in the store'
+    inv = build.finish('letter_built')
+    assert 'subject' not in str(inv['sources']['fwd-1']).lower() or \
+        'Trip' not in str(inv['sources']['fwd-1'])
+
+
+def test_saved_forward_that_cannot_be_read_is_named(store):
+    build = _date_check_on_forward(store, _ForwardDb(RuntimeError('db down')))
+    inv = build.finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f.get('source_id') == 'fwd-1' for f in inv['failures'])
+    gone = _date_check_on_forward(store, _ForwardDb(None))
+    assert any(c.get('source_id') == 'fwd-1' for c in gone.cuts)

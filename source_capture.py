@@ -131,7 +131,8 @@ NOT_YET_CAPTURED = (
     'page nor its text is stored (the stored body is the email\'s own, '
     'before any page text is added); the build names each one and is '
     'never complete when one ran',
-    'texted photos and save@ forwards (stored by their own modules)',
+    'texted photos and uploads (stored by their own modules); a save@ '
+    'forward a build step reads (the date check) is stored with the build',
 )
 
 # A part that was not stored is only accounted for when it carries one of
@@ -621,7 +622,8 @@ class Build:
                         linked_outcomes: Optional[List[Dict[str, Any]]] = None,
                         linked_text_chars: Optional[int] = None,
                         extraction: Optional[Dict[str, Any]] = None,
-                        extractor_versions: Optional[Dict[str, str]] = None
+                        extractor_versions: Optional[Dict[str, str]] = None,
+                        writer_body: Optional[str] = None
                         ) -> None:
         """Store this message's own body and every attachment / invite part
         with the text we transcribed from it, and inventory every part,
@@ -630,7 +632,11 @@ class Build:
         `extraction` is what the reader said about its own work: status
         'completed' or not, and whether a PDF read failed. Anything short
         of completed is a partial transcription and the build is not
-        complete."""
+        complete.
+
+        `writer_body` is the text the writer is handed (the body plus the
+        attachment and invite text read this time). Its checksum goes in the
+        part list, so a restart can name the transcription its writer used."""
         mid = str(message_id)
         owner = self._owner(owner_id)
         # What the reader said about its own work. Recorded as failures on
@@ -664,7 +670,8 @@ class Build:
                                   dict(extractor_versions or {}),
                                   int(linked_pages or 0),
                                   [{k: v for k, v in g.items()
-                                    if k != 'from_note'} for g in gaps])
+                                    if k != 'from_note'} for g in gaps],
+                                  writer_body=writer_body)
             if linked_pages:
                 self.uncaptured('linked_page', mid, pages=int(linked_pages))
         except Exception as e:                              # noqa: BLE001
@@ -737,7 +744,7 @@ class Build:
 
     def _capture_message(self, mid, message, body, raw_html, transcripts,
                          owner, versions, linked_pages=0,
-                         extraction_gaps=None):
+                         extraction_gaps=None, writer_body=None):
         payload = message.get('payload') or {}
         headers = {str(h.get('name', '')).lower(): h.get('value', '')
                    for h in (payload.get('headers') or [])
@@ -793,7 +800,12 @@ class Build:
         # part (bytes AND transcription, by checksum) was stored.
         # A followed link page fed this body; it is not stored, so a resume
         # that takes this email from its checkpoint must say so too.
-        manifest = {'body_sha256': body_sha, 'linked_pages': linked_pages,
+        manifest = {'body_sha256': body_sha,
+                    'writer_body_sha256': (
+                        hashlib.sha256(str(writer_body).encode('utf-8')
+                                       ).hexdigest()
+                        if writer_body is not None else None),
+                    'linked_pages': linked_pages,
                     'extraction_gaps': list(extraction_gaps or []),
                     'parts': [
             {k: r.get(k) for k in _MANIFEST_KEYS} for r in records]}
@@ -977,12 +989,19 @@ class Build:
         (its body checksum) was stored, with every part it had: the bytes
         and the transcription, each by checksum. An earlier attempt's
         failures are not forgotten by a resume: whatever that attempt could
-        not store is a failure here too."""
+        not store is a failure here too.
+
+        The same body can be read twice and transcribed two ways (Thursday's
+        flyer read, Friday's re-read). Only the part list whose writer text
+        matches what THIS attempt's writer was handed counts; with no such
+        list the transcription it used cannot be proved and the build is not
+        complete."""
         for sid, entry in list(self.sources.items()):
             if entry.get('status') != 'from_checkpoint' or 'body_stored' in entry:
                 continue
             owner = self._owner(entry.get('mailbox_user_id'))
             want = entry.get('body_sha256')
+            writer_want = entry.get('writer_body_sha256')
             entry['body_stored'] = False
             if not want:
                 self.failure(sid, 'capture', 'checkpoint_version_unknown')
@@ -991,6 +1010,7 @@ class Build:
                 stored = {(p['part_key'], p['content_sha256'])
                           for p in self.store.list_parts(owner, sid)}
                 manifest = None
+                same_body = False
                 gaps: List[Dict[str, Any]] = []
                 linked = 0
                 for key, digest in sorted(stored):
@@ -1000,6 +1020,12 @@ class Build:
                     doc = json.loads(got[1].decode('utf-8')) if got else None
                     if not (isinstance(doc, dict)
                             and doc.get('body_sha256') == want):
+                        continue
+                    same_body = True
+                    if not (writer_want
+                            and doc.get('writer_body_sha256') == writer_want):
+                        # Another attempt's reading of the same email: it
+                        # says nothing about the text this writer used.
                         continue
                     # Every earlier attempt's report on this exact version
                     # counts, not just whichever part list sorts first.
@@ -1021,6 +1047,14 @@ class Build:
                 continue
             entry['body_stored'] = True
             if manifest is None:
+                if same_body:
+                    # The email was stored, but not the reading of it this
+                    # attempt's writer used (or the attempt cannot say
+                    # which reading that was).
+                    self.failure(sid, 'capture',
+                                 'checkpoint_extraction_unverified')
+                    entry['parts_unverified'] = True
+                    continue
                 # No proof of which attachments and invites it had.
                 self.failure(sid, 'capture', 'checkpoint_parts_unverified')
                 continue
@@ -1162,6 +1196,44 @@ def note_mailbox_unread(mailbox_user_id, reason: str, **detail) -> None:
             build.mailbox_unread(mailbox_user_id, reason, **detail)
         except Exception:                                   # noqa: BLE001
             pass
+
+
+def capture_submitted(owner_id, source_id: str, read) -> Any:
+    """A saved forward (save@) a build step read to check or change a fact.
+    `read` is the zero-argument reader. Its whole decoded content is stored
+    on the active build under the forward's owner; an unreadable or missing
+    forward is named in the inventory, never silent. Returns what `read`
+    returned and re-raises what it raised."""
+    build = active()
+    if build is None:
+        return read()
+    sid = str(source_id or '')
+    try:
+        source = read()
+    except Exception as e:
+        build.failure(sid, 'submitted_source', 'read_failed',
+                      error_type=type(e).__name__)
+        raise
+    try:
+        if isinstance(source, dict):
+            body = json.dumps(source, sort_keys=True, default=str)
+            entry = build.found(sid, source_kind='submitted_source')
+            stored = build._put(sid, owner_id, source_kind='submitted_source',
+                                part_key='content',
+                                mime_type='application/json',
+                                payload=body.encode('utf-8'))
+            with build._lock:
+                entry['status'] = 'read'
+                entry['body_stored'] = bool(stored)
+                entry['body_sha256'] = hashlib.sha256(
+                    body.encode('utf-8')).hexdigest()
+                entry['body_chars'] = len(str(source.get('body') or ''))
+        else:
+            build.cut(sid, 'submitted_source', 'not_found_or_not_authorized')
+    except Exception as e:                                  # noqa: BLE001
+        build.failure(sid, 'capture', 'capture_error',
+                      error_type=type(e).__name__)
+    return source
 
 
 def note_uncaptured(path: str, source_id: str = '', **detail) -> None:

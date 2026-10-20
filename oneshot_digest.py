@@ -5416,12 +5416,18 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                 # of this same build; nothing is fetched again here.
                 # Bound to the exact version that attempt read: the
                 # store must hold THIS body (by checksum) and its parts.
+                # And to the reading of its attachments this attempt's
+                # writer is handed (a re-read can transcribe them another way).
                 archived = (details or {}).get('_source_archive_body')
+                handed = (details or {}).get('body')
                 capture.mark(
                     mid, 'from_checkpoint', mailbox_user_id=str(user_id),
                     body_sha256=(hashlib.sha256(
                         str(archived).encode('utf-8')).hexdigest()
-                        if archived is not None else None))
+                        if archived is not None else None),
+                    writer_body_sha256=(hashlib.sha256(
+                        str(handed).encode('utf-8')).hexdigest()
+                        if handed is not None else None))
         row = _window_email_from_details(mid, details)
         if capture is not None and details and row is None:
             capture.cut(mid, 'gather', 'dailynest_generated')
@@ -13418,7 +13424,13 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
 
         def _forward(source_id):
             getter = getattr(db, 'get_submitted_source', None)
-            return getter(user_id, source_id) if callable(getter) else None
+            if not callable(getter):
+                return None
+            # A forward the date check reads can move a date, so the build
+            # that captures its sources keeps a copy (source_capture.py).
+            import source_capture
+            return source_capture.capture_submitted(
+                user_id, source_id, lambda: getter(user_id, source_id))
         out = date_proof.prove_letter_dates(
             parsed, emails or [], mailbox_user_id=user_id,
             fetch_source=fetch, parent_fixed_ids=fixed,
