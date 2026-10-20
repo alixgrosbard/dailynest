@@ -11,6 +11,18 @@
 # branch or commit about to ship. A run that skipped its real-writer case
 # (no key) is red, never green.
 #
+# The FULL PATH runs here too (Astra, Oct 19): every flag at its code
+# default plus tests/fixtures/letter_facts/recorded_config.json, and the
+# second read, the date second read, the same-fact judge and the checker
+# answered by the REAL models instead of the canned replies. Because flags
+# take their code defaults there, ONESHOT_XAI_ENABLED below does not reach
+# the full path: its writer is whatever recorded_config.json says, and until
+# Alix records the live flags that is the code default (Claude). The second
+# reader is ChatGPT when OPENAI_API_KEY is present, else Claude, as on the
+# site. A step whose real client cannot be built (no key) is an error, not a
+# quiet skip. Every real reply is saved as the canned-replies-recorded
+# artifact so a person can review it and copy it into canned_replies.json.
+#
 # Needs the writer's key as a repository secret: XAI_API_KEY while Grok
 # writes the letters (ONESHOT_XAI_ENABLED=1 here mirrors production), or
 # ANTHROPIC_API_KEY with that switch off. Alix adds the secret in GitHub
@@ -39,6 +51,7 @@ jobs:
       ONESHOT_XAI_ENABLED: "1"
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
     steps:
       - uses: actions/checkout@v4
 
@@ -61,6 +74,20 @@ jobs:
 
       - name: Run every case with the real writer
         run: python3 -m pytest tests/test_letter_facts_eval.py -q --tb=short
+
+      - name: Run every case on the full path with the real models
+        if: always()
+        env:
+          LETTER_FACTS_RECORD_PATH: ${{ runner.temp }}/canned_replies.recorded.json
+        run: python3 -m pytest tests/test_letter_facts_full_path.py -q --tb=short
+
+      - name: Keep the real replies for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: canned-replies-recorded
+          path: ${{ runner.temp }}/canned_replies.recorded.json
+          if-no-files-found: warn
 
       - name: Show every case, pass or fail, and the writer
         if: always()

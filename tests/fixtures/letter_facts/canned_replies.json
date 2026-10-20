@@ -1,0 +1,551 @@
+{
+  "about": "Model replies the full-path mode of letter_facts_eval.py serves, per case and per step, in call order. A step the build reaches with no reply left here makes that case an ERROR. Each reply says who wrote it: \"hand-written neutral reply\" means a person wrote the answer a step gives when it finds nothing to change, so the canned run proves the full path RUNS with every step reached and the deterministic code around each step; it does not prove what a real model would change. A live run (LETTER_FACTS_LIVE_WRITER=1, `record --full-path`) writes real replies to canned_replies.recorded.json for review.",
+  "cases": {
+    "a_question_is_not_an_instruction": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "same_fact_judge": [
+        {
+          "text": "{\"pairs\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        },
+        {
+          "text": "{\"pairs\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "a_row_from_another_mailbox_is_dropped": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "another_familys_calendar_never_prints": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "class_list_cut_short": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "closed_turn_in_window_never_dated_the_letter_day": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "confirmed_registration_is_not_a_register_todo": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "correct_dash_and_dotted_am_stay_right": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "deadline_past_the_cut_still_counts": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "drop_off_and_pick_up_both_stay": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "flyer_picture_states_the_date": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "footer_street_is_not_the_place": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "newer_email_moves_the_clock": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "newer_price_wins": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "next_wednesday_counted_from_the_email_not_the_letter": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "only_if_is_not_a_required_call": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "pacific_clock_keeps_its_zone": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "pink_top_keeps_its_color": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "same_fact_judge": [
+        {
+          "text": "{\"pairs\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        },
+        {
+          "text": "{\"pairs\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "range_becomes_one_later_day": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "recall_floor_planted_inbox": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "sidewalk_named_in_the_email_is_the_place": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "stated_clock_survives_a_reminder_with_no_clock": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "stated_deadline_left_off": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "this_week_means_the_week_the_email_was_sent": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "two_practices_same_day_stay_two": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "same_fact_judge": [
+        {
+          "text": "{\"pairs\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        },
+        {
+          "text": "{\"pairs\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "two_ticket_emails_one_item": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "two_unnamed_practices_are_not_combined": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "date_second_read": [
+        {
+          "text": "{\"rows\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    },
+    "unreadable_flyer_gives_no_guessed_date": {
+      "school_calendar_lookup": [
+        {
+          "text": "{\"outcome\": \"nothing\", \"stored\": false, \"_candidate\": null, \"winner\": null, \"calendar\": null, \"reason\": \"\"}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ],
+      "second_read": [
+        {
+          "text": "{\"additions\": [], \"details\": [], \"twins\": []}",
+          "recorded_by": "hand-written neutral reply: the step finds nothing to change. Not a model recording; replace it with a reviewed reply from `letter_facts_eval.py record --full-path`."
+        }
+      ]
+    }
+  }
+}

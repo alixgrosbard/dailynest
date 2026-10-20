@@ -45,6 +45,16 @@ jobs:
       - name: Check every case against the baseline
         run: python3 -m pytest tests/test_letter_facts_eval.py -q --tb=short
 
+      # The full path (Astra, Oct 19): every flag at its code default plus
+      # the values recorded from the live site, the engine called the way
+      # main.py calls it, every model step answered from the canned replies.
+      # About 15 seconds. A step with no canned reply is an error.
+      - name: Check every case on the full path against its own baseline
+        if: always()
+        run: python3 -m pytest tests/test_letter_facts_full_path.py -q --tb=short
+
       - name: Show every case, pass or fail, and why
         if: failure()
-        run: python3 letter_facts_eval.py diff 2>/dev/null || true
+        run: |
+          python3 letter_facts_eval.py diff 2>/dev/null || true
+          python3 letter_facts_eval.py diff --full-path 2>/dev/null || true
