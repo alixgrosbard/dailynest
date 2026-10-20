@@ -763,3 +763,21 @@ def test_same_item_needs_the_same_words_both_ways():
     assert not fr.same_item('Book fair', 'Book fair setup')
     assert not fr.same_item('Book fair setup', 'Book fair')
     assert fr.same_item("Pay Jack's field trip fee", 'field trip fee', ['Jack'])
+
+
+def test_identity_is_read_from_the_readers_own_words():
+    pre = fr.prefix_words([{'school': 'Hillcrest Elementary'}], 'Scholastic Book Fairs <f@x.example>')
+    keep = [('The PTA Book Fair is Monday', 'Book fair'),
+            ('The Scholastic Book Fair opens Monday', 'Book fair'),
+            ('School picture day is Thursday', 'Picture day'),
+            ('The Hillcrest Fall Festival is Saturday', 'Fall Festival'),
+            ('Parent-teacher conferences are Tuesday', 'Parent teacher conferences'),
+            ('The Grade 4 concert is Wednesday', '4th grade concert'),
+            ('The Fall Festival is Saturday', 'Fall Festival (back field)')]
+    refuse = [('Book fair setup is Sunday', 'Book fair'),
+              ('Picture day retakes are Thursday', 'Picture day'),
+              ('The Fall Festival bake sale is Sunday', 'Fall Festival'),
+              ('Spring book fair is Monday', 'Book fair'),
+              ('The trip payment is due Friday', 'Pay for the trip')]
+    assert all(fr.span_names_item(s, lab, ['Maya'], pre) for s, lab in keep)
+    assert not any(fr.span_names_item(s, lab, ['Maya'], pre) for s, lab in refuse)

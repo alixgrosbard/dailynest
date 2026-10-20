@@ -131,7 +131,24 @@ def _with_writer_reading(rows, emails, tz='America/New_York'):
     return rows
 
 
-def _agreeing_reader(rows):
+def _naming_sentence(emails, src, label):
+    """The sentence of the email that names the item: what a realistic
+    reader quotes as its own words for it (round 10: identity is read
+    from that quote)."""
+    import fact_reader as fr
+    for e in emails:
+        if e['gmail_id'] != src.split('#')[0]:
+            continue
+        body = (e.get('body') or '') + '\n\n' + (e.get('attachment_text') or '')
+        for lo, hi in fc.text_units(body):
+            unit = body[lo:hi].strip().rstrip('.')
+            if fr.span_names_item(unit, fc.framing_only(label)[0], [k['name'] for k in KIDS],
+                                  fr.prefix_words(KIDS, e.get('sender') or '')):
+                return unit
+    return None
+
+
+def _agreeing_reader(rows, emails=()):
     """A canned second reader that reads the same values the writer did
     (round 9: with no reader, a fact prints only when its own quote names
     the item alone; these tests are about the copy, so the reader agrees).
@@ -148,8 +165,9 @@ def _agreeing_reader(rows):
             (facts[0] if facts else None)
         if anchor is None:
             continue
-        e = {'item': fc.framing_only(r.get('label') or '')[0], 'what': anchor['quote'], 'kind': kind,
-             'status': 'open', 'quotes': {'what': anchor['quote']}}
+        what = _naming_sentence(emails, anchor['source'], r.get('label') or '') or anchor['quote']
+        e = {'item': fc.framing_only(r.get('label') or '')[0], 'what': what, 'kind': kind,
+             'status': 'open', 'quotes': {'what': what}}
         for f in facts:
             if f['role'] in droles and f.get('value') and 'date' not in e:
                 e['date'] = f['value']; e['quotes']['date'] = f['quote']
@@ -177,7 +195,7 @@ def _agreeing_reader(rows):
 def _build(rows, emails, day='2026-10-16', reader='agree'):
     rows = _with_writer_reading(rows, emails)
     if reader == 'agree':
-        reader = _agreeing_reader(rows)
+        reader = _agreeing_reader(rows, emails)
     return fc.build_letter({'rows': rows}, emails,
                            KIDS, UID, 'America/New_York', day, reader=reader)
 
@@ -215,7 +233,7 @@ def test_only_a_deadline_span_sets_a_to_do_date_and_only_an_event_day_sets_an_ev
     parsed = _build([
         _row('event', 'Farm trip', [_f('booking_day', 'farm', 'Tickets go on sale Monday, October 19'),
                                     _f('event_day', 'farm', 'The farm trip is Monday, October 26')]),
-        _row('todo', 'Return the form', [_f('event_day', 'farm', 'Monday, October 26'),
+        _row('todo', 'Signed form', [_f('event_day', 'farm', 'Monday, October 26'),
                                          _f('deadline', 'farm', 'by Friday, October 23'),
                                          _f('ask', 'farm', 'Please send the signed form back')]),
     ], [em])
@@ -305,7 +323,7 @@ def test_a_plain_status_in_the_rows_own_sentence_closes_it():
     em = _email('c', TUE, "Maya's chess registration is confirmed.")
 
     def rows():
-        return [_row('todo', 'Register for chess',
+        return [_row('todo', 'Chess registration',
                      [_f('item', 'c', "Maya's chess registration is confirmed"),
                       _f('ask', 'c', 'chess registration'),
                       _f('status', 'c', 'registration is confirmed')], status='done')]
@@ -316,11 +334,11 @@ def test_a_plain_status_in_the_rows_own_sentence_closes_it():
     assert 'check: may already be done' in alone['action_items'][0]['description']
     what = "Maya's chess registration is confirmed"
     reader = fact_reader.canned_reader({'inventory': [
-        {'item': 'Register for chess', 'what': what, 'kind': 'todo', 'status': 'done',
+        {'item': 'Chess registration', 'what': what, 'kind': 'todo', 'status': 'done',
          'quotes': {'what': what, 'status': 'registration is confirmed'}}]})
     both = fc.build_letter({'rows': _with_writer_reading(rows(), [em])}, [em], KIDS, UID,
                            'America/New_York', '2026-10-16', reader=reader)
-    assert [h['task'] for h in both['_fact_copy_history']] == ['Register for chess']
+    assert [h['task'] for h in both['_fact_copy_history']] == ['Chess registration']
 
 
 def test_a_status_the_span_does_not_prove_leaves_the_to_do_open():
@@ -336,7 +354,7 @@ def test_a_status_the_span_does_not_prove_leaves_the_to_do_open():
 def test_a_kid_needs_its_own_words_in_a_span():
     em = _email('k', TUE, 'First grade picnic is Friday, October 23. Third graders bring a blanket.')
     parsed = _build([
-        _row('event', 'Picnic', [_f('event_day', 'k', 'Friday, October 23'), _f('kid', 'k', 'First grade')],
+        _row('event', 'First grade picnic', [_f('event_day', 'k', 'Friday, October 23'), _f('kid', 'k', 'First grade')],
              kid='Leo'),
         _row('event', 'Blanket', [_f('event_day', 'k', 'Friday, October 23'), _f('kid', 'k', 'Third graders')],
              kid='Leo'),
@@ -365,7 +383,7 @@ def test_an_attachment_is_its_own_source():
     import attachment_text
     em = _email('fly', TUE, 'Flyer attached!\n\n' + attachment_text.IMAGE_MARKER
                 + '\nFALL CARNIVAL\nSaturday, October 24\n12:00 p.m. to 3:00 p.m.')
-    parsed = _build([_row('event', 'Carnival', [_f('event_day', 'fly#attachment',
+    parsed = _build([_row('event', 'Fall carnival', [_f('event_day', 'fly#attachment',
                                                   'Saturday, October 24\n12:00 p.m. to 3:00 p.m.')])], [em])
     ev = parsed['events'][0]
     assert (ev['date'], ev['time']) == ('2026-10-24', '12:00 PM')
@@ -627,7 +645,7 @@ def test_review_a_last_day_never_goes_in_the_clock_field():
 
 def test_review_the_presend_check_rechecks_the_kid():
     em = _email('k', TUE, 'Maya needs her library book on Friday, October 23.')
-    parsed = _build([_row('event', 'Library', [_f('event_day', 'k', 'Friday, October 23'),
+    parsed = _build([_row('event', 'Library book', [_f('event_day', 'k', 'Friday, October 23'),
                                                _f('kid', 'k', 'Maya needs her library book')], kid='Maya')], [em])
     assert parsed['events'][0]['child'] == 'Maya'
     parsed['events'][0]['child'] = 'Leo'
@@ -934,3 +952,17 @@ def test_a_fact_stands_alone_only_when_its_quote_names_the_item_with_one_value()
     assert fc.alone('date', 'Carnival and book fair Oct 23', 'Carnival', ['Book fair'], calm) != ''
     assert fc.alone('date', 'Carnival is Oct 23 with the book fair', 'Carnival', ['Book fair'], calm) \
         == 'another_item_in_quote'
+
+
+def test_a_second_value_for_the_item_anywhere_in_the_message_blocks_it():
+    em = _email('bf', TUE, 'Book fair is Friday, October 23. Please note the book fair is Friday, October 30 this year.')
+    src = fc.build_sources([em], UID, 'America/New_York')
+    span = {'source': 'bf', 'start': 0, 'end': 31}
+    assert fc.value_conflict('date', '2026-10-23', 'Book fair', src, span) == 'another_value_elsewhere'
+    reply = _email('rp', TUE, 'The book fair is Friday, October 30.\n\nOn Mon, Oct 12, 2026 at 9:00 AM PTO wrote:\n'
+                              '&gt; The book fair is Friday, October 23.')
+    src = fc.build_sources([reply], UID, 'America/New_York')
+    text = src['rp']['text']
+    at = text.index('The book fair is Friday, October 23')
+    assert fc.value_conflict('date', '2026-10-23', 'Book fair', src,
+                             {'source': 'rp', 'start': at, 'end': at + 10}) in ('quoted_part', 'another_value_elsewhere')

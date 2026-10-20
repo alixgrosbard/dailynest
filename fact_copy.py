@@ -1484,7 +1484,7 @@ _MESSAGE_CHANGE_RE = re.compile(
 # connector, never another noun ("Book fair setup" is another item).
 _AFTER_NAME_RE = re.compile(
     r"^(?:\s*$|\s*[:,(–—-]|\s+(?:is|are|was|were|will|be|on|at|in|starts?|begins?|"
-    r"opens?|runs?|takes?|for|this|next|due|has|have|meets?|returns?|leaves?|from|by|"
+    r"opens?|runs?|takes?|for|this|next|due|has|have|meets?|returns?|leaves?|from|by|back|home|to|with|"
     r"costs?|tickets?|day|days)\b|\s*\n|\s+(?:" + _WEEKDAY_ALT + r"|" + _MONTH_ALT + r")\b|\s+\d)", re.I)
 
 
@@ -1554,6 +1554,95 @@ def alone(field: str, quote: str, label: str, others: List[str], message: str,
     if field in ('date', 'time', 'location') and _MESSAGE_CHANGE_RE.search(message or ''):
         return 'message_says_something_changed'
     return ''
+
+
+def _message_parts(sources: Dict[str, dict], src_id: str):
+    mid = str(src_id or '').split('#')[0]
+    return [(k, v) for k, v in sorted(sources.items()) if k.split('#')[0] == mid and v.get('text')]
+
+
+def in_quoted_part(src: dict, pos: int) -> bool:
+    """The words sit in a forwarded or quoted part of the email (below its
+    first part, or on a "> " line)."""
+    sections = src.get('sections') or []
+    if len(sections) > 1 and pos >= sections[1][0]:
+        return True
+    text = src.get('text') or ''
+    line = text[text.rfind('\n', 0, pos) + 1:pos]
+    return bool(re.match(r'^\s*(?:>|&gt;)', line))
+
+
+def _name_in(sentence: str, label: str) -> bool:
+    words = _name_words(label)
+    return bool(words) and bool(re.search(
+        r'(?<![A-Za-z0-9])' + r"[\s'-]+".join(re.escape(w) for w in words) + r'(?![A-Za-z0-9])',
+        sentence, re.I))
+
+
+def _values_in(field: str, text: str, sent):
+    if field == 'date':
+        return {h[0].isoformat() for h in _absolute_dates(text, sent)} if sent else set()
+    if field == 'time':
+        return {copy_time(m.group(0))[0] for m in _KIND_RE['time'].finditer(text)} - {''}
+    if field == 'amount':
+        return {a.replace(' ', '') for a in _AMOUNT_RE.findall(text)}
+    return set()
+
+
+def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict], span: dict) -> str:
+    """'' when nothing else in the message contradicts this value; else
+    why. With no second reader, a fact never comes from a quoted or
+    forwarded part, and the item named anywhere else in the message
+    (body, attachments, quoted parts) beside another value of the same
+    kind means the copier cannot tell which one stands."""
+    src = sources.get(span['source']) or {}
+    if in_quoted_part(src, span['start']):
+        return 'quoted_part'
+    if field not in ('date', 'time', 'amount') or not value:
+        return ''
+    mine = str(value)[:10] if field == 'date' else (
+        value.replace(' ', '') if field == 'amount' else value)
+    for sid, part in _message_parts(sources, span['source']):
+        text = part['text']
+        for lo, hi in text_units(text):
+            if sid == span['source'] and lo <= span['start'] < hi:
+                continue
+            sentence = text[lo:hi]
+            if not _name_in(sentence, label):
+                continue
+            vals = _values_in(field, sentence, sent_at(part, lo))
+            if field == 'time':
+                if any(not _same_clock(v, mine) for v in vals):
+                    return 'another_value_elsewhere'
+            elif any(v != mine for v in vals):
+                return 'another_value_elsewhere'
+    return ''
+
+
+_ITEM_CHANGE_REF_RE = re.compile(
+    r'\b(?:flyer|flier|attach\w*|poster|invitation|invite)\b|^\W*(?:it|this|that|they)\b', re.I)
+
+
+# A day, clock or place that changed (not a cancellation: that is a
+# status; not a rain plan: that is a condition the reader reports).
+_ITEM_CHANGE_RE = re.compile(
+    r"\b(?:mov(?:e|ed|es|ing)|postpon\w*|reschedul\w*|pushed|delay\w*|shift\w*|correct\w*|"
+    r"wrong|mistake|typo|chang\w*|new (?:date|day|time|location|place|room)|now (?:on|at|in))\b", re.I)
+
+
+def changed_for_item(sources: Dict[str, dict], src_id: str, label: str) -> bool:
+    """The message says something about this item changed: a change word
+    in a sentence that names the item, the attachment, or starts with
+    "it". With the reader on, the item's day, clock and place then print
+    only when the reader read the change."""
+    for _sid, part in _message_parts(sources, src_id):
+        text = part['text']
+        for lo, hi in text_units(text):
+            sentence = text[lo:hi]
+            if _ITEM_CHANGE_RE.search(sentence) and (
+                    _label_in(label, sentence) or _ITEM_CHANGE_REF_RE.search(sentence)):
+                return True
+    return False
 
 
 def quote_value(field: str, piece: str, sent, series=False, writer_value=None, writer_end=None):
@@ -1682,6 +1771,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         _counter(counts, f'blanked_{field}')
 
     anchor_full = ((sources.get(anchor['span']['source']) or {}).get('text') or '') if anchor else ''
+    if anchor and changed_for_item(sources, anchor['span']['source'], label):
+        row['_changed_for_item'] = True
     if anchor:
         a_start = anchor['span']['start']
         c_lo, c_hi = _clause_of(anchor_full, a_start, a_start + 1)
@@ -1709,9 +1800,10 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                 _counter(counts, 'needs_second_reader')
         row['_facts'].append(entry)
 
-    def _alone(field, r, value_pos=None):
-        return alone(field, r['span']['text'], label, others,
-                     _message_text(sources, r['span']['source']), value_pos)
+    def _alone(field, r, value_pos=None, value=None):
+        return (alone(field, r['span']['text'], label, others,
+                      _message_text(sources, r['span']['source']), value_pos)
+                or value_conflict(field, value, label, sources, r['span']))
 
     def _keep(field, copied, r, end_copied=''):
         if writer_agrees(field, copied, r.get('value'), end_copied, r.get('end_value')):
@@ -1767,7 +1859,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                 m = _KIND_RE['date'].search(text)
                 nota = '' if single else 'two_values_in_quote'
                 _record('date', s, r, {'end_value': e} if e else None,
-                        why_not_alone=nota or _alone('date', r, m.start() if m else None))
+                        why_not_alone=nota or _alone('date', r, m.start() if m else None, s))
             if r.get('time_value') and not clock:
                 v, _e, single_t, _w = quote_value('time', text, None, writer_value=r.get('time_value'))
                 if v and writer_agrees('time', v, r.get('time_value')):
@@ -1775,7 +1867,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                     m = _KIND_RE['time'].search(text)
                     _record('time', clock, r, {'writer_value': r.get('time_value')},
                             why_not_alone=('' if single_t else 'two_values_in_quote')
-                            or _alone('time', r, m.start() if m else None))
+                            or _alone('time', r, m.start() if m else None, v))
         elif role == 'time':
             if clock:
                 continue
@@ -1789,7 +1881,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                 clock = _with_zone(v, r, sources)
                 m = _KIND_RE['time'].search(text)
                 _record('time', clock, r, why_not_alone=('' if single else 'two_values_in_quote')
-                        or _alone('time', r, m.start() if m else None))
+                        or _alone('time', r, m.start() if m else None, v))
             else:
                 _blank('time', role, 'writer_disagrees' if r.get('value') not in (None, '')
                        else 'no_second_reading')
@@ -1806,7 +1898,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                 amount = amount or v
                 m = _AMOUNT_RE.search(text)
                 _record('amount', v, r, why_not_alone=('' if single else 'two_values_in_quote')
-                        or _alone('amount', r, m.start() if m else None))
+                        or _alone('amount', r, m.start() if m else None, (_AMOUNT_RE.findall(v) or [''])[0]))
             elif not v:
                 _blank('amount', role, why)
         elif role == 'condition':

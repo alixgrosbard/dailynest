@@ -303,32 +303,136 @@ def blank_unpaired(row: dict, counts: dict, why: str = 'needs_second_reader') ->
 _ITEM_DROP = frozenset({'sign', 'return', 'submit', 'bring', 'register', 'rsvp', 'pay', 'complete',
                         'fill', 'out', 'send', 'turn', 'buy', 'reply', 'wear', 'pack',
                         'drop', 'off', 'pick', 'up', 'upload', 'email', 'call', 'label', 'donate',
-                        'volunteer', 'enroll', 'the', 'your', 'our'})
+                        'volunteer', 'enroll', 'the', 'your', 'our', 'her', 'his', 'their', 'my',
+                        'its', 'this', 'next', 'please', 'all', 'each', 'every', 'no'})
 
 
-def item_words(name: str, kid_names=None) -> frozenset:
-    """An item's own words, for comparing two names of it: case, plurals,
-    possessives, kid names, articles and the to-do's verb set aside."""
+_ORDINAL_WORDS = {'first': '1', 'second': '2', 'third': '3', 'fourth': '4', 'fifth': '5',
+                  'sixth': '6', 'seventh': '7', 'eighth': '8', 'ninth': '9', 'tenth': '10',
+                  'eleventh': '11', 'twelfth': '12'}
+# Words a name may carry in front without being another item: who runs
+# it, never what it is ("PTA Book Fair", "School picture day").
+_PREFIX_WORDS = frozenset({'school', 'pta', 'pto', 'pto\'s', 'pta\'s'})
+_GENERIC_ORG_WORDS = frozenset({'elementary', 'middle', 'high', 'school', 'academy', 'the', 'of',
+                                'and', 'day', 'club', 'center', 'office', 'studio', 'parent',
+                                'teacher', 'association'})
+
+
+def _norm_token(w: str) -> str:
+    w = w.casefold()
+    w = re.sub(r"'s$|'$", '', w)
+    m = re.match(r'^(\d+)(?:st|nd|rd|th)$', w)
+    if m:
+        return m.group(1)
+    if w in _ORDINAL_WORDS:
+        return _ORDINAL_WORDS[w]
+    if len(w) > 3 and w.endswith('s') and not w.endswith('ss'):
+        w = w[:-1]
+    return w
+
+
+def _tokens(text: str):
+    """Words with their positions; a hyphen splits a word
+    ("Parent-teacher" is "parent teacher")."""
+    return [(m.group(0), m.start(), m.end()) for m in re.finditer(r"[A-Za-z0-9][A-Za-z0-9']*", text or '')]
+
+
+def _dropped(tok: str, kids) -> bool:
     import fact_copy as fc
-    kids = {k.casefold() for k in kid_names or []}
-    out = set()
-    for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", str(name or '')):
-        w = w.casefold()
-        w = re.sub(r"'s$|'$", '', w)
-        if w in kids or w in fc._STOP or w in _ITEM_DROP:
-            continue
-        if len(w) > 3 and w.endswith('s') and not w.endswith('ss'):
-            w = w[:-1]
-        out.add(w)
+    return tok in kids or tok in fc._STOP or tok in _ITEM_DROP
+
+
+def prefix_words(children=None, sender: str = '') -> frozenset:
+    """The words a name may carry in front: school, PTA, PTO, the
+    registered school's own name, the sender organisation's name."""
+    out = set(_PREFIX_WORDS)
+    import fact_copy as fc
+    for c in children or []:
+        for w, _a, _b in _tokens(str(c.get('school') or '')):
+            if w.casefold() not in _GENERIC_ORG_WORDS:
+                out.add(_norm_token(w))
+    for w, _a, _b in _tokens(fc._sender_org(sender) if sender else ''):
+        if w.casefold() not in _GENERIC_ORG_WORDS:
+            out.add(_norm_token(w))
     return frozenset(out)
 
 
-def same_item(label: str, item: str, kid_names=None) -> bool:
+def item_words(name: str, kid_names=None, prefixes=None, keep_paren: str = None) -> frozenset:
+    """An item's own words, for comparing two names of it: case, plurals,
+    possessives, hyphens, ordinals ("4th" is "4"), kid names, articles and
+    the to-do's verb set aside; a leading school / PTA / PTO / school name
+    / sender name dropped as a prefix only; a trailing parenthetical
+    dropped unless ``keep_paren`` (the quoted span) holds it."""
+    name = str(name or '')
+    m = re.search(r'\s*\(([^()]*)\)\s*$', name)
+    if m and not (keep_paren and m.group(1).strip() and m.group(1).strip().casefold() in keep_paren.casefold()):
+        name = name[:m.start()]
+    kids = {k.casefold() for k in kid_names or []}
+    toks = [_norm_token(w) for w, _a, _b in _tokens(name)]
+    toks = [t for t in toks if not _dropped(t, kids)]
+    pre = prefixes if prefixes is not None else _PREFIX_WORDS
+    while len(toks) > 1 and toks[0] in pre:
+        toks = toks[1:]
+    return frozenset(toks)
+
+
+def same_item(label: str, item: str, kid_names=None, prefixes=None) -> bool:
     """Same item: the two names' own words are equal, in both directions.
     A label contained in a longer name is another item ("Book fair setup"
     is not "Book fair")."""
-    a, b = item_words(label, kid_names), item_words(item, kid_names)
+    a, b = item_words(label, kid_names, prefixes), item_words(item, kid_names, prefixes)
     return bool(a) and a == b
+
+
+def span_names_item(span: str, label: str, kid_names=None, prefixes=None) -> bool:
+    """The reader's own quoted words name this item and only this item:
+    a run of the span's words is the row's name (after ``item_words``
+    normalisation), with only a prefix word, punctuation or a verb before
+    it and only a verb, a connector or a day after it. "Book fair setup is
+    Sunday" never names the book fair: "setup" is in the span."""
+    import fact_copy as fc
+    want = item_words(label, kid_names, prefixes, keep_paren=span)
+    if not want:
+        return False
+    kids = {k.casefold() for k in kid_names or []}
+    pre = prefixes if prefixes is not None else _PREFIX_WORDS
+    raw = _tokens(span)
+
+    def _joined(a, b):      # one name: only spaces, hyphens or an apostrophe between
+        return bool(re.fullmatch(r"[\s\-']*", span[raw[a][2]:raw[b][1]]))
+
+    for i in range(len(raw)):
+        if _dropped(_norm_token(raw[i][0]), kids):
+            continue
+        got = set()
+        for j in range(i, len(raw)):
+            if j > i and not _joined(j - 1, j):
+                break
+            t = _norm_token(raw[j][0])
+            if not _dropped(t, kids):
+                got.add(t)
+            if not got <= want:
+                break
+            if got != want:
+                continue
+            if not fc._AFTER_NAME_RE.match(span[raw[j][2]:]):
+                break
+            # Before it: a prefix word ("PTA", "School", the school's name)
+            # may be skipped; then an article, a verb, punctuation or the
+            # start. A word of content right before the name makes it
+            # another item ("Spring book fair", "signed form").
+            k, ok = i - 1, True
+            while k >= 0 and _joined(k, k + 1):
+                t = _norm_token(raw[k][0])
+                if t in pre or span[max(0, raw[k][1] - 1):raw[k][1]] == '$':
+                    k -= 1      # a prefix word, or an amount ("$40 chess fee")
+                    continue
+                ok = _dropped(t, kids)
+                break
+            if ok:
+                return True
+            break
+    return False
 
 
 def compare_row(row: dict, reading: dict, counts: dict) -> None:
@@ -373,6 +477,12 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
                                 same_sentence=_status_in_own_sentence(reading)):
         status = None
         _count('reader_done_other_obligation')
+    if row.get('_changed_for_item') and reading.get('date_status') != 'changed':
+        # The message says this item changed and the reader did not read
+        # the change: its day, clock and place are not known.
+        for field in ('date', 'time', 'location'):
+            if any(f['field'] == field and not f.get('blanked') for f in facts):
+                _blank(field, 'changed_but_reader_read_no_change')
     day = str(row.get(dkey) or '')[:10]
     if reading.get('date_status') == 'changed' and not reading.get('date'):
         # The item moved and its new day is not clearly stated.
@@ -660,6 +770,23 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
     # An entry whose own span holds another entry's item name is too wide
     # to say which item its values belong to: refused.
     import fact_copy as fc
+    # A value or condition inside another entry's own naming span is that
+    # entry's, never this one's ("... and the scrimmage is Thursday, Oct 29
+    # for the travel team only").
+    for e in out:
+        others = [o['_loc'] for o in out if o is not e and not (o['_loc'][0] <= e['_loc'][0] and e['_loc'][1] <= o['_loc'][1])]
+
+        def _foreign(loc, _o=others, _e=e):
+            inside_own = _e['_loc'][0] <= loc[0] and loc[1] <= _e['_loc'][1]
+            return not inside_own and any(a <= loc[0] and loc[1] <= b for a, b in _o)
+        keep = [(c, loc) for c, loc in zip(e['conditions'], e['_cond_locs']) if not _foreign(loc)]
+        e['conditions'] = [c for c, _l in keep]
+        e['_cond_locs'] = [loc for _c, loc in keep]
+        for name, loc in list(e['_locs'].items()):
+            if name != 'status' and _foreign(loc):
+                e['_locs'].pop(name)
+                e[name if name != 'date_status' else 'date_status'] = None
+                e['_dropped'].append(name)
     # Two entries claim the same words when one's naming span holds the
     # other's: the wider one cannot say which item its values are for.
     kept = []
@@ -675,18 +802,19 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
 
 # ------------------------------------------- pass 2: code matches the rows
 
-def identity_holds(row: dict, e: dict, kid_names=None) -> bool:
+def identity_holds(row: dict, e: dict, kid_names=None, prefixes=None) -> bool:
     """Code's own test that a writer row and an inventory entry are one
-    item, whatever any model proposed: their item names are the same words
-    (``same_item``)."""
-    return same_item(row.get('_label') or '', e.get('item') or e.get('what') or '', kid_names)
+    item, whatever any model proposed: the reader's own verified quote
+    (never its free-text label) names the row's item, alone
+    (``span_names_item``)."""
+    return span_names_item(e.get('what') or '', row.get('_label') or '', kid_names, prefixes)
 
 
-def match_row(row: dict, entries: List[dict], chosen=None, kid_names=None):
+def match_row(row: dict, entries: List[dict], chosen=None, kid_names=None, prefixes=None):
     """The one inventory entry this writer row is, or None. ``chosen`` is
     the match call's pick: it stands only when its name is the row's; on
     any conflict it is refused, never replaced by a guess."""
-    cands = [e for e in entries if identity_holds(row, e, kid_names)]
+    cands = [e for e in entries if identity_holds(row, e, kid_names, prefixes)]
     if chosen is not None:
         return chosen if any(c is chosen for c in cands) else None
     return cands[0] if len(cands) == 1 else None
@@ -788,6 +916,7 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
                 compare_row(rows[i], {'_unreadable': True}, counts)
             continue
         entries = verify_entries(inventory, text, 0, len(text), body.get('sent'), sent_for=_sent_for)
+        prefixes = prefix_words(children, body.get('sender') or '')
         for e in entries:
             e['_kid_names'] = kid_names
             e['_cond_srcs'] = []
@@ -827,12 +956,12 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
         for i in idxs:
             off = offsets.get(rows[i]['_anchor']['source'], 0)
             if i in picks:
-                e = (match_row(rows[i], entries, chosen=picks[i], kid_names=kid_names)
+                e = (match_row(rows[i], entries, chosen=picks[i], kid_names=kid_names, prefixes=prefixes)
                      if picks[i] is not False else None)
                 if picks[i] is not False and e is None:
                     counts['reader_match_refused'] = int(counts.get('reader_match_refused', 0)) + 1
             else:
-                e = match_row(rows[i], entries, kid_names=kid_names)
+                e = match_row(rows[i], entries, kid_names=kid_names, prefixes=prefixes)
             if e is None:
                 counts['reader_no_matching_item'] = int(counts.get('reader_no_matching_item', 0)) + 1
                 compare_row(rows[i], {'_unreadable': True, '_why': 'reader_no_matching_item'}, counts)
