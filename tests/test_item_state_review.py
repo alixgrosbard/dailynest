@@ -791,3 +791,44 @@ def test_a_tap_on_a_row_no_record_holds_is_reported():
     s = build(U, [], [ParentAction('done', at='2026-10-03T09:00',
                                    legacy_id='event:404')], kids=KIDS)
     assert s.unattached_actions[0]['legacy_id'] == 'event:404'
+
+
+# --- tenth review round: independent check of 3250056 (2026-10-20) ---
+
+RECEIPT_ASK = 'Please upload the medical form by Oct 30'
+
+
+def _receipt_ask_row(legacy, sent, batch):
+    return task(RECEIPT_ASK, text="You're registered for fall soccer.",
+                message_id='b', sent_at=sent, legacy_id=legacy, batch=batch)
+
+
+def test_the_same_receipt_ask_row_saved_on_two_days_takes_both_taps():
+    s = build(U, [_receipt_ask_row('action:9', '2026-10-05T09:00', 'b1'),
+                  _receipt_ask_row('action:12', '2026-10-06T09:00', 'b2')],
+              [ParentAction('done', at='2026-10-07T09:00',
+                            legacy_id='action:12')], kids=KIDS)
+    (rec,) = s.records.values()
+    assert rec.parent_done_at and s.unattached_actions == []
+
+
+def test_two_ids_for_one_receipt_ask_in_one_build_both_land():
+    # Whichever id sorts first, the other id's tap must land too.
+    s = build(U, [_receipt_ask_row('action:9', '2026-10-05T09:00', 'b1'),
+                  _receipt_ask_row('action:12', '2026-10-05T09:00', 'b1')],
+              [ParentAction('hide', at='2026-10-07T09:00',
+                            legacy_id='action:9'),
+               ParentAction('done', at='2026-10-07T09:01',
+                            legacy_id='action:12')], kids=KIDS)
+    (rec,) = s.records.values()
+    assert rec.parent_done_at and s.unattached_actions == []
+
+
+def test_a_receipt_row_titled_as_the_ask_reaches_the_asks_own_record():
+    s = build(U, [task(RECEIPT_ASK, '2026-10-30', message_id='a',
+                       sent_at='2026-10-01T09:00', legacy_id='action:5'),
+                  _receipt_ask_row('action:9', '2026-10-05T09:00', 'b1')],
+              [ParentAction('done', at='2026-10-07T09:00',
+                            legacy_id='action:9')], kids=KIDS)
+    form = [r for r in s.records.values() if 'action:5' in r.legacy_ids][0]
+    assert form.parent_done_at and s.unattached_actions == []

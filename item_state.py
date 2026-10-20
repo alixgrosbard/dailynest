@@ -1349,12 +1349,12 @@ class ItemState:
             else:
                 self._update(target, ask, _evidence(ask))
                 out = target.item_id
-            # A tap never fans out. The receipt row's taps follow an ask only
-            # when the row's own title IS that one ask, and never onto an
-            # ask that already has its own stored row (that row's taps are
-            # its only taps).
+            # A tap never fans out: each stored id belongs to one record
+            # (_legacy.setdefault). The receipt row's taps follow an ask
+            # only when the row's own title IS that one ask; then they land
+            # there even if the ask has other stored rows of its own.
             target_rec = self.records[out]
-            if m.legacy_id and title_is_ask and not target_rec.legacy_ids:
+            if m.legacy_id and title_is_ask:
                 self._attach_keys(target_rec,
                                   Mention(kind='task', title='',
                                           legacy_id=m.legacy_id))

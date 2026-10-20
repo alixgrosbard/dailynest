@@ -84,7 +84,10 @@ def _stamp(value) -> str:
 
 BUILD_GAP_MINUTES = 10
 # Columns that name the build which wrote a row, used whenever present;
-# the save-gap guess is only the fallback.
+# the save-gap guess is only the fallback. TODAY NONE OF THEM EXISTS on
+# pending_events or action_items (digest_job_id lives only in
+# discovery_telemetry), so in production the save-gap guess is what runs.
+# The path is kept for the day source capture adds a build column.
 BUILD_ID_COLUMNS = ('digest_job_id', 'job_id', 'build_id', 'run_id')
 
 
