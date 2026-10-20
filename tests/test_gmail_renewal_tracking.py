@@ -1,7 +1,10 @@
 """A Google notice must be authenticated and addressed to this parent."""
 
 import base64
-from datetime import date
+from datetime import date, datetime, timezone
+from types import SimpleNamespace
+
+import pytest
 
 from gmail_renewal_tracking import (
     SUBJECT, build_renewal_roster, parse_verified_notice, six_month_date,
@@ -75,3 +78,84 @@ def test_verified_google_plain_text_accepts_emphasized_expiry_date():
     assert parse_verified_notice(notice, 'other@example.com', date(2026, 10, 5)) is None
     assert parse_verified_notice(_notice(body=body, auth=False), 'parent@example.com',
                                  date(2026, 10, 5)) is None
+
+
+@pytest.mark.parametrize('date_header,accepted', [
+    ('Sat, 3 Oct 2026 08:44:00 -0400', True),
+    ('Sat, 1 Aug 2026 08:44:00 -0400', False),
+    ('Fri, 23 Oct 2026 08:44:00 -0400', False),
+    ('invalid', False), ('', False),
+])
+def test_negative_internal_date_uses_only_recent_date_header(date_header, accepted):
+    from gmail_renewal_tracking import _notice_received_at
+    message = _notice()
+    message['internalDate'] = '-1000'
+    message['payload']['headers'].append({'name': 'Date', 'value': date_header})
+    received = _notice_received_at(message, datetime(2026, 10, 20, 12, tzinfo=timezone.utc))
+    assert bool(received) is accepted
+    if accepted:
+        assert received == datetime(2026, 10, 3, 12, 44, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize('authenticated,recipient,accepted', [
+    (True, 'parent@example.com', True),
+    (False, 'parent@example.com', False),
+    (True, 'other@example.com', False),
+])
+def test_scan_fallback_keeps_notice_authentication_account_and_injected_clock(
+        monkeypatch, authenticated, recipient, accepted):
+    import gmail_renewal_tracking as tracking
+    message = _notice(auth=authenticated, recipient=recipient,
+                      body="Google Account data will expire on *October 30, 2026*.\r")
+    message['id'] = 'notice1'
+    message['internalDate'] = '-1000'
+    message['payload']['headers'].append({'name': 'Date', 'value': 'Sat, 3 Oct 2026 08:44:00 -0400'})
+    messages = SimpleNamespace(list=lambda **kw: {'messages': [{'id': 'notice1'}]},
+                               get=lambda **kw: message)
+    service = SimpleNamespace(users=lambda: SimpleNamespace(messages=lambda: messages))
+    monkeypatch.setattr(tracking, 'TokenManager', lambda db: SimpleNamespace(get_credentials=lambda uid: object()))
+    monkeypatch.setattr(tracking, 'GmailClient', lambda **kw: SimpleNamespace(service=service))
+    monkeypatch.setattr(tracking, '_execute_read', lambda request: request)
+    writes = []
+    db = SimpleNamespace(upsert_gmail_renewal_notice=lambda *args, **kw: writes.append((args, kw)) or True)
+    assert tracking.scan_account(db, {'id': 'u', 'email': 'parent@example.com'},
+                                 now=datetime(2026, 10, 20, 12, tzinfo=timezone.utc)) == int(accepted)
+    assert bool(writes) is accepted
+    if accepted:
+        assert writes[0][0] == ('u', '2026-10-30', 'notice1', '2026-10-03T12:44:00+00:00')
+        assert writes[0][1] == {'detected_at': '2026-10-20T12:00:00+00:00'}
+
+
+@pytest.mark.parametrize('date_header,authenticated,recipient,accepted', [
+    ('Wed, 3 Oct 2612 08:44:00 -0400', True, 'parent@example.com', True),
+    ('Wed, 3 Oct 2612 08:44:00 -0400', False, 'parent@example.com', False),
+    ('Wed, 3 Oct 2612 08:44:00 -0400', True, 'other@example.com', False),
+    ('Sat, 1 Aug 2026 08:44:00 -0400', True, 'parent@example.com', False),
+    ('Fri, 23 Oct 2026 08:44:00 -0400', True, 'parent@example.com', False),
+])
+def test_scan_bad_date_sentinels_record_unknown_only_after_strict_verification(
+        monkeypatch, date_header, authenticated, recipient, accepted):
+    import gmail_renewal_tracking as tracking
+    message = _notice(auth=authenticated, recipient=recipient,
+                      body="Google Account data will expire on *October 30, 2026*.\r")
+    message.update(id='notice1', internalDate='-1000')
+    message['payload']['headers'].append({'name': 'Date', 'value': date_header})
+    queries = []
+    def list_messages(**kwargs):
+        queries.append(kwargs['q'])
+        return {'messages': [{'id': 'notice1'}]}
+    messages = SimpleNamespace(list=list_messages, get=lambda **kw: message)
+    service = SimpleNamespace(users=lambda: SimpleNamespace(messages=lambda: messages))
+    monkeypatch.setattr(tracking, 'TokenManager', lambda db: SimpleNamespace(get_credentials=lambda uid: object()))
+    monkeypatch.setattr(tracking, 'GmailClient', lambda **kw: SimpleNamespace(service=service))
+    monkeypatch.setattr(tracking, '_execute_read', lambda request: request)
+    writes = []
+    db = SimpleNamespace(upsert_gmail_renewal_notice=lambda *args, **kw:
+                         writes.append((args, kw)) or True)
+    assert tracking.scan_account(db, {'id': 'u', 'email': 'parent@example.com'},
+                                 now=datetime(2026, 10, 20, 12, tzinfo=timezone.utc)) == int(accepted)
+    assert queries == ['from:no-reply@accounts.google.com subject:"DailyNest" newer_than:45d']
+    assert bool(writes) is accepted
+    if accepted:
+        assert writes[0][0] == ('u', '2026-10-30', 'notice1', '')
+        assert writes[0][1] == {'detected_at': '2026-10-20T12:00:00+00:00'}

@@ -1123,8 +1123,8 @@ class PostgresDatabase:
             notice_received_at: str, detected_at: str = None,
             deadline_verified_at: str = None) -> bool:
         """Save a verified Google notice without reopening a completed cycle."""
-        if not all((user_id, expiry_date, notice_message_id,
-                    notice_received_at)):
+        # Empty text records an unknown arrival time, never an invented one.
+        if not all((user_id, expiry_date, notice_message_id)) or notice_received_at is None:
             return False
         try:
             if datetime.strptime(expiry_date, '%Y-%m-%d').strftime(

@@ -7050,8 +7050,9 @@ class Database:
         The caller must verify the notice before calling this method. No
         message body, link, or OAuth credential is stored here.
         """
-        if not all((user_id, expiry_date, notice_message_id,
-                    notice_received_at)):
+        # Empty text explicitly means the authenticated notice's receipt
+        # time was unavailable. Do not fabricate an arrival timestamp.
+        if not all((user_id, expiry_date, notice_message_id)) or notice_received_at is None:
             return False
         try:
             if datetime.strptime(expiry_date, '%Y-%m-%d').strftime(

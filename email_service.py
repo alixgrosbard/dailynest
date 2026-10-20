@@ -57,7 +57,8 @@ def gmail_renewal_email(user_id: str, first_name: str = '', kid_name: str = '',
 
 def build_gmail_renewal_outreach_email(user_id: str, stage: int,
                                        first_name: str = '', kid_name: str = '',
-                                       expiry_date: str = '') -> dict:
+                                       expiry_date: str = '',
+                                       deadline_unknown: bool = False) -> dict:
     """Build the founder-reviewed renewal sequence with an account-bound link.
 
     Alix authorized campaign operation on October 20. Stage release switches
@@ -85,6 +86,12 @@ def build_gmail_renewal_outreach_email(user_id: str, stage: int,
         preview = "Renew DailyNest's Gmail access with Google"
         lead = ("Last reminder: renew DailyNest's Gmail access with Google before "
                 "it ends. If it lapses, your DailyNest emails stop.")
+    if deadline_unknown and stage == 2:
+        lead = ('A quick reminder to confirm DailyNest’s Gmail access with Google '
+                'so your emails keep coming.')
+    elif deadline_unknown and stage == 3:
+        subject = 'One last reminder to keep DailyNest connected'
+        lead = 'One last reminder to confirm DailyNest’s Gmail access with Google.'
     instruction = ('On Google\'s screen, check "ongoing access" if offered so Google '
                    'won\'t ask again, then tap Continue.')
     confirmed = ('\n\nAlready confirmed with Google? You’re all set.'

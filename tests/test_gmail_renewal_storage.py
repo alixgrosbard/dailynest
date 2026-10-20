@@ -97,6 +97,14 @@ def test_rejects_invalid_deadline(tmp_path):
     assert db.list_gmail_renewal_cycles() == []
 
 
+def test_authenticated_deadline_can_keep_arrival_time_explicitly_unknown(tmp_path):
+    db = Database(db_path=str(tmp_path / 'renewal.db'))
+    uid = db.create_user('parent@example.com', 'google-parent')
+    assert db.upsert_gmail_renewal_notice(uid, '2026-10-30', 'message', '')
+    assert db.get_gmail_renewal_cycle(uid, '2026-10-30')['notice_received_at'] == ''
+    assert not db.upsert_gmail_renewal_notice(uid, '2026-10-31', 'message2', None)
+
+
 def test_projected_outreach_consent_is_separate_from_verified_notice(tmp_path):
     db = Database(db_path=str(tmp_path / 'renewal.db'))
     user_id = db.create_user('parent@example.com', 'google-parent')

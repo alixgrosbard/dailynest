@@ -171,6 +171,36 @@ def test_ambiguous_earlier_stage_blocks_later_stage(monkeypatch):
     assert row['stage'] == 3 and row['hold_reason'] == 'send_needs_review'
 
 
+def test_expired_estimate_gets_spaced_non_countdown_followups_then_stops(monkeypatch):
+    from email_service import build_gmail_renewal_outreach_email
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_2_APPROVED', '1')
+    monkeypatch.setenv('GMAIL_RENEWAL_EMAIL_3_APPROVED', '1')
+    monkeypatch.setenv('SECRET_KEY', 'expired-estimate-test')
+    db = FakeDB()
+    db.user['created_at'] = '2026-04-10T12:00:00Z'
+    _sent(db, 1, '2026-10-08T14:00:00Z', expiry='2026-10-10')
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 9)) == []
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 15)) == []
+    row = outreach.preview_renewal_sends(db, date(2026, 10, 22))[0]
+    assert row['stage'] == 2 and row['status'] == 'planned'
+    _sent(db, 2, '2026-10-22T14:00:00Z', expiry='2026-10-10')
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 29)) == []
+    row = outreach.preview_renewal_sends(db, date(2026, 11, 5))[0]
+    assert row['stage'] == 3 and row['status'] == 'planned'
+    for stage in (2, 3):
+        message = build_gmail_renewal_outreach_email('u1', stage, 'Taylor', 'Maya',
+            '2026-10-10', deadline_unknown=True)
+        assert 'Already confirmed with Google?' in message['text']
+        assert 'deadline' not in message['text']
+        assert 'before it ends' not in message['text']
+        assert 'could stop soon' not in message['subject']
+    _sent(db, 3, '2026-11-05T15:00:00Z', expiry='2026-10-10')
+    assert outreach.preview_renewal_sends(db, date(2026, 11, 6)) == []
+    assert outreach.renewal_risk_roster(db,
+        now=datetime(2026, 11, 6, 13, tzinfo=timezone.utc))[0]['hold_reason'] == 'personal_help_needed'
+
+
 def test_risk_roster_keeps_recovery_suppression_and_unknown_deadlines_visible(monkeypatch):
     monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
     db = FakeDB()
@@ -217,13 +247,29 @@ def test_reported_grant_deadline_starts_new_cycle_after_old_callback(monkeypatch
         date(2027, 4, 22), 'google_notice')
 
 
-def test_unknown_lifetime_after_real_consent_never_reuses_signup_deadline():
+def test_unknown_lifetime_estimates_next_checkin_from_real_consent_not_signup(monkeypatch):
     db = FakeDB()
     grant = {'user_id': 'u1', 'google_lifetime_status': 'not_reported',
              'consent_completed_at': '2026-10-20T14:00:00Z',
              'estimated_next_deadline': None}
     assert outreach._deadline_for(db.user, [], date(2026, 10, 21), [grant]) == (
-        None, 'grant_duration_unknown')
+        date(2027, 4, 20), 'consent_estimate')
+    monkeypatch.setenv('GMAIL_RENEWAL_AUTO_SEND_ENABLED', '1')
+    monkeypatch.setattr('gmail_renewal_tracking.grant_tracking_rows', lambda db: [grant])
+    assert outreach.preview_renewal_sends(db, date(2026, 10, 21)) == []
+    # First email follows the new check-in estimate, not the May signup.
+    day = outreach._send_day(date(2027, 4, 20), 1)
+    monkeypatch.setattr(db, 'get_last_delivered_digest_snapshot',
+                        lambda uid: {'sent_at': f'{day.isoformat()}T12:00:00Z'})
+    rows = outreach.preview_renewal_sends(db, day,
+        now=datetime(day.year, day.month, day.day, 13, tzinfo=timezone.utc))
+    assert len(rows) == 1 and rows[0]['stage'] == 1
+    assert rows[0]['deadline_source'] == 'consent_estimate'
+    assert rows[0]['status'] == 'planned'
+    risk = outreach.renewal_risk_roster(db,
+        now=datetime(day.year, day.month, day.day, 13, tzinfo=timezone.utc))[0]
+    assert risk['hold_reason'] == 'grant_duration_unknown'
+    assert risk['deadline_source'] == 'consent_estimate'
 
 
 def test_corrected_google_deadline_does_not_repeat_first_email(monkeypatch):
