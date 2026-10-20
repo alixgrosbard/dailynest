@@ -154,7 +154,8 @@ def test_a_forwarded_part_is_read_with_its_own_send_day():
     rows = [{'kind': 'event', 'label': 'Team photos', 'kid': '', 'status': 'open',
              'facts': [_f('event_day', 'f', 'Team photos are this Friday', value='2026-10-16')]}]
     _build(rows, [_email('f', body)], reader)
-    assert seen[0]['sent'] == '2026-10-15' and 'FYI' not in seen[0]['section']
+    # Round 6: the reader reads the whole message, each part with its own day.
+    assert seen[0]['parts'][1]['sent'] == '2026-10-15' and 'FYI' in seen[0]['section']
 
 
 def test_the_presend_check_requires_the_reader_agreement():
@@ -176,7 +177,7 @@ def test_the_real_reader_refuses_the_writers_vendor(monkeypatch):
 def test_the_real_reader_records_its_cost(monkeypatch):
     import oneshot_digest as od
     import json as _json
-    text = _json.dumps({'inventory': [_ent(**GOOD0)]})
+    text = _json.dumps({'inventory': [_ent(**GOOD0)], 'matches': [{'row': 0, 'entry': 0}]})
     resp = SimpleNamespace(content=[SimpleNamespace(type='text', text=text)],
                            usage=SimpleNamespace(input_tokens=2000, output_tokens=150))
     monkeypatch.setattr(od, '_messages_create', lambda client, **kw: resp)
@@ -185,7 +186,9 @@ def test_the_real_reader_records_its_cost(monkeypatch):
     parsed = _build([_practice_row()], [PRACTICE], reader)
     assert parsed['events'][0]['date'] == '2026-10-27'
     usage = parsed['_fact_copy_counts']['reader_usage']
-    assert usage['calls'] == 1 and usage['input_tokens'] == 2000 and usage['usd'] > 0
+    # Two calls: the blind inventory, then the match.
+    assert usage['calls'] == 2 and usage['input_tokens'] == 4000 and usage['usd'] > 0
+    assert parsed['_fact_copy_counts']['reader_match_calls'] == 1
 
 
 GOOD0 = {'status': 'open', 'date': '2026-10-27', 'start_time': '4:00 PM', 'place': 'Miller Field',
@@ -239,7 +242,7 @@ def test_r5_the_reader_is_blind_to_the_writers_rows():
         seen.append(req)
         return {'inventory': [_ent(**GOOD)]}
     _build([_practice_row()], [PRACTICE], reader)
-    assert set(seen[0]) == {'section', 'sent', 'subject', 'kids'}
+    assert set(seen[0]) == {'section', 'sent', 'parts', 'subject', 'kids'}
     assert 'Soccer practice' not in fr.build_prompt(dict(seen[0], section='')).split('EMAIL PART')[0]
 
 
@@ -450,7 +453,7 @@ def test_astra_a_part_too_long_to_read_whole_is_refused_and_counted(monkeypatch)
         _f('event_day', 'l2', 'Soccer practice is Tuesday, October 27', value='2026-10-27')]}]
     parsed = _build(rows, [em], lambda req: calls.append(1) or [GOOD])
     assert calls == [] and parsed['events'][0]['date'] == ''
-    assert parsed['_fact_copy_counts']['reader_skip_reasons'] == ['email part too long to read whole']
+    assert parsed['_fact_copy_counts']['reader_skip_reasons'] == ['email too long to read whole']
 
 
 @pytest.mark.parametrize('label,quote,same', [
@@ -574,3 +577,103 @@ def test_identity_a_correction_anywhere_in_the_part_that_names_the_item_belongs_
                                        'status': 'Correction: the fall fair is cancelled'}}],
                           text, 0, len(text), date(2026, 10, 19))
     assert e[0]['status'] == 'cancelled'
+
+
+# ---------------------------------------------- round 6 (PR 689, Oct 20)
+
+def test_r6_two_calls_and_the_match_pick_must_be_placed_by_evidence():
+    em = _email('m2', PIC)
+    rows = [{'kind': 'event', 'label': 'Picture day', 'kid': '', 'status': 'open', 'facts': [
+        _f('event_day', 'm2', 'Picture day is Friday, October 23', value='2026-10-23')]}]
+    seen = []
+    inventory = [_ent('Picture day is Friday, October 23', date='2026-10-23', quotes={'date': 'Friday, October 23'}),
+                 _ent('The book fair is all week')]
+
+    def reader(req):
+        seen.append(('inventory', set(req)))
+        return {'inventory': inventory}
+
+    def match_wrong(req):
+        seen.append(('match', req['rows'][0]['label']))
+        return {0: 1}      # pairs picture day with the book fair
+    reader.match = match_wrong
+    parsed = _build(rows, [em], reader)
+    assert [k for k, _ in seen] == ['inventory', 'match']
+    assert 'rows' not in seen[0][1] and 'items' not in seen[0][1]
+    assert parsed['events'][0]['date'] == ''
+    assert parsed['_fact_copy_counts']['reader_match_refused'] == 1
+
+    def match_right(req):
+        return {0: 0}
+    reader.match = match_right
+    assert _build(rows, [em], reader)['events'][0]['date'] == '2026-10-23'
+
+
+def test_r6_every_email_in_the_window_is_read_even_the_ones_the_writer_skipped():
+    skipped = _email('skip', 'Hi,\n\nPlease return the signed permission slip by Friday, October 23.\n\nMs. Ortiz')
+    seen = []
+
+    def reader(req):
+        seen.append(req['section'])
+        if 'permission slip' in req['section']:
+            return {'inventory': [_ent('Please return the signed permission slip by Friday, October 23',
+                                       kind='todo', date='2026-10-23', quotes={'date': 'by Friday, October 23'})]}
+        return {'inventory': [_ent(**GOOD)]}
+    parsed = _build([_practice_row()], [PRACTICE, skipped], reader)
+    assert len(seen) == 2
+    assert [x['kind'] for x in parsed['_reader_left_out']] == ['todo']
+
+
+@pytest.mark.parametrize('label,quote,row_kids,same', [
+    ('Farm trip payment', 'Your registration for the farm trip is confirmed', [], False),
+    ("Pay Jack's field trip fee", "Lucie's field trip payment has been received", ['Jack'], False),
+    ("Pay Jack's field trip fee", "Jack's field trip payment has been received", ['Jack'], True),
+    ('Pay for the trip', 'We received your trip payment', [], True),
+    ('RSVP for the gala', 'Thank you for your RSVP', [], True),
+])
+def test_r6_done_matches_the_kind_and_the_kid(label, quote, row_kids, same):
+    assert fr.same_obligation(label, quote, row_kids, ['Jack', 'Lucie']) is same
+
+
+def test_r6_the_title_is_rebuilt_before_send():
+    em = _email('t6', 'Hi,\n\nPlease pay the trip fee by Friday, October 23.\n\nOffice')
+    rows = [{'kind': 'todo', 'label': 'Pay trip fee', 'kid': '', 'status': 'open', 'facts': [
+        _f('ask', 't6', 'Please pay the trip fee by Friday, October 23'),
+        _f('deadline', 't6', 'Friday, October 23', value='2026-10-23')]}]
+    parsed = _build(rows, [em], None)
+    parsed['action_items'][0]['task'] = 'Pay trip fee (required for everyone, cash only)'
+    again = fc.presend_check(parsed, fc.build_sources([em], UID, 'America/New_York'), UID)
+    assert again['action_items'][0]['task'] == 'Pay trip fee'
+    assert again['_fact_copy_counts']['presend_title_rebuilt'] == 1
+    assert fc.framing_only('Pay trip fee (required for everyone, cash only)')[0] == 'Pay trip fee'
+
+
+@pytest.mark.parametrize('copied,printed,differs', [
+    ('1:00 PM', '11:00 PM', True), ('6:30 PM', '6:30 AM', True), ('6:30 PM', '6:30 p.m.', False)])
+def test_r6_render_differences_compares_clocks_exactly(copied, printed, differs):
+    import letter_standard
+    parsed = {'events': [{'title': 'Play', 'date': '2026-10-22', 'time': copied}], 'action_items': []}
+    orig = letter_standard.parse
+    try:
+        letter_standard.parse = lambda html, **kw: {'rows': [{'title': 'Play', 'date': '2026-10-22',
+                                                              'time': printed, 'kids': []}]}
+        diffs = fc.render_differences(parsed, '<html/>', '2026-10-20')
+    finally:
+        letter_standard.parse = orig
+    assert any('clock printed' in d['what'] for d in diffs) is differs
+
+
+def test_r6_the_reader_sees_the_whole_message_with_its_parts():
+    body = 'Practice tomorrow is cancelled, sorry!\n\nOn Sun, Oct 18, 2026 at 6:00 PM Coach wrote:\n> Soccer practice is Tuesday, October 20.\n'
+    em = _email('wm', body)
+    seen = []
+
+    def reader(req):
+        seen.append(req)
+        return {'inventory': []}
+    rows = [{'kind': 'event', 'label': 'Soccer practice', 'kid': '', 'status': 'open', 'facts': [
+        _f('event_day', 'wm', 'Soccer practice is Tuesday, October 20', value='2026-10-20')]}]
+    _build(rows, [em], reader)
+    assert 'Practice tomorrow is cancelled' in seen[0]['section']
+    assert seen[0]['parts'][1]['sent'] == '2026-10-18'
+    assert 'was sent 2026-10-18' in fr.build_prompt(seen[0])

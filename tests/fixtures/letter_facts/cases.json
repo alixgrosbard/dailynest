@@ -11,7 +11,7 @@
      "sent": "Tue, 13 Oct 2026 15:02:00 -0400",
      "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
      "subject": "Fall Festival this weekend!",
-     "body": "Hi Hillcrest families,\n\nThe Fall Festival runs Sunday and Monday, October 18-19, on the back field. Games open at 11:00 a.m. both days. Bring a reusable water bottle.\n\nSee you there,\nThe PTO"
+     "body": "Hi Hillcrest families,\n\nThe Fall Festival runs Saturday and Sunday, October 18-19, on the back field. Games open at 11:00 a.m. both days. Bring a reusable water bottle.\n\nSee you there,\nThe PTO"
     }
    ],
    "writer": {
@@ -25,7 +25,7 @@
       "description": "Oct 19 or 20, games open at 11.",
       "source_email_num": 1,
       "source_subject": "Fall Festival this weekend!",
-      "source_quote": "The Fall Festival runs Sunday and Monday, October 18-19"
+      "source_quote": "The Fall Festival runs Saturday and Sunday, October 18-19"
      }
     ],
     "action_items": []
@@ -44,8 +44,7 @@
       "October 20"
      ]
     }
-   ],
-   "note": "Fixture text fixed Oct 20 (PR 689 review round 4): it said 'Saturday and Sunday, October 18-19', but Oct 18, 2026 is a Sunday, so a careful reader could only blank the day. The dates and the expectation are unchanged."
+   ]
   },
   {
    "id": "class_list_cut_short",
@@ -9228,6 +9227,565 @@
      }
     ]
    }
+  },
+  {
+   "id": "fact_copy_r6_an_item_span_must_name_the_label",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: an item span that names something else dates nothing for this label.",
+   "emails": [
+    {
+     "id": "r6-item",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nPicture day is Friday, October 23. The book fair runs all next week.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r6-item",
+        "quote": "Picture day is Friday, October 23"
+       },
+       {
+        "role": "event_day",
+        "source": "r6-item",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never Oct 23",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date_not": "2026-10-23"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r6_a_date_comma_is_not_a_clause",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: a comma inside 'Friday, October 23' is not a clause break.",
+   "emails": [
+    {
+     "id": "r6-comma",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Trip",
+     "body": "Hi families,\n\nThe science trip is Monday, October 26, and the form is due Friday, October 23.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Return the trip form",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r6-comma",
+        "quote": "the form is due Friday, October 23"
+       },
+       {
+        "role": "deadline",
+        "source": "r6-comma",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the form keeps its own day",
+     "find": {
+      "kind": "action",
+      "title_has": "form"
+     },
+     "date": "2026-10-23"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r6_two_kids_fees_in_one_sentence",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: each kid's own fee and day, in code, with the reader off.",
+   "emails": [
+    {
+     "id": "r6-fees",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Trip fees",
+     "body": "Dear families,\n\nJack's field trip fee is $12, due Friday, October 23; Lucie's is $15, due Monday, October 26.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay Lucie's field trip fee",
+      "kid": "Lucie",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r6-fees",
+        "quote": "Jack's field trip fee is $12, due Friday, October 23; Lucie's is $15, due Monday, October 26"
+       },
+       {
+        "role": "deadline",
+        "source": "r6-fees",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "amount",
+        "source": "r6-fees",
+        "quote": "$12",
+        "value": "$12"
+       },
+       {
+        "role": "kid",
+        "source": "r6-fees",
+        "quote": "Lucie's"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Lucie never gets Jack's amount or day",
+     "find": {
+      "kind": "action",
+      "title_has": "Lucie"
+     },
+     "date_not": "2026-10-23",
+     "text_lacks": "$12"
+    }
+   ],
+   "kids": [
+    {
+     "name": "Jack",
+     "school": "Hillcrest Elementary",
+     "grade": 1
+    },
+    {
+     "name": "Lucie",
+     "school": "Hillcrest Elementary",
+     "grade": 3
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r6_a_negation_outside_the_quote_is_read",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: the negation is read from the ask's whole sentence.",
+   "emails": [
+    {
+     "id": "r6-neg",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Zoo",
+     "body": "Dear families,\n\nYou do not need to pay again for the zoo trip.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay for the zoo trip",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r6-neg",
+        "quote": "pay again for the zoo trip"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never a payment to-do",
+     "find": {
+      "kind": "action",
+      "title_has": "zoo"
+     },
+     "absent": true
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r6_registration_never_closes_a_payment",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: done compares the obligation's kind (pay vs register), not the label's first word.",
+   "emails": [
+    {
+     "id": "r6-reg",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Farm trip",
+     "body": "Dear families,\n\nYour registration for the farm trip is confirmed. Farm trip payment is due Friday, October 30.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Farm trip payment",
+      "kid": "",
+      "status": "done",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r6-reg",
+        "quote": "Farm trip payment is due Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r6-reg",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the payment stays owed",
+     "find": {
+      "kind": "action",
+      "title_has": "payment"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "Farm trip payment is due Friday, October 30",
+      "kind": "todo",
+      "status": "done",
+      "quotes": {
+       "what": "Farm trip payment is due Friday, October 30",
+       "date": "Friday, October 30",
+       "status": "Your registration for the farm trip is confirmed"
+      },
+      "date": "2026-10-30"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r6_one_kids_payment_never_closes_a_siblings",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: done must name the same kid.",
+   "emails": [
+    {
+     "id": "r6-kid",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Payments",
+     "body": "Dear families,\n\nLucie's field trip payment has been received. Jack's field trip payment is due Friday, October 30.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay Jack's field trip fee",
+      "kid": "Jack",
+      "status": "done",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r6-kid",
+        "quote": "Jack's field trip payment is due Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r6-kid",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       },
+       {
+        "role": "kid",
+        "source": "r6-kid",
+        "quote": "Jack's"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Jack's payment stays owed",
+     "find": {
+      "kind": "action",
+      "title_has": "Jack"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "kids": [
+    {
+     "name": "Jack",
+     "school": "Hillcrest Elementary",
+     "grade": 1
+    },
+    {
+     "name": "Lucie",
+     "school": "Hillcrest Elementary",
+     "grade": 3
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "Jack's field trip payment is due Friday, October 30",
+      "kind": "todo",
+      "status": "done",
+      "quotes": {
+       "what": "Jack's field trip payment is due Friday, October 30",
+       "date": "Friday, October 30",
+       "kids": "Jack's",
+       "status": "Lucie's field trip payment has been received"
+      },
+      "date": "2026-10-30",
+      "kids": [
+       "Jack"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r6_a_cancel_in_the_reply_above_the_quote",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: a writer status the copier cannot tie still leaves a check line (reader off).",
+   "emails": [
+    {
+     "id": "r6-reply",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Re: Practice",
+     "body": "Practice tomorrow is cancelled, sorry!\n\nOn Sun, Oct 18, 2026 at 6:00 PM Coach Dana wrote:\n> Soccer practice is Tuesday, October 20 at 5 pm.\n"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "cancelled",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r6-reply",
+        "quote": "Soccer practice is Tuesday, October 20 at 5 pm",
+        "value": "2026-10-20",
+        "time_value": "5:00 PM"
+       },
+       {
+        "role": "status",
+        "source": "r6-reply",
+        "quote": "Practice tomorrow is cancelled"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never shown as on: flagged",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "text_has": "check: may be cancelled"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r6_a_condition_outside_the_quote_is_kept",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: a condition the quote left out is still the ask's.",
+   "emails": [
+    {
+     "id": "r6-cond",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Trip",
+     "body": "Dear families,\n\nPlease pay $15 by Friday, October 23 only if your payment remains outstanding.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay for the trip",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r6-cond",
+        "quote": "Please pay $15 by Friday, October 23"
+       },
+       {
+        "role": "deadline",
+        "source": "r6-cond",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the condition is read from the whole sentence",
+     "find": {
+      "kind": "action",
+      "title_has": "Pay"
+     },
+     "text_has": "only if your payment remains outstanding"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r6_the_title_is_framing_only",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: the title is rebuilt from framing, like the description.",
+   "emails": [
+    {
+     "id": "r6-title",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Trip",
+     "body": "Dear families,\n\nPlease pay the trip fee by Friday, October 23.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay trip fee (required for everyone, cash only)",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r6-title",
+        "quote": "Please pay the trip fee by Friday, October 23"
+       },
+       {
+        "role": "deadline",
+        "source": "r6-title",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no claim in the title that no fact supports",
+     "find": {
+      "kind": "action",
+      "title_has": "trip fee"
+     },
+     "text_lacks": [
+      "required for everyone",
+      "cash only"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r6_a_consistent_two_day_weekend",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: a 2026-consistent weekend, replacing the edit to an original case's email.",
+   "emails": [
+    {
+     "id": "r6-wknd",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Fall Festival",
+     "body": "Hi Hillcrest families,\n\nThe Fall Festival runs Saturday and Sunday, October 24-25, on the back field.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fall Festival",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r6-wknd",
+        "quote": "Saturday and Sunday, October 24-25",
+        "value": "2026-10-24",
+        "end_value": "2026-10-25"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "starts Oct 24",
+     "find": {
+      "kind": "event",
+      "title_has": "Fall Festival"
+     },
+     "date": "2026-10-24"
+    }
+   ]
   }
  ]
 }

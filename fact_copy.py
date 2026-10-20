@@ -842,6 +842,7 @@ _ASK_FORM_RE = re.compile(
     r'\bplease\s+(?:also\s+|kindly\s+|just\s+)?(?:remember to\s+|be sure to\s+|make sure (?:to\s+)?)?(?:' + _ASK_VERBS + r')\b|'
     r'\b(?:must|need to|needs to|have to|has to)\s+(?:be\s+)?\w+|'
     r'\b(?:is|are)\s+(?:due|required)\b|\bdue\s+(?:by|on|before)\b|'
+    r'\bdue\s+(?:' + _WEEKDAY_ALT + r'|' + _MONTH_ALT + r'|\d)|'
     r'(?:^|[.;:!]\s+|\n\s*)(?:' + _ASK_VERBS + r')\b', re.I)
 _NOT_ASKED_RE = re.compile(
     r"\bnot\b|n't\b|\bno need\b|\bneed not\b|\bno action\b|\bnothing\b|"
@@ -1127,10 +1128,14 @@ _LABEL_STRIP_RE = re.compile(
 
 def framing_only(label: str) -> Tuple[str, bool]:
     """The writer's label with every date, weekday, clock and amount taken
-    out: those come only from spans. Returns (label, whether anything was
-    removed)."""
+    out (those come only from spans), and with anything in brackets or
+    after a semicolon or a dash dropped: a title says what the item is,
+    never a claim ("Pay trip fee (required for everyone, cash only)" is
+    "Pay trip fee"). Returns (label, whether anything was removed)."""
     raw = _norm_ws(label)
-    cleaned = _LABEL_STRIP_RE.sub(' ', raw)
+    cleaned = re.sub(r'\([^)]*\)?|\[[^\]]*\]?', ' ', raw)
+    cleaned = re.split(r';|\s[-\u2013\u2014]\s', cleaned)[0]
+    cleaned = _LABEL_STRIP_RE.sub(' ', cleaned)
     cleaned = re.sub(r'[(\[]\s*[)\]]', ' ', cleaned)
     cleaned = re.sub(r'\s+([,.;:])', r'\1', cleaned)
     prev = None
@@ -1390,7 +1395,8 @@ _KIND_RE = {
 _ROLE_KIND = {'time': 'time', 'amount': 'amount', 'event_day': 'date', 'deadline': 'date'}
 
 
-def _nearest_to_label(text: str, r: dict, lo: int, hi: int, label: str) -> bool:
+def _nearest_to_label(text: str, r: dict, lo: int, hi: int, label: str,
+                      kid_positions=None) -> bool:
     """When the item's sentence holds two or more facts of one kind (two
     clocks, two dates, two amounts), a fact is this item's only if it is
     the one of its kind nearest to where the item's own words appear. No
@@ -1409,14 +1415,18 @@ def _nearest_to_label(text: str, r: dict, lo: int, hi: int, label: str) -> bool:
         return True      # "1:00 PM PT / 4:00 PM ET": one moment, two zones
     words = [w.casefold()[:5] for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", label or '')
              if w.casefold() not in _STOP and w.casefold() not in _GENERIC_LABEL_WORDS]
-    places = [lo + m.start() for m in re.finditer(r"[A-Za-z][A-Za-z'-]{2,}", unit)
-              if any(m.group(0).casefold().startswith(w) for w in words)]
+    places = [p for p in (kid_positions or []) if lo <= p < hi]
+    if not places:
+        places = [lo + m.start() for m in re.finditer(r"[A-Za-z][A-Za-z'-]{2,}", unit)
+                  if any(m.group(0).casefold().startswith(w) for w in words)]
     if not places:
         return True
 
-    # Mini-clauses: cut at ' and ', ';' and ', ' so "soccer is at 10 a.m.
-    # and piano is at 4 p.m." gives each item its own clause.
-    cuts = [lo] + [lo + m.end() for m in re.finditer(r'\band\b|;|,\s', unit)] + [hi]
+    # Clauses: "soccer is at 10 a.m. and piano is at 4 p.m." gives each
+    # item its own clause.
+    # Clauses break at ' and ' and ';' only: a comma is too often part of
+    # one item's own words ("Friday, October 23", "$15, due Monday").
+    cuts = [lo] + [lo + m.end() for m in re.finditer(r'\band\b|;', unit)] + [hi]
 
     def _clause(pos):
         for a, b in zip(cuts, cuts[1:]):
@@ -1559,7 +1569,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                              time_value=f.get('time_value')))
 
     row: dict = {'_fact_copy': True, '_facts': [], '_blanked': blanked,
-                 '_fact_copy_kind': kind, '_label': label}
+                 '_fact_copy_kind': kind, '_label': label,
+                 '_writer_status': str(raw.get('status') or 'open').strip().lower()}
     anchor = _anchor_of(kind, resolved)
     if anchor is not None:
         row['_anchor'] = {'source': anchor['span']['source'], 'start': anchor['span']['start'],
@@ -1596,8 +1607,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
     # With no item span, the label must be named in the sentence the row's
     # facts come from: a "Book fair" row dated by "Picture day is Friday"
     # is the wrong item, so none of that sentence's facts are its own.
-    label_named = (anchor is None or anchor['role'] == ANCHOR_ROLE
-                   or _label_in(label, unit_text)
+    label_named = (anchor is None or _label_in(label, unit_text)
                    # An ask ("Buy online by October 28") has no subject of
                    # its own, so its one-item paragraph may name the item.
                    # A sentence that dates an event names its own subject
@@ -1606,6 +1616,14 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                        and _label_in_one_item_paragraph(label, anchor_full, a_start, u_lo, u_hi)))
     if not label_named:
         _counter(counts, 'label_not_in_sentence')
+
+    # Where the row's own kid is named in its sentence: two kids' fees in one
+    # sentence each go to the kid they sit beside.
+    kid_positions = []
+    claim = [k.strip() for k in str(raw.get('kid') or '').split(',') if k.strip()]
+    if len(claim) == 1 and claim[0] != 'Family':
+        for m in re.finditer(r'(?<![\w-])' + re.escape(claim[0]) + r"(?![\w-])", unit_text):
+            kid_positions.append(u_lo + m.start())
 
     tied = []
     for r in resolved:
@@ -1625,7 +1643,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             # from the next item in a newsletter).
             _blank(_ROLE_FIELD.get(r['role'], r['role']), r['role'], 'not_in_row_sentence')
             continue
-        if not _nearest_to_label(anchor_full, r, u_lo, u_hi, label):
+        if not _nearest_to_label(anchor_full, r, u_lo, u_hi, label, kid_positions):
             # Two of the same kind of fact in one sentence: each belongs to
             # the item it sits beside ("soccer is at 10 a.m. and piano is
             # at 4 p.m.").
@@ -1674,6 +1692,16 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         elif want and want != 'open':
             _blank('status', r['role'], 'status_not_stated' if in_clause
                    else 'status_not_in_item_clause')
+    # A status the writer claims from words outside the item's own sentence
+    # (a reply above a quoted original) cannot be proven here, so the row
+    # carries a check line instead of printing as on.
+    if want in ('cancelled', 'postponed', 'moved', 'done', 'no_action_needed') and status == 'open':
+        # Only when those words plainly say it: "If the game is cancelled"
+        # says nothing, so it leaves no line.
+        outside = [r for r in resolved if r['role'] == 'status' and r not in tied
+                   and status_proven(want, r['span']['text'])]
+        if outside:
+            row['_status_unproven'] = want
     if kind == 'action' and status in ('cancelled', 'postponed', 'moved'):
         status = 'open'
 
@@ -1763,13 +1791,24 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             else:
                 _blank('condition', role, why)
         elif role == 'ask':
-            if is_ask(text):
+            full = (sources.get(r['span']['source']) or {}).get('text') or ''
+            k_lo, k_hi = _clause_of(full, r['span']['start'], r['span']['end'])
+            clause = full[k_lo:k_hi]
+            if is_ask(text) and not (_NOT_ASKED_RE.search(clause) or _OPTIONAL_RE.search(clause)):
                 ask_span = r
                 _record('ask', _norm_ws(text), r)
-                cond = ask_condition(text)
-                if cond and cond not in conditions:
-                    conditions.append(cond)
-                    _record('condition', cond, r)
+                # The ask's condition, read from its whole sentence, kept as
+                # its own span ("... only if your payment remains outstanding").
+                s_lo, s_hi = sentence_bounds(full, r['span']['start'])
+                cm = _CONDITION_CLAUSE_RE.search(full, s_lo, s_hi)
+                if cm:
+                    cond = _norm_ws(cm.group(0)).strip(' ,.')
+                    if cond and cond not in conditions:
+                        conditions.append(cond)
+                        _record('condition', cond, dict(r, role='condition_of_ask', span={
+                            'source': r['span']['source'], 'start': cm.start(),
+                            'end': cm.start() + len(cm.group(0).rstrip(' ,.')),
+                            'text': full[cm.start():cm.start() + len(cm.group(0).rstrip(' ,.'))]}))
             else:
                 _blank('ask', role, 'not_an_ask')
         elif role == 'kid':
@@ -1838,6 +1877,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         return row
 
     title = label or 'Event'
+    row['_title_framing'] = title
     if status in STATUS_TITLE:
         title = f'{title}: {STATUS_TITLE[status]}'
         _counter(counts, f'{status}_event')
@@ -2006,8 +2046,8 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
     if field == 'amount':
         return copy_amount(piece)[0]
     if field == 'condition':
-        if fact.get('role') == 'ask':
-            return ask_condition(piece) if is_ask(piece) else ''
+        if fact.get('role') == 'condition_of_ask':
+            return _norm_ws(piece).strip(' ,.') if _CONDITION_CLAUSE_RE.match(piece) else ''
         return copy_condition(piece)[0]
     if field == 'ask':
         return _norm_ws(piece) if is_ask(piece) else ''
@@ -2122,6 +2162,16 @@ def presend_check(parsed: dict, sources: Dict[str, dict],
                         row['end_date'] = ''
                         row.pop('end_time', None)
                 fact['blanked'] = True
+            # The title is the label's framing, plus a change both readers
+            # agreed on: nothing a later step added.
+            tkey = 'task' if row.get('_fact_copy_kind') == 'action' else 'title'
+            framing = row.get('_title_framing') or row.get('_label')
+            if framing and row.get('_fact_copy_kind') != 'note':
+                suffix = STATUS_TITLE.get(row.get('_fact_copy_state') or '')
+                want_title = f'{framing}: {suffix}' if suffix else framing
+                if row.get(tkey) != want_title:
+                    row[tkey] = want_title
+                    _counter(counts, 'presend_title_rebuilt')
             # The description is rebuilt from what passed: an amount or a
             # condition with no surviving fact never prints ("$150; required
             # for everyone" added after the copy).
@@ -2358,9 +2408,10 @@ def render_differences(parsed: dict, html: str, letter_day: str) -> List[dict]:
                 diffs.append({'title': row.get(tkey),
                               'what': f'last day printed {r.get("end_date") or "none"}, copied {end}'})
             clock = str(row.get('time') or '')
-            m_clock = re.match(r'\s*(\d{1,2}:\d{2}\s*[AP]M)', clock, re.I)
-            want_clock = _norm(m_clock.group(1) if m_clock else clock).replace(' ', '')
-            if clock and want_clock not in _norm(r.get('time')).replace(' ', '').replace('.', ''):
+            def _clock_key(x):
+                m = re.search(r'(\d{1,2}):(\d{2})\s*([ap])\.?\s*m', str(x or ''), re.I)
+                return (int(m.group(1)), m.group(2), m.group(3).lower()) if m else None
+            if clock and _clock_key(clock) != _clock_key(r.get('time')):
                 diffs.append({'title': row.get(tkey),
                               'what': f'clock printed {r.get("time") or "none"}, copied {clock}'})
             place = str(row.get('location') or '')

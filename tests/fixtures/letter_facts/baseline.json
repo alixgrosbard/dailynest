@@ -1,15 +1,14 @@
 {
-  "recorded_at": "2026-10-20T04:26:41Z",
+  "recorded_at": "2026-10-20T04:36:40Z",
   "rule": "a later change may not raise the failing count of any type; lower it, then save the new baseline in a reviewed change",
   "harness": 2,
   "harness_reveals": {
-    "correct_dash_and_dotted_am_stay_right": "the display check no longer borrows the last day from the draft; the ordinary (non-compact) one-brain row prints a two-day event with a clock as one day (Oct 21 only, 'Oct. 21-22' never printed), a renderer defect the old harness hid",
-    "range_becomes_one_later_day": "fixture text fixed Oct 20 (PR 689 round 4): 'Saturday and Sunday, October 18-19' named the wrong weekdays (Oct 18, 2026 is a Sunday); now 'Sunday and Monday, October 18-19', same dates and expectation"
+    "correct_dash_and_dotted_am_stay_right": "the display check no longer borrows the last day from the draft; the ordinary (non-compact) one-brain row prints a two-day event with a clock as one day (Oct 21 only, 'Oct. 21-22' never printed), a renderer defect the old harness hid"
   },
   "types": {
     "wrong_date": {
       "failing": 5,
-      "of": 68,
+      "of": 72,
       "skipped": 0,
       "failing_ids": [
         "class_list_cut_short",
@@ -40,7 +39,7 @@
     },
     "wrong_todo": {
       "failing": 2,
-      "of": 36,
+      "of": 40,
       "skipped": 0,
       "failing_ids": [
         "confirmed_registration_is_not_a_register_todo",
@@ -49,7 +48,7 @@
     },
     "made_up_ask": {
       "failing": 1,
-      "of": 7,
+      "of": 9,
       "skipped": 0,
       "failing_ids": [
         "a_question_is_not_an_instruction"
