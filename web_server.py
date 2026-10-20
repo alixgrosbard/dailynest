@@ -46809,6 +46809,12 @@ _KNOWN_FLAGS = (
     #   dates in letters (letter_change_alarm.py). Set 0 to stop the email;
     #   the Business Report line stays. SUNSET: permanent kill switch.
     ('LETTER_CHANGE_ALARM', 'killsw', None),
+    #   FACT_CHANGE_LEDGER -- default OFF (2026-10-20). Shadow-only record
+    #   of which step of a one-brain letter changed which fact (row, field,
+    #   before, after), saved to the shadow folder (fact_change_ledger.py).
+    #   Never edits a row; OFF is byte-identical. SUNSET: delete with the
+    #   module once the replacement path owns every fact (plan step 5).
+    ('FACT_CHANGE_LEDGER', 'bool', None),
     #   WEEKLY_REPEAT_FOLD -- unset = ON (2026-10-09). A weekly class
     #   printed once a week, or one to-do written on two dates, prints once
     #   on its soonest date with "Every Sunday through Nov 8." / "Also due

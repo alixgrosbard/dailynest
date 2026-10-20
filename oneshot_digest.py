@@ -38,6 +38,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import attachment_text
+import fact_change_ledger as _fact_ledger
 import row_origin as _row_origin
 import stored_clock
 
@@ -13391,7 +13392,7 @@ def _one_brain_group_game_occurrences(parsed):
 
 
 def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
-                           second_read=None):
+                           second_read=None, ledger_prefix='dates'):
     """EVERY DATE IN A LETTER IS WRITTEN IN ITS EMAIL (founder 2026-09-30:
     "DAILY NEST MUST NEVER GET A DATE WRONG"). A date the row's own email
     does not state for it is corrected to the date the email does state,
@@ -13452,6 +13453,7 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
     except Exception as exc:  # noqa: BLE001
         print(f'[date-proof] skipped (fail-open): {exc}')
         out = None
+    _fact_ledger.observe(f'{ledger_prefix}.date_proof', parsed)
     # THE SECOND READ (founder 2026-10-15, 11 families with a wrong date on
     # Oct 14): a model reads every dated row beside the email it cites and
     # code verifies each change against an exact quote. Live builds only,
@@ -13502,6 +13504,7 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
                             live=True)
         except Exception as exc:  # noqa: BLE001
             print(f'[date-second-read] skipped (fail-open): {exc}')
+    _fact_ledger.observe(f'{ledger_prefix}.date_second_read', parsed)
     if fixed is not None:
         try:
             import letter_date_repair
@@ -13510,6 +13513,7 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
                 originals=originals, parent_fixed_ids=fixed)
         except Exception as exc:  # noqa: BLE001
             print(f'[letter-dates] skipped (fail-open): {exc}')
+    _fact_ledger.observe(f'{ledger_prefix}.letter_date_repair', parsed)
     # A blank is not a second clock, and a named zone stays on the clock.
     # Only the emails already in this call. See stated_time.py.
     try:
@@ -13524,6 +13528,7 @@ def _prove_one_brain_dates(db, user_id, parsed, emails, live_fetch,
             family_timezone=family_tz)
     except Exception as exc:  # noqa: BLE001
         print(f'[stated-time] skipped (fail-open): {exc}')
+    _fact_ledger.observe(f'{ledger_prefix}.stated_time', parsed)
     return parsed
 
 
@@ -13617,8 +13622,10 @@ def refold_letter_rows(parsed, children, judge_ctx=None):
     """
     try:
         parsed = _apply_todo_currency(parsed, children, judge_ctx)
+        _fact_ledger.observe('refold.todo_currency', parsed)
         _one_brain_strip_internal_title_labels(parsed)
         parsed = _one_brain_fold_paraphrase_twins(parsed, children) or parsed
+        _fact_ledger.observe('refold.paraphrase_fold', parsed)
         _one_brain_judge_same_fact(parsed, children, judge_ctx)
         return parsed
     except Exception as exc:  # noqa: BLE001
@@ -13667,6 +13674,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
     parsed.setdefault('items_to_bring', [])
     parsed.setdefault('coming_up', [])
     parsed = _apply_todo_currency(parsed, children, judge_ctx)
+    _fact_ledger.observe('finalize.todo_currency', parsed)
 
     _one_brain_strip_internal_title_labels(parsed)
     for key in ('events', 'action_items'):
@@ -13693,6 +13701,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
         row[date_key] = None
         row['_check_undated'] = flag.get('reason') or 'weekday mismatch'
         flag['_resolved'] = True
+    _fact_ledger.observe('finalize.child_normalize_and_weekday_undate', parsed)
 
     for kind, key in (('event', 'events'), ('action', 'action_items')):
         title_key = 'title' if kind == 'event' else 'task'
@@ -13748,12 +13757,15 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
                 facts[fact] = row
             kept.append(row)
         parsed[key] = kept
+    _fact_ledger.observe('finalize.exact_twin_fold', parsed)
 
     _one_brain_group_game_occurrences(parsed)
+    _fact_ledger.observe('finalize.game_grouping', parsed)
     _one_brain_fold_paraphrase_twins(parsed, children)
     for row in parsed.get('events') or []:
         if isinstance(row, dict):
             row.pop('_one_brain_game_fold_guard', None)
+    _fact_ledger.observe('finalize.paraphrase_fold', parsed)
 
     # THE NEAR MISSES THE WORDS CANNOT SETTLE (Alix 2026-10-04): the same
     # appointment under two titles from one email, a class with and without
@@ -13762,6 +13774,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
     # code finds folds, and the twin goes to the Hidden footer. Live path
     # only (judge_ctx); fail-open.
     _one_brain_judge_same_fact(parsed, children, judge_ctx)
+    _fact_ledger.observe('finalize.same_fact_judge', parsed)
 
     # ONE RULE FOR EVERY KID TAG, AFTER EVERY FOLD (founder 2026-09-21,
     # off Meg Vlasto's delivered Sunday letter: "Yom Kippur - school
@@ -13773,6 +13786,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
         _one_brain_audit_kid_pills(parsed, children)
     except Exception as _cl_e:
         print(f'[one-brain] kid tag audit skipped (non-fatal): {_cl_e}')
+    _fact_ledger.observe('finalize.kid_tags', parsed)
 
     # PARENT-LIFE FLOOR (2026-09-06): the parent's own errand leaves the
     # visible letter, recoverably. Deterministic, in the row's own words,
@@ -13781,6 +13795,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
         _one_brain_apply_parent_life_floor(parsed, children)
     except Exception as _pl_e:
         print(f'[one-brain] parent-life floor skipped (non-fatal): {_pl_e}')
+    _fact_ledger.observe('finalize.parent_life_floor', parsed)
 
     # CREATOR-PITCH FLOOR (2026-09-07): a brand asking the parent for a
     # paid collab, an affiliate deal or free product is not her kids'
@@ -13790,6 +13805,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
         _one_brain_apply_creator_pitch_floor(parsed, children)
     except Exception as _cp_e:
         print(f'[one-brain] creator-pitch floor skipped (non-fatal): {_cp_e}')
+    _fact_ledger.observe('finalize.creator_pitch_floor', parsed)
 
     # STANDING-RULE FLOOR (2026-09-28): "wear sneakers", "no dogs on the
     # field", "have your ID ready" are true every day and have nothing to
@@ -13798,6 +13814,7 @@ def finalize_one_brain_letter(parsed, children, today_iso=None, judge_ctx=None):
         _one_brain_apply_standing_rule_floor(parsed)
     except Exception as _sr_e:
         print(f'[one-brain] standing-rule floor skipped (non-fatal): {_sr_e}')
+    _fact_ledger.observe('finalize.standing_rule_floor', parsed)
 
     try:
         from sunday_planning import finalize_receipts
@@ -15064,6 +15081,8 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                     user_ctx=_school_user_ctx(db, user_id),
                     db=db, user_id=user_id, user_email=user_email)
             if one_brain:
+                _fact_ledger.start(user_email, today_iso, label='pregraded')
+                _fact_ledger.observe('pregraded.input', parsed)
                 model = _oneshot_model(model)
                 school_ctx = _school_user_ctx(db, user_id)
                 try:
@@ -15088,7 +15107,9 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                         parsed.get('_email_count') or 0)
                     parsed['_model'] = model
                     return parsed
+                _fact_ledger.observe('empty_letter_rescue', parsed)
                 parsed = validate_source_series_metadata(parsed, emails or [])
+                _fact_ledger.observe('source.series_metadata', parsed)
                 # Pregraded payloads crossed a checkpoint boundary, so run
                 # the same raw-source reconciliation used by the normal
                 # writer path before their first finalize/persist cycle.
@@ -15122,6 +15143,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                     except Exception as pregraded_amendment_error:
                         print('[briefing-state] pregraded amendment read '
                               f'skipped: {pregraded_amendment_error}')
+                    _fact_ledger.observe('amendments', parsed)
                 parsed = _prove_one_brain_dates(
                     db, user_id, parsed, emails or [], live_fetch=False,
                     second_read=False)
@@ -15129,14 +15151,18 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                     parsed, children, today_iso=today_iso,
                     judge_ctx=(None if strict_shadow else
                                {'emails': emails or [], 'user_id': user_id}))
+                _fact_ledger.observe('finalize', parsed)
                 parsed = _letter_or_account_refusal(user_id, parsed)
+                _fact_ledger.observe('account_boundary', parsed)
                 if _account_isolation_refusal(parsed):
+                    _fact_ledger.finish(parsed)
                     return parsed
                 if persist:
                     parsed = apply_writer_state_updates(
                         db, user_id, parsed, emails or [], apply_updates=True)
                     parsed = persist_one_brain_letter(
                         db, user_id, parsed, base_url)
+                    _fact_ledger.observe('persist', parsed)
                     if not strict_shadow:
                         _commit_todo_currency(db, user_id, parsed)
                         record_writer_plan(db, user_id, parsed)
@@ -15153,6 +15179,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                             db, user_id, user_email, one_brain=True)
                 else:
                     parsed = _stub_render_urls(parsed)
+                _fact_ledger.finish(parsed)
                 return parsed
             # The legacy pregraded payload may have crossed a JSON/checkpoint
             # boundary, so process-local source proof markers are gone. Rebind
@@ -15425,6 +15452,11 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
             except Exception as e:
                 print(f'[oneshot] writer draft stash skipped: {e}')
 
+        if one_brain:
+            # Shadow-only record of which step changes which fact (step 1
+            # of the accuracy plan). OFF by default; never edits a row.
+            _fact_ledger.start(user_email, today_iso)
+            _fact_ledger.observe('writer', parsed)
         school_ctx = _school_user_ctx(db, user_id)
         if handled_source_coverage is not None:
             parsed.setdefault(
@@ -15432,6 +15464,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
         parsed = recover_published_school_days(
             parsed, children, today_iso, user_ctx=school_ctx,
             db=db, user_id=user_id, user_email=user_email)
+        _fact_ledger.observe('school_calendar.published_days', parsed)
 
         run_lookback = should_run_school_start_lookback(
             gathered_via_may1, parsed, children, emails, today_iso,
@@ -15457,6 +15490,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                 school_retry_may1_emails=school_retry_may1_emails,
                 one_brain=one_brain, open_events=open_events,
                 narrow=True, checkpoint_context=checkpoint_context)
+            _fact_ledger.observe('school_start_lookback', parsed)
             if not one_brain:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso, user_ctx=school_ctx,
@@ -15470,6 +15504,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                 open_actions=open_actions, open_events=open_events,
                 school_ctx=school_ctx,
                 checkpoint_context=checkpoint_context)
+            _fact_ledger.observe('empty_letter_rescue', parsed)
             if parsed.get('error'):
                 parsed['_email_count'] = len(emails or [])
                 parsed['_model'] = model
@@ -15490,6 +15525,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
             # this never selects, hides, or injects a customer-visible row.
             parsed = attach_source_from_store(
                 parsed, open_events, open_actions, require_exact=True)
+            _fact_ledger.observe('source.attach_from_store', parsed)
             # MEMORY highlights are held as normalized metadata until the
             # exact durable row has restored its source identity. Validate
             # them against the original, untruncated Gmail body only here.
@@ -15564,10 +15600,14 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                     parsed = require_restored_memory(parsed)
                 except SourceBindingError as error:
                     parsed = _ship_without_proven_links(parsed, error)
+            _fact_ledger.observe('source.restored_memory', parsed)
             parsed = attach_source_from_emails(
                 parsed, emails, require_subject_proof=True)
+            _fact_ledger.observe('source.attach_from_emails', parsed)
             parsed = _gate_source_links(parsed, emails)
+            _fact_ledger.observe('source.content_gate', parsed)
             parsed = validate_source_series_metadata(parsed, emails)
+            _fact_ledger.observe('source.series_metadata', parsed)
             if schedule_state:
                 states = {}
                 parented = set()
@@ -15599,6 +15639,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                     parsed = reconcile_source_backed_schedule_amendments(
                         parsed, open_events, emails, today_iso,
                         state_by_event_id=states, parented_event_ids=parented)
+                    _fact_ledger.observe('amendments', parsed)
             # Yesterday's letter is today's list (founder 2026-09-29): a
             # row she saw last time comes back unless it is done, hidden
             # or past, whether or not the writer retyped it. Runs before
@@ -15611,6 +15652,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                         household_id=(user or {}).get('household_id'))
             except Exception as _carry_e:
                 print(f'[carry-forward] skipped (fail-open): {_carry_e}')
+            _fact_ledger.observe('carry_forward', parsed)
             # Memory that acts (founder 2026-10-01): a to-do the school
             # asked about again is tagged and moved up; a to-do her mail
             # proves she already did leaves the list. Founder-only, off.
@@ -15625,6 +15667,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                                     and not emails_injected))
             except Exception as _reminder_e:
                 print(f'[reminder-memory] skipped (fail-open): {_reminder_e}')
+            _fact_ledger.observe('reminder_memory', parsed)
             parsed = _prove_one_brain_dates(
                 db, user_id, parsed, emails or [],
                 live_fetch=persist and not strict_shadow and not emails_injected)
@@ -15632,6 +15675,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                 parsed, children, today_iso=today_iso,
                 judge_ctx=(None if strict_shadow else
                            {'emails': emails or [], 'user_id': user_id}))
+            _fact_ledger.observe('finalize', parsed)
             # The second read of a family's opening letters (founder
             # 2026-09-09): what the writer LEFT OUT or DOUBLED, proven by
             # the emails' own words. Live builds only; fail-open.
@@ -15659,6 +15703,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                                 {'parsed': parsed})
                 except Exception as _sr_e:  # noqa: BLE001
                     print(f'[second-read] skipped (fail-open): {_sr_e}')
+                _fact_ledger.observe('first_letter_second_read', parsed)
             # Checkpoint restoration serializes parsed data and therefore
             # cannot retain the process-local amendment proof.  Rebuild it
             # from the fetched source and current stored state before any
@@ -15690,6 +15735,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                 except Exception as _amendment_reread_error:
                     print('[briefing-state] amendment checkpoint re-read '
                           f'skipped: {_amendment_reread_error}')
+                _fact_ledger.observe('amendments.reread', parsed)
             # One fact, one row -- including the rows that arrived AFTER
             # the finalizer ran. The second read of an opening letter adds
             # kid items the writer left out, and the school and amendment
@@ -15701,11 +15747,13 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
             # judged are skipped, so this is one pass per row.
             parsed = _prove_one_brain_dates(
                 db, user_id, parsed, emails or [], live_fetch=False,
-                second_read=persist and not strict_shadow and not emails_injected)
+                second_read=persist and not strict_shadow and not emails_injected,
+                ledger_prefix='late_dates')
             parsed = refold_letter_rows(
                 parsed, children,
                 judge_ctx=(None if strict_shadow else
                            {'emails': emails or [], 'user_id': user_id}))
+            _fact_ledger.observe('refold', parsed)
             # THE KID TAG RULE COVERS EVERY ROW, INCLUDING THE ONES ADDED
             # AFTER the finalizer: the empty-letter store fill and the
             # opening letters' second read both mint rows with a pill.
@@ -15715,10 +15763,13 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                 _one_brain_audit_kid_pills(parsed, children)
             except Exception as _kt_e:
                 print(f'[one-brain] kid tag audit skipped (non-fatal): {_kt_e}')
+            _fact_ledger.observe('kid_tags.late', parsed)
             # Leave off a row that claims another account's mailbox before
             # this letter is saved or drawn. A drop refuses the send.
             parsed = _letter_or_account_refusal(user_id, parsed)
+            _fact_ledger.observe('account_boundary', parsed)
             if _account_isolation_refusal(parsed):
+                _fact_ledger.finish(parsed)
                 return parsed
             if persist:
                 if checkpoint_context is not None:
@@ -15730,14 +15781,17 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                         {'parsed': parsed})
                 parsed = apply_writer_state_updates(
                     db, user_id, parsed, emails or [], apply_updates=True)
+                _fact_ledger.observe('writer_state_updates', parsed)
                 parsed = persist_one_brain_letter(
                     db, user_id, parsed, base_url)
+                _fact_ledger.observe('persist', parsed)
                 if not strict_shadow:
                     _commit_todo_currency(db, user_id, parsed)
                     record_writer_plan(db, user_id, parsed)
                 _store_one_brain_date_corrections(db, user_id, parsed)
                 parsed = apply_writer_state_updates(
                     db, user_id, parsed, emails or [], apply_updates=False)
+                _fact_ledger.observe('writer_state_updates.after', parsed)
                 persisted_ok = True
                 if not strict_shadow:
                     _capture_for_grader(
@@ -15751,6 +15805,7 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
                         db, user_id, user_email, one_brain=True)
             else:
                 parsed = _stub_render_urls(parsed)
+            _fact_ledger.finish(parsed)
             return parsed
 
         n_model_e = len(parsed.get('events') or [])

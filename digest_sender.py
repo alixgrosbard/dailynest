@@ -27674,8 +27674,10 @@ class DigestSender:
         """
         if not _letter_fit.enabled():
             self._one_brain_fit = None
-            return self._generate_html_v2_one_brain_once(
+            html = self._generate_html_v2_one_brain_once(
                 parsed_data, email_count)
+            self._fact_ledger_printed(parsed_data)
+            return html
         self._one_brain_fit = {'level': _letter_fit.LEVEL_PRODUCT,
                                'defer': 0}
         self._one_brain_fit_deferrable = 0
@@ -27711,7 +27713,25 @@ class DigestSender:
               f"bytes={size} start={start_size} "
               f"rows={len(getattr(self, '_v2_rendered_op_rows', None) or [])}"
               f"{' still_over_clip=1' if size > GMAIL_CLIP_HTML_BYTES else ''}")
+        self._fact_ledger_printed(parsed_data)
         return html
+
+    def _fact_ledger_printed(self, parsed_data):
+        """Shadow-only: hand the rows the last render pass printed to the
+        build's fact change ledger (fact_change_ledger.py). A no-op when
+        the build kept no ledger; never changes the letter."""
+        try:
+            import fact_change_ledger
+            if not fact_change_ledger.enabled():
+                return
+            items = list(getattr(self, '_v2_truth_items', None) or [])
+            fact_change_ledger.observe_rows(
+                'render.printed', parsed_data,
+                events=[i for k, i in items if k != 'action'],
+                action_items=[i for k, i in items if k == 'action'])
+            fact_change_ledger.finish_render(parsed_data)
+        except Exception as e:  # noqa: BLE001
+            print(f'[fact-ledger] render record skipped (fail-open): {e}')
 
     def _one_brain_fit_row_changed(self, kind: str, item: Dict) -> bool:
         """True when the delivered baseline holds this row with different
