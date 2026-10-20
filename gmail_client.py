@@ -553,7 +553,11 @@ class GmailClient:
                     message_id, message, body=email_body, raw_html=raw_html,
                     transcripts={'pdf': pdf_text, 'ics': ics_text,
                                  'docx': docx_text, 'xlsx': xlsx_text,
-                                 'image': image_text})
+                                 'image': image_text},
+                    owner_id=(getattr(self, '_source_capture_owner', None)
+                              or getattr(self, '_mailbox_user_id', None)),
+                    linked_pages=sum(1 for o in link_outcomes
+                                     if o.get('chars')) if linked_text else 0)
             return result
 
         except HttpError as error:

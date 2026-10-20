@@ -629,13 +629,13 @@ def test_flag_on_writes_one_inventory_per_build(db, monkeypatch):
 
     monkeypatch.setattr(oneshot_digest, '_run_oneshot_digest_impl', impl)
     out = oneshot_digest.run_oneshot_digest(db, uid, persist=True,
-                                            caller_prefix='live')
+                                            caller_prefix='oneshot_digest')
     assert out == {'events': []}
     store = source_capture.CaptureStore(db=db)
     builds = store.list_inventories(uid)
     assert len(builds) == 1 and builds[0]['outcome'] == 'letter_built'
     inv = store.get_inventory(uid, builds[0]['build_id'])
-    assert inv['context']['caller'] == 'live'
+    assert inv['context']['caller'] == 'oneshot_digest'
     assert inv['context']['persist'] is True
     assert 'a' in inv['sources']
     assert inv['not_yet_captured']
@@ -662,3 +662,140 @@ def test_accounts_list_only_narrows(monkeypatch):
     assert source_capture.enabled_for('A@x.com')
     assert not source_capture.enabled_for('b@x.com')
 
+
+
+# ---------------------------------------------------------------------------
+# Independent review of PR 686 (five points)
+# ---------------------------------------------------------------------------
+
+def test_partner_mailbox_is_stored_under_the_partner(store, monkeypatch):
+    """(1) A paired household's partner mail is stored under the PARTNER's
+    users.id and key, never the build's, and leaves with the partner."""
+    client = _client(monkeypatch)
+    build = source_capture.Build('primary', store=store)
+    client._source_capture = build
+    client._source_capture_owner = 'partner'
+    client._get_email_details('m1')
+    assert store.get('primary', 'm1', 'body') is None
+    assert store.get('partner', 'm1', 'body') is not None
+    entry = build.sources['m1']
+    assert entry['mailbox_user_id'] == 'partner'
+    # The partner's words are not copied into the primary's inventory.
+    assert 'subject' not in entry and 'sender' not in entry
+    store.delete_user('partner')
+    assert store.list_parts('partner', 'm1') == []
+
+
+def _checkpoint_build(store):
+    build = source_capture.Build('user-a', store=store)
+    build.queries.append({'pages': [], 'pages_remaining': False})
+    build.mark('m1', 'from_checkpoint', mailbox_user_id='user-a')
+    return build
+
+
+def test_checkpoint_source_proves_its_attachments(store, monkeypatch):
+    """(2) An email taken from the build's checkpoint is complete only when
+    the earlier attempt's part list shows every part stored."""
+    client = _client(monkeypatch)
+    first = source_capture.Build('user-a', store=store)
+    client._source_capture = first
+    client._get_email_details('m1')
+    inv = _checkpoint_build(store).finish('letter_built')
+    assert inv['summary']['complete'] is True, inv['failures']
+    assert inv['sources']['m1']['parts']
+
+
+def test_checkpoint_source_without_part_list_is_not_complete(store):
+    store.put('user-a', source_kind='gmail', source_id='m1',
+              part_key='body', payload=b'body only')
+    inv = _checkpoint_build(store).finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'checkpoint_parts_unverified'
+               for f in inv['failures'])
+
+
+def test_checkpoint_source_with_missing_part_is_not_complete(store):
+    import json as _json
+    store.put('user-a', source_kind='gmail', source_id='m1',
+              part_key='body', payload=b'body')
+    store.put('user-a', source_kind='gmail', source_id='m1',
+              part_key='parts_manifest', payload=_json.dumps(
+                  [{'part_key': 'part:1:pdf', 'kind': 'pdf',
+                    'stored': True}]).encode())
+    inv = _checkpoint_build(store).finish('letter_built')
+    assert any(f['reason'] == 'checkpoint_part_missing'
+               for f in inv['failures'])
+    assert inv['summary']['complete'] is False
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'persist': False},
+    {'persist': True, 'caller_prefix': 'letter_facts_eval'},
+    {'persist': True, 'caller_prefix': 'oneshot_digest.preview'},
+    {'persist': True, 'strict_shadow': True},
+    {'caller_prefix': 'oneshot_digest'},
+])
+def test_only_live_letters_capture(monkeypatch, kwargs):
+    """(3) Previews, shadows, rehearsals, the facts check and the bake-off
+    store nothing, even with the switch on."""
+    monkeypatch.setenv('SOURCE_CAPTURE_ENABLED', '1')
+    monkeypatch.setattr(oneshot_digest, '_run_oneshot_digest_impl',
+                        lambda *a, **k: {'ok': 1})
+
+    class NoDb:
+        def get_user(self, _uid):
+            raise AssertionError('capture started for a non-live build')
+
+    assert oneshot_digest.run_oneshot_digest(NoDb(), 'u', **kwargs) == \
+        {'ok': 1}
+
+
+def test_positional_persist_is_read(monkeypatch):
+    monkeypatch.setenv('SOURCE_CAPTURE_ENABLED', '1')
+    monkeypatch.setattr(oneshot_digest, '_run_oneshot_digest_impl',
+                        lambda *a, **k: {'ok': 1})
+
+    class NoDb:
+        def get_user(self, _uid):
+            raise AssertionError('persist=False given by position')
+
+    # days, model, client, emails, persist
+    assert oneshot_digest.run_oneshot_digest(
+        NoDb(), 'u', 2, None, None, None, False) == {'ok': 1}
+
+
+def test_uncaptured_path_that_ran_breaks_complete(store):
+    """(4) An original fetched by id or a followed link page is read but
+    not stored: the build says so and cannot be complete."""
+    build = source_capture.Build('user-a', store=store)
+    build.queries.append({'pages': [], 'pages_remaining': False})
+    assert build.summary()['complete'] is True
+    token = source_capture._ACTIVE.set(build)
+    try:
+        import amendment_source_context
+        amendment_source_context.fetch_original_source('user-a', 'orig-1')
+        oneshot_digest._note_uncaptured('linked_page', 'm9')
+    finally:
+        source_capture._ACTIVE.reset(token)
+    paths = {u['path'] for u in build.uncaptured_ran}
+    assert paths == {'original_by_id', 'linked_page'}
+    assert build.summary()['complete'] is False
+
+
+def test_inventory_failure_never_replaces_the_letter(db, monkeypatch):
+    """(5) A capture error at the end of a build can never change what the
+    engine returns."""
+    monkeypatch.setenv('SOURCE_CAPTURE_ENABLED', '1')
+    uid = db.create_user('fam2@example.com', 'google-fam2')
+    if isinstance(uid, dict):
+        uid = uid.get('id')
+    monkeypatch.setattr(oneshot_digest, '_run_oneshot_digest_impl',
+                        lambda *a, **k: {'events': ['kept']})
+
+    def boom(self, outcome=''):
+        raise RuntimeError('inventory exploded')
+
+    monkeypatch.setattr(source_capture.Build, 'inventory', boom)
+    out = oneshot_digest.run_oneshot_digest(db, uid, persist=True,
+                                            caller_prefix='oneshot_digest')
+    assert out == {'events': ['kept']}

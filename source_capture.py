@@ -477,6 +477,7 @@ class Build:
         self.cuts: List[Dict[str, Any]] = []
         self.failures: List[Dict[str, Any]] = []
         self.stages: List[Dict[str, Any]] = []
+        self.uncaptured_ran: List[Dict[str, Any]] = []
         self.key_ok = True
         try:
             _master_key()
@@ -496,6 +497,14 @@ class Build:
         with self._lock:
             self.failures.append(dict(detail, source_id=str(source_id or ''),
                                       stage=stage, reason=reason))
+
+    def uncaptured(self, path: str, source_id: str = '', **detail) -> None:
+        """A path this capture does not store yet actually ran in this
+        build (an original fetched by id, a followed link page). The
+        inventory names it and the build cannot be complete."""
+        with self._lock:
+            self.uncaptured_ran.append(dict(detail, path=path,
+                                            source_id=str(source_id or '')))
 
     def stage(self, name: str, **detail) -> None:
         with self._lock:
@@ -550,27 +559,38 @@ class Build:
 
     # -- one message ---------------------------------------------------------
 
+    def _owner(self, owner_id) -> str:
+        """The mailbox a source belongs to. A paired household's partner
+        mailbox is stored under the PARTNER's own users.id and key, so the
+        partner's copies leave with the partner's account."""
+        return str(owner_id or self.user_id)
+
     def capture_message(self, message_id: str, message: Dict[str, Any],
                         *, body: str, raw_html: str,
-                        transcripts: Dict[str, str]) -> None:
+                        transcripts: Dict[str, str],
+                        owner_id: Optional[str] = None,
+                        linked_pages: int = 0) -> None:
         """Store this message's own body and every attachment / invite part
         with the text we transcribed from it, and inventory every part,
         stored or not. Never raises."""
         mid = str(message_id)
+        owner = self._owner(owner_id)
         try:
             self._capture_message(mid, message or {}, body or '',
-                                  raw_html or '', transcripts or {})
+                                  raw_html or '', transcripts or {}, owner)
+            if linked_pages:
+                self.uncaptured('linked_page', mid, pages=int(linked_pages))
         except Exception as e:                              # noqa: BLE001
             self.failure(mid, 'capture', 'capture_error',
                          error_type=type(e).__name__)
         finally:
             self._drop_memo(mid)
 
-    def _put(self, source_id, **kwargs) -> bool:
+    def _put(self, source_id, owner=None, **kwargs) -> bool:
         if not self.key_ok:
             return False
         try:
-            self.store.put(self.user_id, source_id=source_id,
+            self.store.put(self._owner(owner), source_id=source_id,
                            build_id=self.build_id, **kwargs)
             return True
         except Exception as e:                              # noqa: BLE001
@@ -579,20 +599,27 @@ class Build:
                          error_type=type(e).__name__)
             return False
 
-    def _capture_message(self, mid, message, body, raw_html, transcripts):
+    def _capture_message(self, mid, message, body, raw_html, transcripts,
+                         owner):
         payload = message.get('payload') or {}
         headers = {str(h.get('name', '')).lower(): h.get('value', '')
                    for h in (payload.get('headers') or [])
                    if isinstance(h, dict)}
         available_at = _gmail_clock(message.get('internalDate'))
+        own = owner == self.user_id
+        # Another mailbox's words never ride in this account's inventory:
+        # only its ids and sizes do, so they leave with that mailbox.
         entry = self.found(
-            mid, thread_id=message.get('threadId') or '',
-            available_at=available_at, subject=headers.get('subject', ''),
-            sender=headers.get('from', ''), date_header=headers.get('date', ''),
+            mid, mailbox_user_id=owner,
+            thread_id=message.get('threadId') or '',
+            available_at=available_at,
+            subject=headers.get('subject', '') if own else None,
+            sender=headers.get('from', '') if own else None,
+            date_header=headers.get('date', '') if own else None,
             body_chars=len(body), raw_html_chars=len(raw_html),
             gmail_size_estimate=message.get('sizeEstimate'))
         stored_body = self._put(
-            mid, source_kind='gmail', part_key='body', mime_type='text/plain',
+            mid, owner, source_kind='gmail', part_key='body', mime_type='text/plain',
             payload=body.encode('utf-8'), available_at=available_at,
             meta={'subject': headers.get('subject', ''),
                   'sender': headers.get('from', ''),
@@ -600,7 +627,7 @@ class Build:
                   'thread_id': message.get('threadId') or '',
                   'label_ids': list(message.get('labelIds') or [])})
         stored_html = bool(raw_html) and self._put(
-            mid, source_kind='gmail', part_key='raw_html',
+            mid, owner, source_kind='gmail', part_key='raw_html',
             mime_type='text/html', payload=raw_html.encode('utf-8'),
             available_at=available_at)
         with self._lock:
@@ -614,9 +641,20 @@ class Build:
 
         chunks = _transcript_chunks(transcripts)
         for index, part in enumerate(walk_parts(payload)):
-            self._capture_part(mid, index, part, available_at, chunks, entry)
+            self._capture_part(mid, index, part, available_at, chunks, entry,
+                               owner)
+        # The part list itself, so a later attempt of this build that takes
+        # the email from its checkpoint can prove every part was stored.
+        manifest = [{k: p.get(k) for k in ('part_key', 'kind', 'stored',
+                                           'reason', 'sha256')}
+                    for p in entry['parts']]
+        entry['manifest_stored'] = self._put(
+            mid, owner, source_kind='gmail', part_key='parts_manifest',
+            mime_type='application/json', available_at=available_at,
+            payload=json.dumps(manifest, sort_keys=True).encode('utf-8'))
 
-    def _capture_part(self, mid, index, part, available_at, chunks, entry):
+    def _capture_part(self, mid, index, part, available_at, chunks, entry,
+                      owner):
         kind = part['kind']
         part_key = f"part:{part['part_id'] or index}:{kind}"
         record = {'part_key': part_key, 'kind': kind,
@@ -652,7 +690,7 @@ class Build:
             record['byte_size'] = len(raw)
             record['sha256'] = hashlib.sha256(raw).hexdigest()
             record['stored'] = self._put(
-                mid, source_kind='gmail_attachment', part_key=part_key,
+                mid, owner, source_kind='gmail_attachment', part_key=part_key,
                 mime_type=part['mime_type'], payload=raw,
                 available_at=available_at,
                 meta={'filename': part['filename'], 'kind': kind,
@@ -711,7 +749,7 @@ class Build:
         # A build that read no mail itself (a pre-graded letter, or emails
         # handed in by a caller) cannot vouch for its inputs: not complete.
         complete = (self.key_ok and bool(self.queries) and not self.failures
-                    and not more_pages
+                    and not more_pages and not self.uncaptured_ran
                     and all(s.get('status') == 'not_read'
                             or (s.get('status') in ('read', 'from_checkpoint')
                                 and s.get('body_stored'))
@@ -727,6 +765,7 @@ class Build:
             'failures': len(self.failures),
             'pages_remaining': more_pages,
             'gathered_mail': bool(self.queries),
+            'uncaptured_paths_ran': len(self.uncaptured_ran),
             # Complete means: every source found was accounted for, nothing
             # failed, and no result page was left unlisted. Cuts are allowed
             # (they are recorded with their reason); silence is not.
@@ -748,6 +787,7 @@ class Build:
                 'failures': list(self.failures),
                 'stages': list(self.stages),
                 'not_yet_captured': list(NOT_YET_CAPTURED),
+                'uncaptured_paths_ran': list(self.uncaptured_ran),
                 'summary': self.summary(),
             }
 
@@ -757,14 +797,31 @@ class Build:
         for sid, entry in list(self.sources.items()):
             if entry.get('status') != 'from_checkpoint' or 'body_stored' in entry:
                 continue
+            owner = self._owner(entry.get('mailbox_user_id'))
             try:
-                parts = self.store.list_parts(self.user_id, sid)
-                entry['body_stored'] = any(p['part_key'] == 'body'
-                                           for p in parts)
+                stored = {p['part_key'] for p in
+                          self.store.list_parts(owner, sid)}
+                entry['body_stored'] = 'body' in stored
+                got = self.store.get(owner, sid, 'parts_manifest')
             except Exception as e:                          # noqa: BLE001
                 entry['body_stored'] = False
                 self.failure(sid, 'capture', 'store_read_failed',
                              error_type=type(e).__name__)
+                continue
+            if got is None:
+                # No proof of which attachments and invites it had.
+                self.failure(sid, 'capture', 'checkpoint_parts_unverified')
+                continue
+            parts = json.loads(got[1].decode('utf-8'))
+            entry['parts'] = parts
+            for part in parts:
+                if (part.get('stored') and part.get('part_key') not in stored):
+                    self.failure(sid, 'capture', 'checkpoint_part_missing',
+                                 part=part.get('part_key'))
+                elif (not part.get('stored')
+                      and part.get('reason') == 'not_read_by_build'):
+                    self.failure(sid, 'attachment', 'bytes_not_available',
+                                 part=part.get('part_key'))
 
     def finish(self, outcome: str = '') -> Optional[Dict[str, Any]]:
         if self.key_ok:
@@ -786,6 +843,27 @@ class Build:
             print(f'[source-capture] inventory not stored: '
                   f'{type(e).__name__}')
         return inv
+
+
+# Only these engine callers are real letters; previews, shadows, the dress
+# rehearsal, the letter facts check, the bake-off and the ledger shadow
+# store nothing.
+LIVE_CALLERS = frozenset({'oneshot_digest', 'oneshot_initial_scan'})
+
+
+def captures_build(caller: str, persist: bool, strict_shadow: bool) -> bool:
+    return (bool(persist) and not strict_shadow
+            and (caller or '') in LIVE_CALLERS)
+
+
+def note_uncaptured(path: str, source_id: str = '', **detail) -> None:
+    """Record on the active build (if any) that an uncaptured path ran."""
+    build = active()
+    if build is not None:
+        try:
+            build.uncaptured(path, source_id, **detail)
+        except Exception:                                   # noqa: BLE001
+            pass
 
 
 def begin(user: Dict[str, Any], *, context: Optional[Dict[str, Any]] = None,
@@ -812,7 +890,11 @@ def end(build, token, outcome: str = '') -> None:
     except Exception:
         pass
     if build is not None:
-        build.finish(outcome)
+        try:
+            build.finish(outcome)
+        except Exception as e:                              # noqa: BLE001
+            print(f'[source-capture] finish failed (letter unaffected): '
+                  f'{type(e).__name__}')
 
 
 def run_in_context(fn):

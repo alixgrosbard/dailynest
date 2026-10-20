@@ -204,6 +204,14 @@ def fetch_original_source(mailbox_user_id, source_id):
     if not mailbox or not requested_id:
         return None
     try:
+        # Source capture does not store originals fetched by id yet; a
+        # build that fetches one cannot call its capture complete.
+        import source_capture
+        source_capture.note_uncaptured('original_by_id', requested_id,
+                                       mailbox_user_id=mailbox)
+    except Exception:
+        pass
+    try:
         from auth import get_user_credentials
         import requests
         credentials = get_user_credentials(

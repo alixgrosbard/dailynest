@@ -1285,6 +1285,16 @@ def _note_capture_plan(window_in, emails, caller, cap, attach_cap):
                         error_type=type(e).__name__)
 
 
+def _note_uncaptured(path, source_id=''):
+    """Tell the active source capture an uncaptured path ran. No-op when
+    capture is off. Never raises."""
+    try:
+        import source_capture
+        source_capture.note_uncaptured(path, source_id or '')
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _source_capture_active():
     """The build being captured on this context, or None (the default:
     SOURCE_CAPTURE_ENABLED is off). Never raises."""
@@ -5289,6 +5299,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     capture_q = None
     if capture is not None:
         capture.query({
+            'mailbox_user_id': str(user_id),
             'query': query, 'days': int(days), 'cap': int(cap),
             'before_days': manifest_inputs['before_days'],
             'extra_query': manifest_inputs['extra_query'],
@@ -5342,6 +5353,9 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             detail_gmail._briefing_checkpoint_context = checkpoint_context
             if capture is not None:
                 detail_gmail._source_capture = capture
+                # The mailbox this window reads; a partner's mail is stored
+                # under the partner's own account, never the build's.
+                detail_gmail._source_capture_owner = str(user_id)
             status_stage = f'gmail-source-status:{mid}'
             if checkpoint_context is not None:
                 checkpoint_context.save(
@@ -5398,7 +5412,8 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             if capture is not None:
                 # Read (and captured, if capture was on) by an earlier attempt
                 # of this same build; nothing is fetched again here.
-                capture.mark(mid, 'from_checkpoint')
+                capture.mark(mid, 'from_checkpoint',
+                             mailbox_user_id=str(user_id))
         row = _window_email_from_details(mid, details)
         if capture is not None and details and row is None:
             capture.cut(mid, 'gather', 'dailynest_generated')
@@ -6365,6 +6380,7 @@ def _augment_gathered_emails(emails, children=None, one_brain=False):
                       f'text for the rest')
         if may_follow:
             followed += 1
+            before = len(body)
             try:
                 body = link_fetcher.augment_body_with_newsletter_link(
                     body, sender=sender, subject=subject, children=children)
@@ -6375,11 +6391,17 @@ def _augment_gathered_emails(emails, children=None, one_brain=False):
                     body, sender=sender, subject=subject)
             except Exception as e:
                 print(f'[oneshot] camp-link augment skipped: {e}')
+            if len(body) > before:
+                # A followed page is read but not stored by source capture.
+                _note_uncaptured('linked_page', em.get('gmail_id'))
         try:
             import invite_card
+            before_card = len(body)
             body = invite_card.augment_body_with_invite_card(
                 body, sender=sender,
                 raw_html=em.get('raw_html') or em.get('html') or '')
+            if len(body) > before_card:
+                _note_uncaptured('invite_card_picture', em.get('gmail_id'))
         except Exception as e:
             print(f'[oneshot] invite-card augment skipped: {e}')
         em = dict(em)
@@ -14887,14 +14909,26 @@ def run_oneshot_digest(db, user_id, *args, **kwargs):
     for an in-scope family, never for a strict shadow. Switch off, it is a
     straight call, so the letter is the same bytes."""
     import source_capture
-    if not source_capture.capture_enabled() or kwargs.get('strict_shadow'):
+    if not source_capture.capture_enabled():
+        return _run_oneshot_digest_impl(db, user_id, *args, **kwargs)
+    try:
+        bound = _ENGINE_SIGNATURE.bind_partial(
+            db, user_id, *args, **kwargs).arguments
+    except TypeError:
+        bound = {}
+    # Only a real live letter captures: persist=True, not a strict shadow,
+    # and one of the live engine callers (never a preview, shadow, dress
+    # rehearsal, facts check, bake-off or ledger shadow).
+    if not source_capture.captures_build(
+            bound.get('caller_prefix', 'oneshot_digest'),
+            bound.get('persist', False), bound.get('strict_shadow', False)):
         return _run_oneshot_digest_impl(db, user_id, *args, **kwargs)
     build = token = None
     try:
         user = db.get_user(user_id) or {}
         build, token = source_capture.begin(dict(user, id=user_id), context={
-            'caller': kwargs.get('caller_prefix') or 'oneshot_digest',
-            'persist': bool(kwargs.get('persist')),
+            'caller': bound.get('caller_prefix', 'oneshot_digest'),
+            'persist': True,
             'emails_injected': kwargs.get('emails') is not None,
             'pre_graded': kwargs.get('parsed') is not None,
             'may1_first': bool(kwargs.get('may1_first')),
@@ -16044,7 +16078,8 @@ def _run_oneshot_digest_impl(db, user_id, days=2, model=None, client=None,
 # The wrapper's own signature names the engine's real parameters, so
 # callers and tests that inspect it still see `days=2` and the rest.
 import inspect as _inspect  # noqa: E402
-run_oneshot_digest.__signature__ = _inspect.signature(_run_oneshot_digest_impl)
+_ENGINE_SIGNATURE = _inspect.signature(_run_oneshot_digest_impl)
+run_oneshot_digest.__signature__ = _ENGINE_SIGNATURE
 
 def _shadow_banner_html(source_email, model=None):
     tag = _shadow_model_tag(model)
