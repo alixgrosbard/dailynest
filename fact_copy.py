@@ -45,6 +45,7 @@ never a silent change.
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import os
 import re
@@ -62,7 +63,10 @@ ATTACHMENT_SUFFIX = '#attachment'
 ROLES = ('event_day', 'deadline', 'booking_day', 'sent_day', 'changed_day',
          'place', 'amount', 'condition', 'ask', 'kid', 'status')
 DATE_ROLES = ('event_day', 'deadline', 'booking_day', 'sent_day', 'changed_day')
-STATUSES = ('open', 'cancelled', 'done', 'no_action_needed')
+STATUSES = ('open', 'cancelled', 'postponed', 'moved', 'done', 'no_action_needed')
+# What an event's title says for a proven change. A move is never a
+# cancellation.
+STATUS_TITLE = {'cancelled': 'canceled', 'postponed': 'postponed', 'moved': 'moved'}
 
 DEADLINE_UNCLEAR = 'deadline unclear'
 
@@ -102,14 +106,86 @@ def _sent_date(raw, tz_name: str) -> Optional[date]:
     return dt.astimezone(zone).date()
 
 
+# A forwarded or quoted part of an email carries its own send date, and a
+# relative day inside it ("this Friday", "tomorrow") counts from that date,
+# never from the day it was forwarded.
+_FORWARD_MARK_RE = re.compile(
+    r'^[ \t>]*-{2,}\s*(?:forwarded|original)\s+message\s*-{2,}[ \t]*$', re.I | re.M)
+_HEADER_DATE_RE = re.compile(r'^[ \t>]*(?:date|sent)\s*:\s*(.+)$', re.I | re.M)
+_WROTE_RE = re.compile(r'^[ \t>]*on\s+(.{6,120}?)\s*(?:<[^>\n]*>\s*)?wrote:[ \t]*$',
+                       re.I | re.M)
+
+
+def _header_day(value: str, outer: Optional[date], tz_name: str) -> Optional[date]:
+    """The day a forwarded or quoted header names ("Thu, Oct 15, 2026 at
+    9:00 AM", "Thu, 15 Oct 2026 09:00:00 -0400", "10/15/2026"). A header
+    with no year takes the latest such day on or before the outer email.
+    None when the header cannot be read: relative days there are blank."""
+    value = (value or '').strip()
+    d = _sent_date(value, tz_name)
+    if d is not None:
+        return d
+    m = re.search(r'\b(' + _MONTH_ALT + r')\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s*(\d{4}))?',
+                  value, re.I)
+    mo = dy = yr = None
+    if m:
+        mo, dy = _MONTHS[m.group(1).lower().rstrip('.')], int(m.group(2))
+        yr = int(m.group(3)) if m.group(3) else None
+    else:
+        m = re.search(r'\b(\d{1,2})\s+(' + _MONTH_ALT + r')\.?(?:\s+(\d{4}))?\b', value, re.I)
+        if m:
+            mo, dy = _MONTHS[m.group(2).lower().rstrip('.')], int(m.group(1))
+            yr = int(m.group(3)) if m.group(3) else None
+        else:
+            m = re.search(r'\b(\d{1,2})/(\d{1,2})/(\d{2,4})\b', value)
+            if m:
+                mo, dy, yr = int(m.group(1)), int(m.group(2)), _num_year(m.group(3))
+    if mo is None:
+        return None
+    try:
+        if yr:
+            return date(yr, mo, dy)
+        if outer is None:
+            return None
+        cand = date(outer.year, mo, dy)
+        return cand if cand <= outer else date(outer.year - 1, mo, dy)
+    except ValueError:
+        return None
+
+
+def text_sections(text: str, outer: Optional[date], tz_name: str) -> List[Tuple[int, Optional[date]]]:
+    """``[(start, sent_day)]``: where each part of an email begins and the
+    day it was sent. The first part is the email itself; each forwarded
+    block (from its "Forwarded message" line, dated by its own Date: line)
+    and each quoted reply (after its "On ... wrote:" line) is a new part."""
+    parts = [(0, outer)]
+    for m in _FORWARD_MARK_RE.finditer(text):
+        hdr = _HEADER_DATE_RE.search(text, m.end(), min(len(text), m.end() + 600))
+        parts.append((m.start(), _header_day(hdr.group(1), outer, tz_name) if hdr else None))
+    for m in _WROTE_RE.finditer(text):
+        parts.append((m.start(), _header_day(m.group(1), outer, tz_name)))
+    parts.sort(key=lambda p: p[0])
+    return parts
+
+
+def sent_at(src: dict, pos: int) -> Optional[date]:
+    """The send day of the part of ``src`` that ``pos`` sits in."""
+    day = src.get('sent')
+    for start, d in src.get('sections') or []:
+        if start <= pos:
+            day = d
+    return day
+
+
 def build_sources(emails: List[dict], family_user_id: str,
                   tz_name: str, household_ids=None) -> Dict[str, dict]:
     """Every readable text the writer is shown, keyed by source id.
 
     An email's own words are ``<id>``; its extracted attachment text is
     ``<id>#attachment``. Each entry records the owning mailbox so a span
-    from another account is caught, and the send date the relative dates
-    of that email are counted from."""
+    from another account is caught, the send date the relative dates of
+    that email are counted from, and the forwarded or quoted parts that
+    carry their own send date (``sections``)."""
     out: Dict[str, dict] = {}
     own = {str(family_user_id or '')} | {str(h) for h in (household_ids or []) if h}
     for em in emails or []:
@@ -130,10 +206,12 @@ def build_sources(emails: List[dict], family_user_id: str,
             'sent': sent, 'subject': str(em.get('subject') or ''),
             'sender': str(em.get('sender') or ''),
         }
-        out[gid] = dict(base, text=prose, kind='email')
+        out[gid] = dict(base, text=prose, kind='email',
+                        sections=text_sections(prose, sent, tz_name))
         if attach.strip():
             out[gid + ATTACHMENT_SUFFIX] = dict(base, text=attach,
-                                                kind='attachment')
+                                                kind='attachment',
+                                                sections=[(0, sent)])
     return out
 
 
@@ -471,15 +549,33 @@ def copy_date(span_text: str, anchor: Optional[date]):
     return rel.isoformat(), '', ''
 
 
+_SERIES_UNCLEAR_RE = re.compile(
+    r'\b(?:or|rescheduled|moved|changed|postponed|rain\s+date|make-?up|backup|'
+    r'alternate|tentative|tbd)\b', re.I)
+_WEEKDAY_PLURAL_RE = re.compile(r'\b(' + _WEEKDAY_ALT + r')s?\b\.?', re.I)
+
+
 def copy_series(span_text: str, anchor: Optional[date]):
     """First and last day of a written list of dates ("October 21, October
-    28, ... December 16"). Used for a ``event_day`` span the writer marks
-    ``series``. Every date in it must be written."""
+    28, ... December 16"). Used for an ``event_day`` span the writer marks
+    ``series``. Every date in it must be written, and the series flag
+    skips no check: a weekday it names ("Wednesdays") must fit every date,
+    and a change, a rain date, an "or" or a "today" gives nothing."""
     if anchor is None:
         return '', '', 'no_send_date'
     hits = _absolute_dates(span_text, anchor)
     if len(hits) < 2:
         return '', '', 'not_a_series'
+    if _SERIES_UNCLEAR_RE.search(span_text):
+        return '', '', 'unclear_written'
+    if re.search(r'\b(today|tomorrow|tonight)\b', span_text, re.I):
+        return '', '', 'several_dates'
+    named = {_WEEKDAYS[m.group(1).lower()] for m in _WEEKDAY_PLURAL_RE.finditer(span_text)}
+    if named:
+        for start, end, _ in hits:
+            for i in range(((end or start) - start).days + 1):
+                if (start + timedelta(days=i)).weekday() not in named:
+                    return '', '', 'weekday_disagrees'
     days = sorted({h[0] for h in hits} | {h[1] for h in hits if h[1]})
     return days[0].isoformat(), days[-1].isoformat(), ''
 
@@ -498,7 +594,7 @@ _END_CUE_RE = re.compile(
     r'\b(?:until|till|til|ends?|ending|end(?:s)? at|closes?|closing|'
     r'through|thru)\s*(?:at\s*)?$', re.I)
 _ZONE_AFTER_RE = re.compile(
-    r'^\s*(Pacific|Mountain|Central|Eastern|PT|PST|PDT|MT|MST|MDT|CT|CST|CDT|'
+    r'^\s*,?\s*((?i:pacific|mountain|central|eastern)|PT|PST|PDT|MT|MST|MDT|CT|CST|CDT|'
     r'ET|EST|EDT)\b')
 
 
@@ -534,7 +630,7 @@ def copy_time(span_text: str):
         clock = f'{hour}:{minute:02d} {ap.upper()}M'
         zone = _ZONE_AFTER_RE.match(span_text[end_at:])
         if zone:
-            clock += ' ' + zone.group(1)
+            clock += ' ' + _zone_name(zone.group(1))
         found.append(clock)
 
     for m in _BETWEEN_RE.finditer(span_text):
@@ -561,6 +657,45 @@ def copy_time(span_text: str):
     if len(set(found)) > 1:
         return '', 'several_clocks'
     return found[0], ''
+
+
+_ZONE_WORD = r'(?:pacific|mountain|central|eastern|alaska|hawaii)'
+_ZONE_ABBR = r'(?:PST|PDT|PT|MST|MDT|CST|CDT|EST|EDT|ET|AKST|AKDT|HST)'
+# A zone written somewhere in the item's own sentence. A full zone name
+# counts with "time" after it, in brackets, or right after a clock;
+# "Central Park" and "Eastern Parkway" are places. A short form counts
+# only as one of the unambiguous ones (never "CT" or "MT", which are
+# also states, unless right after the clock).
+_ZONE_IN_UNIT_RE = re.compile(
+    r'\(\s*(' + _ZONE_WORD + r'|' + _ZONE_ABBR + r'|CT|MT)(?:\s+(?:standard|daylight))?(?:\s+time)?\s*\)'
+    r'|\b(' + _ZONE_WORD + r')(?:\s+(?:standard|daylight))?\s+time\b'
+    r'|(?<![A-Za-z\'])(' + _ZONE_ABBR + r')(?![A-Za-z])(?![\'’]s\b)', re.I)
+_ALL_TIMES_RE = re.compile(
+    r'\ball\s+(?:the\s+)?times\b[^.\n]{0,40}?\b(?:are|in|listed in|shown in)\s+'
+    r'(?:the\s+)?(' + _ZONE_WORD + r'|' + _ZONE_ABBR + r')\b', re.I)
+
+
+def _zone_name(raw: str) -> str:
+    raw = raw.strip()
+    return raw.upper() if raw.upper() == raw and len(raw) <= 4 else raw.capitalize()
+
+
+def zone_for(text: str, lo: int, hi: int) -> str:
+    """The time zone the item's sentence (``text[lo:hi]``) states, or the
+    zone an earlier "All times are Pacific" line sets for the email. ''
+    when neither does: the clock is then the family's own."""
+    unit = text[lo:hi]
+    for m in _ZONE_IN_UNIT_RE.finditer(unit):
+        raw = next(g for g in m.groups() if g)
+        if m.group(1) and m.group(1).upper() in ('CT', 'MT') and m.group(1) != m.group(1).upper():
+            continue      # "(ct)" in lower case is not a zone
+        if m.group(3) and m.group(3) != m.group(3).upper():
+            continue      # "et" or "pt" in lower case is a word, not a zone
+        return _zone_name(raw)
+    last = ''
+    for m in _ALL_TIMES_RE.finditer(text, 0, hi):
+        last = _zone_name(m.group(1))
+    return last
 
 
 _FOOTER_RE = re.compile(
@@ -629,7 +764,7 @@ _ASK_VERBS = (r'sign|return|submit|bring|register|rsvp|pay|complete|fill out|sen
               r'turn in|order|buy|reply|wear|pack|drop off|pick up|upload|email|'
               r'call|label|donate|volunteer|enroll|book')
 _ASK_FORM_RE = re.compile(
-    r'\bplease\s+(?:remember to\s+|be sure to\s+|make sure (?:to\s+)?)?(?:' + _ASK_VERBS + r')\b|'
+    r'\bplease\s+(?:also\s+|kindly\s+|just\s+)?(?:remember to\s+|be sure to\s+|make sure (?:to\s+)?)?(?:' + _ASK_VERBS + r')\b|'
     r'\b(?:must|need to|needs to|have to|has to)\s+(?:be\s+)?\w+|'
     r'\b(?:is|are)\s+(?:due|required)\b|\bdue\s+(?:by|on|before)\b|'
     r'(?:^|[.;:!]\s+|\n\s*)(?:' + _ASK_VERBS + r')\b', re.I)
@@ -658,18 +793,30 @@ def is_ask(span_text: str) -> bool:
 # There is no inference. A modal, a condition, a question, a reference to
 # another time ("last year", "from last week", "will be made up"), or a
 # negation disqualifies it, and the row stays open.
+_BE = r'(?:is|are|has been|have been|was|were)\s+(?:now\s+)?'
 _STATED = {
     'cancelled': re.compile(
-        r'\b(?:is|are|has been|have been|was|were)\s+(?:now\s+)?'
-        r'(?:cancel+ed|called off|postponed)\b|\bwill not (?:be held|take place|meet)\b', re.I),
+        r'\b' + _BE + r'(?:cancel+ed|called off)\b|'
+        r'\bwill not (?:be held|take place|meet)\b', re.I),
+    'postponed': re.compile(
+        r'\b' + _BE + r'(?:postponed|rescheduled|pushed back|delayed)\b', re.I),
+    'moved': re.compile(
+        r'\b' + _BE + r'(?:moved|relocated)\b', re.I),
     'done': re.compile(
-        r'\b(?:is|are|has been|have been|was|were)\s+(?:now\s+)?(?:confirmed|received|'
-        r'complete|completed|processed)\b|\byou(?:\'re| are) (?:registered|confirmed|all set)\b|'
+        r'\b' + _BE + r'(?:confirmed|received|complete|completed)\b|'
+        r'\b(?:has been|have been|was|were)\s+processed\b|'
+        r'\byou(?:\'re| are) (?:registered|confirmed|all set)\b|'
         r'\bthank you for (?:registering|your (?:payment|order|rsvp))\b', re.I),
     'no_action_needed': re.compile(
         r'\bno (?:further )?action (?:is )?(?:needed|required)\b|'
         r'\bnothing (?:else )?(?:is )?(?:needed|required)\b', re.I),
 }
+# Words elsewhere in the item's sentence that take a status back: "it is
+# back on", "reinstated", "on again". A status said about another year
+# proves nothing about this one.
+_STATUS_REVERSED_RE = re.compile(
+    r"\b(?:is|are|it's|it is)\s+back\b|\bback on\b|\breinstated\b|\bon again\b|"
+    r"\bun-?cancel+ed\b|\bwill (?:still )?(?:go on|happen|take place)\b", re.I)
 _STATUS_DISQUALIFY_RE = re.compile(
     r"\?|\b(?:if|unless|in case|whether|in the event|otherwise|once|when|until|"
     r"may|might|could|would|should|can|must|need|needs|will be|"
@@ -681,31 +828,40 @@ _STOP = frozenset({'the', 'a', 'an', 'and', 'or', 'for', 'of', 'on', 'in', 'at',
 
 
 def _clause_of(text: str, start: int, end: int) -> Tuple[int, int]:
-    """The clause around a span: a sentence cut further at ';' and at
-    ' but ' / ' while ' / ' and ' joining two statements."""
+    """The clause around ``start``: its unit (see ``text_units``) cut
+    further at ';', ', and', ', so' and at ' but ' / ' while ' /
+    ' whereas ' joining two statements."""
     lo, hi = sentence_bounds(text, start, end)
     piece = text[lo:hi]
-    cuts = [0] + [m.end() for m in re.finditer(r';|\bbut\b|\bwhile\b|\bwhereas\b', piece)] + [len(piece)]
+    cuts = [0] + [m.end() for m in re.finditer(
+        r';|,\s*(?:and|so)\b|\bbut\b|\bwhile\b|\bwhereas\b', piece)] + [len(piece)]
     for a, b in zip(cuts, cuts[1:]):
-        if lo + a <= start and end <= lo + b:
+        if lo + a <= start < lo + b:
             return lo + a, lo + b
     return lo, hi
 
 
 def status_stated(status: str, span_text: str, clause_text: str = '',
-                  label: str = '', anchor_text: str = '') -> bool:
+                  label: str = '', anchor_text: str = '', unit_text: str = '',
+                  sent_year: Optional[int] = None) -> bool:
     """True only for a plain statement of that status about this item.
 
-    The status span must say it in one of the narrow forms above; the
-    whole clause around it must carry no disqualifying word (a modal, a
-    condition, a question, another time, a negation); and the clause must
-    name the item: one of the label's or anchor's own content words."""
+    ``clause_text`` is the clause of the item's own words (the anchor),
+    and the status span must sit in it; ``unit_text`` is the anchor's
+    whole sentence. The status span says it in one of the narrow forms
+    above; the anchor's whole sentence carries no disqualifying word (a
+    modal, a condition, a question, another time, a negation), nothing
+    that takes the status back ("it is back on"), and no earlier year; and
+    the clause names the item: one of the label's or anchor's own words."""
     rx = _STATED.get(status)
     text = span_text or ''
     clause = clause_text or text
-    if not rx or not rx.search(text):
+    unit = unit_text or clause
+    if not rx or not rx.search(text) or not rx.search(clause):
         return False
-    if _STATUS_DISQUALIFY_RE.search(clause):
+    if _STATUS_DISQUALIFY_RE.search(unit) or _STATUS_REVERSED_RE.search(unit):
+        return False
+    if sent_year and any(int(y) < sent_year for y in re.findall(r'\b((?:19|20)\d{2})\b', unit)):
         return False
     words = {w.casefold() for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", f'{label} {anchor_text}')
              if w.casefold() not in _STOP}
@@ -714,11 +870,12 @@ def status_stated(status: str, span_text: str, clause_text: str = '',
 
 
 def status_proven(status: str, span_text: str) -> bool:
-    """The status rule without the item check (used by the pre-send check,
-    which already holds the span the build accepted)."""
+    """The status rule on the span alone (used by the pre-send check,
+    which also re-checks the span still sits in the anchor's clause)."""
     rx = _STATED.get(status)
     text = span_text or ''
-    return bool(rx and rx.search(text) and not _STATUS_DISQUALIFY_RE.search(text))
+    return bool(rx and rx.search(text) and not _STATUS_DISQUALIFY_RE.search(text)
+                and not _STATUS_REVERSED_RE.search(text))
 
 
 _ORDINALS = {'first': 1, 'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5,
@@ -728,13 +885,18 @@ _GRADE_TOKEN = (r'(?:\d{1,2}(?:st|nd|rd|th)?|k|kindergarten|pre-?k|first|second|
                 r'fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)')
 # "Grade 1-3", "grades 2 and 4", "1st and 3rd graders", "K-2 families",
 # "3rd grade". The whole list or range is read, never just its last part.
+_GRADE_SEP = r'(?:-|\u2013|\u2014|/|to|through|thru|and|&|,|or)'
+_GRADE_RANGE_SEPS = ('-', '\u2013', '\u2014', '/', 'to', 'through', 'thru')
 _GRADE_RE = re.compile(
-    r'\bgrades?\s+(' + _GRADE_TOKEN + r'(?:\s*(?:-|–|to|through|and|&|,|or)\s*'
+    r'\bgrades?\s+(' + _GRADE_TOKEN + r'(?:\s*' + _GRADE_SEP + r'\s*'
     + _GRADE_TOKEN + r')*)\b'
-    r'|\b(' + _GRADE_TOKEN + r'(?:\s*(?:-|–|to|through|and|&|,|or)\s*'
+    r'|\b(' + _GRADE_TOKEN + r'(?:\s*' + _GRADE_SEP + r'\s*'
     + _GRADE_TOKEN + r')*)[\s-]+grade(?:rs|s)?\b'
-    r'|\b(k\s*(?:-|–|to|through)\s*\d{1,2})\b(?=\s+(?:students|families|classes|kids))'
+    r'|\b(k\s*(?:-|\u2013|\u2014|/|to|through|thru)\s*\d{1,2})\b(?=\s+(?:students|families|classes|kids))'
     r'|\b(kindergarten(?:ers)?|pre-?k)\b', re.I)
+# "grades 3 and up", "3rd grade and older", "grades 3+": to the top.
+_AND_UP_RE = re.compile(r'^\s*(?:\+|(?:and|&|or)\s+(?:up|older|above|higher)\b)', re.I)
+TOP_GRADE = 12
 
 
 def _grade_value(tok: str):
@@ -754,7 +916,7 @@ def _grades_in(text: str) -> set:
     out = set()
     for m in _GRADE_RE.finditer(text or ''):
         phrase = next(g for g in m.groups() if g)
-        parts = re.split(r'(\s*(?:-|–|to|through|and|&|,|or)\s*)', phrase, flags=re.I)
+        parts = re.split(r'(\s*' + _GRADE_SEP + r'\s*)', phrase, flags=re.I)
         toks = [p for p in parts[::2] if p.strip()]
         seps = [p.strip().lower() for p in parts[1::2]]
         vals = [_grade_value(t) for t in toks]
@@ -762,9 +924,12 @@ def _grades_in(text: str) -> set:
             if v is None:
                 continue
             out.add(v)
-            if i < len(seps) and seps[i] in ('-', '–', 'to', 'through') and \
+            if i < len(seps) and seps[i] in _GRADE_RANGE_SEPS and \
                     i + 1 < len(vals) and vals[i + 1] is not None:
                 out.update(range(v, vals[i + 1] + 1))
+        known = [v for v in vals if v is not None]
+        if known and _AND_UP_RE.match((text or '')[m.end():]):
+            out.update(range(max(known), TOP_GRADE + 1))
     return out
 
 
@@ -778,22 +943,35 @@ _WORD_NAMES = frozenset({
 })
 
 
+_GREETING_BEFORE_RE = re.compile(r'\b(?:dear|hi|hello|hey|attention|attn)\s*,?\s*$', re.I)
+
+
 def _names_kid(name: str, text: str) -> bool:
-    """The name appears as a name. Always capitalised as typed and never
-    part of a hyphenated word ("Jack-o-lantern"). A name that is also an
-    ordinary word or a month (Will, May, Jack) counts only in the two
-    unmistakable shapes: a possessive ("Will's") or "Dear Will"."""
+    """The name appears as the child's name.
+
+    Always capitalised as typed and never part of a hyphenated word
+    ("Jack-o-lantern"). Never inside a longer proper name: a capitalised
+    word right before or right after it ("Union Jack day", "Lincoln
+    Center", "Grace Church") makes it a place or a title. Never in a
+    greeting ("Dear Will,", "Hi Maya"): a greeting names the reader. A
+    name that is also an ordinary word or a month (Will, May, Grace)
+    counts only as a possessive ("Will's")."""
     pat = r'(?<![\w-])' + re.escape(name) + r"(?![\w-])"
-    hits = list(re.finditer(pat, text))
-    if not hits:
-        return False
-    if name.casefold() not in _WORD_NAMES:
+    for m in re.finditer(pat, text):
+        before = text[max(0, m.start() - 24):m.start()]
+        after = text[m.end():m.end() + 24]
+        if _GREETING_BEFORE_RE.search(before):
+            continue
+        prev = re.search(r"([A-Za-z][\w'-]*)[ \t]+$", before)
+        if prev and prev.group(1)[0].isupper():
+            continue
+        nxt = re.match(r"[ \t]+([A-Za-z][\w'-]*)", after)
+        if nxt and nxt.group(1)[0].isupper() and nxt.group(1) not in ('I',):
+            continue
+        possessive = after.startswith("'s") or after.startswith('\u2019s')
+        if name.casefold() in _WORD_NAMES and not possessive:
+            continue
         return True
-    for m in hits:
-        after = text[m.end():m.end() + 2]
-        before = text[max(0, m.start() - 5):m.start()]
-        if after.startswith("'s") or after.startswith('’s') or re.search(r'\bDear\s+$', before):
-            return True
     return False
 
 
@@ -883,31 +1061,113 @@ _ABBREV_BEFORE_DOT = frozenset({
     'wed', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun', 'a.m', 'p.m', 'm',
     'a', 'p', 'e.g', 'i.e', 'etc', 'vs'})
 
+_BULLET_RE = re.compile(r'^\s*(?:[-*\u2022\u25cf>]+\s|\d{1,2}[.)]\s)')
+_FIELD_LINE_RE = re.compile(
+    r'^\s*(?:date|dates|when|time|times|where|place|location|cost|price|fee|'
+    r'who|for|ages|grades?|what)\s*:', re.I)
+_DATE_MENTION_RE = re.compile(
+    r'\b(?:' + _MONTH_ALT + r')\.?\s+\d{1,2}\b|\b\d{1,2}/\d{1,2}\b', re.I)
 
-def sentence_bounds(text: str, start: int, end: int) -> Tuple[int, int]:
-    """The sentence (or line) a span sits in: from just after the last
-    sentence end before it to the first one after it. A period after a
-    month, weekday, title or a.m./p.m. does not end a sentence."""
-    def _is_end(i):
-        ch = text[i]
-        if ch == '\n':
-            return True
-        if ch not in '.!?':
+
+def _ends_sentence(text: str, i: int) -> bool:
+    """A '.', '!' or '?' at ``i`` ends a sentence: it is followed by space
+    or the end, and a period is not the end of a month, weekday, title or
+    a.m./p.m."""
+    ch = text[i]
+    if ch not in '.!?':
+        return False
+    if i + 1 < len(text) and not text[i + 1].isspace():
+        return False
+    if ch == '.':
+        word = re.search(r'([A-Za-z.]+)$', text[max(0, i - 6):i])
+        if word and word.group(1).lower().strip('.') in _ABBREV_BEFORE_DOT:
             return False
-        if i + 1 < len(text) and not text[i + 1].isspace():
-            return False
-        if ch == '.':
-            word = re.search(r'([A-Za-z.]+)$', text[max(0, i - 6):i])
-            if word and word.group(1).lower().strip('.') in _ABBREV_BEFORE_DOT:
-                return False
-        return True
-    lo = start
-    while lo > 0 and not _is_end(lo - 1):
-        lo -= 1
-    hi = max(end, start)
-    while hi < len(text) and not _is_end(hi):
-        hi += 1
-    return lo, min(len(text), hi + 1)
+    return True
+
+
+def _line_ends_sentence(line: str) -> bool:
+    t = line.rstrip()
+    return bool(t) and (t[-1] in '!?:' or (t[-1] == '.' and _ends_sentence(t, len(t) - 1)))
+
+
+def _flyer_block(lines: List[str]) -> bool:
+    """A block of short lines that is one notice: a heading with its date,
+    time and place lines, or a flyer ("FALL CARNIVAL / Saturday, October 24
+    / 12:00 p.m. to 3:00 p.m. / Back field"). Every line short, no line a
+    bullet, no line ending a sentence, and at most one written date in the
+    block (a list of dated items is several notices, never one)."""
+    body = [ln for ln in lines if ln.strip()]
+    if len(body) < 2:
+        return False
+    if any(len(ln.strip()) > 80 or _BULLET_RE.match(ln) for ln in body):
+        return False
+    if any(_line_ends_sentence(ln) and not ln.rstrip().endswith(':') for ln in body):
+        return False
+    return len(_DATE_MENTION_RE.findall('\n'.join(body))) <= 1
+
+
+@functools.lru_cache(maxsize=256)
+def text_units(text: str) -> Tuple[Tuple[int, int], ...]:
+    """The units a fact must share with its row: sentences, read with the
+    layout in mind.
+
+    - A blank line always ends a unit.
+    - A flyer block (see ``_flyer_block``) is one unit.
+    - In a prose paragraph a single line break inside a sentence is a hard
+      wrap, not an end ("is Thursday,\nOctober 22 at 6:30 p.m. in Harmon\n
+      Hall."). A line break ends a unit after a line that ends a sentence,
+      before a bullet or a "Date:"-style field line, and in a paragraph
+      with no sentence punctuation at all (a list: one line, one unit).
+    - Inside a joined paragraph a sentence ends at '.', '!' or '?'."""
+    units: List[Tuple[int, int]] = []
+    # A divider line ("--- IMAGE ATTACHMENT (OCR) ---", "-- Forwarded
+    # message --") separates like a blank line; offsets are kept.
+    masked = re.sub(r'(?m)^[ \t>]*-{2,}[^\n]*-{2,}[ \t]*$', lambda m: ' ' * len(m.group(0)), text)
+    for blk in re.finditer(r'(?:[^\n]|\n(?![ \t]*\n))+', masked):
+        b0, block = blk.start(), blk.group(0)
+        if not block.strip():
+            continue
+        lines, pos = [], 0
+        for ln in block.split('\n'):
+            lines.append((pos, ln))
+            pos += len(ln) + 1
+        if _flyer_block([ln for _, ln in lines]):
+            units.append((b0, b0 + len(block)))
+            continue
+        prose = any(_ends_sentence(block, i) for i in range(len(block)))
+        breaks = set()
+        for (p0, ln), (p1, nxt) in zip(lines, lines[1:]):
+            if (not prose or _line_ends_sentence(ln) or _BULLET_RE.match(nxt)
+                    or _FIELD_LINE_RE.match(nxt) or _FIELD_LINE_RE.match(ln)):
+                breaks.add(p0 + len(ln))
+        lo = 0
+        for i, ch in enumerate(block):
+            if i in breaks or _ends_sentence(block, i):
+                hi = i if i in breaks else i + 1
+                if block[lo:hi].strip():
+                    units.append((b0 + lo, b0 + hi))
+                lo = i + 1
+        if block[lo:].strip():
+            units.append((b0 + lo, b0 + len(block)))
+    return tuple(units)
+
+
+def sentence_bounds(text: str, start: int, end: int = None) -> Tuple[int, int]:
+    """The unit (see ``text_units``) the position ``start`` sits in. A span
+    longer than its first unit is capped there: an anchor quote that runs
+    into the next sentence does not pull that sentence in."""
+    for lo, hi in text_units(text):
+        if lo <= start < hi:
+            return lo, hi
+    return start, max(start + 1, end or start)
+
+
+def paragraph_bounds(text: str, start: int) -> Tuple[int, int]:
+    """The blank-line paragraph around ``start``."""
+    lo = text.rfind('\n\n', 0, start)
+    lo = 0 if lo < 0 else lo + 2
+    hi = text.find('\n\n', start)
+    return lo, (len(text) if hi < 0 else hi)
 
 
 class AccountIsolation(Exception):
@@ -956,11 +1216,14 @@ def _within(sources: Dict[str, dict], anchor: dict, r: dict):
 
 
 def _same_clock(a: str, b: str) -> bool:
+    """Two readings of one clock agree. The zone is not part of the
+    comparison: it is copied from the email's words, never read."""
     def _n(x):
         x = re.sub(r'\s+', ' ', str(x or '')).strip().upper().replace('.', '')
         x = re.sub(r'^(\d{1,2})\s*(AM|PM)', r'\1:00 \2', x)
         x = re.sub(r'^0(\d):', r'\1:', x)
-        return x
+        m = re.match(r'^(\d{1,2}:\d{2} [AP]M)', x)
+        return m.group(1) if m else x
     return bool(a) and _n(a) == _n(b)
 
 
@@ -985,6 +1248,83 @@ def writer_agrees(field: str, copied, writer_value, end_copied='', end_writer=''
         return sorted(x.strip().casefold() for x in w.split(',') if x.strip()) == \
             sorted(x.strip().casefold() for x in str(copied).split(',') if x.strip())
     return _norm_ws(w).casefold() == _norm_ws(copied).casefold()
+
+
+_CHANGE_WORD_RE = re.compile(
+    r'\b(?:rescheduled|moved|changed|switched|pushed(?:\s+back)?|postponed|shifted|'
+    r'delayed|tbd|tentative)\b', re.I)
+# Words right before a written date that make it some other day: a rain or
+# make-up day, the old day of a change, a day it is not on.
+_OTHER_DAY_BEFORE_RE = re.compile(
+    r'(?:\b(?:rain|snow|make-?up|backup|back-up|alternate|alternative)\s+(?:date|day)s?'
+    r'|\bfrom|\binstead\s+of|\bnot|\boriginally|\bformerly|\bpreviously|\bwas)'
+    r'\s*(?:is|:|of|will be|on)?\s*(?:on\s+)?$', re.I)
+
+
+def date_vetoed(text: str, start: int, lo: int, hi: int) -> str:
+    """Why a copied date is not the item's day, read over the item's whole
+    sentence (``text[lo:hi]``), not just the quote: '' when it stands.
+
+    A date right after a rain-date, make-up, "from", "not" or "was" word
+    is another day. In a sentence that says something changed, a date
+    stands only when it is named right after the change ("postponed to
+    Friday, November 6", "moved from Tuesday to Thursday"'s Thursday);
+    every other date in that sentence is unclear."""
+    before = text[lo:start][-45:]
+    if _OTHER_DAY_BEFORE_RE.search(before):
+        return 'another_day'
+    unit = text[lo:hi]
+    changes = list(_CHANGE_WORD_RE.finditer(unit))
+    if changes and all(re.match(r'\s+to\s+\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\b', unit[m.end():], re.I)
+                       for m in changes):
+        # "has moved to 2:00 p.m.": the clock changed, not the day.
+        return ''
+    if changes:
+        lead = text[lo:start]
+        if (_CHANGE_WORD_RE.search(lead)
+                and re.search(r'\b(?:to|until|till|now(?:\s+on)?|for)\s*$', lead, re.I)):
+            return ''
+        return 'unclear_written'
+    return ''
+
+
+def _plain_clause(sources: Dict[str, dict], fact: dict) -> bool:
+    """The fact sits in a clause with no maybe, condition or negation."""
+    text = (sources.get(fact.get('source')) or {}).get('text') or ''
+    lo, hi = _clause_of(text, fact['start'], fact['end'])
+    clause = text[lo:hi]
+    return not (_CONDITIONAL_RE.search(clause) or _NOT_ASKED_RE.search(clause))
+
+
+def _content_words(text: str) -> set:
+    return {w.casefold() for w in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", text or '')
+            if w.casefold() not in _STOP}
+
+
+def _paragraph_tie(sources: Dict[str, dict], anchor: dict, r: dict, unit_text: str):
+    """``(lo, hi)`` of the anchor's paragraph when ``r`` is in it and its
+    own sentence names the item (shares two of the anchor sentence's own
+    words); else None."""
+    if r['span']['source'] != anchor['span']['source']:
+        return None
+    text = (sources.get(anchor['span']['source']) or {}).get('text') or ''
+    lo, hi = paragraph_bounds(text, anchor['span']['start'])
+    if not (lo <= r['span']['start'] and r['span']['end'] <= hi):
+        return None
+    s_lo, s_hi = sentence_bounds(text, r['span']['start'])
+    if r['span']['end'] > s_hi:
+        return None
+    if len(_content_words(text[s_lo:s_hi]) & _content_words(unit_text)) >= 2:
+        return (lo, hi)
+    # Or the paragraph is about this item alone: no other day is written
+    # anywhere in it outside the item's own sentence ("Piano practice
+    # Monday, October 19 at Studio B. Bring the blue book.").
+    u_lo, u_hi = sentence_bounds(text, anchor['span']['start'])
+    rest = text[lo:u_lo] + ' ' + text[u_hi:hi]
+    if _DATE_MENTION_RE.search(rest) or _WEEKDAY_PLURAL_RE.search(rest) or \
+            re.search(r'\b(?:today|tomorrow|tonight)\b', rest, re.I):
+        return None
+    return (lo, hi)
 
 
 def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
@@ -1048,9 +1388,29 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         row['_blanked'].append({'field': field, 'role': role, 'reason': reason})
         _counter(counts, f'blanked_{field}')
 
+    anchor_full = ((sources.get(anchor['span']['source']) or {}).get('text') or '') if anchor else ''
+    if anchor:
+        a_start = anchor['span']['start']
+        u_lo, u_hi = sentence_bounds(anchor_full, a_start)
+        c_lo, c_hi = _clause_of(anchor_full, a_start, a_start + 1)
+    else:
+        u_lo = u_hi = c_lo = c_hi = 0
+    unit_text = anchor_full[u_lo:u_hi]
+    clause_text = anchor_full[c_lo:c_hi]
+    # The anchor is capped at its own sentence: a quote that runs into the
+    # next sentence does not pull that sentence's words in.
+    anchor_text = (anchor_full[max(anchor['span']['start'], u_lo):
+                               min(anchor['span']['end'], u_hi)] if anchor else '')
+
     tied = []
     for r in resolved:
         tie = _within(sources, anchor, r)
+        if tie is None and r['role'] == 'condition' and anchor is not None:
+            # A condition is printed in the email's own words, so a
+            # sentence of the same paragraph may carry it when it names
+            # the item itself (two of the item's own words): "Our trip is
+            # Friday. Pick-up is at the science center, NOT at school."
+            tie = _paragraph_tie(sources, anchor, r, unit_text)
         if tie is None:
             # A fact from another sentence, or another email, is not this
             # row's fact (the Oct 14 class: a clock or a place borrowed
@@ -1059,7 +1419,6 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             continue
         r['tie'] = tie
         tied.append(r)
-    anchor_text = anchor['span']['text'] if anchor else ''
 
     def _anchor_date(r):
         return (sources.get(r['span']['source']) or {})
@@ -1082,6 +1441,28 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                else 'no_second_reading')
         return False
 
+    # The status comes first: a proven move tells which written day is
+    # the new one. A status counts only when it sits in the item's own
+    # clause, and every veto reads the item's whole sentence.
+    status = 'open'
+    want = str(raw.get('status') or '').strip().lower()
+    for r in tied:
+        if r['role'] != 'status':
+            continue
+        in_clause = (anchor is not None and r['span']['source'] == anchor['span']['source']
+                     and c_lo <= r['span']['start'] and r['span']['end'] <= c_hi)
+        sent = sent_at(_anchor_date(r), r['span']['start'])
+        if (want in STATUSES and want != 'open' and status == 'open' and in_clause
+                and status_stated(want, r['span']['text'], clause_text, label,
+                                  anchor_text, unit_text, sent.year if sent else None)):
+            status = want
+            _record('status', want, r, {'clause': [c_lo, c_hi]})
+        elif want and want != 'open':
+            _blank('status', r['role'], 'status_not_stated' if in_clause
+                   else 'status_not_in_item_clause')
+    if kind == 'action' and status in ('cancelled', 'postponed', 'moved'):
+        status = 'open'
+
     date_role = 'deadline' if kind == 'action' else 'event_day'
     day = end_day = ''
     for r in tied:
@@ -1094,10 +1475,15 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             _blank('date', r['role'], 'second_date_span')
             continue
         src = _anchor_date(r)
+        sent = sent_at(src, r['span']['start'])
         if r.get('series'):
-            s, e, why = copy_series(r['span']['text'], src.get('sent'))
+            s, e, why = copy_series(r['span']['text'], sent)
         else:
-            s, e, why = copy_date(r['span']['text'], src.get('sent'))
+            s, e, why = copy_date(r['span']['text'], sent)
+        if s:
+            why = date_vetoed(src.get('text') or '', r['span']['start'], *r['tie'])
+            if why:
+                s = e = ''
         if not s:
             _blank('date', r['role'], why)
             continue
@@ -1110,7 +1496,6 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
     conditions: List[str] = []
     kid = ''
     ask_span = None
-    status = 'open'
     for r in tied:
         role, text = r['role'], r['span']['text']
         if role == 'place':
@@ -1131,6 +1516,11 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                 continue
             tv = r.get('value') if role == 'time' else r.get('time_value')
             if writer_agrees('time', v, tv):
+                if not re.search(r'[AP]M\s+\S', v):
+                    zone = zone_for((sources.get(r['span']['source']) or {}).get('text') or '',
+                                    *r['tie'])
+                    if zone:
+                        v = f'{v} {zone}'
                 clock = v
                 _record('time', v, r, {'writer_value': tv})
             else:
@@ -1166,16 +1556,6 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                                         'writer_value': raw.get('kid')})
             elif not v:
                 _blank('child', role, 'kid_not_named')
-        elif role == 'status':
-            want = str(raw.get('status') or '').strip().lower()
-            src_text = (sources.get(r['span']['source']) or {}).get('text') or ''
-            lo, hi = _clause_of(src_text, r['span']['start'], r['span']['end'])
-            if want in STATUSES and want != 'open' and status_stated(
-                    want, text, src_text[lo:hi], label, anchor_text):
-                status = want
-                _record('status', want, r)
-            elif want and want != 'open':
-                _blank('status', role, 'status_not_stated')
 
     desc_parts = []
     if amount:
@@ -1196,13 +1576,25 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             # the source's own words, never an imperative.
             note = conditions[0] if conditions else ''
             quote = note or anchor_text
-            dropped = [f for f in row['_facts'] if f['field'] in ('date', 'time')]
+            # A day the note states in a plain clause of its own ("and
+            # orders are due Friday, October 30") stays; a day inside a
+            # maybe, an if or a not does not.
+            # A day in the same clause as the obligation itself ("is
+            # collecting canned food through Friday") would read as the
+            # note's own day, so it is dropped too.
+            dropped = [f for f in row['_facts'] if f['field'] in ('date', 'time')
+                       and (not _plain_clause(sources, f)
+                            or (anchor is not None and f['source'] == anchor['span']['source']
+                                and c_lo <= f['start'] < c_hi))]
             if dropped:
                 row['_facts'] = [f for f in row['_facts'] if f not in dropped]
                 _counter(counts, 'note_deadline_not_shown')
+            kept = {f['field'] for f in row['_facts']}
             row.update({
                 'title': f'Note from {_sender_org(src0.get("sender", ""))}',
-                'date': '', 'end_date': '', 'time': '',
+                'date': day if 'date' in kept else '',
+                'end_date': end_day if 'date' in kept else '',
+                'time': clock if 'time' in kept else '',
                 'location': place, 'child': kid,
                 'description': _norm_ws(quote)[:240] or label,
                 '_fact_copy_kind': 'note', '_fact_copy_state': 'unproven_obligation',
@@ -1220,9 +1612,9 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         return row
 
     title = label or 'Event'
-    if status == 'cancelled':
-        title = f'{title}: canceled'
-        _counter(counts, 'cancelled_event')
+    if status in STATUS_TITLE:
+        title = f'{title}: {STATUS_TITLE[status]}'
+        _counter(counts, f'{status}_event')
     row.update({'title': title, 'date': day, 'end_date': end_day,
                 'time': clock, 'location': place, 'child': kid,
                 'description': '; '.join(desc_parts),
@@ -1321,13 +1713,21 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
         return None
     field = fact['field']
     if field == 'date':
+        sent = sent_at(src, s)
         if fact.get('series'):
-            v, end, _ = copy_series(piece, src.get('sent'))
+            v, end, _ = copy_series(piece, sent)
         else:
-            v, end, _ = copy_date(piece, src.get('sent'))
+            v, end, _ = copy_date(piece, sent)
+        if v and date_vetoed(text, s, tie[0], tie[1]):
+            return ('', '')
         return (v, end)
     if field == 'time':
-        return copy_time(piece)[0]
+        v = copy_time(piece)[0]
+        if v and not re.search(r'[AP]M\s+\S', v):
+            zone = zone_for(text, tie[0], tie[1])
+            if zone:
+                v = f'{v} {zone}'
+        return v
     if field == 'location':
         return copy_place({'source': fact['source'], 'start': s, 'end': e,
                            'text': piece}, sources)[0]
@@ -1338,6 +1738,9 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
     if field == 'ask':
         return _norm_ws(piece) if is_ask(piece) else ''
     if field == 'status':
+        clause = fact.get('clause') or []
+        if len(clause) != 2 or not (clause[0] <= s and e <= clause[1]):
+            return ''
         return fact.get('value') if status_proven(fact.get('value'), piece) else ''
     if field == 'child':
         value = fact.get('value')
@@ -1345,6 +1748,13 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
             return value if _FAMILY_RE.search(piece) else ''
         return kid_proven(fact.get('claim') or value, piece, children or [])
     return None
+
+
+# More readers for the second reading, each ``(fact, piece, anchor) ->
+# bool`` and each required to agree. Empty today; the slot is where a
+# reader from another model vendor goes, so the check never depends on the
+# writer and the copier alone.
+EXTRA_SECOND_READERS: List = []
 
 
 def second_reading(fact: dict, piece: str, anchor: Optional[date]) -> bool:
@@ -1367,6 +1777,12 @@ def second_reading(fact: dict, piece: str, anchor: Optional[date]) -> bool:
         seen = {h['date'] for h in date_reader.find_dates(piece, anchor=anchor)}
         if str(value) not in seen:
             return False
+    for reader in EXTRA_SECOND_READERS:
+        try:
+            if not reader(fact, piece, anchor):
+                return False
+        except Exception:
+            return False      # a reader that cannot answer does not agree
     return True
 
 
@@ -1407,7 +1823,7 @@ def presend_check(parsed: dict, sources: Dict[str, dict],
                 if ok:
                     src = sources.get(fact.get('source')) or {}
                     piece = src.get('text', '')[fact['start']:fact['end']]
-                    if not second_reading(fact, piece, src.get('sent')):
+                    if not second_reading(fact, piece, sent_at(src, fact['start'])):
                         ok = False
                         _counter(counts, f'second_reading_disagreed_{field}')
                 # The row must still say what was copied: a later step that
@@ -1465,11 +1881,18 @@ def build_prompt(children: List[dict], emails: List[dict], letter_day: str,
             kid_lines.append('- ' + ', '.join(bits))
     blocks = []
     for sid, src in sources.items():
+        parts = []
+        for start, day in (src.get('sections') or [])[1:]:
+            head = _norm_ws(src['text'][start:start + 70])
+            parts.append(f'  The part starting "{head}" was sent '
+                         f'{day.isoformat() if day else "on an unknown day"}; '
+                         f'count its relative days from that.')
         blocks.append(
             f'--- SOURCE {sid} ({src["kind"]}) ---\n'
             f'From: {src["sender"]}\nSubject: {src["subject"]}\n'
             f'Sent: {src["sent"].isoformat() if src["sent"] else "unknown"}\n'
-            f'Text:\n{src["text"]}')
+            + (('Forwarded or quoted parts:\n' + '\n'.join(parts) + '\n') if parts else '')
+            + f'Text:\n{src["text"]}')
     return f"""You help a parent run the week for these kids. Today is {letter_day}.
 Kids on file:
 {chr(10).join(kid_lines) or '- (none)'}
@@ -1506,8 +1929,9 @@ Each fact has a role:
 
 Also give YOUR OWN READING of each fact, so it can be checked:
 - event_day / deadline: "value" as YYYY-MM-DD (and "end_value" for the
-  last day of a range or series), worked out from that email's own sent
-  date; if a clock is in the quote, "time_value" like "9:00 AM".
+  last day of a range or series), worked out from the sent date of the
+  part the words sit in (a forwarded or quoted part has its own date,
+  listed above); if a clock is in the quote, "time_value" like "9:00 AM".
 - time: "value" like "9:00 AM". amount: "value" exactly as written.
 If you cannot tell one exact value, leave that fact out. A fact whose
 reading does not match the code's copy is left blank.

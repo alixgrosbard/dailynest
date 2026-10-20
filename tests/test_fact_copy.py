@@ -715,3 +715,124 @@ def test_second_review_meridiem_and_asks_and_status():
     kids = [{'name': 'Will', 'grade': 2}]
     assert fc.kid_proven('', 'Players will need cleats', kids) == ''
     assert fc.kid_proven('', "Will's cleats are in the gym", kids) == 'Will'
+
+
+# ------------------------------------------- review round 3 (PR 689, Oct 20)
+
+def test_round3_forwarded_and_quoted_parts_have_their_own_send_day():
+    body = ('FYI.\n\n---------- Forwarded message ---------\nFrom: Coach\n'
+            'Date: Thu, Oct 15, 2026 at 9:00 AM\nSubject: Photos\n\n'
+            'Team photos are this Friday.\n\nOn Wed, Oct 14, 2026 at 6:00 PM Coach '
+            '<c@x.example> wrote:\n> Practice is tomorrow.\n')
+    src = fc.build_sources([_email('fw', 'Mon, 19 Oct 2026 08:00:00 -0400', body)],
+                           UID, 'America/New_York')['fw']
+    assert fc.sent_at(src, 0) == date(2026, 10, 19)
+    assert fc.sent_at(src, src['text'].index('Team photos')) == date(2026, 10, 15)
+    assert fc.sent_at(src, src['text'].index('Practice')) == date(2026, 10, 14)
+    prompt = fc.build_prompt(KIDS, [_email('fw', 'Mon, 19 Oct 2026 08:00:00 -0400', body)],
+                             '2026-10-20', 'America/New_York', UID)
+    assert 'was sent 2026-10-15' in prompt and 'was sent 2026-10-14' in prompt
+
+
+def test_round3_an_unreadable_quoted_header_gives_no_relative_day():
+    body = 'Ok!\n\nOn some day, Coach wrote:\n> Practice is tomorrow.\n'
+    src = fc.build_sources([_email('q', MON, body)], UID, 'America/New_York')['q']
+    assert fc.sent_at(src, src['text'].index('Practice')) is None
+
+
+@pytest.mark.parametrize('text,zone', [
+    ('The call is Tuesday, October 27 at 1:00 PM (Pacific).', 'Pacific'),
+    ('The call is Tuesday, October 27 at 1:00 PM, Pacific time.', 'Pacific'),
+    ('In Eastern Time: the call is at 1:00 PM.', 'Eastern'),
+    ('The call is at 1 PM PST.', 'PST'),
+    ('Meet at Central Park at 1 PM.', ''),
+    ('Meet at ET\'s Pizza at 1 PM.', ''),
+    ('Meet in Greenwich, CT at 4 pm.', ''),
+])
+def test_round3_a_zone_anywhere_in_the_item_sentence(text, zone):
+    assert fc.zone_for(text, 0, len(text)) == zone
+
+
+def test_round3_an_all_times_line_sets_the_zone_for_what_follows():
+    text = 'All times below are Pacific.\n\nMath night is at 6 pm.'
+    lo = text.index('Math')
+    assert fc.zone_for(text, lo, len(text)) == 'Pacific'
+    assert fc.zone_for('Math night is at 6 pm.\n\nAll times are Pacific.', 0, 22) == ''
+
+
+def test_round3_units_follow_the_layout():
+    wrapped = 'The play is Thursday,\nOctober 22 at 6:30 p.m. in Harmon\nHall. Doors open at 6.'
+    units = [wrapped[a:b] for a, b in fc.text_units(wrapped)]
+    assert units[0].endswith('Harmon\nHall.')
+    listing = 'Oct 20 Picture day\nOct 22 Book fair'
+    assert [listing[a:b] for a, b in fc.text_units(listing)] == ['Oct 20 Picture day', 'Oct 22 Book fair']
+    flyer = 'FALL CARNIVAL\nSaturday, October 24\n12:00 p.m. to 3:00 p.m.\nBack field'
+    assert [flyer[a:b] for a, b in fc.text_units(flyer)] == [flyer]
+
+
+def test_round3_an_anchor_is_capped_at_its_first_sentence():
+    text = 'The book fair is Thursday. The bake sale is at 3 pm.'
+    assert fc.sentence_bounds(text, 0, len(text)) == (0, text.index('.') + 1)
+
+
+@pytest.mark.parametrize('before,why', [
+    ('The game was moved from ', 'another_day'),
+    ('The fair is Saturday, rain date ', 'another_day'),
+    ('The game was moved to ', ''),
+    ('The concert has been postponed to ', ''),
+    ('The game was rescheduled. It is ', 'unclear_written'),
+])
+def test_round3_date_veto_reads_the_whole_sentence(before, why):
+    text = before + 'Thursday, October 22.'
+    assert fc.date_vetoed(text, len(before), 0, len(text)) == why
+
+
+def test_round3_postponed_and_moved_are_not_cancelled():
+    assert fc.status_proven('postponed', 'The concert has been postponed')
+    assert not fc.status_proven('cancelled', 'The concert has been postponed')
+    assert fc.status_proven('moved', 'Practice was moved')
+    assert fc.STATUS_TITLE['postponed'] == 'postponed'
+
+
+def test_round3_a_status_in_another_year_or_taken_back_does_not_count():
+    unit = 'The fall fair was cancelled in 2024, but it is back on Saturday.'
+    assert not fc.status_stated('cancelled', 'was cancelled', unit, 'Fall fair', unit, unit, 2026)
+
+
+def test_round3_a_series_checks_its_weekday():
+    a = date(2026, 10, 19)
+    assert fc.copy_series('Wednesdays: October 21, October 29, November 4', a)[2] == 'weekday_disagrees'
+    assert fc.copy_series('Wednesdays: October 21, October 28, November 4', a)[:2] == ('2026-10-21', '2026-11-04')
+    assert fc.copy_series('October 21 or October 28', a)[2] == 'unclear_written'
+
+
+@pytest.mark.parametrize('text,name,hit', [
+    ('Union Jack day is Friday', 'Jack', False),
+    ('The Lincoln Center trip', 'Lincoln', False),
+    ('Dear Will, the recital', 'Will', False),
+    ('Hi Maya, see you Friday', 'Maya', False),
+    ('Maya and Leo are in the play', 'Leo', True),
+    ('Pick up Maya. Leo stays.', 'Leo', True),
+])
+def test_round3_a_name_inside_a_proper_name_or_a_greeting_is_not_the_kid(text, name, hit):
+    assert fc._names_kid(name, text) is hit
+
+
+@pytest.mark.parametrize('text,grades', [
+    ('grades 1 thru 3', {1, 2, 3}),
+    ('1st—3rd grade', {1, 2, 3}),
+    ('grades 2/3', {2, 3}),
+    ('grades 10 and up', {10, 11, 12}),
+    ('grades 11+', {11, 12}),
+])
+def test_round3_grade_ranges(text, grades):
+    assert fc._grades_in(text) == grades
+
+
+def test_round3_an_extra_second_reader_must_agree(monkeypatch):
+    em = _email('p', TUE, 'The play is Thursday, October 22.')
+    rows = [_row('event', 'Play', [_f('event_day', 'p', 'The play is Thursday, October 22')])]
+    assert _build(rows, [em])['events'][0]['date'] == '2026-10-22'
+    monkeypatch.setattr(fc, 'EXTRA_SECOND_READERS', [lambda fact, piece, anchor: False])
+    rows = [_row('event', 'Play', [_f('event_day', 'p', 'The play is Thursday, October 22')])]
+    assert _build(rows, [em])['events'][0]['date'] == ''
