@@ -441,3 +441,19 @@ def test_a_hide_on_a_moved_event_reaches_both_rows_and_retry_is_idempotent():
     # A retry changes nothing and replays nothing.
     out = rollback_family(db._conn, U)
     assert out['outcomes'] == {}
+
+
+def test_an_older_single_row_baseline_is_still_read():
+    import json
+    db = _db()
+    apply_schema(db._conn)
+    record_parent_action(db._conn, U, 'hide', legacy_ref='event:e1',
+                         at='2026-10-21T08:00:00')
+    # Rewrite it in the older single-row shape, with the old path having
+    # changed the row since (a different kid): the old path must win.
+    old = {'dismissed_at': '', 'child_name': 'Mira', 'start_time':
+           '2026-11-07', 'end_time': ''}
+    db._conn.execute('UPDATE family_item_parent_actions SET baseline = ?',
+                     (json.dumps(old),))
+    assert rollback_family(db._conn, U)['outcomes'] == {'later_change': 1}
+    assert db.get_pending_event('e1')['dismissed_at'] is None

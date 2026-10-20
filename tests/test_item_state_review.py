@@ -965,7 +965,6 @@ def test_two_conference_slots_at_two_times_stay_two_tasks():
     'Payment of $40 received.',
     '$40.00 paid.',
     'Thanks! We received your $40 payment.',
-    'Payment received: $40 on 10/05 at 9:14 am.',
 ])
 def test_more_plain_full_payment_receipts_close_the_fee(text):
     s = build(U, [task('Pay field trip fee', text='$40', message_id='a',
@@ -1010,3 +1009,94 @@ def test_a_deadline_day_is_never_the_occurrence():
               kids=KIDS)
     (rec,) = [r for r in s.records.values() if r.message_ids[:1] == ['a']]
     assert rec.status == OPEN
+
+
+
+# --- independent check of 22972d0 (2026-10-20): fail-safe date rules ---
+
+def _pottery(receipt_text):
+    s = build(U, [task('Sign up for the Oct 20 pottery class', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Pottery class', text=receipt_text, message_id='b',
+               sent_at='2026-10-05T09:00'))
+    return [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+
+
+@pytest.mark.parametrize('text', [
+    "You're registered for the pottery class. Date: Oct 27 at 4:00 pm",
+    "You're registered for the Oct 27 pottery class. Sent on Oct 20 at "
+    "9:14 am",
+    "You're registered for the Oct 27 pottery class. Received Oct 20 at "
+    "9:14 am",
+    "You're registered for the Oct 27 pottery class.\nSent: Tuesday, "
+    "October 20, 2026 9:14 AM",
+])
+def test_any_other_date_in_the_receipt_refuses_the_close(text):
+    assert _pottery(text).status == OPEN
+
+
+def test_a_receipt_with_the_matching_date_still_closes():
+    assert _pottery("You're registered for the Oct 20 pottery class."
+                    ).status == DONE
+
+
+def test_a_dated_receipt_never_closes_an_undated_payment():
+    s = build(U, [task('Pay field trip fee', text='$40', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Field trip fee', text='Payment received: $40 on 10/05 at '
+               '9:14 am.', message_id='b', sent_at='2026-10-05T09:30'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN                 # fail safe: stays open
+
+
+def test_a_quoted_reply_is_never_the_receipt():
+    assert _pottery("You're registered for the Oct 20 pottery class.\n"
+                    "On Mon, Oct 5, Ms. Lee wrote: the Oct 27 class is full"
+                    ).status == DONE
+
+
+def test_a_deadline_is_tagged_and_the_event_day_is_the_occurrence():
+    s = build(U, [task('Register for the Oct 27 pottery class by Oct 20',
+                       message_id='a', sent_at='2026-10-01T09:00')],
+              kids=KIDS)
+    s.add(task('Pottery class',
+               text="You're registered for the Oct 20 pottery class.",
+               message_id='b', sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_two_untagged_dates_on_a_task_refuse_a_dated_close():
+    s = build(U, [task('Pottery class Oct 20 or Oct 27 sign-up',
+                       message_id='a', sent_at='2026-10-01T09:00')],
+              kids=KIDS)
+    s.add(task('Pottery class',
+               text="You're registered for the Oct 20 pottery class.",
+               message_id='b', sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+@pytest.mark.parametrize('task_text', [
+    '$40/child',
+    '$40 for both Mira and Theo',
+])
+def test_a_shared_or_per_unit_fee_never_closes_on_one_amount(task_text):
+    s = build(U, [task('Pay field trip fee', text=task_text, message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Field trip fee', text='Payment of $40 received.',
+               message_id='b', sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_a_per_child_note_from_a_later_reminder_is_kept():
+    s = build(U, [task('Pay field trip fee', text='$40', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Pay field trip fee', text='Reminder: $40 per child.',
+                       message_id='c', sent_at='2026-10-02T09:00')],
+              kids=KIDS)
+    s.add(task('Field trip fee', text='Payment of $40 received.',
+               message_id='b', sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN

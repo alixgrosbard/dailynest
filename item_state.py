@@ -238,17 +238,22 @@ _RECEIPT_FORMS = (
 )
 # A receipt's own timestamp ("received ... on 10/05 at 9:14 am") says when
 # the receipt was made, not which occurrence it is for.
-_STAMP_DAY = (r"(?:\d{1,2}/\d{1,2}(?:/\d{2,4})?|(?:jan|feb|mar|apr|may|jun|"
-              r"jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2})(?:,?\s*\d{4})?")
-_STAMP_TIME = r"(?:\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?"
-# Only in a receipt-METADATA position: a "Sent:" / "Date:" header, or the
-# "on <date> at <time>" right after a payment line. A date sitting with
-# the item's own words ("the Oct 27 pottery class") is never stripped.
-_RECEIPT_STAMP_RE = re.compile(
-    r"\b(?:sent|date|processed|paid on|received on|transaction date)\s*:\s*"
-    + _STAMP_DAY + _STAMP_TIME
-    + r"|(?<=[\d.,])\s+on\s+" + _STAMP_DAY + r"\s+at\s+\d{1,2}(?::\d{2})?\s*"
-    r"(?:am|pm)?\b")
+# Where a quoted or forwarded part begins: that part is never the receipt.
+_QUOTED_RE = re.compile(
+    r"(?:^|\n|\s)(?:on .{4,80}? wrote:|-{2,}\s*original message\s*-{2,}|"
+    r"-{2,}\s*forwarded message\s*-{2,}|begin forwarded message:|"
+    r"from:\s.{1,120}?\s(?:sent|date):)", re.I)
+
+
+def receipt_body(text) -> str:
+    """The receipt's own words: everything before a quoted reply or a
+    forwarded message. Dates are NEVER stripped from it; the receipt's own
+    send time comes from the message's metadata, not its body."""
+    s = str(text or '')
+    m = _QUOTED_RE.search(s)
+    return s[:m.start()] if m else s
+
+
 _KID_SPOT_RE = re.compile(
     r"\b([a-z]+)'s (?:registration|spot|sign-?up|signup|enrollment) "
     r"(?:is |has been )?(?:complete|confirmed)\b")
@@ -447,6 +452,32 @@ def presentation_free_identity(title, kids=()) -> frozenset:
     return core_identity(_BARE_YEAR_RE.sub(' ', t), kids)
 
 
+_DEADLINE_CUE_RE = re.compile(
+    r"\b(by|due|deadline|before|no later than|until|closes?|ends?)\b"
+    r"[^.;]{0,12}$")
+AMBIGUOUS_DAY = '?ambiguous'
+
+
+def task_event_days(text, sent_at='') -> set:
+    """The EVENT days a task's own words name. A date after deadline wording
+    ("by Oct 20", "due Oct 20", "no later than") is the deadline, not the
+    occurrence. More than one remaining date means the roles cannot be told
+    apart: the result is the ambiguous marker, which no receipt day
+    matches, so a close that depends on the receipt's date is refused."""
+    s = plain(text)
+    event = set()
+    for m in _STATED_DAY_RE.finditer(s):
+        day = stated_days(m.group(0), sent_at)
+        if not day:
+            continue
+        if _DEADLINE_CUE_RE.search(s[max(0, m.start() - 25):m.start()]):
+            continue
+        event |= day
+    if len(event) > 1:
+        return {AMBIGUOUS_DAY}
+    return event
+
+
 def kind_nouns(title) -> frozenset:
     """Practice, game, rehearsal, class...: what sort of occurrence this is."""
     return frozenset(_stem(w) for w in re.findall(r'[a-z]+', _joined(title))
@@ -480,7 +511,10 @@ def occurrence_markers(text) -> frozenset:
 
 _PER_HEAD_RE = re.compile(
     r"\b(per|each|a)\s+(child|kid|student|person|player|camper|family "
-    r"member|attendee|ticket|head)\b|\beach\b")
+    r"member|attendee|ticket|head)\b|\beach\b|\bfor both\b|\bboth kids\b|"
+    r"/\s?(child|kid|student|person|player|camper|head)\b")
+_FOR_TWO_NAMES_RE = re.compile(
+    r"\bfor\s+[A-Z][a-z]+\s*(?:,\s*[A-Z][a-z]+\s*)*(?:and|&)\s+[A-Z][a-z]+")
 
 
 def _paid_in_full(task, words, amounts) -> bool:
@@ -490,8 +524,12 @@ def _paid_in_full(task, words, amounts) -> bool:
     amount, and the ask is not per child (two kids may owe it)."""
     if len(task.amounts) != 1:
         return False
-    if _PER_HEAD_RE.search(plain(f'{task.title} {task.for_title} '
-                                 f'{task.detail}')):
+    words_all = f'{task.title} {task.for_title} {task.detail}'
+    # Per child, for two named kids, or tagged with more than one kid: a
+    # single amount never proves the whole ask was paid.
+    if _PER_HEAD_RE.search(plain(words_all)) \
+            or _FOR_TWO_NAMES_RE.search(_html.unescape(words_all)) \
+            or len(kid_names(task.kid)) > 1:
         return False
     ask = _money(next(iter(task.amounts)))
     if ask <= 0:
@@ -1197,6 +1235,10 @@ class ItemState:
             pass
         elif m.kid and not rec.kid and 'kid' not in rec.parent_corrected:
             rec.kid = m.kid.strip()
+        if m.text and m.text.strip() not in rec.detail:
+            # Every mention's own words stay with the record ("per child"
+            # may only arrive in a later reminder).
+            rec.detail = f'{rec.detail} | {m.text.strip()}'.strip(' |')
         if m.kind == 'event':
             plan = ((EVENT_DAY, m.date, _DATE_CHANGE_RE),
                     (END_DAY, m.end_date if m.end_date != m.date else '',
@@ -1297,6 +1339,9 @@ class ItemState:
         Returns None when the message is not receipt-shaped at all."""
         if m.kind == 'event':
             return None
+        # Only the receipt's own words count: a quoted reply or a forwarded
+        # message inside it is never the receipt.
+        ev = plain(f'{m.title} {receipt_body(m.text)}')
         title = plain(m.title)
         forms = {t for t, pat in _RECEIPT_FORMS if pat.search(ev)}
         # A registered kid's own spot: "Theo's spot is confirmed".
@@ -1329,7 +1374,7 @@ class ItemState:
             return refuse('receipt_ambiguous_type', keep=True)
         status = NO_ACTION if no_action else DONE
         rtype = next(iter(forms)) if forms else ''
-        conf_words = f'{m.title} {m.text}'
+        conf_words = f'{m.title} {receipt_body(m.text)}'
         title_ident = identity_words(m.title, self._kid_words(m))
         # Every item word in the receipt's own receipt sentences must belong
         # to the task: "Payment received for spring soccer fee" names
@@ -1341,7 +1386,7 @@ class ItemState:
             return identity_words(_NO_ACTION_RE.sub(' ', sentence),
                                   self._kid_words(m))
         sentences = (_SENTENCE_SPLIT_RE.split(plain(m.title))
-                     + _SENTENCE_SPLIT_RE.split(plain(m.text)))
+                     + _SENTENCE_SPLIT_RE.split(plain(receipt_body(m.text))))
         sentence_ident = frozenset().union(*[
             item_words(sentence) for sentence in sentences
             if any(pat.search(sentence) for _, pat in _RECEIPT_FORMS)
@@ -1352,16 +1397,16 @@ class ItemState:
         # The occurrence the RECEIPT names: its own words minus any separate
         # ask sentence ("Please upload the form by Oct 30" is the ask's day,
         # not the receipt's).
-        receipt_words = _RECEIPT_STAMP_RE.sub(' ', ' . '.join(
+        receipt_words = ' . '.join(
             x for x in sentences
-            if x and not _ASK_OPENING_RE.match(re.sub(r'^please\s+', '', x))))
+            if x and not _ASK_OPENING_RE.match(re.sub(r'^please\s+', '', x)))
         conf_days = stated_days(receipt_words, m.sent_at)
         # Session / week / slot numbers from the receipt's own words; a
         # clock time only from a receipt sentence itself ("Doors open at
         # 5 pm" elsewhere is not the occurrence).
-        form_sentences = _RECEIPT_STAMP_RE.sub(' ', ' . '.join(
+        form_sentences = ' . '.join(
             x for x in sentences
-            if x and any(pat.search(x) for _, pat in _RECEIPT_FORMS)))
+            if x and any(pat.search(x) for _, pat in _RECEIPT_FORMS))
         conf_slots = frozenset(
             k for k in occurrence_markers(receipt_words)
             if not k.startswith('time:')) | frozenset(
@@ -1397,10 +1442,10 @@ class ItemState:
             # day the task's own words name. A deadline is never the
             # occurrence (the Oct 20 sign-up deadline is not the Oct 20
             # class).
-            days = ({self._linked_day(r)} - {''}) | stated_days(
-                f'{r.title} {r.for_title}', r.history[0]['at'])
-            if days and conf_days and not (days & conf_days):
-                return False               # a different stated day refuses
+            days = ({self._linked_day(r)} - {''}) | task_event_days(
+                f'{r.title} {r.for_title} {r.detail}', r.history[0]['at'])
+            if conf_days and not conf_days <= days:
+                return False               # any other stated day refuses
             if days and not stable and not (days & conf_days):
                 return False
             # A receipt that names an occurrence (a day, a session, a slot,
@@ -1424,7 +1469,7 @@ class ItemState:
         # practice Oct 25", "Please upload the medical form by Oct 30") is
         # its own to-do, whatever the receipt part does.
         asks = [x.strip() for x in _SENTENCE_SPLIT_RE.split(
-                    f'{m.title}. {m.text}')
+                    f'{m.title}. {receipt_body(m.text)}')
                 if x.strip() and _ASK_OPENING_RE.match(
                     re.sub(r'^please\s+', '', plain(x)))]
         hits = [r for r in self.records.values() if fits(r)]

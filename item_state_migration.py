@@ -537,6 +537,11 @@ def _mirror_all(conn, actions, household_of, stamp):
         rows[(user_id, ref)] = (kind, legacy_id, current)
         for a in acts:
             bases = json.loads(a['baseline']) if a.get('baseline') else {}
+            if isinstance(bases, dict) and bases and set(bases) <= set(
+                    _FIELDS['event']) | set(_FIELDS['action']):
+                # An older single-row baseline (the row's own fields): it
+                # belongs to the tapped row only.
+                bases = {a.get('legacy_ref') or '': bases}
             base = bases.get(ref) if isinstance(bases, dict) else None
             # Each row against ITS OWN state at tap time.
             if (base is not None and base != current) or \
