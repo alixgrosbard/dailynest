@@ -361,6 +361,40 @@ MPS_2026_27 = (
     {'date': '2027-06-11', 'title': 'Last day of school', 'kind': 'first_last_day'},
 )
 
+# Williamson County Schools (TN) 2026-27, board-approved Nov 17, 2025,
+# read 2026-10-20 off docs.wcs.edu for Meg Roth's two schools (Walnut
+# Grove Elementary, Grassland Middle). District-wide days only; the K-5
+# early releases are elementary only and stay out.
+WCS_2026_27 = (
+    {'date': '2026-08-10', 'title': 'First day of school (grades 1-12), half day',
+     'kind': 'first_last_day'},
+    {'date': '2026-08-17',
+     'title': 'First full day for Pre-K and kindergarten',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-07', 'title': 'Labor Day, no school', 'kind': 'no_school'},
+    {'date': '2026-10-12', 'end_date': '2026-10-16',
+     'title': 'Fall break, no school', 'kind': 'no_school'},
+    {'date': '2026-11-03', 'title': 'Election Day, no students',
+     'kind': 'pd_day'},
+    {'date': '2026-11-23', 'end_date': '2026-11-27',
+     'title': 'Thanksgiving break, no school', 'kind': 'no_school'},
+    {'date': '2026-12-18', 'title': 'End of first semester, half day',
+     'kind': 'half_day'},
+    {'date': '2026-12-21', 'end_date': '2027-01-04',
+     'title': 'Winter break, no school', 'kind': 'no_school'},
+    {'date': '2027-01-18', 'title': 'Martin Luther King Jr. Day, no school',
+     'kind': 'no_school'},
+    {'date': '2027-02-12', 'end_date': '2027-02-15',
+     'title': "Mid-winter break and Presidents' Day, no school",
+     'kind': 'no_school'},
+    {'date': '2027-03-15', 'end_date': '2027-03-19',
+     'title': 'Spring break, no school', 'kind': 'no_school'},
+    {'date': '2027-03-26', 'title': 'Spring holiday, no school',
+     'kind': 'no_school'},
+    {'date': '2027-05-27', 'title': 'Last day for students, half day',
+     'kind': 'first_last_day'},
+)
+
 # Distinctive names (ECFS, Avenues, Breck, Riverdale ...) are not generic
 # and keep today's behaviour: the name alone is enough.
 #
@@ -386,6 +420,24 @@ PRESETS = {
         'place_words': ('minneapolis', 'mpls', 'minneapolis public'),
         'schools': ('keewaydin',),
         'dates': MPS_2026_27,
+    },
+    # Williamson County Schools, TN (2026-10-20). "Walnut Grove" is a
+    # common name, so the district year needs wcs.edu mail or the
+    # family's Central timezone with a listed school.
+    'wcs-2026-27': {
+        'school_key': 'williamson-county-schools',
+        'school_name': 'Williamson County Schools',
+        'district': True,
+        'generic': True,
+        'domains': ('wcs.edu',),
+        'timezone': 'America/Chicago',
+        'source_url': (
+            'https://docs.wcs.edu/pdf/hr/'
+            'Student-School-Calendar-2026-2027.pdf'),
+        'place_words': ('williamson county', 'wcs', 'franklin'),
+        'schools': ('grassland', 'grassland middle', 'walnut grove',
+                    'walnut grove elementary'),
+        'dates': WCS_2026_27,
     },
     # Cobb County, GA (2026-09-03). "Harrison" alone is a generic name
     # (Harrison NY, Harrison NJ...), so it needs proof: the pinned family,
@@ -2036,13 +2088,34 @@ def decorate_coverage_rows(db, grouped_schools):
     return out
 
 
+# "Holiday" or "break" alone is not a day off when the title is an event
+# held that day: "Holiday Marketplace", "LS Holiday Program", "Pop-up
+# Holiday Book Shop", "LS Books and Breakfast" (Germantown, Pace and
+# Heritage web calendars, 2026-10-20). Those are school days.
+_SOFT_OFF_NEEDLES = ('holiday', 'break')
+_HELD_EVENT_RE = re.compile(
+    r'\b(party|parties|program|programme|concert|assembly|market|'
+    r'marketplace|shop|shoppe|store|boutique|bazaar|sale|fair|show|'
+    r'performance|sing|sing-along|singalong|celebration|gathering|drive|'
+    r'lunch|luncheon|breakfast|brunch|tea|card|cards|craft|crafts|choir|'
+    r'chorus|recital|potluck|social|play|pageant|service|mass|liturgy|'
+    r'reading|book|books|movie|dance|camp|clinic|workshop|meeting)\b')
+
+
 def classify(summary):
     t = (summary or '').strip().lower()
     if not t:
         return 'event'
     for kind, needles in _CLASSIFY:
-        if any(n in t for n in needles):
-            return kind
+        hits = [n for n in needles if n in t]
+        if not hits:
+            continue
+        if kind == 'no_school' and all(n in _SOFT_OFF_NEEDLES for n in hits):
+            soft = [n for n in hits
+                    if re.search(r'\b%s\b' % n, t)]
+            if not soft or _HELD_EVENT_RE.search(t):
+                continue
+        return kind
     return 'event'
 
 
@@ -3443,6 +3516,7 @@ class _StructuredCalendarHTMLParser(HTMLParser):
         self.saw_calendar_date = False
         self.saw_event_title = False
         self._pending = None
+        self._pending_tag = 'a'
         self._pending_text = []
 
     @staticmethod
@@ -3459,9 +3533,14 @@ class _StructuredCalendarHTMLParser(HTMLParser):
         if 'fsCalendar' in classes and data.get('data-calendar-ids'):
             self.saw_calendar = True
         if 'fsCalendarNextMonth' in classes:
+            # Finalsite stamps the button with today's day of the month
+            # ("2026-11-20" on Oct 20), not the 1st. Requiring "-01" meant
+            # the reader never turned the page, so Pace, Germantown and
+            # Hopkins were saved with one month and no Thanksgiving,
+            # winter or spring break (2026-10-20).
             value = str(data.get('value') or '')[:10]
-            if re.match(r'^\d{4}-\d{2}-01$', value):
-                self.next_month = value
+            if re.match(r'^\d{4}-\d{2}-\d{2}$', value):
+                self.next_month = value[:8] + '01'
         if 'fsCalendarDate' in classes:
             try:
                 year = int(data.get('data-year'))
@@ -3472,7 +3551,18 @@ class _StructuredCalendarHTMLParser(HTMLParser):
                 self.saw_calendar_date = True
             except (TypeError, ValueError):
                 self.current_date = ''
-        if tag.lower() == 'a' and 'fsCalendarEventTitle' in classes:
+        # Two Finalsite themes: "fsCalendarEventTitle", or "fsCalendarTitle
+        # fsCalendarEventLink" (Heritage Prep, Harpeth Hall). A bare
+        # fsCalendarEventLink is an image or read-more link, not a title.
+        is_title = ('fsCalendarEventTitle' in classes
+                    or {'fsCalendarTitle', 'fsCalendarEventLink'} <= classes)
+        # A third theme puts the title in a <div class="fsCalendarEventTitle
+        # fsCalendarEventLink"> with plain text (Heritage Prep).
+        if (self._pending is None and is_title
+                and (tag.lower() == 'a'
+                     or (tag.lower() == 'div'
+                         and 'fsCalendarEventTitle' in classes))):
+            self._pending_tag = tag.lower()
             self.saw_event_title = True
             self._pending = {
                 'date': self.current_date,
@@ -3486,7 +3576,7 @@ class _StructuredCalendarHTMLParser(HTMLParser):
             self._pending_text.append(str(data or ''))
 
     def handle_endtag(self, tag):
-        if tag.lower() != 'a' or self._pending is None:
+        if self._pending is None or tag.lower() != self._pending_tag:
             return
         title = self._pending['title'] or re.sub(
             r'\s+', ' ', ''.join(self._pending_text)).strip()
@@ -3511,9 +3601,12 @@ def _structured_calendar_page(html):
         parser.close()
     except Exception:
         return [], ''
-    if not (parser.saw_calendar and parser.saw_calendar_date
-            and parser.saw_event_title):
+    if not (parser.saw_calendar and parser.saw_calendar_date):
         return [], ''
+    if not parser.saw_event_title:
+        # A real calendar month with nothing on it (Lake Nokomis,
+        # February 2027). No rows, but the next month is still there.
+        return [], parser.next_month
     return _normalize_event_rows(parser.rows), parser.next_month
 
 
@@ -3533,7 +3626,7 @@ def _calendar_month_url(url, month):
 def _structured_calendar_rows(url, first_body, http_get, as_of, budget):
     """Collect one academic year's explicit provider rows with a hard cap."""
     rows, next_month = _structured_calendar_page(first_body)
-    if not rows:
+    if not rows and not next_month:
         return [], []
     followed = []
     seen_pages = {str(url or '').lower().rstrip('/')}
@@ -3550,6 +3643,9 @@ def _structured_calendar_rows(url, first_body, http_get, as_of, budget):
             combined.append(row)
 
     _add(rows)
+    # This month may be empty (Heritage Prep, October 2026); the year is
+    # still there. The empty-month cap below still ends the walk.
+    empty_run = 0 if rows else 1
     academic_end = date_cls(
         academic_year_start(as_of).year + 1, 7, 31)
     pages = 1
@@ -3577,10 +3673,18 @@ def _structured_calendar_rows(url, first_body, http_get, as_of, budget):
             'followed': [],
         })
         if not page_rows:
-            break
-        _add(page_rows)
+            # A quiet month or two is not the end of the year (Lake Nokomis
+            # lists nothing in February or March 2027); three in a row is.
+            empty_run += 1
+            if empty_run >= 3 or not later:
+                break
+        else:
+            empty_run = 0
+            _add(page_rows)
         next_month = later
         pages += 1
+    if not combined:
+        return [], []
     return combined, followed
 
 
@@ -3975,6 +4079,21 @@ def _coerce_extracted_row(item, as_of=None):
     }
 
 
+def _squash_document_text(text):
+    """PDF text with each word on its own line (Wix PDFs: The Brownstone
+    School, 2026-10-20) becomes ordinary lines again. The model read that
+    shape as single days and dropped every range: Thanksgiving, winter,
+    mid-winter and both spring breaks."""
+    out = []
+    for line in str(text or '').split('\n'):
+        line = re.sub(r'[ \t\u00a0]+', ' ', line).strip()
+        if line:
+            out.append(line)
+    if out and sum(len(x.split()) for x in out) <= 1.5 * len(out):
+        return re.sub(r'\s+', ' ', ' '.join(out))
+    return '\n'.join(out)
+
+
 def _claude_extract_dates(text, school_name='', as_of=None, claude_call=None):
     """One Claude call → apply_dates shape. Inject claude_call in tests."""
     today = _iso_today(as_of)
@@ -3987,10 +4106,15 @@ def _claude_extract_dates(text, school_name='', as_of=None, claude_call=None):
         'Only closures, half days, PD days, conferences, first/last day of '
         'school. Skip sports, concerts, PTA, coffee with the principal. '
         'If a date has no year, still emit YYYY-MM-DD using the school year '
-        'in progress (starts August %s). If you cannot tell the day, skip '
+        'in progress (starts August %s). A day range ("25-27 '
+        'Wednesday-Friday", "Dec 18 - Jan 1", "18-1 Friday-Friday" under '
+        'December) is ONE row with date = first day and end_date = last '
+        'day; a range that runs into the next month ends in that month. '
+        'A row the document marks "School Open" or "classes in session" '
+        'is not a closure: skip it. If you cannot tell the day, skip '
         'the row. Never guess.\n\nSchool: %s\nToday: %s\n\nDocument:\n%s'
         % (start.year, school_name or '(unknown)', today,
-           (text or '')[:50000])
+           _squash_document_text(text)[:50000])
     )
 
     return _claude_extract_dates_with(prompt, claude_call, as_of)
