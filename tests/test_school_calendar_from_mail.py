@@ -1,9 +1,11 @@
-"""A school with no public calendar: read the one it mailed the family.
+"""The calendar a school mailed the family comes first.
 
-Alix, 2026-10-20: "It should be impossible for that to happen. Every user
-is a parent who gets school emails." When the school's own website gives
-the live lookup nothing, it searches this family's Gmail for the school's
-own calendar mail this school year (a PDF attached to a welcome letter, an
+Alix, 2026-10-20: "Every user is a parent who gets school emails" and "We
+should be looking through school emails first. We built the public
+calendar search tool in the event that the customer doesn't have school
+dates in their email." Before the school's website, the live lookup
+searches this family's Gmail for the school's own calendar mail this
+school year (a PDF attached to a welcome letter, an
 "important dates" email, a ParentSquare post) and reads it like a calendar
 PDF, under the same trust floor. Only mail the school SENT counts: its own
 domain, or a platform post whose From name is the school. Offline: sqlite
@@ -176,3 +178,40 @@ def test_fetch_is_bounded_and_skips_empty_mail():
                                as_of=TODAY, gmail=gmail, max_messages=3)
     assert [m['id'] for m in got] == ['a', 'c']
     assert gmail.queries[0][1] == 3
+
+
+def test_school_mail_comes_before_the_public_website(tmp_path, monkeypatch):
+    _env(monkeypatch)
+    db, uid = _family(tmp_path, school='Germantown Academy')
+    fetched = []
+
+    def web(url, *a, **k):
+        fetched.append(url)
+        return '', 'text/html', 'http_404'
+
+    mail = [{'id': 'm1', 'sender': 'GA Office <office@germantownacademy.org>',
+             'subject': '2026-27 calendar', 'body': CALENDAR_MAIL}]
+    summary = sc.ensure_calendars_for_user(
+        db, uid, 'fam@example.com',
+        [{'name': 'Sam', 'school': 'Germantown Academy'}],
+        as_of=TODAY, http_get=web, pdf_http_get=web, claude_call=_model,
+        school_mail_fetch=lambda *a, **k: mail)
+    assert summary['stored'] == 1
+    assert not any('germantownacademy.org/calendar' in u for u in fetched)
+
+
+def test_the_website_is_the_fallback_when_mail_has_no_year(tmp_path, monkeypatch):
+    _env(monkeypatch)
+    db, uid = _family(tmp_path, school='Germantown Academy')
+    fetched = []
+
+    def web(url, *a, **k):
+        fetched.append(url)
+        return '', 'text/html', 'http_404'
+
+    sc.ensure_calendars_for_user(
+        db, uid, 'fam@example.com',
+        [{'name': 'Sam', 'school': 'Germantown Academy'}],
+        as_of=TODAY, http_get=web, pdf_http_get=web, claude_call=_model,
+        school_mail_fetch=lambda *a, **k: [])
+    assert 'https://www.germantownacademy.org/calendar' in fetched

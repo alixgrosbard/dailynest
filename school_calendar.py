@@ -4618,10 +4618,12 @@ def _notify_calendar_found(notify, user_email, school, result):
         print('[school-calendar] found-note skipped (non-fatal): %s' % e)
 
 
-# A school with no public calendar still mails one: a PDF attached to a
-# welcome letter, an "important dates" email, a ParentSquare post (Alix,
-# 2026-10-20: "every user is a parent who gets school emails"). The live
-# lookup reads that mail when the school's website gave us nothing.
+# A school mails its calendar: a PDF attached to a welcome letter, an
+# "important dates" email, a ParentSquare post (Alix, 2026-10-20: "We
+# should be looking through school emails first. We built the public
+# calendar search tool in the event that the customer doesn't have school
+# dates in their email"). The live lookup reads that mail BEFORE the
+# school's website, and the website is the fallback.
 SCHOOL_MAIL_MAX = 8
 SCHOOL_MAIL_SECONDS = 25.0
 _SCHOOL_MAIL_WORDS = (
@@ -5012,8 +5014,9 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                     apply_pages=False, email_blobs=None, include_candidate=False,
                     extra_pages=None, read_images=False, sender_domains=None,
                     family_timezone='', family_email='', school_mail=None):
-    """Email ICS/webcal + HTML follow, then site-probe, then PDFs, then a
-    calendar the school mailed this family (`school_mail`, 2026-10-20).
+    """The family's own school mail first: calendar links in it, then a
+    calendar the school mailed (`school_mail`, 2026-10-20). Only then the
+    school's website: site-probe ICS, the public list, pages, PDFs.
 
     execute=True stores an ICS that has structure kinds as active
     (source=email_link when the winning URL came from mail). A PDF or
@@ -5091,13 +5094,30 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                     and hit.get('dates')):
                 break
 
-    # (a2) Site-probe ICS. Skip when email already found closures.
-    probed_url, probed = (None, None)
+    # (a1) The calendar the school mailed this family. Their own school
+    # email comes FIRST; the public website is the fallback for a family
+    # whose mail does not carry the year (Alix, 2026-10-20).
     email_feed = next(
         (h for h in hits if h.get('kind') in ('feed', 'html_feed')
          and h.get('dates')),
         None)
-    if domain and not email_feed:
+    mail_winner = None
+    if school_mail and not email_feed:
+        try:
+            mail_hits = _school_mail_hits(
+                school_mail, school, domain, as_of, claude_call)
+        except Exception as e:
+            print('[school-calendar] school mail read skipped: %s' % type(e).__name__)
+            mail_hits = []
+        hits.extend(mail_hits)
+        trusted = [h for h in mail_hits
+                   if page_dates_trustworthy(clean_page_dates(h.get('dates')), as_of)]
+        if trusted:
+            mail_winner = max(trusted, key=lambda h: h.get('n_structure') or 0)
+
+    # (a2) Site-probe ICS. Skip when email already found closures.
+    probed_url, probed = (None, None)
+    if domain and not email_feed and not mail_winner:
         probed_url, probed = probe_domain(domain, http_get=http_get)
     structure = []
     if probed and probed.ok:
@@ -5108,7 +5128,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     # The public list is used only when this account named that school,
     # or this account's inbox has mail from that school's own site.
     registry_url = ''
-    if scan_pdfs and not email_feed and not structure:
+    if scan_pdfs and not email_feed and not structure and not mail_winner:
         pages = []
         try:
             public = public_calendar_source(school, sender_domains=seen)
@@ -5142,23 +5162,15 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         key=lambda h: h.get('n_structure') or 0, default=None)
     pdf_hits = [h for h in hits if h.get('kind') in ('pdf', 'pdf_unparsed')]
     pdf_struct = [h for h in pdf_hits if h.get('n_structure')]
-    if (school_mail and not email_feed and not structure and not feed_hit
-            and not html_hit and not pdf_struct):
-        try:
-            mail_hits = _school_mail_hits(
-                school_mail, school, domain, as_of, claude_call)
-        except Exception as e:
-            print('[school-calendar] school mail read skipped: %s' % type(e).__name__)
-            mail_hits = []
-        hits.extend(mail_hits)
-        pdf_hits.extend(mail_hits)
-        pdf_struct.extend(mail_hits)
 
     outcome = 'nothing'
     winner = None
     if email_feed:
         outcome = 'found_feed'
         winner = email_feed
+    elif mail_winner:
+        outcome = 'found_pdf'
+        winner = mail_winner
     elif probed and probed.ok and structure:
         outcome = 'found_feed'
         winner = {
