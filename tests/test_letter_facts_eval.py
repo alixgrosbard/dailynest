@@ -250,3 +250,22 @@ def test_a_real_case_grades_the_rendered_row_and_the_stored_row_apart():
     rendered = next(r for r in built['rows'] if r['kind'] == 'event')
     assert rendered['time'] == '10:00 AM'
     assert rendered['draft_time'] == '10:00 AM'
+
+
+def test_blank_ok_never_lets_a_wrong_value_pass():
+    import letter_facts_eval as lfe
+    row = {'kind': 'action', 'title': 'Pay for the trip', 'date': '', 'end_date': '', 'time': '',
+           'location': '', 'kids': [], 'text': 'Pay for the trip $16; $8', 'calendar': False,
+           'description': '', 'section': 'To do', 'nested': False}
+    exp = [{'find': {'kind': 'action', 'title_has': 'Pay'}, 'text_has': ['$15', '$7'], 'blank_ok': True}]
+    assert lfe._check_rows(exp, [row], '')
+    row2 = dict(row, text='Pay for the trip $200 per child')
+    assert lfe._check_rows([{'find': {'kind': 'action'}, 'text_has': '$20 per child', 'blank_ok': True}], [row2], '')
+    bare = dict(row, text='Pay for the trip')
+    assert lfe._check_rows([{'find': {'kind': 'action'}, 'text_has': 'only if your payment remains outstanding',
+                             'blank_ok': True}], [bare], '')
+    blank = dict(row, text='Pay for the trip; deadline unclear', date='')
+    assert not lfe._check_rows([{'find': {'kind': 'action'}, 'text_has': '$15', 'date': '2026-10-23',
+                                 'blank_ok': True}], [blank], '')
+    wrong_day = dict(row, date='2026-10-24')
+    assert lfe._check_rows([{'find': {'kind': 'action'}, 'date': '2026-10-23', 'blank_ok': True}], [wrong_day], '')

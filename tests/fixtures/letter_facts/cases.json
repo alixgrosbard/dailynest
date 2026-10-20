@@ -17288,6 +17288,997 @@
      }
     ]
    }
+  },
+  {
+   "id": "fact_copy_r11_polite_question_is_a_request",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: 'Could you please return ... by Oct 23?' is a request; the reader confirms it.",
+   "emails": [
+    {
+     "id": "r11-pol",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Form",
+     "body": "Hi families,\n\nCould you please return the permission form by Friday, October 23?\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Permission form",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r11-pol",
+        "quote": "Could you please return the permission form by Friday, October 23"
+       },
+       {
+        "role": "deadline",
+        "source": "r11-pol",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "a to-do with its day",
+     "find": {
+      "kind": "action",
+      "title_has": "Permission form"
+     },
+     "date": "2026-10-23"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Permission form",
+      "what": "Could you please return the permission form by Friday, October 23",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Could you please return the permission form by Friday, October 23",
+       "date": "Friday, October 23"
+      },
+      "asked": true,
+      "date": "2026-10-23"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_an_optional_question_is_not_a_request",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: control: an optional ask stays a note.",
+   "emails": [
+    {
+     "id": "r11-may",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Form",
+     "body": "Hi families,\n\nCould you return the permission form if you'd like to?\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Permission form",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r11-may",
+        "quote": "Could you return the permission form if you'd like to"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never a to-do",
+     "find": {
+      "kind": "action",
+      "title_has": "Permission form"
+     },
+     "absent": true
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r11_a_withdrawn_request_leaves_the_list",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: a later 'sent in error; no payment is needed' takes the request off the active list (history kept).",
+   "emails": [
+    {
+     "id": "r11-fee",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r11-oops",
+     "sent": "Tue, 20 Oct 2026 07:30:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nThe field trip fee request was sent in error; no payment is needed.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r11-fee",
+        "quote": "Please pay the field trip fee by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r11-fee",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no active Pay task",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "absent": true
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The field trip fee request was sent in error",
+      "kind": "todo",
+      "status": "no_action_needed",
+      "quotes": {
+       "what": "The field trip fee request was sent in error",
+       "status": "no payment is needed"
+      },
+      "asked": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_a_reminder_keeps_the_request",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: control: a later reminder keeps it.",
+   "emails": [
+    {
+     "id": "r11-fee2",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r11-again",
+     "sent": "Tue, 20 Oct 2026 07:30:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nReminder: please pay the field trip fee by Friday, October 30.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r11-fee2",
+        "quote": "Please pay the field trip fee by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r11-fee2",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "still owed",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "Reminder: please pay the field trip fee by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Reminder: please pay the field trip fee by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_an_unsure_reader_never_withdraws",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: control: an uncertain reader answer is never proof the request is gone.",
+   "emails": [
+    {
+     "id": "r11-fee3",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 30.\n\nMs. Ortiz"
+    },
+    {
+     "id": "r11-oops3",
+     "sent": "Tue, 20 Oct 2026 07:30:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nThe field trip fee request was sent in error; no payment is needed.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r11-fee3",
+        "quote": "Please pay the field trip fee by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r11-fee3",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "still listed, with a check",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "text_has": "check:"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     },
+     {
+      "item": "Field trip fee",
+      "what": "The field trip fee request was sent in error",
+      "kind": "todo",
+      "status": "uncertain",
+      "quotes": {
+       "what": "The field trip fee request was sent in error",
+       "status": "sent in error"
+      },
+      "asked": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_a_title_carries_no_condition",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: a title is built from the accepted facts only: 'cash only' and 'required for everyone' never ride in the label.",
+   "emails": [
+    {
+     "id": "r11-cash",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 30.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee, cash only, required for everyone",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r11-cash",
+        "quote": "Please pay the field trip fee by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r11-cash",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no condition in the title",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "text_lacks": [
+      "cash only",
+      "required for everyone"
+     ]
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_a_plain_title_stays",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: control: a plain label is kept.",
+   "emails": [
+    {
+     "id": "r11-plain",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Field trip fee",
+     "body": "Hi families,\n\nPlease pay the field trip fee by Friday, October 30.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Field trip fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r11-plain",
+        "quote": "Please pay the field trip fee by Friday, October 30"
+       },
+       {
+        "role": "deadline",
+        "source": "r11-plain",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "plain title",
+     "find": {
+      "kind": "action",
+      "title_has": "Field trip fee"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Field trip fee",
+      "what": "Please pay the field trip fee by Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please pay the field trip fee by Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "asked": true,
+      "date": "2026-10-30"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_an_amount_without_its_unit_is_not_agreement",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: the reader reads '$20 per child'; the copy '$20' is not the same fact.",
+   "emails": [
+    {
+     "id": "r11-unit",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Zoo trip",
+     "body": "Hi families,\n\nThe zoo trip is $20 per child, due Friday, October 30.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Zoo trip",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r11-unit",
+        "quote": "The zoo trip is $20 per child, due Friday, October 30"
+       },
+       {
+        "role": "amount",
+        "source": "r11-unit",
+        "quote": "$20",
+        "value": "$20"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never $20 without 'per child'",
+     "find": {
+      "kind": "action",
+      "title_has": "Zoo trip"
+     },
+     "text_lacks": "$20"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Zoo trip",
+      "what": "The zoo trip is $20 per child, due Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "The zoo trip is $20 per child, due Friday, October 30",
+       "amount": "$20 per child"
+      },
+      "asked": true,
+      "amount": "$20 per child"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_an_amount_with_its_unit_agrees",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: control: the same unit on both sides prints.",
+   "emails": [
+    {
+     "id": "r11-unit2",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Zoo trip",
+     "body": "Hi families,\n\nThe zoo trip is $20 per child, due Friday, October 30.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Zoo trip",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r11-unit2",
+        "quote": "The zoo trip is $20 per child, due Friday, October 30"
+       },
+       {
+        "role": "amount",
+        "source": "r11-unit2",
+        "quote": "$20 per child",
+        "value": "$20 per child"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "$20 per child",
+     "find": {
+      "kind": "action",
+      "title_has": "Zoo trip"
+     },
+     "text_has": "$20 per child"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Zoo trip",
+      "what": "The zoo trip is $20 per child, due Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "The zoo trip is $20 per child, due Friday, October 30",
+       "amount": "$20 per child"
+      },
+      "asked": true,
+      "amount": "$20 per child"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_both_readers_misreading_a_shared_sentence_is_refused",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: in a sentence with two days, the reader's day must sit inside its own words for the item.",
+   "emails": [
+    {
+     "id": "r11-sh",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nPicture day is Friday, October 23 and the book fair is Monday, October 26.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r11-sh",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the fair is never Oct 23",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date_not": "2026-10-23"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "the book fair is Monday, October 26",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "the book fair is Monday, October 26",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_a_shared_sentence_read_from_the_items_own_words",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: control: the day inside the item's own words prints.",
+   "emails": [
+    {
+     "id": "r11-sh2",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nPicture day is Friday, October 23 and the book fair is Monday, October 26.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r11-sh2",
+        "quote": "Monday, October 26",
+        "value": "2026-10-26"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Oct 26",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-26"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "the book fair is Monday, October 26",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "the book fair is Monday, October 26",
+       "date": "Monday, October 26"
+      },
+      "date": "2026-10-26"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_a_reader_label_never_vouches_for_another_items_words",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: item 'Picture day' with a quote about the book fair certifies nothing.",
+   "emails": [
+    {
+     "id": "r11-lab",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nThe book fair is Friday, October 30. Picture day is Thursday, October 22.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Picture day",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r11-lab",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "picture day is never Oct 30",
+     "find": {
+      "kind": "event",
+      "title_has": "Picture day"
+     },
+     "date_not": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Picture day",
+      "what": "The book fair is Friday, October 30",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "date": "2026-10-30"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_a_reader_label_with_its_own_words",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: control.",
+   "emails": [
+    {
+     "id": "r11-lab2",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nThe book fair is Friday, October 30. Picture day is Thursday, October 22.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Picture day",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r11-lab2",
+        "quote": "Picture day is Thursday, October 22",
+        "value": "2026-10-22"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Oct 22",
+     "find": {
+      "kind": "event",
+      "title_has": "Picture day"
+     },
+     "date": "2026-10-22"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Picture day",
+      "what": "Picture day is Thursday, October 22",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "Picture day is Thursday, October 22",
+       "date": "Thursday, October 22"
+      },
+      "date": "2026-10-22"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_another_events_rain_date_never_rides_along",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: a rain date belongs to the event whose words hold it.",
+   "emails": [
+    {
+     "id": "r11-rain",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23. The picnic is Saturday, October 24 (rain date Sunday, October 25).\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r11-rain",
+        "quote": "The book fair is Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no rain date on the book fair",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-23",
+     "text_lacks": "rain date"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Book fair",
+      "what": "The book fair is Friday, October 23",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is Friday, October 23",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23",
+      "alternates": [
+       {
+        "kind": "rain_date",
+        "date": "2026-10-25",
+        "quote": "rain date Sunday, October 25"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r11_an_events_own_rain_date_rides_along",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-21",
+   "note": "Review round 11 of PR 689: control.",
+   "emails": [
+    {
+     "id": "r11-rain2",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Hi families,\n\nThe book fair is Friday, October 23. The picnic is Saturday, October 24 (rain date Sunday, October 25).\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Picnic",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r11-rain2",
+        "quote": "The picnic is Saturday, October 24",
+        "value": "2026-10-24"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the picnic keeps its rain date as a note",
+     "find": {
+      "kind": "event",
+      "title_has": "Picnic"
+     },
+     "date": "2026-10-24",
+     "text_has": "rain date"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "item": "Picnic",
+      "what": "The picnic is Saturday, October 24 (rain date Sunday, October 25)",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The picnic is Saturday, October 24 (rain date Sunday, October 25)",
+       "date": "Saturday, October 24"
+      },
+      "date": "2026-10-24",
+      "alternates": [
+       {
+        "kind": "rain_date",
+        "date": "2026-10-25",
+        "quote": "rain date Sunday, October 25"
+       }
+      ]
+     }
+    ]
+   }
   }
  ]
 }

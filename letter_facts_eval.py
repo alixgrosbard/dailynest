@@ -60,7 +60,10 @@ not displayed facts, and are read from the stored record on both.
 
 ``blank_ok`` on an expectation (fact-copy cases with no second reader):
 a day, last day, clock, place or kid that is blank passes; a wrong one
-never does. ``absent_or_undated``: no row, or only an undated one.
+never does. An expected amount may be missing only when the row prints
+no amount at all, and an expected condition only when the row carries a
+check line or is a neutral note. ``absent_or_undated``: no row, or only
+an undated one.
 
     python letter_facts_eval.py run        # every case, pass or fail, why
     python letter_facts_eval.py diff       # today's run against the baseline
@@ -608,10 +611,16 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
             if exp.get('no_time') and _norm(h['time']):
                 fails.append(f'{label}: must carry no clock, has "{h["time"]}" ({d})')
             for s in _as_list(exp.get('text_has')):
-                # With ``blank_ok``, an amount or condition left blank is
-                # fine; a check line must still be there.
-                if blank_ok and not _norm(s).startswith(('check', 'deadline')):
-                    continue
+                # With ``blank_ok`` only a MISSING fact passes, never a
+                # wrong one: an amount may be missing only when the row
+                # prints no amount at all; a condition only when the row
+                # says it needs checking (a check line, or a neutral note),
+                # never as a bare request for everyone.
+                if blank_ok and _norm(s) not in _norm(h['text']) and not _norm(s).startswith(('check', 'deadline')):
+                    if '$' in s and '$' not in h['text']:
+                        continue
+                    if '$' not in s and ('check:' in _norm(h['text']) or _norm(h['title']).startswith('note from')):
+                        continue
                 if _norm(s) not in _norm(h['text']):
                     fails.append(f'{label}: the row never says "{s}" ({d})')
             any_of = _as_list(exp.get('text_has_any'))

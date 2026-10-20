@@ -891,12 +891,21 @@ _CONDITION_CLAUSE_RE = re.compile(
     r"\b(?:only if|if|unless|in case|as long as|provided that|once)\b[^.;!?]*", re.I)
 
 
+_POLITE_ASK_RE = re.compile(
+    r'\b(?:could|would|can|will)\s+you\s+(?:please|kindly)\s+(?=(?:' + _ASK_VERBS + r')\b)', re.I)
+
+
 def is_ask(span_text: str) -> bool:
     """A span asks the family to do something only when the obligation is
     stated plainly: no negation, nothing optional, no modal, no question.
     A condition ("only if your payment remains outstanding") does not undo
     an ask; ``ask_condition`` keeps its words. Default: not an ask."""
     text = _norm_ws(span_text)
+    if _POLITE_ASK_RE.search(text):
+        # "Could you please return the form by Friday?": a polite request,
+        # not a maybe. Anything optional beside it still undoes it.
+        rest = _POLITE_ASK_RE.sub(' ', text).replace('?', ' ')
+        return not (_NOT_ASKED_RE.search(rest) or _OPTIONAL_RE.search(rest))
     if not _ASK_FORM_RE.search(text):
         return False
     return not (_NOT_ASKED_RE.search(text) or _OPTIONAL_RE.search(text))
@@ -1153,7 +1162,13 @@ _LABEL_STRIP_RE = re.compile(
     r'saturday|sunday)s?\b'
     # An abbreviation only as a day ("Sat.", "Fri, Oct"), never "SAT prep"
     # or "Sun safety".
-    r'|\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:\.|,|(?=\s+\d))', re.I)
+    r'|\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:\.|,|(?=\s+\d))'
+    # A condition is a fact too: it prints only from an accepted span,
+    # never from the label ("cash only", "required for everyone").
+    r'|\b(?:cash|check|card|venmo|online)\s+only\b|\bonly\s+(?:for|if)\b[^,;()]*'
+    r'|\b(?:required|mandatory|optional)(?:\s+(?:for\s+)?(?:everyone|all(?:\s+\w+)?))?\b'
+    r'|\bfor\s+(?:everyone|all\s+(?:students|families|grades))\b'
+    r'|\b(?:free|no\s+cost)\b', re.I)
 
 
 def framing_only(label: str) -> Tuple[str, bool]:
@@ -1167,6 +1182,7 @@ def framing_only(label: str) -> Tuple[str, bool]:
     cleaned = re.split(r';|\s[-\u2013\u2014]\s', cleaned)[0]
     cleaned = _LABEL_STRIP_RE.sub(' ', cleaned)
     cleaned = re.sub(r'[(\[]\s*[)\]]', ' ', cleaned)
+    cleaned = re.sub(r'(?:\s*,\s*){2,}', ', ', cleaned)
     cleaned = re.sub(r'\s+([,.;:])', r'\1', cleaned)
     prev = None
     while prev != cleaned:
@@ -1912,6 +1928,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             full = _src_text(r)
             k_lo, k_hi = _clause_of(full, r['span']['start'], r['span']['end'])
             clause = full[k_lo:k_hi]
+            if _POLITE_ASK_RE.search(clause):
+                clause = _POLITE_ASK_RE.sub(' ', clause).replace('?', ' ')
             if is_ask(text) and not (_NOT_ASKED_RE.search(clause) or _OPTIONAL_RE.search(clause)):
                 ask_span = r
                 _record('ask', _norm_ws(text), r)

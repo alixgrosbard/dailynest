@@ -467,6 +467,9 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
         settle_status(row, None, counts)
         return
 
+    for field in reading.get('_unpaired_fields') or ():
+        if any(f['field'] == field and not f.get('blanked') for f in facts):
+            _blank(field, 'not_the_items_own_words')
     status = reading.get('status')
     row_kids = [k.strip() for k in str(row.get('child') or '').split(',') if k.strip()]
     ask_text = ' '.join(str(f.get('value') or '') for f in facts if f['field'] == 'ask')
@@ -526,7 +529,10 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
         if f['field'] == 'amount' and not f.get('blanked'):
             want = sorted(re.findall(fc.AMOUNT_PATTERN, str(f.get('value') or '')))
             got = sorted(re.findall(fc.AMOUNT_PATTERN, str(reading.get('amount') or '')))
-            if want and want == got:
+            # The number and its unit are one fact: "$20" is not "$20 per child".
+            same_unit = _norm(fc.copy_amount(str(f.get('value') or ''))[0]) == \
+                _norm(fc.copy_amount(str(reading.get('amount') or ''))[0])
+            if want and want == got and same_unit:
                 _agreed('amount', f.get('value'))
             else:
                 _blank('amount', 'reader_disagrees')
@@ -655,6 +661,16 @@ def _lends(text: str, entry_unit, what: str, loc, field: str, item: str = '') ->
     return False
 
 
+def _names_one_word(text: str, loc, item: str) -> bool:
+    """The sentence holding ``loc`` names the item by one of its own long
+    words ("If it rains, the carnival will be ..."): enough for a rain or
+    "if" day, which is only ever printed as a condition."""
+    import fact_copy as fc
+    lo, hi = fc.sentence_bounds(text, loc[0])
+    have = {_norm_token(w) for w, _a, _b in _tokens(text[lo:hi])}
+    return any(len(w) >= 5 and w in have for w in item_words(item))
+
+
 def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> List[dict]:
     """The reader's own inventory of one email part, kept only where code
     can check it: the entry's naming words are in the part, and each value
@@ -735,6 +751,8 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
             akind = str(a.get('kind') or '').strip().lower()
             aloc = _locate(text, a.get('quote'), lo, hi)
             if akind in ('conditional', 'rain_date') and aloc is not None and \
+                    (_lends(text, entry_unit, what_q, aloc, 'condition', item)
+                     or _names_one_word(text, aloc, item)) and \
                     _quote_states_date(str(a.get('quote')), str(a.get('date') or ''), sent):
                 alts.append({'kind': akind, 'date': str(a.get('date'))[:10],
                              'quote': text[aloc[0]:aloc[1]], '_loc': aloc})
@@ -780,6 +798,7 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
             inside_own = _e['_loc'][0] <= loc[0] and loc[1] <= _e['_loc'][1]
             return not inside_own and any(a <= loc[0] and loc[1] <= b for a, b in _o)
         keep = [(c, loc) for c, loc in zip(e['conditions'], e['_cond_locs']) if not _foreign(loc)]
+        e['_alternates_raw'] = [a for a in e.get('_alternates_raw') or [] if not _foreign(a['_loc'])]
         e['conditions'] = [c for c, _l in keep]
         e['_cond_locs'] = [loc for _c, loc in keep]
         for name, loc in list(e['_locs'].items()):
@@ -855,6 +874,7 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
     started = time.monotonic()
     calls = 0
     left_out: List[dict] = []
+    seen_messages: List[tuple] = []
 
     def _may_call():
         if max_calls is not None and calls >= max_calls:
@@ -931,6 +951,7 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
                                          'source': sid, 'start': loc[0] - offsets[sid],
                                          'end': loc[1] - offsets[sid]})
         counts['reader_entries'] = int(counts.get('reader_entries', 0)) + len(entries)
+        seen_messages.append((mid, body.get('sent'), entries))
         picks = {}
         if matcher is not None and idxs and entries and not _may_call():
             calls += 1
@@ -967,14 +988,79 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
                 compare_row(rows[i], {'_unreadable': True, '_why': 'reader_no_matching_item'}, counts)
                 continue
             used.add(id(e))
-            compare_row(rows[i], e, counts)
+            compare_row(rows[i], dict(e, _unpaired_fields=_unpaired(rows[i], e, text, offsets)), counts)
         for e in entries:
             if id(e) not in used:
                 left_out.append({'what': e['what'][:160], 'kind': e['kind'], 'date': e.get('date'),
                                  'quote': e['what'][:240], 'source': mid})
+    _withdrawn(rows, seen_messages, counts, kid_names)
     if left_out:
         counts['reader_left_out'] = len(left_out)
     return left_out
+
+
+_FIELD_LOC = {'date': ('date', 'date'), 'time': ('start_time', 'time'), 'amount': ('amount', 'amount')}
+
+
+def _unpaired(row: dict, e: dict, text: str, offsets: dict) -> List[str]:
+    """Fields whose value sits in a sentence holding two or more values of
+    its kind, where the reader's own words for this item do not hold that
+    value, or the reader and the writer point at different words. Both
+    readers misassigning a shared sentence is no agreement."""
+    import fact_copy as fc
+    out = []
+    for f in row.get('_facts') or []:
+        if f['field'] not in _FIELD_LOC or f.get('blanked'):
+            continue
+        key, kind = _FIELD_LOC[f['field']]
+        rloc = e['_locs'].get(key)
+        if not rloc:
+            continue
+        lo, hi = fc.sentence_bounds(text, rloc[0])
+        if fc._clusters(text, lo, hi, kind) < 2:
+            continue
+        off = offsets.get(f.get('source'))
+        inside = e['_loc'][0] <= rloc[0] and rloc[1] <= e['_loc'][1]
+        same_words = off is not None and f['start'] + off < rloc[1] and rloc[0] < f['end'] + off
+        if not (inside and same_words):
+            out.append(f['field'])
+    return out
+
+
+def _withdrawn(rows: List[dict], by_message: List[tuple], counts: dict, kid_names) -> None:
+    """A request a LATER email says is withdrawn or already handled ("sent
+    in error; no payment is needed") leaves the active list and keeps its
+    history, when the reader's quote for it is in that email and is about
+    the same obligation. An unsure answer is never that proof: it adds a
+    check line."""
+    import fact_copy as fc
+    for row in rows:
+        if row.get('_fact_copy_kind') != 'action' or row.get('_fact_copy_state') != 'open':
+            continue
+        a = row.get('_anchor') or {}
+        mine = a.get('source', '').split('#')[0]
+        sent = next((d for mid, d, _es in by_message if mid == mine), None)
+        label = row.get('_label') or ''
+        for mid, d, entries in by_message:
+            if mid == mine or (sent and d and d <= sent):
+                continue
+            for e in entries:
+                if not fc._name_in(e['what'], label):
+                    continue
+                if e.get('status') in ('done', 'no_action_needed') and e.get('asked') is False and \
+                        e.get('_status_quote') and same_obligation(
+                            f"{label} {' '.join(str(f.get('value') or '') for f in row.get('_facts') or [] if f['field'] == 'ask')}",
+                            f"{e['what']} {e['_status_quote']}", [], kid_names, same_sentence=True):
+                    row['_fact_copy_state'] = 'no_action_needed'
+                    row['_withdrawn_by'] = {'source': mid, 'quote': e['_status_quote']}
+                    counts['reader_request_withdrawn'] = int(counts.get('reader_request_withdrawn', 0)) + 1
+                    break
+                if e.get('status') == 'uncertain':
+                    desc = str(row.get('description') or '')
+                    if NOTE['done'] not in desc:
+                        row['description'] = (desc + '; ' if desc else '') + NOTE['done']
+            if row.get('_fact_copy_state') != 'open':
+                break
 
 
 def no_reader(rows: List[dict], counts: dict) -> None:
