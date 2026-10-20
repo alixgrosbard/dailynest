@@ -153,7 +153,8 @@ def test_a_one_word_confirmation_never_closes_a_specific_tryout_signup():
                   task('Soccer', text="You're registered for soccer.",
                        message_id='b', sent_at='2026-10-05T09:00')],
               kids=KIDS3)
-    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    (rec,) = [r for r in s.records.values() if r.kind == 'task'
+              and r.message_ids[:1] == ['a']]
     assert rec.status == OPEN
 
 
@@ -165,7 +166,8 @@ def test_a_full_confirmation_still_closes_it():
                        text="Jack, you're registered for Tsunami soccer "
                             "tryouts on Oct 20.", message_id='b',
                        sent_at='2026-10-05T09:00')], kids=KIDS3)
-    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    (rec,) = [r for r in s.records.values() if r.kind == 'task'
+              and r.message_ids[:1] == ['a']]
     assert rec.status == DONE
 
 
@@ -225,7 +227,8 @@ def test_a_twelve_dollar_receipt_never_closes_the_family_pack():
                        text='Thank you for your order of $12.',
                        message_id='b', sent_at='2026-10-05T09:00')],
               kids=KIDS)
-    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    (rec,) = [r for r in s.records.values() if r.kind == 'task'
+              and r.message_ids[:1] == ['a']]
     assert rec.status == OPEN
 
 
@@ -238,7 +241,8 @@ def test_mias_rsvp_receipt_never_closes_jacks_rsvp():
     s.add(task('Birthday party',
                text="Thanks for your RSVP to Mia's birthday party.",
                message_id='b', sent_at='2026-10-05T09:00'))
-    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    (rec,) = [r for r in s.records.values() if r.kind == 'task'
+              and r.message_ids[:1] == ['a']]
     assert rec.status == OPEN
 
 
@@ -327,7 +331,8 @@ def test_a_receipt_that_says_unsettled_never_closes(text):
                        sent_at='2026-10-01T09:00')], kids=KIDS)
     s.add(task("Mira's soccer fee", text=text, message_id='b',
                sent_at='2026-10-05T09:00'))
-    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    (rec,) = [r for r in s.records.values() if r.kind == 'task'
+              and r.message_ids[:1] == ['a']]
     assert rec.status == OPEN
 
 
@@ -337,7 +342,8 @@ def test_a_receipt_for_another_purchase_never_closes_the_fee():
     s.add(task("Mira's soccer uniform",
                text="Payment successful for Mira's soccer uniform.",
                message_id='b', sent_at='2026-10-05T09:00'))
-    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    (rec,) = [r for r in s.records.values() if r.kind == 'task'
+              and r.message_ids[:1] == ['a']]
     assert rec.status == OPEN
 
 
@@ -348,7 +354,8 @@ def test_a_day_stated_in_the_receipt_words_must_be_the_tasks_day():
                        text="You're registered for the Oct 20 pottery class.",
                        message_id='b', sent_at='2026-10-05T09:00')],
               kids=KIDS)
-    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    (rec,) = [r for r in s.records.values() if r.kind == 'task'
+              and r.message_ids[:1] == ['a']]
     assert rec.status == OPEN
 
 
@@ -359,7 +366,8 @@ def test_no_day_proof_no_close():
                        text="You're registered for the pottery class.",
                        message_id='b', sent_at='2026-10-05T09:00')],
               kids=KIDS)
-    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    (rec,) = [r for r in s.records.values() if r.kind == 'task'
+              and r.message_ids[:1] == ['a']]
     assert rec.status == OPEN
 
 
@@ -372,7 +380,8 @@ def test_a_shared_thread_is_day_proof():
                        message_id='b', thread_id='t1',
                        sent_at='2026-10-05T09:00')],
               kids=KIDS)
-    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    (rec,) = [r for r in s.records.values() if r.kind == 'task'
+              and r.message_ids[:1] == ['a']]
     assert rec.status == DONE
 
 
@@ -427,3 +436,113 @@ def test_rsvp_and_pay_stays_a_payment_until_paid():
 def test_store_note_names_machine_edits():
     import item_state_shadow
     assert 'MACHINE edits' in item_state_shadow.STORE_NOTE
+
+
+# --- sixth review round: independent review of 74e585a (2026-10-20) ---
+
+@pytest.mark.parametrize('text', [
+    'Forms due Oct 25. No action needed if you already submitted it.',
+    'No action needed for 5th grade.',
+    'No action needed for most families: the PTA covered it.',
+])
+def test_conditional_no_action_never_closes(text):
+    s = build(U, [task('Submit picture day form', '2026-10-25',
+                       message_id='a', sent_at='2026-10-01T09:00')],
+              kids=KIDS)
+    s.add(task('Picture day form', text=text, message_id='b',
+               sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_already_covered_wording_never_closes_a_fee():
+    s = build(U, [task('Pay field trip fee $20', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Field trip fee $20',
+               text='Already covered by the PTA for most families.',
+               message_id='b', sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_a_different_stated_day_refuses_even_in_the_same_thread():
+    s = build(U, [task('Sign up for snack day', '2026-10-20', thread_id='T',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task('Snack day',
+                       text='Thanks for signing up for snack day on Oct 27!',
+                       thread_id='T', message_id='b',
+                       sent_at='2026-10-05T09:00')], kids=KIDS)
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+@pytest.mark.parametrize('task_title, receipt_title, text', [
+    ('Pay soccer fee', 'Soccer fee',
+     'Payment received for spring soccer fee.'),
+    ('RSVP to the fall festival', 'Fall festival',
+     'Thanks for your RSVP to the fall festival volunteer shift Oct 25.'),
+])
+def test_extra_item_words_in_the_receipt_refuse(task_title, receipt_title,
+                                                text):
+    s = build(U, [task(task_title, message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task(receipt_title, text=text, message_id='b',
+               sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+@pytest.mark.parametrize('title', [
+    'Soccer: registration complete, payment pending',
+    'Soccer registration confirmed, medical form due Oct 30',
+    'Spot confirmed? Order yearbook by Oct 30',
+])
+def test_a_real_todo_with_receipt_words_is_kept(title):
+    s = build(U, [task(title, '2026-10-30', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    assert len(s.records) == 1
+    assert list(s.records.values())[0].status == OPEN
+
+
+@pytest.mark.parametrize('a, b, kind', [
+    ('Fall festival', 'Fall festival bake sale', 'event'),
+    ('Book fair', 'Book fair volunteer shift', 'event'),
+    ('Buy tickets', 'Buy raffle tickets', 'task'),
+    ('Pay for field trip', 'Pay for field trip lunch', 'task'),
+])
+def test_a_word_only_one_side_states_keeps_two_items(a, b, kind):
+    mk = ev if kind == 'event' else task
+    s = build(U, [mk(a, '2026-10-24', message_id='a',
+                     sent_at='2026-10-01T09:00'),
+                  mk(b, '2026-10-24', message_id='b',
+                     sent_at='2026-10-02T09:00')], kids=KIDS)
+    assert len(s.records) == 2
+
+
+def test_a_second_undo_keeps_the_schools_newer_day():
+    s = build(U, [ev('Book fair', '2026-10-20', message_id='a',
+                     sent_at='2026-10-01T09:00', legacy_id='event:e1'),
+                  ev('Book fair moved to Oct 29', '2026-10-29',
+                     message_id='b', sent_at='2026-10-08T09:00')],
+              [ParentAction('correct', at='2026-10-02T09:00',
+                            legacy_id='event:e1', role=EVENT_DAY,
+                            value='2026-10-21'),
+               ParentAction('correct', at='2026-10-03T09:00',
+                            legacy_id='event:e1', role=EVENT_DAY,
+                            value='2026-10-22'),
+               ParentAction('undo', at='2026-10-09T09:00',
+                            legacy_id='event:e1'),
+               ParentAction('undo', at='2026-10-10T09:00',
+                            legacy_id='event:e1')], kids=KIDS)
+    (rec,) = s.records.values()
+    assert rec.day() == '2026-10-29'
+
+
+def test_dont_need_to_sign_for_one_grade_never_closes_an_undated_form():
+    s = build(U, [task('Submit picture day form', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Picture day form',
+               text="You don't need to sign anything for 5th grade.",
+               message_id='b', sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN

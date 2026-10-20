@@ -202,9 +202,13 @@ _PAID_RE = re.compile(
     r"(receipt|confirmation) for your (payment|order|purchase)|"
     r"order (is )?(confirmed|complete|placed)|has been paid|paid in full)\b")
 _NO_ACTION_RE = re.compile(
-    r"\b(no action (is )?(needed|required)|nothing (you need )?to do|"
-    r"you don'?t need to (do anything|send|sign|pay|register|rsvp|bring)|"
-    r"already (taken care of|covered))\b")
+    r"\b(no action (is )?(needed|required)|nothing (you need )?to do)\b")
+# A no-action note closes nothing when it is conditional or scoped to some
+# families ("if you already submitted it", "for 5th grade", "for most").
+_CONDITIONAL_RE = re.compile(
+    r"\b(if|unless|except|only|most|some|many|several|certain|partial|"
+    r"partially|in case|provided|as long as|grade|grades|families who|"
+    r"students who|those who)\b")
 # The ONLY wordings that can close a task, one ask type each.
 _RECEIPT_FORMS = (
     (TASK_SIGNUP, re.compile(
@@ -586,15 +590,16 @@ def _siblings_conflict(a: frozenset, b: frozenset) -> bool:
 
 
 def identities_match(a: frozenset, b: frozenset) -> bool:
-    """Both state an identity and one is inside the other."""
+    """Both state an identity and it is the SAME identity. A word only one
+    side states ("Fall festival" vs "Fall festival bake sale", "Buy
+    tickets" vs "Buy raffle tickets") is a different item, not a detail.
+    Pass core identities (place clause removed) so "Concert at Lincoln
+    Hall" is still the concert."""
     if not a or not b:
         return False
     if _siblings_conflict(a, b):
         return False
-    small, big = (a, b) if len(a) <= len(b) else (b, a)
-    # Subset: every word the smaller side states (numbers included) is on
-    # the bigger side; a word only the bigger side states is a detail.
-    return small <= big
+    return a == b
 
 
 # First names that are also ordinary words; they only count when used the
@@ -862,7 +867,9 @@ class ItemState:
                 continue
             if m.kind == 'task' and rec.ask_type != ttype:
                 continue
-            if not identities_match(rec.identity, ident):
+            if not identities_match(core_identity(rec.title, self.kids),
+                                    core_identity(m.title,
+                                                  self._kid_words(m))):
                 continue
             persons = persons_in(m.title, self.kids)
             if rec.persons and persons and rec.persons != persons:
@@ -1060,19 +1067,38 @@ class ItemState:
             return None                    # an ask that mentions a receipt
 
         def refuse(why):
+            # Logged, and the message goes on as an ordinary mention: a
+            # real to-do with receipt words in it ("registration complete,
+            # payment pending") is kept, never swallowed.
             self.unresolved.append({'title': m.title, 'message_id':
                                     m.message_id, 'why': why})
-            return ''
+            return None
         rest = _NO_ACTION_RE.sub(' ', ev)   # "No action needed" is the form
         if '?' in ev or _UNSETTLED_RE.search(rest) or \
                 _RECEIPT_DENY_RE.search(rest):
             return refuse('receipt_not_unconditional')
+        if no_action and _CONDITIONAL_RE.search(rest):
+            return refuse('no_action_conditional')
         if no_action and forms or len(forms) > 1:
             return refuse('receipt_ambiguous_type')
         status = NO_ACTION if no_action else DONE
         rtype = next(iter(forms)) if forms else ''
         conf_words = f'{m.title} {m.text}'
         title_ident = identity_words(m.title, self._kid_words(m))
+        # Every item word in the receipt's own receipt sentences must belong
+        # to the task: "Payment received for spring soccer fee" names
+        # "spring", so it is not the receipt for "Pay soccer fee".
+        def item_words(sentence):
+            for _, pat in _RECEIPT_FORMS:
+                sentence = pat.sub(' ', sentence)
+            return identity_words(_NO_ACTION_RE.sub(' ', sentence),
+                                  self._kid_words(m))
+        sentences = (_SENTENCE_SPLIT_RE.split(plain(m.title))
+                     + _SENTENCE_SPLIT_RE.split(plain(m.text)))
+        sentence_ident = frozenset().union(*[
+            item_words(sentence) for sentence in sentences
+            if any(pat.search(sentence) for _, pat in _RECEIPT_FORMS)
+            or _NO_ACTION_RE.search(sentence)] or [frozenset()])
         conf_people = persons_in(conf_words, self.kids)
         conf_amounts = amounts_of(conf_words) | (
             frozenset([m.amount]) if m.amount else frozenset())
@@ -1092,6 +1118,8 @@ class ItemState:
                 return False
             if not r.identity or r.identity != title_ident:
                 return False
+            if not sentence_ident <= r.identity:
+                return False
             if (r.persons - task_kids(r)) != (conf_people - named):
                 return False
             if task_kids(r) != named:
@@ -1102,6 +1130,8 @@ class ItemState:
                           or (m.thread_id and f'thread:{m.thread_id}'
                               in r.source_keys))
             days = {d for d in (r.day(), self._linked_day(r)) if d}
+            if days and conf_days and not (days & conf_days):
+                return False               # a different stated day refuses
             if days and not stable and not (days & conf_days):
                 return False
             if (r.amounts or conf_amounts) and not (r.amounts & conf_amounts):
@@ -1191,7 +1221,9 @@ class ItemState:
                 rec.facts[role] = Fact(value=c['source_value'], role=role,
                                        message_id=c['source_message_id'],
                                        sent_at=c['source_sent_at'])
-                rec.conflicts = [x for x in rec.conflicts if x['role'] != role]
+                # The conflict stays on the record (it is history): a
+                # second Undo of an earlier fix must find it again.
+                c['resolved_by_undo'] = True
             elif role == 'kid':
                 rec.kid = last['prev']
             elif last['prev'] is None:
