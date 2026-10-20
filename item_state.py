@@ -1,0 +1,837 @@
+"""One lasting record per family item (letter accuracy slice 3, SHADOW).
+
+The plan (Notion, "The plan to fix the letters", rows "Task state and
+carry" and "Duplicate finalizer") says the letter forgets and repeats
+because a stored row is not an item: a reminder email, a reworded copy or
+our own rewrite becomes a new row, and a decision that two rows are one
+thing lives for one run. This module is the item itself, built from
+mentions in date order. Nothing in a send path imports it; it is read by
+the shadow runner (``item_state_shadow.py``) and by the reversible
+backfill plan (``item_state_migration.py``).
+
+What one record is:
+  * one id for an event and a SEPARATE id for its sign-up or payment
+    deadline (a task), linked by ``for_item_id``;
+  * one id per occurrence of a repeated class (a different day with no
+    stated move is a different occurrence, never a change);
+  * pickup and drop-off are different items, and so are separate
+    purchases (a different order number or amount blocks a merge);
+  * every fact keeps its role (event day, end day, start time, place,
+    deadline), the message that stated it and when that message was sent;
+    plus the kid or group, a condition, a status (open, cancelled, done,
+    no_action) and a history of every change and refusal.
+
+How a record may change (explicit updates only):
+  * a newer message must STATE the change (moved / rescheduled / new
+    date / new time / now at / extended / cancelled / confirmed / paid /
+    no action needed). A different date or time without those words is a
+    different occurrence; silence or a missing detail is never a change;
+  * "newer" is proven by the message's own sent time. An older or
+    undated message never overrides a fact;
+  * a confirmation closes only the matching task for that kid or booking:
+    same ask type, same identity words, same kid (or no kid named and no
+    sibling with the same task open), same booking reference when both
+    state one. Anything ambiguous closes nothing and is logged;
+  * Done, Hide, Undo and parent corrections are applied as parent actions
+    and win: inference never reopens a parent-done or parent-hidden item
+    and never overwrites a corrected field (a newer stated change to a
+    corrected field is logged as ``conflict_with_parent``, value kept).
+
+Identity follows docs/letter-accuracy-root-cause.md ("Same fact, more
+than one mention"): a stable source key (ICS UID plus occurrence day, or
+the stored row id) wins; otherwise both mentions must state an identity
+(distinctive words, generic nouns aside) and one must be inside the
+other, with the same role words (pickup / drop-off), the same ask type,
+compatible kids and no disagreeing schedule fact. When unsure, two items
+stay two items.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html as _html
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+# --- vocabulary -------------------------------------------------------------
+
+OPEN, CANCELLED, DONE, NO_ACTION = 'open', 'cancelled', 'done', 'no_action'
+STATUSES = (OPEN, CANCELLED, DONE, NO_ACTION)
+
+EVENT_DAY, END_DAY, START_TIME, PLACE, DEADLINE = (
+    'event_day', 'end_day', 'start_time', 'place', 'deadline')
+ROLES = (EVENT_DAY, END_DAY, START_TIME, PLACE, DEADLINE)
+
+# A to-do still owed after its day (a form, a payment) stays active this
+# many days past its deadline, like the letter's own grace.
+OVERDUE_GRACE_DAYS = 3
+
+GENERIC_NOUNS = frozenset("""
+practice class game meeting rehearsal session event reminder activity
+appointment update info information notice news newsletter
+""".split())
+
+_STOP = frozenset("""
+a an the and or of to for in on at by with from about as is are be your our
+my their his her its this that these those next before after due until up
+out off into over all any some new please need needs today tomorrow tonight
+week day days morning afternoon evening pm am re vs via per will has have
+been was were it we you they them us me i if so do does did not no yes
+monday tuesday wednesday thursday friday saturday sunday mon tue tues wed
+thu thur thurs fri sat sun january february march april may june july
+august september october november december jan feb mar apr jun jul aug sep
+sept oct nov dec here there just also only every each
+""".split())
+
+# Ask verbs: they say what KIND of task it is, not which thing it is about.
+_ASK_VERBS = frozenset("""
+register sign signup enroll rsvp reply respond pay payment fee submit
+complete fill return send bring buy order purchase book reserve confirm
+renew approve upload download schedule
+""".split())
+
+_NUMBER_WORDS = {'one': '1', 'two': '2', 'three': '3', 'four': '4',
+                 'five': '5', 'six': '6', 'seven': '7', 'eight': '8',
+                 'nine': '9', 'ten': '10', 'single': '1', 'pair': '2'}
+
+# Words that make a different item even when everything else agrees.
+ROLE_WORDS = frozenset({'pickup', 'dropoff', 'arrival', 'dismissal'})
+_SIBLING_WORDS = (frozenset({'boys', 'girls'}), frozenset({'varsity', 'jv'}),
+                  frozenset({'upper', 'lower'}), frozenset({'adult', 'child'}))
+
+_JOIN_PHRASES = (
+    (re.compile(r'\bpick[\s-]*ups?\b'), 'pickup'),
+    (re.compile(r'\bdrop[\s-]*offs?\b'), 'dropoff'),
+    (re.compile(r'\bsign[\s-]*ups?\b'), 'signup'),
+    (re.compile(r'\bchildren\b|\bkids?\b|\bchild\b'), 'child'),
+    (re.compile(r'\badults?\b'), 'adult'),
+)
+
+# Ask types. A confirmation of one never closes another.
+TASK_SIGNUP, TASK_RSVP, TASK_PAYMENT, TASK_PURCHASE, TASK_FORM = (
+    'signup', 'rsvp', 'payment', 'purchase', 'form')
+TASK_PICKUP, TASK_DROPOFF, TASK_OTHER = 'pickup', 'dropoff', 'other'
+_TASK_TYPE_RES = (
+    (TASK_RSVP, re.compile(r'\brsvp\b')),
+    (TASK_PAYMENT, re.compile(r'\b(pay|paid|payment|fee|tuition|dues|invoice|'
+                              r'balance|venmo)\b')),
+    (TASK_PURCHASE, re.compile(r'\b(buy|order|purchase|tickets?)\b')),
+    (TASK_SIGNUP, re.compile(r'\b(register|registration|registering|signup|'
+                             r'enroll|enrollment|book|reserve|booking)\b')),
+    (TASK_FORM, re.compile(r'\b(form|permission|slip|waiver|submit|'
+                           r'fill out|sign)\b')),
+    (TASK_PICKUP, re.compile(r'\bpickup\b')),
+    (TASK_DROPOFF, re.compile(r'\bdropoff\b')),
+)
+_CONFIRM_CLOSES = {TASK_SIGNUP, TASK_RSVP, TASK_FORM}
+_PAID_CLOSES = {TASK_PAYMENT, TASK_PURCHASE}
+
+# --- explicit change words ---------------------------------------------------
+# Only these let a newer message change a stated fact or a status.
+
+_CANCEL_RE = re.compile(
+    r"\b(cancel+ed|cancel+ation|called off|will not be held|"
+    r"will not take place|is off\b|has been scrapped)")
+_POSTPONE_RE = re.compile(r'\b(postponed|delayed until further notice)\b')
+_DATE_CHANGE_RE = re.compile(
+    r"\b(moved|rescheduled|postponed|new date|new day|changed to|"
+    r"date change|now (on|being held on|scheduled for)|instead of|"
+    r"pushed (back|to)|will now be|has been changed)\b")
+_TIME_CHANGE_RE = re.compile(
+    r"\b(new time|time change|now (at|starts at|begins at)|"
+    r"moved to \d|starts? later|starts? earlier|rescheduled|"
+    r"changed to \d|will now (start|begin))\b")
+_PLACE_CHANGE_RE = re.compile(
+    r"\b(new location|location change|moved to the|now (at|in) the|"
+    r"will now be (held )?(at|in))\b")
+_DEADLINE_CHANGE_RE = re.compile(
+    r"\b(extended|new deadline|deadline (has been )?(moved|changed)|"
+    r"now due|due date (has been )?(moved|changed))\b")
+_CONFIRM_RE = re.compile(
+    r"\b(confirmed|you(?:'| a)re (all )?(registered|signed up|"
+    r"enrolled|booked)|registration (is )?complete|"
+    r"thanks? (you )?for (registering|signing up|enrolling|your rsvp|"
+    r"submitting|booking)|we(?:'ve| have)? received your (rsvp|form|"
+    r"registration|submission)|rsvp (received|recorded)|"
+    r"successfully (registered|submitted|signed up|enrolled|booked))\b")
+_PAID_RE = re.compile(
+    r"\b(paid|payment (received|confirmed|successful|complete|processed)|"
+    r"receipt|thanks? (you )?for your (payment|order|purchase)|"
+    r"order (confirmed|complete|placed))\b")
+_NO_ACTION_RE = re.compile(
+    r"\b(no action (is )?(needed|required)|nothing (you need )?to do|"
+    r"no need to|you don'?t need to|already (taken care of|covered))\b")
+# Anything that says "not settled" defeats a confirmation in the same text.
+_UNSETTLED_RE = re.compile(
+    r"\b(not (yet )?(confirmed|registered|paid|complete)|unconfirmed|"
+    r"pending|wait ?list(ed)?|under review|not guaranteed|unpaid|"
+    r"payment (failed|declined)|if you (have not|haven'?t)|"
+    r"please (confirm|register|pay|rsvp))\b")
+_REFERENCE_RE = re.compile(
+    r"\b(?:order|booking|confirmation|reservation|ticket|receipt|invoice)"
+    r"\s*(?:#|no\.?|number|num)\s*:?\s*([a-z0-9-]{3,})", re.I)
+_AMOUNT_RE = re.compile(r'\$\s?(\d+(?:\.\d{2})?)')
+
+
+def plain(text) -> str:
+    """The compare form: entities decoded, lower case, one dash mark,
+    'a.m.' -> 'am', whitespace collapsed (the doc's one compare rule)."""
+    s = _html.unescape(str(text or '')).lower()
+    s = re.sub(r'[‐-―−]', '-', s)
+    s = s.replace('’', "'").replace(' ', ' ')
+    s = re.sub(r'\b([ap])\.m\.', r'\1m', s)
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def _stem(word: str) -> str:
+    if len(word) > 3 and word.endswith('ies'):
+        return word[:-3] + 'y'
+    if len(word) > 3 and word.endswith('s') and not word.endswith('ss'):
+        return word[:-1]
+    return word
+
+
+_MONTH = (r'(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?')
+_DATE_WORDS_RE = re.compile(
+    r'\b\d{4}-\d{2}-\d{2}\b'
+    r'|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b'
+    r'|\b' + _MONTH + r'\s*\d{1,2}(?:st|nd|rd|th)?(?:\s*[-,]\s*\d{1,2}'
+    r'(?:st|nd|rd|th)?)?(?:,?\s*\d{4})?\b'
+    r'|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b')
+
+# Words a settle or change message uses that never say WHICH item.
+_NOT_IDENTITY = frozenset("""
+thank thanks received confirmed confirmation successfully registered
+registering registration signed enrolled booked paid payment receipt
+moved rescheduled postponed cancelled canceled cancellation changed change
+new now instead time date location deadline extended reminder final last
+chance still open
+""".split())
+
+
+def _joined(text: str) -> str:
+    s = _DATE_WORDS_RE.sub(' ', plain(text))
+    for pat, rep in _JOIN_PHRASES:
+        s = pat.sub(rep, s)
+    return s
+
+
+def kid_names(kid_label) -> frozenset:
+    """'Jack,Lucie' / 'Jack & Lucie' -> {'jack', 'lucie'}. Family/blank -> {}."""
+    parts = re.split(r'\s*(?:,|&|\+|/|\band\b)\s*', plain(kid_label))
+    return frozenset(p for p in (x.strip() for x in parts)
+                     if p and p not in ('family', 'unknown', 'both', 'all',
+                                        'none'))
+
+
+def identity_words(title, kids=()) -> frozenset:
+    """The distinctive words that say WHICH thing this is. Generic nouns,
+    ask verbs, kid names, days and months are not identity. Numbers are
+    (two child tickets is not one adult ticket)."""
+    kidset = {plain(k) for k in kids}
+    out = set()
+    for raw in re.findall(r"[a-z0-9]+(?:'[a-z]+)?", _joined(title)):
+        word = raw.split("'")[0]
+        word = _NUMBER_WORDS.get(word, word)
+        if (word in _STOP or word in GENERIC_NOUNS or word in kidset
+                or word in _NOT_IDENTITY):
+            continue
+        if word in _ASK_VERBS and word not in ROLE_WORDS:
+            continue
+        if not word.isdigit() and len(word) < 2:
+            continue
+        out.add(_stem(word))
+    return frozenset(out)
+
+
+def task_type(title, text='') -> str:
+    s = _joined(f'{title} {text}')
+    for name, pat in _TASK_TYPE_RES:
+        if pat.search(s):
+            return name
+    return TASK_OTHER
+
+
+def reference_of(text) -> str:
+    m = _REFERENCE_RE.search(str(text or ''))
+    return m.group(1).lower() if m else ''
+
+
+def amounts_of(text) -> frozenset:
+    return frozenset(_AMOUNT_RE.findall(str(text or '')))
+
+
+# --- inputs ------------------------------------------------------------------
+
+@dataclass
+class Mention:
+    """One thing one message said about one item, already extracted.
+
+    ``sent_at`` is the message's own sent/received time (ISO). Without it
+    a mention can create or support an item but can never change one."""
+    kind: str                     # 'event' | 'task'
+    title: str
+    message_id: str = ''
+    thread_id: str = ''
+    ics_uid: str = ''
+    sent_at: str = ''
+    date: str = ''                # event day, or a task's deadline
+    end_date: str = ''
+    time: str = ''                # HH:MM
+    place: str = ''
+    kid: str = ''                 # kid or group label; '' = not stated
+    condition: str = ''
+    text: str = ''                # the evidence words (description, quote)
+    previous_date: str = ''       # "moved FROM" day when the source says it
+    for_title: str = ''           # a task's event, when the source ties it
+    legacy_id: str = ''           # 'event:<id>' / 'action:<id>' (stored row)
+    reference: str = ''           # order / booking number; read from text if ''
+    amount: str = ''
+
+
+@dataclass
+class ParentAction:
+    """Done / hide / undo / correct, by the parent. Always wins."""
+    action: str                   # 'done' | 'hide' | 'undo' | 'correct'
+    at: str = ''
+    item_id: str = ''
+    legacy_id: str = ''
+    role: str = ''                # for 'correct': a role, or 'kid'
+    value: str = ''
+
+
+@dataclass
+class Fact:
+    value: str
+    role: str
+    message_id: str = ''
+    sent_at: str = ''
+    quote: str = ''
+
+
+@dataclass
+class Record:
+    item_id: str
+    kind: str
+    title: str
+    identity: frozenset
+    role_words: frozenset
+    ask_type: str = ''
+    kid: str = ''
+    condition: str = ''
+    status: str = OPEN
+    status_message_id: str = ''
+    status_at: str = ''
+    facts: dict = field(default_factory=dict)
+    history: list = field(default_factory=list)
+    source_keys: set = field(default_factory=set)
+    legacy_ids: set = field(default_factory=set)
+    message_ids: list = field(default_factory=list)
+    for_item_id: str = ''
+    for_title: str = ''
+    reference: str = ''
+    amounts: frozenset = frozenset()
+    parent_done_at: str = ''
+    parent_hidden_at: str = ''
+    parent_corrected: dict = field(default_factory=dict)
+
+    def fact(self, role) -> str:
+        f = self.facts.get(role)
+        return f.value if f else ''
+
+    def day(self) -> str:
+        return self.fact(EVENT_DAY if self.kind == 'event' else DEADLINE)
+
+    def to_dict(self) -> dict:
+        return {
+            'item_id': self.item_id, 'kind': self.kind, 'title': self.title,
+            'ask_type': self.ask_type, 'kid': self.kid,
+            'condition': self.condition, 'status': self.status,
+            'status_message_id': self.status_message_id,
+            'facts': {r: {'value': f.value, 'message_id': f.message_id,
+                          'sent_at': f.sent_at}
+                      for r, f in sorted(self.facts.items())},
+            'for_item_id': self.for_item_id, 'reference': self.reference,
+            'legacy_ids': sorted(self.legacy_ids),
+            'message_ids': list(self.message_ids),
+            'parent_done_at': self.parent_done_at,
+            'parent_hidden_at': self.parent_hidden_at,
+            'parent_corrected': dict(self.parent_corrected),
+            'history': list(self.history),
+        }
+
+
+# --- helpers -----------------------------------------------------------------
+
+def _day(value) -> str:
+    s = str(value or '').strip()
+    return s[:10] if re.match(r'^\d{4}-\d{2}-\d{2}', s) else ''
+
+
+def _clock(value) -> str:
+    s = str(value or '').strip()
+    m = re.match(r'^(\d{1,2}):(\d{2})', s)
+    return f'{int(m.group(1)):02d}:{m.group(2)}' if m else ''
+
+
+def _newer(a: str, b: str) -> bool:
+    """Is sent time ``a`` provably after ``b``? Unknown is never newer."""
+    return bool(a) and (not b or str(a) > str(b))
+
+
+def _kids_compatible(a: str, b: str) -> bool:
+    ka, kb = kid_names(a), kid_names(b)
+    if not ka or not kb:
+        return True
+    return ka == kb
+
+
+def _siblings_conflict(a: frozenset, b: frozenset) -> bool:
+    """Boys vs girls, varsity vs JV, child vs adult: never one item. A
+    word only one side states ("tickets" vs "child tickets") is a detail."""
+    for pair in _SIBLING_WORDS:
+        if (a & pair) and (b & pair) and (a & pair) != (b & pair):
+            return True
+    return False
+
+
+def identities_match(a: frozenset, b: frozenset) -> bool:
+    """Both state an identity and one is inside the other."""
+    if not a or not b:
+        return False
+    if _siblings_conflict(a, b):
+        return False
+    small, big = (a, b) if len(a) <= len(b) else (b, a)
+    # Subset: every word the smaller side states (numbers included) is on
+    # the bigger side; a word only the bigger side states is a detail.
+    return small <= big
+
+
+def _evidence(m: Mention) -> str:
+    return plain(f'{m.title} {m.text}')
+
+
+def _item_id(user_id, m: Mention, identity) -> str:
+    if m.ics_uid:
+        basis = f'{user_id}|ics|{m.ics_uid}|{m.date}'
+    elif m.legacy_id:
+        basis = f'{user_id}|legacy|{m.legacy_id}'
+    else:
+        basis = (f'{user_id}|{m.kind}|{m.message_id}|'
+                 f'{" ".join(sorted(identity))}|{m.date}|{m.time}|'
+                 f'{plain(m.kid)}')
+    return 'it_' + hashlib.sha1(basis.encode('utf-8')).hexdigest()[:16]
+
+
+# --- the state ---------------------------------------------------------------
+
+class ItemState:
+    """Every lasting item for one family, built mention by mention."""
+
+    def __init__(self, user_id: str, kids=()):
+        self.user_id = str(user_id or '')
+        self.kids = tuple(kids or ())
+        self.records: dict = {}
+        self.unresolved: list = []
+        self._legacy: dict = {}
+
+    # ---- lookups
+    def resolve_legacy(self, legacy_id: str) -> str:
+        return self._legacy.get(str(legacy_id or ''), '')
+
+    def get(self, item_id: str):
+        return self.records.get(item_id)
+
+    def _kid_words(self, m: Mention) -> tuple:
+        return tuple(self.kids) + tuple(kid_names(m.kid))
+
+    # ---- building
+    def apply(self, mentions, parent_actions=()):
+        """Apply mentions oldest first (sent time, then message id), then
+        every parent action in time order. Parent actions are applied
+        last on purpose: whatever inference did, the parent wins."""
+        ordered = sorted(mentions, key=lambda m: (m.sent_at or '',
+                                                  m.message_id or '',
+                                                  m.legacy_id or ''))
+        for m in ordered:
+            self.add(m)
+        for a in sorted(parent_actions, key=lambda a: a.at or ''):
+            self.parent(a)
+        self._link_tasks()
+        return self
+
+    def add(self, m: Mention) -> str:
+        if m.kind not in ('event', 'task'):
+            return ''
+        m.date = _day(m.date)
+        m.end_date = _day(m.end_date)
+        m.time = _clock(m.time)
+        m.previous_date = _day(m.previous_date)
+        if not m.reference:
+            m.reference = reference_of(f'{m.title} {m.text}')
+        ev = _evidence(m)
+
+        # A confirmation, a payment receipt or a no-action note settles a
+        # task; it never becomes a to-do of its own.
+        settled = self._settle(m, ev)
+        if settled is not None:
+            return settled
+
+        target = self._match(m, ev)
+        if target == 'ambiguous':
+            self.unresolved.append({'title': m.title, 'message_id':
+                                    m.message_id, 'why': 'ambiguous_match'})
+            return ''
+        if target is None:
+            return self._create(m)
+        self._update(target, m, ev)
+        return target.item_id
+
+    def _create(self, m: Mention) -> str:
+        ident = identity_words(m.title, self._kid_words(m))
+        rec = Record(
+            item_id=_item_id(self.user_id, m, ident), kind=m.kind,
+            title=m.title.strip(), identity=ident,
+            role_words=ident & ROLE_WORDS,
+            ask_type=task_type(m.title, m.text) if m.kind == 'task' else '',
+            kid=m.kid.strip(), condition=m.condition.strip(),
+            reference=m.reference, for_title=m.for_title,
+            amounts=amounts_of(f'{m.title} {m.text}') | (
+                frozenset([m.amount]) if m.amount else frozenset()))
+        # Two different mentions can hash the same only when they are the
+        # same stored row or the same ICS occurrence; otherwise salt.
+        while rec.item_id in self.records:
+            rec.item_id = 'it_' + hashlib.sha1(
+                (rec.item_id + '+').encode()).hexdigest()[:16]
+        if m.kind == 'event':
+            self._set(rec, EVENT_DAY, m.date, m)
+            self._set(rec, END_DAY, m.end_date if m.end_date != m.date
+                      else '', m)
+            self._set(rec, START_TIME, m.time, m)
+            self._set(rec, PLACE, m.place, m)
+        else:
+            self._set(rec, DEADLINE, m.date, m)
+        status_ev = _evidence(m)
+        if m.kind == 'event' and _CANCEL_RE.search(status_ev):
+            rec.status, rec.status_message_id, rec.status_at = (
+                CANCELLED, m.message_id, m.sent_at)
+        self._note(rec, m, 'created', '', rec.day())
+        self._attach_keys(rec, m)
+        self.records[rec.item_id] = rec
+        return rec.item_id
+
+    def _set(self, rec, role, value, m, change=False):
+        if not value:
+            return
+        rec.facts[role] = Fact(value=value, role=role,
+                               message_id=m.message_id, sent_at=m.sent_at,
+                               quote=(m.text or m.title)[:200])
+
+    def _note(self, rec, m, change, old, new, note=''):
+        rec.history.append({'at': m.sent_at if m else '', 'message_id':
+                            m.message_id if m else '', 'change': change,
+                            'old': old, 'new': new, 'note': note})
+
+    def _attach_keys(self, rec, m):
+        if m.ics_uid:
+            rec.source_keys.add(f'ics:{m.ics_uid}:{m.date}')
+        if m.thread_id:
+            rec.source_keys.add(f'thread:{m.thread_id}')
+        if m.message_id and m.message_id not in rec.message_ids:
+            rec.message_ids.append(m.message_id)
+        if m.legacy_id:
+            rec.legacy_ids.add(m.legacy_id)
+            self._legacy[m.legacy_id] = rec.item_id
+
+    # ---- identity
+    def _candidates(self, m: Mention, ev: str, *, allow_change: bool):
+        ident = identity_words(m.title, self._kid_words(m))
+        roles = ident & ROLE_WORDS
+        ttype = task_type(m.title, m.text) if m.kind == 'task' else ''
+        amounts = amounts_of(f'{m.title} {m.text}')
+        out = []
+        for rec in self.records.values():
+            if rec.kind != m.kind:
+                continue
+            if m.ics_uid and any(k.startswith(f'ics:{m.ics_uid}:')
+                                 for k in rec.source_keys):
+                # Same UID: same series. Occurrence is the day unless the
+                # source says it moved.
+                if (f'ics:{m.ics_uid}:{m.date}' in rec.source_keys
+                        or (allow_change and m.previous_date
+                            and rec.day() == m.previous_date)):
+                    out.append((10, rec))
+                continue
+            if rec.role_words != roles:
+                continue
+            if m.kind == 'task' and rec.ask_type != ttype:
+                continue
+            if not identities_match(rec.identity, ident):
+                continue
+            if not _kids_compatible(rec.kid, m.kid):
+                continue
+            if rec.reference and m.reference and rec.reference != m.reference:
+                continue
+            if rec.amounts and amounts and not (rec.amounts & amounts):
+                continue
+            out.append((len(rec.identity & ident), rec))
+        return out
+
+    def _schedule_agrees(self, rec, m) -> bool:
+        """Every schedule fact both state agrees."""
+        if rec.kind == 'event':
+            pairs = ((rec.fact(EVENT_DAY), m.date),
+                     (rec.fact(START_TIME), m.time))
+        else:
+            pairs = ((rec.fact(DEADLINE), m.date),)
+        return all(not a or not b or a == b for a, b in pairs)
+
+    def _states_change(self, rec, m, ev) -> bool:
+        if rec.kind == 'event':
+            return bool(_DATE_CHANGE_RE.search(ev)
+                        or _TIME_CHANGE_RE.search(ev))
+        return bool(_DEADLINE_CHANGE_RE.search(ev))
+
+    def _match(self, m: Mention, ev: str):
+        if m.legacy_id and m.legacy_id in self._legacy:
+            return self.records[self._legacy[m.legacy_id]]
+        cands = self._candidates(m, ev, allow_change=True)
+        agreeing = [(s, r) for s, r in cands if s == 10
+                    or self._schedule_agrees(r, m)]
+        if agreeing:
+            return self._pick(agreeing)
+        # A stated change may move an item off its old day or time.
+        movers = [(s, r) for s, r in cands
+                  if r.status == OPEN and self._states_change(r, m, ev)]
+        if m.previous_date:
+            movers = [(s, r) for s, r in movers if r.day() == m.previous_date]
+        if movers:
+            return self._pick(movers)
+        return None
+
+    @staticmethod
+    def _pick(scored):
+        scored = sorted(scored, key=lambda p: -p[0])
+        if len(scored) > 1 and scored[0][0] == scored[1][0]:
+            return 'ambiguous'
+        return scored[0][1]
+
+    # ---- change
+    def _update(self, rec, m, ev):
+        before = len(rec.history)
+        self._attach_keys(rec, m)
+        if not m.kid and not rec.kid:
+            pass
+        elif m.kid and not rec.kid and 'kid' not in rec.parent_corrected:
+            rec.kid = m.kid.strip()
+        if m.kind == 'event':
+            plan = ((EVENT_DAY, m.date, _DATE_CHANGE_RE),
+                    (END_DAY, m.end_date if m.end_date != m.date else '',
+                     _DATE_CHANGE_RE),
+                    (START_TIME, m.time, _TIME_CHANGE_RE),
+                    (PLACE, m.place, _PLACE_CHANGE_RE))
+        else:
+            plan = ((DEADLINE, m.date, _DEADLINE_CHANGE_RE),)
+        for role, value, change_re in plan:
+            if not value:
+                continue                    # silence is never a change
+            old = rec.fact(role)
+            if not old:
+                self._set(rec, role, value, m)
+                self._note(rec, m, f'filled:{role}', '', value)
+                continue
+            if old == value:
+                continue
+            if not change_re.search(ev):
+                self._note(rec, m, f'refused:{role}', old, value,
+                           'no stated change')
+                continue
+            if not _newer(m.sent_at, rec.facts[role].sent_at):
+                self._note(rec, m, f'refused:{role}', old, value,
+                           'not newer than the fact it would replace')
+                continue
+            if role in rec.parent_corrected:
+                self._note(rec, m, 'conflict_with_parent', old, value,
+                           f'parent set {role}; parent value kept')
+                continue
+            self._set(rec, role, value, m)
+            self._note(rec, m, f'changed:{role}', old, value)
+        if rec.kind == 'event':
+            if _CANCEL_RE.search(ev):
+                self._status(rec, m, CANCELLED)
+            elif _POSTPONE_RE.search(ev) and not m.date:
+                if _newer(m.sent_at, (rec.facts.get(EVENT_DAY)
+                                      or Fact('', '')).sent_at):
+                    old = rec.fact(EVENT_DAY)
+                    rec.facts.pop(EVENT_DAY, None)
+                    self._note(rec, m, 'postponed', old, '',
+                               'new day not stated yet')
+        if len(rec.history) == before:
+            self._note(rec, m, 'supported', '', '')
+
+    def _status(self, rec, m, status):
+        if rec.status == status:
+            return
+        if rec.parent_done_at or rec.parent_hidden_at:
+            self._note(rec, m, 'status_refused', rec.status, status,
+                       'parent action wins')
+            return
+        since = rec.status_at if rec.status != OPEN else rec.history[0]['at']
+        if not _newer(m.sent_at, since) and not (
+                m.message_id and m.message_id == rec.history[0]['message_id']):
+            self._note(rec, m, 'status_refused', rec.status, status,
+                       'not proven newer than what it would replace')
+            return
+        old = rec.status
+        rec.status, rec.status_message_id, rec.status_at = (
+            status, m.message_id, m.sent_at)
+        self._note(rec, m, f'status:{status}', old, status)
+
+    # ---- confirmations
+    def _settle(self, m: Mention, ev: str):
+        """A message that says an ask is settled closes only the matching
+        open task, or returns None when the message settles nothing."""
+        if _UNSETTLED_RE.search(ev) or '?' in plain(m.title):
+            return None
+        if _NO_ACTION_RE.search(ev):
+            closes, status = None, NO_ACTION
+        elif _PAID_RE.search(ev):
+            closes, status = _PAID_CLOSES, DONE
+        elif _CONFIRM_RE.search(ev):
+            closes, status = _CONFIRM_CLOSES, DONE
+        else:
+            return None
+        # A settle message about an event ("the game is confirmed") is a
+        # repeat of the event, not a task closure; let it fall through.
+        if m.kind == 'event' and status == DONE:
+            return None
+        ident = identity_words(m.title, self._kid_words(m))
+        ttype = task_type(m.title, m.text)
+        def type_fits(r):
+            if closes is None:
+                return True
+            if r.ask_type not in closes:
+                return False
+            # A registration receipt never settles an RSVP or a form; a
+            # payment and a purchase receipt are the same kind of proof.
+            return (ttype in (r.ask_type, TASK_OTHER)
+                    or (closes is _PAID_CLOSES and ttype in closes))
+        open_tasks = [r for r in self.records.values()
+                      if r.kind == 'task' and r.status == OPEN
+                      and not r.parent_done_at and not r.parent_hidden_at
+                      and type_fits(r)
+                      and identities_match(r.identity, ident)]
+        if m.reference:
+            open_tasks = [r for r in open_tasks
+                          if not r.reference or r.reference == m.reference]
+        named = kid_names(m.kid)
+        if named:
+            hits = [r for r in open_tasks if kid_names(r.kid) == named]
+        else:
+            hits = open_tasks
+            kids_seen = {kid_names(r.kid) for r in hits}
+            if len(kids_seen) > 1:
+                self.unresolved.append({
+                    'title': m.title, 'message_id': m.message_id,
+                    'why': 'confirmation_names_no_kid_and_siblings_match'})
+                return ''
+        if len(hits) != 1:
+            if hits:
+                self.unresolved.append({'title': m.title, 'message_id':
+                                        m.message_id,
+                                        'why': 'confirmation_matches_several'})
+            elif m.kind == 'task':
+                # Settles nothing we know; record it, never as a to-do.
+                self.unresolved.append({'title': m.title, 'message_id':
+                                        m.message_id,
+                                        'why': 'confirmation_matches_nothing'})
+            return ''
+        rec = hits[0]
+        if not _newer(m.sent_at, rec.history[0]['at']):
+            self._note(rec, m, 'status_refused', rec.status, status,
+                       'confirmation not newer than the ask')
+            return rec.item_id
+        self._attach_keys(rec, m)
+        self._status(rec, m, status)
+        return rec.item_id
+
+    # ---- parent
+    def parent(self, a: ParentAction):
+        item_id = a.item_id or self.resolve_legacy(a.legacy_id)
+        rec = self.records.get(item_id)
+        if rec is None:
+            return
+        entry = {'at': a.at, 'message_id': '', 'change': f'parent:{a.action}',
+                 'old': '', 'new': a.value, 'note': a.role}
+        if a.action == 'done':
+            rec.parent_done_at = a.at or 'unknown'
+        elif a.action == 'hide':
+            rec.parent_hidden_at = a.at or 'unknown'
+        elif a.action == 'undo':
+            rec.parent_done_at = ''
+            rec.parent_hidden_at = ''
+        elif a.action == 'correct' and a.role:
+            if a.role == 'kid':
+                entry['old'] = rec.kid
+                rec.kid = a.value
+            elif a.role in ROLES:
+                entry['old'] = rec.fact(a.role)
+                rec.facts[a.role] = Fact(value=a.value, role=a.role,
+                                         message_id='parent', sent_at=a.at)
+            rec.parent_corrected[a.role] = a.value
+        rec.history.append(entry)
+
+    # ---- event / task link
+    def _link_tasks(self):
+        events = [r for r in self.records.values() if r.kind == 'event']
+        for rec in self.records.values():
+            if rec.kind != 'task' or rec.for_item_id:
+                continue
+            want = identity_words(rec.for_title, self.kids) if rec.for_title \
+                else rec.identity
+            hits = [e for e in events
+                    if identities_match(e.identity, want)
+                    and _kids_compatible(e.kid, rec.kid)
+                    and (not rec.day() or not e.day() or rec.day() <= e.day())]
+            if len(hits) == 1:
+                rec.for_item_id = hits[0].item_id
+
+    # ---- reading
+    def why_closed(self, rec, today_iso: str) -> str:
+        """'' when the item belongs in today's active letter, else why not."""
+        if rec.parent_hidden_at:
+            return 'parent_hid'
+        if rec.parent_done_at:
+            return 'parent_done'
+        if rec.status != OPEN:
+            return rec.status
+        if rec.kind == 'event':
+            last = rec.fact(END_DAY) or rec.fact(EVENT_DAY)
+            if last and last < today_iso:
+                return 'expired'
+        else:
+            deadline = rec.fact(DEADLINE)
+            if deadline:
+                try:
+                    cutoff = (datetime.strptime(today_iso, '%Y-%m-%d')
+                              - timedelta(days=OVERDUE_GRACE_DAYS)
+                              ).strftime('%Y-%m-%d')
+                except ValueError:
+                    cutoff = today_iso
+                if deadline < cutoff:
+                    return 'expired'
+        return ''
+
+    def active(self, today_iso: str):
+        return [r for r in self.records.values()
+                if not self.why_closed(r, today_iso)]
+
+    def snapshot(self) -> list:
+        return [r.to_dict() for r in sorted(self.records.values(),
+                                            key=lambda r: r.item_id)]
+
+
+def build(user_id, mentions, parent_actions=(), kids=()) -> ItemState:
+    return ItemState(user_id, kids=kids).apply(list(mentions),
+                                               list(parent_actions))
