@@ -1053,9 +1053,10 @@ def _withdrawn(rows: List[dict], by_message: List[tuple], counts: dict, kid_name
     payment is needed") never closes the task in this shadow: closing
     reuses the reviewed narrow-close rules of item state (PR 687) once that
     lands. Until then a withdrawal that passes every check here only adds
-    a neutral check line, and the task stays active. Refused outright: a
-    quoted or forwarded part, a part not newer than the request (by its
-    own sent day), a request whose day is unknown, still-owed or reminder
+    a neutral check line, and the task stays active. A withdrawal later in
+    the request's own email counts (placed after the request by its
+    verified status quote). Refused outright: a quoted or forwarded part,
+    another part not newer than the request (by its own sent day), a request whose day is unknown, still-owed or reminder
     wording, and any grade, class, teacher, trip or year word the row does
     not have."""
     import fact_copy as fc
@@ -1072,10 +1073,23 @@ def _withdrawn(rows: List[dict], by_message: List[tuple], counts: dict, kid_name
         own = ' '.join([label] + [str(f.get('quote') or '') for f in row.get('_facts') or []])
         own_scope = {m.group(0).casefold() for m in _SCOPE_WORD_RE.finditer(own)}
         for mid, _d, entries, *_x in by_message:
+            # The request's own email counts too, but only for a withdrawal
+            # written AFTER the request in it ("Please pay ... Update: sent
+            # in error"), placed by the reader's verified status quote.
+            after = None
             if mid == mine:
-                continue
+                offsets = _x[1] if len(_x) > 1 else {}
+                if a.get('source') not in offsets:
+                    continue
+                after = offsets[a['source']] + int(a.get('start') or 0)
             for e in entries:
-                if e.get('_quoted') or not e.get('_sent') or e['_sent'] <= sent:
+                if e.get('_quoted'):
+                    continue
+                if after is not None:
+                    loc = (e.get('_locs') or {}).get('status')
+                    if not loc or loc[0] <= after:
+                        continue
+                elif not e.get('_sent') or e['_sent'] <= sent:
                     continue
                 words = f"{e['what']} {e.get('_status_quote') or ''}"
                 if not fc._name_in(e['what'], label) or _NOT_A_WITHDRAWAL_RE.search(words):

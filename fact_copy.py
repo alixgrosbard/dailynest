@@ -898,6 +898,10 @@ _CONDITION_CLAUSE_RE = re.compile(
     r"\b(?:only if|if|unless|in case|as long as|provided that|once)\b[^.;!?]*", re.I)
 
 
+_OPTIONAL_IF_RE = re.compile(
+    r"\b(?:if|when)\s+(?:you\s+(?:are|'re)\s+able|you\s+can|you\s+have\s+(?:one|any|some|time|a\s+(?:chance|moment|minute))|"
+    r"possible|interested|convenient|you(?:'d|\s+would)?\s+like|you\s+wish|you\s+want|you\s+get\s+a\s+chance|"
+    r"(?:it\s+is|it's)\s+(?:possible|convenient))\b", re.I)
 _POLITE_ASK_RE = re.compile(
     r'\b(?:could|would|can|will)\s+you\s+(?:please|kindly)\s+(?=(?:' + _ASK_VERBS + r')\b)(?!pay\s+attention)', re.I)
 
@@ -912,8 +916,13 @@ def is_ask(span_text: str) -> bool:
         # "Could you please return the form by Friday?": a polite request,
         # not a maybe. Anything optional beside it still undoes it.
         rest = _POLITE_ASK_RE.sub(' ', text).replace('?', ' ')
-        # A polite ask with an "if" ("if you are able", "if you have one")
-        # is optional: a neutral note.
+        # An "if" that leaves it to the family ("if you are able", "if you
+        # have one") makes it optional: a neutral note. An "if" that only
+        # says who still owes it ("if payment remains outstanding") keeps a
+        # real obligation; ``ask_condition`` carries its words (round 17).
+        if _OPTIONAL_IF_RE.search(rest):
+            return False
+        rest = _CONDITION_CLAUSE_RE.sub(' ', rest)
         return not (_NOT_ASKED_RE.search(rest) or _OPTIONAL_RE.search(rest) or _CONDITIONAL_RE.search(rest))
     if not _ASK_FORM_RE.search(text) or re.search(r'\bpay\s+attention\b', text, re.I):
         return False
@@ -1632,13 +1641,23 @@ _PLACE_HINT_RE = re.compile(
     r"school|campus|church|studio|court|pool)\b|\b(?:moved|relocated)\s+to\s+the\b", re.I)
 
 
+# Wording that moves the EVENT itself: with no value stated it touches the
+# day and the clock. A bare "has changed" or "now" is not enough: it may be
+# about the sign-up, the price or the room (review round 17).
+_EVENT_MOVE_RE = re.compile(
+    r"\b(?:mov(?:e|ed|es|ing)|reschedul\w*|postpon\w*|pushed|delay\w*|shift\w*|"
+    r"new (?:date|day|time)|tbd|tba|to be (?:determined|announced)|"
+    r"cancel+ed|cancel+ation|called off|not happening|will not (?:be held|take place))\b", re.I)
+
+
 def _change_kinds(sentence: str, sent) -> set:
     """Which kinds of fact a change sentence is about: the kinds of value
-    it states (day, clock, amount, place); none stated ("has been
-    postponed", "new date TBD") means the day and the clock."""
+    it states (day, clock, amount, place). None stated: event-move wording
+    ("has been postponed", "new date TBD") means the day and the clock, a
+    cancellation means every kind, anything else touches nothing."""
     kinds = set()
     if (sent and _absolute_dates(sentence, sent)) or _KIND_RE['date'].search(sentence) or re.search(
-            r'\b(?:' + _WEEKDAY_ALT + r')\b|\btbd\b|\btba\b|\bnew date\b|\bno longer\b|postpon', sentence, re.I):
+            r'\b(?:' + _WEEKDAY_ALT + r')\b|\btbd\b|\btba\b|\bnew date\b|postpon', sentence, re.I):
         kinds.add('date')
     if _KIND_RE['time'].search(sentence) or _BARE_CLOCK_RE.search(sentence):
         kinds.add('time')
@@ -1646,7 +1665,14 @@ def _change_kinds(sentence: str, sent) -> set:
         kinds.add('amount')
     if _PLACE_HINT_RE.search(sentence):
         kinds.add('location')
-    return kinds or {'date', 'time'}
+    if kinds:
+        return kinds
+    if _NEWER_CANCEL_RE.search(sentence):
+        return {'date', 'time', 'amount', 'location'}
+    return {'date', 'time'} if _EVENT_MOVE_RE.search(sentence) else set()
+
+
+_PRONOUN_LEAD_RE = re.compile(r"\W*(?:it|this|that|they|the event)\b", re.I)
 
 
 def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict], span: dict):
@@ -1678,14 +1704,20 @@ def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict],
             continue
         same_message = sid.split('#')[0] == span['source'].split('#')[0]
         text = part['text']
+        prev_names = False
         for lo, hi in text_units(text):
+            sentence = text[lo:hi]
+            names = _name_in(sentence, label)
+            # "It moved to ..." right after a sentence naming THIS item is
+            # about this item; after any other sentence it is not.
+            bound = names or (prev_names and _PRONOUN_LEAD_RE.match(sentence))
+            prev_names = bool(names)
             if sid == span['source'] and lo <= span['start'] < hi:
                 continue
             there = sent_at(part, lo)
             if not same_message and (not (here and there and there > here) or in_quoted_part(part, lo)):
                 continue
-            sentence = text[lo:hi]
-            if not _name_in(sentence, label):
+            if not bound:
                 continue
             if field in ('date', 'time', 'amount') and mine:
                 if field == 'amount':

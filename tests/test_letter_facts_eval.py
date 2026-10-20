@@ -281,3 +281,25 @@ def test_expected_values_match_whole_values_only():
     assert not lfe._has('Room 1', 'Room 12')
     assert not lfe._has('Room 1', 'Room 1A')
     assert lfe._has('Room 12', 'in Room 12')
+
+
+def test_a_wrong_printed_condition_always_fails():
+    """Review round 17 (Astra D): a check line or a neutral-note title
+    excuses a MISSING condition, never a wrong one that is printed."""
+    import letter_facts_eval as lfe
+    base = {'kind': 'action', 'title': 'Pack a lunch', 'date': '', 'end_date': '', 'time': '',
+            'location': '', 'kids': [], 'calendar': False, 'description': '', 'section': 'To do',
+            'nested': False}
+    exp = [{'find': {'kind': 'action'}, 'text_has': 'only if attending', 'blank_ok': True}]
+    wrong = dict(base, text='Pack a lunch only if staying home; check: may be only for some families')
+    assert lfe._check_rows(exp, [wrong], '')
+    note = dict(base, title='Note from Ms. Ortiz', text='Note from Ms. Ortiz: pack a lunch unless staying home')
+    assert lfe._check_rows([dict(exp[0], find={'kind': 'action'})], [note], '')
+    # Controls: a missing condition beside its check line, or a bare
+    # neutral note, still passes; the right condition always passes.
+    missing = dict(base, text='Pack a lunch; check: may be only for some families')
+    assert not lfe._check_rows(exp, [missing], '')
+    bare_note = dict(base, title='Note from Ms. Ortiz', text='Note from Ms. Ortiz: pack a lunch')
+    assert not lfe._check_rows(exp, [bare_note], '')
+    right = dict(base, text='Pack a lunch only if attending')
+    assert not lfe._check_rows(exp, [right], '')

@@ -564,6 +564,15 @@ def check_expectations(case: dict, built: dict) -> List[str]:
     return fails
 
 
+_CONDITION_WORDS_RE = re.compile(r"\b(?:only if|if|unless|only for|except|as long as|provided)\b", re.I)
+
+
+def _printed_condition(text: str) -> bool:
+    """The row prints a condition of its own (check lines aside)."""
+    plain = re.sub(r"\bcheck:[^;]*", ' ', str(text or ''), flags=re.I)
+    return bool(_CONDITION_WORDS_RE.search(plain))
+
+
 def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List[str]:
     fails: List[str] = []
     for i, exp in enumerate(expectations):
@@ -622,8 +631,11 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
                         continue
                     # A missing condition passes only when the row says so
                     # (its own condition check line) or is a neutral note.
-                    if '$' not in s and ('check: may be only for some families' in _norm(h['text'])
-                                         or _norm(h['title']).startswith('note from')):
+                    # Never when the row prints some OTHER condition: a
+                    # wrong condition always fails (review round 17).
+                    if '$' not in s and not _printed_condition(h['text']) and (
+                            'check: may be only for some families' in _norm(h['text'])
+                            or _norm(h['title']).startswith('note from')):
                         continue
                 if not _has(s, h['text']):
                     fails.append(f'{label}: the row never says "{s}" ({d})')
