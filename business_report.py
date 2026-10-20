@@ -9,7 +9,7 @@ import json
 import os
 import uuid
 from decimal import Decimal, InvalidOperation
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
@@ -489,9 +489,251 @@ def _letter_change_lines(letter_changes):
         return ["We couldn't count the automatic changes to letters this time."]
 
 
+def _renewal_plan_for_day(db, target_day, observed):
+    """Read a customer-local send plan without scheduling or sending mail."""
+    try:
+        from gmail_renewal_outreach import preview_renewal_sends
+        rows = preview_renewal_sends(db, target_day, now=observed)
+        return {"status": "available", "target_day": target_day.isoformat(),
+                "items": list(rows)}
+    except Exception:
+        return {"status": "unavailable", "target_day": target_day.isoformat(),
+                "items": []}
+
+
+def _renewal_risk_roster(db, now):
+    """Read every continuing account, including problems with no due send."""
+    observed = now or datetime.now(ET)
+    if observed.tzinfo is None:
+        observed = observed.replace(tzinfo=ET)
+    observed_date = observed.astimezone(ET).date().isoformat()
+    try:
+        from gmail_renewal_outreach import renewal_risk_roster
+        return {"status": "available", "observed_date": observed_date,
+                "items": list(renewal_risk_roster(db, now=observed))}
+    except Exception:
+        return {"status": "unavailable", "observed_date": observed_date, "items": []}
+
+
+def _renewal_risk_lines(roster):
+    if (roster or {}).get("status") != "available":
+        return ["We couldn't check all continuing accounts for Gmail renewal risk."]
+    items = [row for row in ((roster or {}).get("items") or []) if isinstance(row, Mapping)]
+    unresolved = [row for row in items if row.get("fresh_google_consent") is not True]
+    lines = [f"Gmail access watch: {len(items)} continuing account(s); "
+             f"{len(unresolved)} with no new Google connection observed for this cycle. "
+             "A new connection does not confirm that ongoing access was selected."]
+    monitors = [row for row in items if row.get("hold_reason") == "grant_duration_unknown"
+                and row.get("fresh_google_consent") is True]
+    if monitors:
+        lines.append(f"{len(monitors)} new Google connection(s) seen with no end date reported. "
+                     "We keep monitoring these accounts.")
+    try:
+        observed_day = datetime.fromisoformat(_text(roster.get("observed_date"))).date()
+    except (TypeError, ValueError):
+        observed_day = None
+    for item in items:
+        if item in monitors:
+            continue
+        try:
+            deadline_day = datetime.fromisoformat(_text(item.get("deadline"))).date()
+            approaching = bool(observed_day and 0 <= (deadline_day - observed_day).days <= 30)
+        except (TypeError, ValueError):
+            approaching = False
+        if not (item.get("status") in ("needs_attention", "planned")
+                or item.get("local_send_at") or approaching):
+            continue
+        who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
+        email = _text(item.get("email"))
+        identity = f"{who} ({email})" if email and email.lower() != who.lower() else who
+        deadline = _text(item.get("deadline"))
+        source = _text(item.get("deadline_source"))
+        deadline_label = (f"Gmail disconnected on {deadline}" if source == "recovery"
+                          else f"Google deadline {deadline}" if source == "google_notice"
+                          else f"deadline from Google's grant {deadline}" if source == "google_grant"
+                          else f"estimated deadline {deadline}") if deadline else "deadline unknown"
+        status = _text(item.get("status"))
+        reason = _RENEWAL_HOLD_REASONS.get(_text(item.get("hold_reason")))
+        if status == "consent_observed":
+            action = "new Google connection seen"
+        elif reason:
+            action = f"needs attention: {reason}"
+        elif status == "needs_attention":
+            action = "needs attention: connection or send checks need review"
+        else:
+            action = "waiting for the next reminder date"
+        if item.get("local_send_at"):
+            action += f"; {_renewal_stage_label(item)} target {_text(item.get('local_send_at'))[:10]} at {_renewal_time_label(item)}"
+        lines.append(f"{identity}: {deadline_label}; {action}; {_renewal_evidence(item)}.")
+    return lines
+
+
+def _tomorrow_renewal_plan(db, now):
+    observed = now or datetime.now(ET)
+    if observed.tzinfo is None:
+        observed = observed.replace(tzinfo=ET)
+    target_day = observed.astimezone(ET).date() + timedelta(days=1)
+    return _renewal_plan_for_day(db, target_day, observed)
+
+
+def _yesterday_renewal_plan(db, now):
+    observed = now or datetime.now(ET)
+    if observed.tzinfo is None:
+        observed = observed.replace(tzinfo=ET)
+    target_day = observed.astimezone(ET).date() - timedelta(days=1)
+    return _renewal_plan_for_day(db, target_day, observed)
+
+
+def _renewal_stage_label(item):
+    kind = "Reconnect" if item.get("deadline_source") == "recovery" else "Email"
+    return f"{kind} {_text(item.get('stage'))}"
+
+
+def _renewal_time_label(item):
+    stamp = item.get("local_send_at")
+    zone = _text(item.get("timezone"))
+    try:
+        local = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        if not local.tzinfo or not zone:
+            return "local time unavailable"
+        local = local.astimezone(ZoneInfo(zone))
+        return f"{local.strftime('%I:%M %p').lstrip('0')} {local.strftime('%Z')}"
+    except (ValueError, TypeError, KeyError):
+        return "local time unavailable"
+
+
+def _renewal_evidence(item):
+    """Email tracking is a report, not evidence that Google access renewed."""
+    bits = []
+    for field, label in (("opened", "open"), ("clicked", "button click")):
+        if item.get(field) is True:
+            bits.append(f"{label} reported")
+        elif item.get(field) is False:
+            bits.append(f"no {label} reported")
+        else:
+            bits.append(f"{label} unknown")
+    renewed = item.get("fresh_google_consent")
+    if renewed is True:
+        bits.append("new Google connection seen")
+    elif renewed is False:
+        bits.append("no new Google connection seen")
+    else:
+        bits.append("Google connection result unknown")
+    return "; ".join(bits)
+
+
+_RENEWAL_HOLD_REASONS = {
+    "copy_not_approved": "email wording awaits approval",
+    "automation_disabled": "automatic sending is off",
+    "send_needs_review": "earlier send needs review",
+    "missing_email_or_timezone": "customer email or time zone is missing",
+    "invalid_timezone": "customer time zone is invalid",
+    "inactive_or_not_onboarded": "account is inactive or setup is incomplete",
+    "opted_out_or_suppressed": "customer opted out or email is suppressed",
+    "gmail_disconnected_or_service_stopped": "Gmail is disconnected or service is stopped",
+    "gmail_not_connected": "Gmail is not connected",
+    "service_not_active": "service is not active",
+    "no_delivered_briefing": "no delivered briefing is recorded",
+    "no_recent_delivered_briefing": "no recent delivered briefing is recorded",
+    "unreadable_briefing_time": "briefing delivery time could not be checked",
+    "renewal_completed": "new Google connection already seen",
+    "first_email_not_sent": "first email is not recorded as sent",
+    "timezone_unknown": "customer time zone is unknown",
+    "time_zone_unknown": "customer time zone is unknown",
+    "gmail_disconnected": "Gmail is disconnected",
+    "opted_out": "customer opted out",
+    "suppressed": "customer email is suppressed",
+    "already_renewed": "new Google connection already seen",
+    "deadline_passed": "estimated Gmail deadline has passed",
+    "expiry_unknown": "Gmail deadline is unknown",
+    "deadline_unknown": "Gmail deadline is unknown",
+    "expired_estimate": "estimated Gmail deadline has passed",
+    "deadline_needs_review": "Gmail deadline needs review before another reminder",
+    "first_send_time_unknown": "first reminder send time needs review",
+    "already_sent": "this reminder was already sent",
+    "non_gmail_waitlist": "account is not connected through Gmail",
+    "reconnect_history_unavailable": "previous reconnect sends could not be checked",
+    "personal_help_needed": "reconnect reminders are complete; personal help is needed",
+    "recovery_followup_sent": "both reconnect reminders were sent; waiting for a new connection",
+    "grant_duration_unknown": "new Google connection seen; Google did not report when access ends",
+    "no_active_service": "service is not active",
+}
+
+
+def _renewal_lines(plan):
+    target_day = _text((plan or {}).get("target_day"))
+    if (plan or {}).get("status") != "available":
+        return [f"We couldn't confirm the Gmail renewal plan for {target_day or 'tomorrow'}. No send is confirmed by this report."]
+    rows = [row for row in ((plan or {}).get("items") or []) if isinstance(row, Mapping)]
+    planned = [row for row in rows if row.get("status") == "planned"]
+    held = [row for row in rows if row.get("status") == "held"]
+    already_sent = [row for row in rows if row.get("status") == "sent"]
+    lines = [f"Tomorrow ({target_day}): {len(planned)} Gmail renewal email(s) planned. Each will be checked again before sending."]
+    for item in planned:
+        who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
+        email = _text(item.get("email"))
+        identity = f"{who} ({email})" if email and email.lower() != who.lower() else who
+        lines.append(f"{_renewal_stage_label(item)} to {identity} at {_renewal_time_label(item)}: {_renewal_evidence(item)}.")
+    if held:
+        lines.append(f"Held, not set to send: {len(held)} email(s).")
+        for item in held:
+            who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
+            email = _text(item.get("email"))
+            identity = f"{who} ({email})" if email and email.lower() != who.lower() else who
+            reason = _RENEWAL_HOLD_REASONS.get(_text(item.get("hold_reason")),
+                                               "send checks did not pass")
+            lines.append(f"{_renewal_stage_label(item)} for {identity}: {reason}. "
+                         f"Target {_renewal_time_label(item)}; {_renewal_evidence(item)}.")
+    if already_sent:
+        lines.append(f"Already sent: {len(already_sent)} email(s), so they are not in tomorrow's plan.")
+    return lines
+
+
+def _renewal_yesterday_lines(plan):
+    """Warn about due mail without a provider receipt, using a read-only plan.
+
+    This is a projection using today's safeguards; it cannot reconstruct a
+    past flag or account state. A provider receipt does not prove delivery.
+    """
+    day = _text((plan or {}).get("target_day"))
+    if (plan or {}).get("status") != "available":
+        return [f"We couldn't check yesterday's Gmail renewal sends ({day or 'date unknown'})."]
+    rows = [row for row in ((plan or {}).get("items") or []) if isinstance(row, Mapping)]
+    if not rows:
+        return []
+    accepted = [row for row in rows if row.get("status") == "sent"]
+    possible_missed = [row for row in rows if row.get("status") == "planned"]
+    needs_review = [row for row in rows if row.get("status") == "held" and
+                    (_text(row.get("hold_reason")) == "send_needs_review" or
+                     _text(row.get("hold_reason")).startswith("eligibility_error:"))]
+    held = [row for row in rows if row.get("status") == "held" and row not in needs_review]
+    lines = [f"Yesterday ({day}): {len(accepted)} accepted by the email provider; "
+             f"{len(held)} held by current checks. Provider acceptance does not confirm delivery."]
+    if held:
+        reason_counts = {}
+        for item in held:
+            reason = _RENEWAL_HOLD_REASONS.get(_text(item.get("hold_reason")),
+                                               "send checks did not pass")
+            reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        lines.append("Held now: " + "; ".join(f"{count} {reason}" for reason, count in
+                                             sorted(reason_counts.items())) + ".")
+    for item in possible_missed:
+        who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
+        email = _text(item.get("email"))
+        identity = f"{who} ({email})" if email and email.lower() != who.lower() else who
+        lines.append(f"Possible missed send: {_renewal_stage_label(item)} for {identity} "
+                     f"was due at {_renewal_time_label(item)}, but no provider-accepted send is recorded. Review before retrying.")
+    for item in needs_review:
+        who = _text(item.get("customer_name")) or _text(item.get("email")) or "Customer unknown"
+        lines.append(f"Send result needs review: {_renewal_stage_label(item)} for {who} has no confirmed provider receipt.")
+    if possible_missed or needs_review or held:
+        lines.append("These checks use the account's current state; yesterday's hold reason may have differed.")
+    return lines
+
+
 def _render(data, quality, decisions, repair=None, db=None, trends=None, work=None,
             fix_check=None, letter_changes=None, editor=None, standard=None,
-            coverage=None):
+            coverage=None, renewal_plan=None, renewal_yesterday=None, renewal_risk=None):
     report_date = _text(data.get("report_date"))
     delivery = data.get("delivery") or {}
     engagement = data.get("engagement") or {}
@@ -502,6 +744,8 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
     fixed, nxt = _work_lines(work, repair)
     sections = [
         ("Your decision today", _decision_summary_lines(decisions, repair)),
+        ("Gmail renewal emails", _renewal_yesterday_lines(renewal_yesterday) +
+         _renewal_lines(renewal_plan) + _renewal_risk_lines(renewal_risk)),
         ("Letter quality yesterday", _quality_lines(trends, delivery, quality)),
         ("The letter standard yesterday", _standard_lines(standard, coverage)),
         ("Automatic changes to letters", _letter_change_lines(letter_changes)),
@@ -538,11 +782,9 @@ def _render(data, quality, decisions, repair=None, db=None, trends=None, work=No
 
 def gather_report_evidence(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
                            trends=None, work=None, fix_check=None, letter_changes=None,
-                           editor=None, standard=None, coverage=None):
-    """Every fact the founder's morning email is built from, read-only.
-
-    Shared by the old sectioned report and the morning note, so both read
-    the same evidence the same way."""
+                           editor=None, standard=None, coverage=None, renewal_plan=None,
+                           renewal_yesterday=None, renewal_risk=None):
+    """Read the same facts for the sectioned report and the morning note."""
     data = data if data is not None else collect_business_data(db, now=now)
     if quality is None:
         try:
@@ -614,29 +856,39 @@ def gather_report_evidence(db, notion_client=None, now=None, data=None, quality=
             editor = read_or_build(db, _text(data.get("report_date"))[:10], shipped=shipped)
         except Exception as exc:  # noqa: BLE001
             editor = {"status": "unavailable", "notes": [str(exc)]}
+    if renewal_plan is None:
+        renewal_plan = _tomorrow_renewal_plan(db, now)
+    if renewal_yesterday is None:
+        renewal_yesterday = _yesterday_renewal_plan(db, now)
+    if renewal_risk is None:
+        renewal_risk = _renewal_risk_roster(db, now)
     return {"data": data, "quality": quality, "decisions": decisions, "repair": repair,
             "trends": trends, "work": work, "fix_check": fix_check,
             "letter_changes": letter_changes, "editor": editor, "standard": standard,
-            "coverage": coverage}
+            "coverage": coverage, "renewal_plan": renewal_plan,
+            "renewal_yesterday": renewal_yesterday, "renewal_risk": renewal_risk}
 
 
 def build_business_report(db, notion_client=None, now=None, data=None, quality=None, decisions=None,
                           trends=None, work=None, fix_check=None, letter_changes=None,
-                          editor=None, standard=None, coverage=None):
+                          editor=None, standard=None, coverage=None, renewal_plan=None,
+                          renewal_yesterday=None, renewal_risk=None):
     """Build a founder report from injected or read-only evidence."""
     ev = gather_report_evidence(
         db, notion_client=notion_client, now=now, data=data, quality=quality,
         decisions=decisions, trends=trends, work=work, fix_check=fix_check,
-        letter_changes=letter_changes, editor=editor, standard=standard, coverage=coverage)
+        letter_changes=letter_changes, editor=editor, standard=standard, coverage=coverage,
+        renewal_plan=renewal_plan, renewal_yesterday=renewal_yesterday, renewal_risk=renewal_risk)
     return _render(ev["data"], ev["quality"], ev["decisions"], ev["repair"], db=db,
                    trends=ev["trends"], work=ev["work"], fix_check=ev["fix_check"],
                    letter_changes=ev["letter_changes"], editor=ev["editor"],
-                   standard=ev["standard"], coverage=ev["coverage"])
+                   standard=ev["standard"], coverage=ev["coverage"],
+                   renewal_plan=ev["renewal_plan"], renewal_yesterday=ev["renewal_yesterday"],
+                   renewal_risk=ev["renewal_risk"])
 
 
 def _build_founder_email(db, **kwargs):
-    """The morning note when it is on; the sectioned report otherwise, or
-    when the note could not be built (a failed note never means no email)."""
+    """Use the morning note, falling back to the sectioned report on failure."""
     try:
         import morning_note
         if morning_note.enabled():

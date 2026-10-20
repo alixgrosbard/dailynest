@@ -713,6 +713,11 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
         return 'skip_not_paused'
     if _non_gmail_waitlist_opt_out(db, user):
         return 'skip_non_gmail_waitlist'
+    # The renewal operator owns established, continuing-service Gmail
+    # recovery once enabled. A single sender must own the 10 a.m. window.
+    from gmail_renewal_outreach import owns_recovery
+    if owns_recovery(db, user):
+        return 'handled_by_renewal_recovery'
     # Routine reconnect reminders belong in the customer's 10:00–11:59
     # local window. Return before episode creation, lifecycle claim, or
     # founder receipt so the next hourly tick can try again cleanly.

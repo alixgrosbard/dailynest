@@ -16,7 +16,7 @@ from token_manager import TokenManager
 
 SUBJECT = "DailyNest's access to your Google Account data will expire soon"
 QUERY = 'from:no-reply@accounts.google.com subject:"DailyNest" newer_than:45d'
-EXPIRY = re.compile(r'\bwill expire on\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\b')
+EXPIRY = re.compile(r'\bwill expire on\s+\*?([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\b\*?')
 
 
 def tracking_enabled():
@@ -34,6 +34,31 @@ def six_month_date(created_at):
     year, month_index = divmod(month_index, 12)
     month = month_index + 1
     return date(year, month, min(started.day, calendar.monthrange(year, month)[1]))
+
+
+def grant_tracking_rows(db):
+    """Show Google's reported next deadline after a verified grant response."""
+    results = []
+    reader = getattr(db, "list_gmail_grant_metadata", None)
+    for row in reader() if callable(reader) else []:
+        completed = row['gmail_consent_completed_at']
+        seconds = row['gmail_grant_expires_in_seconds']
+        estimated = None
+        if row['gmail_grant_status'] == 'reported' and completed and seconds:
+            try:
+                started = datetime.fromisoformat(str(completed).replace('Z', '+00:00'))
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                estimated = (started + timedelta(seconds=int(seconds))).isoformat()
+            except (ValueError, TypeError, OverflowError):
+                estimated = None
+        results.append({
+            'user_id': row['user_id'], 'email': row['email'],
+            'consent_completed_at': str(completed) if completed else None,
+            'google_lifetime_status': row['gmail_grant_status'],
+            'estimated_next_deadline': estimated,
+        })
+    return results
 
 
 def build_renewal_roster(db, *, today=None):

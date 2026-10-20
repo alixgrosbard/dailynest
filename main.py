@@ -1661,6 +1661,9 @@ def _maybe_send_reauth_email(db, user_id, now=None):
     user = db.get_user(user_id)
     if not user or not user.get('email'):
         return
+    from gmail_renewal_outreach import owns_recovery
+    if owns_recovery(db, user):
+        return
     try:
         from lifecycle import _non_gmail_waitlist_opt_out
         if _non_gmail_waitlist_opt_out(db, user):

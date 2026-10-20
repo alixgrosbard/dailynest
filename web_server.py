@@ -1266,6 +1266,7 @@ def _start_scheduler():
         )
         from lifecycle import process_money_protection, process_onboarding_lifecycle
         from gmail_renewal_tracking import scheduled_scan as scan_gmail_renewals
+        from gmail_renewal_outreach import scheduled_send as send_gmail_renewals
         from founder_notify import process_account_alert_retries
         import trial_experiment as _trial_exp
         from apscheduler.triggers.interval import IntervalTrigger
@@ -1292,6 +1293,14 @@ def _start_scheduler():
             trigger=IntervalTrigger(hours=1),
             id='gmail_renewal_scan',
             name='Gmail renewal notice tracking',
+            replace_existing=True,
+        )
+
+        scheduler.scheduler.add_job(
+            func=_threaded(send_gmail_renewals, 'gmail_renewal_outreach'),
+            trigger=IntervalTrigger(minutes=1),
+            id='gmail_renewal_outreach',
+            name='Gmail renewal local-time outreach',
             replace_existing=True,
         )
 
@@ -4355,11 +4364,29 @@ def renew_gmail(token):
     if not user or not user.get('email'):
         return "This link is unavailable. Please contact hi@dailynest.io.", 404
 
+    # The first manual cohort used a signed, account-bound link without a
+    # deadline. Once its provider receipt has been reconciled, bind that
+    # still-valid link to the sole open outreach cycle. An ambiguous or old
+    # cycle is never guessed, so a callback cannot close the wrong renewal.
+    if not expiry_date:
+        from datetime import date as _date, timedelta as _timedelta
+        today = _date.today()
+        open_cycles = [row for row in db.list_open_gmail_renewal_outreach(str(user_id))
+                       if today - _timedelta(days=30) <=
+                       _date.fromisoformat(row['expiry_date']) <=
+                       today + _timedelta(days=60)]
+        if len(open_cycles) == 1:
+            expiry_date = open_cycles[0]['expiry_date']
+
     session['gmail_renewal_user_id'] = str(user_id)
     session.pop('gmail_renewal_expiry_date', None)
-    if expiry_date and db.get_gmail_renewal_cycle(str(user_id), expiry_date):
-        db.mark_gmail_renewal_link_opened(str(user_id), expiry_date)
-        session['gmail_renewal_expiry_date'] = expiry_date
+    if expiry_date:
+        if db.get_gmail_renewal_cycle(str(user_id), expiry_date):
+            db.mark_gmail_renewal_link_opened(str(user_id), expiry_date)
+            session['gmail_renewal_expiry_date'] = expiry_date
+        elif db.get_gmail_renewal_outreach(str(user_id), expiry_date):
+            db.mark_gmail_renewal_outreach_link_opened(str(user_id), expiry_date)
+            session['gmail_renewal_expiry_date'] = expiry_date
     session['oauth_login_hint'] = user['email']
     authorization_url, _ = get_authorization_url(force_consent=True)
     resp = make_response('', 302)
@@ -45592,6 +45619,17 @@ _KNOWN_FLAGS = (
     # PAUSED (drip_scheduler: `v not in ('0','false','no','off')`, and it
     # fail-closes to paused on error). Reads "on" here = nothing CRM sends.
     ('CRM_EMAILS_PAUSED', 'killsw', None),
+    # Gmail renewal outreach is dark until founder approval. Stage 2/3 also
+    # require separate copy approval. SUNSET: remove approval gates after
+    # Alix approves both drafts and the first follow-up cohort is verified;
+    # retain the master kill switch through rollout, then review its need.
+    ('GMAIL_RENEWAL_AUTO_SEND_ENABLED', 'bool', None),
+    ('GMAIL_RENEWAL_EMAIL_2_APPROVED', 'bool', 'GMAIL_RENEWAL_AUTO_SEND_ENABLED'),
+    ('GMAIL_RENEWAL_EMAIL_3_APPROVED', 'bool', 'GMAIL_RENEWAL_AUTO_SEND_ENABLED'),
+    # Verified Google notice scanning is separately gated pending its pilot.
+    ('GMAIL_RENEWAL_TRACKING_ENABLED', 'bool', None),
+    # Regional no-send dates. A bad ISO date makes the planner hold all sends.
+    ('GMAIL_RENEWAL_NO_SEND_DATES', 'csv', None),
     #   -- other passes that HIDE stored items (judge-sweep siblings)
     ('CRITIC_SWEEP_ENABLED', 'killsw', None),  # allowlist-scoped
     ('CRITIC_SUBJECT_REVIEW_ENABLED', 'killsw', None),
