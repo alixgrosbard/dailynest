@@ -259,6 +259,11 @@ def comparison_page(*, family_label: str, inv: dict, delivered: dict,
     esc = _html.escape
     day = inv.get('letter_day') or ''
     usage = report.get('reader_usage') or {}
+    left_out = ''.join(
+        f"<li>{esc(x.get('kind') or '')}: {esc(x.get('what') or '')}"
+        f"{(' (' + esc(str(x.get('date'))) + ')') if x.get('date') else ''}"
+        f" &mdash; \"{esc(x.get('quote') or '')}\"</li>"
+        for x in ((fact_parsed or {}).get('_reader_left_out') or []))
     if report.get('reader', 'off') == 'off':
         reader_line = 'off (copied changes and copied "done" stay open with a check line)'
     else:
@@ -328,7 +333,9 @@ blanked {report.get('facts_blanked', 0)}, deadline unclear {report.get('deadline
 neutral notes {report.get('neutral_notes', 0)}, kept in history {report.get('history', 0)}.
 Writer: {writer_line}
 <br><b>Second reader:</b> {reader_line}
-<br><b>Rows the renderer did not print as copied</b> (renderer passes, not this path):
+<br><b>The reader found, the writer left out</b> (reported, never added):
+<ul>{left_out or '<li>none</li>'}</ul>
+<b>Rows the renderer did not print as copied</b> (renderer passes, not this path):
 <ul>{diffs or '<li>none</li>'}</ul></div>
 <div class="pair"><div><h2>Delivered</h2><iframe sandbox srcdoc="{srcdoc_d}"></iframe></div>
 <div><h2>Shadow (fact copy)</h2><iframe sandbox srcdoc="{srcdoc_s}"></iframe></div></div>

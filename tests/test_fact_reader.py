@@ -405,3 +405,112 @@ def test_r5_the_page_shows_the_readers_calls_and_cost(monkeypatch):
     assert res['report']['reader_calls'] == 1 and res['report']['reader_usage']['usd'] > 0
     assert '1 call(s)' in res['page'] and 'gpt-5.6-sol' in res['page']
     assert 'reader_calls=1' in fcc.log_summary(dict(res, handle='f'))
+
+
+# ------------------------------------------ Astra's review (PR 689, Oct 20)
+
+def test_astra_the_reader_is_shown_the_whole_part_never_cut():
+    filler = 'Classroom news about rivers. ' * 600
+    em = _email('l', 'Hi,\n\nSoccer practice is Tuesday, October 27.\n\n' + filler + '\n\nCorrection: practice is cancelled.')
+    seen = []
+
+    def reader(req):
+        seen.append(req)
+        return [None for _ in req['items']]
+    rows = [{'kind': 'event', 'label': 'Soccer practice', 'kid': '', 'status': 'open', 'facts': [
+        _f('event_day', 'l', 'Soccer practice is Tuesday, October 27', value='2026-10-27')]}]
+    _build(rows, [em], reader)
+    assert 'Correction: practice is cancelled.' in seen[0]['section']
+
+
+def test_astra_a_part_too_long_to_read_whole_is_refused_and_counted(monkeypatch):
+    monkeypatch.setattr(fr, 'SECTION_MAX_CHARS', 200)
+    calls = []
+    em = _email('l2', 'Hi,\n\nSoccer practice is Tuesday, October 27.\n\n' + 'x ' * 300)
+    rows = [{'kind': 'event', 'label': 'Soccer practice', 'kid': '', 'status': 'open', 'facts': [
+        _f('event_day', 'l2', 'Soccer practice is Tuesday, October 27', value='2026-10-27')]}]
+    parsed = _build(rows, [em], lambda req: calls.append(1) or [GOOD])
+    assert calls == [] and parsed['events'][0]['date'] == ''
+    assert parsed['_fact_copy_counts']['reader_skip_reasons'] == ['email part too long to read whole']
+
+
+@pytest.mark.parametrize('label,quote,same', [
+    ('Pay the chess fee', "Maya's chess registration is confirmed", False),
+    ('Pay for the trip', 'We received your trip payment', True),
+    ('RSVP for the gala', 'Thank you for your RSVP', True),
+    ('Register for chess', 'Your registration is confirmed', True),
+    ('Return the permission slip', 'Thank you for registering', False),
+])
+def test_astra_done_closes_only_the_same_obligation(label, quote, same):
+    assert fr.same_obligation(label, quote) is same
+
+
+def test_astra_presend_never_prints_text_no_fact_supports():
+    em = _email('m', 'Hi,\n\nThe field trip on Friday, October 23 costs $15.\n\nPTO')
+    rows = [{'kind': 'event', 'label': 'Field trip', 'kid': '', 'status': 'open', 'facts': [
+        _f('event_day', 'm', 'The field trip on Friday, October 23 costs $15', value='2026-10-23'),
+        _f('amount', 'm', '$15', value='$15')]}]
+    parsed = _build(rows, [em], None)
+    row = parsed['events'][0]
+    row['description'] = '$150; required for everyone'
+    src = fc.build_sources([em], UID, 'America/New_York')
+    again = fc.presend_check(parsed, src, UID)
+    assert again['events'][0]['description'] == ''
+    assert again['_fact_copy_counts']['presend_description_rebuilt'] == 1
+
+
+def test_astra_render_differences_sees_pm_turned_am():
+    import letter_standard
+    parsed = {'events': [{'title': 'Play', 'date': '2026-10-22', 'time': '6:30 PM'}], 'action_items': []}
+    orig = letter_standard.parse
+    try:
+        letter_standard.parse = lambda html, **kw: {'rows': [{'title': 'Play', 'date': '2026-10-22',
+                                                              'time': '6:30 AM', 'kids': []}]}
+        diffs = fc.render_differences(parsed, '<html/>', '2026-10-20')
+    finally:
+        letter_standard.parse = orig
+    assert any('clock printed 6:30 AM' in d['what'] for d in diffs)
+
+
+def test_astra_the_reader_reports_what_the_writer_left_out():
+    em = _email('inv', 'Hi,\n\nSoccer practice is Tuesday, October 27. Please return the photo form by Friday, October 23.\n\nCoach')
+
+    def reader(req):
+        return {'items': [GOOD_SOCCER], 'inventory': [
+            {'what': 'Return the photo form', 'kind': 'todo', 'date': '2026-10-23', 'matches': None,
+             'quotes': {'what': 'Please return the photo form', 'date': 'by Friday, October 23'}},
+            {'what': 'Made-up thing', 'kind': 'event', 'date': None, 'matches': None,
+             'quotes': {'what': 'not in the email at all'}}]}
+    rows = [{'kind': 'event', 'label': 'Soccer practice', 'kid': '', 'status': 'open', 'facts': [
+        _f('event_day', 'inv', 'Soccer practice is Tuesday, October 27', value='2026-10-27')]}]
+    parsed = _build(rows, [em], reader)
+    left = parsed['_reader_left_out']
+    assert [x['what'] for x in left] == ['Return the photo form'] and left[0]['date'] == '2026-10-23'
+    assert parsed['_fact_copy_counts']['reader_left_out'] == 1
+    assert len(parsed['action_items']) == 0      # reported, never added
+
+
+GOOD_SOCCER = {'status': 'open', 'date': '2026-10-27', 'quotes': {'date': 'Tuesday, October 27'}}
+
+
+def test_astra_the_prompt_asks_for_its_own_inventory_first():
+    req = {'section': 'x', 'sent': '2026-10-19', 'subject': 's', 'kids': [],
+           'items': [{'n': 0, 'kind': 'event', 'label': 'Soccer practice'}]}
+    p = fr.build_prompt(req)
+    assert '"inventory"' in p and 'every event and every obligation' in p.lower()
+
+
+def test_astra_live_fixture_mode_calls_the_writer(monkeypatch):
+    import letter_facts_eval as lfe
+    import json as _json
+    case = _json.load(open('tests/fixtures/letter_facts/cases.json'))
+    c = next(x for x in case['cases'] if x['id'] == 'fact_copy_next_wednesday_counts_from_the_send_day')
+    called = []
+
+    def fake_writer(children, emails, letter_day, tz_name, family_user_id='', client=None, model=None):
+        called.append(len(emails))
+        return {'rows': c['fact_writer']['rows'], '_writer': {'model': 'grok-4.6'}}
+    monkeypatch.setenv('LETTER_FACTS_LIVE_WRITER', '1')
+    monkeypatch.setattr(fc, 'run_writer', fake_writer)
+    lfe.run_case(c)
+    assert called == [1]

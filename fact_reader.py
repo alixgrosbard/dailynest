@@ -46,7 +46,7 @@ NOTE = {
     'no_action_needed': 'check: may already be done',
 }
 NOT_ASKED_NOTE = 'check: may not be needed'
-SECTION_MAX_CHARS = 8000
+SECTION_MAX_CHARS = 60000
 ITEMS_PER_CALL = 8
 MAX_CALLS_PER_LETTER = 40
 TIME_BUDGET_SECONDS = 300
@@ -66,8 +66,11 @@ def _place_key(s) -> str:
 
 
 def section_for(src: dict, start: int):
-    """``(lo, hi, sent_day)`` of the part of ``src`` holding ``start``: the
-    email's own words, or a forwarded or quoted part with its own date."""
+    """``(lo, hi, sent_day)`` of the whole part of ``src`` holding
+    ``start``: the email's own words, or a forwarded or quoted part with
+    its own date. Never cut: a part longer than ``SECTION_MAX_CHARS`` is
+    refused by ``apply`` (and counted), not read in part, because a closing
+    correction is exactly what a cut drops."""
     text = src.get('text') or ''
     parts = list(src.get('sections') or [(0, src.get('sent'))])
     lo, sent, hi = 0, src.get('sent'), len(text)
@@ -75,9 +78,6 @@ def section_for(src: dict, start: int):
         if p <= start:
             lo, sent = p, d
             hi = parts[i + 1][0] if i + 1 < len(parts) else len(text)
-    if hi - lo > SECTION_MAX_CHARS:
-        lo = max(lo, start - SECTION_MAX_CHARS // 2)
-        hi = min(hi, lo + SECTION_MAX_CHARS)
     return lo, hi, sent
 
 
@@ -193,7 +193,31 @@ def verify(reply: dict, section: str, sent: Optional[date] = None) -> dict:
         out['kids'] = None
     asked = reply.get('asked')
     out['asked'] = asked if isinstance(asked, bool) else None
+    out['_status_quote'] = _q('status')
     return out
+
+
+# A "done" closes only the same obligation: its proof must name the same
+# action as the to-do ("We received your payment" closes "Pay for the
+# trip"; "Your registration is confirmed" does not).
+_OBLIGATION_STEMS = {
+    'pay': ('pay', 'paid'), 'register': ('regist', 'enrol', 'signed up'),
+    'enroll': ('enrol', 'regist'), 'sign': ('sign',), 'rsvp': ('rsvp', 'respon', 'repl'),
+    'reply': ('repl', 'respon', 'rsvp'), 'return': ('return', 'receiv', 'turned in'),
+    'submit': ('submit', 'receiv'), 'order': ('order', 'purchas'),
+    'buy': ('buy', 'bought', 'purchas', 'order'), 'book': ('book', 'reserv'),
+    'send': ('send', 'sent', 'receiv'), 'complete': ('complet', 'receiv', 'submit'),
+    'bring': ('bring', 'brought'), 'donate': ('donat',), 'volunteer': ('volunt', 'signed up'),
+}
+
+
+def same_obligation(label: str, quote: str) -> bool:
+    words = re.findall(r"[a-z]+", _norm(label))
+    if not words:
+        return False
+    stems = _OBLIGATION_STEMS.get(words[0]) or (words[0][:4],)
+    low = _norm(quote)
+    return any(re.search(r'\b' + re.escape(st), low) for st in stems)
 
 
 def _zone_key(z) -> str:
@@ -262,7 +286,7 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
     kind = row.get('_fact_copy_kind')
     dkey = 'deadline' if kind == 'action' else 'date'
     facts = row.get('_facts') or []
-    row['_reader'] = {k: v for k, v in reading.items() if not k.startswith('_')}
+    row['_reader'] = {k: v for k, v in reading.items() if not k.startswith('_') or k == '_status_quote'}
 
     def _blank(field, why):
         _count(f'reader_blanked_{field}')
@@ -295,6 +319,11 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
         return
 
     status = reading.get('status')
+    if kind == 'action' and status in ('done', 'no_action_needed') and \
+            not same_obligation(row.get('_label') or row.get('task') or '',
+                                reading.get('_status_quote') or ''):
+        status = None
+        _count('reader_done_other_obligation')
     day = str(row.get(dkey) or '')[:10]
     if day:
         if status == 'tentative':
@@ -351,8 +380,29 @@ def reader_agrees(fact: dict, piece: str, anchor: Optional[date]) -> bool:
     return True
 
 
+def verify_inventory(entries, section: str, sent: Optional[date]) -> List[dict]:
+    """The reader's own inventory, kept only where its words are in the
+    email part (and its day, if it gives one, is stated by its quote)."""
+    out = []
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
+            continue
+        quotes = e.get('quotes') if isinstance(e.get('quotes'), dict) else {}
+        what_q = str(quotes.get('what') or '')
+        if not _in_section(what_q, section):
+            continue
+        day = e.get('date')
+        if day and not (_in_section(quotes.get('date'), section)
+                        and _quote_states_date(str(quotes.get('date')), str(day), sent)):
+            day = None
+        out.append({'what': str(e.get('what') or what_q)[:160],
+                    'kind': 'todo' if str(e.get('kind') or '').lower() in ('todo', 'to-do', 'task') else 'event',
+                    'date': day, 'quote': what_q[:240], 'matches': e.get('matches')})
+    return out
+
+
 def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
-          reader: Callable, counts: dict) -> None:
+          reader: Callable, counts: dict) -> List[dict]:
     """Ask the reader about every row, a few rows per call, one email part
     per call, and apply what it read. A call that fails, is skipped by the
     per-letter cap or time budget, or is stopped by ``reader.before_call``
@@ -372,6 +422,7 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
     before_call = getattr(reader, 'before_call', None)
     started = time.monotonic()
     calls = 0
+    left_out: List[dict] = []
     for (sid, lo, hi), idxs in groups.items():
         src = sources[sid]
         section = src['text'][lo:hi]
@@ -384,7 +435,9 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
                 'label': rows[i].get('_label') or '',
             } for n, i in enumerate(chunk)]
             why = ''
-            if max_calls is not None and calls >= max_calls:
+            if len(section) > SECTION_MAX_CHARS:
+                why = 'email part too long to read whole'
+            elif max_calls is not None and calls >= max_calls:
                 why = 'call cap'
             elif budget is not None and time.monotonic() - started > budget:
                 why = 'time budget'
@@ -410,12 +463,23 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
                     print(f'[fact-reader] call failed (agrees with nothing): {type(exc).__name__}')
                     counts['reader_failed_calls'] = int(counts.get('reader_failed_calls', 0)) + 1
                     counts.setdefault('reader_failures', []).append(type(exc).__name__)
+            if isinstance(replies, dict):
+                # The reader's own inventory: entries no writer row matched
+                # are what the writer left out (reported, never added).
+                for entry in verify_inventory(replies.get('inventory'), section, sent):
+                    if entry['matches'] in (None, '', 'none'):
+                        entry['source'] = sid
+                        left_out.append(entry)
+                replies = replies.get('items')
             if not isinstance(replies, list):
                 replies = []
             replies = replies[:len(chunk)] + [None] * max(0, len(chunk) - len(replies))
             for i, reply in zip(chunk, replies):
                 compare_row(rows[i], verify(reply, section, sent) if isinstance(reply, dict)
                             else {'_unreadable': True}, counts)
+    if left_out:
+        counts['reader_left_out'] = len(left_out)
+    return left_out
 
 
 def no_reader(rows: List[dict], counts: dict) -> None:
@@ -448,6 +512,13 @@ Count relative days ("this Friday", "tomorrow") from that send day. If the
 send day is unknown, a relative day has no date.
 Kids on file: {', '.join(req['kids']) or '(none)'}.
 
+FIRST, build your own inventory: list every event and every obligation
+(something a parent must do) this email part supports, whatever the items
+below say, each with what it is, kind (event or todo), its own day, and the
+exact words that name it. Then for each item below say which inventory
+entry it is ("matches" on the inventory entry = the item's number), or
+none.
+
 Each item below is named only by a short label. Find it in this email part
 yourself. If the part does not mention it, give status null and every
 value null. For each item say what THIS EMAIL PART states:
@@ -469,7 +540,9 @@ Items:
 {items}
 
 Return STRICT JSON only:
-{{"items": [{{"n": 0, "status": str|null, "date": str|null, "end_date": str|null,
+{{"inventory": [{{"what": str, "kind": "event|todo", "date": str|null, "matches": int|null,
+  "quotes": {{"what": str, "date": str}}}}],
+  "items": [{{"n": 0, "status": str|null, "date": str|null, "end_date": str|null,
   "start_time": str|null, "end_time": str|null, "zone": str|null,
   "place": str|null, "amount": str|null, "kids": [str]|null, "asked": bool|null,
   "quotes": {{"status": str, "date": str, "end_date": str, "start_time": str,
@@ -549,7 +622,8 @@ def make_reader(client=None, model=None, writer_model=None, user_id=None) -> Cal
                     by_n[int(str(item.get('n')).strip())] = item
                 except (TypeError, ValueError):
                     continue
-        return [by_n.get(it['n']) for it in req['items']]
+        return {'items': [by_n.get(it['n']) for it in req['items']],
+                'inventory': data.get('inventory') if isinstance(data, dict) else None}
 
     _read.vendor = reader_vendor
     _read.usage = usage

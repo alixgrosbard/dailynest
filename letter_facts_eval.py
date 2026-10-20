@@ -363,14 +363,24 @@ def _build_fact_copy_case(case: dict, db, uid: str, emails: List[dict],
             emails[i]['source_mailbox_user_id'] = partner_uid
     household = [uid] + ([partner_uid] if partner_uid else [])
     children = db.get_user_children(uid) or kids
+    writer_payload = case.get('fact_writer') or {}
+    writer_info = {'vendor': 'canned', 'model': '', 'path': 'fact_copy'}
+    if live_writer_enabled():
+        # A live run calls the real writer for this path; the stored
+        # answer is only for the canned run.
+        writer_payload = fact_copy.run_writer(children, emails, letter_day, timezone, uid)
+        writer_info = {'vendor': 'live', 'path': 'fact_copy',
+                       'model': str((writer_payload.get('_writer') or {}).get('model') or '')}
     reader = None
     if case.get('fact_reader') is not None:
         # The independent second reader: canned answers by default, the
-        # real reader (another vendor than the writer) only on a live run.
+        # real reader (another vendor than the writer it is checking,
+        # proven from the writer's actual model) only on a live run.
         import fact_reader
-        reader = (fact_reader.make_reader() if live_writer_enabled()
+        reader = (fact_reader.make_reader(writer_model=writer_info.get('model') or None)
+                  if live_writer_enabled()
                   else fact_reader.canned_reader(case['fact_reader']))
-    parsed = fact_copy.build_letter(case.get('fact_writer') or {}, emails,
+    parsed = fact_copy.build_letter(writer_payload, emails,
                                     children, uid, timezone, letter_day,
                                     household_ids=household, reader=reader)
     if parsed.get('error'):
@@ -390,7 +400,7 @@ def _build_fact_copy_case(case: dict, db, uid: str, emails: List[dict],
             'rows': [_row_view(r, parsed) for r in letter['rows']],
             'hidden': [_row_view(r, parsed) for r in letter['hidden_rows']],
             'stored': [], 'error': '',
-            'writer': {'vendor': 'canned', 'model': '', 'path': 'fact_copy'}}
+            'writer': writer_info}
 
 
 def _norm(s) -> str:
