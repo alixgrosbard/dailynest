@@ -48,6 +48,7 @@ on its own.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import html as _html
 import json
 import os
@@ -66,6 +67,18 @@ FIELDS = ('title', 'task', 'date', 'end_date', 'time', 'end_time',
           'deadline', 'due_date', 'location', 'child', 'amount', 'status',
           'condition', 'description', 'layer', 'source_email_id', 'gmail_id',
           'source_subject')
+
+# What this record cannot see, said wherever it is shown (Astra, PR 688).
+NOT_RECORDED = (
+    'edits inside the writer step (source-group expansion, the citation '
+    'fix, the chunk union\'s own finalize) are folded into "writer"',
+    'the renderer\'s own passes are one step, "render.printed", recorded '
+    'before letter_standard.repair edits the final HTML',
+    'a row matched only by its words is followed, not proven to be the '
+    'same item; the same words from a different email is reported as a '
+    'replacement',
+)
+PARTIAL_NOTE = ('PARTIAL RECORD: ' + '; '.join(NOT_RECORDED) + '.')
 
 # Hidden-but-still-in-the-list markers the floors and folds set.
 HIDE_KEYS = ('_check_hidden',)
@@ -96,15 +109,49 @@ def enabled() -> bool:
 
 # ------------------------------------------------------------ snapshots
 
-def _clip(v):
-    if isinstance(v, str) and len(v) > _MAX_VALUE:
-        return v[:_MAX_VALUE] + '...'
+def _plain(v):
+    """The FULL value, as plain JSON data. Compared in full: shortening
+    happens only when a value is shown (Astra, PR 688: a deadline changed
+    after a long description prefix must still be a change)."""
     if isinstance(v, (str, int, float, bool)) or v is None:
         return v
     try:
         return json.loads(json.dumps(v, default=str))
     except Exception:  # noqa: BLE001
-        return str(v)[:_MAX_VALUE]
+        return str(v)
+
+
+def _clip(v):
+    """A shown value, shortened. Display only, never compared."""
+    if isinstance(v, str) and len(v) > _MAX_VALUE:
+        return v[:_MAX_VALUE] + '...'
+    if not isinstance(v, (str, int, float, bool)) and v is not None:
+        text = json.dumps(v, default=str)
+        return v if len(text) <= _MAX_VALUE else text[:_MAX_VALUE] + '...'
+    return v
+
+
+def _shown_pair(a, b):
+    """Before and after as shown. When long text differs, the excerpt
+    starts just before the first character that differs, so the change
+    is visible even past the shortening point; a hash of each full value
+    rides along so two shown values that look alike are never mistaken
+    for the same."""
+    if (isinstance(a, str) and isinstance(b, str)
+            and max(len(a), len(b)) > _MAX_VALUE):
+        i = 0
+        while i < min(len(a), len(b)) and a[i] == b[i]:
+            i += 1
+        lo = max(0, i - 40)
+        cut = (lambda t: ('...' if lo else '') + t[lo:lo + _MAX_VALUE]
+               + ('...' if len(t) > lo + _MAX_VALUE else ''))
+        return [cut(a), cut(b)]
+    return [_clip(a), _clip(b)]
+
+
+def _digest(v):
+    return hashlib.sha256(json.dumps(v, sort_keys=True, default=str)
+                          .encode('utf-8')).hexdigest()[:16]
 
 
 def _norm(s) -> str:
@@ -127,7 +174,7 @@ def _snapshot(parsed):
         for pos, row in enumerate(seq):
             if not isinstance(row, dict):
                 continue
-            fields = {f: _clip(row.get(f)) for f in FIELDS if f in row}
+            fields = {f: _plain(row.get(f)) for f in FIELDS if f in row}
             ids = {k: str(row.get(k)) for k in ID_KEYS
                    if row.get(k) not in (None, '')}
             rows.append({
@@ -149,6 +196,7 @@ def _label(snap) -> str:
         'event' if snap['bucket'] == 'events' else snap['bucket'])
     words = (snap['fields'].get('title') or snap['fields'].get('task')
              or snap['words'] or '?')
+    words = str(words)
     return f'{kind} "{str(words)[:80]}"'
 
 
@@ -172,14 +220,15 @@ class Ledger:
         return f'r{self._next}'
 
     def _match(self, prev, cur):
-        """Map index-in-cur -> index-in-prev."""
-        out, used = {}, set()
+        """Map index-in-cur -> index-in-prev, and how each was matched."""
+        out, used, how = {}, set(), {}
         by_obj = {id(p['obj']): i for i, p in enumerate(prev)}
         for j, c in enumerate(cur):
             i = by_obj.get(id(c['obj']))
             if i is not None and i not in used:
                 out[j] = i
                 used.add(i)
+                how[j] = 'object'
         by_id = {}
         for i, p in enumerate(prev):
             for k, v in p['ids'].items():
@@ -192,6 +241,7 @@ class Ledger:
                 if len(cands) == 1:
                     out[j] = cands[0]
                     used.add(cands[0])
+                    how[j] = 'id'
                     break
         for same_bucket in (True, False):
             by_words = {}
@@ -208,6 +258,7 @@ class Ledger:
                 if len(cands) == 1:
                     out[j] = cands[0]
                     used.add(cands[0])
+                    how[j] = 'words'
         # Last: a rewritten row in the same bucket citing the same email,
         # when it is the only unmatched one on both sides.
         by_src = {}
@@ -223,7 +274,8 @@ class Ledger:
             if len(js) == 1 and len(cands) == 1:
                 out[js[0]] = cands[0]
                 used.add(cands[0])
-        return out
+                how[js[0]] = 'source'
+        return out, how
 
     def observe(self, step, parsed):
         cur = _snapshot(parsed)
@@ -234,31 +286,46 @@ class Ledger:
                 rid_of[j] = self._mint()
                 changes.append({'row': rid_of[j], 'label': _label(c),
                                 'change': 'added',
-                                'fields': {f: [None, v] for f, v in
+                                'fields': {f: [None, _clip(v)] for f, v in
                                            c['fields'].items()}})
         else:
-            m = self._match(self._prev, cur)
+            m, how = self._match(self._prev, cur)
             matched_prev = set(m.values())
             for j, c in enumerate(cur):
                 if j not in m:
                     rid_of[j] = self._mint()
                     changes.append({'row': rid_of[j], 'label': _label(c),
                                     'change': 'added',
-                                    'fields': {f: [None, v] for f, v in
+                                    'fields': {f: [None, _clip(v)] for f, v in
                                                c['fields'].items()}})
                     continue
                 p = self._prev[m[j]]
-                rid_of[j] = self._rid_of.get(m[j]) or self._mint()
-                diff = {}
+                diff, full = {}, {}
                 for f in sorted(set(p['fields']) | set(c['fields'])):
                     a, b = p['fields'].get(f), c['fields'].get(f)
                     if a != b:
-                        diff[f] = [a, b]
+                        diff[f] = _shown_pair(a, b)
+                        full[f] = [_digest(a), _digest(b)]
                 if p['bucket'] != c['bucket']:
                     diff['_bucket'] = [p['bucket'], c['bucket']]
-                if diff:
+                # The same words from a DIFFERENT email is not proof it is
+                # the same row (Astra, PR 688): report a replacement, with
+                # its own row id, not a change to the old one.
+                replaced = (how.get(j) == 'words' and p['source']
+                            and c['source'] and p['source'] != c['source'])
+                if replaced:
+                    rid_of[j] = self._mint()
                     changes.append({'row': rid_of[j], 'label': _label(c),
-                                    'change': 'changed', 'fields': diff})
+                                    'change': 'replaced',
+                                    'replaces': self._rid_of.get(m[j]) or '?',
+                                    'fields': diff, 'full_hash': full})
+                else:
+                    rid_of[j] = self._rid_of.get(m[j]) or self._mint()
+                if diff and not replaced:
+                    changes.append({'row': rid_of[j], 'label': _label(c),
+                                    'change': 'changed', 'fields': diff,
+                                    'full_hash': full,
+                                    'matched_by': how.get(j, '')})
                 if p['hidden'] != c['hidden']:
                     changes.append({'row': rid_of[j], 'label': _label(c),
                                     'change': 'hidden' if c['hidden']
@@ -276,17 +343,22 @@ class Ledger:
     def as_dict(self):
         return {'label': self.label, 'user': self.user_email,
                 'letter_day': self.letter_day, 'started': self.started,
+                'complete': False, 'not_recorded': list(NOT_RECORDED),
                 'steps': self.steps}
 
     def lines(self):
-        """One readable line per change, in step order."""
-        out = []
+        """One readable line per change, in step order, after the line
+        that says what this record cannot see."""
+        out = [PARTIAL_NOTE]
         for s in self.steps:
             for ch in s['changes']:
-                if ch['change'] == 'changed':
+                if ch['change'] in ('changed', 'replaced'):
                     what = '; '.join(
                         f'{f}: {a!r} -> {b!r}'
                         for f, (a, b) in ch['fields'].items())
+                    if ch['change'] == 'replaced':
+                        what = (f"replaces {ch.get('replaces')} (same words, "
+                                f"different email)" + (f'; {what}' if what else ''))
                 else:
                     what = ch['change']
                 out.append(f"{s['step']}  {ch['row']} {ch['label']}  {what}")

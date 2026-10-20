@@ -52,6 +52,9 @@ def main(argv):
     if ids:
         cases = [c for c in cases if c['id'] in ids]
     dump = {}
+    if not as_json:
+        import fact_change_ledger
+        print(fact_change_ledger.PARTIAL_NOTE)
     for case in cases:
         if case.get('needs_model') and not letter_facts_eval.live_writer_enabled():
             print(f"\n== {case['id']} ({case['type']}): skipped, needs a real writer")
@@ -71,9 +74,13 @@ def main(argv):
                 print(f"   writer: {s['rows']} rows")
                 continue
             for ch in s['changes']:
-                if ch['change'] == 'changed':
+                if ch['change'] in ('changed', 'replaced'):
                     what = '; '.join(f'{f}: {a!r} -> {b!r}'
                                      for f, (a, b) in ch['fields'].items())
+                    if ch['change'] == 'replaced':
+                        what = (f"replaces {ch.get('replaces')} (same words, "
+                                f"different email)"
+                                + (f'; {what}' if what else ''))
                 else:
                     what = ch['change']
                 print(f"   {s['step']}: {ch['row']} {ch['label']}: {what}")

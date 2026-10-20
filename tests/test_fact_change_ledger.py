@@ -79,10 +79,10 @@ class TestRecord(unittest.TestCase):
         fl.observe('floor', parsed)
         by = {s['step']: s['changes'] for s in led.steps}
         self.assertEqual(len(by['writer']), 2)
-        self.assertEqual(by['kid_tags'],
-                         [{'row': 'r1', 'label': 'event "Picture day"',
-                           'change': 'changed',
-                           'fields': {'child': ['Maya', '']}}])
+        self.assertEqual([(c['row'], c['label'], c['change'], c['fields'])
+                          for c in by['kid_tags']],
+                         [('r1', 'event "Picture day"', 'changed',
+                           {'child': ['Maya', '']})])
         self.assertEqual([c['change'] for c in by['calendar']], ['added'])
         self.assertEqual([(c['row'], c['change']) for c in by['fold']],
                          [('r2', 'dropped')])
@@ -104,6 +104,46 @@ class TestRecord(unittest.TestCase):
                          [('r1', 'changed', {'title': ['Game', 'Soccer game']}),
                           ('r1', 'changed', {'date': ['2026-10-21',
                                                       '2026-10-22']})])
+        fl._current.set(None)
+
+    def test_a_change_past_a_long_prefix_is_still_a_change(self):
+        # Astra, PR 688: values were shortened BEFORE comparison, so a
+        # deadline that changed after a long description looked unchanged.
+        led = fl.start('a@example.com', '2026-10-20')
+        prefix = 'Please read all of this carefully. ' * 20
+        row = {'task': 'Pay the trip fee',
+               'description': prefix + 'Payment due Friday'}
+        fl.observe('one', {'action_items': [row]})
+        row['description'] = prefix + 'Payment due Monday'
+        fl.observe('two', {'action_items': [row]})
+        changes = led.steps[1]['changes']
+        self.assertEqual([c['change'] for c in changes], ['changed'])
+        before, after = changes[0]['fields']['description']
+        self.assertIn('Friday', before)
+        self.assertIn('Monday', after)
+        a, b = changes[0]['full_hash']['description']
+        self.assertNotEqual(a, b)
+        fl._current.set(None)
+
+    def test_same_words_from_another_email_is_a_replacement(self):
+        # Astra, PR 688: matching by title alone is not proof of identity.
+        led = fl.start('a@example.com', '2026-10-20')
+        fl.observe('one', {'events': [{'title': 'Game', 'date': '2026-10-21',
+                                       'gmail_id': 'm1'}]})
+        fl.observe('two', {'events': [{'title': 'Game', 'date': '2026-10-24',
+                                       'gmail_id': 'm2'}]})
+        [ch] = led.steps[1]['changes']
+        self.assertEqual(ch['change'], 'replaced')
+        self.assertEqual(ch['replaces'], 'r1')
+        self.assertNotEqual(ch['row'], 'r1')
+        fl._current.set(None)
+
+    def test_the_record_says_it_is_partial(self):
+        led = fl.start('a@example.com', '2026-10-20')
+        fl.observe('one', {'events': [{'title': 'x'}]})
+        self.assertFalse(led.as_dict()['complete'])
+        self.assertTrue(led.lines()[0].startswith('PARTIAL RECORD'))
+        self.assertIn('letter_standard.repair', fl.PARTIAL_NOTE)
         fl._current.set(None)
 
     def test_a_broken_row_never_raises(self):
@@ -205,10 +245,14 @@ class TestTheLetterNeverMoves(unittest.TestCase):
             text = _UUID.sub('<id>', text)
             text = _HEX.sub('<hex>', text)
             return _TOKEN.sub(r'\1=<tok>', text)
+        # Stored rows come back in database order, which ties on a
+        # same-second created_at; only THAT order is normalized. The
+        # letter's own HTML and row order are compared exactly (Astra).
+        stored = sorted(same(json.dumps(r, sort_keys=True, default=str))
+                        for r in (out.get('stored') or []))
         return (same(out.get('html') or ''),
                 same(json.dumps(rows, sort_keys=True, default=str)),
-                same(json.dumps(out.get('stored'), sort_keys=True,
-                                default=str)),
+                stored,
                 out.get('error') or '')
 
     def test_on_and_off_are_byte_identical(self):
