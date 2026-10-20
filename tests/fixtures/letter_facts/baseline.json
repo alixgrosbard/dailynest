@@ -1,5 +1,5 @@
 {
-  "recorded_at": "2026-10-20T08:03:14Z",
+  "recorded_at": "2026-10-20T08:20:47Z",
   "rule": "a later change may not raise the failing count of any type; lower it, then save the new baseline in a reviewed change",
   "harness": 2,
   "harness_reveals": {
@@ -8,7 +8,7 @@
   "types": {
     "wrong_date": {
       "failing": 5,
-      "of": 193,
+      "of": 213,
       "skipped": 0,
       "failing_ids": [
         "class_list_cut_short",

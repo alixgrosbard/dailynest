@@ -73,8 +73,9 @@ DEADLINE_UNCLEAR = 'deadline unclear'
 # says where to look. In this shadow a change never prints a new value.
 NEWER_CHANGE_NOTE = 'check: may have changed (see {} email)'
 # A newer cancellation never hides the row (hiding contract): the day is
-# blanked and the row says so.
-NEWER_CANCEL_NOTE = 'check: may be cancelled (see {} email)'
+# blanked and the row points at the email, without asserting anything
+# ("Not cancelled, still on!" names the word too).
+NEWER_CANCEL_NOTE = 'check: see {} email'
 # An event whose condition could not be confirmed is never printed as if
 # it were for everyone.
 CONDITION_CHECK = 'check: may be only for some families'
@@ -1631,46 +1632,6 @@ _PLACE_HINT_RE = re.compile(
     r"school|campus|church|studio|court|pool)\b|\b(?:moved|relocated)\s+to\s+the\b", re.I)
 
 
-_SCHOOL_NAME_RE = re.compile(r"\b((?:[A-Z][A-Za-z.'-]+\s+){1,3})(?:Elementary|Middle|High|Primary|Academy)(?:\s+School)?\b|"
-                             r"\b((?:[A-Z][A-Za-z.'-]+\s+){1,3})School\b")
-_TEACHER_CLASS_RE = re.compile(r"\b(?:Mr|Mrs|Ms|Miss|Dr)\.?\s+([A-Z][A-Za-z'-]+?)(?:'s)?\s+(?:class|room|homeroom)\b")
-_OTHER_YEAR_RE = re.compile(r"\b(?:next|last)\s+year(?:'s)?\b|\b(?:next|last)\s+year's\b", re.I)
-
-
-def excludes_family(sentence: str, children) -> bool:
-    """A newer sentence is about another item only when its scope provably
-    excludes EVERY kid in the family, by the roster: a grade none of them
-    is in, a school none attends, a teacher none has, or next or last
-    year's. Anything else (a possessive, a bare year, a room or venue,
-    "this year's", "every class", "per Dr. Smith"), no roster, or anything
-    unsure: not excluded, so the change blanks the fact."""
-    kids = [c for c in children or [] if c.get('name')]
-    if _OTHER_YEAR_RE.search(sentence or ''):
-        return True
-    if not kids:
-        return False
-    grades = _grades_in(sentence)
-    if grades:
-        theirs = [_grade_of(c) for c in kids]
-        if all(g is not None for g in theirs) and not any(g in grades for g in theirs):
-            return True
-    generic = {'school', 'elementary', 'middle', 'high', 'primary', 'academy', 'the', 'of'}
-    for m in _SCHOOL_NAME_RE.finditer(sentence or ''):
-        words = {w.casefold() for w in re.findall(r"[A-Za-z]+", m.group(1) or m.group(2) or '')} - generic
-        if not words:
-            continue
-        schools = [str(c.get('school') or '') for c in kids]
-        if all(schools) and not any(words & ({w.casefold() for w in re.findall(r"[A-Za-z]+", sc)} - generic)
-                                    for sc in schools):
-            return True
-    for m in _TEACHER_CLASS_RE.finditer(sentence or ''):
-        name = m.group(1).casefold()
-        classes = [str(c.get('class_identifier') or c.get('teacher') or '') for c in kids]
-        if all(classes) and not any(name in cl.casefold() for cl in classes):
-            return True
-    return False
-
-
 def _change_kinds(sentence: str, sent) -> set:
     """Which kinds of fact a change sentence is about: the kinds of value
     it states (day, clock, amount, place); none stated ("has been
@@ -1688,8 +1649,7 @@ def _change_kinds(sentence: str, sent) -> set:
     return kinds or {'date', 'time'}
 
 
-def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict], span: dict,
-                   own_scope=None, children=None):
+def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict], span: dict):
     """``(why, newer_day, condition)``: why this fact cannot print, or ''.
 
     - A fact never comes from a quoted or forwarded part.
@@ -1699,9 +1659,9 @@ def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict],
       item and either states another value of this kind or says the item
       changed (moved, now, postponed, no longer, TBD ...) in a way that
       touches this kind blanks this fact, whatever any reader says: in this
-      shadow a change never prints a new value (review round 14). A newer
-      email scoped to another group or year (5th grade, Ms. Lee's class,
-      next year's ...) is about another item and changes nothing. A newer
+      shadow a change never prints a new value (review round 14), and no
+      newer email is ever skipped as being about another group or year
+      (review round 16: every skip rule leaked a stale value). A newer
       "if it rains ..." is a condition (returned as ``condition``), never a
       change."""
     src = sources.get(span['source']) or {}
@@ -1727,8 +1687,6 @@ def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict],
             sentence = text[lo:hi]
             if not _name_in(sentence, label):
                 continue
-            if not same_message and excludes_family(sentence, children):
-                continue      # provably another group's or another year's item
             if field in ('date', 'time', 'amount') and mine:
                 if field == 'amount':
                     vals = {_norm_ws(copy_amount(a.group(0) + text[lo + a.end():hi])[0]).casefold()
@@ -1941,8 +1899,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         # The newer-email check runs for EVERY fact, whatever the quote
         # check says: a date-only quote is still the old day when a newer
         # email names the item with another one.
-        conflict, newer_day, condition = value_conflict(field, value, label, sources, r['span'],
-                                                        children=children)
+        conflict, newer_day, condition = value_conflict(field, value, label, sources, r['span'])
         if conflict == 'newer_cancel':
             row['_newer_cancel'] = True
             conflict = 'newer_change'

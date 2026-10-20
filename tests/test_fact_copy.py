@@ -968,26 +968,13 @@ def test_a_second_value_for_the_item_anywhere_in_the_message_blocks_it():
                              {'source': 'rp', 'start': at, 'end': at + 10})[0] in ('quoted_part', 'another_value_elsewhere')
 
 
-def test_a_newer_change_blanks_only_the_kinds_it_touches_and_respects_scope():
+def test_a_newer_change_blanks_only_the_kinds_it_touches_and_never_skips():
     old = _email('o', MON, 'The book fair is Friday, October 23 at 3:00 PM.')
     for newer, field, hit in [('The book fair is pushed to 4.', 'time', True),
                               ('The book fair has been postponed.', 'date', True),
-                              ('The 5th grade book fair is now Friday, October 30.', 'date', False),
+                              ('The 5th grade book fair is now Friday, October 30.', 'date', True),
                               ('If it rains, the book fair will now be Friday, October 30.', 'date', False)]:
         src = fc.build_sources([old, _email('n', TUE, newer)], UID, 'America/New_York')
         why = fc.value_conflict(field, '2026-10-23' if field == 'date' else '3:00 PM', 'Book fair', src,
-                                {'source': 'o', 'start': 0, 'end': 20}, children=KIDS)[0]
+                                {'source': 'o', 'start': 0, 'end': 20})[0]
         assert (why == 'newer_change') is hit, newer
-
-
-def test_a_scope_skips_a_change_only_when_the_roster_excludes_every_kid():
-    fifth = [{'name': 'Maya', 'grade': 5, 'school': 'Lincoln Middle School', 'class_identifier': 'Ms. Lee'}]
-    third = [{'name': 'Maya', 'grade': 3, 'school': 'Hillcrest Elementary', 'class_identifier': 'Mr. Park'}]
-    for text in ('The 5th grade book fair is now Friday', 'The Lincoln Middle School book fair is now',
-                 "Ms. Lee's class book fair is now", "Maya's book fair is now", 'Per Dr. Smith, the book fair is now',
-                 "This year's book fair is now", 'The book fair for every class is now'):
-        assert not fc.excludes_family(text, fifth), text
-    for text in ('The 5th grade book fair is now Friday', 'The Lincoln Middle School book fair is now',
-                 "Ms. Lee's class book fair is now", "Next year's book fair is now"):
-        assert fc.excludes_family(text, third), text
-    assert not fc.excludes_family('The 5th grade book fair is now Friday', [{'name': 'Maya'}])
