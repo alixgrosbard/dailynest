@@ -153,13 +153,30 @@ def obligation_kinds(text: str) -> set:
             if any(re.search(r'\b' + re.escape(st), low) for st in stems)}
 
 
-def same_obligation(label: str, quote: str, row_kids=None, kid_names=None) -> bool:
+def same_obligation(label: str, quote: str, row_kids=None, kid_names=None,
+                    same_sentence: bool = False) -> bool:
     """The proof of "done" is about the same obligation: the same kind
     (a payment is closed only by a payment, never by a registration) and
     the same kid (a sibling's receipt never closes this kid's task)."""
     mine = obligation_kinds(label)
     proof = obligation_kinds(quote)
     if not mine or not (mine & proof):
+        return False
+    if re.search(r'\b(?:refund|reimburs|cancel|declin|fail|bounc|revers|not received|'
+                 r'outstanding|overdue|missing|still due)', _norm(quote)):
+        return False
+    # The same item, not just the same kind: an item word of the task's
+    # own ("zoo", "trip", "gala") must be in the proof.
+    import fact_copy as fc
+    stems = {st for k in _OBLIGATION_STEMS.values() for st in k}
+    item = {w for w in fc._content_words(label) if w not in fc._GENERIC_LABEL_WORDS
+            and not any(w.startswith(st) for st in stems)}
+    item -= {k.casefold() for k in (kid_names or [])}
+    item = {w[:-2] if w.endswith("'s") else w for w in item}
+    have = fc._content_words(quote)
+    # ``same_sentence``: the proof sits in the item's own sentence, whose
+    # words already name the item ("Thank you for your RSVP to the gala").
+    if not same_sentence and (not item or not any(any(h.startswith(w[:5]) for h in have) for w in item)):
         return False
     named = {k for k in (kid_names or [])
              if re.search(r'(?<![\w-])' + re.escape(k) + r"(?![\w-])", quote or '')}
@@ -229,6 +246,12 @@ def settle_status(row: dict, status: Optional[str], counts: dict) -> None:
         row['_reader_note'] = note
 
 
+def _status_in_own_sentence(reading: dict) -> bool:
+    loc = (reading.get('_locs') or {}).get('status')
+    unit = reading.get('_unit')
+    return bool(loc and unit and unit[0] <= loc[0] and loc[1] <= unit[1] + 1)
+
+
 def compare_row(row: dict, reading: dict, counts: dict) -> None:
     """Keep each copied fact only when the reading agrees, then settle the
     status. Mutates ``row``; never removes it."""
@@ -244,7 +267,11 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
 
     def _blank(field, why):
         _count(f'reader_blanked_{field}')
-        row.setdefault('_blanked', []).append({'field': field, 'role': 'reader', 'reason': why})
+        # The copier's own value is kept on the record (shadow report only),
+        # so a reader outage shows what went unchecked; it never prints.
+        unchecked = [f.get('value') for f in facts if f['field'] == field and not f.get('blanked')]
+        row.setdefault('_blanked', []).append({'field': field, 'role': 'reader', 'reason': why,
+                                               'unchecked_value': unchecked[0] if unchecked else None})
         for f in facts:
             if f['field'] == field:
                 f['blanked'] = True
@@ -280,7 +307,8 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
     if kind == 'action' and status in ('done', 'no_action_needed') and \
             not same_obligation(f"{row.get('_label') or row.get('task') or ''} {ask_text}",
                                 reading.get('_status_quote') or '', row_kids,
-                                reading.get('_kid_names') or []):
+                                reading.get('_kid_names') or [],
+                                same_sentence=_status_in_own_sentence(reading)):
         status = None
         _count('reader_done_other_obligation')
     day = str(row.get(dkey) or '')[:10]
@@ -324,13 +352,30 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
             else:
                 _blank('amount', 'reader_disagrees')
     reader_conds = [_norm(c) for c in reading.get('conditions') or []]
+    matched = set()
     for f in facts:
         if f['field'] == 'condition' and not f.get('blanked'):
             mine = _norm(f.get('value'))
-            if any(rc and (rc in mine or mine in rc) for rc in reader_conds):
+            hit = [k for k, rc in enumerate(reader_conds) if rc and (rc in mine or mine in rc)]
+            if hit:
+                matched.update(hit)
                 _agreed('condition', f.get('value'))
             else:
                 _blank('condition', 'reader_disagrees')
+    # A condition only the reader found ("This is only for students in the
+    # band") is the email's own words and belongs to this item: it prints.
+    for k, cond in enumerate(reading.get('conditions') or []):
+        if k in matched or k >= len(reading.get('_cond_srcs') or []):
+            continue
+        sid, cs, ce = reading['_cond_srcs'][k]
+        words = re.sub(r'\s+', ' ', cond).strip(' .')
+        desc = str(row.get('description') or '')
+        if words and words not in desc:
+            row['description'] = (desc + '; ' if desc else '') + words
+            facts.append({'field': 'condition', 'value': words, 'role': 'reader_condition',
+                          'source': sid, 'start': cs, 'end': ce, 'quote': cond,
+                          'tie': [cs, ce], 'reader_agreed': True, 'reader_value': words})
+            _count('reader_condition_added')
     settle_status(row, status, counts)
     if kind == 'action' and reading.get('asked') is False:
         desc = str(row.get('description') or '')
@@ -454,6 +499,8 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
 
         status = str(e.get('status') or '').strip().lower()
         sq, sloc = _q('status')
+        if sloc is not None:
+            entry['_locs']['status'] = sloc
         if status == 'open':
             entry['status'] = 'open'
         elif status in READER_STATUSES and sloc is not None and len(_norm(sq)) >= 4:
@@ -496,12 +543,14 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
             names = [k.strip() for k in kids if isinstance(k, str) and k.strip()] \
                 if isinstance(kids, list) else []
             entry['kids'] = names if names and loc is not None and _quote_states_kids(q, names) else None
-        conds = []
+        conds, cond_locs = [], []
         for c in e.get('conditions') or []:
             loc = _locate(text, c, lo, hi)
             if loc and _lends(text, entry_unit, what_q, loc, 'condition'):
                 conds.append(str(c))
+                cond_locs.append(loc)
         entry['conditions'] = conds
+        entry['_cond_locs'] = cond_locs
         asked = e.get('asked')
         entry['asked'] = asked if isinstance(asked, bool) else None
         out.append(entry)
@@ -510,7 +559,19 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
 
 # ------------------------------------------- pass 2: code matches the rows
 
-def place_candidates(row: dict, entries: List[dict], text: str) -> List[dict]:
+def _stretch(e: dict, entries: List[dict], text: str):
+    """The entry's own stretch of its sentence: from its naming words to
+    the next entry named later in the same sentence (or the sentence's
+    end). A fact outside it belongs to some other entry."""
+    lo, hi = e['_loc'][0], e['_unit'][1]
+    for o in entries:
+        if o is not e and o['_unit'] == e['_unit'] and e['_loc'][0] < o['_loc'][0] < hi:
+            hi = o['_loc'][0]
+    lo = min(lo, e['_unit'][0]) if e['_loc'][0] == e['_unit'][0] else lo
+    return lo, hi
+
+
+def place_candidates(row: dict, entries: List[dict], text: str, offset: int = 0) -> List[dict]:
     """Entries the evidence places at this writer row: the entry sits in
     the sentence the row was copied from (or, for an ask, its one-item
     paragraph), or the entry owns the row's copied day."""
@@ -518,14 +579,15 @@ def place_candidates(row: dict, entries: List[dict], text: str) -> List[dict]:
     a = row.get('_anchor') or {}
     if 'start' not in a:
         return []
-    a_unit = fc.sentence_bounds(text, a['start'])
-    day_spans = [(f['start'], f['end']) for f in row.get('_facts') or []
+    a_start = a['start'] + offset
+    a_unit = fc.sentence_bounds(text, a_start)
+    day_spans = [(f['start'] + offset, f['end'] + offset) for f in row.get('_facts') or []
                  if f['field'] == 'date' and f.get('source') == a.get('source')]
     out = []
     for e in entries:
         here = e['_unit'] == a_unit
         if not here and a.get('role') == 'ask':
-            par = fc.paragraph_bounds(text, a['start'])
+            par = fc.paragraph_bounds(text, a_start)
             here = par[0] <= e['_loc'][0] < par[1] and _one_item_paragraph(text, a_unit, par)
         dloc = e['_locs'].get('date')
         owns_day = bool(dloc) and any(d[0] < dloc[1] and dloc[0] < d[1] for d in day_spans)
@@ -534,24 +596,35 @@ def place_candidates(row: dict, entries: List[dict], text: str) -> List[dict]:
     return out
 
 
-def match_row(row: dict, entries: List[dict], text: str, lo: int = 0, hi: int = 0,
-              chosen=None):
-    """The one inventory entry this writer row is, decided from the
-    evidence, or None. The entry must be placed at the row
-    (``place_candidates``). ``chosen`` is the match call's pick: it stands
-    only if the evidence places it here. Without a match call, the entry's
-    own sentence must name the row's label. A place match with the wrong
-    name is a different item."""
+def identity_holds(row: dict, e: dict, entries: List[dict], text: str, offset: int = 0) -> bool:
+    """Code's own test that a writer row and an inventory entry are one
+    item, whatever any model proposed: the entry's own naming words name
+    the row's label, and the row's copied day (if any) sits in the
+    entry's own stretch of its sentence."""
     import fact_copy as fc
-    cands = place_candidates(row, entries, text)
+    if not fc._label_in(row.get('_label') or '', e['what']):
+        return False
+    lo, hi = _stretch(e, entries, text)
+    a = row.get('_anchor') or {}
+    for f in row.get('_facts') or []:
+        if f['field'] == 'date' and f.get('source') == a.get('source') and not f.get('blanked'):
+            fs = f['start'] + offset
+            if fc.sentence_bounds(text, fs) == e['_unit'] and not (lo <= fs < hi):
+                return False
+    return True
+
+
+def match_row(row: dict, entries: List[dict], text: str, lo: int = 0, hi: int = 0,
+              chosen=None, offset: int = 0):
+    """The one inventory entry this writer row is, or None. The entry must
+    be placed at the row (``place_candidates``) and pass ``identity_holds``.
+    ``chosen`` is the match call's pick: it stands only when both hold; on
+    any conflict it is refused, never replaced by a guess."""
+    cands = [e for e in place_candidates(row, entries, text, offset)
+             if identity_holds(row, e, entries, text, offset)]
     if chosen is not None:
         return chosen if any(c is chosen for c in cands) else None
-    a_unit = fc.sentence_bounds(text, (row.get('_anchor') or {}).get('start', 0))
-    label = row.get('_label') or ''
-    named = [e for e in cands if fc._label_in(label, text[e['_unit'][0]:e['_unit'][1]])]
-    if len(named) > 1:
-        named = [e for e in named if e['_unit'] == a_unit] or named
-    return named[0] if len(named) == 1 else None
+    return cands[0] if len(cands) == 1 else None
 
 
 def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
@@ -568,13 +641,18 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
     Returns the entries no row matched: what the writer left out."""
     import time
     import fact_copy as fc
-    by_source: Dict[str, List[int]] = {sid: [] for sid in sources}
+    # One message is one source: its body and its attachments are read
+    # together, so a correction in the body is seen beside the attachment.
+    messages: Dict[str, List[str]] = {}
+    for sid in sources:
+        messages.setdefault(sid.split('#')[0], []).append(sid)
+    by_msg: Dict[str, List[int]] = {m: [] for m in messages}
     for i, row in enumerate(rows):
         a = row.get('_anchor')
         if not a or a.get('source') not in sources:
             settle_status(row, None, counts)
             continue
-        by_source[a['source']].append(i)
+        by_msg[a['source'].split('#')[0]].append(i)
     kid_names = [str(c.get('name')) for c in children or [] if c.get('name')]
     max_calls = getattr(reader, 'max_calls', MAX_CALLS_PER_LETTER)
     budget = getattr(reader, 'time_budget', TIME_BUDGET_SECONDS)
@@ -597,11 +675,25 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
                 return 'send window check failed'
         return ''
 
-    for sid, idxs in by_source.items():
-        src = sources[sid]
-        text = src['text']
+    # The emails the letter's rows cite are read first; the rest after, so
+    # the call cap never takes a cited email's check away.
+    order = sorted(by_msg, key=lambda m: (0 if by_msg[m] else 1))
+    for mid in order:
+        idxs = by_msg[mid]
+        sids = sorted(messages[mid], key=lambda x: ('#' in x, x))
+        parts_text, offsets, pos = [], {}, 0
+        for sid in sids:
+            offsets[sid] = pos
+            parts_text.append(sources[sid]['text'])
+            pos += len(sources[sid]['text']) + 2
+        text = '\n\n'.join(parts_text)
         if not text.strip():
             continue
+        body = sources[sids[0]]
+
+        def _sent_for(p, _sids=sids, _offs=offsets):
+            sid = max((x for x in _sids if _offs[x] <= p), key=lambda x: _offs[x])
+            return fc.sent_at(sources[sid], p - _offs[sid])
         why = 'email too long to read whole' if len(text) > SECTION_MAX_CHARS else _may_call()
         raw = None
         if why:
@@ -609,25 +701,33 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
             counts.setdefault('reader_skip_reasons', []).append(why)
         else:
             calls += 1
-            parts = [{'starts_with': _norm(text[p:p + 70]), 'sent': d.isoformat() if d else None}
-                     for p, d in (src.get('sections') or [(0, src.get('sent'))])]
+            parts = []
+            for sid in sids:
+                for p0, d in (sources[sid].get('sections') or [(0, sources[sid].get('sent'))]):
+                    parts.append({'starts_with': _norm(text[offsets[sid] + p0:offsets[sid] + p0 + 70]),
+                                  'sent': d.isoformat() if d else None})
             try:
-                raw = reader({'section': text, 'sent': src['sent'].isoformat() if src.get('sent') else None,
-                              'parts': parts, 'subject': src.get('subject') or '', 'kids': kid_names})
+                raw = reader({'section': text, 'sent': body['sent'].isoformat() if body.get('sent') else None,
+                              'parts': parts, 'subject': body.get('subject') or '', 'kids': kid_names})
                 counts['reader_calls'] = int(counts.get('reader_calls', 0)) + 1
             except Exception as exc:  # noqa: BLE001
                 print(f'[fact-reader] call failed (agrees with nothing): {type(exc).__name__}')
                 counts['reader_failed_calls'] = int(counts.get('reader_failed_calls', 0)) + 1
                 counts.setdefault('reader_failures', []).append(type(exc).__name__)
+                if isinstance(exc, ReaderTruncated):
+                    counts['reader_truncated'] = int(counts.get('reader_truncated', 0)) + 1
         inventory = raw.get('inventory') if isinstance(raw, dict) else None
         if not isinstance(inventory, list):
             for i in idxs:
                 compare_row(rows[i], {'_unreadable': True}, counts)
             continue
-        entries = verify_entries(inventory, text, 0, len(text), src.get('sent'),
-                                 sent_for=lambda pos, _s=src: fc.sent_at(_s, pos))
+        entries = verify_entries(inventory, text, 0, len(text), body.get('sent'), sent_for=_sent_for)
         for e in entries:
             e['_kid_names'] = kid_names
+            e['_cond_srcs'] = []
+            for loc in e.get('_cond_locs') or []:
+                sid = max((x for x in sids if offsets[x] <= loc[0]), key=lambda x: offsets[x])
+                e['_cond_srcs'].append((sid, loc[0] - offsets[sid], loc[1] - offsets[sid]))
         counts['reader_entries'] = int(counts.get('reader_entries', 0)) + len(entries)
         picks = {}
         if matcher is not None and idxs and entries and not _may_call():
@@ -652,12 +752,14 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
                 counts.setdefault('reader_failures', []).append('match:' + type(exc).__name__)
         used = set()
         for i in idxs:
+            off = offsets.get(rows[i]['_anchor']['source'], 0)
             if i in picks:
-                e = match_row(rows[i], entries, text, chosen=picks[i]) if picks[i] is not False else None
+                e = (match_row(rows[i], entries, text, chosen=picks[i], offset=off)
+                     if picks[i] is not False else None)
                 if picks[i] is not False and e is None:
                     counts['reader_match_refused'] = int(counts.get('reader_match_refused', 0)) + 1
             else:
-                e = match_row(rows[i], entries, text)
+                e = match_row(rows[i], entries, text, offset=off)
             if e is None:
                 counts['reader_no_matching_item'] = int(counts.get('reader_no_matching_item', 0)) + 1
                 compare_row(rows[i], {'_unreadable': True, '_why': 'reader_no_matching_item'}, counts)
@@ -667,7 +769,7 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
         for e in entries:
             if id(e) not in used:
                 left_out.append({'what': e['what'][:160], 'kind': e['kind'], 'date': e.get('date'),
-                                 'quote': e['what'][:240], 'source': sid})
+                                 'quote': e['what'][:240], 'source': mid})
     if left_out:
         counts['reader_left_out'] = len(left_out)
     return left_out
@@ -758,6 +860,22 @@ EMAIL (subject: {req['subject']}):
 """
 
 
+class ReaderTruncated(ValueError):
+    """The reader's answer was cut off at its output limit. A cut-off
+    inventory is never repaired into a complete one: the email agrees with
+    nothing and the cut is counted."""
+
+
+def _truncated(resp) -> bool:
+    if str(getattr(resp, 'stop_reason', '') or '').lower() in ('max_tokens', 'length'):
+        return True
+    raw = getattr(resp, '_raw', None)
+    try:
+        return str(raw.choices[0].finish_reason or '').lower() == 'length'
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def build_match_prompt(req: dict) -> str:
     """Pass 2: after the inventory exists, which entry is each writer row.
     Code accepts a pick only when the evidence places that entry at the row."""
@@ -819,6 +937,8 @@ def make_reader(client=None, model=None, writer_model=None, user_id=None) -> Cal
             client, **od._oneshot_create_kwargs(model, build_prompt(req), max_tokens=MAX_TOKENS))
         od._log_oneshot_call(resp, 'fact_reader', model, user_id)
         _account(resp)
+        if _truncated(resp):
+            raise ReaderTruncated('the reader\'s answer was cut off at its output limit')
         data = od._extract_json(od._response_text(resp))
         inventory = data.get('inventory') if isinstance(data, dict) else None
         if not isinstance(inventory, list):
@@ -850,6 +970,8 @@ def make_reader(client=None, model=None, writer_model=None, user_id=None) -> Cal
             client, **od._oneshot_create_kwargs(model, prompt, max_tokens=2000))
         od._log_oneshot_call(resp, 'fact_reader.match', model, user_id)
         _account(resp)
+        if _truncated(resp):
+            raise ReaderTruncated('the match answer was cut off at its output limit')
         data = od._extract_json(od._response_text(resp))
         pairs = data.get('matches') if isinstance(data, dict) else None
         if not isinstance(pairs, list):

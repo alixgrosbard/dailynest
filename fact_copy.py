@@ -263,23 +263,23 @@ def _norm_ws(s: str) -> str:
 
 
 def _find_quote(text: str, quote: str) -> Optional[Tuple[int, int]]:
-    """Where ``quote`` sits in ``text``, whitespace-insensitive. None when
-    it is not there."""
+    """Where ``quote`` sits in ``text``, whitespace-insensitive, starting
+    and ending on whole words: "October 2" is never found inside "October
+    27", nor "$1" inside "$15". None when it is not there."""
     if not quote or not text:
         return None
-    i = text.find(quote)
-    if i >= 0:
-        return i, i + len(quote)
     words = _norm_ws(quote).split(' ')
     if not words or not words[0]:
         return None
     pattern = r'\s+'.join(re.escape(w) for w in words)
-    m = re.search(pattern, text)
-    if m:
-        return m.start(), m.end()
-    m = re.search(pattern, text, re.I)
-    if m:
-        return m.start(), m.end()
+    if re.match(r'[A-Za-z0-9]', words[0]):
+        pattern = r'(?<![A-Za-z0-9])' + pattern
+    if re.search(r'[A-Za-z0-9]$', words[-1]):
+        pattern = pattern + r'(?![A-Za-z0-9])'
+    for flags in (0, re.I):
+        m = re.search(pattern, text, flags)
+        if m:
+            return m.start(), m.end()
     return None
 
 
@@ -301,7 +301,9 @@ def resolve_span(fact: dict, sources: Dict[str, dict]):
     start, end = fact.get('start'), fact.get('end')
     if isinstance(start, int) and isinstance(end, int) and 0 <= start < end <= len(text):
         piece = text[start:end]
-        if not quote or _norm_ws(piece) == _norm_ws(quote):
+        on_words = not ((start > 0 and text[start - 1].isalnum() and piece[:1].isalnum())
+                        or (end < len(text) and text[end].isalnum() and piece[-1:].isalnum()))
+        if on_words and (not quote or _norm_ws(piece) == _norm_ws(quote)):
             return {'source': src_id, 'start': start, 'end': end,
                     'text': piece}, ''
     if not quote.strip():
@@ -805,18 +807,28 @@ def copy_place(span: dict, sources: Dict[str, dict]):
     return text, ''
 
 
-_AMOUNT_RE = re.compile(r'\$\s?\d[\d,]*(?:\.\d{2})?')
+_AMOUNT_RE = re.compile(r'\$\s?\d[\d,]*(?:\.\d{2})?(?![\d,])')
+_AMOUNT_UNIT_RE = re.compile(
+    r'\s*(?:/\s*|per\s+|a\s+|an\s+)?(?:child|student|kid|family|person|player|camper|ticket|'
+    r'term|session|class|lesson|week|month|day|night|event)\b|\s*each\b', re.I)
 
 
 def copy_amount(span_text: str):
-    """One amount is copied as written. Several amounts keep the span's own
-    words ("$15 per child, $40 max per family"), so what each one is for
-    is never lost."""
+    """One amount is copied as written, with the unit the span gives it
+    ("$20 per child", "$5 each"). Several amounts keep the span's own words
+    ("$15 per child, $40 max per family"), so what each one is for is never
+    lost."""
     found = _AMOUNT_RE.findall(span_text)
     if not found:
         return '', 'no_amount'
     if len(set(found)) == 1:
-        return found[0].replace(' ', ''), ''
+        m = _AMOUNT_RE.search(span_text)
+        unit = _AMOUNT_UNIT_RE.match(span_text, m.end())
+        value = found[0].replace(' ', '')
+        if unit:
+            words = _norm_ws(unit.group(0))
+            value += (' per ' + words.lstrip('/ ')) if words.startswith('/') else ' ' + words
+        return value, ''
     text = _norm_ws(span_text)
     return (text, '') if len(text) <= 160 else ('', 'too_long')
 
@@ -1434,14 +1446,31 @@ def _nearest_to_label(text: str, r: dict, lo: int, hi: int, label: str,
                 return a, b
         return lo, hi
 
-    def _dist(p, h):
-        return h[0] - p if h[0] >= p else (p - h[1]) + 0.5
+    # The item's own fact is the first one of its kind AFTER its name, in
+    # its own clause; only when none follows does the nearest one before it
+    # count ("On Tuesday, October 27, soccer practice ..."). So "Picture day
+    # is Friday, October 23, with the book fair on Monday, October 26" gives
+    # the book fair Oct 26, never Oct 23.
     nearest = set()
     for p in places:
         a, b = _clause(p)
-        own = [h for h in hits if a <= h[0] < b]
-        nearest.add(min(own or hits, key=lambda h: _dist(p, h)))
+        after = [h for h in hits if h[0] >= p and a <= h[0] < b]
+        if after:
+            nearest.add(min(after, key=lambda h: h[0]))
+            continue
+        after_any = [h for h in hits if h[0] >= p]
+        before = [h for h in hits if h[1] <= p]
+        if before and not after_any:
+            nearest.add(max(before, key=lambda h: h[1]))
+        elif after_any:
+            nearest.add(min(after_any, key=lambda h: h[0]))
     return any(h in nearest for h in mine)
+
+
+_BODY_CORRECTION_RE = re.compile(
+    r'\b(?:correction|corrected|update[ds]?|changed?|wrong (?:day|date|time)|'
+    r'now (?:on )?(?:' + _WEEKDAY_ALT + r'|' + _MONTH_ALT + r')|moved|rescheduled|postponed|'
+    r'cancel+ed|instead)\b', re.I)
 
 
 _GENERIC_LABEL_WORDS = frozenset({'event', 'note', 'reminder', 'update', 'info', 'day',
@@ -1734,6 +1763,17 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         day, end_day = s, e
         _record('date', s, r, {'end_value': e} if e else None)
 
+    # A message's body and its attachments are one source: a correction in
+    # the body ("the attached flyer has the wrong day") outranks a day read
+    # from the attachment, so that day is not printed.
+    if day and anchor is not None and anchor['span']['source'].endswith(ATTACHMENT_SUFFIX):
+        body = (sources.get(anchor['span']['source'][:-len(ATTACHMENT_SUFFIX)]) or {}).get('text') or ''
+        if _BODY_CORRECTION_RE.search(body):
+            day = end_day = ''
+            row['_facts'] = [f for f in row['_facts'] if f['field'] != 'date']
+            _blank('date', date_role, 'body_may_correct_attachment')
+            row['_status_unproven'] = 'moved'
+
     clock = place = amount = ''
     conditions: List[str] = []
     kid = ''
@@ -1893,11 +1933,36 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
 # --------------------------------------------------------- the whole letter
 
 
-def _settle_missing_evidence(rows: List[dict], counts: dict) -> None:
+def _to_note(row: dict, sources: Dict[str, dict], counts: dict) -> None:
+    """A to-do whose condition could not be confirmed is never printed as a
+    bare instruction: it becomes a neutral note in the email's own words
+    (the ask's whole sentence), with no day."""
+    a = row.get('_anchor') or {}
+    src = sources.get(a.get('source')) or {}
+    text = src.get('text') or ''
+    words = ''
+    if text and 'start' in a:
+        lo, hi = sentence_bounds(text, a['start'])
+        words = _norm_ws(text[lo:hi])
+    row['_facts'] = [f for f in row.get('_facts') or [] if f['field'] not in ('date', 'time', 'ask')]
+    row.update({'title': f'Note from {_sender_org(src.get("sender", ""))}',
+                'date': '', 'end_date': '', 'time': '', 'deadline': None,
+                'description': words[:240] or str(row.get('task') or ''),
+                '_fact_copy_kind': 'note', '_fact_copy_state': 'condition_unconfirmed'})
+    row.pop('task', None)
+    _counter(counts, 'note_condition_unconfirmed')
+
+
+def _settle_missing_evidence(rows: List[dict], counts: dict, sources=None) -> None:
     """Applied after every reader has run, so a deadline a reader blanked
-    still says "deadline unclear", and the counts are the final ones."""
+    still says "deadline unclear", a to-do whose condition was not
+    confirmed becomes a neutral note, and the counts are the final ones."""
     unclear = undated = 0
     for row in rows:
+        if row.get('_fact_copy_kind') == 'action' and row.get('_fact_copy_state') == 'open' and any(
+                b.get('field') == 'condition' for b in row.get('_blanked') or []):
+            _to_note(row, sources or {}, counts)
+            continue
         kind = row.get('_fact_copy_kind')
         if kind == 'action' and row.get('_fact_copy_state') == 'open' and not row.get('deadline') \
                 and any(f['field'] == 'ask' and not f.get('blanked') for f in row.get('_facts') or []):
@@ -1956,7 +2021,7 @@ def build_letter(writer_payload: dict, emails: List[dict], children: List[dict],
             # No second reader: a copied change or a copied done is never
             # printed on the copier's word alone (hiding contract).
             fact_reader.no_reader(built, counts)
-        _settle_missing_evidence(built, counts)
+        _settle_missing_evidence(built, counts, sources)
         for row in built:
             if _expired(row, letter_day):
                 # The copied day itself proves it is over: history, not hidden.

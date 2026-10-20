@@ -459,8 +459,10 @@ def test_astra_a_part_too_long_to_read_whole_is_refused_and_counted(monkeypatch)
 @pytest.mark.parametrize('label,quote,same', [
     ('Pay the chess fee', "Maya's chess registration is confirmed", False),
     ('Pay for the trip', 'We received your trip payment', True),
-    ('RSVP for the gala', 'Thank you for your RSVP', True),
-    ('Register for chess', 'Your registration is confirmed', True),
+    ('RSVP for the gala', 'Thank you for your RSVP to the gala', True),
+    ('RSVP for the gala', 'Thank you for your RSVP', False),
+    ('Register for chess', 'Your chess registration is confirmed', True),
+    ('Register for chess', 'Your registration is confirmed', False),
     ('Return the permission slip', 'Thank you for registering', False),
 ])
 def test_astra_done_closes_only_the_same_obligation(label, quote, same):
@@ -629,7 +631,10 @@ def test_r6_every_email_in_the_window_is_read_even_the_ones_the_writer_skipped()
     ("Pay Jack's field trip fee", "Lucie's field trip payment has been received", ['Jack'], False),
     ("Pay Jack's field trip fee", "Jack's field trip payment has been received", ['Jack'], True),
     ('Pay for the trip', 'We received your trip payment', [], True),
-    ('RSVP for the gala', 'Thank you for your RSVP', [], True),
+    ('RSVP for the gala', 'Thank you for your RSVP to the gala', [], True),
+    ('Pay the zoo trip fee', 'We received your payment for art club', [], False),
+    ('Return the permission slip', 'We received your RSVP for the gala', [], False),
+    ('Pay the zoo trip fee', 'Your zoo trip fee has been refunded', [], False),
 ])
 def test_r6_done_matches_the_kind_and_the_kid(label, quote, row_kids, same):
     assert fr.same_obligation(label, quote, row_kids, ['Jack', 'Lucie']) is same
@@ -677,3 +682,62 @@ def test_r6_the_reader_sees_the_whole_message_with_its_parts():
     assert 'Practice tomorrow is cancelled' in seen[0]['section']
     assert seen[0]['parts'][1]['sent'] == '2026-10-18'
     assert 'was sent 2026-10-18' in fr.build_prompt(seen[0])
+
+
+def test_r7_a_proof_in_the_items_own_sentence_needs_no_item_word():
+    assert fr.same_obligation('RSVP for the gala', 'Thank you for your RSVP', same_sentence=True)
+    assert not fr.same_obligation('RSVP for the gala', 'Thank you for your RSVP')
+
+
+# ---------------------------------------------- round 7 (PR 689, Oct 20)
+
+def test_r7_a_cut_off_answer_is_never_repaired_into_a_complete_one(monkeypatch):
+    import oneshot_digest as od
+    resp = SimpleNamespace(content=[SimpleNamespace(type='text', text='{"inventory": [{"what": "Soccer'),],
+                           usage=SimpleNamespace(input_tokens=10, output_tokens=8000), stop_reason='max_tokens')
+    monkeypatch.setattr(od, '_messages_create', lambda client, **kw: resp)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
+    reader = fr.make_reader(client=object(), model='gpt-5.6-sol', writer_model='grok-4.6')
+    parsed = _build([_practice_row()], [PRACTICE], reader)
+    assert parsed['events'][0]['date'] == ''
+    assert parsed['_fact_copy_counts']['reader_truncated'] == 1
+    raw = SimpleNamespace(choices=[SimpleNamespace(finish_reason='length')])
+    assert fr._truncated(SimpleNamespace(stop_reason=None, _raw=raw))
+
+
+def test_r7_cited_emails_are_read_before_skipped_ones():
+    order = []
+
+    def reader(req):
+        order.append(req['section'][:40])
+        return {'inventory': [_ent(**GOOD)]}
+    reader.max_calls = 1
+    skipped = _email('a-skip', 'Hi,\n\nSomething else entirely.\n\nX')
+    parsed = _build([_practice_row()], [skipped, PRACTICE], reader)
+    assert len(order) == 1 and 'Soccer practice' in order[0]
+    assert parsed['events'][0]['date'] == '2026-10-27'
+
+
+def test_r7_the_body_and_its_attachment_are_read_as_one():
+    import attachment_text
+    body = ('Hi,\n\nCorrection: the attached flyer has the wrong day.\n\nPTO\n\n'
+            + attachment_text.IMAGE_MARKER + '\nFALL CARNIVAL\nFriday, October 23\nBack field')
+    em = _email('ba', body)
+    seen = []
+
+    def reader(req):
+        seen.append(req['section'])
+        return {'inventory': []}
+    rows = [{'kind': 'event', 'label': 'Fall carnival', 'kid': '', 'status': 'open', 'facts': [
+        _f('item', 'ba#attachment', 'FALL CARNIVAL'),
+        _f('event_day', 'ba#attachment', 'Friday, October 23', value='2026-10-23')]}]
+    _build(rows, [em], reader)
+    assert len(seen) == 1 and 'Correction' in seen[0] and 'FALL CARNIVAL' in seen[0]
+
+
+def test_r7_a_reader_outage_keeps_the_unchecked_value_on_the_record_only():
+    def broken(req):
+        raise RuntimeError('down')
+    row = _build([_practice_row()], [PRACTICE], broken)['events'][0]
+    assert row['date'] == ''
+    assert any(b.get('unchecked_value') == '2026-10-27' for b in row['_blanked'])
