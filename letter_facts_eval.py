@@ -66,7 +66,11 @@ the values recorded from the live site (``recorded_config.json``), calls
 the engine the way main.py does (checker on, opening-letter reads on),
 gathers the mail through the live loader instead of handing it in, and
 answers each model step from ``canned_replies.json``. A step with no
-canned reply is an error. It has its own baseline
+canned reply is an error. On a one-brain letter the checker and the
+opening-letter deep review are never reached (the one-brain branch
+returns before them, on the live site too), so the steps the full path
+adds are the opening letters' second read, the date second read and the
+same-fact judge. It has its own baseline
 (``baseline_full_path.json``) under the same rules. See "the full path"
 below for what it does and does not prove.
 
@@ -306,6 +310,17 @@ def writer_identity() -> dict:
 #   otherwise read exactly like a clean one. Under LETTER_FACTS_LIVE_WRITER=1
 #   the steps call the real models, and every reply is recorded on the
 #   result so a live run can replace the hand-written canned replies.
+# * The checker (run_check) and the opening-letter deep review are NEVER
+#   reached on a one-brain letter, in either mode and on the live site: the
+#   one-brain branch of run_oneshot_digest returns before them. On these
+#   letters the second reader's house (CHECK_VENDOR) is used only by the
+#   readers that build its client: the opening letters' second read, the
+#   date second read and the same-fact judge. The canned replies carry no
+#   checker or deep-review entries for that reason, and a stale entry for
+#   either would fail the build.
+# * A live model call that fails (timeout, 401, an account with no credit)
+#   is recorded as an error for that step and re-raised into the step,
+#   which then fails open as it would on the site; the case is an ERROR.
 # * The school-calendar web lookup is canned in BOTH modes: the schools in
 #   the fixture are invented, and a live web search would find a real school
 #   of the same name and store its calendar. Its canned reply is what the
@@ -468,12 +483,21 @@ _STEP_FUNCS = {
 }
 _SEAM_FRAMES = {('oneshot_digest', '_messages_create'),
                 ('oneshot_digest', '_create_once')}
+# The engine functions that ARE the writer: the brief, its chunks, its
+# JSON nudge and its source-correction retry. A model call from any other
+# engine function is NOT assumed to be the writer (Astra, PR 691 review):
+# it is an "other:" step, which has no canned reply and so errors.
+_WRITER_FUNCS = frozenset({
+    '_brief_daily', '_brief_chunk', '_brief_gathered', 'run_oneshot',
+    '_extract_json_or_nudge', '_normalize_and_bind_sources',
+})
 
 
 def step_of_call() -> str:
     import inspect
     first_other = ''
     found = ''
+    writer = False
     frame = inspect.currentframe()
     try:
         f = frame.f_back
@@ -486,6 +510,8 @@ def step_of_call() -> str:
                 found = _STEP_FUNCS[(mod, func)]
             elif mod in _STEP_MODULES:
                 found = _STEP_MODULES[mod]
+            if mod == 'oneshot_digest' and func in _WRITER_FUNCS:
+                writer = True
             if (not found and not first_other and mod not in ('letter_facts_eval', 'llm_client')
                     and (mod, func) not in _SEAM_FRAMES):
                 first_other = f'{mod}.{func}'
@@ -494,9 +520,7 @@ def step_of_call() -> str:
         del frame
     if found:
         return found
-    # A call from the one-brain engine that is none of the named steps is
-    # the writer (a look-back or a retry building its own client).
-    if first_other.startswith('oneshot_digest.'):
+    if writer:
         return 'writer'
     return 'other:' + (first_other or 'unknown')
 
@@ -634,7 +658,18 @@ class _RecordingMessages:
 
     def create(self, **kw):
         step = step_of_call()
-        resp = self._inner.create(**kw)
+        try:
+            resp = self._inner.create(**kw)
+        except Exception as exc:  # noqa: BLE001
+            # A timeout, a 401 or an empty account: the step will fail open
+            # and the letter will read as if it found nothing. On the
+            # release gate that is an error for this step, never a pass.
+            self._rec.missing.append(
+                f'{step}: the live model call failed ({type(exc).__name__}: '
+                f'{str(exc)[:160]})')
+            self._rec.calls.append({'step': step, 'n': 0, 'source': 'FAILED',
+                                    'model': str(kw.get('model') or '')})
+            raise
         try:
             from llm_client import response_text
             text = response_text(resp)

@@ -265,6 +265,9 @@ def test_step_names_come_from_the_caller():
     assert _call_from('/x/same_fact_judge.py') == 'same_fact_judge'
     assert _call_from('/x/oneshot_digest.py', 'run_check') == 'checker'
     assert _call_from('/x/oneshot_digest.py', '_brief_daily') == 'writer'
+    # An engine function that is not the writer is never assumed to be.
+    assert _call_from('/x/oneshot_digest.py', 'some_new_reader') == \
+        'other:oneshot_digest.some_new_reader'
     assert _call_from('/x/somewhere_new.py').startswith('other:')
 
 
@@ -354,3 +357,65 @@ def test_component_mode_is_unchanged_by_the_full_path_code():
     assert lfe._ENV['DATE_SECOND_READ'] == '0'
     assert lfe._ENV['CHECK_VENDOR'] == 'off'
     assert lfe.load_baseline().get('harness') == lfe.HARNESS_VERSION
+
+
+def test_an_unknown_engine_call_on_the_writer_client_is_an_error():
+    """A model call from an engine function that is not the writer, made on
+    the client the build was handed for its writer, must not be answered
+    with the writer's rows; it has no canned reply and errors."""
+    rec = lfe.StepRecorder({'id': 'x', 'writer': {'events': [], 'action_items': []}},
+                           {}, live=False)
+    stand_in = lfe._WriterStandIn(rec, live=False)
+    ns = {'stand_in': stand_in}
+    exec(compile('def some_new_reader():\n    return stand_in.messages.create(model="m")\n',
+                 '/x/oneshot_digest.py', 'exec'), ns)
+    with pytest.raises(lfe.CannedReplyMissing):
+        ns['some_new_reader']()
+    assert rec.missing and rec.missing[0].startswith('other:oneshot_digest.some_new_reader')
+
+
+def test_a_failed_live_model_call_is_an_error_for_its_step():
+    """Timeout, 401, no credit: recorded against the step and re-raised,
+    never swallowed as "found nothing"."""
+    rec = lfe.StepRecorder({'id': 'x', 'writer': None}, {}, live=True)
+
+    class _Dead:
+        def create(self, **kw):
+            raise TimeoutError('read timed out')
+    wrapped = lfe._RecordingMessages(_Dead(), rec)
+    ns = {'wrapped': wrapped}
+    exec(compile('def read():\n    return wrapped.create(model="m")\n',
+                 '/x/date_second_read.py', 'exec'), ns)
+    with pytest.raises(TimeoutError):
+        ns['read']()
+    assert rec.missing == ['date_second_read: the live model call failed '
+                           '(TimeoutError: read timed out)']
+    assert rec.calls[-1]['source'] == 'FAILED'
+
+
+def test_a_failed_live_call_makes_the_case_an_error(monkeypatch):
+    """End to end: a live run whose second readers all fail is an ERROR
+    for the case, not a quiet pass."""
+    import llm_client
+    monkeypatch.setenv('LETTER_FACTS_LIVE_WRITER', '1')
+
+    class _Dead:
+        class messages:
+            @staticmethod
+            def create(**kw):
+                raise RuntimeError('401 invalid x-api-key')
+    for name in ('make_client', 'make_anthropic_check_client',
+                 'make_openai_check_client', 'make_openai_writer_client'):
+        monkeypatch.setattr(llm_client, name, lambda *a, **k: _Dead())
+    case = next(c for c in lfe.load_cases()
+                if c['id'] == 'range_becomes_one_later_day')
+    r = lfe.run_case(case, mode=FULL)
+    assert r['status'] == 'error'
+    assert any('live model call failed' in f and '401' in f for f in r['failures'])
+
+
+def test_the_checker_is_never_reached_on_a_one_brain_letter(results):
+    """Stated in the docs and the PR: on these letters the checker and the
+    deep review do not run, here or on the site."""
+    for steps in lfe.steps_reached(results).values():
+        assert 'checker' not in steps and 'deep_review' not in steps
