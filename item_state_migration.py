@@ -305,13 +305,21 @@ def record_parent_action(conn, user_id, action, legacy_ref='', item_id='',
     # on derived mappings that a later re-backfill may rewrite or clear.
     refs = _legacy_refs(conn, str(user_id), {'legacy_ref': legacy_ref,
                                              'item_id': item_id})
-    kind, legacy_id = _split_ref(legacy_ref)
-    if kind:
+    # A baseline for EVERY old row the tap touches (an event moved to a new
+    # date may hold its original row and its revised row): each row is later
+    # compared with its own state at tap time, never with another row's.
+    states = {}
+    for ref in refs:
+        kind, legacy_id = _split_ref(ref)
+        if not kind:
+            continue
         table, key = _TABLE[kind]
         row = _legacy_row(conn, table, key, legacy_id, str(user_id),
                           household_id)
         if row is not None:
-            baseline = json.dumps(_state(row, kind), sort_keys=True)
+            states[ref] = _state(row, kind)
+    if states:
+        baseline = json.dumps(states, sort_keys=True)
     action_id = _hid(user_id, 'record', seq, legacy_ref, action, at)
     _insert(conn, 'family_item_parent_actions', {
         'action_id': action_id, 'user_id': str(user_id), 'item_id': item_id,
@@ -528,10 +536,9 @@ def _mirror_all(conn, actions, household_of, stamp):
         current = _state(row, kind)
         rows[(user_id, ref)] = (kind, legacy_id, current)
         for a in acts:
-            base = json.loads(a['baseline']) if a.get('baseline') else None
-            # Only the first action's baseline is the row before the new
-            # path touched it; later baselines were taken before rollback
-            # too, so the same comparison holds for them.
+            bases = json.loads(a['baseline']) if a.get('baseline') else {}
+            base = bases.get(ref) if isinstance(bases, dict) else None
+            # Each row against ITS OWN state at tap time.
             if (base is not None and base != current) or \
                     _old_path_dismissed_since(conn, user_id, kind, legacy_id,
                                               a.get('at')):

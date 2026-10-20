@@ -417,3 +417,27 @@ def test_every_parent_action_is_kept_in_order_through_rollback():
     assert db.get_pending_event('e1')['dismissed_at'] == '2026-10-21T08:02:00'
     assert _count(db, 'family_item_parent_actions',
                   f"origin = '{RECORD}'") == 3
+
+
+def test_a_hide_on_a_moved_event_reaches_both_rows_and_retry_is_idempotent():
+    db = FakeDb()
+    db.ev('e1', 'Book fair', '2026-10-14', '2026-10-01 09:00:00',
+          source_email_id='m1')
+    db.ev('e2', 'Book fair moved to Oct 21', '2026-10-21',
+          '2026-10-08 09:00:00', source_email_id='m2')
+    backfill(db, U, conn=db._conn, execute=True, now='t')
+    item_id = db._conn.execute(
+        "SELECT item_id FROM family_item_sources WHERE source_key = "
+        "'event:e1'").fetchone()[0]
+    assert db._conn.execute(
+        "SELECT item_id FROM family_item_sources WHERE source_key = "
+        "'event:e2'").fetchone()[0] == item_id      # one moved event
+    # The parent tapped Hide on the original row; the record holds both.
+    record_parent_action(db._conn, U, 'hide', legacy_ref='event:e1',
+                         item_id=item_id, at='2026-10-21T08:00:00')
+    rollback_family(db._conn, U)
+    assert db.get_pending_event('e1')['dismissed_at'] == '2026-10-21T08:00:00'
+    assert db.get_pending_event('e2')['dismissed_at'] == '2026-10-21T08:00:00'
+    # A retry changes nothing and replays nothing.
+    out = rollback_family(db._conn, U)
+    assert out['outcomes'] == {}

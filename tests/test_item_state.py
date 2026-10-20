@@ -306,7 +306,7 @@ def test_a_confirmation_closes_the_matching_task_only():
              sent_at='2026-10-01'),
         task('Pay the Harvest Fair fee', '2026-10-30', message_id='m1',
              sent_at='2026-10-01'),
-        task('Harvest Fair', text='You are registered for the Oct 30 fair.',
+        task('Harvest Fair', text='You are registered for the Harvest Fair.',
              message_id='m2', sent_at='2026-10-05'),
     ], kids=KIDS)
     status = {r.ask_type: r.status for r in s.records.values()}
@@ -320,7 +320,7 @@ def test_a_payment_receipt_closes_the_payment_not_the_signup():
         task('Pay the Harvest Fair fee', '2026-10-30', text='$25',
              message_id='m1', sent_at='2026-10-01'),
         task('Harvest Fair fee',
-             text='Payment received: $25 for Oct 30. Thank you.',
+             text='Payment received: $25. Thank you.',
              message_id='m2', sent_at='2026-10-05'),
     ], kids=KIDS)
     status = {r.ask_type: r.status for r in s.records.values()}

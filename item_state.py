@@ -238,10 +238,17 @@ _RECEIPT_FORMS = (
 )
 # A receipt's own timestamp ("received ... on 10/05 at 9:14 am") says when
 # the receipt was made, not which occurrence it is for.
+_STAMP_DAY = (r"(?:\d{1,2}/\d{1,2}(?:/\d{2,4})?|(?:jan|feb|mar|apr|may|jun|"
+              r"jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2})(?:,?\s*\d{4})?")
+_STAMP_TIME = r"(?:\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?"
+# Only in a receipt-METADATA position: a "Sent:" / "Date:" header, or the
+# "on <date> at <time>" right after a payment line. A date sitting with
+# the item's own words ("the Oct 27 pottery class") is never stripped.
 _RECEIPT_STAMP_RE = re.compile(
-    r"\b(?:on\s+)?(?:\d{1,2}/\d{1,2}(?:/\d{2,4})?|(?:jan|feb|mar|apr|may|jun|"
-    r"jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2})(?:,?\s*\d{4})?\s+at\s+"
-    r"\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b")
+    r"\b(?:sent|date|processed|paid on|received on|transaction date)\s*:\s*"
+    + _STAMP_DAY + _STAMP_TIME
+    + r"|(?<=[\d.,])\s+on\s+" + _STAMP_DAY + r"\s+at\s+\d{1,2}(?::\d{2})?\s*"
+    r"(?:am|pm)?\b")
 _KID_SPOT_RE = re.compile(
     r"\b([a-z]+)'s (?:registration|spot|sign-?up|signup|enrollment) "
     r"(?:is |has been )?(?:complete|confirmed)\b")
@@ -483,7 +490,8 @@ def _paid_in_full(task, words, amounts) -> bool:
     amount, and the ask is not per child (two kids may owe it)."""
     if len(task.amounts) != 1:
         return False
-    if _PER_HEAD_RE.search(plain(f'{task.title} {task.for_title}')):
+    if _PER_HEAD_RE.search(plain(f'{task.title} {task.for_title} '
+                                 f'{task.detail}')):
         return False
     ask = _money(next(iter(task.amounts)))
     if ask <= 0:
@@ -599,6 +607,7 @@ class Record:
     message_ids: list = field(default_factory=list)
     for_item_id: str = ''
     for_title: str = ''
+    detail: str = ''              # the row's own description and quote
     reference: str = ''
     amounts: frozenset = frozenset()
     parent_done_at: str = ''
@@ -969,6 +978,7 @@ class ItemState:
             ask_type=task_type(m.title, m.text) if m.kind == 'task' else '',
             kid=m.kid.strip(), condition=m.condition.strip(),
             reference=m.reference, for_title=m.for_title,
+            detail=m.text.strip(),
             amounts=amounts_of(f'{m.title} {m.text}') | (
                 frozenset([m.amount]) if m.amount else frozenset()))
         # Two different mentions can hash the same only when they are the
@@ -1049,6 +1059,10 @@ class ItemState:
                 continue
             if occurrence_markers(rec.title) != occurrence_markers(m.title):
                 continue                   # 2:00 pm and 3:00 pm slots
+            ra = stated_days(rec.title, rec.history[0]['at'])
+            mb = stated_days(m.title, m.sent_at)
+            if ra and mb and ra != mb:
+                continue                   # "the Oct 20 ..." / "the Oct 27 ..."
             if rec.kind_nouns != knouns and (
                     (rec.kind_nouns and knouns)
                     or (rec.kind_nouns ^ knouns) & _ATTACHED_NOUNS):
@@ -1379,7 +1393,12 @@ class ItemState:
             stable = bool((m.reference and m.reference == r.reference)
                           or (m.thread_id and f'thread:{m.thread_id}'
                               in r.source_keys))
-            days = {d for d in (r.day(), self._linked_day(r)) if d}
+            # The occurrence is an EVENT day: the linked event's day, or a
+            # day the task's own words name. A deadline is never the
+            # occurrence (the Oct 20 sign-up deadline is not the Oct 20
+            # class).
+            days = ({self._linked_day(r)} - {''}) | stated_days(
+                f'{r.title} {r.for_title}', r.history[0]['at'])
             if days and conf_days and not (days & conf_days):
                 return False               # a different stated day refuses
             if days and not stable and not (days & conf_days):

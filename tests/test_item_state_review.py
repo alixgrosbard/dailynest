@@ -164,7 +164,7 @@ def test_a_full_confirmation_still_closes_it():
                        sent_at='2026-10-01T09:00'),
                   task('Tsunami soccer tryouts',
                        text="Jack, you're registered for Tsunami soccer "
-                            "tryouts on Oct 20.", message_id='b',
+                            "tryouts.", message_id='b',
                        sent_at='2026-10-05T09:00')], kids=KIDS3)
     (rec,) = [r for r in s.records.values() if r.kind == 'task'
               and r.message_ids[:1] == ['a']]
@@ -210,13 +210,13 @@ def test_negative_evidence_never_closes_a_task():
 
 
 def test_a_receipt_for_another_week_never_closes_this_weeks_signup():
-    s = build(U, [task('Sign up for the pottery class', '2026-10-27',
+    s = build(U, [task('Sign up for the Oct 27 pottery class', '2026-10-25',
                        message_id='a', sent_at='2026-10-01T09:00'),
-                  task('Pottery class', '2026-10-20',
-                       text="You're registered for the pottery class.",
+                  task('Pottery class',
+                       text="You're registered for the Oct 20 pottery class.",
                        message_id='b', sent_at='2026-10-05T09:00')],
               kids=KIDS)
-    signup = [r for r in s.records.values() if r.day() == '2026-10-27'][0]
+    signup = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
     assert signup.status == OPEN
 
 
@@ -360,14 +360,17 @@ def test_a_day_stated_in_the_receipt_words_must_be_the_tasks_day():
 
 
 def test_no_day_proof_no_close():
-    s = build(U, [task('Sign up for the pottery class', '2026-10-27',
+    # The sign-up belongs to the Oct 27 class (its linked event); a receipt
+    # that names no day is not proof of that occurrence.
+    s = build(U, [ev('Pottery class', '2026-10-27', message_id='e',
+                     sent_at='2026-10-01T09:00'),
+                  task('Sign up for the pottery class', '2026-10-25',
                        message_id='a', sent_at='2026-10-01T09:00'),
                   task('Pottery class',
                        text="You're registered for the pottery class.",
                        message_id='b', sent_at='2026-10-05T09:00')],
               kids=KIDS)
-    (rec,) = [r for r in s.records.values() if r.kind == 'task'
-              and r.message_ids[:1] == ['a']]
+    (rec,) = [r for r in s.records.values() if r.message_ids[:1] == ['a']]
     assert rec.status == OPEN
 
 
@@ -856,15 +859,15 @@ def test_a_receipt_for_one_session_never_closes_another():
 
 
 def test_the_right_dated_receipt_still_closes_its_occurrence():
-    s = build(U, [task('Sign up for snack day', '2026-10-20', message_id='a',
+    s = build(U, [task('Sign up for the Oct 20 snack day', message_id='a',
                        sent_at='2026-10-01T09:00'),
-                  task('Sign up for snack day', '2026-10-27', message_id='c',
+                  task('Sign up for the Oct 27 snack day', message_id='c',
                        sent_at='2026-10-01T09:00'),
                   task('Snack day', text='Thanks for signing up for the '
                        'Oct 27 snack day!', message_id='b',
                        sent_at='2026-10-05T09:00')], kids=KIDS)
-    status = {r.day(): r.status for r in s.records.values()}
-    assert status == {'2026-10-20': OPEN, '2026-10-27': DONE}
+    status = {r.message_ids[0]: r.status for r in s.records.values()}
+    assert status == {'a': OPEN, 'c': DONE}
 
 
 @pytest.mark.parametrize('text', [
@@ -971,3 +974,39 @@ def test_more_plain_full_payment_receipts_close_the_fee(text):
                sent_at='2026-10-05T09:30'))
     orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
     assert orig.status == DONE
+
+
+# --- Astra's 2:58am review of 0410560 (2026-10-20) ---
+
+def test_a_class_date_with_its_time_is_not_a_receipt_timestamp():
+    s = build(U, [task('Sign up for the Oct 20 pottery class', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Pottery class', text="You're registered for the "
+                       'pottery class on Oct 27 at 4 pm.', message_id='b',
+                       sent_at='2026-10-05T09:00')], kids=KIDS)
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_per_child_wording_in_the_description_never_closes_on_one_total():
+    s = build(U, [task('Pay field trip fee',
+                       text='$40 per child (Mira and Theo)', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Field trip fee', text='Payment received: $40.',
+               message_id='b',
+               sent_at='2026-10-05T09:00'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == OPEN
+
+
+def test_a_deadline_day_is_never_the_occurrence():
+    s = build(U, [ev('Pottery class', '2026-10-27', message_id='e',
+                     sent_at='2026-10-01T09:00'),
+                  task('Register for the pottery class', '2026-10-20',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task('Pottery class',
+                       text="You're registered for the Oct 20 pottery class.",
+                       message_id='b', sent_at='2026-10-05T09:00')],
+              kids=KIDS)
+    (rec,) = [r for r in s.records.values() if r.message_ids[:1] == ['a']]
+    assert rec.status == OPEN
