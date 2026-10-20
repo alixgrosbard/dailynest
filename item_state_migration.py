@@ -121,9 +121,20 @@ class RollbackIncomplete(RuntimeError):
     set aside; the caller's transaction should be rolled back."""
 
 
+# Columns added to the parent-actions table after its first draft. An
+# earlier-draft table (never shipped) gets them added, never rebuilt.
+_LATER_ACTION_COLUMNS = ('seq', 'baseline', 'legacy_refs', 'mirrored_at')
+
+
 def apply_schema(conn):
     for stmt in SCHEMA:
         conn.execute(stmt)
+    cur = conn.execute('SELECT * FROM family_item_parent_actions WHERE 1 = 0')
+    have = {d[0] for d in cur.description or ()}
+    for col in _LATER_ACTION_COLUMNS:
+        if col not in have:
+            conn.execute(f'ALTER TABLE family_item_parent_actions '
+                         f'ADD COLUMN {col} TEXT')
 
 
 def _hid(*parts) -> str:

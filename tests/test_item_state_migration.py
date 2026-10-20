@@ -457,3 +457,18 @@ def test_an_older_single_row_baseline_is_still_read():
                      (json.dumps(old),))
     assert rollback_family(db._conn, U)['outcomes'] == {'later_change': 1}
     assert db.get_pending_event('e1')['dismissed_at'] is None
+
+
+def test_an_earlier_draft_actions_table_gets_the_new_columns():
+    db = _db()
+    db._conn.execute("""CREATE TABLE family_item_parent_actions (
+        action_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, item_id TEXT,
+        legacy_ref TEXT, action TEXT NOT NULL, role TEXT, value TEXT,
+        at TEXT, origin TEXT NOT NULL)""")
+    db._conn.execute(
+        "INSERT INTO family_item_parent_actions (action_id, user_id, "
+        "legacy_ref, action, at, origin) VALUES ('p1', ?, 'event:e1', "
+        "'hide', '2026-10-21T08:00:00', ?)", (U, RECORD))
+    apply_schema(db._conn)
+    rollback_family(db._conn, U)
+    assert db.get_pending_event('e1')['dismissed_at'] == '2026-10-21T08:00:00'
