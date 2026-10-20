@@ -1308,3 +1308,93 @@ def test_same_failure_twice_is_counted_once(store):
     build.note_extraction('m1', 'image', 'failed', 'timeout')
     build.note_extraction('m1', 'image', 'failed', 'timeout')
     assert len(build.failures) == 1
+
+
+# ---------------------------------------------------------------------------
+# Review of 314906f (written to fail on that commit)
+# ---------------------------------------------------------------------------
+
+def test_two_broken_files_are_two_failures(store, monkeypatch):
+    pytest.importorskip('docx')
+    client = _client(monkeypatch)
+    message = _message()
+    mime = ('application/vnd.openxmlformats-officedocument.'
+            'wordprocessingml.document')
+    for pid, name in (('8', 'a.docx'), ('9', 'b.docx')):
+        message['payload']['parts'].append(
+            {'partId': pid, 'mimeType': mime, 'filename': name,
+             'body': {'data': b64(b'not a zip'), 'size': 9}})
+    client.service = _Service({'m1': message},
+                              {'att-png': PNG, 'att-zip': b'zipzip'})
+    build = source_capture.Build('user-a', store=store)
+    client._source_capture = build
+    client._get_email_details('m1')
+    docx_failures = [f for f in build.failures
+                     if f.get('kind') == 'docx']
+    assert len(docx_failures) == 2
+    # And no file name rides in the failure record.
+    assert all('a.docx' not in repr(f) and 'b.docx' not in repr(f)
+               for f in docx_failures)
+
+
+def test_link_the_reader_could_not_fetch_is_never_complete(store,
+                                                           monkeypatch):
+    import link_fetcher
+    client = _client(monkeypatch)
+    monkeypatch.setattr(link_fetcher, '_camp_link_fetch_enabled',
+                        lambda: True)
+    monkeypatch.setattr(
+        link_fetcher, 'fetch_linked_camp_content',
+        lambda *a, **k: ('', [{'url': 'https://camp.example.org/guide',
+                               'reason': 'fetch_error', 'chars': 0}]))
+    monkeypatch.setattr(client, '_extract_raw_html',
+                        lambda payload: '<a href="https://camp.example.org/'
+                                        'guide">Guide</a>', raising=False)
+    build = source_capture.Build('user-a', store=store)
+    build.queries.append({'pages': [], 'pages_remaining': False})
+    client._source_capture = build
+    client._get_email_details('m1')
+    inv = build.finish('letter_built')
+    assert inv['summary']['complete'] is False
+    gap = next(f for f in inv['failures']
+               if f['reason'] == 'linked_page_unread')
+    assert gap['host'] == 'camp.example.org'
+
+
+def test_invite_over_the_size_cap_is_a_gap(store, monkeypatch):
+    client = _client(monkeypatch)
+    message = _message()
+    message['payload']['parts'][1]['body']['size'] = 3 * 1024 * 1024
+    client.service = _Service({'m1': message},
+                              {'att-png': PNG, 'att-zip': b'zipzip'})
+    build = source_capture.Build('user-a', store=store)
+    client._source_capture = build
+    client._get_email_details('m1')
+    assert any(f.get('kind') == 'calendar_invite'
+               and f.get('status') == 'over_size_cap'
+               for f in build.failures)
+
+
+def test_missing_reader_library_is_a_gap(store, monkeypatch):
+    import builtins
+    client = _client(monkeypatch)
+    message = _message()
+    message['payload']['parts'].append(
+        {'partId': '8', 'filename': 'a.docx',
+         'mimeType': 'application/vnd.openxmlformats-officedocument.'
+                     'wordprocessingml.document',
+         'body': {'data': b64(b'x'), 'size': 1}})
+    real_import = builtins.__import__
+
+    def no_docx(name, *a, **k):
+        if name == 'docx':
+            raise ImportError('no python-docx')
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, '__import__', no_docx)
+    build = source_capture.Build('user-a', store=store)
+    client._source_capture = build
+    client._extract_docx_attachments(message['payload'], 'm1')
+    assert any(f.get('kind') == 'docx'
+               and f.get('status') == 'reader_missing'
+               for f in build.failures)

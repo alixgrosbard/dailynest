@@ -558,6 +558,7 @@ class GmailClient:
                               or getattr(self, '_mailbox_user_id', None)),
                     linked_pages=sum(1 for o in link_outcomes
                                      if o.get('chars')) if linked_text else 0,
+                    linked_outcomes=link_outcomes,
                     extraction={
                         'status': result.get('attachment_extraction_status'),
                         'pdf_failed': bool(result.get('pdf_extraction_failed')),
@@ -1012,6 +1013,27 @@ class GmailClient:
                     self._pdf_fetch_sleep(0.5 * (attempt + 1))
         raise last_exc
 
+    def _note_capture_gap(self, message_id, kind, status, part):
+        """Source capture (off by default): a part this reader skipped is
+        not a complete read. No collector bound: no-op."""
+        if getattr(self, '_source_capture', None) is not None:
+            import source_capture
+            source_capture.note_extraction(self, message_id, kind, status,
+                                           part=part)
+
+    def _note_missing_reader(self, payload, message_id, kind, collect):
+        """The library that reads this kind of file is not installed: every
+        such part went unread."""
+        if getattr(self, '_source_capture', None) is None:
+            return
+        parts = []
+        try:
+            collect(payload, parts)
+        except Exception:                                   # noqa: BLE001
+            return
+        for part in parts:
+            self._note_capture_gap(message_id, kind, 'reader_missing', part)
+
     def _remember_capture_bytes(self, message_id, attachment_id, data):
         """Hand the bytes this build just fetched to source capture, so it
         never fetches them a second time. No collector bound: no-op."""
@@ -1333,6 +1355,8 @@ class GmailClient:
                 size = body.get('size') or 0
                 if size and size > MAX_ICS_SIZE:
                     print(f"[Gmail] .ics part skipped: {size} bytes > cap")
+                    self._note_capture_gap(message_id, 'calendar_invite',
+                                           'over_size_cap', part)
                     continue
                 attachment_id = body.get('attachmentId')
                 data = body.get('data')
@@ -1347,6 +1371,8 @@ class GmailClient:
                 if len(raw_bytes) > MAX_ICS_SIZE:
                     print(f"[Gmail] .ics part skipped post-decode: "
                           f"{len(raw_bytes)} bytes > cap")
+                    self._note_capture_gap(message_id, 'calendar_invite',
+                                           'over_size_cap', part)
                     continue
                 try:
                     ics_text = raw_bytes.decode('utf-8')
@@ -1367,7 +1393,8 @@ class GmailClient:
                 if getattr(self, '_source_capture', None) is not None:
                     import source_capture
                     source_capture.note_extraction(
-                        self, message_id, 'calendar_invite', 'failed', type(e).__name__)
+                        self, message_id, 'calendar_invite', 'failed',
+                        type(e).__name__, part=part)
                 continue
 
         if not chunks:
@@ -1382,6 +1409,8 @@ class GmailClient:
         try:
             from docx import Document  # python-docx
         except ImportError:
+            self._note_missing_reader(payload, message_id, 'docx',
+                                      self._collect_docx_parts)
             return ''
         import io
         parts: List[Dict] = []
@@ -1416,7 +1445,8 @@ class GmailClient:
                 if getattr(self, '_source_capture', None) is not None:
                     import source_capture
                     source_capture.note_extraction(
-                        self, message_id, 'docx', 'failed', type(e).__name__)
+                        self, message_id, 'docx', 'failed', type(e).__name__,
+                        part=part)
                 if _raise_errors:
                     raise
                 continue
@@ -1442,6 +1472,8 @@ class GmailClient:
         try:
             from openpyxl import load_workbook
         except ImportError:
+            self._note_missing_reader(payload, message_id, 'xlsx',
+                                      self._collect_xlsx_parts)
             return ''
         import io
         parts: List[Dict] = []
@@ -1486,7 +1518,8 @@ class GmailClient:
                 if getattr(self, '_source_capture', None) is not None:
                     import source_capture
                     source_capture.note_extraction(
-                        self, message_id, 'xlsx', 'failed', type(e).__name__)
+                        self, message_id, 'xlsx', 'failed', type(e).__name__,
+                        part=part)
                 if _raise_errors:
                     raise
                 continue
@@ -1682,7 +1715,7 @@ class GmailClient:
                     import source_capture
                     source_capture.note_extraction(
                         self, message_id, 'image', 'failed',
-                        type(e).__name__)
+                        type(e).__name__, part=part)
                 if _raise_errors:
                     raise
                 continue
@@ -1694,7 +1727,7 @@ class GmailClient:
                     self, message_id, 'image',
                     ('unreadable' if (outcome.status == sms_media.STATUS_FAILED
                                       and not outcome.retryable)
-                     else outcome.status), outcome.reason)
+                     else outcome.status), outcome.reason, part=part)
             if outcome.status == sms_media.STATUS_FAILED:
                 # Loud, typed, and never mistaken for an empty picture. The
                 # non-checkpointed scan has no retry ledger, so the read is

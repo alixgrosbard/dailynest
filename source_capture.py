@@ -618,6 +618,7 @@ class Build:
                         transcripts: Dict[str, str],
                         owner_id: Optional[str] = None,
                         linked_pages: int = 0,
+                        linked_outcomes: Optional[List[Dict[str, Any]]] = None,
                         extraction: Optional[Dict[str, Any]] = None,
                         extractor_versions: Optional[Dict[str, str]] = None
                         ) -> None:
@@ -636,7 +637,8 @@ class Build:
         # attempt that takes this email from its checkpoint (where the
         # reader's 'empty' and 'partial' still count as finished) cannot
         # read as complete.
-        gaps = _extraction_gaps(extraction or {})
+        gaps = (_extraction_gaps(extraction or {})
+                + _link_gaps(linked_outcomes, owner == self.user_id))
         with self._lock:
             # Reads already reported on this build (an image read that
             # failed); carried into the part list, not recorded twice.
@@ -650,7 +652,9 @@ class Build:
             if gap.get('from_note'):
                 continue
             detail = {k: v for k, v in gap.items() if k != 'reason'}
-            self.failure(mid, 'attachment', gap['reason'], **detail)
+            stage = ('link' if gap['reason'] == 'linked_page_unread'
+                     else 'attachment')
+            self.failure(mid, stage, gap['reason'], **detail)
         try:
             self._capture_message(mid, message or {}, body or '',
                                   raw_html or '', transcripts or {}, owner,
@@ -680,13 +684,15 @@ class Build:
                      mailbox_user_id=key, **detail)
 
     def note_extraction(self, message_id: str, kind: str, status: str,
-                        reason: str = '') -> None:
+                        reason: str = '', part: str = '') -> None:
         """One attachment read's own outcome. A read that did not finish
-        (failed, cut off, uncertain) is a partial transcription."""
+        (failed, cut off, uncertain, over a size cap, no reader installed)
+        is a partial transcription. `part` is the MIME part id, so two
+        different files that both failed stay two records."""
         if str(status or '') not in _IMAGE_DONE:
             self.failure(message_id, 'attachment', 'transcription_incomplete',
                          kind=kind, status=str(status or ''),
-                         reason_detail=str(reason or ''))
+                         reason_detail=str(reason or ''), part=str(part or ''))
 
     def capture_text(self, source_kind: str, source_id: str, part_key: str,
                      text: str, **meta) -> bool:
@@ -1068,6 +1074,35 @@ class Build:
         return inv
 
 
+def part_ref(part) -> str:
+    """A MIME part's id (never its file name): partId, else attachment id."""
+    if isinstance(part, dict):
+        body = part.get('body') or {}
+        return str(part.get('partId') or body.get('attachmentId') or '')
+    return str(part or '')
+
+
+def _link_gaps(outcomes, own: bool) -> List[Dict[str, Any]]:
+    """Every link the reader tried and got nothing from. The page's host
+    is kept for this account's own mail only."""
+    from urllib.parse import urlparse
+    gaps: List[Dict[str, Any]] = []
+    for index, outcome in enumerate(outcomes or []):
+        if not isinstance(outcome, dict) or not outcome.get('url'):
+            continue
+        if outcome.get('chars'):
+            continue
+        gap = {'reason': 'linked_page_unread', 'link': index,
+               'reason_detail': str(outcome.get('reason') or '')}
+        if own:
+            try:
+                gap['host'] = urlparse(str(outcome['url'])).hostname or ''
+            except Exception:                               # noqa: BLE001
+                gap['host'] = ''
+        gaps.append(gap)
+    return gaps
+
+
 def _extraction_gaps(ex: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The reader's own report on a message, as failure records."""
     gaps: List[Dict[str, Any]] = []
@@ -1178,12 +1213,14 @@ def capture_text(source_kind: str, source_id: str, part_key: str,
 
 
 def note_extraction(gmail, message_id: str, kind: str, status: str,
-                    reason: str = '') -> None:
-    """A Gmail client with a bound collector reports one read's outcome."""
+                    reason: str = '', part=None) -> None:
+    """A Gmail client with a bound collector reports one read's outcome.
+    `part` is the MIME part (or its id); only its id is recorded."""
     build = getattr(gmail, '_source_capture', None)
     if build is not None:
         try:
-            build.note_extraction(message_id, kind, status, reason)
+            build.note_extraction(message_id, kind, status, reason,
+                                  part=part_ref(part))
         except Exception:                                   # noqa: BLE001
             pass
 
