@@ -521,6 +521,7 @@ class Build:
         self.failures: List[Dict[str, Any]] = []
         self.stages: List[Dict[str, Any]] = []
         self.uncaptured_ran: List[Dict[str, Any]] = []
+        self._unread_mailboxes: set = set()
         self.key_ok = True
         try:
             _master_key()
@@ -629,7 +630,8 @@ class Build:
         try:
             self._capture_message(mid, message or {}, body or '',
                                   raw_html or '', transcripts or {}, owner,
-                                  dict(extractor_versions or {}))
+                                  dict(extractor_versions or {}),
+                                  int(linked_pages or 0))
             if linked_pages:
                 self.uncaptured('linked_page', mid, pages=int(linked_pages))
         except Exception as e:                              # noqa: BLE001
@@ -643,6 +645,29 @@ class Build:
                          status=str(ex.get('status')))
         if ex.get('pdf_failed'):
             self.failure(mid, 'attachment', 'pdf_read_failed')
+        if ex.get('pdf_unread'):
+            # A picture PDF whose pages gave no text: its dates were never
+            # read, whatever the reason.
+            self.failure(mid, 'attachment', 'transcription_incomplete',
+                         kind='pdf', status='no_text',
+                         parts=int(ex['pdf_unread']))
+        if ex.get('pdf_partial'):
+            self.failure(mid, 'attachment', 'transcription_incomplete',
+                         kind='pdf', status='partial',
+                         parts=int(ex['pdf_partial']))
+
+    def mailbox_unread(self, mailbox_user_id: str, reason: str,
+                       **detail) -> None:
+        """A mailbox this build was meant to read could not be read at all
+        (a partner's dead login, a list that never started). Recorded once
+        per mailbox; the build is never complete."""
+        key = str(mailbox_user_id or '')
+        with self._lock:
+            if key in self._unread_mailboxes:
+                return
+            self._unread_mailboxes.add(key)
+        self.failure('', 'mailbox', 'mailbox_unread', reason_detail=reason,
+                     mailbox_user_id=key, **detail)
 
     def note_extraction(self, message_id: str, kind: str, status: str,
                         reason: str = '') -> None:
@@ -692,7 +717,7 @@ class Build:
         return {k: v for k, v in record.items() if k not in _PRIVATE_FIELDS}
 
     def _capture_message(self, mid, message, body, raw_html, transcripts,
-                         owner, versions):
+                         owner, versions, linked_pages=0):
         payload = message.get('payload') or {}
         headers = {str(h.get('name', '')).lower(): h.get('value', '')
                    for h in (payload.get('headers') or [])
@@ -746,7 +771,10 @@ class Build:
         # The part list itself, bound to this exact body version, so a later
         # attempt that takes the email from its checkpoint can prove every
         # part (bytes AND transcription, by checksum) was stored.
-        manifest = {'body_sha256': body_sha, 'parts': [
+        # A followed link page fed this body; it is not stored, so a resume
+        # that takes this email from its checkpoint must say so too.
+        manifest = {'body_sha256': body_sha, 'linked_pages': linked_pages,
+                    'parts': [
             {k: r.get(k) for k in _MANIFEST_KEYS} for r in records]}
         with self._lock:
             entry['parts'] = [self._scrub(owner, r) for r in records]
@@ -963,6 +991,10 @@ class Build:
                 # No proof of which attachments and invites it had.
                 self.failure(sid, 'capture', 'checkpoint_parts_unverified')
                 continue
+            if manifest.get('linked_pages'):
+                self.uncaptured('linked_page', sid,
+                                pages=int(manifest['linked_pages']),
+                                from_checkpoint=True)
             parts = [dict(p) for p in manifest.get('parts') or []]
             entry['parts'] = parts
             for part in parts:
@@ -1025,6 +1057,16 @@ LIVE_CALLERS = frozenset({'oneshot_digest', 'oneshot_initial_scan'})
 def captures_build(caller: str, persist: bool, strict_shadow: bool) -> bool:
     return (bool(persist) and not strict_shadow
             and (caller or '') in LIVE_CALLERS)
+
+
+def note_mailbox_unread(mailbox_user_id, reason: str, **detail) -> None:
+    """Record on the active build (if any) that a mailbox was not read."""
+    build = active()
+    if build is not None:
+        try:
+            build.mailbox_unread(mailbox_user_id, reason, **detail)
+        except Exception:                                   # noqa: BLE001
+            pass
 
 
 def note_uncaptured(path: str, source_id: str = '', **detail) -> None:

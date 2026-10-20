@@ -1030,3 +1030,154 @@ def test_no_key_still_leaves_a_redacted_inventory(db, store, monkeypatch):
     got = store.get_inventory('user-a', inv['build_id'])
     assert 'm1' in got['sources']
     assert got['summary']['complete'] is False
+
+
+# ---------------------------------------------------------------------------
+# Re-review of 88145fe (each written to fail on that commit)
+# ---------------------------------------------------------------------------
+
+def test_resumed_build_names_the_followed_link_page(store):
+    """A followed link page fed the body on the first attempt. A resume that
+    takes the email from its checkpoint must not read as complete."""
+    first = source_capture.Build('user-a', store=store)
+    body = 'See the full newsletter.'
+    first.capture_message('m1', _message(), body=body, raw_html='',
+                          transcripts={}, linked_pages=1)
+    first.finish('error')
+    inv = _checkpoint_build(store, body=body).finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(u['path'] == 'linked_page' for u in inv['uncaptured_paths_ran'])
+
+
+def test_partner_with_dead_login_leaves_the_build_incomplete(monkeypatch,
+                                                             store):
+    """A paired partner whose login is dead fails before any search runs;
+    the household loader swallows it. The build must record that mailbox
+    as unread."""
+    import main
+
+    class _Db:
+        def fetch_active_users_for_household(self, hid):
+            return [{'id': 'primary', 'email': 'p@x.com'},
+                    {'id': 'partner', 'email': 'q@x.com'}]
+
+    def fetch(uid, days=2, **_):
+        if uid == 'partner':
+            raise ValueError('Could not load OAuth credentials')
+        return []
+
+    monkeypatch.setattr(oneshot_digest, '_fetch_window_emails', fetch)
+    load = main._household_oneshot_source_loader(
+        _Db(), {'id': 'primary', 'household_id': 'h1'})
+    build = source_capture.Build('primary', store=store)
+    build.queries.append({'pages': [], 'pages_remaining': False})
+    token = source_capture._ACTIVE.set(build)
+    try:
+        load('current', None)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    inv = build.finish('letter_built')
+    assert inv['summary']['complete'] is False
+    assert any(f['reason'] == 'mailbox_unread'
+               and f['mailbox_user_id'] == 'partner'
+               for f in inv['failures'])
+
+
+def test_window_gather_with_no_login_records_the_mailbox(store, monkeypatch):
+    import auth
+    monkeypatch.setattr(auth, 'get_user_credentials', lambda uid: None)
+    build = source_capture.Build('user-a', store=store)
+    token = source_capture._ACTIVE.set(build)
+    try:
+        with pytest.raises(ValueError):
+            oneshot_digest._fetch_window_emails('user-a', 2)
+    finally:
+        source_capture._ACTIVE.reset(token)
+    assert any(f['reason'] == 'mailbox_unread' for f in build.failures)
+
+
+def test_picture_pdf_with_no_text_is_never_complete(store, monkeypatch):
+    """A picture PDF whose pages gave no text: its dates were never read."""
+    client = _client(monkeypatch)
+    monkeypatch.setattr(client, '_extract_pdf_text_with_status',
+                        lambda payload, mid: {
+                            'text': '', 'parts': 1, 'errored': 0,
+                            'empty': 1, 'ocred': 0, 'partial': 0,
+                            'empty_filenames': ['calendar.pdf']})
+    build = source_capture.Build('user-a', store=store)
+    client._source_capture = build
+    client._get_email_details('m1')
+    assert any(f['reason'] == 'transcription_incomplete'
+               and f.get('kind') == 'pdf' for f in build.failures)
+
+
+class _Img:
+    def __init__(self, raw):
+        self.data = raw
+
+
+class _Page:
+    def __init__(self, images=None, broken=False):
+        self._images = images or []
+        self._broken = broken
+
+    @property
+    def images(self):
+        if self._broken:
+            raise ValueError('bad page')
+        return self._images
+
+
+class _Reader:
+    def __init__(self, pages):
+        self.pages = pages
+
+
+def _big_png():
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new('RGB', (500, 500), 'white').save(buf, format='PNG')
+    return buf.getvalue()
+
+
+def test_picture_pdf_read_reports_every_gap(monkeypatch):
+    """Pages past the cap, a page whose pictures cannot be opened, and a
+    page read that fails are all recorded; the read is partial."""
+    pytest.importorskip('PIL')
+    GmailClient = _real_gmail_client_class()
+    client = GmailClient.__new__(GmailClient)
+    monkeypatch.setattr(GmailClient, '_pdf_picture_ocr_enabled',
+                        staticmethod(lambda: True))
+    calls = {'n': 0}
+
+    def ocr(raw, ctype, **k):
+        calls['n'] += 1
+        if calls['n'] == 2:
+            raise TimeoutError('vision timeout')
+        return 'Oct 12 no school'
+
+    monkeypatch.setattr(client, '_ocr_image_bytes', ocr, raising=False)
+    png = _big_png()
+    pages = ([_Page([_Img(png)]), _Page(broken=True), _Page([_Img(png)])]
+             + [_Page([]) for _ in range(GmailClient._PDF_OCR_MAX_PAGES)])
+    text = client._ocr_pdf_page_images(_Reader(pages), 'cal.pdf')
+    assert 'Oct 12' in text
+    gaps = set(client._pdf_ocr_gaps)
+    assert {'pages_over_cap', 'page_images_unreadable',
+            'page_read_failed'} <= gaps
+
+
+def test_picture_part_that_raises_is_still_reported(store, monkeypatch):
+    """An image part whose read raised must still reach the build."""
+    client = _client(monkeypatch)
+
+    def boom(*a, **k):
+        raise RuntimeError('decode crash')
+
+    monkeypatch.setattr(client, '_image_part_outcome', boom)
+    build = source_capture.Build('user-a', store=store)
+    client._source_capture = build
+    client._extract_image_attachments(_message()['payload'], 'm1')
+    assert any(f['reason'] == 'transcription_incomplete'
+               and f.get('status') == 'failed' for f in build.failures)

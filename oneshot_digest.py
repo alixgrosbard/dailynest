@@ -5245,6 +5245,8 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     if gmail is None:
         creds = get_user_credentials(user_id)
         if not creds:
+            import source_capture
+            source_capture.note_mailbox_unread(user_id, 'credentials_missing')
             raise ValueError(f'Could not load OAuth credentials for user {user_id}. '
                              f'Please re-authenticate.')
         gmail = GmailClient(credentials=creds)

@@ -561,6 +561,8 @@ class GmailClient:
                     extraction={
                         'status': result.get('attachment_extraction_status'),
                         'pdf_failed': bool(result.get('pdf_extraction_failed')),
+                        'pdf_unread': int(pdf_status.get('empty') or 0),
+                        'pdf_partial': int(pdf_status.get('partial') or 0),
                     },
                     extractor_versions={
                         'pdf': 'pypdf+ocr-v1', 'ics': 'ics-v1',
@@ -654,7 +656,7 @@ class GmailClient:
         parts = []
         self._collect_pdf_parts(payload, parts)
         empty = {'text': '', 'parts': 0, 'errored': 0, 'empty': 0,
-                 'ocred': 0, 'empty_filenames': []}
+                 'ocred': 0, 'partial': 0, 'empty_filenames': []}
         if not parts:
             return empty, True
         def produce(part):
@@ -669,7 +671,7 @@ class GmailClient:
         combined['text'] = '\n\n'.join(
             value.get('text') or '' for value in values
             if value.get('text')).strip()
-        for key in ('errored', 'empty', 'ocred'):
+        for key in ('errored', 'empty', 'ocred', 'partial'):
             combined[key] = sum(int(value.get(key) or 0) for value in values)
         combined['empty_filenames'] = [
             name for value in values
@@ -1046,8 +1048,11 @@ class GmailClient:
         read" — the distinction that was missing when school newsletters
         silently vanished (Sarah Shugar 1S Update, 2026-06-07).
         """
+        # `partial` counts parts read only in part (a page whose text layer
+        # threw, a picture read that left pages out). Source capture reads
+        # it; the letter does not.
         result = {'text': '', 'parts': 0, 'errored': 0, 'empty': 0,
-                  'ocred': 0, 'empty_filenames': []}
+                  'ocred': 0, 'partial': 0, 'empty_filenames': []}
         try:
             from pypdf import PdfReader
         except ImportError:
@@ -1077,22 +1082,29 @@ class GmailClient:
                 pdf_bytes = base64.urlsafe_b64decode(data)
                 reader = PdfReader(io.BytesIO(pdf_bytes))
                 pages_text = []
+                page_errors = 0
                 for page in reader.pages:
                     try:
                         t = page.extract_text() or ''
                     except Exception:
                         t = ''
+                        page_errors += 1
                     if t.strip():
                         pages_text.append(t.strip())
                 filename = part.get('filename') or 'attachment.pdf'
+                if pages_text and page_errors:
+                    result['partial'] += 1
                 if pages_text:
                     chunks.append(f"[{filename}]\n" + '\n\n'.join(pages_text))
                 else:
                     # No text layer: the calendar is a picture. Read the page
                     # pictures rather than reporting nothing.
+                    self._pdf_ocr_gaps = []
                     ocr_text = self._ocr_pdf_page_images(reader, filename)
                     if ocr_text:
                         result['ocred'] += 1
+                        if getattr(self, '_pdf_ocr_gaps', None):
+                            result['partial'] += 1
                         chunks.append(f"[{filename}]\n{ocr_text}")
                     else:
                         result['empty'] += 1
@@ -1167,30 +1179,43 @@ class GmailClient:
         the one that actually works in prod. Fail-open to '' throughout: a
         picture we cannot read must never drop the email.
         """
+        # What this read could not cover (pages past the cap, a page whose
+        # pictures could not be opened, a read that failed or came back
+        # empty). Only source capture looks at it; the letter is unchanged.
+        gaps = self._pdf_ocr_gaps = []
         if not self._pdf_picture_ocr_enabled():
+            gaps.append('picture_ocr_off')
             return ''
         try:
             from PIL import Image
         except Exception:
+            gaps.append('image_library_missing')
             return ''
         import io as _io
 
         texts = []
         seen_images = 0
         try:
-            pages = list(reader.pages)[:self._PDF_OCR_MAX_PAGES]
+            all_pages = list(reader.pages)
         except Exception:
+            gaps.append('pages_unreadable')
             return ''
+        if len(all_pages) > self._PDF_OCR_MAX_PAGES:
+            gaps.append('pages_over_cap')
+        pages = all_pages[:self._PDF_OCR_MAX_PAGES]
 
         for page_no, page in enumerate(pages):
             if seen_images >= self._PDF_OCR_MAX_IMAGES:
+                gaps.append('images_over_cap')
                 break
             try:
                 images = list(page.images)
             except Exception:
+                gaps.append('page_images_unreadable')
                 continue
             for embedded in images:
                 if seen_images >= self._PDF_OCR_MAX_IMAGES:
+                    gaps.append('images_over_cap')
                     break
                 try:
                     raw = getattr(embedded, 'data', None) or b''
@@ -1212,9 +1237,12 @@ class GmailClient:
                                                  caller='gmail_pdf_ocr')
                     if text:
                         texts.append(text.strip())
+                    else:
+                        gaps.append('page_read_no_text')
                 except Exception as e:
                     print(f"[Gmail] picture-PDF OCR failed on page "
                           f"{page_no + 1}: {type(e).__name__}")
+                    gaps.append('page_read_failed')
                     continue
 
         if not texts:
@@ -1630,6 +1658,11 @@ class GmailClient:
                     part, message_id, inline=inline)
             except Exception as e:                    # noqa: BLE001
                 print(f"[Gmail] image OCR failed for one part: {e}")
+                if getattr(self, '_source_capture', None) is not None:
+                    import source_capture
+                    source_capture.note_extraction(
+                        self, message_id, 'image', 'failed',
+                        type(e).__name__)
                 if _raise_errors:
                     raise
                 continue

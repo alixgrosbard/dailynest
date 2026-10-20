@@ -701,6 +701,12 @@ def _household_oneshot_source_loader(db, user, days=2,
             except Exception as exc:
                 print(f"[oneshot] household {household_id} source failed for "
                       f"{member.get('email')}: {type(exc).__name__}: {exc}")
+                # Source capture (off by default): a household mailbox that
+                # could not be read leaves the build incomplete.
+                import source_capture
+                source_capture.note_mailbox_unread(
+                    member.get('id'), 'household_source_failed',
+                    error_type=type(exc).__name__)
                 note_failure(member)
         if not succeeded:
             raise ValueError('No household inbox could be read')
