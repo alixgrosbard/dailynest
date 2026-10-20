@@ -268,7 +268,10 @@ def test_a_plain_status_in_the_rows_own_sentence_closes_it():
     alone = _build(rows(), [em])
     assert not alone['_fact_copy_history']
     assert 'check: may already be done' in alone['action_items'][0]['description']
-    reader = fact_reader.canned_reader([{'status': 'done', 'quotes': {'status': 'registration is confirmed'}}])
+    what = "Maya's chess registration is confirmed"
+    reader = fact_reader.canned_reader({'inventory': [
+        {'what': what, 'kind': 'todo', 'status': 'done',
+         'quotes': {'what': what, 'status': 'registration is confirmed'}}]})
     both = fc.build_letter({'rows': _with_writer_reading(rows(), [em])}, [em], KIDS, UID,
                            'America/New_York', '2026-10-16', reader=reader)
     assert [h['task'] for h in both['_fact_copy_history']] == ['Register for chess']

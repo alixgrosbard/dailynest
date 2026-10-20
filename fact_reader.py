@@ -33,7 +33,7 @@ import re
 from datetime import date
 from typing import Callable, Dict, List, Optional
 
-READER_VERSION = 2
+READER_VERSION = 3
 READER_STATUSES = ('open', 'cancelled', 'postponed', 'moved', 'tentative', 'uncertain',
                    'done', 'no_action_needed')
 NOTE = {
@@ -47,7 +47,6 @@ NOTE = {
 }
 NOT_ASKED_NOTE = 'check: may not be needed'
 SECTION_MAX_CHARS = 60000
-ITEMS_PER_CALL = 8
 MAX_CALLS_PER_LETTER = 40
 TIME_BUDGET_SECONDS = 300
 MAX_TOKENS = 8000
@@ -130,71 +129,6 @@ def _quote_states_kids(quote: str, kids: List[str]) -> bool:
     if all(re.search(r'(?<![\w-])' + re.escape(k) + r'(?![\w-])', quote) for k in kids):
         return True
     return bool(re.search(r'\b(?:grades?|graders?|kindergarten|pre-?k)\b', quote, re.I))
-
-
-def verify(reply: dict, section: str, sent: Optional[date] = None) -> dict:
-    """The reader's answer with every field whose quote is not in the
-    section, or does not state that value, turned into ``None`` (unknown).
-    A status that is unknown or unproven is ``None`` too: it makes no check
-    line. "open" and an empty kid list need no quote: they say nothing is
-    stated."""
-    if not isinstance(reply, dict):
-        return {'_unreadable': True}
-    quotes = reply.get('quotes') if isinstance(reply.get('quotes'), dict) else {}
-    out = {'_unreadable': False, '_dropped': []}
-
-    def _q(*keys):
-        for k in keys:
-            if quotes.get(k) and _in_section(quotes.get(k), section):
-                return str(quotes[k])
-        return ''
-
-    status = str(reply.get('status') or '').strip().lower()
-    if status == 'open':
-        out['status'] = 'open'
-    elif status in READER_STATUSES and len(_norm(_q('status')).split()) >= 1 \
-            and len(_norm(_q('status'))) >= 4:
-        out['status'] = status
-    else:
-        out['status'] = None
-        if status:
-            out['_dropped'].append('status')
-
-    def _field(name, ok):
-        value = reply.get(name)
-        if value in (None, ''):
-            out[name] = None
-            return
-        if ok(str(value).strip()):
-            out[name] = str(value).strip()
-        else:
-            out[name] = None
-            out['_dropped'].append(name)
-
-    _field('date', lambda v: _quote_states_date(_q('date'), v, sent))
-    _field('end_date', lambda v: _quote_states_date(_q('end_date', 'date'), v, sent))
-    _field('start_time', lambda v: _quote_states_clock(_q('start_time'), v))
-    _field('end_time', lambda v: _quote_states_clock(_q('end_time'), v))
-    _field('zone', lambda v: _norm(v) in _norm(_q('zone', 'start_time')))
-    _field('place', lambda v: _place_key(v) and _place_key(v) in _place_key(_q('place')))
-    _field('amount', lambda v: bool(re.findall(r'\$\s?\d', v)) and all(
-        a.replace(' ', '') in _q('amount').replace(' ', '')
-        for a in re.findall(r'\$\s?\d[\d,]*(?:\.\d{2})?', v)))
-    kids = reply.get('kids')
-    if kids is None:
-        out['kids'] = None
-    elif isinstance(kids, list) and not kids:
-        out['kids'] = []
-    elif isinstance(kids, list) and all(isinstance(k, str) for k in kids) \
-            and _quote_states_kids(_q('kids'), [k.strip() for k in kids if k.strip()]):
-        out['kids'] = [k.strip() for k in kids if k.strip()]
-    else:
-        out['_dropped'].append('kids')
-        out['kids'] = None
-    asked = reply.get('asked')
-    out['asked'] = asked if isinstance(asked, bool) else None
-    out['_status_quote'] = _q('status')
-    return out
 
 
 # A "done" closes only the same obligation: its proof must name the same
@@ -294,7 +228,7 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
         for f in facts:
             if f['field'] == field:
                 f['blanked'] = True
-                if field == 'amount':
+                if field in ('amount', 'condition'):
                     desc = str(row.get('description') or '')
                     parts = [p for p in desc.split('; ') if p != f.get('value')]
                     row['description'] = '; '.join(parts)
@@ -311,10 +245,12 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
                 f['reader_value'] = value
 
     if reading.get('_unreadable'):
-        for field in ('date', 'time', 'location', 'child', 'amount'):
-            if any(f['field'] == field for f in facts):
-                _blank(field, 'reader_unreadable')
-        _count('reader_unreadable')
+        why = reading.get('_why') or 'reader_unreadable'
+        for field in ('date', 'time', 'location', 'child', 'amount', 'condition'):
+            if any(f['field'] == field and not f.get('blanked') for f in facts):
+                _blank(field, why)
+        if why == 'reader_unreadable':
+            _count('reader_unreadable')
         settle_status(row, None, counts)
         return
 
@@ -364,6 +300,14 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
                 _agreed('amount', f.get('value'))
             else:
                 _blank('amount', 'reader_disagrees')
+    reader_conds = [_norm(c) for c in reading.get('conditions') or []]
+    for f in facts:
+        if f['field'] == 'condition' and not f.get('blanked'):
+            mine = _norm(f.get('value'))
+            if any(rc and (rc in mine or mine in rc) for rc in reader_conds):
+                _agreed('condition', f.get('value'))
+            else:
+                _blank('condition', 'reader_disagrees')
     settle_status(row, status, counts)
     if kind == 'action' and reading.get('asked') is False:
         desc = str(row.get('description') or '')
@@ -375,38 +319,210 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
 def reader_agrees(fact: dict, piece: str, anchor: Optional[date]) -> bool:
     """For ``fact_copy.second_reading``: a fact the reader reads must have
     been agreed at build time."""
-    if fact.get('field') in ('date', 'time', 'location', 'child', 'amount'):
+    if fact.get('field') in ('date', 'time', 'location', 'child', 'amount', 'condition'):
         return bool(fact.get('reader_agreed'))
     return True
 
 
-def verify_inventory(entries, section: str, sent: Optional[date]) -> List[dict]:
-    """The reader's own inventory, kept only where its words are in the
-    email part (and its day, if it gives one, is stated by its quote)."""
+# ------------------------------------------- pass 1: the reader's own inventory
+
+_GENERIC_SUBJECT_RE = re.compile(
+    r"^\W*(?:students|families|parents|children|kids|everyone|all\b|you\b|your child|"
+    r"each child|every child|please)\b", re.I)
+_IMPERATIVE_RE = re.compile(
+    r"^\W*(?:please\s+)?(?:bring|wear|pack|dress|arrive|remember|meet|send|sign|return|"
+    r"submit|register|rsvp|pay|complete|fill out|turn in|order|buy|reply|label|drop off|"
+    r"pick up|upload|email|call|donate|volunteer|enroll|book|note)\b", re.I)
+_PRONOUN_RE = re.compile(r"^\W*(?:it|this|that|they|these|those)\b", re.I)
+
+
+def _locate(text: str, quote, lo: int, hi: int):
+    """Absolute ``(start, end)`` of ``quote`` inside ``text[lo:hi]``, or None."""
+    import fact_copy as fc
+    if not quote or len(_norm(quote)) < 3:
+        return None
+    hit = fc._find_quote(text[lo:hi], str(quote))
+    return (lo + hit[0], lo + hit[1]) if hit else None
+
+
+def _entry_words(what: str) -> set:
+    import fact_copy as fc
+    return {w for w in fc._content_words(what) if w not in fc._GENERIC_LABEL_WORDS}
+
+
+def _names_entry(sentence: str, what: str) -> bool:
+    """A sentence names the entry: it shares two of the entry's own words
+    (or its only one)."""
+    import fact_copy as fc
+    mine = _entry_words(what)
+    if not mine:
+        return False
+    return len(mine & fc._content_words(sentence)) >= min(2, len(mine))
+
+
+def _one_item_paragraph(text: str, entry_unit, par) -> bool:
+    import fact_copy as fc
+    rest = text[par[0]:entry_unit[0]] + ' ' + text[entry_unit[1]:par[1]]
+    return not (fc._DATE_MENTION_RE.search(rest) or fc._WEEKDAY_PLURAL_RE.search(rest)
+                or re.search(r'\b(?:today|tomorrow|tonight)\b', rest, re.I))
+
+
+def _lends(text: str, entry_unit, what: str, loc, field: str) -> bool:
+    """A quote found at ``loc`` belongs to the entry only when it sits in
+    the entry's own sentence; in a sentence anywhere in the part that names
+    the entry ("Correction: the fall fair ... is cancelled"); in a pronoun
+    sentence right after it ("It has been called off"); or, for a
+    condition, an amount, a clock or a place, in a command or an
+    everyone-sentence of the entry's one-item paragraph ("Bring the blue
+    book", "Students should wear school colors"). Never in a sentence
+    about something else ("Picture day is Friday" is not the book fair's)."""
+    import fact_copy as fc
+    unit = fc.sentence_bounds(text, loc[0])
+    if loc[1] > unit[1] + 1:
+        return False
+    if unit == entry_unit:
+        return True
+    sentence = text[unit[0]:unit[1]]
+    if _names_entry(sentence, what):
+        return True
+    if 0 <= unit[0] - entry_unit[1] <= 3 and _PRONOUN_RE.match(sentence):
+        return True
+    if field == 'zone' and unit[1] <= entry_unit[0] and fc._ALL_TIMES_RE.search(sentence):
+        return True      # "All session times are in Pacific Time." earlier in this part
+    if field in ('condition', 'amount', 'start_time', 'end_time', 'place'):
+        par = fc.paragraph_bounds(text, entry_unit[0])
+        if par[0] <= unit[0] and unit[1] <= par[1] + 1 and _one_item_paragraph(text, entry_unit, par) \
+                and (_GENERIC_SUBJECT_RE.match(sentence) or _IMPERATIVE_RE.match(sentence)):
+            return True
+    return False
+
+
+def verify_entries(raw, text: str, lo: int, hi: int, sent: Optional[date]) -> List[dict]:
+    """The reader's own inventory of one email part, kept only where code
+    can check it: the entry's naming words are in the part, and each value
+    is stated by a quote that is in the part AND belongs to that entry
+    (``_lends``). A value that fails is unknown (None)."""
     out = []
-    for e in entries if isinstance(entries, list) else []:
+    section = text[lo:hi]
+    for e in raw if isinstance(raw, list) else []:
         if not isinstance(e, dict):
             continue
         quotes = e.get('quotes') if isinstance(e.get('quotes'), dict) else {}
-        what_q = str(quotes.get('what') or '')
-        if not _in_section(what_q, section):
+        what_q = str(quotes.get('what') or e.get('what') or '')
+        wloc = _locate(text, what_q, lo, hi)
+        if wloc is None:
             continue
-        day = e.get('date')
-        if day and not (_in_section(quotes.get('date'), section)
-                        and _quote_states_date(str(quotes.get('date')), str(day), sent)):
-            day = None
-        out.append({'what': str(e.get('what') or what_q)[:160],
-                    'kind': 'todo' if str(e.get('kind') or '').lower() in ('todo', 'to-do', 'task') else 'event',
-                    'date': day, 'quote': what_q[:240], 'matches': e.get('matches')})
+        import fact_copy as fc
+        entry_unit = fc.sentence_bounds(text, wloc[0])
+        entry = {'what': what_q[:240], 'kind': 'todo' if str(e.get('kind') or '').lower() in
+                 ('todo', 'to-do', 'task', 'obligation') else 'event',
+                 '_loc': wloc, '_unit': entry_unit, '_unreadable': False, '_dropped': [],
+                 '_locs': {}}
+
+        def _q(*keys):
+            for k in keys:
+                q = quotes.get(k)
+                loc = _locate(text, q, lo, hi)
+                if loc and _lends(text, entry_unit, what_q, loc, k):
+                    return str(q), loc
+            return '', None
+
+        status = str(e.get('status') or '').strip().lower()
+        sq, sloc = _q('status')
+        if status == 'open':
+            entry['status'] = 'open'
+        elif status in READER_STATUSES and sloc is not None and len(_norm(sq)) >= 4:
+            entry['status'] = status
+        else:
+            entry['status'] = None
+            if status:
+                entry['_dropped'].append('status')
+        entry['_status_quote'] = sq
+
+        def _field(name, ok, *keys):
+            value = e.get(name)
+            if value in (None, ''):
+                entry[name] = None
+                return
+            q, loc = _q(*(keys or (name,)))
+            if loc is not None and ok(q, str(value).strip()):
+                entry[name] = str(value).strip()
+                entry['_locs'][name] = loc
+            else:
+                entry[name] = None
+                entry['_dropped'].append(name)
+
+        _field('date', lambda q, v: _quote_states_date(q, v, sent))
+        _field('end_date', lambda q, v: _quote_states_date(q, v, sent), 'end_date', 'date')
+        _field('start_time', _quote_states_clock)
+        _field('end_time', _quote_states_clock)
+        _field('zone', lambda q, v: _norm(v) in _norm(q), 'zone', 'start_time')
+        _field('place', lambda q, v: bool(_place_key(v)) and _place_key(v) in _place_key(q))
+        _field('amount', lambda q, v: bool(re.findall(r'\$\s?\d', v)) and all(
+            a.replace(' ', '') in q.replace(' ', '')
+            for a in re.findall(r'\$\s?\d[\d,]*(?:\.\d{2})?', v)))
+        kids = e.get('kids')
+        if kids is None:
+            entry['kids'] = None
+        elif isinstance(kids, list) and not kids:
+            entry['kids'] = []
+        else:
+            q, loc = _q('kids')
+            names = [k.strip() for k in kids if isinstance(k, str) and k.strip()] \
+                if isinstance(kids, list) else []
+            entry['kids'] = names if names and loc is not None and _quote_states_kids(q, names) else None
+        conds = []
+        for c in e.get('conditions') or []:
+            loc = _locate(text, c, lo, hi)
+            if loc and _lends(text, entry_unit, what_q, loc, 'condition'):
+                conds.append(str(c))
+        entry['conditions'] = conds
+        asked = e.get('asked')
+        entry['asked'] = asked if isinstance(asked, bool) else None
+        out.append(entry)
     return out
+
+
+# ------------------------------------------- pass 2: code matches the rows
+
+def match_row(row: dict, entries: List[dict], text: str, lo: int, hi: int):
+    """The one inventory entry this writer row is, decided by code from the
+    evidence, or None. The entry must sit in the sentence the row was
+    copied from (or, for an ask, its one-item paragraph), or own the row's
+    copied day; and the entry's own sentence must name the row's label. A
+    place match with the wrong name is a different item."""
+    import fact_copy as fc
+    a = row.get('_anchor') or {}
+    if 'start' not in a:
+        return None
+    a_unit = fc.sentence_bounds(text, a['start'])
+    day_spans = [(f['start'], f['end']) for f in row.get('_facts') or []
+                 if f['field'] == 'date' and f.get('source') == a.get('source')]
+    label = row.get('_label') or ''
+    cands = []
+    for e in entries:
+        here = e['_unit'] == a_unit
+        if not here and a.get('role') == 'ask':
+            par = fc.paragraph_bounds(text, a['start'])
+            here = par[0] <= e['_loc'][0] < par[1] and _one_item_paragraph(text, a_unit, par)
+        owns_day = any(d[0] < e['_locs'].get('date', (0, 0))[1] and e['_locs'].get('date', (0, 0))[0] < d[1]
+                       for d in day_spans)
+        if here or owns_day:
+            cands.append(e)
+    named = [e for e in cands if fc._label_in(label, text[e['_unit'][0]:e['_unit'][1]])]
+    if len(named) > 1:
+        named = [e for e in named if e['_unit'] == a_unit] or named
+    return named[0] if len(named) == 1 else None
 
 
 def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
           reader: Callable, counts: dict) -> List[dict]:
-    """Ask the reader about every row, a few rows per call, one email part
-    per call, and apply what it read. A call that fails, is skipped by the
-    per-letter cap or time budget, or is stopped by ``reader.before_call``
-    (the send-window check) agrees with nothing in its rows."""
+    """Pass 1: for each email part, the reader builds its own inventory,
+    blind to the writer's rows. Pass 2: code matches each writer row to one
+    entry and compares. A part whose call fails, is too long to read whole,
+    is skipped by the cap or the time budget, or is stopped by
+    ``reader.before_call`` (the send-window check), agrees with nothing.
+    Returns the entries no row matched: what the writer left out."""
     import time
     groups: Dict[tuple, List[int]] = {}
     for i, row in enumerate(rows):
@@ -425,58 +541,56 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
     left_out: List[dict] = []
     for (sid, lo, hi), idxs in groups.items():
         src = sources[sid]
-        section = src['text'][lo:hi]
+        text = src['text']
+        section = text[lo:hi]
         sent = section_for(src, rows[idxs[0]]['_anchor']['start'])[2]
-        for k in range(0, len(idxs), ITEMS_PER_CALL):
-            chunk = idxs[k:k + ITEMS_PER_CALL]
-            requests = [{
-                'row_index': rows[i].get('_row_index', i), 'n': n,
-                'kind': 'todo' if rows[i].get('_fact_copy_kind') == 'action' else 'event',
-                'label': rows[i].get('_label') or '',
-            } for n, i in enumerate(chunk)]
-            why = ''
-            if len(section) > SECTION_MAX_CHARS:
-                why = 'email part too long to read whole'
-            elif max_calls is not None and calls >= max_calls:
-                why = 'call cap'
-            elif budget is not None and time.monotonic() - started > budget:
-                why = 'time budget'
-            elif before_call is not None:
-                try:
-                    if not before_call():
-                        why = 'send window'
-                except Exception:  # noqa: BLE001
-                    why = 'send window check failed'
-            replies = None
-            if why:
-                counts['reader_skipped_parts'] = int(counts.get('reader_skipped_parts', 0)) + 1
-                counts.setdefault('reader_skip_reasons', []).append(why)
-            else:
-                calls += 1
-                try:
-                    replies = reader({'section': section,
-                                      'sent': sent.isoformat() if sent else None,
-                                      'subject': src.get('subject') or '', 'kids': kid_names,
-                                      'items': requests})
-                    counts['reader_calls'] = int(counts.get('reader_calls', 0)) + 1
-                except Exception as exc:  # noqa: BLE001
-                    print(f'[fact-reader] call failed (agrees with nothing): {type(exc).__name__}')
-                    counts['reader_failed_calls'] = int(counts.get('reader_failed_calls', 0)) + 1
-                    counts.setdefault('reader_failures', []).append(type(exc).__name__)
-            if isinstance(replies, dict):
-                # The reader's own inventory: entries no writer row matched
-                # are what the writer left out (reported, never added).
-                for entry in verify_inventory(replies.get('inventory'), section, sent):
-                    if entry['matches'] in (None, '', 'none'):
-                        entry['source'] = sid
-                        left_out.append(entry)
-                replies = replies.get('items')
-            if not isinstance(replies, list):
-                replies = []
-            replies = replies[:len(chunk)] + [None] * max(0, len(chunk) - len(replies))
-            for i, reply in zip(chunk, replies):
-                compare_row(rows[i], verify(reply, section, sent) if isinstance(reply, dict)
-                            else {'_unreadable': True}, counts)
+        why = ''
+        if len(section) > SECTION_MAX_CHARS:
+            why = 'email part too long to read whole'
+        elif max_calls is not None and calls >= max_calls:
+            why = 'call cap'
+        elif budget is not None and time.monotonic() - started > budget:
+            why = 'time budget'
+        elif before_call is not None:
+            try:
+                if not before_call():
+                    why = 'send window'
+            except Exception:  # noqa: BLE001
+                why = 'send window check failed'
+        raw = None
+        if why:
+            counts['reader_skipped_parts'] = int(counts.get('reader_skipped_parts', 0)) + 1
+            counts.setdefault('reader_skip_reasons', []).append(why)
+        else:
+            calls += 1
+            try:
+                raw = reader({'section': section, 'sent': sent.isoformat() if sent else None,
+                              'subject': src.get('subject') or '', 'kids': kid_names})
+                counts['reader_calls'] = int(counts.get('reader_calls', 0)) + 1
+            except Exception as exc:  # noqa: BLE001
+                print(f'[fact-reader] call failed (agrees with nothing): {type(exc).__name__}')
+                counts['reader_failed_calls'] = int(counts.get('reader_failed_calls', 0)) + 1
+                counts.setdefault('reader_failures', []).append(type(exc).__name__)
+        inventory = raw.get('inventory') if isinstance(raw, dict) else None
+        if not isinstance(inventory, list):
+            for i in idxs:
+                compare_row(rows[i], {'_unreadable': True}, counts)
+            continue
+        entries = verify_entries(inventory, text, lo, hi, sent)
+        counts['reader_entries'] = int(counts.get('reader_entries', 0)) + len(entries)
+        used = set()
+        for i in idxs:
+            e = match_row(rows[i], entries, text, lo, hi)
+            if e is None:
+                counts['reader_no_matching_item'] = int(counts.get('reader_no_matching_item', 0)) + 1
+                compare_row(rows[i], {'_unreadable': True, '_why': 'reader_no_matching_item'}, counts)
+                continue
+            used.add(id(e))
+            compare_row(rows[i], e, counts)
+        for e in entries:
+            if id(e) not in used:
+                left_out.append({'what': e['what'][:160], 'kind': e['kind'], 'date': e.get('date'),
+                                 'quote': e['what'][:240], 'source': sid})
     if left_out:
         counts['reader_left_out'] = len(left_out)
     return left_out
@@ -492,61 +606,55 @@ def no_reader(rows: List[dict], counts: dict) -> None:
 # ------------------------------------------------------------- readers
 
 
-def canned_reader(replies: List[dict]) -> Callable:
-    """Answers from a fixture: one reply per writer row, by row index."""
+def canned_reader(answer) -> Callable:
+    """A fixture's reader: ``{"inventory": [...]}`` (one inventory for the
+    whole letter; each part keeps the entries whose words it holds), or
+    ``{"fail": true}`` for a reader that fails."""
     def _read(req):
-        return [replies[it['row_index']] if 0 <= it['row_index'] < len(replies) else None
-                for it in req['items']]
+        if not isinstance(answer, dict) or answer.get('fail'):
+            raise RuntimeError('canned reader failure')
+        return {'inventory': list(answer.get('inventory') or [])}
     _read.vendor = 'canned'
     return _read
 
 
 def build_prompt(req: dict) -> str:
-    """The reader is told only what each item is called (the writer's
-    label). It is never shown which words the writer picked, so it finds
-    the item in the email itself."""
-    items = '\n'.join(f'{it["n"]}. ({it["kind"]}) {it["label"]}' for it in req['items'])
-    return f"""You check facts in one email for a parent's school-week letter.
+    """Pass 1 only: the reader is shown the email part and its send day,
+    never the writer's rows, labels or chosen words."""
+    return f"""You read one email for a parent's school-week letter.
 Read ONLY the email part below. It was sent {req['sent'] or 'on an unknown day'}.
 Count relative days ("this Friday", "tomorrow") from that send day. If the
 send day is unknown, a relative day has no date.
 Kids on file: {', '.join(req['kids']) or '(none)'}.
 
-FIRST, build your own inventory: list every event and every obligation
-(something a parent must do) this email part supports, whatever the items
-below say, each with what it is, kind (event or todo), its own day, and the
-exact words that name it. Then for each item below say which inventory
-entry it is ("matches" on the inventory entry = the item's number), or
-none.
-
-Each item below is named only by a short label. Find it in this email part
-yourself. If the part does not mention it, give status null and every
-value null. For each item say what THIS EMAIL PART states:
-- status: open, cancelled, postponed, moved, tentative (not final: "tentatively",
-  "TBA", "to be confirmed"), uncertain (you cannot tell, or it applies to
-  some people only), done or no_action_needed (for a to-do already handled).
-- date and end_date (YYYY-MM-DD) of the item itself: the event's own day,
-  or the to-do's deadline. Never a rain date, an old day, a booking day, an
-  opening day or the last day of a season. null when not stated as one day.
-- start_time and end_time ("4:00 PM"), and zone exactly as written near
-  that clock ("ET", "Pacific", "California time"), or null.
-- place, amount ("$15"), or null. kids: registered kids this item is for,
-  [] if none named. asked (to-dos only): true if the email asks the parent
-  to do it, false if it says it is optional or not needed, null otherwise.
-For every value you give, put the exact words from the email part that
-state it in "quotes" under the same key. No quote, no value.
-
-Items:
-{items}
+List EVERY event and EVERY obligation (something a parent is asked to do)
+this email part supports. Keep separate things separate: two activities,
+an event and its sign-up deadline, two occurrences, two children. For each
+one give, from this email part only:
+- what: the exact words that name it (copied).
+- kind: event or todo.
+- status: open, cancelled, postponed, moved, tentative (not final:
+  "tentatively", "TBA", "to be confirmed"), uncertain (you cannot tell, or it
+  applies to some people only), done or no_action_needed (already handled).
+- date and end_date (YYYY-MM-DD) of THIS item: the event's own day, or the
+  to-do's deadline. Never a rain date, an old day, a booking day, an opening
+  day or a season's last day. null when not stated as one day.
+- start_time and end_time ("4:00 PM"), zone exactly as written near that
+  clock, place, amount ("$15"), kids (registered kids it is for, [] if none),
+  conditions (exact words of any "only if", "for the U8 team only", what to
+  wear or bring), asked (todos: true if the parent is asked to do it, false
+  if optional, not needed or paid by someone else).
+For every value, put the exact words that state it in "quotes" under the
+same key. The words must be about THIS item. No quote, no value.
 
 Return STRICT JSON only:
-{{"inventory": [{{"what": str, "kind": "event|todo", "date": str|null, "matches": int|null,
-  "quotes": {{"what": str, "date": str}}}}],
-  "items": [{{"n": 0, "status": str|null, "date": str|null, "end_date": str|null,
-  "start_time": str|null, "end_time": str|null, "zone": str|null,
-  "place": str|null, "amount": str|null, "kids": [str]|null, "asked": bool|null,
-  "quotes": {{"status": str, "date": str, "end_date": str, "start_time": str,
-  "end_time": str, "zone": str, "place": str, "amount": str, "kids": str}}}}]}}
+{{"inventory": [{{"what": str, "kind": "event|todo", "status": str|null,
+  "date": str|null, "end_date": str|null, "start_time": str|null,
+  "end_time": str|null, "zone": str|null, "place": str|null,
+  "amount": str|null, "kids": [str]|null, "conditions": [str],
+  "asked": bool|null, "quotes": {{"what": str, "status": str, "date": str,
+  "end_date": str, "start_time": str, "end_time": str, "zone": str,
+  "place": str, "amount": str, "kids": str}}}}]}}
 
 EMAIL PART (subject: {req['subject']}):
 {req['section']}
@@ -612,18 +720,10 @@ def make_reader(client=None, model=None, writer_model=None, user_id=None) -> Cal
         elif usage['usd'] is not None:
             usage['usd'] += cost
         data = od._extract_json(od._response_text(resp))
-        items = data.get('items') if isinstance(data, dict) else None
-        if not isinstance(items, list):
+        inventory = data.get('inventory') if isinstance(data, dict) else None
+        if not isinstance(inventory, list):
             raise ValueError('second reader: unreadable answer')
-        by_n = {}
-        for item in items:
-            if isinstance(item, dict):
-                try:
-                    by_n[int(str(item.get('n')).strip())] = item
-                except (TypeError, ValueError):
-                    continue
-        return {'items': [by_n.get(it['n']) for it in req['items']],
-                'inventory': data.get('inventory') if isinstance(data, dict) else None}
+        return {'inventory': inventory}
 
     _read.vendor = reader_vendor
     _read.usage = usage

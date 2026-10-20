@@ -397,6 +397,19 @@ Who labels the answer set (an independent reviewer from the checker's house is p
 
 Written before the next round of fact fixes, at Astra's request (her review of PR 689 at 993485d: request changes, design first). It binds the shadow path (`fact_copy.py`, `fact_reader.py`); no send path imports either.
 
+### Identity comes first
+
+The core of slice 2 is the source-linked record's **identity**: which events and obligations an email part supports, and which facts belong to each. Matching a few label words, or hiding dates from a hint, does not prove the same occurrence, child or obligation (Astra, 11:53pm ET on Oct 19: "Picture day is Friday, October 23" rendered as "Book fair" Oct 23, with the reader off and with a reader that tied the wrong facts). So identity is settled from the evidence before anyone compares:
+
+1. **Pass 1, blind.** The independent reader is shown one whole email part and its send day, and nothing from the writer: no rows, no labels, no chosen words. It lists every event and obligation the part supports, keeping separate things separate (two activities, an event and its deadline, two occurrences, two children), each with its naming words and every fact quoted.
+2. **Code checks each entry's facts belong to it.** A quote counts for an entry only if it is in the part and in the entry's own sentence, in a sentence anywhere in the part that names the entry (a closing "Correction: the fall fair ... is cancelled"), in a pronoun sentence right after it, in an "All times are ..." line earlier in the same part (a zone), or, for a condition, amount, clock or place, in a command or everyone-sentence of a one-item paragraph. A quote from a sentence about something else never counts ("Picture day is Friday" is not the book fair's).
+3. **Pass 2, code matches.** Each writer row is matched to exactly one entry by place (the entry sits in the sentence the row was copied from, or owns its copied day) and by name (that sentence names the row's label). A place match with the wrong name is a different item: the row agrees with nothing and the entry is reported as left out.
+4. **Then compare.** A copied fact prints only when the matched entry reads the same value; a status, a "done" or a change prints only when both agree. Entries no row matched are "the reader found, the writer left out": reported, never added.
+
+Without a reader, the copier applies the same identity rules on its own (a label not named in its sentence dates nothing; a neighbouring sentence lends only when it names the item, or is a command or everyone-sentence of a one-item paragraph), and every change or "done" stays open with a check line.
+
+Blockers, not polish: losing a task (an unpaid task moving to history while the reader says open), a false instruction (a cost someone else pays shown as "pay"), a price borrowed from another activity, and a condition on the wrong item.
+
 ### What every item keeps
 
 Every event and every obligation in a letter is one **item**. Each item carries, and every fact on it keeps, all of these. A fact that cannot keep one of them is blank, and the row stays.
@@ -423,10 +436,10 @@ Every event and every obligation in a letter is one **item**. Each item carries,
 
 ### The independent reader's contract
 
-The reader is a model from another vendor than the writer (the letter checker's house), proven from the two models actually used. It is shown one whole email part, with that part's own send date, never the writer's chosen words.
+The reader is a model from another vendor than the writer (the letter checker's house), proven from the two models actually used. It is shown one whole email part, with that part's own send date, never the writer's rows, labels or chosen words.
 
-- **Its own inventory first.** It lists every event and obligation the part supports, each with its role, occurrence, child or group, condition, amount, ask, state and zone, every value with a quote that code checks states that value. Built from the email, not from the writer's rows, so it can find a task the writer left out.
-- **Then the match.** For each writer row (by label only) it names the inventory entry it is, or none.
+- **Its own inventory first, blind.** It lists every event and obligation the part supports, each with its role, occurrence, child or group, conditions, amount, ask, state and zone, every value with a quote that code checks states that value and belongs to that entry. Built from the email alone, so it can find a task the writer left out.
+- **Then code matches.** The reader never matches; code matches each writer row to one entry by place and name (see "Identity comes first").
 - **Agreement.** A copied fact prints only when the matched entry reads the same value. A row with no matching entry agrees with nothing. An inventory entry no row matches is reported as "the reader found, the writer left out". The shadow path reports it and never adds a row on its own.
 - **Relationships, not just values.** Which event, payment, child and occurrence each fact belongs to, the amounts and what each is for, the conditions, whether the parent is asked, whether it is done or no action is needed.
 - **Failure.** A failed, skipped, cut or unreadable answer agrees with nothing. Its cost, calls, failures and limits are recorded per letter.

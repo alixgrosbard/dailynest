@@ -1,5 +1,5 @@
 {
-  "recorded_at": "2026-10-20T04:10:21Z",
+  "recorded_at": "2026-10-20T04:26:41Z",
   "rule": "a later change may not raise the failing count of any type; lower it, then save the new baseline in a reviewed change",
   "harness": 2,
   "harness_reveals": {
@@ -9,7 +9,7 @@
   "types": {
     "wrong_date": {
       "failing": 5,
-      "of": 67,
+      "of": 68,
       "skipped": 0,
       "failing_ids": [
         "class_list_cut_short",
@@ -40,7 +40,7 @@
     },
     "wrong_todo": {
       "failing": 2,
-      "of": 33,
+      "of": 36,
       "skipped": 0,
       "failing_ids": [
         "confirmed_registration_is_not_a_register_todo",
@@ -49,7 +49,7 @@
     },
     "made_up_ask": {
       "failing": 1,
-      "of": 6,
+      "of": 7,
       "skipped": 0,
       "failing_ids": [
         "a_question_is_not_an_instruction"
@@ -57,7 +57,7 @@
     },
     "date_missing": {
       "failing": 2,
-      "of": 12,
+      "of": 13,
       "skipped": 0,
       "failing_ids": [
         "deadline_past_the_cut_still_counts",
@@ -80,7 +80,7 @@
     },
     "recall": {
       "failing": 0,
-      "of": 0,
+      "of": 1,
       "skipped": 1,
       "failing_ids": []
     }

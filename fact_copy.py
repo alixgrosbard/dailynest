@@ -1479,7 +1479,8 @@ def _content_words(text: str) -> set:
             if w.casefold() not in _STOP}
 
 
-def _paragraph_tie(sources: Dict[str, dict], anchor: dict, r: dict, unit_text: str):
+def _paragraph_tie(sources: Dict[str, dict], anchor: dict, r: dict, unit_text: str,
+                   label: str = ''):
     """``(lo, hi)`` of the anchor's paragraph when ``r`` is in it and its
     own sentence names the item (shares two of the anchor sentence's own
     words); else None."""
@@ -1492,17 +1493,25 @@ def _paragraph_tie(sources: Dict[str, dict], anchor: dict, r: dict, unit_text: s
     s_lo, s_hi = sentence_bounds(text, r['span']['start'])
     if r['span']['end'] > s_hi:
         return None
-    if len(_content_words(text[s_lo:s_hi]) & _content_words(unit_text)) >= 2:
+    sentence = text[s_lo:s_hi]
+    if len(_content_words(sentence) & _content_words(unit_text)) >= 2:
         return (lo, hi)
-    # Or the paragraph is about this item alone: no other day is written
-    # anywhere in it outside the item's own sentence ("Piano practice
-    # Monday, October 19 at Studio B. Bring the blue book.").
+    # Or the paragraph is about this item alone (no other day is written
+    # anywhere in it outside the item's own sentence) and the sentence is
+    # this item's: it names the item, or it is a command or an everyone-
+    # sentence ("Bring the blue book.", "Students should wear school
+    # colors."). A sentence about something else never lends ("Chess club
+    # costs $40 per term.").
     u_lo, u_hi = sentence_bounds(text, anchor['span']['start'])
     rest = text[lo:u_lo] + ' ' + text[u_hi:hi]
     if _DATE_MENTION_RE.search(rest) or _WEEKDAY_PLURAL_RE.search(rest) or \
             re.search(r'\b(?:today|tomorrow|tonight)\b', rest, re.I):
         return None
-    return (lo, hi)
+    import fact_reader
+    if (_label_in(label, sentence) and _content_words(label)) or \
+            fact_reader._GENERIC_SUBJECT_RE.match(sentence) or fact_reader._IMPERATIVE_RE.match(sentence):
+        return (lo, hi)
+    return None
 
 
 def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
@@ -1554,7 +1563,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
     anchor = _anchor_of(kind, resolved)
     if anchor is not None:
         row['_anchor'] = {'source': anchor['span']['source'], 'start': anchor['span']['start'],
-                          'end': anchor['span']['end'], 'quote': anchor['span']['text']}
+                          'end': anchor['span']['end'], 'quote': anchor['span']['text'],
+                          'role': anchor['role']}
     src0 = sources.get(anchor['span']['source']) if anchor else {}
     src0 = src0 or {}
     row['gmail_id'] = src0.get('email_id', '')
@@ -1608,7 +1618,7 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             # sentence of the same paragraph may carry it when it names
             # the item itself (two of the item's own words): "Our trip is
             # Friday. Pick-up is at the science center, NOT at school."
-            tie = _paragraph_tie(sources, anchor, r, unit_text)
+            tie = _paragraph_tie(sources, anchor, r, unit_text, label)
         if tie is None:
             # A fact from another sentence, or another email, is not this
             # row's fact (the Oct 14 class: a clock or a place borrowed

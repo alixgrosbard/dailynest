@@ -4499,18 +4499,23 @@
      "text_lacks": "cancel"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "postponed",
-     "date": "2026-11-06",
-     "start_time": "7:00 PM",
-     "quotes": {
-      "status": "has been postponed",
-      "date": "Friday, November 6",
-      "start_time": "7 pm"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "postponed",
+      "date": "2026-11-06",
+      "start_time": "7:00 PM",
+      "quotes": {
+       "status": "has been postponed",
+       "date": "Friday, November 6",
+       "start_time": "7 pm",
+       "what": "The fall concert has been postponed to Friday, November 6 at 7 pm."
+      },
+      "what": "The fall concert has been postponed to Friday, November 6 at 7 pm.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_one_clause_cancelled_does_not_cancel_the_other",
@@ -5709,22 +5714,27 @@
      "text_has": "check: may be cancelled"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "cancelled",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "There will be no soccer practice",
-      "date": "Tuesday, October 27"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "cancelled",
+      "date": "2026-10-27",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "There will be no soccer practice",
+       "date": "Tuesday, October 27",
+       "what": "There will be no soccer practice on Tuesday, October 27."
+      },
+      "what": "There will be no soccer practice on Tuesday, October 27.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_cancelled_heading_is_flagged",
@@ -5769,22 +5779,27 @@
      "text_has": "check: may be cancelled"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "cancelled",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "CANCELLED",
-      "date": "Tuesday, October 27"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "cancelled",
+      "date": "2026-10-27",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "CANCELLED",
+       "date": "Tuesday, October 27",
+       "what": "CANCELLED: Soccer practice Tuesday, October 27."
+      },
+      "what": "CANCELLED: Soccer practice Tuesday, October 27.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_status_in_the_next_sentence_is_flagged",
@@ -5830,22 +5845,27 @@
      "text_has": "check: may be cancelled"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "cancelled",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "It has been called off",
-      "date": "Tuesday, October 27"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "cancelled",
+      "date": "2026-10-27",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "It has been called off",
+       "date": "Tuesday, October 27",
+       "what": "Soccer practice is Tuesday, October 27."
+      },
+      "what": "Soccer practice is Tuesday, October 27.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_never_mind_is_not_canceled",
@@ -5896,22 +5916,27 @@
      "text_has": "check: may be cancelled"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "the field reopened and practice is on",
-      "date": "Tuesday, October 27"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-27",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "the field reopened and practice is on",
+       "date": "Tuesday, October 27",
+       "what": "Soccer practice on Tuesday, October 27 is cancelled."
+      },
+      "what": "Soccer practice on Tuesday, October 27 is cancelled.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_rumors_are_false_is_not_canceled",
@@ -5961,22 +5986,27 @@
      "text_lacks": "canceled"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-31",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "are false",
-      "date": "Saturday, October 31"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-31",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "are false",
+       "date": "Saturday, October 31",
+       "what": "Rumors that the fall fair on Saturday, October 31 is cancelled are false."
+      },
+      "what": "Rumors that the fall fair on Saturday, October 31 is cancelled are false.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_moved_place_is_not_canceled",
@@ -6027,23 +6057,28 @@
      "text_has": "check: may have moved"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "moved",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": "Oak Park",
-     "kids": null,
-     "quotes": {
-      "status": "we will practice at Oak Park instead",
-      "date": "Tuesday, October 27",
-      "place": "Oak Park"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "moved",
+      "date": "2026-10-27",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": "Oak Park",
+      "kids": null,
+      "quotes": {
+       "status": "we will practice at Oak Park instead",
+       "date": "Tuesday, October 27",
+       "place": "Oak Park",
+       "what": "Practice on Tuesday, October 27 is cancelled at Miller Field; we will practice at Oak Park instead."
+      },
+      "what": "Practice on Tuesday, October 27 is cancelled at Miller Field; we will practice at Oak Park instead.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_cancelled_for_one_team_is_not_canceled",
@@ -6094,22 +6129,27 @@
      "text_has": "check: may be cancelled"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "uncertain",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "for the U8 team only",
-      "date": "Tuesday, October 27"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "uncertain",
+      "date": "2026-10-27",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "for the U8 team only",
+       "date": "Tuesday, October 27",
+       "what": "Practice on Tuesday, October 27 is cancelled for the U8 team only."
+      },
+      "what": "Practice on Tuesday, October 27 is cancelled for the U8 team only.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_outlook_forward_has_its_own_day",
@@ -6155,22 +6195,27 @@
      "absent": true
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-16",
-     "end_date": null,
-     "start_time": "4:30 PM",
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "this Friday",
-      "start_time": "4:30 pm"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-16",
+      "end_date": null,
+      "start_time": "4:30 PM",
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "this Friday",
+       "start_time": "4:30 pm",
+       "what": "Team photos are this Friday at 4:30 pm at Miller Field."
+      },
+      "what": "Team photos are this Friday at 4:30 pm at Miller Field.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_apple_forward_has_its_own_day",
@@ -6216,22 +6261,27 @@
      "absent": true
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-16",
-     "end_date": null,
-     "start_time": "4:30 PM",
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "this Friday",
-      "start_time": "4:30 pm"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-16",
+      "end_date": null,
+      "start_time": "4:30 PM",
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "this Friday",
+       "start_time": "4:30 pm",
+       "what": "Team photos are this Friday at 4:30 pm at Miller Field."
+      },
+      "what": "Team photos are this Friday at 4:30 pm at Miller Field.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_wrapped_wrote_has_its_own_day",
@@ -6277,22 +6327,27 @@
      "absent": true
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-16",
-     "end_date": null,
-     "start_time": "4:30 PM",
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "this Friday",
-      "start_time": "4:30 pm"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-16",
+      "end_date": null,
+      "start_time": "4:30 PM",
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "this Friday",
+       "start_time": "4:30 pm",
+       "what": "> Team photos are this Friday at 4:30 pm at Miller Field."
+      },
+      "what": "> Team photos are this Friday at 4:30 pm at Miller Field.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_escaped_quote_has_its_own_day",
@@ -6338,22 +6393,27 @@
      "absent": true
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-16",
-     "end_date": null,
-     "start_time": "4:30 PM",
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "this Friday",
-      "start_time": "4:30 pm"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-16",
+      "end_date": null,
+      "start_time": "4:30 PM",
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "this Friday",
+       "start_time": "4:30 pm",
+       "what": "&gt; Team photos are this Friday at 4:30 pm at Miller Field."
+      },
+      "what": "&gt; Team photos are this Friday at 4:30 pm at Miller Field.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_a_quote_with_no_header_gives_no_relative_day",
@@ -6399,19 +6459,25 @@
      "undated": true
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": null,
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {}
-    }
-   ]
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": null,
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "what": "> Practice is tomorrow at 5 pm at Miller Field."
+      },
+      "what": "> Practice is tomorrow at 5 pm at Miller Field.",
+      "kind": "event"
+     }
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_two_zones_each_clock_its_own",
@@ -6464,22 +6530,27 @@
      "text_lacks": "4:00 PM PT"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": "4:00 PM",
-     "end_time": null,
-     "zone": "ET",
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "Tuesday, October 27",
-      "start_time": "4:00 PM ET"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-27",
+      "end_date": null,
+      "start_time": "4:00 PM",
+      "end_time": null,
+      "zone": "ET",
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "Tuesday, October 27",
+       "start_time": "4:00 PM ET",
+       "what": "The parent webinar is Tuesday, October 27 at 1:00 PM PT / 4:00 PM ET."
+      },
+      "what": "The parent webinar is Tuesday, October 27 at 1:00 PM PT / 4:00 PM ET.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_all_session_times_line",
@@ -6526,23 +6597,28 @@
      "text_has": "Pacific"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": "1:00 PM",
-     "end_time": null,
-     "zone": "Pacific",
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "Tuesday, October 27",
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-27",
+      "end_date": null,
       "start_time": "1:00 PM",
-      "zone": "Pacific Time"
+      "end_time": null,
+      "zone": "Pacific",
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "Tuesday, October 27",
+       "start_time": "1:00 PM",
+       "zone": "Pacific Time",
+       "what": "The parent webinar is Tuesday, October 27 at 1:00 PM."
+      },
+      "what": "The parent webinar is Tuesday, October 27 at 1:00 PM.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_named_place_time",
@@ -6589,23 +6665,28 @@
      "text_has": "California time"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": "1:00 PM",
-     "end_time": null,
-     "zone": "California time",
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "Tuesday, October 27",
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-27",
+      "end_date": null,
       "start_time": "1:00 PM",
-      "zone": "California time"
+      "end_time": null,
+      "zone": "California time",
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "Tuesday, October 27",
+       "start_time": "1:00 PM",
+       "zone": "California time",
+       "what": "The parent webinar is Tuesday, October 27 at 1:00 PM (California time)."
+      },
+      "what": "The parent webinar is Tuesday, October 27 at 1:00 PM (California time).",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_gmt_is_kept",
@@ -6652,23 +6733,28 @@
      "text_has": "GMT"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": "1:00 PM",
-     "end_time": null,
-     "zone": "GMT",
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "Tuesday, October 27",
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-27",
+      "end_date": null,
       "start_time": "1:00 PM",
-      "zone": "1:00 PM GMT"
+      "end_time": null,
+      "zone": "GMT",
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "Tuesday, October 27",
+       "start_time": "1:00 PM",
+       "zone": "1:00 PM GMT",
+       "what": "The parent webinar is Tuesday, October 27 at 1:00 PM GMT."
+      },
+      "what": "The parent webinar is Tuesday, October 27 at 1:00 PM GMT.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_utc_is_kept",
@@ -6715,23 +6801,28 @@
      "text_has": "UTC"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": "1:00 PM",
-     "end_time": null,
-     "zone": "UTC",
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "Tuesday, October 27",
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-27",
+      "end_date": null,
       "start_time": "1:00 PM",
-      "zone": "1:00 PM UTC"
+      "end_time": null,
+      "zone": "UTC",
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "Tuesday, October 27",
+       "start_time": "1:00 PM",
+       "zone": "1:00 PM UTC",
+       "what": "The parent webinar is Tuesday, October 27 at 1:00 PM UTC."
+      },
+      "what": "The parent webinar is Tuesday, October 27 at 1:00 PM UTC.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_until_is_an_end_even_in_a_narrow_quote",
@@ -6788,22 +6879,27 @@
      "no_time": true
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-23",
-     "end_date": null,
-     "start_time": null,
-     "end_time": "3:00 PM",
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "Friday, October 23",
-      "end_time": "until 3:00 p.m."
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-23",
+      "end_date": null,
+      "start_time": null,
+      "end_time": "3:00 PM",
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "Friday, October 23",
+       "end_time": "until 3:00 p.m.",
+       "what": "The book fair is open until 3:00 p.m. on Friday, October 23."
+      },
+      "what": "The book fair is open until 3:00 p.m. on Friday, October 23.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_tentatively_is_not_a_firm_day",
@@ -6854,21 +6950,26 @@
      "text_has": "check: day not final"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "tentative",
-     "date": null,
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "tentatively"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "tentative",
+      "date": null,
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "tentatively",
+       "what": "The fall fair is tentatively Saturday, October 31."
+      },
+      "what": "The fall fair is tentatively Saturday, October 31.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_tba_likely_is_not_a_firm_day",
@@ -6919,21 +7020,26 @@
      "text_has": "check: day not final"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "tentative",
-     "date": null,
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "TBA, likely"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "tentative",
+      "date": null,
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "TBA, likely",
+       "what": "Fall fair: TBA, likely Saturday, October 31."
+      },
+      "what": "Fall fair: TBA, likely Saturday, October 31.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_to_be_confirmed_is_not_a_firm_day",
@@ -6984,21 +7090,26 @@
      "text_has": "check: day not final"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "tentative",
-     "date": null,
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "to be confirmed"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "tentative",
+      "date": null,
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "to be confirmed",
+       "what": "The fall fair is Saturday, October 31 (to be confirmed)."
+      },
+      "what": "The fall fair is Saturday, October 31 (to be confirmed).",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_pm_ends_a_sentence",
@@ -7050,22 +7161,27 @@
      "location_lacks": "gym"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-29",
-     "end_date": null,
-     "start_time": "3:00 PM",
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "Thursday, October 29",
-      "start_time": "3 p.m."
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-29",
+      "end_date": null,
+      "start_time": "3:00 PM",
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "Thursday, October 29",
+       "start_time": "3 p.m.",
+       "what": "The book fair is Thursday, October 29 at 3 p.m. The bake sale is in the gym."
+      },
+      "what": "The book fair is Thursday, October 29 at 3 p.m. The bake sale is in the gym.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_was_scheduled_for_is_the_old_day",
@@ -7115,22 +7231,27 @@
      "date_not": "2026-10-23"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "moved",
-     "date": "2026-10-30",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "is now Friday, October 30",
-      "status": "which was scheduled for"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "moved",
+      "date": "2026-10-30",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "is now Friday, October 30",
+       "status": "which was scheduled for",
+       "what": "The concert, which was scheduled for Friday, October 23, is now Friday, October 30."
+      },
+      "what": "The concert, which was scheduled for Friday, October 23, is now Friday, October 30.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_arrow_move_is_not_the_old_day",
@@ -7175,22 +7296,27 @@
      "date_not": "2026-10-20"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "moved",
-     "date": "2026-10-22",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "Thu Oct 22",
-      "status": "Practice moved"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "moved",
+      "date": "2026-10-22",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "Thu Oct 22",
+       "status": "Practice moved",
+       "what": "Practice moved: Tue Oct 20 → Thu Oct 22."
+      },
+      "what": "Practice moved: Tue Oct 20 → Thu Oct 22.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_through_a_day_is_not_that_day",
@@ -7235,19 +7361,25 @@
      "date_not": "2026-11-19"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": null,
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {}
-    }
-   ]
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": null,
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "what": "Practices are Tuesdays at 4:00 p.m. at Miller Field through November 19."
+      },
+      "what": "Practices are Tuesdays at 4:00 p.m. at Miller Field through November 19.",
+      "kind": "event"
+     }
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_registration_opened_is_not_a_deadline",
@@ -7297,21 +7429,26 @@
      "date_not": "2026-10-01"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-30",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "by Friday, October 30"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-30",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "by Friday, October 30",
+       "what": "Please register by Friday, October 30."
+      },
+      "what": "Please register by Friday, October 30.",
+      "kind": "todo"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r4_each_kid_keeps_its_own_day",
@@ -7361,24 +7498,29 @@
      "date_not": "2026-10-23"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-24",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": [
-      "Leo"
-     ],
-     "quotes": {
-      "date": "Saturday, October 24",
-      "kids": "Leo's"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-24",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": [
+       "Leo"
+      ],
+      "quotes": {
+       "date": "Saturday, October 24",
+       "kids": "Leo's",
+       "what": "Maya's recital is Friday, October 23 and Leo's is Saturday, October 24."
+      },
+      "what": "Maya's recital is Friday, October 23 and Leo's is Saturday, October 24.",
+      "kind": "event"
      }
-    }
-   ],
+    ]
+   },
    "kids": [
     {
      "name": "Maya",
@@ -7440,21 +7582,26 @@
      "kids": []
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-23",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": [],
-     "quotes": {
-      "date": "Friday, October 23"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-23",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": [],
+      "quotes": {
+       "date": "Friday, October 23",
+       "what": "The class play Jack and the Beanstalk is Friday, October 23."
+      },
+      "what": "The class play Jack and the Beanstalk is Friday, October 23.",
+      "kind": "event"
      }
-    }
-   ],
+    ]
+   },
    "kids": [
     {
      "name": "Jack",
@@ -7511,21 +7658,26 @@
      "kids": []
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-23",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": [],
-     "quotes": {
-      "date": "Friday, October 23"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-23",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": [],
+      "quotes": {
+       "date": "Friday, October 23",
+       "what": "Ms. Grace's class party is Friday, October 23."
+      },
+      "what": "Ms. Grace's class party is Friday, October 23.",
+      "kind": "event"
      }
-    }
-   ],
+    ]
+   },
    "kids": [
     {
      "name": "Grace",
@@ -7584,24 +7736,29 @@
      ]
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-23",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": [
-      "Sam"
-     ],
-     "quotes": {
-      "date": "Friday, October 23",
-      "kids": "Grades 3, 4, and 5"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-23",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": [
+       "Sam"
+      ],
+      "quotes": {
+       "date": "Friday, October 23",
+       "kids": "Grades 3, 4, and 5",
+       "what": "The assembly for Grades 3, 4, and 5 is Friday, October 23."
+      },
+      "what": "The assembly for Grades 3, 4, and 5 is Friday, October 23.",
+      "kind": "event"
      }
-    }
-   ],
+    ]
+   },
    "kids": [
     {
      "name": "Sam",
@@ -7659,9 +7816,9 @@
      "text_has": "check: may be cancelled"
     }
    ],
-   "fact_reader": [
-    "not a reply"
-   ]
+   "fact_reader": {
+    "fail": true
+   }
   },
   {
    "id": "fact_copy_r5_no_reader_never_prints_a_copied_cancel",
@@ -7762,22 +7919,27 @@
      "text_lacks": "check:"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "cancelled",
-     "date": "2026-10-27",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "is cancelled",
-      "date": "Tuesday, October 27"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "cancelled",
+      "date": "2026-10-27",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "is cancelled",
+       "date": "Tuesday, October 27",
+       "what": "Soccer practice on Tuesday, October 27 is cancelled."
+      },
+      "what": "Soccer practice on Tuesday, October 27 is cancelled.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_r5_a_label_not_in_its_sentence_gets_no_date",
@@ -7918,21 +8080,26 @@
      "absent": true
     }
    ],
-   "fact_reader": [
-    {
-     "status": "done",
-     "date": null,
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "Thank you for your RSVP"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "done",
+      "date": null,
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "Thank you for your RSVP",
+       "what": "Thank you for your RSVP to the fall gala on Friday, October 30."
+      },
+      "what": "Thank you for your RSVP to the fall gala on Friday, October 30.",
+      "kind": "todo"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_astra_no_silent_cut_hides_a_closing_correction",
@@ -7977,22 +8144,27 @@
      "text_has": "check: may be cancelled"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "cancelled",
-     "date": "2026-10-31",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "Correction: the fall fair on Saturday, October 31 is cancelled.",
-      "date": "Saturday, October 31"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "cancelled",
+      "date": "2026-10-31",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "Correction: the fall fair on Saturday, October 31 is cancelled.",
+       "date": "Saturday, October 31",
+       "what": "The fall fair is Saturday, October 31 on the back field."
+      },
+      "what": "The fall fair is Saturday, October 31 on the back field.",
+      "kind": "event"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_astra_a_registration_never_closes_a_payment",
@@ -8047,22 +8219,27 @@
      "date": "2026-10-30"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "done",
-     "date": "2026-10-30",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "Maya's chess registration is confirmed",
-      "date": "by Friday, October 30"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "done",
+      "date": "2026-10-30",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "Maya's chess registration is confirmed",
+       "date": "by Friday, October 30",
+       "what": "Please pay the $40 chess fee by Friday, October 30."
+      },
+      "what": "Please pay the $40 chess fee by Friday, October 30.",
+      "kind": "todo"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_astra_a_failed_reader_never_keeps_a_reopened_cancel",
@@ -8112,9 +8289,9 @@
      "text_lacks": "canceled"
     }
    ],
-   "fact_reader": [
-    "not a reply"
-   ]
+   "fact_reader": {
+    "fail": true
+   }
   },
   {
    "id": "fact_copy_astra_deadline_unclear_after_the_reader",
@@ -8165,21 +8342,26 @@
      "text_has": "deadline unclear"
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-30",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "by Friday, October 23"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-30",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "by Friday, October 23",
+       "what": "Please return the permission slip by Friday, October 23."
+      },
+      "what": "Please return the permission slip by Friday, October 23.",
+      "kind": "todo"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_astra_do_not_pay_again_is_not_a_payment",
@@ -8223,21 +8405,26 @@
      "absent": true
     }
    ],
-   "fact_reader": [
-    {
-     "status": "done",
-     "date": null,
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "status": "We received your trip payment"
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "done",
+      "date": null,
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "status": "We received your trip payment",
+       "what": "We received your trip payment, so please do not pay again."
+      },
+      "what": "We received your trip payment, so please do not pay again.",
+      "kind": "todo"
      }
-    }
-   ]
+    ]
+   }
   },
   {
    "id": "fact_copy_astra_a_conditional_payment_stays_a_task",
@@ -8297,23 +8484,31 @@
      ]
     }
    ],
-   "fact_reader": [
-    {
-     "status": "open",
-     "date": "2026-10-23",
-     "end_date": null,
-     "start_time": null,
-     "end_time": null,
-     "zone": null,
-     "place": null,
-     "kids": null,
-     "quotes": {
-      "date": "by Friday, October 23",
-      "amount": "Please pay $15"
-     },
-     "amount": "$15"
-    }
-   ]
+   "fact_reader": {
+    "inventory": [
+     {
+      "status": "open",
+      "date": "2026-10-23",
+      "end_date": null,
+      "start_time": null,
+      "end_time": null,
+      "zone": null,
+      "place": null,
+      "kids": null,
+      "quotes": {
+       "date": "by Friday, October 23",
+       "amount": "Please pay $15",
+       "what": "Please pay $15 by Friday, October 23 only if your payment remains outstanding."
+      },
+      "amount": "$15",
+      "what": "Please pay $15 by Friday, October 23 only if your payment remains outstanding.",
+      "kind": "todo",
+      "conditions": [
+       "only if your payment remains outstanding"
+      ]
+     }
+    ]
+   }
   },
   {
    "id": "fact_copy_astra_farm_trip_and_its_form_keep_their_own_days",
@@ -8616,6 +8811,423 @@
      "text_lacks": "Pacific"
     }
    ]
+  },
+  {
+   "id": "fact_copy_id_a_wrong_reader_cannot_date_the_book_fair",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Astra's identity note on PR 689: a reader that ties picture day's date to the book fair is refused by code.",
+   "emails": [
+    {
+     "id": "i-book",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nPicture day is Friday, October 23. The book fair is all week.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "i-book",
+        "quote": "Picture day is Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never Oct 23, whatever the reader says",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date_not": "2026-10-23"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "The book fair is all week",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is all week",
+       "date": "Picture day is Friday, October 23"
+      },
+      "date": "2026-10-23"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_id_the_right_reader_dates_picture_day",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Astra's identity note on PR 689: the reader's own entry, found by place and name, agrees.",
+   "emails": [
+    {
+     "id": "i-pic",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nPicture day is Friday, October 23. The book fair is all week.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Picture day",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "i-pic",
+        "quote": "Picture day is Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "picture day keeps its day",
+     "find": {
+      "kind": "event",
+      "title_has": "Picture day"
+     },
+     "date": "2026-10-23"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "Picture day is Friday, October 23",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "Picture day is Friday, October 23",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23"
+     },
+     {
+      "what": "The book fair is all week",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The book fair is all week"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_id_a_price_from_another_activity_is_not_borrowed",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Astra's identity note on PR 689: a price in a sentence about another activity is never this item's (reader off).",
+   "emails": [
+    {
+     "id": "i-price",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "This week",
+     "body": "Hi families,\n\nSoccer practice is Tuesday, October 27. Chess club costs $40 per term.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "i-price",
+        "quote": "Soccer practice is Tuesday, October 27",
+        "value": "2026-10-27"
+       },
+       {
+        "role": "amount",
+        "source": "i-price",
+        "quote": "$40 per term",
+        "value": "$40 per term"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "chess's price is not soccer's",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer"
+     },
+     "date": "2026-10-27",
+     "text_lacks": "$40"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_id_a_condition_from_another_activity_is_not_borrowed",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Astra's identity note on PR 689: a condition on another activity never moves to this item (reader off).",
+   "emails": [
+    {
+     "id": "i-cond",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "This week",
+     "body": "Hi families,\n\nSoccer practice is Tuesday, October 27. Chess club members must bring a board.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "i-cond",
+        "quote": "Soccer practice is Tuesday, October 27",
+        "value": "2026-10-27"
+       },
+       {
+        "role": "condition",
+        "source": "i-cond",
+        "quote": "Chess club members must bring a board"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the board is chess's",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer"
+     },
+     "text_lacks": "board"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_id_an_unpaid_task_stays_when_the_reader_says_open",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Astra's identity note on PR 689: a task never moves to history while the reader says open.",
+   "emails": [
+    {
+     "id": "i-unpaid",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Chess Club <chess@riverbend-clubs.example>",
+     "subject": "Chess",
+     "body": "Hi,\n\nThe chess fee is due Friday, October 30 and has been received from most families.\n\nChess Club"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay the chess fee",
+      "kid": "",
+      "status": "done",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "i-unpaid",
+        "quote": "The chess fee is due Friday, October 30 and has been received from most families"
+       },
+       {
+        "role": "deadline",
+        "source": "i-unpaid",
+        "quote": "Friday, October 30",
+        "value": "2026-10-30"
+       },
+       {
+        "role": "status",
+        "source": "i-unpaid",
+        "quote": "has been received"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "still in To do",
+     "find": {
+      "kind": "action",
+      "title_has": "chess fee"
+     },
+     "date": "2026-10-30"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "The chess fee is due Friday, October 30",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "The chess fee is due Friday, October 30",
+       "date": "Friday, October 30"
+      },
+      "date": "2026-10-30"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_id_a_cost_covered_is_not_a_payment",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Astra's identity note on PR 689: a cost someone else pays is not an ask.",
+   "emails": [
+    {
+     "id": "i-cover",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Trip",
+     "body": "Hi families,\n\nThe trip costs $15, which the PTO is covering.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay for the trip",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "i-cover",
+        "quote": "The trip costs $15, which the PTO is covering"
+       },
+       {
+        "role": "amount",
+        "source": "i-cover",
+        "quote": "$15",
+        "value": "$15"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never a payment instruction",
+     "find": {
+      "kind": "action",
+      "title_has": "Pay"
+     },
+     "absent": true
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_id_the_reader_names_a_task_the_writer_left_out",
+   "type": "recall",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Astra's identity note on PR 689: the blind inventory finds what the writer missed; it is reported, never added.",
+   "emails": [
+    {
+     "id": "i-miss",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nPicture day is Friday, October 23. Please return the photo form by Thursday, October 22.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Picture day",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "i-miss",
+        "quote": "Picture day is Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "picture day keeps its day",
+     "find": {
+      "kind": "event",
+      "title_has": "Picture day"
+     },
+     "date": "2026-10-23"
+    },
+    {
+     "label": "the form the writer left out is reported, not added",
+     "find": {
+      "kind": "action",
+      "title_has": "photo form"
+     },
+     "absent": true
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "Picture day is Friday, October 23",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "Picture day is Friday, October 23",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23"
+     },
+     {
+      "what": "Please return the photo form by Thursday, October 22",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "Please return the photo form by Thursday, October 22",
+       "date": "by Thursday, October 22"
+      },
+      "date": "2026-10-22"
+     }
+    ]
+   }
   }
  ]
 }
