@@ -377,6 +377,114 @@ def _family_emails(db, user_ids):
     return sorted(set(out))
 
 
+# ---------------------------------------------------------------------------
+# what the family's own email already gives us (founder 2026-10-20)
+# ---------------------------------------------------------------------------
+
+EMAIL_COVERAGE_DAYS = 90
+
+
+def email_school_days(db, user_id, today, days=EMAIL_COVERAGE_DAYS):
+    """Days off, half days, conferences and first/last days the writer
+    already pulled out of this family's OWN mail in the next `days` days.
+    A published-calendar row does not count: this is the question "if the
+    school has no public calendar, does their email carry the dates?"
+    Rows the parent dismissed or a check hid do not count either. Read
+    only; any failure is an empty list."""
+    lo = _as_iso(today)
+    hi = school_calendar._add_days(lo, days)
+    queries = (
+        """SELECT title, start_time FROM pending_events
+            WHERE user_id = ? AND substr(start_time, 1, 10) BETWEEN ? AND ?
+              AND COALESCE(school_calendar_key, '') = ''
+              AND dismissed_at IS NULL AND hidden_at IS NULL""",
+        """SELECT title, start_time FROM pending_events
+            WHERE user_id = ? AND substr(start_time, 1, 10) BETWEEN ? AND ?""",
+    )
+    rows = None
+    for sql in queries:
+        try:
+            with db._connection() as conn:
+                rows = conn.execute(sql, (user_id, lo, hi)).fetchall()
+            break
+        except Exception:
+            rows = None
+    out = []
+    seen = set()
+    for title, start in rows or ():
+        title = re.sub(r'\s+', ' ', str(title or '')).strip()
+        day = str(start or '')[:10]
+        if not title or not day:
+            continue
+        if school_calendar.classify(title) not in school_calendar.STRUCTURE_KINDS:
+            continue
+        key = (day, title.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({'date': day, 'title': title})
+    out.sort(key=lambda r: (r['date'], r['title']))
+    return out
+
+
+def email_coverage(db, today):
+    """Every family whose school has no calendar of its own on file, with
+    the school dates their email has given us. One row per family and
+    school. Never raises."""
+    out = []
+    try:
+        groups = _group_schools(db)
+    except Exception:
+        return out
+    today_iso = _as_iso(today)
+    for key, g in sorted(groups.items()):
+        name = _best_spelling(g['names'])
+        for uid in sorted(g['user_ids']):
+            try:
+                cal = school_calendar.find_calendar(
+                    db, name, user_ctx=school_calendar.user_context(db, uid))
+                if not school_needs_search(db, cal, today_iso):
+                    continue
+                email = ((db.get_user(uid) or {}).get('email') or '').strip()
+                days = email_school_days(db, uid, today)
+            except Exception:
+                continue
+            out.append({'school_key': key, 'school': name, 'user_id': uid,
+                        'email': email, 'days': days})
+    return out
+
+
+def _short_day(iso):
+    try:
+        d = datetime.strptime(iso, '%Y-%m-%d')
+    except ValueError:
+        return iso
+    return '%s %d' % (d.strftime('%b'), d.day)
+
+
+def _coverage_lines(rows):
+    if not rows:
+        return []
+    lines = ['No school calendar on file. What their own email gives us '
+             '(next %d days):' % EMAIL_COVERAGE_DAYS]
+    covered = [r for r in rows if r.get('days')]
+    empty = [r for r in rows if not r.get('days')]
+    for r in covered:
+        days = r['days']
+        shown = '; '.join('%s %s' % (_short_day(d['date']), d['title'])
+                          for d in days[:3])
+        more = (' and %d more' % (len(days) - 3)) if len(days) > 3 else ''
+        lines.append('- %s -- %s: %d school day%s from email (%s%s)' % (
+            r.get('school') or '?', r.get('email') or 'a family', len(days),
+            '' if len(days) == 1 else 's', shown, more))
+    for r in empty:
+        lines.append('- %s -- %s: nothing in their email yet. Worth asking '
+                     'the family for the school calendar.' % (
+                         r.get('school') or '?', r.get('email') or 'a family'))
+    lines.append('')
+    return lines
+
+
 def search_targets(db, today, include_skipped=False):
     """Every distinct registered school worth an unattended search
     tonight, most families first. A school that is not thin, was
@@ -1491,6 +1599,11 @@ def run_nightly(db, now_utc=None, execute=None, schools=None, client=None,
     memory['_failures'] = failures
     _save_memory(memory)
     summary['failures_consecutive'] = failures
+    try:
+        summary['email_coverage'] = email_coverage(db, today)
+    except Exception as e:
+        print('[school-calendar-search] email coverage skipped: %s' % e)
+        summary['email_coverage'] = []
     return summary
 
 
@@ -1517,7 +1630,8 @@ def report_email(summary):
     not_working = bool(provider_errors) or \
         int(summary.get('failures_consecutive') or 0) >= 3
 
-    if not schools and not not_working:
+    coverage = summary.get('email_coverage') or []
+    if not schools and not not_working and not coverage:
         return None
 
     lines = []
@@ -1594,6 +1708,8 @@ def report_email(summary):
                                      (' -- ' + why) if why else ''))
         lines.append('')
 
+    lines.extend(_coverage_lines(coverage))
+
     if not_working:
         lines.append('Search is not working:')
         detail = ''
@@ -1614,6 +1730,10 @@ def report_email(summary):
         parts.append('%s to pick' % len(ambiguous))
     if saved:
         parts.append('%s saved' % len(saved))
+    no_dates = len([r for r in coverage if not r.get('days')])
+    if no_dates:
+        parts.append('%s famil%s with no school dates' % (
+            no_dates, 'y' if no_dates == 1 else 'ies'))
     subject = 'School calendar search: %s' % (
         ', '.join(parts) if parts else 'nothing new')
     if dry_run:
