@@ -43,12 +43,22 @@ migration. Old fields stay until a later deletion step (rule 3).
 
 ## Rollback
 
-* `rollback_family(conn, user_id)`: copies every `record` parent action
-  back onto the old row first (Done to `done`/`done_at`, Hide to
-  `dismissed_at`, Undo clears them, a kid or date correction to
-  `child_name` / `start_time` / `deadline`, scoped to that family's own
-  rows), then removes that family's derived records. Parent actions are
-  kept.
+* `rollback_family(conn, user_id, household_id=None)`: copies every
+  `record` parent action back onto the old rows first, in the order the
+  parent made them (time, then the per-family sequence), to every stored
+  row the record was built from:
+  - Done to `done`/`done_at` (on an event: `dismissed_at`);
+  - Hide to `dismissed_at`;
+  - Undo clears them, unless the row was tapped again later;
+  - corrections to `child_name`, `start_time` (day or clock), `end_time`
+    or `deadline`.
+
+  Each row is read first and left alone when it already says the same
+  thing. A place correction has no old column, so it stays in the parent
+  actions table. Only this family's rows are written, plus a household
+  partner's rows when the household is given. Each action is marked
+  copied, so a second rollback never replays it. Then the family's
+  derived records are removed. Parent actions are kept.
 * `rollback_all(conn)`: the same copy for every family, then the five
   tables are renamed `*_rolled_back_<stamp>`, never dropped.
 

@@ -72,7 +72,11 @@ EXPECTED_SQLITE_ONLY_COLUMNS = {
 # the main database, so the static scan below ignores them:
 #   letter_ledger_journal.py -- a separate SQLite journal file with its own
 #   schema (shadow-only, never the customer database, never backfilled).
-_STATIC_SCAN_IGNORE = {'letter_ledger_journal.py'}
+#   item_state_migration.py -- the item-state migration PLAN (slice 3): its
+#   tables are created only by an explicit, not-yet-wired backfill call,
+#   never at boot. Remove it from this set when the Alembic revision and
+#   ensure-schema call land together.
+_STATIC_SCAN_IGNORE = {'letter_ledger_journal.py', 'item_state_migration.py'}
 _STATIC_SCAN_SKIP_DIRS = {'tests', 'migrations', 'scripts', 'docs', 'venv',
                           '.venv', 'node_modules', '.git', '__pycache__'}
 # database.py is scanned too (a table created lazily inside a method, like

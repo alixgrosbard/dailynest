@@ -85,6 +85,8 @@ SCHEMA = (
         role TEXT,
         value TEXT,
         at TEXT,
+        seq TEXT,
+        mirrored_at TEXT,
         origin TEXT NOT NULL)""",
     'CREATE INDEX IF NOT EXISTS idx_family_items_user '
     'ON family_items(user_id, kind, status)',
@@ -254,45 +256,117 @@ def backfill(db, user_id, conn=None, execute=False, now=None):
     return plan
 
 
-def _mirror_one(conn, user_id, legacy_ref, a):
-    """Copy one parent action onto one legacy row. Returns rows changed."""
+def record_parent_action(conn, user_id, action, legacy_ref='', item_id='',
+                         role='', value='', at=''):
+    """How the new path stores a parent tap: with a per-family sequence, so
+    two taps in the same second replay in the order they were made."""
+    cur = conn.execute('SELECT COUNT(*) FROM family_item_parent_actions '
+                       'WHERE user_id = ?', (str(user_id),))
+    seq = f'{(cur.fetchone()[0] or 0) + 1:010d}'
+    action_id = _hid(user_id, 'record', seq, legacy_ref, action, at)
+    _insert(conn, 'family_item_parent_actions', {
+        'action_id': action_id, 'user_id': str(user_id), 'item_id': item_id,
+        'legacy_ref': legacy_ref, 'action': action, 'role': role,
+        'value': value, 'at': at, 'seq': seq, 'origin': RECORD})
+    return action_id
+
+
+def _scope_sql(household_id):
+    if household_id:
+        return ('(user_id = ? OR (household_id IS NOT NULL '
+                'AND household_id = ?))')
+    return 'user_id = ?'
+
+
+def _scope_args(user_id, household_id):
+    return (user_id, household_id) if household_id else (user_id,)
+
+
+def _legacy_row(conn, table, key, legacy_id, user_id, household_id):
+    cur = conn.execute(
+        f'SELECT * FROM {table} WHERE {key} = ? AND '
+        f'{_scope_sql(household_id)}',
+        (legacy_id,) + _scope_args(user_id, household_id))
+    row = cur.fetchone()
+    if row is None:
+        return None
+    return dict(zip([d[0] for d in cur.description], tuple(row)))
+
+
+def _set(row, *cols):
+    return any(str(row.get(c) or '').strip() not in ('', '0', 'None')
+               for c in cols)
+
+
+def _mirror_one(conn, user_id, legacy_ref, a, household_id=None):
+    """Copy one parent action onto one legacy row, after reading the row's
+    current state. Returns 'mirrored', 'already', 'later_change',
+    'not_mirrorable' or 'missing'. Never writes a row outside this family
+    (or its household, when one is given)."""
     kind, _, legacy_id = (legacy_ref or '').partition(':')
     if not legacy_id or kind not in ('event', 'action'):
-        return 0
+        return 'missing'
     table, key = (('pending_events', 'event_id') if kind == 'event'
                   else ('action_items', 'item_id'))
-    action, at = a.get('action'), a.get('at') or ''
+    row = _legacy_row(conn, table, key, legacy_id, user_id, household_id)
+    if row is None:
+        return 'missing'
+    action, at, role = a.get('action'), a.get('at') or '', a.get('role')
+    value = a.get('value') or ''
+    later = [str(row.get(c) or '') for c in ('dismissed_at', 'done_at')]
     if action == 'done' and kind == 'action':
-        sql, args = (f'UPDATE {table} SET done = 1, done_at = ? '
-                     f'WHERE {key} = ? AND user_id = ?', (at, legacy_id))
+        if _set(row, 'done'):
+            return 'already'
+        sets, args = 'done = 1, done_at = ?', (at,)
     elif action == 'hide' or (action == 'done' and kind == 'event'):
         # An event has no done column; Done on an event is "gone from my
         # letter", the same as a parent dismiss.
-        sql, args = (f'UPDATE {table} SET dismissed_at = ? '
-                     f'WHERE {key} = ? AND user_id = ?', (at, legacy_id))
+        if _set(row, 'dismissed_at'):
+            return 'already'
+        sets, args = 'dismissed_at = ?', (at,)
     elif action == 'undo':
-        extra = ', done = 0, done_at = NULL' if kind == 'action' else ''
-        sql, args = (f'UPDATE {table} SET dismissed_at = NULL{extra} '
-                     f'WHERE {key} = ? AND user_id = ?', (legacy_id,))
-    elif action == 'correct' and a.get('role') == 'kid':
-        sql, args = (f'UPDATE {table} SET child_name = ? '
-                     f'WHERE {key} = ? AND user_id = ?',
-                     (a.get('value'), legacy_id))
-    elif action == 'correct' and a.get('role') == 'event_day' \
-            and kind == 'event':
-        # Keep the clock: replace only the date part of start_time.
-        sql, args = (f"UPDATE {table} SET start_time = ? || "
-                     f"COALESCE(substr(start_time, 11), '') "
-                     f'WHERE {key} = ? AND user_id = ?',
-                     (str(a.get('value') or '')[:10], legacy_id))
-    elif action == 'correct' and a.get('role') == 'deadline' \
-            and kind == 'action':
-        sql, args = (f'UPDATE {table} SET deadline = ? '
-                     f'WHERE {key} = ? AND user_id = ?',
-                     (a.get('value'), legacy_id))
+        if not (_set(row, 'dismissed_at') or (kind == 'action'
+                                              and _set(row, 'done'))):
+            return 'already'
+        if at and any(v and v > at for v in later):
+            return 'later_change'          # tapped again after the undo
+        sets = 'dismissed_at = NULL' + (
+            ', done = 0, done_at = NULL' if kind == 'action' else '')
+        args = ()
+    elif action == 'correct' and role == 'kid':
+        if str(row.get('child_name') or '') == value:
+            return 'already'
+        sets, args = 'child_name = ?', (value or None,)
+    elif action == 'correct' and role == 'event_day' and kind == 'event':
+        start = str(row.get('start_time') or '')
+        if start[:10] == value[:10]:
+            return 'already'
+        sets, args = 'start_time = ?', (value[:10] + start[10:],)
+    elif action == 'correct' and role == 'start_time' and kind == 'event':
+        start = str(row.get('start_time') or '')
+        if not start[:10] or len(value) < 4:
+            return 'not_mirrorable'
+        new = f'{start[:10]} {value[:5]}:00'
+        if start.replace('T', ' ')[:16] == new[:16]:
+            return 'already'
+        sets, args = 'start_time = ?', (new,)
+    elif action == 'correct' and role == 'end_day' and kind == 'event':
+        end = str(row.get('end_time') or '')
+        if end[:10] == value[:10]:
+            return 'already'
+        sets, args = 'end_time = ?', (value[:10] + end[10:],)
+    elif action == 'correct' and role == 'deadline' and kind == 'action':
+        if str(row.get('deadline') or '')[:10] == value[:10]:
+            return 'already'
+        sets, args = 'deadline = ?', (value,)
     else:
-        return 0
-    return conn.execute(sql, args + (user_id,)).rowcount or 0
+        # A place correction has no old column to go back to (stored events
+        # have no place); it stays in family_item_parent_actions.
+        return 'not_mirrorable'
+    conn.execute(f'UPDATE {table} SET {sets} WHERE {key} = ? AND '
+                 f'{_scope_sql(household_id)}',
+                 args + (legacy_id,) + _scope_args(user_id, household_id))
+    return 'mirrored'
 
 
 def _legacy_refs(conn, user_id, a):
@@ -317,40 +391,56 @@ def _legacy_refs(conn, user_id, a):
     return out
 
 
-def _mirror(conn, user_id, a):
-    return sum(_mirror_one(conn, user_id, ref, a)
-               for ref in _legacy_refs(conn, user_id, a))
-
-
 def _record_actions(conn, user_id=None):
+    """Parent actions taken on the new path that no rollback has copied
+    back yet, oldest first; same-second taps by their sequence."""
     sql = ('SELECT action_id, user_id, item_id, legacy_ref, action, role, '
-           'value, at FROM family_item_parent_actions WHERE origin = ?')
+           'value, at, seq FROM family_item_parent_actions '
+           'WHERE origin = ? AND mirrored_at IS NULL')
     args = (RECORD,)
     if user_id is not None:
         sql += ' AND user_id = ?'
         args += (str(user_id),)
-    cur = conn.execute(sql + ' ORDER BY at, action_id', args)
+    cur = conn.execute(sql + ' ORDER BY at, seq', args)
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
-def rollback_family(conn, user_id):
+def _mirror_all(conn, actions, household_of, stamp):
+    counts = {}
+    for a in actions:
+        hh = household_of(a['user_id'])
+        for ref in _legacy_refs(conn, a['user_id'], a):
+            out = _mirror_one(conn, a['user_id'], ref, a, household_id=hh)
+            counts[out] = counts.get(out, 0) + 1
+        # Copied back once; a second rollback never replays it.
+        conn.execute('UPDATE family_item_parent_actions SET mirrored_at = ? '
+                     'WHERE action_id = ?', (stamp, a['action_id']))
+    return counts
+
+
+def rollback_family(conn, user_id, household_id=None, stamp=None):
     """Put every parent action taken on the new records back onto the
-    legacy rows, then remove the family's derived records. Parent actions
-    themselves are kept."""
-    mirrored = sum(_mirror(conn, str(user_id), a)
-                   for a in _record_actions(conn, user_id))
+    legacy rows (each read first), then remove the family's derived
+    records. Parent actions themselves are kept and marked copied."""
+    stamp = stamp or datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S')
+    counts = _mirror_all(conn, _record_actions(conn, user_id),
+                         lambda _uid: household_id, stamp)
     _clear_derived(conn, str(user_id))
-    return {'user_id': str(user_id), 'mirrored_parent_actions': mirrored}
+    return {'user_id': str(user_id),
+            'mirrored_parent_actions': counts.get('mirrored', 0),
+            'outcomes': counts}
 
 
-def rollback_all(conn, stamp=None):
+def rollback_all(conn, stamp=None, households=None):
     """Whole-table rollback: mirror every family's parent actions, then
-    set the tables aside under a dated name. Nothing is dropped."""
-    mirrored = 0
-    for a in _record_actions(conn):
-        mirrored += _mirror(conn, a['user_id'], a)
+    set the tables aside under a dated name. Nothing is dropped.
+    ``households`` maps user_id -> household_id for partner rows."""
     stamp = stamp or datetime.utcnow().strftime('%Y%m%d%H%M%S')
+    households = households or {}
+    counts = _mirror_all(conn, _record_actions(conn),
+                         lambda uid: households.get(uid), stamp)
+    mirrored = counts.get('mirrored', 0)
     # Index names do not follow a renamed table on every engine; drop them
     # (no data in an index) so a later apply_schema indexes fresh tables.
     for name in INDEXES:

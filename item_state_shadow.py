@@ -139,11 +139,16 @@ def actions_from_decision(row):
     at = _stamp(row.get('created_at'))
     if _s(row.get('decision_action')) == 'stop':
         return [ParentAction('hide', at=at, legacy_id=legacy)]
+    # A Fix It save fills BOTH new_child and new_date, copying the old
+    # value into the field the parent did not touch. Only a field whose
+    # new value differs from its old one is a correction; a kid set to
+    # blank (NULL) from a named kid is a real correction to "no kid".
     out = []
-    if _s(row.get('new_child')):
+    if _s(row.get('new_child')).lower() != _s(row.get('old_child')).lower():
         out.append(ParentAction('correct', at=at, legacy_id=legacy,
                                 role='kid', value=_s(row.get('new_child'))))
-    if _s(row.get('new_date'))[:10]:
+    new_day, old_day = _s(row.get('new_date'))[:10], _s(row.get('old_date'))[:10]
+    if new_day and new_day != old_day:
         out.append(ParentAction(
             'correct', at=at, legacy_id=legacy,
             role=item_state.EVENT_DAY if kind == 'event'

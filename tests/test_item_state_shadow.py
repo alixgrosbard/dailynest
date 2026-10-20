@@ -28,17 +28,18 @@ class FakeDb:
               user_id TEXT, title TEXT, description TEXT, start_time TEXT,
               end_time TEXT, all_day INTEGER DEFAULT 0, child_name TEXT,
               source_email_id TEXT, source_subject TEXT, created_at TEXT,
-              dismissed_at TEXT, hidden_at TEXT);
+              dismissed_at TEXT, hidden_at TEXT, household_id TEXT);
             CREATE TABLE action_items (item_id TEXT PRIMARY KEY,
               user_id TEXT, task TEXT, deadline TEXT, child_name TEXT,
               source_email_id TEXT, source_subject TEXT, created_at TEXT,
               done INTEGER DEFAULT 0, done_at TEXT, dismissed_at TEXT,
-              hidden_at TEXT);
+              hidden_at TEXT, household_id TEXT);
             CREATE TABLE parent_item_decisions (decision_id TEXT,
               user_id TEXT, item_kind TEXT, item_id TEXT,
               scope TEXT DEFAULT 'occurrence', source_email_id TEXT,
-              decision_action TEXT, title_normalized TEXT, new_child TEXT,
-              new_date TEXT, created_at TEXT, undone_at TEXT);
+              decision_action TEXT, title_normalized TEXT, old_child TEXT,
+              new_child TEXT, old_date TEXT, new_date TEXT, created_at TEXT,
+              undone_at TEXT);
         """)
         self.history = []
         self.writes = 0
@@ -213,3 +214,44 @@ def test_a_series_wide_fix_is_reported_not_silently_narrowed():
         U, shadow._rows(db, 'pending_events', U, '1970'), [], '9999',
         decisions=shadow.parent_decisions(db, U))
     assert state.unresolved[-1]['why'] == 'series_decision_applied_to_one_row'
+
+
+def _decision(db, **cols):
+    cols.setdefault('decision_id', 'd1')
+    cols.setdefault('user_id', U)
+    cols.setdefault('decision_action', 'correct')
+    keys = ','.join(cols)
+    db._conn.execute(f"INSERT INTO parent_item_decisions ({keys}) VALUES "
+                     f"({','.join('?' for _ in cols)})", tuple(cols.values()))
+
+
+def test_a_kid_only_fix_never_freezes_the_date():
+    """Fix It saves both fields; the untouched date is a copy of the old
+    one and must not block a later stated move (Astra review, PR 687)."""
+    db = FakeDb()
+    db.ev('e1', 'Picture day', '2026-10-10', '2026-10-01 09:00:00')
+    db.ev('e2', 'Picture day moved to Oct 17', '2026-10-17',
+          '2026-10-05 09:00:00')
+    _decision(db, item_kind='event', item_id='e1', old_child='',
+              new_child='Mira', old_date='2026-10-10',
+              new_date='2026-10-10', created_at='2026-10-02 09:00:00')
+    state = shadow.build_as_of(
+        U, shadow._rows(db, 'pending_events', U, '1970'), [], '9999',
+        decisions=shadow.parent_decisions(db, U))
+    (rec,) = state.records.values()
+    assert rec.day() == '2026-10-17'
+    assert rec.kid == 'Mira'
+
+
+def test_a_fix_that_blanks_the_kid_is_kept():
+    db = FakeDb()
+    db.ev('e1', 'Picture day', '2026-10-10', '2026-10-01 09:00:00',
+          child_name='Theo')
+    _decision(db, item_kind='event', item_id='e1', old_child='Theo',
+              new_child=None, old_date='2026-10-10', new_date='2026-10-10',
+              created_at='2026-10-02 09:00:00')
+    state = shadow.build_as_of(
+        U, shadow._rows(db, 'pending_events', U, '1970'), [], '9999',
+        decisions=shadow.parent_decisions(db, U))
+    (rec,) = state.records.values()
+    assert rec.kid == '' and rec.parent_corrected.get('kid') == ''

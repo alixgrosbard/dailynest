@@ -115,3 +115,78 @@ def test_f_kid_named_will():
     s=build(U,[task('Register for fall soccer','2026-10-20',kid='Mira',sent_at='2026-10-01T09:00',message_id='a'),
                task("Thanks for registering Mira for fall soccer",text='You will get a schedule soon',sent_at='2026-10-02T09:00',message_id='b')],kids=('Mira','Will'))
     assert [r.status for r in s.records.values()]==[DONE]
+
+
+# --- third review round: Astra on PR 687 (2026-10-20) ---
+
+KIDS3 = ('Jack', 'Mira')
+
+
+def test_two_childrens_birthday_parties_on_one_day_stay_two():
+    s = build(U, [ev("Jack's birthday party", '2026-11-07', message_id='a',
+                     sent_at='2026-10-01T09:00'),
+                  ev("Mia's birthday party", '2026-11-07', message_id='b',
+                     sent_at='2026-10-02T09:00')], kids=KIDS3)
+    assert len(s.records) == 2
+
+
+def test_coach_names_split_two_meetings():
+    s = build(U, [ev('Coach Diaz pickup at the field', '2026-11-07',
+                     message_id='a', sent_at='2026-10-01T09:00'),
+                  ev('Coach Lee pickup at the field', '2026-11-07',
+                     message_id='b', sent_at='2026-10-02T09:00')], kids=KIDS3)
+    assert len(s.records) == 2
+
+
+def test_the_same_party_mentioned_twice_is_still_one():
+    s = build(U, [ev("Mia's birthday party", '2026-11-07', message_id='a',
+                     sent_at='2026-10-01T09:00'),
+                  ev("Reminder: Mia's birthday party", '2026-11-07',
+                     message_id='b', sent_at='2026-10-02T09:00')], kids=KIDS3)
+    assert len(s.records) == 1
+
+
+def test_a_one_word_confirmation_never_closes_a_specific_tryout_signup():
+    s = build(U, [task('Register Jack for Tsunami soccer tryouts',
+                       '2026-10-20', kid='Jack', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Soccer', text="You're registered for soccer.",
+                       message_id='b', sent_at='2026-10-05T09:00')],
+              kids=KIDS3)
+    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    assert rec.status == OPEN
+
+
+def test_a_full_confirmation_still_closes_it():
+    s = build(U, [task('Register Jack for Tsunami soccer tryouts',
+                       '2026-10-20', kid='Jack', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Tsunami soccer tryouts',
+                       text="Jack, you're registered for Tsunami soccer "
+                            "tryouts.", message_id='b',
+                       sent_at='2026-10-05T09:00')], kids=KIDS3)
+    (rec,) = [r for r in s.records.values() if r.kind == 'task']
+    assert rec.status == DONE
+
+
+def test_a_machine_kid_tag_on_the_confirmation_is_not_evidence():
+    s = build(U, [task('Register for winter swim', kid='Jack', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Register for winter swim', kid='Mira',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task('Winter swim', kid='Mira',
+                       text='Registration complete.', message_id='b',
+                       sent_at='2026-10-05T09:00')], kids=KIDS3)
+    assert all(r.status == OPEN for r in s.records.values())
+
+
+def test_a_parent_set_kid_on_the_confirmation_counts():
+    s = build(U, [task('Register for winter swim', kid='Jack', message_id='a',
+                       sent_at='2026-10-01T09:00'),
+                  task('Register for winter swim', kid='Mira',
+                       message_id='a', sent_at='2026-10-01T09:00'),
+                  task('Winter swim', kid='Mira', kid_source='parent',
+                       text='Registration complete.', message_id='b',
+                       sent_at='2026-10-05T09:00')], kids=KIDS3)
+    assert {r.kid: r.status for r in s.records.values()} == {
+        'Jack': OPEN, 'Mira': DONE}

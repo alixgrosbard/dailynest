@@ -353,6 +353,9 @@ class Mention:
     time: str = ''                # HH:MM
     place: str = ''
     kid: str = ''                 # kid or group label; '' = not stated
+    kid_source: str = ''          # 'parent' when a parent set the kid; a
+                                  # machine guess never names a kid for a
+                                  # confirmation
     condition: str = ''
     text: str = ''                # the evidence words (description, quote)
     context: str = ''             # words around it (a newsletter subject);
@@ -392,6 +395,7 @@ class Record:
     identity: frozenset
     role_words: frozenset
     kind_nouns: frozenset = frozenset()
+    persons: frozenset = frozenset()
     ask_type: str = ''
     kid: str = ''
     condition: str = ''
@@ -489,6 +493,29 @@ _WORD_NAMES = frozenset("""
 may june july august april summer autumn grace hope faith joy rose lily
 sky river sunny angel will bill mark art jack frank sue pat
 """.split())
+
+
+_POSSESSIVE_NAME_RE = re.compile(r"\b([A-Z][a-z]+)['\u2019]s\b")
+_TITLED_NAME_RE = re.compile(r"\b(?:Mr|Mrs|Ms|Mx|Dr|Coach|Miss)\.?\s+([A-Z][a-z]+)")
+_NAME_BEFORE_RE = re.compile(r"\b([A-Z][a-z]+)\s+(?:birthday|bday|bat mitzvah|"
+                             r"bar mitzvah|party|playdate)\b", re.I)
+
+
+def persons_in(title, kids=()) -> frozenset:
+    """People a title names: a possessive name ("Mia's"), a titled name
+    ("Coach Diaz"), a name before birthday/party/playdate, or a registered
+    kid. Two items naming different people are different items."""
+    raw = _html.unescape(str(title or '')).replace('\u2019', "'")
+    out = set(kids_named_in(raw, kids))
+    for pat in (_POSSESSIVE_NAME_RE, _TITLED_NAME_RE):
+        out.update(m.group(1).lower() for m in pat.finditer(raw))
+    for m in _NAME_BEFORE_RE.finditer(raw):
+        if m.group(1)[0].isupper():
+            out.add(m.group(1).lower())
+    words = _STOP | GENERIC_NOUNS | _NOT_IDENTITY | {
+        'mom', 'dad', 'school', 'class', 'team', 'birthday', 'party',
+        'family', 'kid', 'kids', 'child', 'teacher', 'grade', 'pta'}
+    return frozenset(w for w in out if w not in words)
 
 
 def kids_named_in(text, kids) -> frozenset:
@@ -608,6 +635,7 @@ class ItemState:
             item_id=_item_id(self.user_id, m, ident), kind=m.kind,
             title=m.title.strip(), identity=ident,
             role_words=ident & ROLE_WORDS, kind_nouns=kind_nouns(m.title),
+            persons=persons_in(m.title, self.kids),
             ask_type=task_type(m.title, m.text) if m.kind == 'task' else '',
             kid=m.kid.strip(), condition=m.condition.strip(),
             reference=m.reference, for_title=m.for_title,
@@ -688,6 +716,9 @@ class ItemState:
                 continue
             if not identities_match(rec.identity, ident):
                 continue
+            persons = persons_in(m.title, self.kids)
+            if rec.persons and persons and rec.persons != persons:
+                continue                   # Jack's party is not Mia's
             if not _kids_compatible(rec.kid, m.kid):
                 continue
             if rec.reference and m.reference and rec.reference != m.reference:
@@ -862,8 +893,14 @@ class ItemState:
             return None
         # A settle message about an event ("the game is confirmed") is a
         # repeat of the event, not a task closure; let it fall through.
-        ident = identity_words(m.title, self._kid_words(m))
+        # The confirmation must name everything the to-do names (the program,
+        # the tryout), not just one shared word: "You're registered for
+        # soccer" never closes "Register for Tsunami soccer tryouts".
+        conf_words = f'{m.title} {m.text}'
+        ident = identity_words(conf_words, self._kid_words(m))
+        conf_kinds = kind_nouns(conf_words)
         ttype = task_type(m.title, m.text)
+
         def type_fits(r):
             if closes is None:
                 return True
@@ -877,23 +914,31 @@ class ItemState:
                       if r.kind == 'task' and r.status == OPEN
                       and not r.parent_done_at and not r.parent_hidden_at
                       and type_fits(r)
-                      and identities_match(r.identity, ident)]
+                      and r.identity and r.identity <= ident
+                      and not _siblings_conflict(r.identity, ident)
+                      and r.kind_nouns <= conf_kinds]
         if m.reference:
             open_tasks = [r for r in open_tasks
                           if not r.reference or r.reference == m.reference]
-        named = kid_names(m.kid)
-        in_words = kids_named_in(f'{m.title} {m.text}', self.kids)
+        # The kid a confirmation names comes from its own words, or from a
+        # parent. A machine-guessed kid tag on the confirmation row is not
+        # evidence of which child was registered.
+        named = kid_names(m.kid) if m.kid_source == 'parent' else frozenset()
+        in_words = kids_named_in(conf_words, self.kids)
         if named and in_words and named != in_words:
             self.unresolved.append({'title': m.title, 'message_id':
                                     m.message_id,
                                     'why': 'confirmation_kid_disagrees'})
             return ''
         named = named or in_words
+
+        def task_kids(r):
+            return kids_named_in(r.title, self.kids) or kid_names(r.kid)
         if named:
-            hits = [r for r in open_tasks if kid_names(r.kid) == named]
+            hits = [r for r in open_tasks if task_kids(r) == named]
         else:
             hits = open_tasks
-            kids_seen = {kid_names(r.kid) for r in hits}
+            kids_seen = {task_kids(r) for r in hits}
             if len(kids_seen) > 1:
                 self.unresolved.append({
                     'title': m.title, 'message_id': m.message_id,
