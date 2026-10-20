@@ -851,3 +851,38 @@ def test_round3_an_extra_second_reader_must_agree(monkeypatch):
     monkeypatch.setattr(fc, 'EXTRA_SECOND_READERS', [lambda fact, piece, anchor: False])
     rows = [_row('event', 'Play', [_f('event_day', 'p', 'The play is Thursday, October 22')])]
     assert _build(rows, [em])['events'][0]['date'] == ''
+
+
+# ---- review round 8: structural pairing, numbers, amounts, corrections
+
+def test_a_number_is_one_token_through_its_comma_and_point():
+    assert fc._find_quote('Please pay $1,200 per family.', '$1') is None
+    assert fc._find_quote('Snacks are $1.50 per child.', '$1') is None
+    assert fc._find_quote('It was 1,200 people.', '200') is None
+    assert fc._find_quote('Picture day is Oct 23rd.', 'Oct 23') is not None
+
+
+def test_an_amount_keeps_its_whole_unit_and_no_comma():
+    assert fc.copy_amount('$20 per student per session, due Monday')[0] == '$20 per student per session'
+    assert fc.copy_amount('$30 per hour')[0] == '$30 per hour'
+    assert fc.copy_amount('$20, due Monday')[0] == '$20'
+    assert fc.copy_amount('$5/child')[0] == '$5 per child'
+
+
+def test_a_sentence_with_two_days_is_about_two_items():
+    t = 'On Friday, October 23, picture day; on Monday, October 26, the book fair.'
+    assert fc.multi_item_unit(t, 0, len(t))
+    one = 'Picture day is Friday, October 23, 9 AM to 3 PM.'
+    assert not fc.multi_item_unit(one, 0, len(one))
+    zones = 'The call is at 1:00 PM PT / 4:00 PM ET.'
+    assert not fc.multi_item_unit(zones, 0, len(zones))
+
+
+def test_a_correction_applies_only_to_the_item_and_kind_it_names():
+    flyer = 'FALL CARNIVAL\nFriday, October 23\nBack field'
+    assert fc.body_corrections('The bake sale has been moved to the gym.', 'Fall carnival', flyer) == []
+    assert fc.body_corrections('Weekly Update\n\nThe flyer is attached.', 'Fall carnival', flyer) == []
+    got = fc.body_corrections('Correction: the flyer has the wrong place; it is in the gym.',
+                              'Fall carnival', flyer)
+    assert len(got) == 1 and got[0]['kinds'] == ['location']
+    assert got[0]['values']['location'][0] == 'gym'

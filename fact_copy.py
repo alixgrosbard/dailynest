@@ -69,8 +69,11 @@ STATUSES = ('open', 'cancelled', 'postponed', 'moved', 'done', 'no_action_needed
 STATUS_TITLE = {'cancelled': 'canceled', 'postponed': 'postponed', 'moved': 'moved'}
 
 DEADLINE_UNCLEAR = 'deadline unclear'
+# An event whose condition could not be confirmed is never printed as if
+# it were for everyone.
+CONDITION_CHECK = 'check: may be only for some families'
 # Lines the path itself writes, never copied from an email.
-_SYSTEM_LINES = {DEADLINE_UNCLEAR, 'check: may be cancelled', 'check: may have moved',
+_SYSTEM_LINES = {DEADLINE_UNCLEAR, CONDITION_CHECK, 'check: may be cancelled', 'check: may have moved',
                  'check: day not final', 'check: may already be done',
                  'check: may not be needed'}
 
@@ -274,7 +277,14 @@ def _find_quote(text: str, quote: str) -> Optional[Tuple[int, int]]:
     pattern = r'\s+'.join(re.escape(w) for w in words)
     if re.match(r'[A-Za-z0-9]', words[0]):
         pattern = r'(?<![A-Za-z0-9])' + pattern
-    if re.search(r'[A-Za-z0-9]$', words[-1]):
+        if words[0][:1].isdigit():
+            # A number is one token through its comma and decimal point:
+            # "200" is never found inside "1,200".
+            pattern = r'(?<!\d[,.])' + pattern
+    if re.search(r'[0-9]$', words[-1]):
+        # "$1" is never "$1,200" or "$1.50"; "Oct 23" finds "Oct 23rd".
+        pattern = pattern + r'(?:st|nd|rd|th)?(?![A-Za-z0-9])(?![,.]\d)'
+    elif re.search(r'[A-Za-z]$', words[-1]):
         pattern = pattern + r'(?![A-Za-z0-9])'
     for flags in (0, re.I):
         m = re.search(pattern, text, flags)
@@ -302,7 +312,9 @@ def resolve_span(fact: dict, sources: Dict[str, dict]):
     if isinstance(start, int) and isinstance(end, int) and 0 <= start < end <= len(text):
         piece = text[start:end]
         on_words = not ((start > 0 and text[start - 1].isalnum() and piece[:1].isalnum())
-                        or (end < len(text) and text[end].isalnum() and piece[-1:].isalnum()))
+                        or (end < len(text) and text[end].isalnum() and piece[-1:].isalnum())
+                        or (piece[-1:].isdigit() and re.match(r'[,.]\d', text[end:end + 2]))
+                        or (piece[:1].isdigit() and re.search(r'\d[,.]$', text[max(0, start - 2):start])))
         if on_words and (not quote or _norm_ws(piece) == _norm_ws(quote)):
             return {'source': src_id, 'start': start, 'end': end,
                     'text': piece}, ''
@@ -807,10 +819,16 @@ def copy_place(span: dict, sources: Dict[str, dict]):
     return text, ''
 
 
-_AMOUNT_RE = re.compile(r'\$\s?\d[\d,]*(?:\.\d{2})?(?![\d,])')
+# A dollar amount ends where its number ends: "$20, due Monday" is $20.
+AMOUNT_PATTERN = r'\$\s?\d+(?:,\d{3})*(?:\.\d{1,2})?(?!\d|[,.]\d)'
+_AMOUNT_RE = re.compile(AMOUNT_PATTERN)
+_UNIT_WORDS = (r'(?:child|student|kid|family|person|player|camper|ticket|term|session|'
+               r'class|lesson|week|month|day|night|event|hour|game|visit|meal|item|book)')
+# The unit phrase is copied whole and may repeat: "per student per
+# session", "per hour", "a week", "/child", "each".
 _AMOUNT_UNIT_RE = re.compile(
-    r'\s*(?:/\s*|per\s+|a\s+|an\s+)?(?:child|student|kid|family|person|player|camper|ticket|'
-    r'term|session|class|lesson|week|month|day|night|event)\b|\s*each\b', re.I)
+    r'(?:\s*(?:/\s*|per\s+)[A-Za-z][A-Za-z-]*|\s+an?\s+' + _UNIT_WORDS + r'\b|\s+' + _UNIT_WORDS + r'\b)'
+    r'(?:\s*(?:/\s*|per\s+)[A-Za-z][A-Za-z-]*)*|\s*each\b', re.I)
 
 
 def copy_amount(span_text: str):
@@ -826,8 +844,8 @@ def copy_amount(span_text: str):
         unit = _AMOUNT_UNIT_RE.match(span_text, m.end())
         value = found[0].replace(' ', '')
         if unit:
-            words = _norm_ws(unit.group(0))
-            value += (' per ' + words.lstrip('/ ')) if words.startswith('/') else ' ' + words
+            words = re.sub(r'\s*/\s*', ' per ', ' ' + _norm_ws(unit.group(0))).strip()
+            value += ' ' + words.strip(' ,.;:')
         return value, ''
     text = _norm_ws(span_text)
     return (text, '') if len(text) <= 160 else ('', 'too_long')
@@ -1352,7 +1370,7 @@ def writer_agrees(field: str, copied, writer_value, end_copied='', end_writer=''
     if field == 'time':
         return _same_clock(copied, w)
     if field == 'amount':
-        return all(a in str(copied) for a in re.findall(r'\$\s?\d[\d,]*(?:\.\d{2})?', w)) \
+        return all(a in str(copied) for a in re.findall(AMOUNT_PATTERN, w)) \
             and bool(re.findall(r'\$', w))
     if field == 'child':
         return sorted(x.strip().casefold() for x in w.split(',') if x.strip()) == \
@@ -1402,75 +1420,113 @@ _KIND_RE = {
     'time': re.compile(r'\b\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m\b\.?|\bnoon\b', re.I),
     'date': re.compile(r'\b(?:' + _MONTH_ALT + r')\.?\s+\d{1,2}(?:st|nd|rd|th)?\b|'
                        r'\b\d{1,2}/\d{1,2}\b', re.I),
-    'amount': re.compile(r'\$\s?\d[\d,]*(?:\.\d{2})?'),
+    'amount': _AMOUNT_RE,
 }
 _ROLE_KIND = {'time': 'time', 'amount': 'amount', 'event_day': 'date', 'deadline': 'date'}
 
 
-def _nearest_to_label(text: str, r: dict, lo: int, hi: int, label: str,
-                      kid_positions=None) -> bool:
-    """When the item's sentence holds two or more facts of one kind (two
-    clocks, two dates, two amounts), a fact is this item's only if it is
-    the one of its kind nearest to where the item's own words appear. No
-    label word in the sentence, or one fact of the kind: nothing to decide."""
+# What joins two mentions of one thing: a range ("9 AM to 3 PM",
+# "Oct 26 - 29"), one moment in two zones ("1:00 PM PT / 4:00 PM ET").
+_ONE_THING_GAP_RE = re.compile(
+    r'^\s*(?:\(?[A-Z]{1,4}T\)?\s*)?(?:/|-|\u2013|\u2014|to|through|thru|until|till)\s*$', re.I)
+PAIRED_ROLES = DATE_ROLES + ('time', 'amount', 'place', 'condition', 'kid')
+
+
+def _clusters(text: str, lo: int, hi: int, kind: str) -> int:
+    hits = [(lo + m.start(), lo + m.end()) for m in _KIND_RE[kind].finditer(text[lo:hi])]
+    n = 0
+    prev = None
+    for h in hits:
+        if prev is None or not _ONE_THING_GAP_RE.match(text[prev[1]:h[0]]):
+            n += 1
+        prev = h
+    return n
+
+
+def _covers_its_list(text: str, lo: int, hi: int, r: dict) -> bool:
+    """A day, clock or amount span that holds every one of its kind in its
+    sentence, two or more of them, pairs nothing by position: its own
+    words are copied whole ("$15 per family and $7 for extra trunk
+    spots", a series of dates), or it copies nothing."""
     kind = _ROLE_KIND.get(r['role'])
-    if not kind or r['span']['source'] is None:
-        return True
-    unit = text[lo:hi]
-    hits = [(lo + m.start(), lo + m.end()) for m in _KIND_RE[kind].finditer(unit)]
-    if len(hits) < 2:
-        return True
-    mine = [h for h in hits if r['span']['start'] <= h[0] < r['span']['end']]
-    if not mine or len(mine) == len(hits):
-        return True
-    if kind == 'time' and all(_ZONE_AFTER_RE.match(text[h[1]:hi]) for h in hits):
-        return True      # "1:00 PM PT / 4:00 PM ET": one moment, two zones
-    words = [w.casefold()[:5] for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", label or '')
-             if w.casefold() not in _STOP and w.casefold() not in _GENERIC_LABEL_WORDS]
-    places = [p for p in (kid_positions or []) if lo <= p < hi]
-    if not places:
-        places = [lo + m.start() for m in re.finditer(r"[A-Za-z][A-Za-z'-]{2,}", unit)
-                  if any(m.group(0).casefold().startswith(w) for w in words)]
-    if not places:
-        return True
+    if not kind:
+        return False
+    hits = [(lo + m.start(), lo + m.end()) for m in _KIND_RE[kind].finditer(text[lo:hi])]
+    return len(hits) >= 2 and all(r['span']['start'] <= a and b <= r['span']['end'] for a, b in hits)
 
-    # Clauses: "soccer is at 10 a.m. and piano is at 4 p.m." gives each
-    # item its own clause.
-    # Clauses break at ' and ' and ';' only: a comma is too often part of
-    # one item's own words ("Friday, October 23", "$15, due Monday").
-    cuts = [lo] + [lo + m.end() for m in re.finditer(r'\band\b|;', unit)] + [hi]
 
-    def _clause(pos):
-        for a, b in zip(cuts, cuts[1:]):
-            if a <= pos < b:
-                return a, b
-        return lo, hi
-
-    # The item's own fact is the first one of its kind AFTER its name, in
-    # its own clause; only when none follows does the nearest one before it
-    # count ("On Tuesday, October 27, soccer practice ..."). So "Picture day
-    # is Friday, October 23, with the book fair on Monday, October 26" gives
-    # the book fair Oct 26, never Oct 23.
-    nearest = set()
-    for p in places:
-        a, b = _clause(p)
-        after = [h for h in hits if h[0] >= p and a <= h[0] < b]
-        if after:
-            nearest.add(min(after, key=lambda h: h[0]))
-            continue
-        after_any = [h for h in hits if h[0] >= p]
-        before = [h for h in hits if h[1] <= p]
-        if before and not after_any:
-            nearest.add(max(before, key=lambda h: h[1]))
-        elif after_any:
-            nearest.add(min(after_any, key=lambda h: h[0]))
-    return any(h in nearest for h in mine)
+def multi_item_unit(text: str, lo: int, hi: int) -> bool:
+    """The sentence (or list line) ``text[lo:hi]`` holds two or more
+    separate days, clocks or amounts: it may be about two or more items,
+    so nothing in it is paired with an item by where it sits. Only the
+    second reader's own span for an item can pair a fact there
+    (``fact_reader``); without it the fact is blanked and counted."""
+    return any(_clusters(text, lo, hi, k) >= 2 for k in ('date', 'time', 'amount'))
 
 
 _BODY_CORRECTION_RE = re.compile(
     r'\b(?:correction|corrected|update[ds]?|changed?|wrong (?:day|date|time)|'
     r'now (?:on )?(?:' + _WEEKDAY_ALT + r'|' + _MONTH_ALT + r')|moved|rescheduled|postponed|'
     r'cancel+ed|instead)\b', re.I)
+
+
+_CORRECTION_RE = re.compile(
+    r'\b(?:correction|corrected|wrong|mistake|typo|error|incorrect|changed?|moved|'
+    r'rescheduled|postponed|cancel+ed|instead|is now|now (?:on|at|in))\b', re.I)
+_ATTACHMENT_WORD_RE = re.compile(r'\b(?:flyer|flier|attach\w*|poster|image|picture|graphic|'
+                                 r'invitation|invite)\b', re.I)
+_CORR_DATE_RE = re.compile(r'\b(?:day|date|weekday|reschedul\w*|postpon\w*|' + _WEEKDAY_ALT +
+                           r'|' + _MONTH_ALT + r')\b', re.I)
+_CORR_TIME_RE = re.compile(r'\b(?:time|clock|starts? at|\d{1,2}(?::\d{2})?\s*[ap]\.?\s*m)\b', re.I)
+_CORR_PLACE_RE = re.compile(r'\b(?:place|location|room|venue|where|(?:it is|it\'s|is now|now|moved|will be)'
+                            r'\s+(?:in|at|to)\s+the)\b', re.I)
+_CORR_PLACE_VALUE_RE = re.compile(
+    r"\b(?:it is|it's|is now|now|will be|moved|instead)\s+(?:in|at|to)\s+(?:the\s+)?"
+    r"([A-Za-z][A-Za-z0-9' -]{1,40}?)\s*(?=[.;,!?]|$)", re.I)
+
+
+def body_corrections(body: str, label: str, attachment: str, sent=None) -> List[dict]:
+    """Corrections in a message's body that apply to an item read from its
+    attachment: ``[{kinds, values, unit}]``. A correction sentence applies
+    only when it names this item by its own words, or names the attachment
+    when the attachment is about one item. It applies only to the kind of
+    fact it names (day, time, place); a sentence that names none changes
+    the day. "Update" alone is never a correction. The corrected value is
+    copied from the sentence when it holds exactly one; else the fact is
+    blanked."""
+    out = []
+    if not body:
+        return out
+    has_own_words = bool([w for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", label or '')
+                          if w.casefold() not in _STOP and w.casefold() not in _GENERIC_LABEL_WORDS])
+    one_item = not multi_item_unit(attachment, 0, len(attachment))
+    for lo, hi in text_units(body):
+        sentence = body[lo:hi]
+        if not _CORRECTION_RE.search(sentence):
+            continue
+        names = has_own_words and _label_in(label, sentence)
+        if not names and not (one_item and _ATTACHMENT_WORD_RE.search(sentence)):
+            continue
+        kinds = []
+        if _CORR_PLACE_RE.search(sentence):
+            kinds.append('location')
+        if _CORR_TIME_RE.search(sentence):
+            kinds.append('time')
+        if _CORR_DATE_RE.search(sentence) or not kinds:
+            kinds.append('date')
+        values = {}
+        if 'location' in kinds:
+            ms = list(_CORR_PLACE_VALUE_RE.finditer(sentence))
+            if len(ms) == 1:
+                values['location'] = (ms[0].group(1).strip(), (lo + ms[0].start(1), lo + ms[0].end(1)))
+        if 'date' in kinds and _clusters(body, lo, hi, 'date') == 1:
+            m = _KIND_RE['date'].search(sentence)
+            v, e, _why = copy_date(sentence, sent)
+            if v and not e:
+                values['date'] = (v, (lo + m.start(), lo + m.end()))
+        # A corrected clock has no second reader of its own: it is blanked.
+        out.append({'kinds': kinds, 'values': values, 'unit': (lo, hi)})
+    return out
 
 
 _GENERIC_LABEL_WORDS = frozenset({'event', 'note', 'reminder', 'update', 'info', 'day',
@@ -1646,14 +1702,6 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
     if not label_named:
         _counter(counts, 'label_not_in_sentence')
 
-    # Where the row's own kid is named in its sentence: two kids' fees in one
-    # sentence each go to the kid they sit beside.
-    kid_positions = []
-    claim = [k.strip() for k in str(raw.get('kid') or '').split(',') if k.strip()]
-    if len(claim) == 1 and claim[0] != 'Family':
-        for m in re.finditer(r'(?<![\w-])' + re.escape(claim[0]) + r"(?![\w-])", unit_text):
-            kid_positions.append(u_lo + m.start())
-
     tied = []
     for r in resolved:
         if not label_named and r['role'] in DATE_ROLES + ('time', 'place', 'kid', 'amount'):
@@ -1672,12 +1720,17 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             # from the next item in a newsletter).
             _blank(_ROLE_FIELD.get(r['role'], r['role']), r['role'], 'not_in_row_sentence')
             continue
-        if not _nearest_to_label(anchor_full, r, u_lo, u_hi, label, kid_positions):
-            # Two of the same kind of fact in one sentence: each belongs to
-            # the item it sits beside ("soccer is at 10 a.m. and piano is
-            # at 4 p.m.").
-            _blank(_ROLE_FIELD.get(r['role'], r['role']), r['role'], 'nearer_another_item')
-            continue
+        if r['role'] in PAIRED_ROLES:
+            # Structural rule (review round 8): a sentence with two or more
+            # days, clocks or amounts may be about two or more items, so a
+            # fact in it is never paired with this item by where it sits.
+            # It is kept only if the second reader's own span for this item
+            # holds it (``fact_reader``); with no reader it is blanked.
+            ftext = (sources.get(r['span']['source']) or {}).get('text') or ''
+            f_lo, f_hi = sentence_bounds(ftext, r['span']['start'])
+            if multi_item_unit(ftext, f_lo, f_hi) and not _covers_its_list(ftext, f_lo, f_hi, r):
+                r['needs_entry'] = True
+                _counter(counts, 'paired_by_reader_only')
         r['tie'] = tie
         tied.append(r)
 
@@ -1691,6 +1744,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                  'series': r.get('series', False), 'tie': list(r['tie']),
                  'writer_value': r.get('value'),
                  'writer_end_value': r.get('end_value')}
+        if r.get('needs_entry'):
+            entry['needs_entry'] = True
         if extra:
             entry.update(extra)
         row['_facts'].append(entry)
@@ -1763,17 +1818,6 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         day, end_day = s, e
         _record('date', s, r, {'end_value': e} if e else None)
 
-    # A message's body and its attachments are one source: a correction in
-    # the body ("the attached flyer has the wrong day") outranks a day read
-    # from the attachment, so that day is not printed.
-    if day and anchor is not None and anchor['span']['source'].endswith(ATTACHMENT_SUFFIX):
-        body = (sources.get(anchor['span']['source'][:-len(ATTACHMENT_SUFFIX)]) or {}).get('text') or ''
-        if _BODY_CORRECTION_RE.search(body):
-            day = end_day = ''
-            row['_facts'] = [f for f in row['_facts'] if f['field'] != 'date']
-            _blank('date', date_role, 'body_may_correct_attachment')
-            row['_status_unproven'] = 'moved'
-
     clock = place = amount = ''
     conditions: List[str] = []
     kid = ''
@@ -1845,7 +1889,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                     cond = _norm_ws(cm.group(0)).strip(' ,.')
                     if cond and cond not in conditions:
                         conditions.append(cond)
-                        _record('condition', cond, dict(r, role='condition_of_ask', span={
+                        _record('condition', cond, dict(r, role='condition_of_ask',
+                                                        needs_entry=multi_item_unit(full, s_lo, s_hi), span={
                             'source': r['span']['source'], 'start': cm.start(),
                             'end': cm.start() + len(cm.group(0).rstrip(' ,.')),
                             'text': full[cm.start():cm.start() + len(cm.group(0).rstrip(' ,.'))]}))
@@ -1862,10 +1907,51 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             elif not v:
                 _blank('child', role, 'kid_not_named')
 
+    # A message's body and its attachments are one source: a correction in
+    # the body outranks a fact read from the attachment, but only for the
+    # item the correction names and only the kind of fact it names.
+    if anchor is not None and anchor['span']['source'].endswith(ATTACHMENT_SUFFIX):
+        body_id = anchor['span']['source'][:-len(ATTACHMENT_SUFFIX)]
+        body = (sources.get(body_id) or {}).get('text') or ''
+        for c in body_corrections(body, label, anchor_full, sent_at(sources.get(body_id) or {}, 0)):
+            for field in c['kinds']:
+                old_facts = [f for f in row['_facts'] if f['field'] == field]
+                row['_facts'] = [f for f in row['_facts'] if f['field'] != field]
+                new = c['values'].get(field)
+                if field == 'date':
+                    day = end_day = ''
+                elif field == 'time':
+                    clock = ''
+                elif field == 'location':
+                    place = ''
+                if new is None:
+                    if old_facts or field == 'date':
+                        _blank(field, 'correction', 'body_corrects_attachment')
+                    if field == 'date':
+                        row['_status_unproven'] = 'moved'
+                    continue
+                value, (cs, ce) = new
+                if field == 'date':
+                    day = value
+                elif field == 'time':
+                    clock = value
+                else:
+                    place = value
+                row['_facts'].append({'field': field, 'value': value, 'role': 'correction',
+                                      'source': body_id, 'start': cs, 'end': ce,
+                                      'quote': body[cs:ce], 'series': False, 'tie': list(c['unit']),
+                                      'writer_value': None, 'writer_end_value': None})
+                _counter(counts, f'corrected_{field}')
+
     desc_parts = []
     if amount:
         desc_parts.append(amount)
-    desc_parts.extend(conditions)
+    for cond in conditions:
+        # One condition is printed once, however many spans carried it.
+        if not any(_norm_ws(cond).strip(' .').casefold() in _norm_ws(p).casefold() for p in desc_parts):
+            desc_parts = [p for p in desc_parts
+                          if _norm_ws(p).strip(' .').casefold() not in _norm_ws(cond).casefold()]
+            desc_parts.append(cond)
 
     if kind == 'action':
         if status in ('done', 'no_action_needed'):
@@ -1964,6 +2050,11 @@ def _settle_missing_evidence(rows: List[dict], counts: dict, sources=None) -> No
             _to_note(row, sources or {}, counts)
             continue
         kind = row.get('_fact_copy_kind')
+        if kind == 'event' and any(b.get('field') == 'condition' for b in row.get('_blanked') or []):
+            desc = str(row.get('description') or '')
+            if CONDITION_CHECK not in desc:
+                row['description'] = (desc + '; ' if desc else '') + CONDITION_CHECK
+                _counter(counts, 'event_condition_unconfirmed')
         if kind == 'action' and row.get('_fact_copy_state') == 'open' and not row.get('deadline') \
                 and any(f['field'] == 'ask' and not f.get('blanked') for f in row.get('_facts') or []):
             desc = str(row.get('description') or '')
@@ -2146,7 +2237,9 @@ def second_reading(fact: dict, piece: str, anchor: Optional[date], readers=None)
     are not run again here."""
     field = fact.get('field')
     value = fact.get('value')
-    if field in ('date', 'time', 'amount', 'child'):
+    # A value copied from a body correction was never the writer's
+    # reading: the separate date parser below is its second reader.
+    if field in ('date', 'time', 'amount', 'child') and fact.get('role') != 'correction':
         if not writer_agrees(field, value, fact.get('writer_value'),
                              fact.get('end_value') or '', fact.get('writer_end_value') or ''):
             return False

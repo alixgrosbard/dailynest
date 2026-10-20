@@ -1,5 +1,5 @@
 {
-  "recorded_at": "2026-10-20T04:54:48Z",
+  "recorded_at": "2026-10-20T05:17:07Z",
   "rule": "a later change may not raise the failing count of any type; lower it, then save the new baseline in a reviewed change",
   "harness": 2,
   "harness_reveals": {
@@ -8,7 +8,7 @@
   "types": {
     "wrong_date": {
       "failing": 5,
-      "of": 76,
+      "of": 84,
       "skipped": 0,
       "failing_ids": [
         "class_list_cut_short",
@@ -20,7 +20,7 @@
     },
     "wrong_time": {
       "failing": 2,
-      "of": 20,
+      "of": 21,
       "skipped": 0,
       "failing_ids": [
         "correct_dash_and_dotted_am_stay_right",
@@ -29,7 +29,7 @@
     },
     "wrong_place": {
       "failing": 3,
-      "of": 8,
+      "of": 9,
       "skipped": 0,
       "failing_ids": [
         "drop_off_and_pick_up_both_stay",
@@ -39,7 +39,7 @@
     },
     "wrong_todo": {
       "failing": 2,
-      "of": 44,
+      "of": 50,
       "skipped": 0,
       "failing_ids": [
         "confirmed_registration_is_not_a_register_todo",
@@ -56,7 +56,7 @@
     },
     "date_missing": {
       "failing": 2,
-      "of": 13,
+      "of": 15,
       "skipped": 0,
       "failing_ids": [
         "deadline_past_the_cut_still_counts",

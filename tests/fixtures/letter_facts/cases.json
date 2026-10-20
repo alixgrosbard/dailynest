@@ -4521,7 +4521,7 @@
    "type": "wrong_date",
    "path": "fact_copy",
    "letter_day": "2026-10-20",
-   "note": "Review round 3 of PR 689: a status in another clause is not this row's.",
+   "note": "Review round 3 of PR 689: a status in another clause is not this row's. Review round 8: two items in one sentence pair a fact only through the reader's own span for the item.",
    "emails": [
     {
      "id": "r3-two",
@@ -4564,7 +4564,35 @@
      "date": "2026-10-22",
      "text_lacks": "cancel"
     }
-   ]
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "Tuesday's practice, October 20, is cancelled",
+      "kind": "event",
+      "status": "cancelled",
+      "quotes": {
+       "what": "Tuesday's practice, October 20, is cancelled",
+       "date": "October 20",
+       "status": "is cancelled"
+      },
+      "date": "2026-10-20"
+     },
+     {
+      "what": "Thursday's practice, October 22, is on",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "Thursday's practice, October 22, is on",
+       "date": "October 22"
+      },
+      "date": "2026-10-22"
+     }
+    ],
+    "matches": {
+     "0": 1
+    }
+   }
   },
   {
    "id": "fact_copy_cancelled_in_another_year_is_not_cancelled",
@@ -8585,7 +8613,7 @@
    "type": "wrong_time",
    "path": "fact_copy",
    "letter_day": "2026-10-20",
-   "note": "Astra's review of PR 689: a fact goes to the item it sits beside.",
+   "note": "Astra's review of PR 689: a fact goes to the item it sits beside. Review round 8: two items in one sentence pair a fact only through the reader's own span for the item.",
    "emails": [
     {
      "id": "a-clock",
@@ -8656,7 +8684,35 @@
      },
      "time_has": "4:00"
     }
-   ]
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "soccer practice is at 10 a.m.",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "soccer practice is at 10 a.m.",
+       "start_time": "10 a.m."
+      },
+      "start_time": "10:00 AM"
+     },
+     {
+      "what": "piano lesson is at 4 p.m.",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "piano lesson is at 4 p.m.",
+       "start_time": "4 p.m."
+      },
+      "start_time": "4:00 PM"
+     }
+    ],
+    "matches": {
+     "0": 0,
+     "1": 1
+    }
+   }
   },
   {
    "id": "fact_copy_astra_the_blue_book_is_the_pianos",
@@ -9282,7 +9338,7 @@
    "type": "wrong_date",
    "path": "fact_copy",
    "letter_day": "2026-10-20",
-   "note": "Review round 6 of PR 689: a comma inside 'Friday, October 23' is not a clause break.",
+   "note": "Review round 6 of PR 689: a comma inside 'Friday, October 23' is not a clause break. Review round 8: two items in one sentence pair a fact only through the reader's own span for the item.",
    "emails": [
     {
      "id": "r6-comma",
@@ -9324,7 +9380,35 @@
      },
      "date": "2026-10-23"
     }
-   ]
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "The science trip is Monday, October 26",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The science trip is Monday, October 26",
+       "date": "Monday, October 26"
+      },
+      "date": "2026-10-26"
+     },
+     {
+      "what": "the form is due Friday, October 23",
+      "kind": "todo",
+      "status": "open",
+      "quotes": {
+       "what": "the form is due Friday, October 23",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23",
+      "asked": true
+     }
+    ],
+    "matches": {
+     "0": 1
+    }
+   }
   },
   {
    "id": "fact_copy_r6_two_kids_fees_in_one_sentence",
@@ -10234,6 +10318,1079 @@
      }
     ]
    }
+  },
+  {
+   "id": "fact_copy_one_clause_cancelled_does_not_cancel_the_other_reader_off",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 3 of PR 689: a status in another clause is not this row's. Review round 8: two items in one sentence pair a fact only through the reader's own span for the item. With the reader off, blanked.",
+   "emails": [
+    {
+     "id": "r3-two",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Practices",
+     "body": "Hi families,\n\nTuesday's practice, October 20, is cancelled; Thursday's practice, October 22, is on.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "cancelled",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r3-two",
+        "quote": "Thursday's practice, October 22, is on",
+        "value": "2026-10-22"
+       },
+       {
+        "role": "status",
+        "source": "r3-two",
+        "quote": "is cancelled"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no day paired by position",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "undated": true,
+     "text_lacks": "cancel"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_astra_two_clocks_in_one_sentence_reader_off",
+   "type": "wrong_time",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Astra's review of PR 689: a fact goes to the item it sits beside. Review round 8: two items in one sentence pair a fact only through the reader's own span for the item. With the reader off, blanked.",
+   "emails": [
+    {
+     "id": "a-clock",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Tuesday",
+     "body": "Hi families,\n\nOn Tuesday, October 27, soccer practice is at 10 a.m. and piano lesson is at 4 p.m.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "a-clock",
+        "quote": "On Tuesday, October 27, soccer practice is at 10 a.m. and piano lesson is at 4 p.m.",
+        "value": "2026-10-27"
+       },
+       {
+        "role": "time",
+        "source": "a-clock",
+        "quote": "4 p.m.",
+        "value": "4:00 PM"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Piano lesson",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "a-clock",
+        "quote": "On Tuesday, October 27, soccer practice is at 10 a.m. and piano lesson is at 4 p.m.",
+        "value": "2026-10-27"
+       },
+       {
+        "role": "time",
+        "source": "a-clock",
+        "quote": "4 p.m.",
+        "value": "4:00 PM"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "soccer has no clock",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer"
+     },
+     "time_lacks": "4:00"
+    },
+    {
+     "label": "piano has no clock paired by position",
+     "find": {
+      "kind": "event",
+      "title_has": "Piano"
+     },
+     "time_lacks": "4:00"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r6_a_date_comma_is_not_a_clause_reader_off",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 6 of PR 689: a comma inside 'Friday, October 23' is not a clause break. Review round 8: two items in one sentence pair a fact only through the reader's own span for the item. With the reader off, blanked (deadline unclear).",
+   "emails": [
+    {
+     "id": "r6-comma",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Trip",
+     "body": "Hi families,\n\nThe science trip is Monday, October 26, and the form is due Friday, October 23.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Return the trip form",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r6-comma",
+        "quote": "the form is due Friday, October 23"
+       },
+       {
+        "role": "deadline",
+        "source": "r6-comma",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the form's day is not paired by position",
+     "find": {
+      "kind": "action",
+      "title_has": "form"
+     },
+     "date_not": "2026-10-26"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_a_number_never_stops_at_a_comma_or_point",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: a number token runs through its comma and decimal point.",
+   "emails": [
+    {
+     "id": "r8-num",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Fees",
+     "body": "Hi families,\n\nPlease pay $1,200 per family by Friday, October 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay the camp fee",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r8-num",
+        "quote": "Please pay $1,200 per family by Friday, October 30"
+       },
+       {
+        "role": "amount",
+        "source": "r8-num",
+        "quote": "$1",
+        "value": "$1"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never $1",
+     "find": {
+      "kind": "action",
+      "title_has": "camp fee"
+     },
+     "text_lacks": "$1 "
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_two_items_two_dates_pair_nothing_with_the_reader_off",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: two items and two dates in one sentence: with the reader off, nothing is paired by position.",
+   "emails": [
+    {
+     "id": "r8-two",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nOn Friday, October 23, picture day; on Monday, October 26, the book fair.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Picture day",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r8-two",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r8-two",
+        "quote": "Monday, October 26",
+        "value": "2026-10-26"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "picture day is never the fair's day",
+     "find": {
+      "kind": "event",
+      "title_has": "Picture day"
+     },
+     "date_not": "2026-10-26"
+    },
+    {
+     "label": "the fair is never picture day's day",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date_not": "2026-10-23"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_two_items_two_dates_pair_from_the_readers_spans",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: the reader's own span for each item holds its date.",
+   "emails": [
+    {
+     "id": "r8-twor",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nOn Friday, October 23, picture day; on Monday, October 26, the book fair.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Picture day",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r8-twor",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r8-twor",
+        "quote": "Monday, October 26",
+        "value": "2026-10-26"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "picture day Oct 23",
+     "find": {
+      "kind": "event",
+      "title_has": "Picture day"
+     },
+     "date": "2026-10-23"
+    },
+    {
+     "label": "book fair Oct 26",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-26"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "On Friday, October 23, picture day",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "On Friday, October 23, picture day",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23"
+     },
+     {
+      "what": "on Monday, October 26, the book fair",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "on Monday, October 26, the book fair",
+       "date": "Monday, October 26"
+      },
+      "date": "2026-10-26"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r8_another_items_correction_changes_nothing",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: a correction applies only to the item its sentence names.",
+   "emails": [
+    {
+     "id": "r8-bake",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Carnival",
+     "body": "Hi families,\n\nThe bake sale has been moved to the gym. See the carnival flyer attached.\n\nThe PTO",
+     "attachment_text": "FALL CARNIVAL\nFriday, October 23\nBack field",
+     "attachment_kind": "image"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fall carnival",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r8-bake#attachment",
+        "quote": "FALL CARNIVAL"
+       },
+       {
+        "role": "event_day",
+        "source": "r8-bake#attachment",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "place",
+        "source": "r8-bake#attachment",
+        "quote": "Back field"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the carnival keeps its flyer day and field",
+     "find": {
+      "kind": "event",
+      "title_has": "carnival"
+     },
+     "date": "2026-10-23",
+     "location_has": "Back field",
+     "text_lacks": "check:"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_an_update_heading_is_no_correction",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: 'update' is never a correction by itself.",
+   "emails": [
+    {
+     "id": "r8-upd",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Weekly Update",
+     "body": "Weekly Update\n\nHi families, the carnival flyer is attached.\n\nThe PTO",
+     "attachment_text": "FALL CARNIVAL\nFriday, October 23\nBack field",
+     "attachment_kind": "image"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fall carnival",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r8-upd#attachment",
+        "quote": "FALL CARNIVAL"
+       },
+       {
+        "role": "event_day",
+        "source": "r8-upd#attachment",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "place",
+        "source": "r8-upd#attachment",
+        "quote": "Back field"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the carnival keeps its day",
+     "find": {
+      "kind": "event",
+      "title_has": "carnival"
+     },
+     "date": "2026-10-23"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_a_place_correction_fixes_the_place_only",
+   "type": "wrong_place",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: a correction fixes only the kind of fact it names, copied from its own words.",
+   "emails": [
+    {
+     "id": "r8-gym",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Carnival",
+     "body": "Hi families,\n\nCorrection: the flyer has the wrong place; it is in the gym.\n\nThe PTO",
+     "attachment_text": "FALL CARNIVAL\nFriday, October 23\nBack field",
+     "attachment_kind": "image"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fall carnival",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r8-gym#attachment",
+        "quote": "FALL CARNIVAL"
+       },
+       {
+        "role": "event_day",
+        "source": "r8-gym#attachment",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "place",
+        "source": "r8-gym#attachment",
+        "quote": "Back field"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the day stays, the place is the gym",
+     "find": {
+      "kind": "event",
+      "title_has": "carnival"
+     },
+     "date": "2026-10-23",
+     "location_has": "gym",
+     "location_lacks": "Back field"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_a_condition_stays_with_its_own_item",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: a condition is the item's only when the item's own span holds it.",
+   "emails": [
+    {
+     "id": "r8-travel",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "This week",
+     "body": "Hi families,\n\nSoccer practice is Tuesday, October 27, and the scrimmage is Thursday, October 29 for the travel team only.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer practice",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r8-travel",
+        "quote": "Soccer practice is Tuesday, October 27"
+       },
+       {
+        "role": "event_day",
+        "source": "r8-travel",
+        "quote": "Tuesday, October 27",
+        "value": "2026-10-27"
+       },
+       {
+        "role": "condition",
+        "source": "r8-travel",
+        "quote": "for the travel team only"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the travel-team condition is the scrimmage's",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer practice"
+     },
+     "text_lacks": "travel team"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "Soccer practice is Tuesday, October 27",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "Soccer practice is Tuesday, October 27",
+       "date": "Tuesday, October 27"
+      },
+      "date": "2026-10-27",
+      "conditions": [
+       "for the travel team only"
+      ]
+     },
+     {
+      "what": "the scrimmage is Thursday, October 29 for the travel team only",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "the scrimmage is Thursday, October 29 for the travel team only",
+       "date": "Thursday, October 29"
+      },
+      "date": "2026-10-29",
+      "conditions": [
+       "for the travel team only"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r8_an_events_lost_condition_is_flagged",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: an event's condition the reader does not confirm is flagged, never silently cut.",
+   "emails": [
+    {
+     "id": "r8-band",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Riverbend Music Studio <studio@riverbend-music.example>",
+     "subject": "Concert",
+     "body": "Hello,\n\nThe band concert is Friday, October 23, for band students only.\n\nRiverbend Music"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Band concert",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r8-band",
+        "quote": "The band concert is Friday, October 23, for band students only",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "condition",
+        "source": "r8-band",
+        "quote": "for band students only"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never printed as for everyone",
+     "find": {
+      "kind": "event",
+      "title_has": "Band concert"
+     },
+     "text_has": "check:"
+    }
+   ],
+   "fact_reader": {
+    "inventory": [
+     {
+      "what": "The band concert is Friday, October 23, for band students only",
+      "kind": "event",
+      "status": "open",
+      "quotes": {
+       "what": "The band concert is Friday, October 23, for band students only",
+       "date": "Friday, October 23"
+      },
+      "date": "2026-10-23"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fact_copy_r8_amount_units_are_copied_whole",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: the unit phrase is copied whole and trailing punctuation dropped.",
+   "emails": [
+    {
+     "id": "r8-units",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Tutoring",
+     "body": "Hi families,\n\nTutoring is $20 per student per session, due Monday, October 26.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay for tutoring",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r8-units",
+        "quote": "Tutoring is $20 per student per session, due Monday, October 26"
+       },
+       {
+        "role": "amount",
+        "source": "r8-units",
+        "quote": "$20 per student per session",
+        "value": "$20 per student per session"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the whole unit, no stray comma",
+     "find": {
+      "kind": "action",
+      "title_has": "tutoring"
+     },
+     "text_has": "$20 per student per session",
+     "text_lacks": "session,"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_an_ordinal_day_is_found",
+   "type": "date_missing",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: 'Oct 23' finds 'Oct 23rd'.",
+   "emails": [
+    {
+     "id": "r8-ord",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Picture day",
+     "body": "Dear families,\n\nPicture day is Friday, Oct 23rd.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Picture day",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r8-ord",
+        "quote": "Picture day is Friday, Oct 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Oct 23",
+     "find": {
+      "kind": "event",
+      "title_has": "Picture day"
+     },
+     "date": "2026-10-23"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_a_number_never_stops_at_a_decimal_point",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: a number token runs through its decimal point.",
+   "emails": [
+    {
+     "id": "r8-dec",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Snacks",
+     "body": "Hi families,\n\nPlease pay $1.50 per child for snacks by Friday, October 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay for snacks",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r8-dec",
+        "quote": "Please pay $1.50 per child for snacks by Friday, October 30"
+       },
+       {
+        "role": "amount",
+        "source": "r8-dec",
+        "quote": "$1",
+        "value": "$1"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "never $1",
+     "find": {
+      "kind": "action",
+      "title_has": "snacks"
+     },
+     "text_lacks": "$1 "
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_date_before_item_with_commas_pairs_nothing",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: with the reader off, a sentence about two items pairs no day, even a wrong writer pick.",
+   "emails": [
+    {
+     "id": "r8-comma",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "This week",
+     "body": "Dear families,\n\nOn Friday, October 23, picture day, and on Monday, October 26, the book fair.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Picture day",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r8-comma",
+        "quote": "Monday, October 26",
+        "value": "2026-10-26"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "r8-comma",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "picture day undated",
+     "find": {
+      "kind": "event",
+      "title_has": "Picture day"
+     },
+     "undated": true
+    },
+    {
+     "label": "book fair undated",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "undated": true
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_a_day_correction_naming_the_item_moves_it",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: a correction that names the item and one day copies that day.",
+   "emails": [
+    {
+     "id": "r8-move",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Carnival",
+     "body": "Hi families,\n\nCorrection: the carnival is now Saturday, October 24.\n\nThe PTO",
+     "attachment_text": "FALL CARNIVAL\nFriday, October 23\nBack field",
+     "attachment_kind": "image"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fall carnival",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r8-move#attachment",
+        "quote": "FALL CARNIVAL"
+       },
+       {
+        "role": "event_day",
+        "source": "r8-move#attachment",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "place",
+        "source": "r8-move#attachment",
+        "quote": "Back field"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the corrected day",
+     "find": {
+      "kind": "event",
+      "title_has": "carnival"
+     },
+     "date": "2026-10-24",
+     "location_has": "Back field"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_a_two_day_correction_blanks_the_day",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: a correction with two days is ambiguous: the day is blanked.",
+   "emails": [
+    {
+     "id": "r8-move2",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Carnival",
+     "body": "Hi families,\n\nCorrection: the carnival is Saturday, October 24, not Friday, October 23.\n\nThe PTO",
+     "attachment_text": "FALL CARNIVAL\nFriday, October 23\nBack field",
+     "attachment_kind": "image"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Fall carnival",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "item",
+        "source": "r8-move2#attachment",
+        "quote": "FALL CARNIVAL"
+       },
+       {
+        "role": "event_day",
+        "source": "r8-move2#attachment",
+        "quote": "Friday, October 23",
+        "value": "2026-10-23"
+       },
+       {
+        "role": "place",
+        "source": "r8-move2#attachment",
+        "quote": "Back field"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no day printed",
+     "find": {
+      "kind": "event",
+      "title_has": "carnival"
+     },
+     "undated": true
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_r8_per_hour_and_no_trailing_comma",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review round 8 of PR 689: an amount never keeps the comma after it.",
+   "emails": [
+    {
+     "id": "r8-hour",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Sitters",
+     "body": "Hi families,\n\nBabysitting is $20, due Monday, October 26. Tutors are paid $30 per hour.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Pay for babysitting",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "r8-hour",
+        "quote": "Babysitting is $20, due Monday, October 26"
+       },
+       {
+        "role": "amount",
+        "source": "r8-hour",
+        "quote": "$20,",
+        "value": "$20"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "$20 without a comma",
+     "find": {
+      "kind": "action",
+      "title_has": "babysitting"
+     },
+     "text_has": "$20",
+     "text_lacks": "$20,"
+    }
+   ]
   }
  ]
 }

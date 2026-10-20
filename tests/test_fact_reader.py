@@ -741,3 +741,12 @@ def test_r7_a_reader_outage_keeps_the_unchecked_value_on_the_record_only():
     row = _build([_practice_row()], [PRACTICE], broken)['events'][0]
     assert row['date'] == ''
     assert any(b.get('unchecked_value') == '2026-10-27' for b in row['_blanked'])
+
+
+def test_with_no_reader_a_fact_paired_only_by_position_is_blanked():
+    row = {'_fact_copy_kind': 'event', 'date': '2026-10-26', 'end_date': '',
+           '_facts': [{'field': 'date', 'value': '2026-10-26', 'needs_entry': True}]}
+    counts = {}
+    fr.blank_unpaired(row, counts)
+    assert row['date'] == '' and counts['blanked_unpaired'] == 1
+    assert row['_facts'][0]['blanked']

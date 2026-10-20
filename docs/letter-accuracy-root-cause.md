@@ -434,6 +434,9 @@ Every event and every obligation in a letter is one **item**. Each item carries,
 5. Missing evidence has three visible states, applied after every reader has run: a confirmed ask with no proven deadline says "deadline unclear"; an unproven obligation is a neutral note; blanked facts are counted.
 6. No silent input cut. Any limit on what a reader is shown is recorded, and an item whose source would be cut is not checked against a partial text: it agrees with nothing and the cut is counted.
 7. The pre-send check rebuilds every printed field (date, last day, clock, place, kid, amount, description) from the facts that passed, so text no fact supports never prints.
+8. No pairing by position (review round 8). A sentence or list line holding two or more separate days, clocks or amounts may be about two or more items, so no day, clock, amount, place, condition or kid in it is paired with an item by where it sits. With the reader off, those facts are blanked and counted and the rows stay. With the reader on, a fact is kept only when the reader's own quote span for that item names the item and holds the fact; code checks that span. A span that holds every day, clock or amount of its sentence (a series, "$15 per family and $7 for extra spots") copies its own words whole and pairs nothing.
+9. A correction in a message's body applies only to the item its sentence names (by the item's own words, or the attachment when the attachment is about one item), and only to the kind of fact it names: day, clock or place. "Update" alone is never a correction. The corrected day or place is copied from the correction sentence when it holds exactly one; otherwise the fact is blanked and counted. A corrected clock is blanked (no second reader for it).
+10. A condition that cannot be confirmed is never cut silently: a to-do becomes a neutral note, an event carries "check: may be only for some families".
 
 ### The independent reader's contract
 

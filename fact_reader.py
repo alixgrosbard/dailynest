@@ -252,6 +252,55 @@ def _status_in_own_sentence(reading: dict) -> bool:
     return bool(loc and unit and unit[0] <= loc[0] and loc[1] <= unit[1] + 1)
 
 
+def blank_field(row: dict, field: str, why: str, counts: dict, only=None) -> None:
+    """Blank one field of a row (or, with ``only``, that one fact of it).
+    The copier's own value is kept on the record (shadow report only), so
+    an outage shows what went unchecked; it never prints."""
+    counts[f'reader_blanked_{field}'] = int(counts.get(f'reader_blanked_{field}', 0)) + 1
+    facts = row.get('_facts') or []
+    dkey = 'deadline' if row.get('_fact_copy_kind') == 'action' else 'date'
+    hit = [f for f in facts if f['field'] == field and (only is None or f is only)]
+    unchecked = [f.get('value') for f in hit if not f.get('blanked')]
+    row.setdefault('_blanked', []).append({'field': field, 'role': 'reader', 'reason': why,
+                                           'unchecked_value': unchecked[0] if unchecked else None})
+    for f in hit:
+        f['blanked'] = True
+        if field in ('amount', 'condition'):
+            desc = str(row.get('description') or '')
+            parts = [p for p in desc.split('; ') if p != f.get('value')]
+            row['description'] = '; '.join(parts)
+    if field == 'date':
+        row[dkey] = None if dkey == 'deadline' else ''
+        row['end_date'] = ''
+    elif field in ('time', 'location', 'child'):
+        row[field] = ''
+
+
+def blank_unpaired(row: dict, counts: dict, why: str = 'paired_only_by_position') -> None:
+    """With no reader, a fact from a sentence about two or more items is
+    never paired by where it sits: blanked and counted, the row kept."""
+    for f in list(row.get('_facts') or []):
+        if f.get('needs_entry') and not f.get('blanked'):
+            blank_field(row, f['field'], why, counts, only=f if f['field'] == 'condition' else None)
+            counts['blanked_unpaired'] = int(counts.get('blanked_unpaired', 0)) + 1
+
+
+def _entry_span_holds(row: dict, reading: dict, f: dict) -> bool:
+    """In a sentence about two or more items, a fact is this row's only
+    when the reader's own quote for this item (its naming span) names the
+    item and holds the fact."""
+    import fact_copy as fc
+    loc = reading.get('_loc')
+    if not loc:
+        return False
+    off = int(reading.get('_offset') or 0)
+    a = row.get('_anchor') or {}
+    if f.get('source') != a.get('source'):
+        return False
+    s, e = f['start'] + off, f['end'] + off
+    return loc[0] <= s and e <= loc[1] and fc._label_in(row.get('_label') or '', reading.get('what') or '')
+
+
 def compare_row(row: dict, reading: dict, counts: dict) -> None:
     """Keep each copied fact only when the reading agrees, then settle the
     status. Mutates ``row``; never removes it."""
@@ -266,24 +315,7 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
     row['_reader'] = {k: v for k, v in reading.items() if not k.startswith('_') or k == '_status_quote'}
 
     def _blank(field, why):
-        _count(f'reader_blanked_{field}')
-        # The copier's own value is kept on the record (shadow report only),
-        # so a reader outage shows what went unchecked; it never prints.
-        unchecked = [f.get('value') for f in facts if f['field'] == field and not f.get('blanked')]
-        row.setdefault('_blanked', []).append({'field': field, 'role': 'reader', 'reason': why,
-                                               'unchecked_value': unchecked[0] if unchecked else None})
-        for f in facts:
-            if f['field'] == field:
-                f['blanked'] = True
-                if field in ('amount', 'condition'):
-                    desc = str(row.get('description') or '')
-                    parts = [p for p in desc.split('; ') if p != f.get('value')]
-                    row['description'] = '; '.join(parts)
-        if field == 'date':
-            row[dkey] = None if dkey == 'deadline' else ''
-            row['end_date'] = ''
-        elif field in ('time', 'location', 'child'):
-            row[field] = ''
+        blank_field(row, field, why, counts)
 
     def _agreed(field, value):
         for f in facts:
@@ -301,6 +333,13 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
         settle_status(row, None, counts)
         return
 
+    for f in list(facts):
+        if f.get('needs_entry') and not f.get('blanked'):
+            if _entry_span_holds(row, reading, f):
+                f['entry_span'] = True
+            else:
+                blank_field(row, f['field'], 'not_in_reader_item_span', counts,
+                            only=f if f['field'] == 'condition' else None)
     status = reading.get('status')
     row_kids = [k.strip() for k in str(row.get('child') or '').split(',') if k.strip()]
     ask_text = ' '.join(str(f.get('value') or '') for f in facts if f['field'] == 'ask')
@@ -345,8 +384,8 @@ def compare_row(row: dict, reading: dict, counts: dict) -> None:
             _blank('child', 'reader_disagrees')
     for f in facts:
         if f['field'] == 'amount' and not f.get('blanked'):
-            want = sorted(re.findall(r'\$\s?\d[\d,]*(?:\.\d{2})?', str(f.get('value') or '')))
-            got = sorted(re.findall(r'\$\s?\d[\d,]*(?:\.\d{2})?', str(reading.get('amount') or '')))
+            want = sorted(re.findall(fc.AMOUNT_PATTERN, str(f.get('value') or '')))
+            got = sorted(re.findall(fc.AMOUNT_PATTERN, str(reading.get('amount') or '')))
             if want and want == got:
                 _agreed('amount', f.get('value'))
             else:
@@ -493,9 +532,17 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
             for k in keys:
                 q = quotes.get(k)
                 loc = _locate(text, q, lo, hi)
-                if loc and _lends(text, entry_unit, what_q, loc, k):
+                if loc and _lends(text, entry_unit, what_q, loc, k) and (k == 'status' or _paired(loc)):
                     return str(q), loc
             return '', None
+
+        def _paired(loc):
+            # In a sentence about two or more items, a value is this
+            # entry's only when the entry's own naming span holds it.
+            u = fc.sentence_bounds(text, loc[0])
+            if fc.multi_item_unit(text, *u) and not (wloc[0] <= loc[0] and loc[1] <= wloc[1]):
+                return False
+            return True
 
         status = str(e.get('status') or '').strip().lower()
         sq, sloc = _q('status')
@@ -532,7 +579,7 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
         _field('place', lambda q, v: bool(_place_key(v)) and _place_key(v) in _place_key(q))
         _field('amount', lambda q, v: bool(re.findall(r'\$\s?\d', v)) and all(
             a.replace(' ', '') in q.replace(' ', '')
-            for a in re.findall(r'\$\s?\d[\d,]*(?:\.\d{2})?', v)))
+            for a in re.findall(fc.AMOUNT_PATTERN, v)))
         kids = e.get('kids')
         if kids is None:
             entry['kids'] = None
@@ -546,7 +593,7 @@ def verify_entries(raw, text: str, lo: int, hi: int, sent, sent_for=None) -> Lis
         conds, cond_locs = [], []
         for c in e.get('conditions') or []:
             loc = _locate(text, c, lo, hi)
-            if loc and _lends(text, entry_unit, what_q, loc, 'condition'):
+            if loc and _lends(text, entry_unit, what_q, loc, 'condition') and _paired(loc):
                 conds.append(str(c))
                 cond_locs.append(loc)
         entry['conditions'] = conds
@@ -582,7 +629,8 @@ def place_candidates(row: dict, entries: List[dict], text: str, offset: int = 0)
     a_start = a['start'] + offset
     a_unit = fc.sentence_bounds(text, a_start)
     day_spans = [(f['start'] + offset, f['end'] + offset) for f in row.get('_facts') or []
-                 if f['field'] == 'date' and f.get('source') == a.get('source')]
+                 if f['field'] == 'date' and f.get('source') == a.get('source')
+                 and not f.get('needs_entry')]
     out = []
     for e in entries:
         here = e['_unit'] == a_unit
@@ -607,7 +655,10 @@ def identity_holds(row: dict, e: dict, entries: List[dict], text: str, offset: i
     lo, hi = _stretch(e, entries, text)
     a = row.get('_anchor') or {}
     for f in row.get('_facts') or []:
-        if f['field'] == 'date' and f.get('source') == a.get('source') and not f.get('blanked'):
+        if f['field'] == 'date' and f.get('source') == a.get('source') and not f.get('blanked') \
+                and not f.get('needs_entry'):
+            # A day from a sentence about two items is judged by the
+            # entry's own span afterwards, never used to refuse a match.
             fs = f['start'] + offset
             if fc.sentence_bounds(text, fs) == e['_unit'] and not (lo <= fs < hi):
                 return False
@@ -650,6 +701,7 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
     for i, row in enumerate(rows):
         a = row.get('_anchor')
         if not a or a.get('source') not in sources:
+            blank_unpaired(row, counts)
             settle_status(row, None, counts)
             continue
         by_msg[a['source'].split('#')[0]].append(i)
@@ -765,7 +817,7 @@ def apply(rows: List[dict], sources: Dict[str, dict], children: List[dict],
                 compare_row(rows[i], {'_unreadable': True, '_why': 'reader_no_matching_item'}, counts)
                 continue
             used.add(id(e))
-            compare_row(rows[i], e, counts)
+            compare_row(rows[i], dict(e, _offset=off), counts)
         for e in entries:
             if id(e) not in used:
                 left_out.append({'what': e['what'][:160], 'kind': e['kind'], 'date': e.get('date'),
@@ -779,6 +831,7 @@ def no_reader(rows: List[dict], counts: dict) -> None:
     """With no reader, nothing confirms a copied change or a copied done:
     each stays open, in the letter, with its check line."""
     for row in rows:
+        blank_unpaired(row, counts)
         settle_status(row, None, counts)
 
 
