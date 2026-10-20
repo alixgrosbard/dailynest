@@ -69,6 +69,9 @@ STATUSES = ('open', 'cancelled', 'postponed', 'moved', 'done', 'no_action_needed
 STATUS_TITLE = {'cancelled': 'canceled', 'postponed': 'postponed', 'moved': 'moved'}
 
 DEADLINE_UNCLEAR = 'deadline unclear'
+# A newer email changed this item: the old fact is blanked and the row
+# says where to look. In this shadow a change never prints a new value.
+NEWER_CHANGE_NOTE = 'check: may have changed (see {} email)'
 # An event whose condition could not be confirmed is never printed as if
 # it were for everyone.
 CONDITION_CHECK = 'check: may be only for some families'
@@ -1609,20 +1612,74 @@ def _values_in(field: str, text: str, sent):
     return set()
 
 
-def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict], span: dict) -> str:
-    """'' when nothing else in the message contradicts this value; else
-    why. With no second reader, a fact never comes from a quoted or
-    forwarded part, and the item named anywhere else in the message
-    (body, attachments, quoted parts) beside another value of the same
-    kind means the copier cannot tell which one stands."""
+# Words that pick out one group or one occasion. A newer email about
+# another group's or another year's item never changes this row's.
+SCOPE_WORD_RE = re.compile(
+    r"\b(?:\d{1,2}(?:st|nd|rd|th)\s+(?i:grade)|(?i:grade)\s+\d{1,2}|(?i:kindergarten|pre-?k)|"
+    r"(?i:mr|mrs|ms|dr)\.?\s+[A-Z][a-z]+(?:'s)?|(?i:class|room\s+\d+)|20\d\d|"
+    r"(?i:last|next|this)\s+(?i:year)(?:'s)?|[A-Z][a-z]+\s+(?:Elementary|Middle|High)(?:\s+School)?|"
+    r"(?:elementary|middle|high)\s+school|zoo|museum|farm|aquarium|[A-Z][a-z]+'s)\b")
+# A newer sentence that says this item changed. A condition ("if it
+# rains ...") is never a change.
+_NEWER_CHANGE_RE = re.compile(
+    r"\b(?:mov(?:e|ed|es|ing)|now|reschedul\w*|postpon\w*|pushed|delay\w*|no longer|chang\w*|"
+    r"new (?:date|day|time|location|place|room)|tbd|tba|to be (?:determined|announced)|shift\w*|"
+    r"originally|was set for|instead)\b", re.I)
+_CHANGE_CONDITION_RE = re.compile(
+    r"\b(?:if|unless|in case|in the event|weather permitting|should it)\b", re.I)
+_BARE_CLOCK_RE = re.compile(r"\b(?:to|at|until|till|from)\s+\d{1,2}(?::\d{2})?\b(?!\s*(?:st|nd|rd|th|/|,?\s*20\d\d))", re.I)
+_PLACE_HINT_RE = re.compile(
+    r"\b(?:room|gym|gymnasium|field|cafeteria|library|hall|auditorium|park|lobby|center|centre|"
+    r"school|campus|church|studio|court|pool)\b|\b(?:moved|relocated)\s+to\s+the\b", re.I)
+
+
+def scope_words(text: str) -> set:
+    return {m.group(0).casefold() for m in SCOPE_WORD_RE.finditer(text or '')}
+
+
+def _change_kinds(sentence: str, sent) -> set:
+    """Which kinds of fact a change sentence is about: the kinds of value
+    it states (day, clock, amount, place); none stated ("has been
+    postponed", "new date TBD") means the day and the clock."""
+    kinds = set()
+    if (sent and _absolute_dates(sentence, sent)) or _KIND_RE['date'].search(sentence) or re.search(
+            r'\b(?:' + _WEEKDAY_ALT + r')\b|\btbd\b|\btba\b|\bnew date\b|\bno longer\b|postpon', sentence, re.I):
+        kinds.add('date')
+    if _KIND_RE['time'].search(sentence) or _BARE_CLOCK_RE.search(sentence):
+        kinds.add('time')
+    if _AMOUNT_RE.search(sentence):
+        kinds.add('amount')
+    if _PLACE_HINT_RE.search(sentence):
+        kinds.add('location')
+    return kinds or {'date', 'time'}
+
+
+def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict], span: dict,
+                   own_scope=None):
+    """``(why, newer_day, condition)``: why this fact cannot print, or ''.
+
+    - A fact never comes from a quoted or forwarded part.
+    - The same message naming the item beside another value of the same
+      kind: the copier cannot tell which one stands.
+    - A NEWER email (by its own part's sent day, not quoted) that names the
+      item and either states another value of this kind or says the item
+      changed (moved, now, postponed, no longer, TBD ...) in a way that
+      touches this kind blanks this fact, whatever any reader says: in this
+      shadow a change never prints a new value (review round 14). A newer
+      email scoped to another group or year (5th grade, Ms. Lee's class,
+      next year's ...) is about another item and changes nothing. A newer
+      "if it rains ..." is a condition (returned as ``condition``), never a
+      change."""
     src = sources.get(span['source']) or {}
     if in_quoted_part(src, span['start']):
-        return 'quoted_part'
-    if field not in ('date', 'time', 'amount') or not value:
-        return ''
-    mine = str(value)[:10] if field == 'date' else (
-        value.replace(' ', '') if field == 'amount' else value)
+        return 'quoted_part', None, None
+    mine = str(value or '')
+    if field == 'date':
+        mine = mine[:10]
+    elif field == 'amount':
+        mine = _norm_ws(copy_amount(mine)[0]).casefold() if mine else ''
     here = sent_at(src, span['start'])
+    scope = set(own_scope or ())
     for sid, part in sorted(sources.items()):
         if not part.get('text') or part.get('foreign'):
             continue
@@ -1631,23 +1688,34 @@ def value_conflict(field: str, value: str, label: str, sources: Dict[str, dict],
         for lo, hi in text_units(text):
             if sid == span['source'] and lo <= span['start'] < hi:
                 continue
-            if not same_message:
-                # Another email counts only when it is newer, by its own
-                # part's sent day, and not a quoted or forwarded part.
-                there = sent_at(part, lo)
-                if not (here and there and there > here) or in_quoted_part(part, lo):
-                    continue
+            there = sent_at(part, lo)
+            if not same_message and (not (here and there and there > here) or in_quoted_part(part, lo)):
+                continue
             sentence = text[lo:hi]
             if not _name_in(sentence, label):
                 continue
-            vals = _values_in(field, sentence, sent_at(part, lo))
-            why = 'another_value_elsewhere' if same_message else 'newer_message_differs'
-            if field == 'time':
-                if any(not _same_clock(v, mine) for v in vals):
-                    return why
-            elif any(v != mine for v in vals):
-                return why
-    return ''
+            if not same_message and scope_words(sentence) - scope:
+                continue      # another group's or another year's item
+            if field in ('date', 'time', 'amount') and mine:
+                if field == 'amount':
+                    vals = {_norm_ws(copy_amount(a.group(0) + text[lo + a.end():hi])[0]).casefold()
+                            for a in _AMOUNT_RE.finditer(sentence)}
+                else:
+                    vals = _values_in(field, sentence, there)
+                differs = any((not _same_clock(v, mine)) if field == 'time' else v != mine for v in vals)
+                if same_message and differs:
+                    return 'another_value_elsewhere', None, None
+            else:
+                differs = False
+            if same_message:
+                continue
+            if _CHANGE_CONDITION_RE.search(sentence):
+                if _NEWER_CHANGE_RE.search(sentence) or differs:
+                    return '', None, (sid, lo, hi)
+                continue
+            if differs or (_NEWER_CHANGE_RE.search(sentence) and field in _change_kinds(sentence, there)):
+                return 'newer_change', there, None
+    return '', None, None
 
 
 _ITEM_CHANGE_REF_RE = re.compile(
@@ -1813,6 +1881,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         c_lo = c_hi = 0
     anchor_text = anchor['span']['text'] if anchor else ''
 
+    own_scope = scope_words(' '.join([label] + [r['span']['text'] for r in resolved]))
+
     def _src_text(r):
         return (sources.get(r['span']['source']) or {}).get('text') or ''
 
@@ -1826,6 +1896,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
                  'writer_end_value': r.get('end_value')}
         if extra:
             entry.update(extra)
+        if why_not_alone == 'newer_change':
+            entry['newer_change'] = True      # blanked whatever any reader says
         if why_not_alone is not None:
             entry['alone'] = not why_not_alone
             if why_not_alone:
@@ -1838,13 +1910,17 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
         # The newer-email check runs for EVERY fact, whatever the quote
         # check says: a date-only quote is still the old day when a newer
         # email names the item with another one.
-        conflict = value_conflict(field, value, label, sources, r['span'])
-        if conflict == 'newer_message_differs':
-            row['_status_unproven'] = row.get('_status_unproven') or 'moved'
-            row['_newer_differs'] = True
+        conflict, newer_day, condition = value_conflict(field, value, label, sources, r['span'], own_scope)
+        if conflict == 'newer_change':
             row.setdefault('_newer_fields', [])
             if field not in row['_newer_fields']:
                 row['_newer_fields'].append(field)
+            if newer_day and (not row.get('_newer_day') or newer_day > row['_newer_day']):
+                row['_newer_day'] = newer_day
+        if condition is not None:
+            row.setdefault('_newer_conditions', [])
+            if condition not in row['_newer_conditions']:
+                row['_newer_conditions'].append(condition)
         return (alone(field, r['span']['text'], label, others,
                       _message_text(sources, r['span']['source']), value_pos)
                 or conflict)
@@ -1991,6 +2067,28 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             elif not v:
                 _blank('child', role, 'kid_not_named')
 
+    for sid, lo, hi in row.get('_newer_conditions') or []:
+        words = _norm_ws((sources.get(sid) or {}).get('text', '')[lo:hi]).strip(' .')
+        if words and words not in conditions:
+            conditions.append(words)
+            row['_facts'].append({'field': 'condition', 'value': words, 'role': 'newer_condition',
+                                  'source': sid, 'start': lo, 'end': hi, 'quote': sources[sid]['text'][lo:hi],
+                                  'series': False, 'tie': [lo, hi], 'writer_value': None,
+                                  'writer_end_value': None, 'alone': True})
+    newer = set(row.get('_newer_fields') or [])
+    if newer:
+        # A newer email changed this item: those facts never print here.
+        for f in row['_facts']:
+            if f.get('newer_change'):
+                f['blanked'] = True
+                _blank(f['field'], f['role'], 'newer_change')
+        if 'date' in newer:
+            day = end_day = ''
+        clock = '' if 'time' in newer else clock
+        place = '' if 'location' in newer else place
+        amount = '' if 'amount' in newer else amount
+        nd = row.get('_newer_day')
+        row['_newer_note'] = NEWER_CHANGE_NOTE.format(f'{nd:%b} {nd.day}' if nd else 'a newer')
     desc_parts = []
     if amount:
         desc_parts.append(amount)
@@ -2000,6 +2098,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             desc_parts = [p for p in desc_parts
                           if _norm_ws(p).strip(' .').casefold() not in _norm_ws(cond).casefold()]
             desc_parts.append(cond)
+    if row.get('_newer_note'):
+        desc_parts.append(row['_newer_note'])
 
     if kind == 'action':
         if status in ('done', 'no_action_needed'):
@@ -2391,6 +2491,8 @@ def presend_check(parsed: dict, sources: Dict[str, dict],
                 allowed = {str(f.get('value')) for f in row.get('_facts') or []
                            if f['field'] in ('amount', 'condition') and not f.get('blanked')}
                 allowed |= _SYSTEM_LINES
+                if row.get('_newer_note'):
+                    allowed.add(row['_newer_note'])
                 parts = [p for p in str(row.get('description') or '').split('; ') if p]
                 kept = [p for p in parts if p in allowed]
                 if kept != parts:

@@ -958,11 +958,23 @@ def test_a_second_value_for_the_item_anywhere_in_the_message_blocks_it():
     em = _email('bf', TUE, 'Book fair is Friday, October 23. Please note the book fair is Friday, October 30 this year.')
     src = fc.build_sources([em], UID, 'America/New_York')
     span = {'source': 'bf', 'start': 0, 'end': 31}
-    assert fc.value_conflict('date', '2026-10-23', 'Book fair', src, span) == 'another_value_elsewhere'
+    assert fc.value_conflict('date', '2026-10-23', 'Book fair', src, span)[0] == 'another_value_elsewhere'
     reply = _email('rp', TUE, 'The book fair is Friday, October 30.\n\nOn Mon, Oct 12, 2026 at 9:00 AM PTO wrote:\n'
                               '&gt; The book fair is Friday, October 23.')
     src = fc.build_sources([reply], UID, 'America/New_York')
     text = src['rp']['text']
     at = text.index('The book fair is Friday, October 23')
     assert fc.value_conflict('date', '2026-10-23', 'Book fair', src,
-                             {'source': 'rp', 'start': at, 'end': at + 10}) in ('quoted_part', 'another_value_elsewhere')
+                             {'source': 'rp', 'start': at, 'end': at + 10})[0] in ('quoted_part', 'another_value_elsewhere')
+
+
+def test_a_newer_change_blanks_only_the_kinds_it_touches_and_respects_scope():
+    old = _email('o', MON, 'The book fair is Friday, October 23 at 3:00 PM.')
+    for newer, field, hit in [('The book fair is pushed to 4.', 'time', True),
+                              ('The book fair has been postponed.', 'date', True),
+                              ('The 5th grade book fair is now Friday, October 30.', 'date', False),
+                              ('If it rains, the book fair will now be Friday, October 30.', 'date', False)]:
+        src = fc.build_sources([old, _email('n', TUE, newer)], UID, 'America/New_York')
+        why = fc.value_conflict(field, '2026-10-23' if field == 'date' else '3:00 PM', 'Book fair', src,
+                                {'source': 'o', 'start': 0, 'end': 20})[0]
+        assert (why == 'newer_change') is hit, newer
