@@ -361,6 +361,40 @@ MPS_2026_27 = (
     {'date': '2027-06-11', 'title': 'Last day of school', 'kind': 'first_last_day'},
 )
 
+# Williamson County Schools (TN) 2026-27, board-approved Nov 17, 2025,
+# read 2026-10-20 off docs.wcs.edu for Meg Roth's two schools (Walnut
+# Grove Elementary, Grassland Middle). District-wide days only; the K-5
+# early releases are elementary only and stay out.
+WCS_2026_27 = (
+    {'date': '2026-08-10', 'title': 'First day of school (grades 1-12), half day',
+     'kind': 'first_last_day'},
+    {'date': '2026-08-17',
+     'title': 'First full day for Pre-K and kindergarten',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-07', 'title': 'Labor Day, no school', 'kind': 'no_school'},
+    {'date': '2026-10-12', 'end_date': '2026-10-16',
+     'title': 'Fall break, no school', 'kind': 'no_school'},
+    {'date': '2026-11-03', 'title': 'Election Day, no students',
+     'kind': 'pd_day'},
+    {'date': '2026-11-23', 'end_date': '2026-11-27',
+     'title': 'Thanksgiving break, no school', 'kind': 'no_school'},
+    {'date': '2026-12-18', 'title': 'End of first semester, half day',
+     'kind': 'half_day'},
+    {'date': '2026-12-21', 'end_date': '2027-01-04',
+     'title': 'Winter break, no school', 'kind': 'no_school'},
+    {'date': '2027-01-18', 'title': 'Martin Luther King Jr. Day, no school',
+     'kind': 'no_school'},
+    {'date': '2027-02-12', 'end_date': '2027-02-15',
+     'title': "Mid-winter break and Presidents' Day, no school",
+     'kind': 'no_school'},
+    {'date': '2027-03-15', 'end_date': '2027-03-19',
+     'title': 'Spring break, no school', 'kind': 'no_school'},
+    {'date': '2027-03-26', 'title': 'Spring holiday, no school',
+     'kind': 'no_school'},
+    {'date': '2027-05-27', 'title': 'Last day for students, half day',
+     'kind': 'first_last_day'},
+)
+
 # Distinctive names (ECFS, Avenues, Breck, Riverdale ...) are not generic
 # and keep today's behaviour: the name alone is enough.
 #
@@ -386,6 +420,24 @@ PRESETS = {
         'place_words': ('minneapolis', 'mpls', 'minneapolis public'),
         'schools': ('keewaydin',),
         'dates': MPS_2026_27,
+    },
+    # Williamson County Schools, TN (2026-10-20). "Walnut Grove" is a
+    # common name, so the district year needs wcs.edu mail or the
+    # family's Central timezone with a listed school.
+    'wcs-2026-27': {
+        'school_key': 'williamson-county-schools',
+        'school_name': 'Williamson County Schools',
+        'district': True,
+        'generic': True,
+        'domains': ('wcs.edu',),
+        'timezone': 'America/Chicago',
+        'source_url': (
+            'https://docs.wcs.edu/pdf/hr/'
+            'Student-School-Calendar-2026-2027.pdf'),
+        'place_words': ('williamson county', 'wcs', 'franklin'),
+        'schools': ('grassland', 'grassland middle', 'walnut grove',
+                    'walnut grove elementary'),
+        'dates': WCS_2026_27,
     },
     # Cobb County, GA (2026-09-03). "Harrison" alone is a generic name
     # (Harrison NY, Harrison NJ...), so it needs proof: the pinned family,
@@ -2036,13 +2088,34 @@ def decorate_coverage_rows(db, grouped_schools):
     return out
 
 
+# "Holiday" or "break" alone is not a day off when the title is an event
+# held that day: "Holiday Marketplace", "LS Holiday Program", "Pop-up
+# Holiday Book Shop", "LS Books and Breakfast" (Germantown, Pace and
+# Heritage web calendars, 2026-10-20). Those are school days.
+_SOFT_OFF_NEEDLES = ('holiday', 'break')
+_HELD_EVENT_RE = re.compile(
+    r'\b(party|parties|program|programme|concert|assembly|market|'
+    r'marketplace|shop|shoppe|store|boutique|bazaar|sale|fair|show|'
+    r'performance|sing|sing-along|singalong|celebration|gathering|drive|'
+    r'lunch|luncheon|breakfast|brunch|tea|card|cards|craft|crafts|choir|'
+    r'chorus|recital|potluck|social|play|pageant|service|mass|liturgy|'
+    r'reading|book|books|movie|dance|camp|clinic|workshop|meeting)\b')
+
+
 def classify(summary):
     t = (summary or '').strip().lower()
     if not t:
         return 'event'
     for kind, needles in _CLASSIFY:
-        if any(n in t for n in needles):
-            return kind
+        hits = [n for n in needles if n in t]
+        if not hits:
+            continue
+        if kind == 'no_school' and all(n in _SOFT_OFF_NEEDLES for n in hits):
+            soft = [n for n in hits
+                    if re.search(r'\b%s\b' % n, t)]
+            if not soft or _HELD_EVENT_RE.search(t):
+                continue
+        return kind
     return 'event'
 
 
@@ -3443,6 +3516,7 @@ class _StructuredCalendarHTMLParser(HTMLParser):
         self.saw_calendar_date = False
         self.saw_event_title = False
         self._pending = None
+        self._pending_tag = 'a'
         self._pending_text = []
 
     @staticmethod
@@ -3459,9 +3533,14 @@ class _StructuredCalendarHTMLParser(HTMLParser):
         if 'fsCalendar' in classes and data.get('data-calendar-ids'):
             self.saw_calendar = True
         if 'fsCalendarNextMonth' in classes:
+            # Finalsite stamps the button with today's day of the month
+            # ("2026-11-20" on Oct 20), not the 1st. Requiring "-01" meant
+            # the reader never turned the page, so Pace, Germantown and
+            # Hopkins were saved with one month and no Thanksgiving,
+            # winter or spring break (2026-10-20).
             value = str(data.get('value') or '')[:10]
-            if re.match(r'^\d{4}-\d{2}-01$', value):
-                self.next_month = value
+            if re.match(r'^\d{4}-\d{2}-\d{2}$', value):
+                self.next_month = value[:8] + '01'
         if 'fsCalendarDate' in classes:
             try:
                 year = int(data.get('data-year'))
@@ -3472,7 +3551,18 @@ class _StructuredCalendarHTMLParser(HTMLParser):
                 self.saw_calendar_date = True
             except (TypeError, ValueError):
                 self.current_date = ''
-        if tag.lower() == 'a' and 'fsCalendarEventTitle' in classes:
+        # Two Finalsite themes: "fsCalendarEventTitle", or "fsCalendarTitle
+        # fsCalendarEventLink" (Heritage Prep, Harpeth Hall). A bare
+        # fsCalendarEventLink is an image or read-more link, not a title.
+        is_title = ('fsCalendarEventTitle' in classes
+                    or {'fsCalendarTitle', 'fsCalendarEventLink'} <= classes)
+        # A third theme puts the title in a <div class="fsCalendarEventTitle
+        # fsCalendarEventLink"> with plain text (Heritage Prep).
+        if (self._pending is None and is_title
+                and (tag.lower() == 'a'
+                     or (tag.lower() == 'div'
+                         and 'fsCalendarEventTitle' in classes))):
+            self._pending_tag = tag.lower()
             self.saw_event_title = True
             self._pending = {
                 'date': self.current_date,
@@ -3486,7 +3576,7 @@ class _StructuredCalendarHTMLParser(HTMLParser):
             self._pending_text.append(str(data or ''))
 
     def handle_endtag(self, tag):
-        if tag.lower() != 'a' or self._pending is None:
+        if self._pending is None or tag.lower() != self._pending_tag:
             return
         title = self._pending['title'] or re.sub(
             r'\s+', ' ', ''.join(self._pending_text)).strip()
@@ -3511,9 +3601,12 @@ def _structured_calendar_page(html):
         parser.close()
     except Exception:
         return [], ''
-    if not (parser.saw_calendar and parser.saw_calendar_date
-            and parser.saw_event_title):
+    if not (parser.saw_calendar and parser.saw_calendar_date):
         return [], ''
+    if not parser.saw_event_title:
+        # A real calendar month with nothing on it (Lake Nokomis,
+        # February 2027). No rows, but the next month is still there.
+        return [], parser.next_month
     return _normalize_event_rows(parser.rows), parser.next_month
 
 
@@ -3533,7 +3626,7 @@ def _calendar_month_url(url, month):
 def _structured_calendar_rows(url, first_body, http_get, as_of, budget):
     """Collect one academic year's explicit provider rows with a hard cap."""
     rows, next_month = _structured_calendar_page(first_body)
-    if not rows:
+    if not rows and not next_month:
         return [], []
     followed = []
     seen_pages = {str(url or '').lower().rstrip('/')}
@@ -3550,6 +3643,9 @@ def _structured_calendar_rows(url, first_body, http_get, as_of, budget):
             combined.append(row)
 
     _add(rows)
+    # This month may be empty (Heritage Prep, October 2026); the year is
+    # still there. The empty-month cap below still ends the walk.
+    empty_run = 0 if rows else 1
     academic_end = date_cls(
         academic_year_start(as_of).year + 1, 7, 31)
     pages = 1
@@ -3577,10 +3673,18 @@ def _structured_calendar_rows(url, first_body, http_get, as_of, budget):
             'followed': [],
         })
         if not page_rows:
-            break
-        _add(page_rows)
+            # A quiet month or two is not the end of the year (Lake Nokomis
+            # lists nothing in February or March 2027); three in a row is.
+            empty_run += 1
+            if empty_run >= 3 or not later:
+                break
+        else:
+            empty_run = 0
+            _add(page_rows)
         next_month = later
         pages += 1
+    if not combined:
+        return [], []
     return combined, followed
 
 
@@ -3975,6 +4079,21 @@ def _coerce_extracted_row(item, as_of=None):
     }
 
 
+def _squash_document_text(text):
+    """PDF text with each word on its own line (Wix PDFs: The Brownstone
+    School, 2026-10-20) becomes ordinary lines again. The model read that
+    shape as single days and dropped every range: Thanksgiving, winter,
+    mid-winter and both spring breaks."""
+    out = []
+    for line in str(text or '').split('\n'):
+        line = re.sub(r'[ \t\u00a0]+', ' ', line).strip()
+        if line:
+            out.append(line)
+    if out and sum(len(x.split()) for x in out) <= 1.5 * len(out):
+        return re.sub(r'\s+', ' ', ' '.join(out))
+    return '\n'.join(out)
+
+
 def _claude_extract_dates(text, school_name='', as_of=None, claude_call=None):
     """One Claude call → apply_dates shape. Inject claude_call in tests."""
     today = _iso_today(as_of)
@@ -3987,10 +4106,15 @@ def _claude_extract_dates(text, school_name='', as_of=None, claude_call=None):
         'Only closures, half days, PD days, conferences, first/last day of '
         'school. Skip sports, concerts, PTA, coffee with the principal. '
         'If a date has no year, still emit YYYY-MM-DD using the school year '
-        'in progress (starts August %s). If you cannot tell the day, skip '
+        'in progress (starts August %s). A day range ("25-27 '
+        'Wednesday-Friday", "Dec 18 - Jan 1", "18-1 Friday-Friday" under '
+        'December) is ONE row with date = first day and end_date = last '
+        'day; a range that runs into the next month ends in that month. '
+        'A row the document marks "School Open" or "classes in session" '
+        'is not a closure: skip it. If you cannot tell the day, skip '
         'the row. Never guess.\n\nSchool: %s\nToday: %s\n\nDocument:\n%s'
         % (start.year, school_name or '(unknown)', today,
-           (text or '')[:50000])
+           _squash_document_text(text)[:50000])
     )
 
     return _claude_extract_dates_with(prompt, claude_call, as_of)
@@ -4494,6 +4618,122 @@ def _notify_calendar_found(notify, user_email, school, result):
         print('[school-calendar] found-note skipped (non-fatal): %s' % e)
 
 
+# A school mails its calendar: a PDF attached to a welcome letter, an
+# "important dates" email, a ParentSquare post (Alix, 2026-10-20: "We
+# should be looking through school emails first. We built the public
+# calendar search tool in the event that the customer doesn't have school
+# dates in their email"). The live lookup reads that mail BEFORE the
+# school's website, and the website is the fallback.
+SCHOOL_MAIL_MAX = 8
+SCHOOL_MAIL_SECONDS = 25.0
+_SCHOOL_MAIL_WORDS = (
+    'calendar OR "no school" OR "days off" OR "important dates" OR '
+    '"year at a glance" OR "school year" OR "early dismissal"')
+
+
+def _school_words(school):
+    return [w for w in re.findall(r'[a-z0-9]+', (school or '').lower())
+            if len(w) > 1 and w not in _GENERIC_SCHOOL_WORDS]
+
+
+def school_mail_query(school, domain, as_of=None):
+    """Gmail search for this school's own calendar mail this school year."""
+    start = academic_year_start(as_of) - timedelta(days=45)
+    query = 'after:%s (%s) -category:promotions -category:social' % (
+        start.strftime('%Y/%m/%d'), _SCHOOL_MAIL_WORDS)
+    if domain:
+        return query + ' from:' + domain
+    words = _school_words(school)
+    if not words:
+        return ''
+    return query + ' "%s"' % ' '.join(words)
+
+
+def fetch_school_mail(user_id, school, domain, as_of=None, gmail=None,
+                      max_messages=SCHOOL_MAIL_MAX,
+                      seconds=SCHOOL_MAIL_SECONDS):
+    """Up to `max_messages` of this family's own school calendar mail, as
+    {'id', 'sender', 'subject', 'body'} (attachment text included).
+    Read only, bounded by count and clock. Any failure is []."""
+    query = school_mail_query(school, domain, as_of=as_of)
+    if not query or not user_id:
+        return []
+    try:
+        from gmail_client import GmailClient, _execute_read
+        if gmail is None:
+            from auth import get_user_credentials
+            creds = get_user_credentials(user_id)
+            if not creds:
+                return []
+            gmail = GmailClient(credentials=creds)
+            try:
+                gmail._mailbox_user_id = str(user_id)
+            except Exception:
+                pass
+        listed = _execute_read(gmail.service.users().messages().list(
+            userId='me', q=query, maxResults=int(max_messages)))
+    except Exception as e:
+        print('[school-calendar] school mail search skipped: %s' % type(e).__name__)
+        return []
+    started = time.monotonic()
+    out = []
+    for msg in (listed or {}).get('messages') or []:
+        if time.monotonic() - started > seconds:
+            break
+        try:
+            d = gmail._get_email_details(msg['id']) or {}
+        except Exception:
+            continue
+        body = d.get('body') or ''
+        if not body:
+            continue
+        out.append({'id': str(d.get('id') or msg['id']),
+                    'sender': d.get('sender') or '',
+                    'subject': d.get('subject') or '',
+                    'body': body[:60000]})
+    return out
+
+
+def _mail_is_this_school(mail, school, domain):
+    """The school sent it: its own domain, or a platform post whose From
+    name carries every distinctive word of the school's name ("Lincoln
+    Elementary via ParentSquare"). A school named in the body is not
+    proof: another school's newsletter names it too."""
+    sender = (mail or {}).get('sender') or ''
+    host = _sender_domain(sender)
+    if domain and host and _domain_hit([host], [domain]):
+        return True
+    if host and inbox_school_domain([host], school):
+        return True
+    words = _school_words(school)
+    if not words:
+        return False
+    display = sender.split('<')[0].lower()
+    display_words = set(re.findall(r'[a-z0-9]+', display))
+    return all(w in display_words for w in words)
+
+
+def _school_mail_hits(school_mail, school, domain, as_of, claude_call):
+    """A calendar the school mailed this family, read like a calendar PDF."""
+    hits = []
+    for mail in (school_mail or [])[:SCHOOL_MAIL_MAX]:
+        if not isinstance(mail, dict) or not _mail_is_this_school(mail, school, domain):
+            continue
+        text = '%s\n%s' % (mail.get('subject') or '', mail.get('body') or '')
+        if not page_looks_like_published_calendar(text, ''):
+            continue
+        dates = extract_dates_from_text(
+            text, school_name=school, as_of=as_of, claude_call=claude_call)
+        n = _n_structure(dates)
+        if not n:
+            continue
+        hits.append({'url': '', 'kind': 'pdf', 'dates': dates,
+                     'n_structure': n, 'outcome': 'school_mail',
+                     'origin': 'email', 'from': 'mail:%s' % (mail.get('id') or ''),
+                     'followed': []})
+    return hits
+
+
 def proven_lookup_domain(school, domain, sender_domains):
     """A guessed listed-school site is not used unless this account proved it.
 
@@ -4515,7 +4755,8 @@ def proven_lookup_domain(school, domain, sender_domains):
 def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                               http_get=None, pdf_http_get=None,
                               claude_call=None, notify=None,
-                              budget_seconds=None, clock=None):
+                              budget_seconds=None, clock=None,
+                              school_mail_fetch=None):
     """Look for a published year for every registered school that has
     none on file. Runs on a live build (a first letter above all).
 
@@ -4572,11 +4813,16 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
             domain = proven_lookup_domain(school, guessed, inbox_domains) or None
             try:
                 if http_get is None and pdf_http_get is None and claude_call is None and clock is None:
+                    mail = fetch_school_mail(
+                        user_id, school, domain, as_of=as_of,
+                        seconds=min(SCHOOL_MAIL_SECONDS,
+                                    max(0.0, deadline.remaining() / 3.0)))
                     payload = dict(school=school, domain=domain,
                                    sender_domains=inbox_domains,
                                    family_timezone=ctx.get('timezone') or '',
                                    family_email=ctx.get('email') or user_email or '',
                                    email_blobs=_email_blobs_for_user(db, user_id),
+                                   school_mail=mail,
                                    as_of=as_of, budget_seconds=deadline.remaining())
                     result = _run_discovery_process(payload, deadline.remaining())
                 else:
@@ -4587,6 +4833,8 @@ def ensure_calendars_for_user(db, user_id, user_email, children, as_of=None,
                         sender_domains=inbox_domains,
                         family_timezone=ctx.get('timezone') or '',
                         family_email=ctx.get('email') or user_email or '',
+                        school_mail=(school_mail_fetch(user_id, school, domain)
+                                     if school_mail_fetch else None),
                         execute=False, include_candidate=True,
                         http_get=deadline.http_get, pdf_http_get=deadline.pdf_http_get,
                         claude_call=deadline.claude_call, as_of=as_of)
@@ -4765,8 +5013,10 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                     scan_pdfs=True, as_of=None, pdf_http_get=None,
                     apply_pages=False, email_blobs=None, include_candidate=False,
                     extra_pages=None, read_images=False, sender_domains=None,
-                    family_timezone='', family_email=''):
-    """Email ICS/webcal + HTML follow, then site-probe, then PDFs.
+                    family_timezone='', family_email='', school_mail=None):
+    """The family's own school mail first: calendar links in it, then a
+    calendar the school mailed (`school_mail`, 2026-10-20). Only then the
+    school's website: site-probe ICS, the public list, pages, PDFs.
 
     execute=True stores an ICS that has structure kinds as active
     (source=email_link when the winning URL came from mail). A PDF or
@@ -4844,13 +5094,30 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
                     and hit.get('dates')):
                 break
 
-    # (a2) Site-probe ICS. Skip when email already found closures.
-    probed_url, probed = (None, None)
+    # (a1) The calendar the school mailed this family. Their own school
+    # email comes FIRST; the public website is the fallback for a family
+    # whose mail does not carry the year (Alix, 2026-10-20).
     email_feed = next(
         (h for h in hits if h.get('kind') in ('feed', 'html_feed')
          and h.get('dates')),
         None)
-    if domain and not email_feed:
+    mail_winner = None
+    if school_mail and not email_feed:
+        try:
+            mail_hits = _school_mail_hits(
+                school_mail, school, domain, as_of, claude_call)
+        except Exception as e:
+            print('[school-calendar] school mail read skipped: %s' % type(e).__name__)
+            mail_hits = []
+        hits.extend(mail_hits)
+        trusted = [h for h in mail_hits
+                   if page_dates_trustworthy(clean_page_dates(h.get('dates')), as_of)]
+        if trusted:
+            mail_winner = max(trusted, key=lambda h: h.get('n_structure') or 0)
+
+    # (a2) Site-probe ICS. Skip when email already found closures.
+    probed_url, probed = (None, None)
+    if domain and not email_feed and not mail_winner:
         probed_url, probed = probe_domain(domain, http_get=http_get)
     structure = []
     if probed and probed.ok:
@@ -4861,7 +5128,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     # The public list is used only when this account named that school,
     # or this account's inbox has mail from that school's own site.
     registry_url = ''
-    if scan_pdfs and not email_feed and not structure:
+    if scan_pdfs and not email_feed and not structure and not mail_winner:
         pages = []
         try:
             public = public_calendar_source(school, sender_domains=seen)
@@ -4901,6 +5168,9 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     if email_feed:
         outcome = 'found_feed'
         winner = email_feed
+    elif mail_winner:
+        outcome = 'found_pdf'
+        winner = mail_winner
     elif probed and probed.ok and structure:
         outcome = 'found_feed'
         winner = {

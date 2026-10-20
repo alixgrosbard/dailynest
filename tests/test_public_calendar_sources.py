@@ -24,6 +24,28 @@ EXPECTED = {
         'html'),
     'walnut-acres': ('https://walnutacres.mdusd.org/calendar1', 'html'),
     'horace-mann': ('https://www.horacemann.org/calendar/page_148.ics', 'ics'),
+    'germantown-academy': ('https://www.germantownacademy.org/calendar', 'html'),
+    'heritage-preparatory': (
+        'https://www.heritageprep.org/academics/academic-calendar', 'html'),
+    'heritage': (
+        'https://www.heritageprep.org/academics/academic-calendar', 'html'),
+    'manhasset-public-schools': (
+        'https://www.manhassetschools.org/district-info/calendar', 'html'),
+    'hannah-senesh-community-day-school': (
+        'https://cdn.sanity.io/files/41r29cki/production/'
+        '8345a41bb813063ffc6e170d381390b58e901928.pdf', 'pdf'),
+    'harpeth-hall': (
+        'https://resources.finalsite.net/images/v1782242779/harpeth/'
+        'harpeth/harpeth/dljytuld30p1mwkuheei/2026-2027SchoolCalendar.pdf',
+        'pdf'),
+    'hyman-fine': (
+        'https://files-backend.assets.thrillshare.com/documents/asset/'
+        'uploaded_file/3035/Aps/d90debde-e904-4181-97ee-b19d0fa686e2/'
+        '2026-27-District-Academic-and-Events-Calendar.pdf', 'pdf'),
+    'el-monte-city-school-district': (
+        'https://4.files.edl.io/4ce1/05/19/26/'
+        '225636-866dfb78-31e1-49ba-bc05-661cd3b3e8d5.pdf', 'pdf'),
+    'holy-nativity-episcopal': ('https://www.hnes.us/calendar.cfm', 'html'),
 }
 FORBIDDEN = {'events', 'dates', 'user_id', 'account_id', 'school', 'name',
              'samples', 'title', 'date'}
@@ -435,3 +457,28 @@ def test_mail_from_the_site_lets_a_lookalike_name_fetch(tmp_path, monkeypatch):
         [{'name': 'Sam', 'school': 'Dalton Elementary'}],
         http_get=fake_get)
     assert any('dalton.org' in (u or '') for u in seen)
+
+
+def test_plain_heritage_needs_mail_from_heritage_prep():
+    """There are Heritage schools in many states. "Heritage" alone gets
+    the Atlanta school's page only with mail from heritageprep.org."""
+    assert pcs.lookup('Heritage') is None
+    assert pcs.lookup('Heritage', sender_domains=('heritageprep.org',))[
+        'url'].startswith('https://www.heritageprep.org/')
+    assert pcs.lookup('Heritage Preparatory School')['parser'] == 'html'
+
+
+def test_new_schools_answer_to_their_typed_names():
+    for typed, key in (('Germantown Academy', 'germantown-academy'),
+                       ('Manhasset Public Schools', 'manhasset-public-schools'),
+                       ('Hannah Senesh Community Day School',
+                        'hannah-senesh-community-day-school'),
+                       ('Harpeth Hall', 'harpeth-hall'),
+                       ('Hyman fine elementary school', 'hyman-fine'),
+                       ('El Monte City School District',
+                        'el-monte-city-school-district'),
+                       ('Holy Nativity Episcopal School',
+                        'holy-nativity-episcopal')):
+        assert pcs.lookup(typed) == pcs.entries()[key], typed
+    # A lookalike name with no mail from the school's site gets nothing.
+    assert pcs.lookup('Hyman Fine Middle School') is None

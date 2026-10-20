@@ -40,6 +40,33 @@ _SOURCES = {
         'https://walnutacres.mdusd.org/calendar1', 'html'),
     'horace-mann': (
         'https://www.horacemann.org/calendar/page_148.ics', 'ics'),
+    # Added 2026-10-20 from the nightly search report. Each is the
+    # school's or district's own page, read and checked by hand.
+    'germantown-academy': (
+        'https://www.germantownacademy.org/calendar', 'html'),
+    'heritage-preparatory': (
+        'https://www.heritageprep.org/academics/academic-calendar', 'html'),
+    # Typed as plain "Heritage": only with mail from heritageprep.org.
+    'heritage': (
+        'https://www.heritageprep.org/academics/academic-calendar', 'html'),
+    'manhasset-public-schools': (
+        'https://www.manhassetschools.org/district-info/calendar', 'html'),
+    'hannah-senesh-community-day-school': (
+        'https://cdn.sanity.io/files/41r29cki/production/'
+        '8345a41bb813063ffc6e170d381390b58e901928.pdf', 'pdf'),
+    'harpeth-hall': (
+        'https://resources.finalsite.net/images/v1782242779/harpeth/'
+        'harpeth/harpeth/dljytuld30p1mwkuheei/2026-2027SchoolCalendar.pdf',
+        'pdf'),
+    'hyman-fine': (
+        'https://files-backend.assets.thrillshare.com/documents/asset/'
+        'uploaded_file/3035/Aps/d90debde-e904-4181-97ee-b19d0fa686e2/'
+        '2026-27-District-Academic-and-Events-Calendar.pdf', 'pdf'),
+    'el-monte-city-school-district': (
+        'https://4.files.edl.io/4ce1/05/19/26/'
+        '225636-866dfb78-31e1-49ba-bc05-661cd3b3e8d5.pdf', 'pdf'),
+    'holy-nativity-episcopal': (
+        'https://www.hnes.us/calendar.cfm', 'html'),
 }
 
 # Names a parent can type that ARE this school. A longer name that only
@@ -66,6 +93,25 @@ _EXACT = {
     'horace mann': 'horace-mann',
     'horace mann school': 'horace-mann',
     'the horace mann school': 'horace-mann',
+    'germantown academy': 'germantown-academy',
+    'heritage preparatory school': 'heritage-preparatory',
+    'heritage preparatory': 'heritage-preparatory',
+    'heritage prep': 'heritage-preparatory',
+    'manhasset public schools': 'manhasset-public-schools',
+    'manhasset schools': 'manhasset-public-schools',
+    'manhasset ufsd': 'manhasset-public-schools',
+    'manhasset union free school district': 'manhasset-public-schools',
+    'hannah senesh community day school': 'hannah-senesh-community-day-school',
+    'hannah senesh': 'hannah-senesh-community-day-school',
+    'the senesh school': 'hannah-senesh-community-day-school',
+    'senesh': 'hannah-senesh-community-day-school',
+    'harpeth hall': 'harpeth-hall',
+    'harpeth hall school': 'harpeth-hall',
+    'hyman fine elementary school': 'hyman-fine',
+    'hyman fine elementary': 'hyman-fine',
+    'hyman fine': 'hyman-fine',
+    'el monte city school district': 'el-monte-city-school-district',
+    'holy nativity episcopal school': 'holy-nativity-episcopal',
 }
 
 _PARSERS = ('html', 'ics', 'pdf')
