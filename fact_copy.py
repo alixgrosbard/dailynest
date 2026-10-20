@@ -113,14 +113,19 @@ _Q = r'(?:[ \t]|>|&gt;)*'      # a quote prefix: "> ", "&gt; ", spaces
 _FORWARD_MARK_RE = re.compile(
     r'^' + _Q + r'(?:-{2,}\s*(?:forwarded|original)\s+message\s*-{2,}|'
     r'begin\s+forwarded\s+message\s*:)[ \t]*$', re.I | re.M)
-_HEADER_DATE_RE = re.compile(r'^' + _Q + r'(?:date|sent)\s*:\s*(.+)$', re.I | re.M)
-# Outlook: a "From:" line with "Sent:" (or "Date:") within the next lines.
+_DATE_HDR = r'(?:date|sent|gesendet|datum|envoy\u00e9|enviado|fecha)'
+_HEADER_DATE_RE = re.compile(r'^' + _Q + _DATE_HDR + r'\s*:\s*(.+)$', re.I | re.M)
+# Outlook: a "From:" line (or its German, French or Spanish word) with
+# "Sent:" (or "Date:") a few header lines below it.
 _OUTLOOK_RE = re.compile(
-    r'^' + _Q + r'from\s*:[^\n]*\n(?:' + _Q + r'(?:to|cc)\s*:[^\n]*\n)?'
-    + _Q + r'(?:sent|date)\s*:\s*([^\n]+)$', re.I | re.M)
-# Gmail's "On <date>, <name> wrote:", which a mail client may wrap.
-_WROTE_RE = re.compile(r'^' + _Q + r'on\s+((?:[^\n]|\n(?![ \t>]*\n)){6,200}?)\s*wrote:[ \t]*$',
-                       re.I | re.M)
+    r'^' + _Q + r'(?:from|von|de)\s*:[^\n]*\n(?:' + _Q
+    + r'(?:to|cc|bcc|reply-to|an|\u00e0|para|objet|betreff|asunto)\s*:[^\n]*\n){0,4}'
+    + _Q + _DATE_HDR + r'\s*:\s*([^\n]+)$', re.I | re.M)
+# Gmail's "On <date>, <name> wrote:" (also French, German and Spanish),
+# which a mail client may wrap.
+_WROTE_RE = re.compile(
+    r'^' + _Q + r'(?:on|le|am|el)\s+((?:[^\n]|\n(?![ \t>]*\n)){6,200}?)\s*'
+    r'(?:wrote|a \u00e9crit|schrieb|escribi\u00f3)\s*:[ \t]*$', re.I | re.M)
 _QUOTED_LINE_RE = re.compile(r'^(?:>|&gt;)', re.M)
 
 
@@ -130,6 +135,16 @@ def _header_day(value: str, outer: Optional[date], tz_name: str) -> Optional[dat
     with no year takes the latest such day on or before the outer email.
     None when the header cannot be read: relative days there are blank."""
     value = (value or '').strip()
+    d = _header_day_raw(value, outer, tz_name)
+    # A part cannot have been sent after the email that carries it: a
+    # later "Date:" is a field of the message (an event's date), not its
+    # send day.
+    if d is not None and outer is not None and d > outer:
+        return None
+    return d
+
+
+def _header_day_raw(value: str, outer: Optional[date], tz_name: str) -> Optional[date]:
     d = _sent_date(value, tz_name)
     if d is not None:
         return d
@@ -613,7 +628,12 @@ _BETWEEN_RE = re.compile(
 # A clock right after these words is when something ENDS, never a start.
 _END_CUE_RE = re.compile(
     r'\b(?:until|till|til|ends?|ending|end(?:s)? at|closes?|closing|'
-    r'through|thru)\s*(?:at\s*)?$', re.I)
+    r'through|thru|no later than|wraps? up|wrapping up|finish(?:es)?|done by|'
+    r'over by)\s*(?:at\s*)?$', re.I)
+# The text before a quoted clock that makes it the end of a range: "9 a.m.
+# - ", "from 9 to ".
+_RANGE_END_BEFORE_RE = re.compile(
+    r'\d(?::\d{2})?\s*(?:[ap]\.?\s*m\.?)?\s*(?:-|\u2013|\u2014|to|until|till)\s*$', re.I)
 _ZONE_AFTER_RE = re.compile(
     r'^\s*,?\s*((?i:pacific|mountain|central|eastern)|PT|PST|PDT|MT|MST|MDT|CT|CST|CDT|'
     r'ET|EST|EDT)\b')
@@ -709,6 +729,10 @@ def zone_for(text: str, lo: int, hi: int, at: Optional[int] = None) -> str:
     Pacific" line sets for the email. With two zones in one line ("1:00 PM
     PT / 4:00 PM ET") the zone nearest the clock wins, one written after
     it first. '' when nothing states one: the clock is the family's own."""
+    if at is not None:
+        right = _ZONE_AFTER_RE.match(text[at:hi])
+        if right:
+            return _zone_name(right.group(1))
     unit = text[lo:hi]
     found = []
     for m in _ZONE_IN_UNIT_RE.finditer(unit):
@@ -1323,6 +1347,22 @@ def date_vetoed(text: str, start: int, lo: int, hi: int) -> str:
     return ''
 
 
+_GENERIC_LABEL_WORDS = frozenset({'event', 'note', 'reminder', 'update', 'info', 'day',
+                                  'school', 'class', 'families', 'family'})
+
+
+def _label_in(label: str, text: str) -> bool:
+    """One of the label's own words (its first five letters, so "register"
+    finds "registration") is in ``text``. A label with no words of its own
+    names nothing, so it passes."""
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", label or '')
+             if w.casefold() not in _STOP and w.casefold() not in _GENERIC_LABEL_WORDS]
+    if not words:
+        return True
+    have = [w.casefold() for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", text or '')]
+    return any(t.startswith(w.casefold()[:5]) for w in words for t in have)
+
+
 def _plain_clause(sources: Dict[str, dict], fact: dict) -> bool:
     """The fact sits in a clause with no maybe, condition or negation."""
     text = (sources.get(fact.get('source')) or {}).get('text') or ''
@@ -1440,8 +1480,19 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
     anchor_text = (anchor_full[max(anchor['span']['start'], u_lo):
                                min(anchor['span']['end'], u_hi)] if anchor else '')
 
+    # With no item span, the label must be named in the sentence the row's
+    # facts come from: a "Book fair" row dated by "Picture day is Friday"
+    # is the wrong item, so none of that sentence's facts are its own.
+    label_named = (anchor is None or anchor['role'] == ANCHOR_ROLE
+                   or _label_in(label, unit_text))
+    if not label_named:
+        _counter(counts, 'label_not_in_sentence')
+
     tied = []
     for r in resolved:
+        if not label_named and r['role'] in DATE_ROLES + ('time', 'place', 'kid', 'amount'):
+            _blank(_ROLE_FIELD.get(r['role'], r['role']), r['role'], 'label_not_in_sentence')
+            continue
         tie = _within(sources, anchor, r)
         if tie is None and r['role'] == 'condition' and anchor is not None:
             # A condition is printed in the email's own words, so a
@@ -1549,7 +1600,8 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             # time span) must agree.
             v, _why = copy_time(text)
             full = (sources.get(r['span']['source']) or {}).get('text') or ''
-            if v and _END_CUE_RE.search(full[max(0, r['span']['start'] - 16):r['span']['start']]):
+            before = full[max(0, r['span']['start'] - 20):r['span']['start']]
+            if v and (_END_CUE_RE.search(before) or _RANGE_END_BEFORE_RE.search(before)):
                 # "open until 3:00 p.m.", quoted as just "3:00 p.m.".
                 v, _why = '', 'end_clock'
             if not v:
@@ -1705,12 +1757,16 @@ def build_letter(writer_payload: dict, emails: List[dict], children: List[dict],
                 continue
             row['_row_index'] = i
             built.append(row)
+        import fact_reader
         if reader is not None:
-            import fact_reader
             fact_reader.apply(built, sources, children, reader, counts)
             usage = getattr(reader, 'usage', None)
             if usage:
                 counts['reader_usage'] = dict(usage)
+        else:
+            # No second reader: a copied change or a copied done is never
+            # printed on the copier's word alone (hiding contract).
+            fact_reader.no_reader(built, counts)
         for row in built:
             if _expired(row, letter_day):
                 # The copied day itself proves it is over: history, not hidden.
@@ -2172,6 +2228,14 @@ def facts_report(parsed: dict) -> dict:
         'facts_blanked': sum(len(r.get('_blanked') or []) for r in rows),
         'deadline_unclear': int(counts.get('deadline_unclear', 0)),
         'neutral_notes': int(counts.get('neutral_note', 0)),
+        'check_lines': sum(1 for r in rows if r.get('_reader_note')),
+        'reader': parsed.get('_fact_copy_reader') or 'off',
+        'reader_calls': int(counts.get('reader_calls', 0)),
+        'reader_failed_calls': int(counts.get('reader_failed_calls', 0)),
+        'reader_skipped_parts': int(counts.get('reader_skipped_parts', 0)),
+        'reader_failures': list(counts.get('reader_failures') or []),
+        'reader_skip_reasons': list(counts.get('reader_skip_reasons') or []),
+        'reader_usage': dict(counts.get('reader_usage') or {}),
         'counts': counts,
     }
 

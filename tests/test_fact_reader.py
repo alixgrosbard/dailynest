@@ -86,8 +86,9 @@ def test_a_copied_cancel_the_reader_does_not_see_is_not_printed():
     rows = [{'kind': 'event', 'label': 'Soccer practice', 'kid': '', 'status': 'cancelled', 'facts': [
         _f('event_day', 'c', 'Soccer practice on Tuesday, October 27 is cancelled', value='2026-10-27'),
         _f('status', 'c', 'is cancelled')]}]
+    # Round 5 (B1): with no reader the copied cancel is not printed either.
     without = _build(rows, [em], None)['events'][0]
-    assert without['title'].endswith(': canceled')
+    assert without['title'] == 'Soccer practice' and 'check: may be cancelled' in without['description']
     reply = {'status': 'open', 'date': '2026-10-27', 'quotes': {'date': 'Tuesday, October 27'}}
     row = _build(rows, [em], fr.canned_reader([reply]))['events'][0]
     assert row['title'] == 'Soccer practice' and 'check: may be cancelled' in row['description']
@@ -197,3 +198,210 @@ def test_section_for_picks_the_part():
            'sections': [(0, date(2026, 10, 19)), (4, date(2026, 10, 15))]}
     assert fr.section_for(src, 5) == (4, 11, date(2026, 10, 15))
     assert fr.section_for(src, 1) == (0, 4, date(2026, 10, 19))
+
+
+# --------------------------------------------- review round 5 (PR 689, Oct 20)
+
+GOOD = {'status': 'open', 'date': '2026-10-27', 'start_time': '4:00 PM', 'place': 'Miller Field',
+        'quotes': {'date': 'Tuesday, October 27', 'start_time': '4:00 p.m.', 'place': 'Miller Field'}}
+
+
+def test_r5_the_reader_sees_the_label_not_the_writers_quote():
+    seen = []
+
+    def reader(req):
+        seen.append(req)
+        return [GOOD]
+    _build([_practice_row()], [PRACTICE], reader)
+    item = seen[0]['items'][0]
+    assert item['label'] == 'Soccer practice' and 'named_by' not in item
+    assert 'October 27' not in fr.build_prompt(seen[0]).split('EMAIL PART')[0]
+
+
+@pytest.mark.parametrize('reply', [42, 'nope', {'items': 'x'}, None])
+def test_r5_a_non_list_answer_agrees_with_nothing(reply):
+    parsed = _build([_practice_row()], [PRACTICE], lambda req: reply)
+    row = parsed['events'][0]
+    assert (row['date'], row['time'], row['location']) == ('', '', '')
+    assert 'check:' not in (row.get('description') or '')
+
+
+@pytest.mark.parametrize('reply', [{}, {'status': 'banana'}, {'status': 'cancelled', 'quotes': {}}])
+def test_r5_an_empty_or_unverifiable_answer_is_no_check_line(reply):
+    row = _build([_practice_row()], [PRACTICE], fr.canned_reader([reply]))['events'][0]
+    assert 'check:' not in (row.get('description') or '')
+
+
+def test_r5_a_quote_must_contain_the_value():
+    bad = dict(GOOD, quotes={'date': 'Tuesday, October 27', 'start_time': '4:00 p.m.', 'place': 'Coach'})
+    row = _build([_practice_row()], [PRACTICE], fr.canned_reader([bad]))['events'][0]
+    assert row['location'] == '' and row['date'] == '2026-10-27'
+    bad = dict(GOOD, quotes={'date': 'a', 'start_time': '4:00 p.m.', 'place': 'Miller Field'})
+    assert _build([_practice_row()], [PRACTICE], fr.canned_reader([bad]))['events'][0]['date'] == ''
+    bad = dict(GOOD, quotes={'date': 'Tuesday, October 27', 'start_time': 'Soccer', 'place': 'Miller Field'})
+    assert _build([_practice_row()], [PRACTICE], fr.canned_reader([bad]))['events'][0]['time'] == ''
+
+
+def test_r5_place_must_match_exactly():
+    em = _email('r', 'Hi,\n\nChess is Tuesday, October 27 in Room 12.\n\nClub')
+    rows = [{'kind': 'event', 'label': 'Chess', 'kid': '', 'status': 'open', 'facts': [
+        _f('event_day', 'r', 'Chess is Tuesday, October 27 in Room 12', value='2026-10-27'),
+        _f('place', 'r', 'Room 12')]}]
+    rep = {'status': 'open', 'date': '2026-10-27', 'place': 'Room 1',
+           'quotes': {'date': 'Tuesday, October 27', 'place': 'Room 1'}}
+    assert _build(rows, [em], fr.canned_reader([rep]))['events'][0]['location'] == ''
+    rep = dict(rep, place='Room 12', quotes={'date': 'Tuesday, October 27', 'place': 'Room 12'})
+    assert _build(rows, [em], fr.canned_reader([rep]))['events'][0]['location'] == 'Room 12'
+
+
+def test_r5_item_numbers_may_come_back_as_strings(monkeypatch):
+    import oneshot_digest as od
+    reply = dict(GOOD, n='0')
+    resp = SimpleNamespace(content=[SimpleNamespace(type='text', text=__import__('json').dumps({'items': [reply]}))],
+                           usage=SimpleNamespace(input_tokens=10, output_tokens=10))
+    monkeypatch.setattr(od, '_messages_create', lambda client, **kw: resp)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
+    reader = fr.make_reader(client=object(), model='gpt-5.6-sol', writer_model='grok-4.6')
+    assert _build([_practice_row()], [PRACTICE], reader)['events'][0]['date'] == '2026-10-27'
+
+
+def test_r5_the_vendor_check_uses_the_writers_actual_model():
+    with pytest.raises(RuntimeError):
+        fr.make_reader(client=object(), model='gpt-5.6-sol', writer_model='gpt-5.6-sol')
+    with pytest.raises(RuntimeError):
+        fr.make_reader(client=object(), model='claude-sonnet-4-6', writer_model='claude-opus-4-7')
+    with pytest.raises(RuntimeError):
+        fr.make_reader(client=object(), model='mystery-model', writer_model='grok-4.6')
+    assert callable(fr.make_reader(client=object(), model='gpt-5.6-sol', writer_model='grok-4.6'))
+
+
+def test_r5_a_reply_with_no_usage_is_unpriced_not_free(monkeypatch):
+    import oneshot_digest as od
+    resp = SimpleNamespace(content=[SimpleNamespace(type='text', text='{"items": []}')], usage=None)
+    monkeypatch.setattr(od, '_messages_create', lambda client, **kw: resp)
+    logged = []
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda resp, caller, model, uid: logged.append(caller))
+    reader = fr.make_reader(client=object(), model='gpt-5.6-sol', writer_model='grok-4.6')
+    _build([_practice_row()], [PRACTICE], reader)
+    assert reader.usage['priced'] is False and reader.usage['usd'] is None
+    assert logged == ['fact_reader']
+
+
+def test_r5_a_per_letter_call_cap(monkeypatch):
+    calls = []
+
+    def reader(req):
+        calls.append(1)
+        return [GOOD for _ in req['items']]
+    reader.max_calls = 1
+    emails = [PRACTICE, _email('q', 'Hi,\n\nPiano is Wednesday, October 28.\n\nStudio')]
+    rows = [_practice_row(), {'kind': 'event', 'label': 'Piano', 'kid': '', 'status': 'open', 'facts': [
+        _f('event_day', 'q', 'Piano is Wednesday, October 28', value='2026-10-28')]}]
+    parsed = _build(rows, emails, reader)
+    assert len(calls) == 1 and parsed['_fact_copy_counts']['reader_skipped_parts'] == 1
+    assert parsed['events'][1]['date'] == ''
+
+
+def test_r5_the_send_window_is_checked_before_every_call():
+    calls = []
+
+    def reader(req):
+        calls.append(1)
+        return [GOOD for _ in req['items']]
+    reader.before_call = lambda: False
+    parsed = _build([_practice_row()], [PRACTICE], reader)
+    assert calls == [] and parsed['_fact_copy_counts']['reader_skipped_parts'] == 1
+
+
+def test_r5_a_big_part_is_asked_in_chunks():
+    calls = []
+
+    def reader(req):
+        calls.append(len(req['items']))
+        return [None for _ in req['items']]
+    rows = [_practice_row() for _ in range(fr.ITEMS_PER_CALL + 3)]
+    _build(rows, [PRACTICE], reader)
+    assert calls == [fr.ITEMS_PER_CALL, 3]
+
+
+@pytest.mark.parametrize('body,day', [
+    ('FYI\n\nFrom: Coach\nTo: Parents\nCc: Office\nSent: Thursday, October 15, 2026 9:00 AM\nSubject: x\n\nHi.', date(2026, 10, 15)),
+    ('FYI\n\nVon: Coach\nGesendet: Donnerstag, 15. Oktober 2026 09:00\nAn: Eltern\n\nHallo.', None),
+    ('FYI\n\nLe jeu. 15 oct. 2026 à 09:00, Coach a écrit :\n> Bonjour.', date(2026, 10, 15)),
+])
+def test_r5_more_forward_headers(body, day):
+    src = fc.build_sources([_email('h', body)], UID, 'America/New_York')['h']
+    assert len(src['sections']) == 2
+    assert src['sections'][1][1] == day
+
+
+def test_r5_a_body_date_after_the_outer_send_day_is_not_a_send_day():
+    body = 'FYI\n\n---------- Forwarded message ---------\nFrom: Coach\nDate: Friday, October 30, 2026\n\nHi.'
+    src = fc.build_sources([_email('d', body)], UID, 'America/New_York')['d']
+    assert src['sections'][1][1] is None
+
+
+@pytest.mark.parametrize('text,quote,zone', [
+    ('Call at 4 p.m. Eastern (1 p.m. Pacific).', '4 p.m.', 'Eastern'),
+    ('Call at 4 p.m. Eastern (1 p.m. Pacific).', '1 p.m.', 'Pacific'),
+    ('Call at 4 pm eastern.', '4 pm', 'Eastern'),
+    ('Call (4:00 PM Eastern).', '4:00 PM', 'Eastern'),
+])
+def test_r5_zone_variants(text, quote, zone):
+    at = text.index(quote) + len(quote)
+    assert fc.zone_for(text, 0, len(text), at=at) == zone
+
+
+@pytest.mark.parametrize('text,quote', [
+    ('Open house 9 a.m. – 3 p.m. on Friday, October 23.', '3 p.m.'),
+    ('Open house from 9 to 3 p.m. on Friday, October 23.', '3 p.m.'),
+    ('Pick up no later than 3 p.m. on Friday, October 23.', '3 p.m.'),
+    ('The fair wraps up at 3 p.m. on Friday, October 23.', '3 p.m.'),
+])
+def test_r5_an_end_clock_quoted_alone_is_never_the_start(text, quote):
+    em = _email('t', 'Hi,\n\n' + text + '\n\nPTO')
+    rows = [{'kind': 'event', 'label': 'Open house fair', 'kid': '', 'status': 'open', 'facts': [
+        _f('item', 't', text.rstrip('.')),
+        _f('time', 't', quote, value='3:00 PM')]}]
+    assert _build(rows, [em], None)['events'][0]['time'] == ''
+
+
+def test_r5_amount_is_read_too():
+    em = _email('a', 'Hi,\n\nThe field trip on Friday, October 23 costs $15.\n\nPTO')
+    rows = [{'kind': 'event', 'label': 'Field trip', 'kid': '', 'status': 'open', 'facts': [
+        _f('event_day', 'a', 'The field trip on Friday, October 23 costs $15', value='2026-10-23'),
+        _f('amount', 'a', '$15', value='$15')]}]
+    rep = {'status': 'open', 'date': '2026-10-23', 'amount': '$12',
+           'quotes': {'date': 'Friday, October 23', 'amount': '$15'}}
+    assert '$15' not in (_build(rows, [em], fr.canned_reader([rep]))['events'][0].get('description') or '')
+
+
+def test_r5_a_canned_writer_with_no_model_gets_no_reader():
+    import fact_copy_compare as fcc
+    capture = {'format': 1, 'letter_day': '2026-10-20', 'emails': [PRACTICE]}
+    res = fcc.run_family(capture, children=[], user_id=UID, tz_name='America/New_York',
+                         family_label='f', delivered={'html': '', 'source': 'missing', 'why': 'x'},
+                         writer_payload={'rows': [_practice_row()]}, with_reader=True)
+    assert res['refused'] and 'writer' in res['reader_error']
+
+
+def test_r5_the_page_shows_the_readers_calls_and_cost(monkeypatch):
+    import fact_copy_compare as fcc
+    import oneshot_digest as od
+    text = __import__('json').dumps({'items': [dict(GOOD, n=0)]})
+    resp = SimpleNamespace(content=[SimpleNamespace(type='text', text=text)],
+                           usage=SimpleNamespace(input_tokens=2000, output_tokens=150))
+    monkeypatch.setattr(od, '_messages_create', lambda client, **kw: resp)
+    monkeypatch.setattr(od, '_log_oneshot_call', lambda *a, **k: None)
+    import llm_client
+    monkeypatch.setattr(llm_client, 'make_check_client', lambda **kw: object())
+    monkeypatch.setattr(od, 'deep_review_model', lambda fallback=None: 'gpt-5.6-sol')
+    capture = {'format': 1, 'letter_day': '2026-10-20',
+               'emails': [dict(PRACTICE, writer_text=PRACTICE['body'])]}
+    res = fcc.run_family(capture, children=[], user_id=UID, tz_name='America/New_York',
+                         family_label='f', delivered={'html': '', 'source': 'missing', 'why': 'x'},
+                         writer_payload={'rows': [_practice_row()]}, with_reader=True,
+                         writer_model='grok-4.6')
+    assert res['report']['reader_calls'] == 1 and res['report']['reader_usage']['usd'] > 0
+    assert '1 call(s)' in res['page'] and 'gpt-5.6-sol' in res['page']
+    assert 'reader_calls=1' in fcc.log_summary(dict(res, handle='f'))

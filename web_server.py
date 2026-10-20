@@ -25156,6 +25156,11 @@ def admin_fact_copy_shadow():
                /admin/oneshot-shadows; refused while any letter is being
                written or inside a send window, one run at a time, and
                asks again before each family
+           &reader=1 also runs the independent second reader (another
+               vendor than the writer, at most 40 calls and 5 minutes a
+               letter, send window re-checked before every call); its
+               calls, failures, tokens and cost are on the page and in the
+               log line
     """
     if not _admin_key_ok():
         return {'error': 'not found'}, 404
@@ -25199,10 +25204,17 @@ def admin_fact_copy_shadow():
                           f'{fact_copy_compare.family_handle(e)}: '
                           f'{"send window" if busy else "a letter is being written"}')
                     break
+                def _still_quiet():
+                    # Asked again before every reader call, not just
+                    # between families.
+                    b, _h, _w = send_window.clock_state()
+                    k, err2 = send_window.digests_in_flight(Database())
+                    return not (b or err2 or k)
+
                 try:
                     res = fact_copy_compare.shadow_for_family(
                         Database(), e, file=file, day=day, execute=True,
-                        with_reader=with_reader)
+                        with_reader=with_reader, before_call=_still_quiet)
                     print(f'[fact-copy] done {fact_copy_compare.log_summary(res)}')
                 except Exception as exc:  # noqa: BLE001
                     print(f'[fact-copy] {fact_copy_compare.family_handle(e)} '

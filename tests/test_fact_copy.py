@@ -255,12 +255,23 @@ def test_three_states_of_missing_evidence():
 
 
 def test_a_plain_status_in_the_rows_own_sentence_closes_it():
+    import fact_reader
     em = _email('c', TUE, "Maya's chess registration is confirmed.")
-    parsed = _build([_row('todo', 'Register for chess',
-                          [_f('item', 'c', "Maya's chess registration is confirmed"),
-                           _f('ask', 'c', 'chess registration'),
-                           _f('status', 'c', 'registration is confirmed')], status='done')], [em])
-    assert [h['task'] for h in parsed['_fact_copy_history']] == ['Register for chess']
+
+    def rows():
+        return [_row('todo', 'Register for chess',
+                     [_f('item', 'c', "Maya's chess registration is confirmed"),
+                      _f('ask', 'c', 'chess registration'),
+                      _f('status', 'c', 'registration is confirmed')], status='done')]
+    # Round 5: a done leaves the active list only when the second reader
+    # agrees; on the copier's word alone it stays, with a check line.
+    alone = _build(rows(), [em])
+    assert not alone['_fact_copy_history']
+    assert 'check: may already be done' in alone['action_items'][0]['description']
+    reader = fact_reader.canned_reader([{'status': 'done', 'quotes': {'status': 'registration is confirmed'}}])
+    both = fc.build_letter({'rows': _with_writer_reading(rows(), [em])}, [em], KIDS, UID,
+                           'America/New_York', '2026-10-16', reader=reader)
+    assert [h['task'] for h in both['_fact_copy_history']] == ['Register for chess']
 
 
 def test_a_status_the_span_does_not_prove_leaves_the_to_do_open():

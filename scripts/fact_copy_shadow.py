@@ -43,6 +43,8 @@ def main(argv=None):
     ap.add_argument('--reader', action='store_true',
                     help='also run the independent second reader (another vendor than '
                          'the writer; one call per email part)')
+    ap.add_argument('--writer-model', help='the model that wrote --writer rows; the '
+                    'reader refuses to run without it, so it can prove another vendor')
     args = ap.parse_args(argv)
 
     import fact_copy_compare as fcc
@@ -68,18 +70,17 @@ def main(argv=None):
         with open(args.delivered, encoding='utf-8') as fh:
             delivered = {'html': fh.read(), 'source': 'resend', 'why': ''}
 
-    reader = None
-    if args.reader:
-        import fact_reader
-        reader = fact_reader.make_reader()
     result = fcc.run_family(capture, children=kids,
                             user_id=str(capture.get('user_id') or 'shadow'),
                             tz_name=args.tz, family_label=args.label,
-                            delivered=delivered, writer_payload=writer, reader=reader)
+                            delivered=delivered, writer_payload=writer,
+                            with_reader=args.reader, writer_model=args.writer_model or '')
+    if result.get('reader_error'):
+        print(result['reader_error'])
     summary = {'inventory_status': inv['status'], 'refused': result['refused'],
                'report': result['report'], 'differences': result['differences'],
                'writer': result['writer'],
-               'reader_usage': dict(getattr(reader, 'usage', {}) or {})}
+               'reader_usage': result['report'].get('reader_usage') or {}}
     print(json.dumps(summary, indent=1, default=str))
     if args.out:
         os.makedirs(args.out, exist_ok=True)

@@ -258,6 +258,21 @@ def comparison_page(*, family_label: str, inv: dict, delivered: dict,
     """One HTML page. The grading columns are empty on purpose."""
     esc = _html.escape
     day = inv.get('letter_day') or ''
+    usage = report.get('reader_usage') or {}
+    if report.get('reader', 'off') == 'off':
+        reader_line = 'off (copied changes and copied "done" stay open with a check line)'
+    else:
+        cost = usage.get('usd')
+        reader_line = esc(
+            f"{usage.get('model') or report.get('reader')} ({usage.get('vendor') or ''}), "
+            f"writer {usage.get('writer_model') or '?'}; {report.get('reader_calls', 0)} call(s), "
+            f"{report.get('reader_failed_calls', 0)} failed "
+            f"({', '.join(report.get('reader_failures') or []) or 'none'}), "
+            f"{report.get('reader_skipped_parts', 0)} skipped "
+            f"({', '.join(report.get('reader_skip_reasons') or []) or 'none'}); "
+            f"{usage.get('input_tokens', 0)} in / {usage.get('output_tokens', 0)} out tokens, "
+            f"cost {'unknown' if cost is None else f'about ${cost:.3f} at list price'}; "
+            f"check lines {report.get('check_lines', 0)}")
     d_rows = letter_rows(delivered.get('html') or '', day)
     s_rows = letter_rows(shadow_html or '', day)
 
@@ -312,6 +327,7 @@ Capture built {esc(inv.get('built_at') or '')}, code {esc(inv.get('code') or '')
 blanked {report.get('facts_blanked', 0)}, deadline unclear {report.get('deadline_unclear', 0)},
 neutral notes {report.get('neutral_notes', 0)}, kept in history {report.get('history', 0)}.
 Writer: {writer_line}
+<br><b>Second reader:</b> {reader_line}
 <br><b>Rows the renderer did not print as copied</b> (renderer passes, not this path):
 <ul>{diffs or '<li>none</li>'}</ul></div>
 <div class="pair"><div><h2>Delivered</h2><iframe sandbox srcdoc="{srcdoc_d}"></iframe></div>
@@ -344,7 +360,8 @@ def household_ids(db, user_id: str) -> List[str]:
 def run_family(capture: dict, *, children: List[dict], user_id: str, tz_name: str,
                family_label: str, delivered: dict, writer_payload: Optional[dict] = None,
                client=None, model=None, household: Optional[List[str]] = None,
-               reader=None) -> dict:
+               reader=None, with_reader: bool = False, writer_model: str = '',
+               before_call=None) -> dict:
     """Build the shadow letter from one capture and lay it beside the
     delivered one. ``writer_payload`` given: no model call (canned rows).
     ``reader``: the independent second reader (``fact_reader``), off
@@ -364,8 +381,23 @@ def run_family(capture: dict, *, children: List[dict], user_id: str, tz_name: st
             writer['vendor'] = llm_client.writer_vendor()
         except Exception:
             pass
-    parsed = fact_copy.build_letter(writer_payload, emails, children, user_id, tz_name, day,
-                                    household_ids=household, reader=reader)
+    reader_error = ''
+    if with_reader and reader is None:
+        # Built after the writer, so the vendor check reads the model that
+        # actually wrote these rows (a canned file must say which model).
+        import fact_reader
+        actual = (writer.get('model') or writer_model
+                  or (writer_payload.get('_writer') or {}).get('model') or 'unknown')
+        try:
+            reader = fact_reader.make_reader(writer_model=actual, user_id=user_id)
+            reader.before_call = before_call
+        except Exception as exc:  # noqa: BLE001
+            reader_error = f'second reader not built: {exc}'[:300]
+    if with_reader and reader is None:
+        parsed = {'error': reader_error or 'second reader not built', 'error_code': 'reader'}
+    else:
+        parsed = fact_copy.build_letter(writer_payload, emails, children, user_id, tz_name, day,
+                                        household_ids=household, reader=reader)
     if parsed.get('error'):
         shadow_html = ''
         diffs = [{'title': '(whole letter)', 'what': 'refused: ' + parsed['error']}]
@@ -379,7 +411,8 @@ def run_family(capture: dict, *, children: List[dict], user_id: str, tz_name: st
                            differences=diffs, report=report, writer=writer)
     return {'inventory': inv, 'shadow_html': shadow_html, 'page': page,
             'report': report, 'differences': diffs, 'parsed': parsed,
-            'writer': writer, 'refused': bool(parsed.get('error'))}
+            'writer': writer, 'refused': bool(parsed.get('error')),
+            'reader_error': reader_error}
 
 
 # ------------------------------------------------- the shadow run on the box
@@ -410,7 +443,7 @@ def pick_capture(user_id: str, file: str = '', day: str = PILOT_DAY):
 
 def shadow_for_family(db, email: str, *, file: str = '', day: str = PILOT_DAY,
                       execute: bool = False, writer_payload: Optional[dict] = None,
-                      fetch_fn=None, with_reader: bool = False) -> dict:
+                      fetch_fn=None, with_reader: bool = False, before_call=None) -> dict:
     """One pilot family. Dry (``execute`` False): the capture's inventory
     only, no model call, nothing saved. Execute: one writer call, the
     shadow letter and the comparison page saved to the shadow folder.
@@ -440,20 +473,13 @@ def shadow_for_family(db, email: str, *, file: str = '', day: str = PILOT_DAY,
     tz_name = str(user.get('timezone') or 'America/New_York')
     delivered = delivered_for_capture(db, user['id'], capture, fetch_fn=fetch_fn)
     handle = family_handle(email)
-    reader = None
-    if with_reader:
-        import fact_reader
-        try:
-            reader = fact_reader.make_reader()
-        except Exception as exc:  # noqa: BLE001
-            out['reader_error'] = f'second reader not available: {type(exc).__name__}'
-            return out
     result = run_family(capture, children=children, user_id=str(user['id']),
                         tz_name=tz_name, family_label=handle,
                         delivered=delivered, writer_payload=writer_payload,
-                        household=household_ids(db, str(user['id'])), reader=reader)
-    if reader is not None:
-        out['reader_usage'] = dict(getattr(reader, 'usage', {}) or {})
+                        household=household_ids(db, str(user['id'])),
+                        with_reader=with_reader, before_call=before_call)
+    out['reader_error'] = result.get('reader_error') or ''
+    out['reader_usage'] = dict(result['report'].get('reader_usage') or {})
     import oneshot_digest as od
     base = f'{handle}-factcopy@shadow.example'
     out['delivered_source'] = delivered.get('source')
@@ -486,4 +512,9 @@ def log_summary(res: dict) -> str:
             f"rows={rep.get('rows', 0)} copied={rep.get('facts_copied', 0)} "
             f"blanked={rep.get('facts_blanked', 0)} "
             f"render_differences={len(res.get('render_differences') or [])} "
+            f"reader={rep.get('reader', 'off')} reader_calls={rep.get('reader_calls', 0)} "
+            f"reader_failed={rep.get('reader_failed_calls', 0)} "
+            f"reader_skipped={rep.get('reader_skipped_parts', 0)} "
+            f"reader_usd={(rep.get('reader_usage') or {}).get('usd', 'n/a')} "
+            f"reader_error={'yes' if res.get('reader_error') else 'no'} "
             f"saved={'yes' if res.get('comparison') else 'no'}")
