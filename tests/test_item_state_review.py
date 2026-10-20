@@ -73,3 +73,45 @@ def test_change_words_in_the_newsletter_subject_never_move_an_item():
     s=build(U,[ev('Book fair','2026-10-20',message_id='a',sent_at='2026-10-01T09:00'),
                ev('Book fair','2026-10-27',context='Weekly news: picture day rescheduled to Oct 27',message_id='b',sent_at='2026-10-08T09:00')],kids=KIDS)
     assert len(s.records)==2
+
+
+# --- second review round (2026-10-20) ---
+def test_a_signup_confirmed_swallowed():
+    s=build(U,[task('Sign up for chess club','2026-10-20',sent_at='2026-10-01T09:00',message_id='a'),
+               task('Sign-up confirmed for chess club',sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
+    assert [r.status for r in s.records.values()]==[DONE]
+def test_a2_rsvp_received():
+    s=build(U,[task("RSVP to Lila's birthday party",'2026-10-20',sent_at='2026-10-01T09:00',message_id='a'),
+               task("RSVP received for Lila's birthday party",sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
+    assert [r.status for r in s.records.values()]==[DONE]
+def test_a3_order_confirmed():
+    s=build(U,[task("Order the yearbook",'2026-10-20',sent_at='2026-10-01T09:00',message_id='a'),
+               task("Order confirmed: yearbook",sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
+    assert [r.status for r in s.records.values()]==[DONE]
+def test_b_move_long_gap():
+    s=build(U,[ev('Mira: soccer game','2026-10-24',kid='Mira',sent_at='2026-10-01T09:00',message_id='a'),
+               ev('Mira: soccer game','2026-10-31',kid='Mira',text='Game postponed because of the rain forecast, now Oct 31',sent_at='2026-10-20T09:00',message_id='b')],kids=KIDS)
+    assert len(s.records)==1
+def test_b2_rain_date():
+    s=build(U,[ev('Fall festival','2026-10-24',sent_at='2026-10-01T09:00',message_id='a'),
+               ev('Fall festival','2026-10-25',text='Rescheduled: the rain date is Sunday Oct 25',sent_at='2026-10-20T09:00',message_id='b')],kids=KIDS)
+    assert len(s.records)==1
+def test_d_move_with_cancel_explanation():
+    s=build(U,[ev('Mira: soccer game','2026-10-24',kid='Mira',sent_at='2026-10-01T09:00',message_id='a'),
+               ev('Mira: soccer game','2026-10-31',kid='Mira',text="Saturday's game was cancelled due to rain and has been rescheduled to Oct 31",sent_at='2026-10-20T09:00',message_id='b')],kids=KIDS)
+    r=list(s.records.values()); assert len(r)==1 and r[0].status==OPEN and r[0].day()=='2026-10-31'
+def test_d2_makeup_created_cancelled():
+    s=build(U,[ev('Make-up soccer game','2026-10-31',text='Make-up for the game cancelled on Oct 3',sent_at='2026-10-20T09:00',message_id='b')],kids=KIDS)
+    assert list(s.records.values())[0].status==OPEN
+def test_e_plain_repeat_split():
+    s=build(U,[ev('Mira: soccer practice','2026-10-24',kid='Mira',time='16:00',sent_at='2026-10-01T09:00',message_id='a'),
+               ev('Mira: soccer','2026-10-24',kid='Mira',time='16:00',sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
+    assert len(s.records)==1
+def test_e2_untimed_repeat_with_place_word():
+    s=build(U,[ev('Spring concert','2026-11-05',time='19:00',sent_at='2026-10-01T09:00',message_id='a'),
+               ev('Spring concert at Lincoln Hall','2026-11-05',sent_at='2026-10-02T09:00',message_id='b')],kids=KIDS)
+    assert len(s.records)==1
+def test_f_kid_named_will():
+    s=build(U,[task('Register for fall soccer','2026-10-20',kid='Mira',sent_at='2026-10-01T09:00',message_id='a'),
+               task("Thanks for registering Mira for fall soccer",text='You will get a schedule soon',sent_at='2026-10-02T09:00',message_id='b')],kids=('Mira','Will'))
+    assert [r.status for r in s.records.values()]==[DONE]

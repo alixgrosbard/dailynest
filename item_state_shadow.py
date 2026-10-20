@@ -123,11 +123,12 @@ def parent_actions_from(row, kind):
     return out
 
 
-def parent_decisions(db, user_id):
+def parent_decisions(db, user_id, strict=False):
     """Fix It decisions the parent made (a kid, a date, a stop), read-only.
     Each row: dict with item_kind, item_id, decision_action, new_child,
     new_date, created_at, undone_at."""
-    return _rows(db, 'parent_item_decisions', user_id, '1970-01-01')
+    return _rows(db, 'parent_item_decisions', user_id, '1970-01-01',
+                 strict=strict)
 
 
 def actions_from_decision(row):
@@ -165,13 +166,24 @@ def build_as_of(user_id, events, actions, cutoff, kids=(), decisions=()):
             mentions.append(m)
             acts.extend(a for a in parent_actions_from(row, kind)
                         if not a.at or a.at <= cutoff)
+    series_notes = []
     for row in decisions or ():
         undone = _stamp(row.get('undone_at'))
         if undone and undone <= cutoff:
             continue                       # the parent took it back
-        acts.extend(a for a in actions_from_decision(row)
-                    if not a.at or a.at <= cutoff)
-    return item_state.build(user_id, mentions, acts, kids=kids)
+        if _stamp(row.get('created_at')) > cutoff:
+            continue
+        acts.extend(actions_from_decision(row))
+        if _s(row.get('scope')) not in ('', 'occurrence'):
+            # A series-wide fix is applied to the row it was made on only;
+            # the stored rows carry no series key to find the others by.
+            series_notes.append({
+                'title': _s(row.get('title_normalized')),
+                'message_id': _s(row.get('source_email_id')),
+                'why': 'series_decision_applied_to_one_row'})
+    state = item_state.build(user_id, mentions, acts, kids=kids)
+    state.unresolved.extend(series_notes)
+    return state
 
 
 def _row_day(row, kind):

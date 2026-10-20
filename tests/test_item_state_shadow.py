@@ -34,6 +34,11 @@ class FakeDb:
               source_email_id TEXT, source_subject TEXT, created_at TEXT,
               done INTEGER DEFAULT 0, done_at TEXT, dismissed_at TEXT,
               hidden_at TEXT);
+            CREATE TABLE parent_item_decisions (decision_id TEXT,
+              user_id TEXT, item_kind TEXT, item_id TEXT,
+              scope TEXT DEFAULT 'occurrence', source_email_id TEXT,
+              decision_action TEXT, title_normalized TEXT, new_child TEXT,
+              new_date TEXT, created_at TEXT, undone_at TEXT);
         """)
         self.history = []
         self.writes = 0
@@ -174,15 +179,14 @@ def test_no_send_path_imports_the_shadow_modules():
 
 def test_a_fix_it_date_correction_wins_and_an_undone_one_does_not():
     db = FakeDb()
-    db._conn.execute("""CREATE TABLE parent_item_decisions (decision_id TEXT,
-        user_id TEXT, item_kind TEXT, item_id TEXT, decision_action TEXT,
-        new_child TEXT, new_date TEXT, created_at TEXT, undone_at TEXT)""")
     db.ev('e1', 'Book fair', '2026-10-14', '2026-10-01 09:00:00')
     db.ev('e2', 'Book fair moved to Oct 21', '2026-10-21',
           '2026-10-08 09:00:00')
     db._conn.execute(
-        "INSERT INTO parent_item_decisions VALUES ('d1', ?, 'event', 'e1', "
-        "'correct', NULL, '2026-10-15', '2026-10-02 09:00:00', NULL)", (U,))
+        "INSERT INTO parent_item_decisions (decision_id, user_id, item_kind, "
+        "item_id, decision_action, new_date, created_at) VALUES ('d1', ?, "
+        "'event', 'e1', 'correct', '2026-10-15', '2026-10-02 09:00:00')",
+        (U,))
     state = shadow.build_as_of(
         U, shadow._rows(db, 'pending_events', U, '1970'), [], '9999',
         decisions=shadow.parent_decisions(db, U))
@@ -195,3 +199,17 @@ def test_a_fix_it_date_correction_wins_and_an_undone_one_does_not():
         decisions=shadow.parent_decisions(db, U))
     (rec,) = state.records.values()
     assert rec.day() == '2026-10-21'
+
+
+def test_a_series_wide_fix_is_reported_not_silently_narrowed():
+    db = FakeDb()
+    db.ev('e1', 'Swim lesson', '2026-10-06', '2026-10-01 09:00:00')
+    db._conn.execute(
+        "INSERT INTO parent_item_decisions (decision_id, user_id, item_kind, "
+        "item_id, scope, decision_action, title_normalized, new_child, "
+        "created_at) VALUES ('d1', ?, 'event', 'e1', 'series', 'correct', "
+        "'swim lesson', 'Mira', '2026-10-02 09:00:00')", (U,))
+    state = shadow.build_as_of(
+        U, shadow._rows(db, 'pending_events', U, '1970'), [], '9999',
+        decisions=shadow.parent_decisions(db, U))
+    assert state.unresolved[-1]['why'] == 'series_decision_applied_to_one_row'

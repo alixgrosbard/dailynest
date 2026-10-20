@@ -199,7 +199,7 @@ def _parent_plan(user_id, state, events, actions, decisions=()):
 def plan_backfill(db, user_id, now=None):
     """Dry run for one family. Reads only; writes nothing anywhere."""
     events, actions = _family_rows(db, user_id)
-    decisions = item_state_shadow.parent_decisions(db, user_id)
+    decisions = item_state_shadow.parent_decisions(db, user_id, strict=True)
     state = item_state_shadow.build_as_of(
         user_id, events, actions, '9999', kids=_kids(db, user_id),
         decisions=decisions)

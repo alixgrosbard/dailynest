@@ -144,28 +144,47 @@ _CANCEL_RE = re.compile(
     r"has been scrapped)\b")
 _NOT_CANCELLED_RE = re.compile(
     r"\b(not|never|no longer) (been |be )?cancel+ed\b|"
-    r"\bcancel+ed (classes|sessions) (will be|are) (made up|rescheduled)")
+    r"\bcancel+ed (classes|sessions) (will be|are) (made up|rescheduled)|"
+    r"\b(make-?up|rain[- ]date|replacement)\b")
 _POSTPONE_RE = re.compile(r'\b(postponed|delayed until further notice)\b')
-_DATE_CHANGE_RE = re.compile(
-    r"\b(?:moved|rescheduled|postponed|pushed back|pushed|changed|"
-    r"new date(?: is)?|now (?:on|being held on|scheduled for))"
-    r"\W+(?:\w+\W+){0,3}?(?:to|until|for|on)?\W*" + _DAY_TOKEN)
-_TIME_CHANGE_RE = re.compile(
-    r"\b(?:new time(?: is)?|now (?:starts? |begins? )?at|"
-    r"(?:moved|rescheduled|changed) (?:to|for)|"
-    r"will now (?:start|begin) at|(?:starts?|begins?) (?:later|earlier),? at)"
-    r"\W*(?:\w+\W+){0,2}?" + _CLOCK_TOKEN)
+_SENTENCE_SPLIT_RE = re.compile(r'(?<!\b[a-z])[.!?;\n]+\s*')
+
+
+class _SameSentence:
+    """A change word and a date (or clock) in the SAME sentence. "Wear
+    sneakers instead of boots" has no date; "Game postponed because of
+    the rain forecast, now Oct 31" has both."""
+
+    def __init__(self, change, token):
+        self.change = re.compile(change)
+        self.token = re.compile(token)
+
+    def search(self, ev):
+        for sentence in _SENTENCE_SPLIT_RE.split(ev or ''):
+            if self.change.search(sentence) and self.token.search(sentence):
+                return True
+        return False
+
+
+_DATE_CHANGE_RE = _SameSentence(
+    r"\b(moved|rescheduled|postponed|pushed back|changed|new date|"
+    r"rain[- ]date|make-?up (date|day)|now (on |being held on |"
+    r"scheduled for )?" + _DAY_TOKEN + r")", r"\b" + _DAY_TOKEN)
+_TIME_CHANGE_RE = _SameSentence(
+    r"\b(new time|now (starts? |begins? )?at|rescheduled|moved|changed|"
+    r"will now (start|begin)|(starts?|begins?) (later|earlier))\b",
+    _CLOCK_TOKEN)
 _PLACE_CHANGE_RE = re.compile(
     r"\b(new location|location change|moved to the|now (held )?(at|in) the|"
     r"will now be (held )?(at|in) the)\b")
-_DEADLINE_CHANGE_RE = re.compile(
-    r"\b(?:extended|new deadline(?: is)?|now due|"
-    r"(?:deadline|due date) (?:has been )?(?:moved|changed))"
-    r"\W+(?:\w+\W+){0,3}?(?:to|until|by|on)?\W*" + _DAY_TOKEN)
+_DEADLINE_CHANGE_RE = _SameSentence(
+    r"\b(extended|new deadline|now due|(deadline|due date) (has been )?"
+    r"(moved|changed|extended))\b", r"\b" + _DAY_TOKEN)
 _CONFIRM_RE = re.compile(
     r"\b(you(?:'| a)re (all )?(registered|signed up|"
     r"enrolled|booked)|registration (is )?(complete|confirmed)|"
-    r"(rsvp|registration|booking|reservation|spot) (is |has been )?confirmed|"
+    r"(rsvp|registration|booking|reservation|spot|sign-?up|signup|"
+    r"enrollment) (is |has been )?confirmed|"
     r"thanks? (you )?for (registering|signing up|enrolling|your rsvp|"
     r"submitting|booking)|we(?:'ve| have)? received your (rsvp|form|"
     r"registration|submission)|rsvp (received|recorded)|"
@@ -197,6 +216,12 @@ _ASK_OPENING_RE = re.compile(
     r"reply|respond|wear|pack|drop|pick|read|review|attend|join|call|email|"
     r"turn in|hand in|check|update|add|apply|get|make|bake|donate|"
     r"volunteer|vote|choose|select|purchase|print|label)\b")
+# A kind noun only one title states still makes a different item when it
+# names something attached to the main thing (the rehearsal before the
+# concert, the tryout before the season). "Soccer" and "soccer practice"
+# are one item.
+_ATTACHED_NOUNS = frozenset({'rehearsal', 'tryout', 'clinic', 'meeting',
+                             'orientation'})
 # Generic nouns two titles must not disagree on: practice is not a game,
 # a rehearsal is not the concert. 'Reminder' and 'update' are framing.
 _KIND_NOUNS = frozenset("""
@@ -283,6 +308,15 @@ def task_type(title, text='') -> str:
         if pat.search(s):
             return name
     return TASK_OTHER
+
+
+_PLACE_CLAUSE_RE = re.compile(r'\s(?:at|@|in)\s+.*$', re.I)
+
+
+def core_identity(title, kids=()) -> frozenset:
+    """The identity without a trailing place clause ("... at Lincoln
+    Hall"): a place is a detail, not a different thing."""
+    return identity_words(_PLACE_CLAUSE_RE.sub('', str(title or '')), kids)
 
 
 def kind_nouns(title) -> frozenset:
@@ -449,8 +483,43 @@ def identities_match(a: frozenset, b: frozenset) -> bool:
     return small <= big
 
 
+# First names that are also ordinary words; they only count when used the
+# way a name is used (the repo's own name-shaped matcher).
+_WORD_NAMES = frozenset("""
+may june july august april summer autumn grace hope faith joy rose lily
+sky river sunny angel will bill mark art jack frank sue pat
+""".split())
+
+
+def kids_named_in(text, kids) -> frozenset:
+    """Registered kids a confirmation's own words name. Case-sensitive on
+    the original text; a name that is also a word must be name-shaped."""
+    out = set()
+    raw = _html.unescape(str(text or ''))
+    for kid in kids or ():
+        name = str(kid or '').strip()
+        if not name:
+            continue
+        low = name.lower()
+        if low in _WORD_NAMES:
+            try:
+                from oneshot_digest import name_shaped_mention
+                hit = name_shaped_mention(raw, name)
+            except Exception:  # noqa: BLE001
+                hit = False
+        else:
+            hit = bool(re.search(r'\b' + re.escape(name.title()) + r'\b',
+                                 raw))
+        if hit:
+            out.add(low)
+    return frozenset(out)
+
+
 def _cancelled(ev: str) -> bool:
-    return bool(_CANCEL_RE.search(ev)) and not _NOT_CANCELLED_RE.search(ev)
+    """Cancelled, and not "cancelled ... rescheduled to Oct 31" (a move)
+    or a make-up / rain date for another day."""
+    return (bool(_CANCEL_RE.search(ev)) and not _NOT_CANCELLED_RE.search(ev)
+            and not _DATE_CHANGE_RE.search(ev))
 
 
 def _evidence(m: Mention) -> str:
@@ -611,7 +680,9 @@ class ItemState:
                 continue
             if rec.role_words != roles:
                 continue
-            if rec.kind_nouns != knouns:
+            if rec.kind_nouns != knouns and (
+                    (rec.kind_nouns and knouns)
+                    or (rec.kind_nouns ^ knouns) & _ATTACHED_NOUNS):
                 continue
             if m.kind == 'task' and rec.ask_type != ttype:
                 continue
@@ -667,7 +738,8 @@ class ItemState:
             # when it names exactly the same thing: "Spring concert" never
             # absorbs "Spring concert dress rehearsal, 3pm".
             if rec.kind == 'event' and bool(rec.fact(START_TIME)) != bool(
-                    m.time) and rec.identity != ident:
+                    m.time) and core_identity(rec.title, self.kids) != \
+                    core_identity(m.title, self._kid_words(m)):
                 return False
             return True
         agreeing = [(s, r) for s, r in cands if agrees(s, r)]
@@ -730,8 +802,11 @@ class ItemState:
                 continue
             self._set(rec, role, value, m)
             self._note(rec, m, f'changed:{role}', old, value)
+        moved_now = any(h['change'] == 'changed:event_day'
+                        for h in rec.history[before:])
         if rec.kind == 'event':
-            if _cancelled(ev):
+            if _cancelled(ev) and not moved_now and not (
+                    m.date and m.date != rec.day()):
                 self._status(rec, m, CANCELLED)
             elif _POSTPONE_RE.search(ev) and not m.date:
                 if _newer(m.sent_at, (rec.facts.get(EVENT_DAY)
@@ -769,7 +844,11 @@ class ItemState:
         # "no action needed, photos taken in class" are about the event),
         # and a task that opens with an ask verb is an ask, whatever else
         # its words say.
-        if m.kind == 'event' or _ASK_OPENING_RE.match(plain(m.title)):
+        title = plain(m.title)
+        settle_title = (_CONFIRM_RE.search(title) or _PAID_RE.search(title)
+                        or _NO_ACTION_RE.search(title))
+        if m.kind == 'event' or (_ASK_OPENING_RE.match(title)
+                                 and not settle_title):
             return None
         if _UNSETTLED_RE.search(ev) or '?' in plain(m.title):
             return None
@@ -803,9 +882,7 @@ class ItemState:
             open_tasks = [r for r in open_tasks
                           if not r.reference or r.reference == m.reference]
         named = kid_names(m.kid)
-        in_words = frozenset(
-            k for k in (plain(x) for x in self.kids)
-            if k and re.search(r'\b' + re.escape(k) + r'\b', ev))
+        in_words = kids_named_in(f'{m.title} {m.text}', self.kids)
         if named and in_words and named != in_words:
             self.unresolved.append({'title': m.title, 'message_id':
                                     m.message_id,
