@@ -225,7 +225,10 @@ _RECEIPT_FORMS = (
         r"confirmed))\b")),
     (TASK_PAYMENT, re.compile(
         r"\b(payment (?:received|confirmed|successful|complete|processed)|"
-        r"thanks? (?:you )?for your payment|paid in full|has been paid)\b")),
+        r"thanks? (?:you )?for your payment|paid in full|has been paid|"
+        r"payment of \$\s?[\d.,]+ (?:received|has been received|processed)|"
+        r"received your \$\s?[\d.,]+ payment)\b"
+        r"|\$\s?[\d.,]+ (?:paid|received)\b")),
     (TASK_PURCHASE, re.compile(
         r"\b(thanks? (?:you )?for your (?:order|purchase)|order (?:is )?"
         r"(?:confirmed|complete|placed))\b")),
@@ -233,6 +236,12 @@ _RECEIPT_FORMS = (
         r"\b(we(?:'ve| have)? received your (?:form|submission|permission "
         r"slip)|form (?:received|submitted))\b")),
 )
+# A receipt's own timestamp ("received ... on 10/05 at 9:14 am") says when
+# the receipt was made, not which occurrence it is for.
+_RECEIPT_STAMP_RE = re.compile(
+    r"\b(?:on\s+)?(?:\d{1,2}/\d{1,2}(?:/\d{2,4})?|(?:jan|feb|mar|apr|may|jun|"
+    r"jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2})(?:,?\s*\d{4})?\s+at\s+"
+    r"\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b")
 _KID_SPOT_RE = re.compile(
     r"\b([a-z]+)'s (?:registration|spot|sign-?up|signup|enrollment) "
     r"(?:is |has been )?(?:complete|confirmed)\b")
@@ -487,7 +496,8 @@ def _paid_in_full(task, words, amounts) -> bool:
             continue
         before, after = s[max(0, m.start() - 25):m.start()], s[m.end():m.end() + 15]
         if re.search(r'(paid|payment of|payment received:?|received:?|'
-                     r'charged|thank you for your payment of)\s*$', before) \
+                     r'received your|charged|thank you for your payment of)'
+                     r'\s*$', before) \
                 or re.match(r'\s*(paid|received|has been paid|was paid)\b',
                             after):
             return True
@@ -502,7 +512,13 @@ def _money(value) -> float:
 
 
 def amounts_of(text) -> frozenset:
-    return frozenset(_AMOUNT_RE.findall(str(text or '')))
+    """Money amounts, one spelling per value: "$40" and "$40.00" are both
+    '40'."""
+    out = set()
+    for raw in _AMOUNT_RE.findall(str(text or '')):
+        value = _money(raw)
+        out.add(f'{value:g}' if value == int(value) else f'{value:.2f}')
+    return frozenset(out)
 
 
 # --- inputs ------------------------------------------------------------------
@@ -1322,16 +1338,16 @@ class ItemState:
         # The occurrence the RECEIPT names: its own words minus any separate
         # ask sentence ("Please upload the form by Oct 30" is the ask's day,
         # not the receipt's).
-        receipt_words = ' . '.join(
+        receipt_words = _RECEIPT_STAMP_RE.sub(' ', ' . '.join(
             x for x in sentences
-            if x and not _ASK_OPENING_RE.match(re.sub(r'^please\s+', '', x)))
+            if x and not _ASK_OPENING_RE.match(re.sub(r'^please\s+', '', x))))
         conf_days = stated_days(receipt_words, m.sent_at)
         # Session / week / slot numbers from the receipt's own words; a
         # clock time only from a receipt sentence itself ("Doors open at
         # 5 pm" elsewhere is not the occurrence).
-        form_sentences = ' . '.join(
+        form_sentences = _RECEIPT_STAMP_RE.sub(' ', ' . '.join(
             x for x in sentences
-            if x and any(pat.search(x) for _, pat in _RECEIPT_FORMS))
+            if x and any(pat.search(x) for _, pat in _RECEIPT_FORMS)))
         conf_slots = frozenset(
             k for k in occurrence_markers(receipt_words)
             if not k.startswith('time:')) | frozenset(

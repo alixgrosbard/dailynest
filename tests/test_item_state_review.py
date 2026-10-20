@@ -956,3 +956,18 @@ def test_two_conference_slots_at_two_times_stay_two_tasks():
                        message_id='b', sent_at='2026-10-02T09:00')],
               kids=KIDS)
     assert len(s.records) == 2
+
+
+@pytest.mark.parametrize('text', [
+    'Payment of $40 received.',
+    '$40.00 paid.',
+    'Thanks! We received your $40 payment.',
+    'Payment received: $40 on 10/05 at 9:14 am.',
+])
+def test_more_plain_full_payment_receipts_close_the_fee(text):
+    s = build(U, [task('Pay field trip fee', text='$40', message_id='a',
+                       sent_at='2026-10-01T09:00')], kids=KIDS)
+    s.add(task('Field trip fee', text=text, message_id='b',
+               sent_at='2026-10-05T09:30'))
+    orig = [r for r in s.records.values() if r.message_ids[:1] == ['a']][0]
+    assert orig.status == DONE
