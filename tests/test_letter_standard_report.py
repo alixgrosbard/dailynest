@@ -67,8 +67,13 @@ def test_missed_ask_is_flagged_with_the_email_words():
     assert res['checked']
     assert len(res['findings']) == 1
     f = res['findings'][0]
-    assert 'aquarium' in f['source_words']
+    # The email's words are not copied into the record: id and position.
+    assert f['source_words'] == ''
+    text = src['emails'][0]['writer_text']
+    start, n = f['source']['offset'], f['source']['length']
     assert f['source']['id'] == 'm1'
+    assert 'aquarium' in text[start:start + n]
+    assert 'aquarium' not in f['detail']
 
 
 def test_ask_that_reached_the_letter_is_not_flagged():
@@ -233,15 +238,17 @@ def test_two_kids_with_the_same_list_are_two_notes():
     assert res['checked'] and res['findings'] == []
 
 
-def test_answer_key_shape_is_checked_for_prep_once():
+def test_prep_and_gray_ask_rules_agree_when_gray_lines_cannot_be_read():
     letter = lsr.letter_from_rows([
         {'kind': 'event', 'title': 'Fall concert', 'date': '2026-10-22',
          'description': 'Wear a white shirt and black pants.', 'kids': []},
         {'kind': 'action', 'title': 'Wear white shirt and black pants',
          'date': '', 'description': '', 'kids': []},
     ], '2026-10-19')
-    res = lsr.grade_letter(letter)['prep_once']
-    assert res['checked'] and len(res['findings']) == 1
+    res = lsr.grade_letter(letter)
+    assert not res['prep_once']['checked']
+    assert not res['dated_ask_is_todo']['checked']
+    assert res['prep_once']['reason'] == res['dated_ask_is_todo']['reason']
 
 
 def test_unreadable_letter_is_not_checked_for_prep():
@@ -359,3 +366,84 @@ def test_bare_clock_in_the_detail_still_counts():
                       time='3:30 PM',
                       detail='Host confirmed a 3:30 start rather than 10:30.'))
     assert _grade(ok)['latest_time_only']['findings'] == []
+
+
+# ------------------------------------------------------ review fixes (PR 690)
+
+def test_skip_or_move_about_another_day_is_not_this_row():
+    html = _letter(
+        _row('Soccer practice', 'Tue, Oct 20', time='4:00 PM',
+             detail='No practice next week (Thanksgiving break).'),
+        _row('Art class', 'Tue, Oct 20', time='3:30 PM',
+             detail='No class on Election Day, Nov 3.'),
+        _row('Piano lesson', 'Mon, Oct 19', time='4:00 PM',
+             detail='Wednesday lessons moved to 5:00 PM; Monday stays the same.'))
+    res = _grade(html)['latest_time_only']
+    assert res['checked'] and res['findings'] == []
+
+
+def test_skip_or_move_naming_this_rows_day_still_counts():
+    html = _letter(
+        _row('Soccer practice', 'Tue, Oct 20', time='4:00 PM',
+             detail='No practice on Tuesday, field closed.'),
+        _row('Piano lesson', 'Mon, Oct 19', time='4:00 PM',
+             detail='Monday lessons moved to 5:00 PM.'))
+    assert _grade(html)['latest_time_only']['count'] == 2
+
+
+def test_ask_the_build_kept_or_the_parent_handled_is_not_missed():
+    html = _letter(_row('Fall picture day', 'Thu, Oct 22', kid='Theo'))
+    emails = [_email('Please return the aquarium field trip permission slip '
+                     'by Oct 23. Theo should pay the robotics competition '
+                     'entry fee by Oct 24.')]
+    src = {'emails': emails,
+           'letter_rows': {'action_items': [
+               {'task': 'Return aquarium field trip permission slip'}]},
+           'handled': ['Pay robotics competition entry fee']}
+    res = _grade(html, src)['nothing_missed']
+    assert res['checked'] and res['count'] == 0
+    assert (res['held_back'], res['handled']) == (1, 1)
+    s = lsr.summarize([_grade(html, src)])
+    assert (s['nothing_missed']['held_back'],
+            s['nothing_missed']['handled']) == (1, 1)
+    assert any('Not counted as missed: 1' in ln for ln in lsr.report_lines(s))
+
+
+def test_missed_asks_on_an_empty_letter_is_not_checked():
+    src = {'emails': [_email('Please return the aquarium field trip '
+                             'permission slip by Oct 23.')]}
+    res = _grade(_letter(), src)['nothing_missed']
+    assert not res['checked'] and res['findings'] == []
+
+
+def test_true_count_survives_the_capped_list():
+    rows = [_row('Club %d' % i, 'Tue, Oct 20', time='3:00 PM',
+                 detail='Moved to 4:15 PM.', rid='r%d' % i) for i in range(14)]
+    res = _grade(_letter(*rows))['latest_time_only']
+    assert res['count'] == 14
+    assert len(res['findings']) == lsr.MAX_FINDINGS_PER_RULE
+    assert lsr.summarize([_grade(_letter(*rows))])['latest_time_only'][
+        'findings'] == 14
+
+
+def test_morning_note_prompt_never_reads_unchecked_as_zero():
+    import morning_note
+    prompt = morning_note.writer_prompt({'letters': {}})
+    assert 'letters_checked is 0' in prompt
+
+
+def test_nightly_reads_the_parents_done_and_hide_taps(
+        temp_db, tmp_path, monkeypatch):
+    import letter_standard_nightly as lsn
+    html = _letter(_row('Fall picture day', 'Thu, Oct 22', kid='Theo'))
+    uid = _seed_letter(temp_db, tmp_path, monkeypatch, html, capture={
+        'emails': [_email('Please return the aquarium field trip permission '
+                          'slip by Oct 23 so Theo can attend.')],
+        'writer_plan': {'dropped': 0, 'shortened': 0}})
+    temp_db.add_action_item('a-1', 'Return aquarium field trip permission slip',
+                            user_id=uid)
+    temp_db.mark_action_done('a-1')
+    s = lsn.run(temp_db, report_day=date(2026, 10, 19),
+                fetch=lambda rid: (html, 'Your daily briefing'))
+    m = s['report_only']['nothing_missed']
+    assert (m['checked'], m['findings'], m['handled']) == (1, 0, 1)

@@ -64,8 +64,11 @@ _DETAIL_DIV_RE = re.compile(r'<div class="dn-row-detail">(.*?)</div>', re.S)
 
 
 def _result(checked, reason='', findings=None):
+    findings = list(findings or [])
+    # The list kept on the record is capped; `count` is the true number.
     return {'checked': bool(checked), 'reason': reason or '',
-            'findings': list(findings or [])[:MAX_FINDINGS_PER_RULE]}
+            'count': len(findings),
+            'findings': findings[:MAX_FINDINGS_PER_RULE]}
 
 
 def _row_ref(row):
@@ -288,10 +291,71 @@ def _fmt(clock):
     return '%d:%02d %s' % (((h - 1) % 12) + 1, m, 'PM' if h >= 12 else 'AM')
 
 
+_WEEKDAY_RE = re.compile(
+    r'\b(mon|tue|tues|wed|weds|thu|thur|thurs|fri|sat|sun)(?:day|nesday|'
+    r'urday|sday|rsday)?s?\b\.?', re.I)
+_WEEKDAY_NUM = {'mon': 0, 'tue': 1, 'tues': 1, 'wed': 2, 'weds': 2,
+                'thu': 3, 'thur': 3, 'thurs': 3, 'fri': 4, 'sat': 5,
+                'sun': 6}
+_CLAUSE_SPLIT_RE = re.compile(r'[.;!?]\s+|[;·]|\s+-\s+|\s+(?:but|while)\s+',
+                              re.I)
+# "No class on Election Day": an occasion we cannot place on a date.
+_ON_OCCASION_RE = re.compile(r'\bon\s+(?:the\s+)?[A-Z][a-z]+', re.S)
+
+
+def _clauses(text):
+    return [c.strip() for c in _CLAUSE_SPLIT_RE.split(text or '') if c.strip()]
+
+
+def clause_is_about_row(clause, row, letter_day) -> bool:
+    """Does this clause of a row's detail speak about THIS row's day?
+
+    A weekday or a date in the clause must be the row's own; "next week",
+    "this week", "today" and "tomorrow" must contain the row's day; "on
+    <a named occasion>" we cannot place is not this row. A clause with no
+    day words at all is about the row it sits under."""
+    try:
+        day = date.fromisoformat(str(row.get('date') or '')[:10])
+    except ValueError:
+        day = None
+    low = clause.lower()
+    weekdays = {_WEEKDAY_NUM[m.group(1).lower()]
+                for m in _WEEKDAY_RE.finditer(clause)
+                if m.group(1).lower() in _WEEKDAY_NUM}
+    import date_reader
+    dates = {h['date'] for h in date_reader.find_dates(
+        clause, anchor=letter_day or day or date.today())}
+    if weekdays or dates:
+        if day is None:
+            return False
+        if dates and day.isoformat() not in dates:
+            return False
+        if weekdays and day.weekday() not in weekdays:
+            return False
+        return True
+    if letter_day is not None and day is not None:
+        monday = letter_day.toordinal() - letter_day.weekday()
+        if 'next week' in low:
+            return monday + 7 <= day.toordinal() <= monday + 13
+        if 'this week' in low:
+            return monday <= day.toordinal() <= monday + 6
+        if re.search(r'\btomorrow\b', low):
+            return day.toordinal() == letter_day.toordinal() + 1
+        if re.search(r'\btoday\b|\btonight\b', low):
+            return day == letter_day
+    elif re.search(r'\b(?:next week|this week|today|tomorrow|tonight)\b',
+                   low):
+        return False
+    if _ON_OCCASION_RE.search(clause):
+        return False
+    return True
+
+
 def check_latest_time_only(letter, raw_html=None) -> dict:
     rows = letter.get('rows') or []
     if not rows:
         return _result(False, 'the letter has no rows')
+    letter_day = letter.get('letter_day')
     findings = []
     for r in rows:
         printed = _first_clock(r.get('time') or '') or _first_clock(
@@ -299,36 +363,32 @@ def check_latest_time_only(letter, raw_html=None) -> dict:
         if not printed:
             continue
         detail = r.get('description') or ''
-        flagged = False
-        for m in _NEW_TIME_RE.finditer(detail):
-            new = _clock_at(detail, m.end(), loose=True)
-            if new and not _same_clock(new, printed):
-                findings.append(_finding(
-                    'latest_time_only',
-                    "%r prints %s but its own detail says the time is now %s"
-                    % (r.get('title'), _fmt(printed), _fmt(new)),
-                    r, detail))
-                flagged = True
+        title_status = bool(_TITLE_STATUS_RE.search(r.get('title') or ''))
+        for clause in _clauses(detail):
+            if not clause_is_about_row(clause, r, letter_day):
+                continue
+            hit = None
+            for m in _NEW_TIME_RE.finditer(clause):
+                new = _clock_at(clause, m.end(), loose=True)
+                if new and not _same_clock(new, printed):
+                    hit = ("%r prints %s but its own detail says the time is "
+                           "now %s" % (r.get('title'), _fmt(printed),
+                                       _fmt(new)))
+                    break
+            if hit is None:
+                for m in _OLD_TIME_RE.finditer(clause):
+                    old = _clock_at(clause, m.end(), loose=True)
+                    if old and _same_clock(old, printed):
+                        hit = ("%r prints %s, the time its own detail says "
+                               "was replaced" % (r.get('title'),
+                                                 _fmt(printed)))
+                        break
+            if hit is None and not title_status and _SKIPPED_RE.search(clause):
+                hit = ("%r prints %s for a session its own detail says is "
+                       "skipped" % (r.get('title'), _fmt(printed)))
+            if hit:
+                findings.append(_finding('latest_time_only', hit, r, clause))
                 break
-        if flagged:
-            continue
-        for m in _OLD_TIME_RE.finditer(detail):
-            old = _clock_at(detail, m.end(), loose=True)
-            if old and _same_clock(old, printed):
-                findings.append(_finding(
-                    'latest_time_only',
-                    "%r prints %s, the time its own detail says was replaced"
-                    % (r.get('title'), _fmt(printed)), r, detail))
-                flagged = True
-                break
-        if flagged:
-            continue
-        if (_SKIPPED_RE.search(detail)
-                and not _TITLE_STATUS_RE.search(r.get('title') or '')):
-            findings.append(_finding(
-                'latest_time_only',
-                "%r prints %s for a session its own detail says is skipped"
-                % (r.get('title'), _fmt(printed)), r, detail))
     return _result(True, '', findings)
 
 
@@ -400,16 +460,17 @@ def check_prep_once(letter, raw_html=None, roster=None) -> dict:
     _prepare(letter, raw_html)
     kid_names = ls.roster_names(roster) if roster else []
     events = [r for r in rows if r.get('kind') == 'event']
+    # Same test as dated_ask_is_todo: a letter whose gray lines cannot be
+    # read is not checked for either rule, so the two always agree.
+    if any(r.get('_gray') is None for r in events):
+        return _result(False, "the gray prep lines could not be read off "
+                              "this letter's markup")
     todos = [r for r in rows if r.get('kind') == 'action'
              and not r.get('nested') and _is_prep_todo(r)]
     findings = []
     for ev in events:
         gray = ev.get('_gray')
-        detail = ev.get('_own_detail')
-        if detail is None:
-            # No markup to split the gray line off: the whole detail line
-            # stands in for both (an answer-key row, or a parse failure).
-            detail = ev.get('description') or ''
+        detail = ev.get('_own_detail') or ''
         sentences = _sentences(detail)
         for seg in gray or []:
             hit = next((s for s in sentences if same_note(seg, s, kid_names)),
@@ -505,14 +566,19 @@ def _email_is_kid_mail(email, names, schools):
     return any(s.lower() in low for s in schools)
 
 
+_SENTENCE_RE = re.compile(r'[^.!?\n]+[.!?]*')
+
+
 def find_asks(email, anchor: Optional[date]):
     """Sentences in one email that ask the family to do something by a
-    date that has not passed yet."""
+    date that has not passed yet, with where each sits in the text the
+    writer read (character offset and length)."""
     import date_reader
     text = str(email.get('writer_text') or '')
     out = []
-    for sent in _SENTENCE_SPLIT_RE.split(text):
-        sent = sent.strip()
+    for sm in _SENTENCE_RE.finditer(text):
+        raw = sm.group(0)
+        sent = raw.strip()
         if not sent or len(sent) > 400 or not _ASK_RE.search(sent):
             continue
         if _SALE_RE.search(sent):
@@ -526,12 +592,15 @@ def find_asks(email, anchor: Optional[date]):
                 break
         if not due or (anchor and due < anchor.isoformat()):
             continue
-        out.append({'sentence': sent, 'due': due})
+        offset = sm.start() + (len(raw) - len(raw.lstrip()))
+        out.append({'sentence': sent, 'due': due, 'offset': offset,
+                    'length': len(sent)})
     return out
 
 
 def _row_text(r):
-    return ' '.join([r.get('title') or '', r.get('description') or ''] +
+    return ' '.join([r.get('title') or r.get('task') or '',
+                     r.get('description') or ''] +
                     list(r.get('_gray') or []))
 
 
@@ -546,8 +615,35 @@ def ask_reached(ask, rows) -> bool:
     return False
 
 
+def _kept_rows(sources):
+    """Rows the build kept (the capture's `letter_rows`, before render)."""
+    out = []
+    kept = (sources or {}).get('letter_rows') or {}
+    if isinstance(kept, dict):
+        for items in kept.values():
+            out += [r for r in items or [] if isinstance(r, dict)]
+    return out
+
+
+def _handled_rows(sources):
+    """To-dos and events the parent already tapped Done or Hide on."""
+    return [{'title': str(t)} for t in (sources or {}).get('handled') or []
+            if t]
+
+
 def check_nothing_missed(letter, sources=None, roster=None) -> dict:
+    """An ask is MISSED only when nothing about the letter accounts for it.
+
+    Two kinds of absence are counted apart, never as misses: an ask the
+    build kept but the letter did not print (the five-item To do list, or
+    another render rule: `held_back`), and an ask the parent already
+    tapped Done or Hide on (`handled`). Findings carry the email id and the
+    sentence's position in the text the writer read, never the words: the
+    capture holds the text for 21 days and the quality table keeps no copy.
+    """
     rows = letter.get('rows') or []
+    if not rows:
+        return _result(False, 'the letter has no rows')
     usable, reason = source_coverage(sources)
     if not usable:
         return _result(False, reason)
@@ -556,7 +652,8 @@ def check_nothing_missed(letter, sources=None, roster=None) -> dict:
                               'other mail')
     names, schools = _kid_terms(roster)
     anchor = letter.get('letter_day')
-    findings = []
+    kept, handled = _kept_rows(sources), _handled_rows(sources)
+    findings, held_back, done = [], 0, 0
     for email in sources['emails']:
         if not _email_is_kid_mail(email, names, schools):
             continue
@@ -565,14 +662,25 @@ def check_nothing_missed(letter, sources=None, roster=None) -> dict:
                 continue   # nothing specific enough to look for
             if ask_reached(ask, rows):
                 continue
+            if handled and ask_reached(ask, handled):
+                done += 1
+                continue
+            if kept and ask_reached(ask, kept):
+                held_back += 1
+                continue
             findings.append(_finding(
                 'nothing_missed',
-                "an ask due %s in %r is in no row of the letter"
-                % (ask['due'], str(email.get('subject') or '')[:80]),
-                None, ask['sentence'],
-                {'id': email.get('id'),
-                 'subject': str(email.get('subject') or '')[:120]}))
-    return _result(True, '', findings)
+                "an ask due %s in email %s (characters %d-%d of the text "
+                "the writer read) is in no row of the letter"
+                % (ask['due'], email.get('id'), ask['offset'],
+                   ask['offset'] + ask['length']),
+                None, '',
+                {'id': email.get('id'), 'offset': ask['offset'],
+                 'length': ask['length']}))
+    res = _result(True, '', findings)
+    res['held_back'] = held_back
+    res['handled'] = done
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -632,6 +740,7 @@ def summarize(results: Iterable[dict]) -> dict:
     out = {rule: {'checked': 0, 'not_checked': 0, 'letters_with_findings': 0,
                   'findings': 0, 'not_checked_reasons': {}}
            for rule in RULE_IDS}
+    out['nothing_missed'].update({'held_back': 0, 'handled': 0})
     for res in results:
         for rule in RULE_IDS:
             r = (res or {}).get(rule)
@@ -645,8 +754,13 @@ def summarize(results: Iterable[dict]) -> dict:
                 continue
             if r.get('checked'):
                 s['checked'] += 1
-                n = len(r.get('findings') or [])
+                n = r.get('count')
+                if not isinstance(n, int):
+                    n = len(r.get('findings') or [])
                 s['findings'] += n
+                for extra in ('held_back', 'handled'):
+                    if extra in s:
+                        s[extra] += int(r.get(extra) or 0)
                 if n:
                     s['letters_with_findings'] += 1
             else:
@@ -685,6 +799,11 @@ def report_lines(summary: Optional[dict]) -> List[str]:
                      "not checked." % (_LABELS[rule], s.get('findings', 0),
                                        s.get('letters_with_findings', 0),
                                        checked, nc))
+        if rule == 'nothing_missed' and (s.get('held_back') or s.get('handled')):
+            lines.append("Not counted as missed: %d the letter kept but did "
+                         "not print (the five-item To do list or another "
+                         "layout rule), %d the parent already marked Done or "
+                         "Hide." % (s.get('held_back', 0), s.get('handled', 0)))
     return lines
 
 

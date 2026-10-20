@@ -222,7 +222,9 @@ report-only: they do not change any letter, hide or fold any row, or count
 in the score or in "met every hard rule".** Each one reports, per night,
 how many letters it checked, how many it could NOT check and why, and what
 it found with the exact row and the exact words. A letter it could not
-check is never a clean letter. Each rule moves into the scored sections
+check is never a clean letter, and an empty letter is not checked for any
+of the four. Counts are the true number of findings; each record keeps at
+most ten examples per rule. Each rule moves into the scored sections
 above only after its findings have been read against real letters and the
 false-positive rate is known.
 
@@ -236,7 +238,13 @@ false-positive rate is known.
   register, return, turn in, send in, upload, complete, reply, sign up,
   order) and a deadline cue (by, due, deadline, before) followed by a date
   that has not passed, and looks for that ask's distinctive words in any
-  visible row. **Cannot see:** any letter without a capture (only the
+  visible row. An ask the build kept but the letter did not print (the
+  five-item To do list, or another layout rule) and an ask the parent
+  already tapped Done or Hide on are counted apart, never as missed. A
+  finding stores the email's id and the sentence's position in the text
+  the writer read, never the email's words, so the quality table holds no
+  copy of the mail; the words can be looked up in the capture while it
+  exists (21 days). **Cannot see:** any letter without a capture (only the
   capture families have one; every other letter reads "not checked: no
   record of the emails"), an email the writer saw shortened or left out,
   an attachment that was never transcribed (or a capture that does not say
@@ -247,7 +255,9 @@ false-positive rate is known.
   cover the rest of this rule. **False-positive risk:** a real ask the
   letter carries in other words (counted missed); a newsletter ask meant
   for other families (an adult volunteer drive that names the school); a
-  deadline in a sentence about something already done.
+  deadline in a sentence about something already done; an ask for another
+  grade at the family's school ("5th graders: register for ..." sent to a
+  3rd-grade family) is counted missed, because the check reads no grades.
 - **dated_ask_is_todo** (hard, report-only). A to-do that asks for
   something to be handed in ("send in", "turn in", "upload", "drop off",
   "hand in" as much as "RSVP" or "pay"), or that is due before its event,
@@ -272,15 +282,20 @@ false-positive rate is known.
   detail says "moved to / changed to / now at / new time" a different
   clock, says "rather than / instead of / moved from / no longer at" the
   printed clock, or says the session is skipped ("no class this week",
-  "not this week", "not meeting") while the title does not. A bare "10:30"
+  "not this week", "not meeting") while the title does not. The detail is
+  read clause by clause, and a clause counts only when it is about this
+  row's own day: a weekday or date in it must be the row's, "next week" /
+  "this week" / "today" / "tomorrow" must contain the row's day, and "on
+  <a named occasion>" we cannot place is not this row ("Wednesday lessons
+  moved to 5 PM; Monday stays the same" does not flag the Monday row). A bare "10:30"
   in the detail is compared on the 12-hour dial. Two rows with one title
   at two clocks are two sessions; that half already runs at render.
   (Oct 2: an activity time printed beside text saying that session was
   skipped.) **Cannot see:** a change the row's detail does not mention
   (that needs the newer email; not checked yet), and times written in
-  words ("noon", "the morning slot"). **False-positive risk:** a detail
-  about a different session ("next week's class moved to 4 PM"); "not
-  this week" said of something other than the session.
+  words ("noon", "the morning slot"), and an occasion named without a
+  date. **False-positive risk:** "not this week" said of something other
+  than the session; the word "sat" read as Saturday.
 - **prep_once** (hard, report-only). A prep note appears once: as the
   gray line under its event, or as a To do, never both, and never also
   repeated in the event's own description. Checker `check_prep_once`: the
@@ -292,9 +307,10 @@ false-positive rate is known.
   day with a compatible kid tag. Two kids with the same bring-list under
   two events are two notes. (Oct 2: one packing instruction in the event
   detail and in two bottom to-dos.) **Cannot see:** the same note in
-  different words, and (on answer-key letters, saved without markup) the
-  gray line apart from the detail; there the whole detail line stands in
-  for both. **False-positive risk:** two different events on one day
+  different words, and any letter whose gray lines it cannot read off the
+  markup (counted not checked, with the same test and reason as
+  asks-in-gray-lines, so the two rules always agree; the answer-key letters
+  are saved without markup). **False-positive risk:** two different events on one day
   sharing one bring-list for the same kid.
 
 Measured once on the 131 answer-key letters (Sept 28 to Oct 1, rows only,
@@ -302,7 +318,7 @@ no markup and no emails): missed asks 0 checked, 131 not checked (no
 record of the emails); asks in gray lines 0 checked, 131 not checked (no
 markup); old times 131 checked, 1 found in 1 letter (a party row printed
 at 10:30 AM whose detail says the start is 3:30 rather than 10:30); prep
-said twice 131 checked, 0 found. That is a measurement on saved letters,
+said twice 0 checked, 131 not checked (no markup). That is a measurement on saved letters,
 not a fleet rate. Rerun with `python letter_standard_report.py`.
 
 ## How it's scored

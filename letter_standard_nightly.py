@@ -185,12 +185,35 @@ def _capture_for(row):
     return None
 
 
+def _handled_titles(db, user_id):
+    """Titles of to-dos and events this family tapped Done or Hide on in
+    the last 60 days, so a missed-asks check does not count them."""
+    out = []
+    queries = (
+        "SELECT task FROM action_items WHERE user_id = ? AND "
+        "(done = 1 OR dismissed_at IS NOT NULL) AND "
+        "created_at >= datetime('now', '-60 days')",
+        "SELECT title FROM pending_events WHERE user_id = ? AND "
+        "dismissed_at IS NOT NULL AND created_at >= datetime('now', '-60 days')",
+    )
+    for q in queries:
+        try:
+            with db._connection() as conn:
+                out += [r[0] for r in conn.execute(q, (user_id,)).fetchall()
+                        if r and r[0]]
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 def _report_only(html, roster, row, db=None, sources=None):
     """The four report-only rules for one letter. Never raises."""
     try:
         import letter_standard_report as lsr
         if sources is None:
             sources = _capture_for(row)
+            if sources is not None and db is not None:
+                sources['handled'] = _handled_titles(db, row.get('user_id'))
         return lsr.grade(html, roster=roster,
                          sent_at=_parse_ts(row.get('sent_at')),
                          sources=sources)

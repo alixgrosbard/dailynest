@@ -458,6 +458,9 @@ def writer_prompt(f: Mapping[str, Any]) -> str:
         "the same thing. Skip anything trivial. If the See email numbers show buttons that only "
         "search Gmail or are greyed out, say how many. Use family names exactly as given. Do not "
         "invent numbers, families or examples.",
+        "report_only_rules do not count in the score. For each one, say how many letters were "
+        "checked beside any count it found; when letters_checked is 0, say it could not be checked "
+        "and why, never that it found nothing or 0.",
     ])
 
 
