@@ -148,7 +148,10 @@ def _deadline_for(user, cycles, target_day, grants=None):
                 reported = _timestamp(grant['estimated_next_deadline'])
                 zone = ZoneInfo(user['timezone']) if user.get('timezone') else timezone.utc
                 return reported.astimezone(zone).date(), 'google_grant'
-            return None, 'grant_duration_unknown'
+            # Google can omit the lifetime even after genuine consent. Use
+            # that verified callback as an explicit next-check-in estimate;
+            # never restart the clock from login or ordinary token refresh.
+            return six_month_date(grant['consent_completed_at']), 'consent_estimate'
         user_cycles = later_notices
     relevant = [c for c in user_cycles
                 if date.fromisoformat(str(c['expiry_date'])) >= target_day]
@@ -189,6 +192,19 @@ def _stage_for_day(db, user, expiry, source, target_day):
         if record and record.get('send_status') == 'sent' and _local_sent_day(record, zone) == target_day:
             return None, None
     if expiry < target_day:
+        if source in ('signup_estimate', 'consent_estimate'):
+            second = records[2]
+            third = records[3]
+            if third and third.get('send_status') == 'sent':
+                return None, 'personal_help_needed'
+            if second and second.get('send_status') == 'sent' and second.get('provider_message_id'):
+                second_day = _local_sent_day(second, zone)
+                if second_day is None:
+                    return 3, 'first_send_time_unknown'
+                final_day = next_business_day(second_day + timedelta(days=14))
+                return (3, None) if target_day >= final_day else (None, None)
+            followup_day = next_business_day(first_day + timedelta(days=14))
+            return (2, None) if target_day >= followup_day else (None, None)
         return 3, 'deadline_needs_review'
     final_day = _send_day(expiry, 3)
     second_day = next_business_day(max(_send_day(expiry, 2), first_day + timedelta(days=14)))
@@ -476,6 +492,8 @@ def renewal_risk_roster(db, *, now=None):
                 reason = reason or timing_hold
                 if not reason and expiry < day:
                     reason = 'expired_estimate' if source == 'signup_estimate' else 'deadline_passed'
+                if not reason and source == 'consent_estimate':
+                    reason = 'grant_duration_unknown'
                 row.update(stage=stage, hold_reason=reason,
                            status=('needs_attention' if reason else
                                    'planned' if stage else 'awaiting_check_in'),
@@ -575,7 +593,9 @@ def send_due_renewals(db=None, *, now=None):
             else:
                 message = build_gmail_renewal_outreach_email(
                     user['id'], row['stage'], _first_name(user),
-                    _child_name(db, user['id']), row['deadline'])
+                    _child_name(db, user['id']), row['deadline'],
+                    deadline_unknown=(row['deadline_source'] in ('signup_estimate', 'consent_estimate')
+                                      and expiry < local_now.date()))
             receipt = send_customer_email(
                 to=user['email'], subject=message['subject'],
                 html_body=message['html'], text_body=message['text'],
