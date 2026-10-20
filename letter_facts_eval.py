@@ -347,16 +347,25 @@ def _build_fact_copy_case(case: dict, db, uid: str, emails: List[dict],
     import letter_standard
     from datetime import timedelta
 
-    other_uid = ''
+    other_uid = partner_uid = ''
     for i, em in enumerate(case.get('emails') or []):
         if em.get('mailbox') == 'other':
             if not other_uid:
                 other_uid = db.create_user(OTHER_EMAIL, f'google-{OTHER_EMAIL}',
                                            display_name='Other')
             emails[i]['source_mailbox_user_id'] = other_uid
+        elif em.get('mailbox') == 'partner':
+            # A paired partner in the same household: their mail is ours.
+            if not partner_uid:
+                partner = 'facts-partner@example.com'
+                partner_uid = db.create_user(partner, f'google-{partner}',
+                                             display_name='Partner')
+            emails[i]['source_mailbox_user_id'] = partner_uid
+    household = [uid] + ([partner_uid] if partner_uid else [])
     children = db.get_user_children(uid) or kids
     parsed = fact_copy.build_letter(case.get('fact_writer') or {}, emails,
-                                    children, uid, timezone, letter_day)
+                                    children, uid, timezone, letter_day,
+                                    household_ids=household)
     if parsed.get('error'):
         return {'error': parsed['error'], 'error_code': parsed.get('error_code') or '',
                 'parsed': parsed, 'html': '', 'rows': [], 'hidden': [],
@@ -585,6 +594,9 @@ def _check_rows(expectations: List[dict], rows: List[dict], prefix: str) -> List
                     fails.append(f'{label}: place "{h["location"]}" must not say "{s}" ({d})')
             if exp.get('no_location') and _norm(h['location']):
                 fails.append(f'{label}: must carry no place, has "{h["location"]}" ({d})')
+            if 'kids' in exp and sorted(h.get('kids') or []) != sorted(_as_list(exp['kids'])):
+                fails.append(f'{label}: kids printed {h.get("kids") or "none"}, '
+                             f'expected {_as_list(exp["kids"]) or "none"} ({d})')
             if exp.get('not_calendar') and h['calendar']:
                 fails.append(f'{label}: printed from a stored calendar ({d})')
             if 'hidden' in exp and bool(h.get('hidden')) != bool(exp['hidden']):

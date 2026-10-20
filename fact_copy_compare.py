@@ -325,9 +325,25 @@ Writer: {writer_line}
 # ----------------------------------------------------- one family, end to end
 
 
+def household_ids(db, user_id: str) -> List[str]:
+    """Every account in this family's household (a paired partner's mail
+    is the household's own, never another account's). Read-only."""
+    try:
+        with db._connection() as con:
+            row = con.execute('SELECT household_id FROM users WHERE id = ?',
+                              (user_id,)).fetchone()
+            if not row or not row[0]:
+                return [str(user_id)]
+            ids = [str(r[0]) for r in con.execute(
+                'SELECT id FROM users WHERE household_id = ?', (row[0],)).fetchall()]
+        return ids or [str(user_id)]
+    except Exception:  # noqa: BLE001
+        return [str(user_id)]
+
+
 def run_family(capture: dict, *, children: List[dict], user_id: str, tz_name: str,
                family_label: str, delivered: dict, writer_payload: Optional[dict] = None,
-               client=None, model=None) -> dict:
+               client=None, model=None, household: Optional[List[str]] = None) -> dict:
     """Build the shadow letter from one capture and lay it beside the
     delivered one. ``writer_payload`` given: no model call (canned rows).
     Returns the two HTML pages plus the numbers; writes nothing."""
@@ -345,7 +361,8 @@ def run_family(capture: dict, *, children: List[dict], user_id: str, tz_name: st
             writer['vendor'] = llm_client.writer_vendor()
         except Exception:
             pass
-    parsed = fact_copy.build_letter(writer_payload, emails, children, user_id, tz_name, day)
+    parsed = fact_copy.build_letter(writer_payload, emails, children, user_id, tz_name, day,
+                                    household_ids=household)
     if parsed.get('error'):
         shadow_html = ''
         diffs = [{'title': '(whole letter)', 'what': 'refused: ' + parsed['error']}]
@@ -422,7 +439,8 @@ def shadow_for_family(db, email: str, *, file: str = '', day: str = PILOT_DAY,
     handle = family_handle(email)
     result = run_family(capture, children=children, user_id=str(user['id']),
                         tz_name=tz_name, family_label=handle,
-                        delivered=delivered, writer_payload=writer_payload)
+                        delivered=delivered, writer_payload=writer_payload,
+                        household=household_ids(db, str(user['id'])))
     import oneshot_digest as od
     base = f'{handle}-factcopy@shadow.example'
     out['delivered_source'] = delivered.get('source')

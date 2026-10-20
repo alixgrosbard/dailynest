@@ -59,7 +59,10 @@ _ROW_KINDS = ('events', 'action_items', 'schedule_changes',
               'items_to_bring', 'coming_up')
 _EMAIL_KEYS = ('id', 'threadId', 'message_id', 'in_reply_to', 'received_at',
                'date', 'sender', 'to', 'subject', 'snippet', 'has_pdf',
-               'has_ics', 'has_docx', 'has_xlsx', 'has_image', 'ics_prose')
+               'has_ics', 'has_docx', 'has_xlsx', 'has_image', 'ics_prose',
+               # Whose mailbox the email came from, so a shadow rebuild can
+               # stop on another account's message instead of trusting it.
+               'source_mailbox_user_id')
 
 
 def enabled_for(user_email):

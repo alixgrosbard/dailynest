@@ -70,7 +70,13 @@ DEADLINE_UNCLEAR = 'deadline unclear'
 
 
 def _sent_date(raw, tz_name: str) -> Optional[date]:
-    """The day an email was sent, in the family's own timezone."""
+    """The day the email was sent, as its writer saw it.
+
+    A Date header carries the sender's own offset, and "tomorrow" means
+    the day after the sender's today: a note written at 11:30pm Pacific
+    on Monday means Tuesday even though it is already Tuesday in New
+    York. Only a bare Gmail receipt clock (no offset) is read in the
+    family's own timezone."""
     if not raw:
         return None
     dt = None
@@ -78,6 +84,8 @@ def _sent_date(raw, tz_name: str) -> Optional[date]:
         dt = parsedate_to_datetime(str(raw))
     except Exception:
         dt = None
+    if dt is not None and dt.tzinfo is not None:
+        return dt.date()
     if dt is None:
         try:
             ms = int(str(raw))
@@ -94,7 +102,7 @@ def _sent_date(raw, tz_name: str) -> Optional[date]:
 
 
 def build_sources(emails: List[dict], family_user_id: str,
-                  tz_name: str) -> Dict[str, dict]:
+                  tz_name: str, household_ids=None) -> Dict[str, dict]:
     """Every readable text the writer is shown, keyed by source id.
 
     An email's own words are ``<id>``; its extracted attachment text is
@@ -102,6 +110,7 @@ def build_sources(emails: List[dict], family_user_id: str,
     from another account is caught, and the send date the relative dates
     of that email are counted from."""
     out: Dict[str, dict] = {}
+    own = {str(family_user_id or '')} | {str(h) for h in (household_ids or []) if h}
     for em in emails or []:
         if not isinstance(em, dict) or em.get('unreadable'):
             continue
@@ -116,8 +125,7 @@ def build_sources(emails: List[dict], family_user_id: str,
         sent = _sent_date(em.get('date') or em.get('received_at'), tz_name)
         base = {
             'email_id': gid, 'mailbox': mailbox or str(family_user_id or ''),
-            'foreign': bool(mailbox and family_user_id
-                            and mailbox != str(family_user_id)),
+            'foreign': bool(mailbox and family_user_id and mailbox not in own),
             'sent': sent, 'subject': str(em.get('subject') or ''),
             'sender': str(em.get('sender') or ''),
         }
@@ -225,7 +233,9 @@ _MONTH_DATE_RE = re.compile(
 # ("Oct 19 or 20", "Oct 19 and 26"): a second date of the same month.
 _LIST_TAIL_RE = re.compile(
     r'\s*(?:,|\band\b|\bor\b|&)\s*(?:(?:and|or)\s+)?(\d{1,2})(?:st|nd|rd|th)?\b'
-    + _NOT_A_CLOCK + r'(?!\s*' + _MONTH_ALT + r'\b)(?!\s*/)', re.I)
+    + _NOT_A_CLOCK + r'(?!\s*' + _MONTH_ALT + r'\b)(?!\s*/)'
+    # "October 24, 9 to 1 pm": a clock range after the date, not a day.
+    r'(?!\s*(?:-|\u2013|to|until|till)\s*\d)', re.I)
 _NUM_DATE_RE = re.compile(
     r'\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b'
     r'(?:\s*(?:-|–|—|to|through|thru)\s*(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b)?',
@@ -233,25 +243,30 @@ _NUM_DATE_RE = re.compile(
 _WEEKDAY_RE = re.compile(r'\b(' + _WEEKDAY_ALT + r')\b\.?', re.I)
 _RELATIVE_RE = re.compile(
     r'\b(?:(this|next|coming|last|past)\s+)?(' + _WEEKDAY_ALT + r')\b', re.I)
+_WEEKDAY_ORDINAL_RE = re.compile(
+    r'\b(' + _WEEKDAY_ALT + r')\.?,?\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\b'
+    r'(?!\s*(?:of\s+)?' + _MONTH_ALT + r')', re.I)
 _VAGUE_RE = re.compile(
     r'\b(this|next|last)\s+(week|weekend|month)\b|\bsoon\b|\bupcoming\b', re.I)
 
 
 def _year_for(month: int, day: int, anchor: date) -> Optional[date]:
-    """A year-less date is the one nearest the day the email was sent: no
-    more than a month before it, no more than eleven months after it."""
-    try:
-        cand = date(anchor.year, month, day)
-    except ValueError:
-        return None
-    try:
-        if cand < anchor - timedelta(days=31):
-            cand = date(anchor.year + 1, month, day)
-        elif cand > anchor + timedelta(days=334):
-            cand = date(anchor.year - 1, month, day)
-    except ValueError:
-        return None
-    return cand
+    """A year-less date is the one nearest the day the email was sent,
+    leaning forward: a day already gone counts double, because school mail
+    looks ahead. "August 30" in an October email is the August just gone,
+    not next August; "June 12" in October is next June; "December 30" in
+    a January email is the December just gone."""
+    best = None
+    for year in (anchor.year - 1, anchor.year, anchor.year + 1):
+        try:
+            cand = date(year, month, day)
+        except ValueError:
+            continue
+        gap = (cand - anchor).days
+        cost = gap if gap >= 0 else -2 * gap
+        if best is None or cost < best[0]:
+            best = (cost, cand)
+    return best[1] if best else None
 
 
 def _num_year(raw) -> Optional[int]:
@@ -351,6 +366,19 @@ def _relative_date(text: str, anchor: date) -> Tuple[Optional[date], str]:
     low = text.lower()
     hits = list(_RELATIVE_RE.finditer(text))
     days = {_WEEKDAYS[h.group(2).lower()] for h in hits}
+    if re.search(r'\b(?:following|after next|week after|in two weeks)\b', low):
+        # "the following Monday": following what? No date.
+        return None, 'relative_to_unknown'
+    if len(days) == 1:
+        wd = next(iter(days))
+        if re.search(r'\bnext\s+week\b|\bof\s+next\s+week\b', low):
+            monday = anchor - timedelta(days=anchor.weekday()) + timedelta(days=7)
+            return monday + timedelta(days=wd), ''
+        if re.search(r'\bthis\s+week\b|\bof\s+this\s+week\b', low):
+            day = anchor - timedelta(days=anchor.weekday()) + timedelta(days=wd)
+            return (day, '') if day >= anchor else (None, 'past_reference')
+        if re.search(r'\ba\s+week\s+from\b', low):
+            return anchor + timedelta(days=(wd - anchor.weekday()) % 7 + 7), ''
     near = [d for w, d in (('tomorrow', 1), ('today', 0), ('tonight', 0))
             if re.search(r'\b' + w + r'\b', low)]
     if near:
@@ -401,6 +429,16 @@ def copy_date(span_text: str, anchor: Optional[date]):
             if not named <= span_days:
                 return '', '', 'weekday_disagrees'
         return start.isoformat(), (end.isoformat() if end else ''), ''
+    m = _WEEKDAY_ORDINAL_RE.search(span_text)
+    if m:
+        wd, num = _WEEKDAYS[m.group(1).lower()], int(m.group(2))
+        for step in range(-7, 75):
+            cand = anchor + timedelta(days=step)
+            if cand.day == num and cand.weekday() == wd:
+                return cand.isoformat(), '', ''
+        return '', '', 'weekday_disagrees'
+    if re.search(r'\bthe\s+\d{1,2}(?:st|nd|rd|th)\b', span_text, re.I):
+        return '', '', 'day_number_without_month'
     rel, why = _relative_date(span_text, anchor)
     if rel is None:
         return '', '', why or 'no_date'
@@ -451,6 +489,16 @@ def copy_time(span_text: str):
     found = []
     taken: List[Tuple[int, int]] = []
 
+    def _start_meridiem(start_h, end_h, end_ap):
+        """'9 to 1 pm' starts at 9 a.m.; '5:30 to 7 pm' at 5:30 p.m.;
+        '11 to 12 pm' at 11 a.m. None when it cannot be told."""
+        start_h, end_h, end_ap = int(start_h), int(end_h), end_ap.lower()
+        if end_ap == 'p':
+            if end_h == 12:
+                return 'p' if start_h == 12 else 'a'
+            return 'a' if start_h > end_h else 'p'
+        return 'a' if start_h < end_h or start_h == 12 else None
+
     def _add(h, mn, ap, end_at):
         hour, minute = int(h), int(mn or 0)
         if not (1 <= hour <= 12 and 0 <= minute <= 59):
@@ -462,14 +510,16 @@ def copy_time(span_text: str):
         found.append(clock)
 
     for m in _BETWEEN_RE.finditer(span_text):
-        _add(m.group(1), m.group(2), m.group(3) or m.group(6), m.end())
+        ap = m.group(3) or _start_meridiem(m.group(1), m.group(4), m.group(6))
+        if ap:
+            _add(m.group(1), m.group(2), ap, m.end())
         taken.append((m.start(), m.end()))
     for m in _CLOCK_RE.finditer(span_text):
         if any(a <= m.start() < b for a, b in taken):
             continue
         h, mn, ap = m.group(1), m.group(2), m.group(3)
         if not ap and m.group(6) and m.group(4):
-            ap = m.group(6)
+            ap = _start_meridiem(h, m.group(4), m.group(6))
         if not ap:
             continue
         if _END_CUE_RE.search(span_text[max(0, m.start() - 16):m.start()]):
@@ -543,11 +593,26 @@ _ASK_RE = re.compile(
 _QUESTION_RE = re.compile(r'\?\s*$')
 
 
+_NOT_ASKED_RE = re.compile(
+    r"\b(?:do|does|did)\s+not\s+(?:need|have)\b|\b(?:don't|doesn't|didn't)\s+"
+    r"(?:need|have)\b|\bno need\b|\bnot (?:required|necessary|needed|mandatory)\b|"
+    r"\bneed not\b|\bno action\b|\bnothing (?:to do|you need)\b|\balready (?:paid|"
+    r"registered|signed|submitted|returned)\b", re.I)
+_OPTIONAL_RE = re.compile(
+    r"\bif you(?:'d| would)? (?:like|want|wish|are interested|prefer)\b|"
+    r"\bif interested\b|\boptional\b|\bonly if\b|\bfeel free\b|"
+    r"\b(?:you are|you're) welcome to\b|\bif you can\b", re.I)
+
+
 def is_ask(span_text: str) -> bool:
-    """A span asks the family to do something: it carries an ask word and
-    is not itself a question."""
+    """A span asks the family to do something: it carries an ask word, is
+    not a question, is not negated ("you do not need to sign"), and is not
+    optional ("if you would like ... please register"). A negated or
+    optional ask becomes a neutral note, never an imperative."""
     text = _norm_ws(span_text)
-    return bool(_ASK_RE.search(text)) and not _QUESTION_RE.search(text)
+    if not _ASK_RE.search(text) or _QUESTION_RE.search(text):
+        return False
+    return not (_NOT_ASKED_RE.search(text) or _OPTIONAL_RE.search(text))
 
 
 _STATUS_PROOF = {
@@ -568,6 +633,9 @@ _STATUS_PROOF = {
 # a negated proof is no proof.
 _NEGATION_RE = re.compile(
     r"\b(?:not|never|no longer|yet to|pending|awaiting)\b|n't\b", re.I)
+_CONDITIONAL_RE = re.compile(
+    r"\?|\b(?:if|unless|in case|whether|should|in the event)\b|"
+    r"\b(?:have|did|has) (?:you|your)\b|\bdisregard\b", re.I)
 _STILL_ON_RE = re.compile(r'\b(?:is|will be|remains?|stays?) open\b|\bas usual\b',
                           re.I)
 
@@ -578,6 +646,11 @@ def status_proven(status: str, span_text: str) -> bool:
     rx = _STATUS_PROOF.get(status)
     text = span_text or ''
     if not rx or not rx.search(text):
+        return False
+    if _CONDITIONAL_RE.search(text):
+        # "If you have already registered, please disregard", "Have you
+        # registered yet?", "If the game is cancelled due to rain": a
+        # condition or a question is not a fact.
         return False
     if status in ('done', 'cancelled') and _NEGATION_RE.search(text):
         return False
@@ -595,6 +668,30 @@ _GRADE_RE = re.compile(
     r'(kindergarten|pre-?k))\b', re.I)
 
 
+_WORD_NAMES = frozenset({
+    'will', 'bill', 'mark', 'max', 'pat', 'sue', 'bob', 'rob', 'art', 'grant',
+    'chase', 'hunter', 'major', 'ever', 'sage', 'reed', 'wade', 'drew',
+    'may', 'june', 'july', 'august', 'april', 'summer', 'autumn', 'winter',
+    'grace', 'hope', 'faith', 'joy', 'rose', 'lily', 'sky', 'river', 'sunny',
+    'angel', 'dawn', 'faye', 'eve', 'paige', 'page', 'brook', 'bay',
+})
+
+
+def _names_kid(name: str, text: str) -> bool:
+    """The name appears as a name: capitalised exactly as typed, and, for a
+    name that is also an ordinary word or a month (Will, May, August), in
+    a name-shaped way ("Will's", "Dear Will", "Will and Ava")."""
+    if not re.search(r'\b' + re.escape(name) + r"(?:'s)?\b", text):
+        return False
+    if name.casefold() not in _WORD_NAMES:
+        return True
+    try:
+        from oneshot_digest import name_shaped_mention
+        return bool(name_shaped_mention(text, name))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def kid_proven(kid: str, span_text: str, children: List[dict]) -> str:
     """The kid or kids the span names, or ''.
 
@@ -609,8 +706,7 @@ def kid_proven(kid: str, span_text: str, children: List[dict]) -> str:
         options = {str(c.get('name')).strip()}
         if c.get('nickname'):
             options.add(str(c.get('nickname')).strip())
-        if any(o and re.search(r'\b' + re.escape(o) + r"(?:'s)?\b", text, re.I)
-               for o in options):
+        if any(_names_kid(o, text) for o in options if o):
             found.append(str(c.get('name')).strip())
     grade_ambiguous = False
     for m in _GRADE_RE.finditer(text):
@@ -690,6 +786,39 @@ def framing_only(label: str) -> Tuple[str, bool]:
 # ------------------------------------------------------------- build a row
 
 
+_ABBREV_BEFORE_DOT = frozenset({
+    'mr', 'ms', 'mrs', 'dr', 'st', 'no', 'jan', 'feb', 'mar', 'apr', 'jun',
+    'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'mon', 'tue', 'tues',
+    'wed', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun', 'a.m', 'p.m', 'm',
+    'a', 'p', 'e.g', 'i.e', 'etc', 'vs'})
+
+
+def sentence_bounds(text: str, start: int, end: int) -> Tuple[int, int]:
+    """The sentence (or line) a span sits in: from just after the last
+    sentence end before it to the first one after it. A period after a
+    month, weekday, title or a.m./p.m. does not end a sentence."""
+    def _is_end(i):
+        ch = text[i]
+        if ch == '\n':
+            return True
+        if ch not in '.!?':
+            return False
+        if i + 1 < len(text) and not text[i + 1].isspace():
+            return False
+        if ch == '.':
+            word = re.search(r'([A-Za-z.]+)$', text[max(0, i - 6):i])
+            if word and word.group(1).lower().strip('.') in _ABBREV_BEFORE_DOT:
+                return False
+        return True
+    lo = start
+    while lo > 0 and not _is_end(lo - 1):
+        lo -= 1
+    hi = max(end, start)
+    while hi < len(text) and not _is_end(hi):
+        hi += 1
+    return lo, min(len(text), hi + 1)
+
+
 class AccountIsolation(Exception):
     """A row cites a message from another account's mailbox."""
 
@@ -701,6 +830,27 @@ def _counter(counts: dict, key: str, n: int = 1):
 def _sender_org(sender: str) -> str:
     name = re.sub(r'<[^>]*>', '', sender or '').strip().strip('"')
     return name or 'an email'
+
+
+_KID_ANCHOR_ROLES = ('event_day', 'deadline', 'ask', 'time', 'condition')
+
+
+def _kid_tie(kid_fact: dict, resolved: List[dict], sources: Dict[str, dict]):
+    """The sentence of the row's own words that the kid span sits inside:
+    the same source, the same sentence as one of the row's day, deadline,
+    ask, clock or condition spans. None when there is no such sentence."""
+    src_id = kid_fact['span']['source']
+    text = (sources.get(src_id) or {}).get('text') or ''
+    ks, ke = kid_fact['span']['start'], kid_fact['span']['end']
+    for r in resolved:
+        if r is kid_fact or r['role'] not in _KID_ANCHOR_ROLES:
+            continue
+        if r['span']['source'] != src_id:
+            continue
+        lo, hi = sentence_bounds(text, r['span']['start'], r['span']['end'])
+        if lo <= ks and ke <= hi:
+            return (lo, hi)
+    return None
 
 
 def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
@@ -828,12 +978,19 @@ def build_row(raw: dict, sources: Dict[str, dict], children: List[dict],
             else:
                 _blank('ask', role, 'not_an_ask')
         elif role == 'kid':
+            tie = _kid_tie(r, resolved, sources)
+            if tie is None:
+                # A kid named in another email or another sentence is not
+                # this row's kid.
+                _blank('child', role, 'kid_not_in_row_sentence')
+                continue
             v = kid_proven(raw.get('kid'), text, children)
             if not v and _FAMILY_RE.search(text):
                 v = 'Family'
             if v and not kid:
                 kid = v
-                _record('child', v, r, {'claim': str(raw.get('kid') or '')})
+                _record('child', v, r, {'claim': str(raw.get('kid') or ''),
+                                        'tie': list(tie)})
             elif not v:
                 _blank('child', role, 'kid_not_named')
         elif role == 'status':
@@ -924,11 +1081,12 @@ def _expired(row: dict, letter_day: str) -> bool:
 
 
 def build_letter(writer_payload: dict, emails: List[dict], children: List[dict],
-                 family_user_id: str, tz_name: str, letter_day: str) -> dict:
+                 family_user_id: str, tz_name: str, letter_day: str,
+                 household_ids=None) -> dict:
     """The fact-copy letter: a parsed dict shaped like the one-brain
     letter. ``{'error': ..., 'error_code': ACCOUNT_ISOLATION_REFUSAL}`` with
     no rows when any row cites another account's message."""
-    sources = build_sources(emails, family_user_id, tz_name)
+    sources = build_sources(emails, family_user_id, tz_name, household_ids)
     counts: dict = {}
     events: List[dict] = []
     actions: List[dict] = []
@@ -1014,11 +1172,89 @@ def _recopy(fact: dict, sources: Dict[str, dict], children=None):
     if field == 'status':
         return fact.get('value') if status_proven(fact.get('value'), piece) else ''
     if field == 'child':
+        tie = fact.get('tie') or []
+        if len(tie) != 2 or not (tie[0] <= s and e <= tie[1]):
+            return ''
+        lo, hi = sentence_bounds(text, s, e)
+        if not (tie[0] <= lo and hi <= tie[1]):
+            return ''
         value = fact.get('value')
         if value == 'Family':
             return value if _FAMILY_RE.search(piece) else ''
         return kid_proven(fact.get('claim') or value, piece, children or [])
     return None
+
+
+def second_reading(fact: dict, piece: str, anchor: Optional[date]) -> bool:
+    """A second, separately written reading of one copied fact.
+
+    The copy rules above read the span one way; this checks the result
+    another way, so a wrong copying rule cannot certify itself. Dates with
+    a written month or a slash are read again by ``date_reader`` (a
+    different parser); a weekday-only date must fall on the weekday the
+    span names, within two weeks after the send day, and in a later week
+    when the span says "next"; a last day must be written in the span. A
+    clock's hour must be written with an a.m./p.m. somewhere after it. A
+    kid's name must be written with its capital. A disagreement blanks
+    the fact; the row stays."""
+    field = fact.get('field')
+    value = fact.get('value')
+    if field == 'date':
+        try:
+            start = date.fromisoformat(str(value))
+        except ValueError:
+            return False
+        import date_reader
+        written = bool(re.search(_MONTH_ALT + r'\.?\s+\d|\b\d{1,2}/\d{1,2}\b',
+                                 piece, re.I))
+        if written:
+            seen = {h['date'] for h in date_reader.find_dates(piece, anchor=anchor)}
+            if start.isoformat() not in seen:
+                return False
+        else:
+            if anchor is None:
+                return False
+            gap = (start - anchor).days
+            m = _WEEKDAY_ORDINAL_RE.search(piece)
+            if m:
+                if start.day != int(m.group(2)):
+                    return False
+            elif not (0 <= gap <= 13):
+                return False
+            named = {_WEEKDAYS[w.group(1).lower()] for w in _WEEKDAY_RE.finditer(piece)}
+            if named and start.weekday() not in named:
+                return False
+            if not named and not re.search(r'\b(today|tonight|tomorrow)\b', piece, re.I):
+                return False
+            if re.search(r'\bnext\b', piece, re.I) and \
+                    start.isocalendar()[:2] == anchor.isocalendar()[:2]:
+                return False
+        end = fact.get('end_value')
+        if end:
+            try:
+                last = date.fromisoformat(str(end))
+            except ValueError:
+                return False
+            if last <= start or (last - start).days > (366 if fact.get('series') else 120):
+                return False
+            if not re.search(r'\b0?' + str(last.day) + r'(?:st|nd|rd|th)?\b', piece):
+                return False
+        return True
+    if field == 'time':
+        if str(value).startswith('12:00 PM') and re.search(r'\bnoon\b', piece, re.I):
+            return True
+        hour = str(value).split(':')[0]
+        return bool(re.search(r'\b' + hour + r'(?::\d{2})?\b[^\n]*?\b[ap]\.?\s*m\b',
+                              piece, re.I))
+    if field == 'amount':
+        return all(a.replace(' ', '') in piece.replace(' ', '')
+                   for a in str(value).split(', '))
+    if field == 'child':
+        if value == 'Family':
+            return bool(_FAMILY_RE.search(piece))
+        return all(re.search(r'\b' + re.escape(n), piece) or _GRADE_RE.search(piece)
+                   for n in str(value).split(','))
+    return True
 
 
 def presend_check(parsed: dict, sources: Dict[str, dict],
@@ -1030,9 +1266,11 @@ def presend_check(parsed: dict, sources: Dict[str, dict],
 
     What this catches: offsets that moved, a quote that is no longer in
     the source, a row field changed after the copy, a value with no span
-    at all. What it cannot catch: a copying rule that is itself wrong; it
-    re-runs that same rule. The fixture cases and the independent reviewer
-    are the check on the rules."""
+    at all. Each fact is then read a second time by ``second_reading``,
+    written separately from the copy rules, so a wrong copying rule
+    cannot certify itself; when the two readings disagree the fact is
+    blanked. The fixture cases and an independent reviewer remain the
+    check on both."""
     counts = parsed.setdefault('_fact_copy_counts', {})
     children = parsed.get('_fact_copy_children') or []
     checked = 0
@@ -1053,6 +1291,12 @@ def presend_check(parsed: dict, sources: Dict[str, dict],
                 field = fact['field']
                 ok = (again == (fact['value'], fact.get('end_value') or '')
                       if field == 'date' else again == fact['value'])
+                if ok:
+                    src = sources.get(fact.get('source')) or {}
+                    piece = src.get('text', '')[fact['start']:fact['end']]
+                    if not second_reading(fact, piece, src.get('sent')):
+                        ok = False
+                        _counter(counts, f'second_reading_disagreed_{field}')
                 # The row must still say what was copied: a later step that
                 # changed the row's own field broke the copy.
                 rkey = _FIELD_KEYS.get((fkind, field))

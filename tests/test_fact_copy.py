@@ -560,3 +560,101 @@ def test_review_logs_and_file_names_carry_no_address_or_row_text():
                             'report': {'rows': 2}, 'render_differences': [{'title': 'Secret party'}]})
     assert 'Secret' not in line and 'a@b' not in line
     assert fcc.family_handle('A@B.example') == fcc.family_handle('a@b.example')
+
+
+# ------------------------------- the second review (Astra's), Oct 19 night
+
+def test_second_reading_blanks_what_the_copy_rule_got_wrong():
+    # Pretend the copy rule read "Oct 19 or 20" as Oct 20: the separate
+    # reading does not see Oct 20 written, so the fact cannot pass.
+    fact = {'field': 'date', 'value': '2026-10-20', 'end_value': ''}
+    assert fc.second_reading(fact, 'Oct 19', date(2026, 10, 13)) is False
+    assert fc.second_reading({'field': 'date', 'value': '2026-10-19'}, 'Oct 19',
+                             date(2026, 10, 13)) is True
+    # A weekday-only date must fall on that weekday, inside two weeks.
+    assert fc.second_reading({'field': 'date', 'value': '2026-10-17'}, 'this Friday',
+                             date(2026, 10, 13)) is False
+    assert fc.second_reading({'field': 'date', 'value': '2026-10-16'}, 'this Friday',
+                             date(2026, 10, 13)) is True
+    # A last day must be written in the span.
+    assert fc.second_reading({'field': 'date', 'value': '2026-10-17', 'end_value': '2026-10-19'},
+                             'Saturday and Sunday, October 17-18', date(2026, 10, 13)) is False
+    assert fc.second_reading({'field': 'time', 'value': '9:00 PM'}, 'at 7 pm', None) is False
+
+
+def test_the_presend_check_blanks_when_the_second_reading_disagrees(monkeypatch):
+    em = _email('m', TUE, 'Book fair Thursday, October 22.')
+    parsed = _build([_row('event', 'Book fair', [_f('event_day', 'm', 'Thursday, October 22')])], [em])
+    assert parsed['events'][0]['date'] == '2026-10-22'
+    monkeypatch.setattr(fc, 'second_reading', lambda *a, **k: False)
+    fc.presend_check(parsed, fc.build_sources([em], UID, 'America/New_York'), UID)
+    assert parsed['events'][0]['date'] == ''
+    assert parsed['_fact_copy_counts']['second_reading_disagreed_date'] == 1
+
+
+def test_a_kid_span_must_share_the_rows_sentence_and_source():
+    a = _email('a', TUE, 'Maya did great in reading. The pumpkin walk is Friday, October 23.')
+    b = _email('b', TUE, 'Maya needs a costume.')
+    parsed = _build([
+        _row('event', 'Pumpkin walk', [_f('event_day', 'a', 'The pumpkin walk is Friday, October 23'),
+                                       _f('kid', 'a', 'Maya did great')], kid='Maya'),
+        _row('event', 'Walk again', [_f('event_day', 'a', 'Friday, October 23'),
+                                     _f('kid', 'b', 'Maya needs a costume')], kid='Maya'),
+    ], [a, b])
+    assert [e['child'] for e in parsed['events']] == ['', '']
+    assert parsed['_fact_copy_counts']['blanked_child'] == 2
+
+
+def test_sentence_bounds_do_not_split_at_a_month_abbreviation():
+    text = 'Hi. The play is Oct. 22 at 6:30 p.m. in the hall for Maya. Bye.'
+    lo, hi = fc.sentence_bounds(text, text.index('Oct.'), text.index('Oct.') + 4)
+    assert 'Maya' in text[lo:hi] and 'Hi.' not in text[lo:hi] and 'Bye' not in text[lo:hi]
+
+
+def test_a_household_partners_message_is_not_foreign():
+    em = _email('p', TUE, 'Retakes are Thursday, November 5.', source_mailbox_user_id='partner-1')
+    parsed = fc.build_letter({'rows': [_row('event', 'Retakes', [_f('event_day', 'p', 'Thursday, November 5')])]},
+                             [em], KIDS, UID, 'America/New_York', '2026-10-16',
+                             household_ids=[UID, 'partner-1'])
+    assert not parsed.get('error') and parsed['events'][0]['date'] == '2026-11-05'
+    refused = fc.build_letter({'rows': [_row('event', 'Retakes', [_f('event_day', 'p', 'Thursday, November 5')])]},
+                              [em], KIDS, UID, 'America/New_York', '2026-10-16')
+    assert refused.get('error_code') == ACCOUNT_ISOLATION_REFUSAL
+
+
+def test_the_grader_capture_keeps_the_mailbox_owner():
+    import grader_capture
+    rec = grader_capture._email_record({'id': 'x', 'body': 'hi', 'source_mailbox_user_id': 'u-9'})
+    assert rec['source_mailbox_user_id'] == 'u-9'
+
+
+@pytest.mark.parametrize('text,anchor,want', [
+    ('next week Friday', date(2026, 10, 19), '2026-10-30'),
+    ('Friday of next week', date(2026, 10, 19), '2026-10-30'),
+    ('a week from Friday', date(2026, 10, 19), '2026-10-30'),
+    ('Friday the 30th', date(2026, 10, 19), '2026-10-30'),
+    ('August 30', date(2026, 10, 13), '2026-08-30'),
+    ('June 12', date(2026, 10, 13), '2027-06-12'),
+])
+def test_second_review_dates(text, anchor, want):
+    assert fc.copy_date(text, anchor)[0] == want
+
+
+def test_second_review_meridiem_and_asks_and_status():
+    assert fc.copy_time('Saturday 9 to 1 pm')[0] == '9:00 AM'
+    assert fc.copy_time('10-2pm')[0] == '10:00 AM'
+    assert fc.copy_time('11 until 1 pm')[0] == '11:00 AM'
+    assert fc.copy_date('the following Monday', date(2026, 10, 19))[2] == 'relative_to_unknown'
+    for text in ('You do not need to sign the form',
+                 'If you would like a yearbook, please register',
+                 'already paid do not need to pay again'):
+        assert not fc.is_ask(text), text
+    for status, text in (('done', 'If you have already registered, please disregard'),
+                         ('done', 'Have you registered yet'),
+                         ('cancelled', 'If the game is cancelled due to rain'),
+                         ('no_action_needed', 'If your child is not attending, no action is needed')):
+        assert not fc.status_proven(status, text), text
+    assert fc._sent_date('Mon, 19 Oct 2026 23:30:00 -0700', 'America/New_York') == date(2026, 10, 19)
+    kids = [{'name': 'Will', 'grade': 2}]
+    assert fc.kid_proven('', 'Players will need cleats', kids) == ''
+    assert fc.kid_proven('', "Will's cleats are in the gym", kids) == 'Will'

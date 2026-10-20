@@ -2414,6 +2414,658 @@
     }
    ],
    "fail_closed_ok": true
+  },
+  {
+   "id": "fact_copy_next_week_friday_is_next_weeks_friday",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: 'next week Friday' is the Friday of the following week.",
+   "emails": [
+    {
+     "id": "fc-nw",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Book fair next week",
+     "body": "Dear families,\n\nThe book fair is next week Friday in the library.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Book fair",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-nw",
+        "quote": "next week Friday"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Friday of next week from Mon Oct 19 is Oct 30",
+     "find": {
+      "kind": "event",
+      "title_has": "Book fair"
+     },
+     "date": "2026-10-30",
+     "date_not": "2026-10-23"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_weekday_and_day_number_without_month",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: a day number beside a weekday is read, not ignored.",
+   "emails": [
+    {
+     "id": "fc-30",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Costume parade",
+     "body": "Hi families,\n\nThe costume parade is Friday the 30th on the blacktop.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Costume parade",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-30",
+        "quote": "Friday the 30th"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Friday the 30th is Oct 30",
+     "find": {
+      "kind": "event",
+      "title_has": "Costume parade"
+     },
+     "date": "2026-10-30",
+     "date_not": "2026-10-23"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_the_following_monday_gives_no_date",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: 'the following Monday' has nothing to follow; the send day is not it.",
+   "emails": [
+    {
+     "id": "fc-fol",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Project schedule",
+     "body": "Hi families,\n\nPosters are due the following Monday.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Poster project",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-fol",
+        "quote": "the following Monday"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "following what? No date",
+     "find": {
+      "kind": "event",
+      "title_has": "Poster"
+     },
+     "undated": true
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_start_takes_its_own_morning",
+   "type": "wrong_time",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: the end's p.m. is never put on the start.",
+   "emails": [
+    {
+     "id": "fc-wash",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Car wash Saturday",
+     "body": "Hi families,\n\nThe car wash is Saturday, October 24, 9 to 1 pm in the front lot.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Car wash",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-wash",
+        "quote": "Saturday, October 24, 9 to 1 pm"
+       },
+       {
+        "role": "place",
+        "source": "fc-wash",
+        "quote": "the front lot"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "9 to 1 pm starts at 9 in the morning",
+     "find": {
+      "kind": "event",
+      "title_has": "Car wash"
+     },
+     "date": "2026-10-24",
+     "time_has": "9:00 AM",
+     "time_lacks": "PM"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_a_negated_ask_is_not_a_to_do",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: 'you do not need to' is never an imperative.",
+   "emails": [
+    {
+     "id": "fc-neg",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Field trip form",
+     "body": "Dear families,\n\nYou do not need to sign the field trip form again; last month's form covers this trip.\n\nHillcrest Office"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Sign the field trip form",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "fc-neg",
+        "quote": "You do not need to sign the field trip form again"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no to-do to sign",
+     "find": {
+      "kind": "action",
+      "title_has": "Sign"
+     },
+     "absent": true
+    },
+    {
+     "label": "a neutral note in the email's words",
+     "find": {
+      "kind": "event",
+      "title_has": "Note from"
+     },
+     "text_has": "do not need to sign"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_an_optional_ask_is_a_note",
+   "type": "made_up_ask",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: a conditional ask is a neutral note.",
+   "emails": [
+    {
+     "id": "fc-opt",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Yearbooks",
+     "body": "Hi families,\n\nIf you would like a yearbook, please order one by Friday, October 30.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Order a yearbook",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "fc-opt",
+        "quote": "If you would like a yearbook, please order one"
+       },
+       {
+        "role": "deadline",
+        "source": "fc-opt",
+        "quote": "by Friday, October 30"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "an optional purchase is not a to-do",
+     "find": {
+      "kind": "action",
+      "title_has": "yearbook"
+     },
+     "absent": true
+    },
+    {
+     "label": "it prints as a note with its condition",
+     "find": {
+      "kind": "event",
+      "title_has": "Note from"
+     },
+     "text_has": "If you would like"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_a_conditional_is_no_proof_of_done",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: a condition or a question is not proof a to-do is done.",
+   "emails": [
+    {
+     "id": "fc-cond",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Chess Club <chess@riverbend-clubs.example>",
+     "subject": "Winter chess",
+     "body": "Hi families,\n\nPlease register for winter chess by Friday, October 30. If you have already registered, please disregard this note.\n\nChess Club"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "todo",
+      "label": "Register for winter chess",
+      "kid": "",
+      "status": "done",
+      "facts": [
+       {
+        "role": "ask",
+        "source": "fc-cond",
+        "quote": "Please register for winter chess"
+       },
+       {
+        "role": "deadline",
+        "source": "fc-cond",
+        "quote": "by Friday, October 30"
+       },
+       {
+        "role": "status",
+        "source": "fc-cond",
+        "quote": "If you have already registered, please disregard this note"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the to-do stays open; 'if you have already' proves nothing",
+     "find": {
+      "kind": "action",
+      "title_has": "winter chess"
+     },
+     "date": "2026-10-30"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_a_rain_condition_is_no_cancellation",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: 'if the game is cancelled' is not a cancellation.",
+   "emails": [
+    {
+     "id": "fc-rain",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Saturday game",
+     "body": "Hi families,\n\nThe game is Saturday, October 24 at Miller Field. If the game is cancelled due to rain, we will email by 8 a.m.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer game",
+      "kid": "",
+      "status": "cancelled",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-rain",
+        "quote": "Saturday, October 24"
+       },
+       {
+        "role": "status",
+        "source": "fc-rain",
+        "quote": "If the game is cancelled due to rain"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "the game stays on; it was never cancelled",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer game"
+     },
+     "date": "2026-10-24",
+     "text_lacks": "cancel"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_a_kid_from_another_sentence_is_not_this_rows_kid",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: a kid span must sit in the row's own sentence.",
+   "emails": [
+    {
+     "id": "fc-kid",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Ms. Ortiz <ortiz@hillcrest-elem.example>",
+     "subject": "Class notes",
+     "body": "Hi families,\n\nMaya did a wonderful job in reading this week. The class pumpkin walk is Friday, October 23.\n\nMs. Ortiz"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Pumpkin walk",
+      "kid": "Maya",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-kid",
+        "quote": "The class pumpkin walk is Friday, October 23"
+       },
+       {
+        "role": "kid",
+        "source": "fc-kid",
+        "quote": "Maya did a wonderful job"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "no kid pill: Maya is named in another sentence",
+     "find": {
+      "kind": "event",
+      "title_has": "Pumpkin walk"
+     },
+     "date": "2026-10-23",
+     "kids": []
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_a_name_that_is_a_word_needs_to_be_a_name",
+   "type": "wrong_todo",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: a registered Will is not every 'will' in an email.",
+   "emails": [
+    {
+     "id": "fc-will",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Coach Dana <dana@riverbend-soccer.example>",
+     "subject": "Cleats",
+     "body": "Hi families,\n\nPlayers will need cleats for the game on Saturday, October 24.\n\nCoach Dana"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Soccer game",
+      "kid": "Will",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-will",
+        "quote": "the game on Saturday, October 24"
+       },
+       {
+        "role": "kid",
+        "source": "fc-will",
+        "quote": "Players will need cleats"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "'will need' is not Will",
+     "find": {
+      "kind": "event",
+      "title_has": "Soccer game"
+     },
+     "kids": []
+    }
+   ],
+   "kids": [
+    {
+     "name": "Will",
+     "school": "Hillcrest Elementary",
+     "grade": 2
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_tomorrow_is_the_senders_tomorrow",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: relative days count from the Date header's own day.",
+   "emails": [
+    {
+     "id": "fc-tz",
+     "sent": "Mon, 19 Oct 2026 23:30:00 -0700",
+     "sender": "Riverbend Music Studio <studio@riverbend-music.example>",
+     "subject": "Lesson moved",
+     "body": "Hello,\n\nMaya's piano lesson is tomorrow at 4:00 p.m. in Studio B.\n\nRiverbend Music Studio"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Piano lesson",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-tz",
+        "quote": "tomorrow at 4:00 p.m."
+       },
+       {
+        "role": "place",
+        "source": "fc-tz",
+        "quote": "Studio B"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "written Monday night Pacific, tomorrow is Tuesday Oct 20",
+     "find": {
+      "kind": "event",
+      "title_has": "Piano lesson"
+     },
+     "date": "2026-10-20",
+     "date_not": "2026-10-21",
+     "time_has": "4:00"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_a_partners_mail_is_the_households_own",
+   "type": "cross_account",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: same household is not foreign.",
+   "emails": [
+    {
+     "id": "fc-part",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest Office <office@hillcrest-elem.example>",
+     "subject": "Picture retakes",
+     "body": "Dear families,\n\nPicture retakes are Thursday, November 5.\n\nHillcrest Office",
+     "mailbox": "partner"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Picture retakes",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-part",
+        "quote": "Thursday, November 5"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "a paired partner's email prints; it is not another account",
+     "find": {
+      "kind": "event",
+      "title_has": "Picture retakes"
+     },
+     "date": "2026-11-05"
+    }
+   ]
+  },
+  {
+   "id": "fact_copy_a_past_month_date_is_not_next_year",
+   "type": "wrong_date",
+   "path": "fact_copy",
+   "letter_day": "2026-10-20",
+   "note": "Review of PR 689: a past date is not pushed into next year.",
+   "emails": [
+    {
+     "id": "fc-past",
+     "sent": "Mon, 19 Oct 2026 08:00:00 -0400",
+     "sender": "Hillcrest PTO <pto@hillcrest-elem.example>",
+     "subject": "Thank you",
+     "body": "Hi families,\n\nThank you for coming to the summer picnic on August 30. The fall concert is Thursday, October 29.\n\nThe PTO"
+    }
+   ],
+   "fact_writer": {
+    "rows": [
+     {
+      "kind": "event",
+      "label": "Summer picnic",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-past",
+        "quote": "the summer picnic on August 30"
+       }
+      ]
+     },
+     {
+      "kind": "event",
+      "label": "Fall concert",
+      "kid": "",
+      "status": "open",
+      "facts": [
+       {
+        "role": "event_day",
+        "source": "fc-past",
+        "quote": "The fall concert is Thursday, October 29"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": [
+    {
+     "label": "Aug 30 is the August just gone, not next August",
+     "find": {
+      "kind": "event",
+      "title_has": "Summer picnic"
+     },
+     "absent": true
+    },
+    {
+     "label": "the concert stays",
+     "find": {
+      "kind": "event",
+      "title_has": "Fall concert"
+     },
+     "date": "2026-10-29"
+    }
+   ]
   }
  ]
 }
