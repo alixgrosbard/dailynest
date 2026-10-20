@@ -306,3 +306,24 @@ def test_a_newsletter_pair_saved_across_the_hour_stays_two():
     state = shadow.build_as_of(
         U, shadow._rows(db, 'pending_events', U, '1970'), [], '9999')
     assert len(state.records) == 2
+
+
+def test_a_real_job_id_wins_over_the_save_gap():
+    events = [{'event_id': 'e1', 'created_at': '2026-10-01 09:00:00',
+               'digest_job_id': 'j7'},
+              {'event_id': 'e2', 'created_at': '2026-10-01 09:12:00',
+               'digest_job_id': 'j7'}]
+    b = shadow.build_batches(events, [])
+    assert b['event:e1'] == b['event:e2'] == 'job:j7'
+
+
+def test_a_newsletter_pair_from_one_job_with_a_long_pause_stays_two():
+    rows = [{'event_id': 'e1', 'user_id': U, 'title': 'Book fair',
+             'start_time': '2026-10-24', 'source_email_id': 'news',
+             'created_at': '2026-10-01 09:00:00', 'digest_job_id': 'j7'},
+            {'event_id': 'e2', 'user_id': U,
+             'title': 'Book fair volunteer shift', 'start_time': '2026-10-24',
+             'source_email_id': 'news', 'created_at': '2026-10-01 09:12:00',
+             'digest_job_id': 'j7'}]
+    state = shadow.build_as_of(U, rows, [], '9999')
+    assert len(state.records) == 2

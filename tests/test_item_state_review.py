@@ -687,7 +687,7 @@ def test_a_receipt_that_closes_a_task_keeps_its_separate_ask():
 
 # --- ninth review round: independent check of b120d51 (2026-10-20) ---
 
-def test_a_split_off_ask_carries_the_parents_taps():
+def test_a_tap_on_a_receipt_row_never_closes_an_ask_in_its_detail():
     s = build(U, [task('Register for fall soccer', message_id='a',
                        sent_at='2026-10-01T09:00'),
                   task('Fall soccer registration',
@@ -698,15 +698,60 @@ def test_a_split_off_ask_carries_the_parents_taps():
                             legacy_id='action:9')], kids=KIDS)
     by_title = {r.title: r for r in s.records.values()}
     ask = by_title['Please upload the medical form by Oct 30']
-    assert ask.parent_done_at == '2026-10-06T09:00'
-    assert s.why_closed(ask, '2026-10-07') == 'parent_done'
-    assert by_title['Register for fall soccer'].parent_done_at == ''
-    s.parent(ParentAction('undo', at='2026-10-07T09:00',
-                          legacy_id='action:9'))
-    assert s.why_closed(ask, '2026-10-07') == ''
-    s.parent(ParentAction('hide', at='2026-10-08T09:00',
-                          legacy_id='action:9'))
-    assert s.why_closed(ask, '2026-10-09') == 'parent_hid'
+    assert ask.parent_done_at == ''
+    # The tap lands on what the row stands for: the task it closed.
+    assert by_title['Register for fall soccer'].parent_done_at
+
+
+def test_one_tap_never_closes_two_split_asks():
+    s = build(U, [task('Soccer',
+                       text="You're registered! Please upload the medical "
+                            "form by Oct 30. Bring shin guards Oct 25.",
+                       message_id='b', sent_at='2026-10-05T09:00',
+                       legacy_id='action:9')],
+              [ParentAction('done', at='2026-10-06T09:00',
+                            legacy_id='action:9')], kids=KIDS)
+    assert len(s.records) == 2
+    assert all(not r.parent_done_at for r in s.records.values())
+    assert s.unattached_actions[0]['legacy_id'] == 'action:9'
+
+
+def test_a_receipt_tap_never_reaches_an_asks_own_stored_row():
+    s = build(U, [task('Upload the medical form by Oct 30', '2026-10-30',
+                       message_id='a', sent_at='2026-10-01T09:00',
+                       legacy_id='action:5'),
+                  task('Fall soccer',
+                       text="Thanks for registering! Upload the medical "
+                            "form by Oct 30.", message_id='b',
+                       sent_at='2026-10-05T09:00', legacy_id='action:9')],
+              [ParentAction('done', at='2026-10-06T09:00',
+                            legacy_id='action:9')], kids=KIDS)
+    form = [r for r in s.records.values() if 'action:5' in r.legacy_ids][0]
+    assert 'action:9' not in form.legacy_ids
+    assert form.parent_done_at == ''
+
+
+def test_a_row_whose_title_is_its_one_ask_carries_the_tap():
+    s = build(U, [task('Please upload the medical form by Oct 30',
+                       text="You're registered for fall soccer.",
+                       message_id='b', sent_at='2026-10-05T09:00',
+                       legacy_id='action:9')],
+              [ParentAction('done', at='2026-10-06T09:00',
+                            legacy_id='action:9')], kids=KIDS)
+    (rec,) = s.records.values()
+    assert rec.parent_done_at
+
+
+def test_a_receipt_sent_with_the_ask_keeps_its_own_ask():
+    s = build(U, [task('Register for fall soccer', message_id='a',
+                       sent_at='2026-10-05T09:00'),
+                  task('Fall soccer',
+                       text="You're registered for fall soccer. Please upload "
+                            "the medical form by Oct 30.", message_id='a',
+                       sent_at='2026-10-05T09:00')], kids=KIDS)
+    titles = {r.title for r in s.records.values()}
+    assert 'Please upload the medical form by Oct 30' in titles
+    assert any(u['why'] == 'receipt_not_newer_than_ask' for u in s.unresolved)
 
 
 def test_an_exact_kid_match_breaks_a_tie_and_keeps_the_tap():

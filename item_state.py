@@ -1303,26 +1303,36 @@ class ItemState:
         if len(hits) != 1:
             refuse('receipt_matches_several' if hits
                    else 'receipt_matches_nothing')
-            return self._keep_asks(m, asks)
+            title_is_ask = (len(asks) == 1
+                            and plain(asks[0]).rstrip('.') == plain(m.title)
+                            .rstrip('.'))
+            return self._keep_asks(m, asks, title_is_ask)
         rec = hits[0]
+        title_is_ask = (len(asks) == 1
+                        and plain(asks[0]).rstrip('.') == plain(m.title)
+                        .rstrip('.'))
         if not _newer(m.sent_at, rec.history[0]['at']):
             self._note(rec, m, 'status_refused', rec.status, status,
                        'confirmation not newer than the ask')
+            self.unresolved.append({'title': m.title, 'message_id':
+                                    m.message_id,
+                                    'why': 'receipt_not_newer_than_ask'})
+            self._keep_asks(m, asks, title_is_ask)
             return rec.item_id
-        if asks:
-            # The stored row is the ask's row now: its Done / Hide / Undo
-            # belong to the split-off to-do, not to the task this closed.
+        if title_is_ask:
+            # The stored row IS the ask: its taps belong to the ask.
             closer = Mention(kind=m.kind, title=m.title,
                              message_id=m.message_id, thread_id=m.thread_id,
                              sent_at=m.sent_at, batch=m.batch)
             self._attach_keys(rec, closer)
         else:
+            # The row stands for the receipt, i.e. the task it closed.
             self._attach_keys(rec, m)
         self._status(rec, m, status)
-        self._keep_asks(m, asks)
+        self._keep_asks(m, asks, title_is_ask)
         return rec.item_id
 
-    def _keep_asks(self, m, asks) -> str:
+    def _keep_asks(self, m, asks, title_is_ask=False) -> str:
         """Each separate ask in a receipt row becomes (or supports) a to-do
         of its own, in the ask's own words; the receipt part is not one."""
         out = ''
@@ -1339,21 +1349,24 @@ class ItemState:
             else:
                 self._update(target, ask, _evidence(ask))
                 out = target.item_id
-            if m.legacy_id:
-                # The receipt row's own taps follow its asks.
-                self._attach_keys(self.records[out],
+            # A tap never fans out. The receipt row's taps follow an ask only
+            # when the row's own title IS that one ask, and never onto an
+            # ask that already has its own stored row (that row's taps are
+            # its only taps).
+            target_rec = self.records[out]
+            if m.legacy_id and title_is_ask and not target_rec.legacy_ids:
+                self._attach_keys(target_rec,
                                   Mention(kind='task', title='',
                                           legacy_id=m.legacy_id))
         return out
 
     # ---- parent
     def parent(self, a: ParentAction):
-        """Apply a parent's tap to every record its row became (a receipt
-        row whose separate asks were split off carries the tap to each).
-        A tap on a row no record holds is reported, never dropped."""
-        ids = ([a.item_id] if a.item_id
-               else list(self._legacy_all.get(str(a.legacy_id or ''), [])))
-        recs = [self.records[i] for i in ids if i in self.records]
+        """Apply a parent's tap to the ONE record its row stands for; a tap
+        never fans out. A tap on a row no record holds is reported, never
+        dropped."""
+        item_id = a.item_id or self.resolve_legacy(a.legacy_id)
+        recs = [self.records[item_id]] if item_id in self.records else []
         if not recs:
             self.unattached_actions.append({
                 'action': a.action, 'legacy_id': a.legacy_id,

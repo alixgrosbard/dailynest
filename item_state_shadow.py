@@ -83,21 +83,32 @@ def _stamp(value) -> str:
 
 
 BUILD_GAP_MINUTES = 10
+# Columns that name the build which wrote a row, used whenever present;
+# the save-gap guess is only the fallback.
+BUILD_ID_COLUMNS = ('digest_job_id', 'job_id', 'build_id', 'run_id')
 
 
 def build_batches(events, actions, gap_minutes=BUILD_GAP_MINUTES) -> dict:
-    """{legacy_id: build key}. Stored rows carry no build or job id, so a
-    build is inferred: saves no more than ``gap_minutes`` apart are one
-    build, however a clock hour falls (09:59:59 and 10:00:01 are one
-    build). Never a clock bucket. A row with no readable save time is its
-    own build."""
-    stamped = []
+    """{legacy_id: build key}. A real build or job id on the row wins.
+    Without one (today's stored rows carry none), a build is inferred:
+    saves no more than ``gap_minutes`` apart are one build, however a clock
+    hour falls (09:59:59 and 10:00:01 are one build). Never a clock bucket.
+    A row with no readable save time is its own build. Known limit of the
+    fallback: one build whose saves pause longer than the gap reads as two
+    builds."""
+    stamped, out = [], {}
     for kind, rows, key in (('event', events, 'event_id'),
                             ('action', actions, 'item_id')):
         for row in rows:
+            legacy = f"{kind}:{_s(row.get(key))}"
+            job = next((_s(row.get(c)) for c in BUILD_ID_COLUMNS
+                        if _s(row.get(c))), '')
+            if job:
+                out[legacy] = f'job:{job}'    # a real build id wins
+                continue
             stamped.append((item_state.as_time(row.get('created_at')),
-                            f"{kind}:{_s(row.get(key))}"))
-    out, last, current = {}, None, ''
+                            legacy))
+    last, current = None, ''
     for when, legacy in sorted(stamped, key=lambda p: (
             p[0] is None, p[0] or datetime.min, p[1])):
         if when is None:
